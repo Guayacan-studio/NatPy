@@ -1,0 +1,7 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "module-level conditional imports selected at compile time from imported int/bool Final constants"
+exercises = ["modules.md", "pipeline.md"]
+expect-stdout = ["nice real two one"]

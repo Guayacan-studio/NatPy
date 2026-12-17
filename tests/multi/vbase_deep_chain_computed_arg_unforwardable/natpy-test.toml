@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "app"
+source-paths = ["."]
+summary = "a 3-level cross-module super().__init__() chain that forwards several plain pass-through kwargs plus one computed keyword argument into an all-defaulted virtual base: the computed argument is not a plain own-param Name, so it cannot be inlined across the module boundary, but it IS statically known at Mid's own compile time -- codegen threads it through a synthesized __vbase_arg_items helper on Mid instead of dropping it or rejecting the build"
+exercises = ["classes-inheritance.md"]

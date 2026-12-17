@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "stdlib intrinsics (array, asdict, astuple, deepcopy) are resolved by import identity: aliases and the module-attribute spelling reach the stdlib symbol, while a user function or class of the same name, imported or local, is an ordinary call"
+exercises = ["05-stdlib/modules.md", "02-runtime-library/collections.md", "sema/checker.cpp's type_of_stdlib_intrinsic"]

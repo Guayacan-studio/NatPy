@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "another module's default is filled in at a call that skips it (a later argument is passed by keyword): every shape renderable from syntax -- bytes/str/number/negative literals, a Name, an enum member, an empty tuple, a literal display, a constructor call over literals -- round-trips, and a same-module computed default is filled from its typed tree"
+exercises = ["03-semantics/functions-and-calls.md", "sema/checker.cpp's check_explicit_default_fills"]

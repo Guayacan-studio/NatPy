@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "app"
+source-paths = ["."]
+summary = "a 3-level cross-module super().__init__() chain, all-keyword-only at every level (mirrors a real UI Panel-shaped base), that forwards a computed keyword argument into a virtual base reached two hops up: the synthesized __vbase_arg_* helper's call site must pack the intermediate class's own keyword-only params into the same __kw struct literal its declaration expects, not thread them as individual positional arguments (regression: 'too many arguments to function call')"
+exercises = ["classes-inheritance.md"]

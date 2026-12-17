@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "an except tuple naming a class of another module by its qualified name next to a local class and a builtin, and the bound exception's own field through the members' common class"
+exercises = ["02-runtime-library/exceptions.md"]

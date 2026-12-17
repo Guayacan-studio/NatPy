@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "subclassing a base class defined in another module, with override and upcast"
+exercises = ["modules.md", "classes-inheritance.md"]

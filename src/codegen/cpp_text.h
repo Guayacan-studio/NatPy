@@ -1,0 +1,20 @@
+// cpp_text.h -- small scans over C++ text codegen has already rendered.
+#pragma once
+
+#include <string>
+
+namespace natpy::codegen {
+
+// `code` with comments and the contents of string, raw string and character literals blanked (newlines kept), so
+// braces, brackets and identifiers inside them are not seen. Same length as `code`, so an index into the result is
+// one into `code`. A `'` after a digit is a digit separator, not a literal.
+std::string blank_comments_and_literals(std::string code);
+
+// `text`, a rendered C++ expression, with the capture-default (`[&]` -> `[]`, `[=, x = e]` -> `[x = e]`) of every
+// lambda that is outside every lambda body. C++ allows a capture-default only on a lambda whose innermost enclosing
+// scope is a block scope, so such an expression can stand where there is none (a default argument in a header).
+// A lambda inside another's body is in that body's block scope and keeps its capture-default, which it may need to
+// read the outer lambda's locals (an evaluation-order lambda in a comprehension's element reading its loop variable).
+std::string strip_capture_default(std::string text);
+
+}  // namespace natpy::codegen

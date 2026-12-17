@@ -1,0 +1,7 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "@overload signatures survive the .ntpi round-trip: an importing module binds an imported overloaded function, method and value-type dunder (forward and reflected) to the right overload"
+exercises = ["functions-and-calls.md", "operators-dunders.md", "pipeline.md"]
+expect-stdout = ["0.25", "150", "240", "300", "300", "int:4", "str:ab", "8", "text"]

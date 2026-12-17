@@ -1,0 +1,23 @@
+# Fixture driven by tests/harness/test_project_mode_e2e.py (checks 7-12, 15, 16), never by run_tests.py: this directory has
+# no natpy-test.toml. The script copies it to its work directory and replaces @HOST_TARGET@ with the target triple
+# natpy uses on the host.
+#
+# Library B of the chain consumer -> libb -> liba: it depends on library A as an ordinary Python dependency, imports
+# A's module and is built against A's bundle found in a virtual environment (`--venv`). Its manifest therefore lists
+# A under `dependencies`, and its umbrella wheel propagates its target extras to A. A C++ source of its own is
+# archived into its bundle. It overrides the define library A exports (check 22).
+[project]
+name = "natpy-e2e-libb"
+version = "1.0.0"
+description = "Project mode end-to-end fixture: library B, a library that depends on library A"
+dependencies = ["natpy-e2e-liba>=1.0"]
+
+[tool.natpy]
+emit = "library"
+lib-name = "e2e_b"                # short on purpose: an installed bundle's archive path must stay under 260 characters
+sources = ["native/libb_native.cpp"]
+include-dirs = ["native/include"]
+export-defines = { E2E_EXPORTED_DEFINE = 8 }
+
+[tool.natpy.variants.native]
+target = "@HOST_TARGET@"

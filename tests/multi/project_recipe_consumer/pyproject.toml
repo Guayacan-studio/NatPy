@@ -1,0 +1,18 @@
+# Fixture driven by tests/harness/test_project_mode_e2e.py (check 24), never by run_tests.py: this directory has
+# no natpy-test.toml. The script copies it to its work directory.
+#
+# An application with no `target` of its own: the recipe published by library A (natpy-e2e-liba:e2e-host) supplies the
+# target and a define that reads NATPY_E2E_RECIPE_VALUE from the environment of whoever builds. The recipe file is
+# found in the virtual environment the script passes with `--venv`.
+[project]
+name = "natpy-e2e-recipe-consumer"
+version = "0.1.0"
+description = "Project mode end-to-end fixture: an application built on a recipe another library published"
+dependencies = ["natpy-e2e-liba>=1.0"]
+
+[tool.natpy]
+main = "recipe_main"
+default-variant = "host"
+
+[tool.natpy.variants.host]
+recipe = "natpy-e2e-liba:e2e-host"

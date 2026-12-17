@@ -1,0 +1,60 @@
+# Fixture driven by tests/harness/test_project_mode_e2e.py (checks 1-4, 14), never by run_tests.py: this directory
+# has no natpy-test.toml. The script copies it to its work directory and replaces @HOST_TARGET@ with the target
+# triple natpy uses on the host (macos-universal, windows-x86_64-gnu, windows-x86_64-msvc, linux-x86_64, linux-arm64) and
+# @HOST_EXTRA@ with its PEP 685 normalization.
+#
+# An application with native C, C++, Objective-C and Objective-C++ sources, reached from NatPy through the cpp-glue
+# primitives (docs/04-compiler-internals/cpp-glue.md). `alpha` prints 41/100/1, `beta` (inherits alpha, one
+# backend, another define) 41/200/2; `gamma` (macOS only) adds the Objective-C sources, `msvc-objc` exists to be
+# refused on the MSVC toolchain.
+[project]
+name = "natpy-e2e-app"
+version = "0.1.0"
+description = "Project mode end-to-end fixture: an application with native sources"
+
+[project.optional-dependencies]
+"@HOST_EXTRA@" = []
+
+[tool.natpy]
+main = "app_main"
+target = "@HOST_TARGET@"
+default-variant = "alpha"
+sources = ["native/glue_c.c", "native/glue_cpp.cpp"]
+include-dirs = ["native/include"]
+
+[tool.natpy.ci]
+default-label = "e2e-label"
+
+[tool.natpy.variants.alpha]
+defines = { NATPY_E2E_VARIANT = 1 }
+
+[tool.natpy.variants.beta]
+inherits = "alpha"
+backends = ["no_gc"]
+defines = { NATPY_E2E_VARIANT = 2 }
+ci-label = "e2e-beta"
+
+[tool.natpy.variants.gamma]
+inherits = "alpha"
+defines = { NATPY_E2E_VARIANT = 3, NATPY_E2E_OBJC = 1 }
+sources = ["native/*.m", "native/*.mm"]
+objcflags = ["-fobjc-arc"]
+ldflags = ["-framework", "Foundation"]
+
+[tool.natpy.variants.msvc-objc]
+inherits = "alpha"
+sources = ["native/glue_objc.m"]
+
+# File groups (project-config.md, "File groups"): the C source is compiled at -O3 with an extra define, the glue
+# module for size; everything else keeps the build's own settings. Prints what `alpha` prints.
+[tool.natpy.variants.delta]
+inherits = "alpha"
+
+[[tool.natpy.variants.delta.file-groups]]
+globs = ["native/glue_c.c"]
+optimize = 3
+flags = ["-DNATPY_E2E_GROUPED=1"]
+
+[[tool.natpy.variants.delta.file-groups]]
+globs = ["src/app_glue.py"]
+optimize = "s"

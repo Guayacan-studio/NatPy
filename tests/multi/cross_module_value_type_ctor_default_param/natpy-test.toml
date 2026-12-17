@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "app"
+source-paths = ["."]
+summary = "a constructor parameter default that is a CALL to another module's @value_type constructor (Point2D(0.25, 0.25)) must be fully qualified in the generated header, same as the parameter's own type -- previously emitted the bare unqualified callee name, which only resolves inside the callee's own defining module's namespace, and failed to compile ('use of undeclared identifier') when rendered into a different module's header"
+exercises = ["01-type-system/value-vs-reference.md", "modules.md"]

@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "a generic class sitting mid-chain in an all-compiled virtual-base hierarchy declares its own __vbase_arg_* helpers (spliced into its header, since a template's members must be fully defined in-class) so a concrete subclass in ANOTHER module can call them -- regression for a real game's KeyFrameAnimationBase[TVal] (AnimationValueBase -> ClockNode -> GameNode2D chain): the helper used to be silently skipped for a generic owner, and once declared, the call site needs the owner's own concrete template argument (`GenericMiddle<double>::`, not the incomplete bare `GenericMiddle::`)."
+exercises = ["01-type-system/classes-inheritance.md", "01-type-system/generics.md"]

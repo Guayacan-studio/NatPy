@@ -1,0 +1,7 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "a project's own `math.py` shadows the stdlib's, and the loop analyses that trust the stdlib's numeric functions to run no user code (refcount-elision.md Phases 3b-3c) know it by origin, not by the module name: a loop calling this `math.sqrt` -- which grows the list being indexed -- and `math.floor` on a class keep the checked lowering and see the list grow as in CPython"
+exercises = ["05-stdlib/module-resolution.md", "04-compiler-internals/refcount-elision.md"]
+expect-stdout = ["14.0 30003", "3"]

@@ -1,0 +1,82 @@
+// cpp_text_test.cpp -- unit tests of src/codegen/cpp_text.{h,cpp}: blanking comments and literals, and which lambdas
+// of a rendered expression lose their capture-default.
+//
+// Registered directly as its own SCons-built/run executable (builder/scons_main.py, test_cpp), like the other unit
+// tests; tests/cases/module_init_comprehension_captures.py covers real emitted code.
+
+#include <string>
+
+#include "../../src/codegen/cpp_text.h"
+#include "test_check.h"
+
+using natpy::codegen::blank_comments_and_literals;
+using natpy::codegen::strip_capture_default;
+
+namespace {
+
+void test_blanking() {
+    NATPY_CHECK_EQ(blank_comments_and_literals("f(\"{[\") + 'x'"), std::string("f(\"  \") + ' '"));
+    NATPY_CHECK_EQ(blank_comments_and_literals("a /* { */ b // }\nc"), std::string("a         b     \nc"));
+    NATPY_CHECK_EQ(blank_comments_and_literals("R\"d(\")d\" + 1"), std::string("R\"     \" + 1"));
+    // A digit separator opens no literal; an encoding prefix does.
+    NATPY_CHECK_EQ(blank_comments_and_literals("1'000 + u8'{'"), std::string("1'000 + u8' '"));
+    NATPY_CHECK_EQ(blank_comments_and_literals("\"a\\\"{\" + b"), std::string("\"    \" + b"));
+}
+
+void test_outermost_lambdas_lose_the_default() {
+    NATPY_CHECK_EQ(strip_capture_default("[&] { return 1; }()"), std::string("[] { return 1; }()"));
+    NATPY_CHECK_EQ(strip_capture_default("[=](auto n) { return n; }"), std::string("[](auto n) { return n; }"));
+    NATPY_CHECK_EQ(strip_capture_default("[&] { return 1; }() + [ & ] { return 2; }()"),
+                   std::string("[] { return 1; }() + [] { return 2; }()"));
+    // A `functools.partial` closure keeps its init-captures.
+    NATPY_CHECK_EQ(strip_capture_default("[=, __p0 = f(1)](auto p) { return g(__p0, p); }"),
+                   std::string("[__p0 = f(1)](auto p) { return g(__p0, p); }"));
+    // An explicit by-reference capture is not a capture-default.
+    NATPY_CHECK_EQ(strip_capture_default("[&x] { return x; }()"), std::string("[&x] { return x; }()"));
+}
+
+void test_nested_lambdas_keep_the_default() {
+    NATPY_CHECK_EQ(
+        strip_capture_default("f([&] { for (int i = 0; i < 3; ++i) g([&]() -> auto { return i; }()); return 0; }())"),
+        std::string("f([] { for (int i = 0; i < 3; ++i) g([&]() -> auto { return i; }()); return 0; }())"));
+    NATPY_CHECK_EQ(strip_capture_default("[=](auto n) { return [&] { return [=] { return n; }(); }(); }"),
+                   std::string("[](auto n) { return [&] { return [=] { return n; }(); }(); }"));
+    // An init-capture's initializer is evaluated outside the lambda, so a lambda in it loses its default too; the
+    // braces of a braced initializer there do not open the body.
+    NATPY_CHECK_EQ(strip_capture_default("[=, a = h([&] { return [&] { return 1; }(); }())](auto p) { return [&] { "
+                                         "return p + a; }(); }"),
+                   std::string("[a = h([] { return [&] { return 1; }(); }())](auto p) { return [&] { return p + a; "
+                               "}(); }"));
+    NATPY_CHECK_EQ(strip_capture_default("[x = T{1}](auto p) { return [&] { return p; }(); }"),
+                   std::string("[x = T{1}](auto p) { return [&] { return p; }(); }"));
+    // Braces that open no lambda body (a block, an array initializer) do not end the enclosing body.
+    NATPY_CHECK_EQ(strip_capture_default("[]() -> R { static const uint8_t d[] = {1, 2}; { } return [&] { return "
+                                         "d[0]; }(); }()"),
+                   std::string("[]() -> R { static const uint8_t d[] = {1, 2}; { } return [&] { return d[0]; }(); }()"));
+}
+
+void test_brackets_that_open_no_lambda() {
+    NATPY_CHECK_EQ(strip_capture_default("a[0] + b()[1] + c.operator[](2) + \"s\"[0]"),
+                   std::string("a[0] + b()[1] + c.operator[](2) + \"s\"[0]"));
+    NATPY_CHECK_EQ(strip_capture_default("x > [&] { return 1; }()"), std::string("x > [] { return 1; }()"));
+}
+
+void test_literals_and_comments_are_not_code() {
+    NATPY_CHECK_EQ(strip_capture_default("s(\"[&] {\") + [&] { return '}'; }()"),
+                   std::string("s(\"[&] {\") + [] { return '}'; }()"));
+    NATPY_CHECK_EQ(strip_capture_default("R\"d(}[&]{)d\" + [&] { return 1'000; }() + [&] { return 2; }()"),
+                   std::string("R\"d(}[&]{)d\" + [] { return 1'000; }() + [] { return 2; }()"));
+    NATPY_CHECK_EQ(strip_capture_default("/* { [&] */ [&] { // it's }\n return [&] { return 0; }(); }()"),
+                   std::string("/* { [&] */ [] { // it's }\n return [&] { return 0; }(); }()"));
+}
+
+}  // namespace
+
+int main() {
+    test_blanking();
+    test_outermost_lambdas_lose_the_default();
+    test_nested_lambdas_keep_the_default();
+    test_brackets_that_open_no_lambda();
+    test_literals_and_comments_are_not_code();
+    return natpy::test::finish("cpp_text_test");
+}

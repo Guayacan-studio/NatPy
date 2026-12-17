@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "importing a symbol from a nested package (security.auth) by dotted path"
+exercises = ["modules.md", "architecture.md"]

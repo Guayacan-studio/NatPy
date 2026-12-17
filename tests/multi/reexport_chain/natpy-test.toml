@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "a symbol re-exported across two module hops (from m import S where S is declared elsewhere) resolves as class, function, module var, and type alias"
+exercises = ["modules.md"]

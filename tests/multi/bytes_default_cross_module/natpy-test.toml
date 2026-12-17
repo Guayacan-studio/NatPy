@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "a bytes default argument and a bytes dataclass-field default survive the interface round-trip: the consumer omits the argument and gets the producer's literal"
+exercises = ["02-runtime-library/collections.md", "04-compiler-internals/pipeline.md"]

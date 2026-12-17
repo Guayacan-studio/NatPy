@@ -1,0 +1,42 @@
+# Fixture driven by tests/harness/test_project_mode_e2e.py (checks 5-12, 15, 16), never by run_tests.py: this directory has
+# no natpy-test.toml. The script copies it to its work directory and replaces @HOST_TARGET@ with the target triple
+# natpy uses on the host.
+#
+# Library A of the chain consumer -> libb -> liba: a library with a native C source wrapped through cpp-glue and an
+# export flag. The flag is stored unexpanded in the bundle's manifest and expanded from the environment of whoever
+# links the bundle (NATPY_E2E_EXPORT_LDFLAG). It also exports compile settings -- a compiler flag, a define and an
+# include directory (NATPY_E2E_EXPORT_INC) -- which every consumer applies to its compiles (check 22). It also publishes
+# a target recipe in its umbrella wheel (check 24): `e2e-host`, built on a private helper that is only flattened into it.
+# Its docs and assets ship in the umbrella wheel, its variant's own docs in the payload wheel (checks 5, 6, 12).
+[project]
+name = "natpy-e2e-liba"
+version = "1.0.0"
+description = "Project mode end-to-end fixture: library A, a library with a native C source"
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "NatPy E2E", email = "e2e@example.org" }]
+
+[tool.natpy]
+emit = "library"
+lib-name = "e2e_a"                # short on purpose: an installed bundle's archive path must stay under 260 characters
+target = "@HOST_TARGET@"
+sources = ["native/liba_native.c"]
+include-dirs = ["native/include"]
+export-ldflags = ["${NATPY_E2E_EXPORT_LDFLAG}"]
+export-ccflags = ["-DE2E_EXPORTED_CCFLAG=5"]
+export-defines = { E2E_EXPORTED_DEFINE = 7 }
+export-include-dirs = ["${NATPY_E2E_EXPORT_INC}"]
+docs = ["docs/**/*.md", { from = "docs/img", include = "*.png", to = "img" }]
+assets = [{ from = "assets", include = "**", exclude = ["**/*.tmp"] }]
+
+[tool.natpy.variants.native]
+docs = ["platform/*.md"]
+
+[tool.natpy.recipes.e2e-helper]
+publish = false
+defines = { E2E_RECIPE_HELPER = 5 }
+
+[tool.natpy.recipes.e2e-host]
+inherits = "e2e-helper"
+target = "@HOST_TARGET@"
+defines = { E2E_RECIPE = "${NATPY_E2E_RECIPE_VALUE:-11}" }

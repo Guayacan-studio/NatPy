@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "noexcept facts and the getter contract across modules: an imported nothrow function, an imported raising one, a getter override of an imported noexcept getter, an imported final class, a dataclass constructed with its imported defaults"
+exercises = ["noexcept-inference.md", "classes-inheritance.md"]

@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "app"
+source-paths = ["."]
+summary = "a class with no own __init__ (IFocusManager-shaped) sits between two virtual-inheritance-relevant classes across modules -- direct instantiation with real args must reach every virtual ancestor, and a real subclass's bare super().__init__() must still reach the deepest one at its own defaults"
+exercises = ["classes-inheritance.md"]

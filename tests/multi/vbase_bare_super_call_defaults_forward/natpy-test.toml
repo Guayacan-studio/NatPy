@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "app"
+source-paths = ["."]
+summary = "a bare super().__init__() two hops up a virtual-base chain leaves the intermediate class's own params at ITS declared defaults, which the intermediate class's own super().__init__() call then correctly forwards to the virtual grandparent"
+exercises = ["classes-inheritance.md", "functions-and-calls.md"]

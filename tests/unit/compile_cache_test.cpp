@@ -1,0 +1,169 @@
+// compile_cache_test.cpp -- unit tests of src/driver/compile_cache.{h,cpp}: the portable form of paths (out_dir and
+// bundle versions abstracted away, and mapped back in another build), and the store's variants, objects and atomic
+// writes.
+//
+// Registered directly as its own SCons-built/run executable (builder/scons_main.py, test_cpp), like the other unit
+// tests; tests/harness/test_incremental_e2e.py covers whole builds through the cache.
+
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "../../src/driver/compile_cache.h"
+#include "../../src/driver/incremental.h"
+#include "test_check.h"
+
+namespace fs = std::filesystem;
+namespace cache = natpy::driver::compile_cache;
+
+namespace {
+
+class TempDir {
+public:
+    TempDir() {
+        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        path_ = fs::temp_directory_path() / ("natpy-compile-cache-test-" + std::to_string(stamp));
+        fs::create_directories(path_);
+    }
+    ~TempDir() {
+        std::error_code ec;
+        fs::remove_all(path_, ec);
+    }
+    const fs::path& path() const { return path_; }
+
+private:
+    fs::path path_;
+};
+
+void write(const fs::path& path, const std::string& text) {
+    fs::create_directories(path.parent_path());
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out << text;
+}
+
+std::string read(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    std::ostringstream text;
+    text << in.rdbuf();
+    return text.str();
+}
+
+void test_strip_bundle_versions() {
+    NATPY_CHECK_EQ(cache::strip_bundle_versions("/b/natpy_stdlib-1.24.0+o0.natpylib/include/x.h"),
+                   "/b/natpy_stdlib+o0.natpylib/include/x.h");
+    // A version holding `-` and `+` (git describe, a PEP 440 local version): split at the last `+`, the first `-`.
+    NATPY_CHECK_EQ(cache::strip_bundle_versions("-I/b/natpy_stdlib-v1.23.0-3-g4f45b396-dirty+o0-shared.natpylib/include"),
+                   "-I/b/natpy_stdlib+o0-shared.natpylib/include");
+    NATPY_CHECK_EQ(cache::strip_bundle_versions("C:\\b\\lib-1.1.post88+geb61997+os-lto.natpylib\\include\\a.h"),
+                   "C:\\b\\lib+os-lto.natpylib\\include\\a.h");
+    // Two bundles in one argument, and text without one.
+    NATPY_CHECK_EQ(cache::strip_bundle_versions("a-1+o0.natpylib:b-2+o0.natpylib"), "a+o0.natpylib:b+o0.natpylib");
+    NATPY_CHECK_EQ(cache::strip_bundle_versions("-O0"), "-O0");
+}
+
+void test_path_map() {
+    const std::string bundle_v1 = "/ws/stdlib/bundles/natpy_stdlib-1.0+o0.natpylib";
+    const std::string bundle_v2 = "/ws2/venv/lib/natpy/bundles/natpy_stdlib-2.0+o0.natpylib";
+    const cache::PathMap first({{"out", "/ws/test-work/emit-a-gc"}, {"rt", "/ws/runtime/include"}},
+                               {"/ws/runtime/include", bundle_v1 + "/include"}, true);
+    // Another checkout: its own runtime directory.
+    const cache::PathMap second({{"out", "/ws2/test-work/emit-b-gc"}, {"rt", "/ws2/runtime/include"}},
+                                {"/ws2/runtime/include", bundle_v2 + "/include"}, true);
+
+    // The out_dir, the runtime and the bundle (its version and where it is installed) disappear; the rest is kept.
+    const std::string header = first.key(bundle_v1 + "/include/builtins/__init__.h");
+    NATPY_CHECK_EQ(header, "{natpy_stdlib+o0.natpylib}/include/builtins/__init__.h");
+    NATPY_CHECK_EQ(first.key("-I" + bundle_v1 + "/include"), "-I{natpy_stdlib+o0.natpylib}/include");
+    NATPY_CHECK_EQ(first.key("/ws/test-work/emit-a-gc/m/__init__.cpp"), "{out}/m/__init__.cpp");
+    NATPY_CHECK_EQ(first.key("-I/ws/test-work/emit-a-gc"), "-I{out}");
+    NATPY_CHECK_EQ(first.key("/ws/test-work/emit-a-gc-other/x.h"), "/ws/test-work/emit-a-gc-other/x.h");
+    NATPY_CHECK_EQ(first.key("/ws/runtime/include/natpy_rt/natpy.h"), "{rt}/natpy_rt/natpy.h");
+    NATPY_CHECK_EQ(first.key("-I/ws/runtime/include"), "-I{rt}");
+    NATPY_CHECK_EQ(first.key("/usr/include/stdio.h"), "/usr/include/stdio.h");
+
+    // Another build maps them back to its own out_dir and its own version of the bundle.
+    NATPY_CHECK(second.local(header) == std::optional<std::string>(bundle_v2 + "/include/builtins/__init__.h"));
+    NATPY_CHECK(second.local("{out}/m/__init__.cpp") ==
+                std::optional<std::string>("/ws2/test-work/emit-b-gc/m/__init__.cpp"));
+    NATPY_CHECK(second.local("{rt}/natpy_rt/natpy.h") == std::optional<std::string>("/ws2/runtime/include/natpy_rt/natpy.h"));
+    NATPY_CHECK(second.local("/usr/include/stdio.h") == std::optional<std::string>("/usr/include/stdio.h"));
+    // A bundle the build does not search has no path in it.
+    NATPY_CHECK(!second.local("{other+o0.natpylib}/include/o.h").has_value());
+    NATPY_CHECK(!second.local("/ws/elsewhere/other+o0.natpylib/include/o.h").has_value());
+
+    // With debug information the objects record their paths, so nothing is rewritten.
+    const cache::PathMap exact({{"out", "/ws/test-work/emit-a-gc"}}, {bundle_v1 + "/include"}, false);
+    NATPY_CHECK_EQ(exact.key(bundle_v1 + "/include/x.h"), bundle_v1 + "/include/x.h");
+    NATPY_CHECK_EQ(exact.key("/ws/test-work/emit-a-gc/m.cpp"), "/ws/test-work/emit-a-gc/m.cpp");
+}
+
+void test_store() {
+    TempDir dir;
+    const cache::Store store(dir.path() / "cache");
+    NATPY_CHECK(store.variants("k").empty());
+
+    write(dir.path() / "a.o", "object one");
+    const std::string one = *natpy::driver::incremental::hash_file(dir.path() / "a.o");
+    store.put("k", dir.path() / "a.o", {one, {{"{out}/a.cpp", "h1"}, {"/inc/a.h", "h2"}}});
+    std::vector<cache::Variant> variants = store.variants("k");
+    NATPY_REQUIRE(variants.size() == 1);
+    NATPY_CHECK_EQ(variants[0].object_hash, one);
+    NATPY_REQUIRE(variants[0].deps.size() == 2);
+    NATPY_CHECK_EQ(variants[0].deps[1].path, "/inc/a.h");
+    NATPY_CHECK_EQ(variants[0].deps[1].hash, "h2");
+
+    // A second variant of the same key goes first; recording the first again moves it back to the front, once.
+    write(dir.path() / "b.o", "object two");
+    const std::string two = *natpy::driver::incremental::hash_file(dir.path() / "b.o");
+    store.put("k", dir.path() / "b.o", {two, {{"{out}/a.cpp", "h1"}, {"/inc/a.h", "h3"}}});
+    store.put("k", dir.path() / "a.o", {one, {{"{out}/a.cpp", "h1"}, {"/inc/a.h", "h2"}}});
+    variants = store.variants("k");
+    NATPY_REQUIRE(variants.size() == 2);
+    NATPY_CHECK_EQ(variants[0].object_hash, one);
+    NATPY_CHECK_EQ(variants[1].object_hash, two);
+
+    // Variants beyond kMaxVariants are dropped, oldest first.
+    for (std::size_t i = 0; i < cache::kMaxVariants + 2; ++i) {
+        store.put("k", dir.path() / "a.o", {one, {{"/inc/a.h", "v" + std::to_string(i)}}});
+    }
+    NATPY_CHECK_EQ(store.variants("k").size(), cache::kMaxVariants);
+
+    // An object comes back with its bytes; a missing one, or one whose bytes are not the recorded ones, does not.
+    NATPY_CHECK(store.fetch_object(two, dir.path() / "out" / "b.o"));
+    NATPY_CHECK_EQ(read(dir.path() / "out" / "b.o"), "object two");
+    NATPY_CHECK(!store.fetch_object("00000000000000000000000000000000", dir.path() / "out" / "c.o"));
+    NATPY_CHECK(!fs::exists(dir.path() / "out" / "c.o"));
+    write(dir.path() / "cache" / ("v" + std::to_string(cache::kFormatVersion)) / "obj" / two.substr(0, 2) / two,
+          "damaged");
+    NATPY_CHECK(!store.fetch_object(two, dir.path() / "out" / "d.o"));
+
+    // An entry that is not of this format is no entry at all.
+    write(dir.path() / "cache" / ("v" + std::to_string(cache::kFormatVersion)) / "tu" / "zz" / "zzkey", "garbage\n");
+    NATPY_CHECK(store.variants("zzkey").empty());
+
+    // Nothing is left under a temporary name.
+    for (const auto& entry : fs::recursive_directory_iterator(dir.path())) {
+        NATPY_CHECK(entry.path().extension() != ".tmp");
+    }
+}
+
+void test_write_atomically() {
+    TempDir dir;
+    NATPY_CHECK(cache::write_atomically(dir.path() / "deep" / "file.txt", "one"));
+    NATPY_CHECK(cache::write_atomically(dir.path() / "deep" / "file.txt", "two"));
+    NATPY_CHECK_EQ(read(dir.path() / "deep" / "file.txt"), "two");
+    NATPY_CHECK(cache::temporary_beside(dir.path() / "x") != cache::temporary_beside(dir.path() / "x"));
+}
+
+}  // namespace
+
+int main() {
+    test_strip_bundle_versions();
+    test_path_map();
+    test_store();
+    test_write_atomically();
+    return natpy::test::finish("compile_cache_test");
+}

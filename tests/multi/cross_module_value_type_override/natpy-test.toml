@@ -1,0 +1,8 @@
+kind = "error"
+expect = "error"
+error-stage = "resolve"
+main = "consumer"
+source-paths = ["."]
+summary = "overriding a method of a @value_type class imported from another module is rejected, matching the own-module case"
+exercises = ["value-vs-reference.md", "modules.md"]
+expect-error = "override"

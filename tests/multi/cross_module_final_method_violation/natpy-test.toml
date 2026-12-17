@@ -1,0 +1,8 @@
+kind = "error"
+expect = "error"
+error-stage = "resolve"
+main = "consumer"
+source-paths = ["."]
+summary = "overriding a @final method of a class imported from another module is rejected, matching the own-module case"
+exercises = ["classes-inheritance.md", "modules.md"]
+expect-error = "final"

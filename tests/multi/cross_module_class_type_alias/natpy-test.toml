@@ -1,0 +1,6 @@
+kind = "native-only"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "a class-body PEP-695 `type X = <value>` alias (`class GridBase: type AP = _GridAP`) read via `cls.AP.member` inside its own @classmethod and via `GridBase.AP.member` across a module boundary -- native-only, see tests/cases/class_body_type_alias.py's own comment for why (real CPython's `type X = ...` is a TypeAliasType wrapper, not the aliased class itself)"
+exercises = ["type-aliases.md", "modules.md", "classes-inheritance.md", "value-vs-reference.md"]

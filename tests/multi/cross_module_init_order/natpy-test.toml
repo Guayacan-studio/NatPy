@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "a module-level Final initializer calling into another module's classmethod, which reads that module's own Final constant -- modules.md §6.4's cross-module static-init-order repro"
+exercises = ["modules.md"]

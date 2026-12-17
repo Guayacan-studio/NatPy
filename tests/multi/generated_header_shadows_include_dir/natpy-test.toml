@@ -1,0 +1,9 @@
+kind = "error"
+expect = "build"
+error-stage = "build"
+main = "main"
+source-paths = ["."]
+include-dirs = ["native"]
+summary = "a module's generated header at the same include path as a hand-written header in an --include-dir is reported, instead of silently shadowing it"
+exercises = ["04-compiler-internals/cli.md", "driver.cpp's report_generated_header_collisions"]
+expect-error = "the header generated for module 'render.engine_shaders' ('render/engine_shaders.h') has the same include path as"

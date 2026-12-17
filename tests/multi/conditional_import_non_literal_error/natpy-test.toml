@@ -1,0 +1,8 @@
+kind = "error"
+expect = "error"
+error-stage = "graph"
+main = "main"
+source-paths = ["."]
+summary = "a conditional import condition may only read Final constants bound to a direct int/bool literal"
+exercises = ["modules.md"]
+expect-error = "'config.LEVEL' cannot be used in a conditional import condition"

@@ -1,0 +1,7 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "a type alias reached through its module (`import geo` / `import geo as g`, then `geo.Tri`, `g.Names`, `geo.Box[int]`) is the same substitution `from geo import Tri` gives: a tuple of @value_types, a scalar, a list and a generic alias, in locals, parameters, returns, fields, containers, dict keys and nullable slots"
+exercises = ["03-semantics/type-aliases.md", "03-semantics/modules.md"]
+expect-stdout = ["(V(x=0.0, y=0.0), V(x=1.0, y=1.0)) V(x=1.5, y=1.5)", "V(x=0.0, y=1.0) 5", "None", "(V(x=3.0, y=3.0), V(x=4.0, y=4.0)) (V(x=0.0, y=0.0), V(x=1.0, y=1.0)) None", "V(x=1.0, y=0.0) ['a']", "[1, 2] 2"]

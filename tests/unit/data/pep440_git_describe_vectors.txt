@@ -1,0 +1,80 @@
+# Vectors for the mapping from `git describe --tags [--dirty]` output to a PEP 440 version.
+#
+# Shared by the two implementations of the mapping, which must agree on every line:
+#   - src/package/pep.cpp, version_from_git_describe (tested by tests/unit/package_test.cpp)
+#   - builder/wheel_support.py
+#
+# Format: one vector per line, `<git describe output><TAB><PEP 440 version>`. Blank lines and lines starting with
+# `#` are ignored. Every vector here maps successfully; inputs that must be rejected (a tag that is not a PEP 440
+# version, an empty string) are tested by each implementation on its own.
+#
+# The mapping, in order:
+#   1. A trailing `-dirty` is removed; it adds the local segment `dirty` (always the last one).
+#   2. `unknown` (the build had no git metadata) gives `0+unknown`.
+#   3. A bare abbreviated commit hash gives `0+g<hash>`. The whole text is 7 to 40 lowercase hexadecimal digits.
+#      This is tested before the tag rules, so a hash made only of decimal digits is not read as a version number.
+#   4. `<tag>-<N>-g<hash>` is split from the right (N in decimal, hash in lowercase hexadecimal); the tag may itself
+#      contain `-`. Without that suffix the whole text is the tag.
+#   5. The tag loses one leading `v` or `V` and must be a PEP 440 version, which is written in canonical form
+#      (`V1.0.0-RC1` is `1.0.0rc1`, `v01.002` is `1.2`). A tag that is not one is an error, except a text of 4 to 40
+#      hexadecimal digits without the suffix, which is a short bare hash and gives `0+g<text>`.
+#   6. N = 0, or no suffix, leaves the tag as it is. N > 0 on a tag without a post or dev segment appends `.post<N>`
+#      and the local segment `g<hash>`; on a tag that has a post or dev segment it appends the local segments
+#      `d<N>` and `g<hash>`. Local segments are joined with `.` after any local segment the tag already has.
+
+# The vectors of the specification.
+v1.1	1.1
+v1.1-dirty	1.1+dirty
+v1.1-88-geb61997	1.1.post88+geb61997
+v1.1-88-geb61997-dirty	1.1.post88+geb61997.dirty
+v1.2.0rc1-3-gabc1234	1.2.0rc1.post3+gabc1234
+v1.2.0.post1-2-gabc1234	1.2.0.post1+d2.gabc1234
+V1.0.0-RC1	1.0.0rc1
+
+# Exact tags, with and without the `v`, and canonical rewriting of the tag.
+1.0	1.0
+v1.0.0	1.0.0
+v01.002	1.2
+V2.0	2.0
+v1!2.0	1!2.0
+v1.0-rc1	1.0rc1
+v1.0.0-alpha.1	1.0.0a1
+
+# `git describe --long` at an exact tag: a commit count of zero adds nothing.
+v1.0-0-gabc1234	1.0
+v1.0-0-gabc1234-dirty	1.0+dirty
+
+# Commits after a final or pre-release tag: `.post<N>` and the hash.
+v1.0-1-gabc1234	1.0.post1+gabc1234
+v10.20.30-100-g1a2b3c4d	10.20.30.post100+g1a2b3c4d
+v1!2.0-1-gabc1234	1!2.0.post1+gabc1234
+v1.0a1-1-gabcdef0-dirty	1.0a1.post1+gabcdef0.dirty
+v1.0-rc1-3-gabc1234	1.0rc1.post3+gabc1234
+V2.0-RC2-4-g0123abc	2.0rc2.post4+g0123abc
+v1.0-beta-7-g1234567	1.0b0.post7+g1234567
+v1.0.0-alpha.1-5-gabc1234	1.0.0a1.post5+gabc1234
+v2024.1-3-gabcdef12	2024.1.post3+gabcdef12
+v1.0-2-g0123456789abcdef0123456789abcdef01234567	1.0.post2+g0123456789abcdef0123456789abcdef01234567
+
+# Commits after a tag that already has a post or dev segment: local `d<N>` and `g<hash>`.
+v1.2.0.post1-2-gabc1234-dirty	1.2.0.post1+d2.gabc1234.dirty
+v1.0.dev1-5-gabc1234	1.0.dev1+d5.gabc1234
+v1.0.post2.dev3-4-gabc1234	1.0.post2.dev3+d4.gabc1234
+
+# A tag that already has a local segment keeps it first.
+v1.0+local-2-gabc1234	1.0.post2+local.gabc1234
+
+# No git metadata at build time.
+unknown	0+unknown
+unknown-dirty	0+unknown.dirty
+
+# No tag reachable (`git describe --always`): the bare abbreviated hash. A hash of 7 or more digits is a hash even
+# when it is all decimal digits; a short all-digit text stays a version.
+eb61997	0+geb61997
+eb61997-dirty	0+geb61997.dirty
+0123abc	0+g0123abc
+1234567	0+g1234567
+1234567-dirty	0+g1234567.dirty
+eb619970123456789abcdef0123456789abcdef0	0+geb619970123456789abcdef0123456789abcdef0
+abc1	0+gabc1
+1234	1234

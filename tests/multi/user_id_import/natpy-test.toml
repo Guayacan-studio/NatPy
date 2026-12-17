@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "a module-level id() imported with `from lib import id` (and called, passed as a value and used as a sort key) wins over the id() builtin, while the builtin stays available in a module that does not import one"
+exercises = ["05-stdlib/builtins.md", "03-semantics/modules.md"]

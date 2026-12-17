@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "overriding keyword-only methods of classes from another module (concrete, abstract and generic bases), called through base and derived references and super() with keywords"
+exercises = ["functions-and-calls.md", "classes-inheritance.md", "modules.md"]

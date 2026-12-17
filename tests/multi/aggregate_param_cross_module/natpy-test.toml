@@ -1,0 +1,7 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "fixed tuple and @value_type parameters are `const T&` across modules: a call into another module's function and method, an override in the importing module of a virtual method declared in the other one, and another module's global that the callee rebinds, which the caller passes as a copy; an imported alias of a tuple of @value_types (`Triangle`) annotating locals, fields, containers and nullable slots keeps its elements bare structs"
+exercises = ["01-type-system/value-vs-reference.md §4a", "03-semantics/type-aliases.md", "03-semantics/modules.md", "04-compiler-internals/library-bundles.md"]
+expect-stdout = ["5.0 16.0 4.0", "6.0 2.0 101.0 5.0", "4 (3, 4) 1"]

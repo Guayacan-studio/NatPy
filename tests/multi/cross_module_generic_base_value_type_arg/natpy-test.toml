@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "a concrete subclass's own base-class-list subscript, `Box[Vec2]`, naming a `@value_type` dataclass must render bare (`Box<Vec2>`), not boxed (`Box<Ref<Vec2>>`) -- regression for a real game's `KeyFrameAnimationVector2(KeyFrameAnimationBase[Vector2F])`: emit_header.cpp's base_class_cpp_name rendered a base's own generic-argument suffix with no AnnotationContext, so a nested value-type dataclass argument defaulted to Reference and instantiated a DIFFERENT (wrong) template specialization than the rest of the class's own body resolved via the AST-based path."
+exercises = ["01-type-system/generics.md", "01-type-system/value-vs-reference.md"]

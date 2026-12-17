@@ -1,0 +1,8 @@
+kind = "error"
+expect = "error"
+error-stage = "resolve"
+main = "main"
+source-paths = ["."]
+summary = "instantiating an imported constrained generic class with a type outside its set is rejected, naming the set"
+exercises = ["generics.md"]
+expect-error = "type argument 'str' is not a member of the constraint set of type parameter 'TVal' of 'KeyFrames' -- must be one of (float, Vec2)"

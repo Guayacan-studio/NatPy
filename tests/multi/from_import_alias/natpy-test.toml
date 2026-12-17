@@ -1,0 +1,7 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "from-import aliasing and two same-named types from different modules"
+exercises = ["modules.md"]
+expect-stdout = ["True"]

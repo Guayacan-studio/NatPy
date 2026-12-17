@@ -1,0 +1,800 @@
+# The NatPy standard library as a NatPy library project of its own.
+#
+# `natpy --project runtime/python/natpy_stdlib --variant <name> --emit wheel` compiles the stdlib for one
+# target and flavor (both memory-model backends) and packs it as the payload wheel
+# `natpy-stdlib-<target>-<flavor>`; `--emit umbrella-wheel` writes the metadata-only `natpy-stdlib` wheel whose
+# extras select the targets and which also carries the target recipes below. `scons stdlib_wheels` and
+# `scons stdlib_umbrella_wheel` run exactly that for the toolchain of the build (builder/BUILDER.md); the release
+# pipeline publishes the results on a version tag.
+# Layouts and naming: docs/04-compiler-internals/wheel-distribution.md (section 9).
+#
+# Target recipes. What is true of a target whatever the program is -- the toolchain, the SDK environment, the defines and
+# flags a platform needs -- is a recipe (docs/04-compiler-internals/project-config.md sections 4.9 and 12). The variants
+# below build the stdlib on these recipes, and the recipes without `publish = false` are the ones every project can use
+# with `recipe = "natpy-stdlib:<name>"`: the stdlib payloads and the programs that link them are therefore built with
+# exactly the same settings. A recipe carries no flavor (that is the variant's `optimize`/`lto`) and no files, and reads the
+# SDK from an environment variable the consumer defines: `GXDKLatest` (Xbox; the GDK installer sets it, with a trailing
+# backslash), `IOS_SDK` and `IOS_SIMULATOR_SDK` (iOS; Xcode's default paths when unset).
+#
+# Variants are `<platform>-<flavor>`: the published flavors are o0, o3-lto, os (optimize for size) and os-lto,
+# never with `-g`. Every other flavor of a platform inherits its `-o0` sibling and changes only `optimize` and
+# `lto` (`optimize = "s"` is a string: a TOML integer stops at 3). The Xbox consoles are compiled by clang-cl, whose
+# ThinLTO archives are compact bitcode that any lld-link of the same LLVM major version links (compat.toolchain_major).
+# The MSVC templates (windows-msvc, xbox-one-msvc, xbox-series-msvc) are not published and declare only o0 and os: an
+# MSVC LTO archive holds `/GL` objects, the compiler's whole intermediate form (several times the native code, gigabytes
+# for a game), which only the exact MSVC toolset that built them can link.
+
+[project]
+name = "natpy-stdlib"
+dynamic = ["version"]                    # the version is the compiler's own (`version-source = "compiler"`)
+description = "The NatPy standard library as precompiled .natpylib bundles, one wheel per target and flavor"
+license = "MIT"
+urls = { Repository = "https://github.com/guayacan-studio/natpy" }
+
+[tool.uv]
+package = false                          # configuration and sources, not an installable Python package
+
+# -----------------------------------------------------------------------------------------------
+# The base recipe.
+# -----------------------------------------------------------------------------------------------
+[tool.natpy]
+emit = "library"
+lib-name = "natpy_stdlib"                # the bundle name (underscore), as the stdlib bundle has always been named
+version-source = "compiler"              # released together with the natpy that builds it
+no-stdlib = true                         # the stdlib is the root of the bundle chain
+source-paths = ["."]                     # this directory is the module root ...
+inputs = ["."]                           # ... and every module below it is compiled
+debug = false                            # published payloads carry no -g
+sources = ["../../../third_party/miniz/miniz.c"]       # backs the zlib module; archived into the bundle
+include-dirs = ["../../../third_party/miniz"]
+out-dir = "../../../build/natpy-stdlib"
+wheel-dir = "../../../dist/natpy-stdlib"
+
+# ===============================================================================================
+# Target recipes
+# ===============================================================================================
+
+# Windows with LLVM-mingw (the compiler is autodetected, or passed with --cxx/--ar by `scons stdlib_wheels`).
+[tool.natpy.recipes.windows-gnu]
+target = "windows-x86_64-gnu"
+
+# macOS: one universal (arm64 + x86_64) archive per flavor. The deployment target matches the one of
+# the compiler wheel (`macosx_13_0_universal2`).
+[tool.natpy.recipes.macos]
+target = "macos-universal"
+ccflags = ["-arch", "x86_64", "-arch", "arm64", "-mmacosx-version-min=13.3"]
+
+# iOS (arm64): built on the macOS agent against the iPhoneOS and iPhoneSimulator SDKs of Xcode. `scons stdlib_wheels` fills
+# `IOS_SDK` and `IOS_SIMULATOR_SDK` from `xcrun --sdk <sdk> --show-sdk-path`; the default path below is for a hand-run
+# `natpy --project` on a machine whose Xcode is at /Applications/Xcode.app. The deployment target matches the macOS floor
+# (16.3 carries the floating-point `std::to_chars` the runtime headers use). The simulator is Apple silicon only. These
+# recipes deliberately do not build on `macos`, whose `-arch`/`-mmacosx-version-min` flags would be appended.
+[tool.natpy.recipes.ios-arm64]
+target = "ios-arm64"
+ccflags = [
+    "-target", "arm64-apple-ios16.3",
+    "-isysroot", "${IOS_SDK:-/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk}",
+]
+
+[tool.natpy.recipes.ios-simulator-arm64]
+target = "ios-simulator-arm64"
+ccflags = [
+    "-target", "arm64-apple-ios16.3-simulator",
+    "-isysroot", "${IOS_SIMULATOR_SDK:-/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator.sdk}",
+]
+
+# Windows with clang-cl: Visual Studio's own Clang for the MSVC ABI (`clang++ --target=x86_64-pc-windows-msvc`, lld-link,
+# llvm-ar), with the MSVC STL and the /MD CRT. Like LLVM-mingw it needs no Visual Studio environment: the compiler is the
+# one of the Visual Studio installation with the "C++ Clang Compiler for Windows" component, whose driver finds the MSVC
+# libraries and the Windows SDK itself (docs/04-compiler-internals/cli.md `--windows-toolchain`). Not published: it is the
+# base of the Xbox recipes, and Windows desktop ships with LLVM-mingw (`windows-gnu`); a project that wants the MSVC ABI on
+# the desktop builds its own stdlib with it (`natpy --project runtime/python/natpy_stdlib --variant windows-clangcl-o0`).
+[tool.natpy.recipes.windows-clangcl]
+publish = false
+target = "windows-x86_64-clangcl"
+windows-toolchain = "clang-cl"
+
+# Xbox One and Xbox Series (GXDK), compiled by clang-cl: the stdlib compiled against the console's headers, so the Win32
+# surface it touches is the one the console partition (`WINAPI_FAMILY_GAMES`) really has. Like every clang-cl build it
+# needs no Visual Studio environment, only Visual Studio's "C++ Clang Compiler for Windows" component and the GDK. The
+# GXDK root comes from the `GXDKLatest` environment variable the GDK installer sets (a trailing backslash is part of the
+# value). `xbox-common` is the shared private base: the console libraries a program links with are its own to list, only
+# what any console program needs is exported (`export-ldflags` reaches consumers through the bundle manifest, not through
+# the recipe file). A console program is a GUI-subsystem executable with the C runtime's entry point, which the
+# `binary-ldflags` say: a program's link takes them, a shared library's (a `-shared` flavor) never does. Flags are
+# spelled for Clang's GNU-style driver (linker options through `-Wl,`, `-L`/`-l` for library directories and names);
+# `-march` names each console's CPU, so Clang also decides `vzeroupper` from it (Zen 2 wants it, Jaguar does not).
+[tool.natpy.recipes.xbox-common]
+publish = false
+inherits = "windows-clangcl"
+include-dirs = ["${GXDKLatest}gameKit/Include"]
+defines = { _USE_GDK = 1, _GAMING_XBOX = 1, WINAPI_FAMILY = "WINAPI_FAMILY_GAMES" }
+ccflags = ["-Wno-deprecated-declarations"]
+binary-ldflags = ["-Wl,/SUBSYSTEM:WINDOWS,/ENTRY:mainCRTStartup"]
+export-ldflags = [
+    "-Wl,/NODEFAULTLIB:advapi32", "-Wl,/NODEFAULTLIB:comctl32", "-Wl,/NODEFAULTLIB:comsupp", "-Wl,/NODEFAULTLIB:dbghelp",
+    "-Wl,/NODEFAULTLIB:gdi32", "-Wl,/NODEFAULTLIB:gdiplus", "-Wl,/NODEFAULTLIB:guardcfw", "-Wl,/NODEFAULTLIB:kernel32",
+    "-Wl,/NODEFAULTLIB:mmc", "-Wl,/NODEFAULTLIB:msimg32", "-Wl,/NODEFAULTLIB:msvcole", "-Wl,/NODEFAULTLIB:msvcoled",
+    "-Wl,/NODEFAULTLIB:mswsock", "-Wl,/NODEFAULTLIB:ntstrsafe", "-Wl,/NODEFAULTLIB:ole2", "-Wl,/NODEFAULTLIB:ole2autd",
+    "-Wl,/NODEFAULTLIB:ole2auto", "-Wl,/NODEFAULTLIB:ole2d", "-Wl,/NODEFAULTLIB:ole2ui", "-Wl,/NODEFAULTLIB:ole2uid",
+    "-Wl,/NODEFAULTLIB:ole32", "-Wl,/NODEFAULTLIB:oleacc", "-Wl,/NODEFAULTLIB:oleaut32", "-Wl,/NODEFAULTLIB:oledlg",
+    "-Wl,/NODEFAULTLIB:oledlgd", "-Wl,/NODEFAULTLIB:oldnames", "-Wl,/NODEFAULTLIB:runtimeobject", "-Wl,/NODEFAULTLIB:shell32",
+    "-Wl,/NODEFAULTLIB:shlwapi", "-Wl,/NODEFAULTLIB:strsafe", "-Wl,/NODEFAULTLIB:urlmon", "-Wl,/NODEFAULTLIB:user32",
+    "-Wl,/NODEFAULTLIB:userenv", "-Wl,/NODEFAULTLIB:wlmole", "-Wl,/NODEFAULTLIB:wlmoled", "-Wl,/NODEFAULTLIB:onecore",
+    "-L${GXDKLatest}gameKit/Lib/amd64",
+    "-lxgameplatform", "-lxmem", "-lAppnotify", "-luuid",
+]
+
+[tool.natpy.recipes.xbox-one]
+inherits = "xbox-common"
+target = "xbox-one"
+defines = { _GAMING_XBOX_XBOXONE = 1 }
+include-dirs = ["${GXDKLatest}gameKit/Include/XboxOne"]
+ccflags = ["-march=btver2"]
+export-ldflags = ["-L${GXDKLatest}gameKit/Lib/amd64/XboxOne"]
+
+[tool.natpy.recipes.xbox-series]
+inherits = "xbox-common"
+target = "xbox-series"
+defines = { _GAMING_XBOX_SCARLETT = 1 }
+include-dirs = ["${GXDKLatest}gameKit/Include/Scarlett"]
+ccflags = ["-march=znver2"]
+export-ldflags = ["-L${GXDKLatest}gameKit/Lib/amd64/Scarlett"]
+
+# The browser (WebAssembly through Emscripten). `em++` and `emar` are looked up on PATH, where an activated emsdk
+# puts them (`emsdk_env`); the build of this repository fetches its own (builder/emscripten_support.py). A page runs
+# one thread unless it is served with cross-origin isolation, so nothing here asks for pthreads and only the `no_gc`
+# backend is built: the collector of the `gc` backend runs on threads of its own. C++ exceptions are the native
+# WebAssembly ones, which every object of a link has to agree on: C and C++ sources of a consumer take the flag from
+# `ccflags`, and a library built outside natpy (CMake, a makefile) has to be compiled with it as well.
+[tool.natpy.recipes.web]
+target = "web-wasm32"
+cxx = "em++"
+ar = "emar"
+ccflags = ["-fwasm-exceptions"]
+ldflags = ["-fwasm-exceptions"]
+lto-cache = false                        # the LTO-cache link flag is spelled for the host, not the target
+section-gc = false                       # wasm-ld drops what nothing references by default and has no --icf
+
+# ===============================================================================================
+# Templates for the targets this repository cannot build: the SDK stays out of the repository and
+# is read from the environment (`${NAME}`) when a variant is built. `natpy --list-variants` never
+# expands them. `publish = false` keeps them out of the published extras and out of the recipes the
+# umbrella wheel carries: the owner of the SDK completes the recipe, sets `ci-label` of its variants
+# to an agent that has the SDK, builds one with
+# `natpy --project runtime/python/natpy_stdlib --variant <name> --emit wheel`, and publishes the
+# payload to a private registry (these targets are under NDA).
+# ===============================================================================================
+
+# Linux, one recipe per architecture natpy names a host triple for (x86_64, arm64): declared so the
+# extras are reserved, not published until a Linux agent exists.
+[tool.natpy.recipes.linux-x86_64]
+publish = false
+target = "linux-x86_64"
+
+[tool.natpy.recipes.linux-arm64]
+publish = false
+target = "linux-arm64"
+
+# PlayStation 4 (Clang-based Orbis SDK).
+# Fill in: SCE_ORBIS_SDK_DIR (the SDK root) and the SDK's real compiler and archiver names under
+# host_tools/bin, plus any --sysroot or -m/-march flags the SDK needs in `ccflags`.
+[tool.natpy.recipes.ps4]
+publish = false
+target = "ps4"
+cxx = "${SCE_ORBIS_SDK_DIR}/host_tools/bin/orbis-clang.exe"
+ar = "${SCE_ORBIS_SDK_DIR}/host_tools/bin/orbis-ar.exe"
+lto-cache = false                        # the LTO-cache link flag is spelled for the host, not the target
+
+# PlayStation 5 (Clang-based Prospero SDK).
+# Fill in: SCE_PROSPERO_SDK_DIR and, if the SDK needs them, `ccflags` such as ["--sysroot=..."].
+[tool.natpy.recipes.ps5]
+publish = false
+target = "ps5"
+cxx = "${SCE_PROSPERO_SDK_DIR}/host_tools/bin/prospero-clang.exe"
+ar = "${SCE_PROSPERO_SDK_DIR}/host_tools/bin/prospero-llvm-ar.exe"
+lto-cache = false
+
+# Windows, Xbox One and Xbox Series with native MSVC (`cl.exe`, `link.exe`, `lib.exe`). Not published: CI builds and
+# tests no MSVC flavor, and an MSVC LTO archive (`/GL` objects) links only with the toolset that built it. A team on MSVC
+# builds its own payloads from these recipes on an agent with Visual Studio (and the GDK for the consoles) and publishes
+# them to its own registry. `vcvars` imports the Visual Studio environment of the x64 tools.
+[tool.natpy.recipes.windows-msvc]
+publish = false
+target = "windows-x86_64-msvc"
+windows-toolchain = "msvc"
+vcvars = "x64"
+
+# Xbox One and Xbox Series with native MSVC: `xbox-common` and its children spelled for `cl.exe` and `link.exe`.
+[tool.natpy.recipes.xbox-msvc-common]
+publish = false
+inherits = "windows-msvc"
+include-dirs = ["${GXDKLatest}gameKit/Include"]
+defines = { _USE_GDK = 1, _GAMING_XBOX = 1, WINAPI_FAMILY = "WINAPI_FAMILY_GAMES" }
+ccflags = ["/wd4996", "/wd4551", "/favor:AMD64"]
+binary-ldflags = ["/SUBSYSTEM:WINDOWS", "/ENTRY:mainCRTStartup"]
+export-ldflags = [
+    "/NODEFAULTLIB:advapi32", "/NODEFAULTLIB:comctl32", "/NODEFAULTLIB:comsupp", "/NODEFAULTLIB:dbghelp",
+    "/NODEFAULTLIB:gdi32", "/NODEFAULTLIB:gdiplus", "/NODEFAULTLIB:guardcfw", "/NODEFAULTLIB:kernel32",
+    "/NODEFAULTLIB:mmc", "/NODEFAULTLIB:msimg32", "/NODEFAULTLIB:msvcole", "/NODEFAULTLIB:msvcoled",
+    "/NODEFAULTLIB:mswsock", "/NODEFAULTLIB:ntstrsafe", "/NODEFAULTLIB:ole2", "/NODEFAULTLIB:ole2autd",
+    "/NODEFAULTLIB:ole2auto", "/NODEFAULTLIB:ole2d", "/NODEFAULTLIB:ole2ui", "/NODEFAULTLIB:ole2uid",
+    "/NODEFAULTLIB:ole32", "/NODEFAULTLIB:oleacc", "/NODEFAULTLIB:oleaut32", "/NODEFAULTLIB:oledlg",
+    "/NODEFAULTLIB:oledlgd", "/NODEFAULTLIB:oldnames", "/NODEFAULTLIB:runtimeobject", "/NODEFAULTLIB:shell32",
+    "/NODEFAULTLIB:shlwapi", "/NODEFAULTLIB:strsafe", "/NODEFAULTLIB:urlmon", "/NODEFAULTLIB:user32",
+    "/NODEFAULTLIB:userenv", "/NODEFAULTLIB:wlmole", "/NODEFAULTLIB:wlmoled", "/NODEFAULTLIB:onecore",
+    "/LIBPATH:${GXDKLatest}gameKit/Lib/amd64",
+    "xgameplatform.lib", "xmem.lib", "Appnotify.lib", "uuid.lib",
+]
+
+[tool.natpy.recipes.xbox-one-msvc]
+publish = false
+inherits = "xbox-msvc-common"
+target = "xbox-one-msvc"
+defines = { _GAMING_XBOX_XBOXONE = 1 }
+include-dirs = ["${GXDKLatest}gameKit/Include/XboxOne"]
+ccflags = ["/arch:AVX", "/d2vzeroupper-"]
+export-ldflags = ["/LIBPATH:${GXDKLatest}gameKit/Lib/amd64/XboxOne", "/d2:-vzeroupper-"]
+
+[tool.natpy.recipes.xbox-series-msvc]
+publish = false
+inherits = "xbox-msvc-common"
+target = "xbox-series-msvc"
+defines = { _GAMING_XBOX_SCARLETT = 1 }
+include-dirs = ["${GXDKLatest}gameKit/Include/Scarlett"]
+ccflags = ["/arch:AVX2", "/d2vzeroupper"]
+export-ldflags = ["/LIBPATH:${GXDKLatest}gameKit/Lib/amd64/Scarlett", "/d2:-vzeroupper"]
+
+# Windows PC with the GDK (GRDK, MSVC cl.exe): a Windows title that uses the Game Development Kit, not a console
+# (`xbox-one` and `xbox-series` above are the consoles).
+# Fill in: GDK_ROOT (the PC GDK root whose headers build Windows GDK titles) and GDK_WINAPI_FAMILY.
+# `vcvars` supplies the Visual Studio environment; use `env-script` instead when the GDK ships its
+# own environment script.
+[tool.natpy.recipes.windows-gdk-x64]
+publish = false
+target = "windows-gdk-x64"
+windows-toolchain = "msvc"
+vcvars = "x64"
+include-dirs = ["${GDK_ROOT}/include"]
+defines = { WINAPI_FAMILY = "${GDK_WINAPI_FAMILY}" }
+
+# The same Windows GDK title built with clang-cl (no Visual Studio environment needed).
+[tool.natpy.recipes.windows-gdk-x64-clang]
+publish = false
+inherits = "windows-clangcl"
+target = "windows-gdk-x64-clang"
+include-dirs = ["${GDK_ROOT}/include"]
+defines = { WINAPI_FAMILY = "${GDK_WINAPI_FAMILY}" }
+
+# Android arm64-v8a (NDK).
+# Fill in: ANDROID_NDK_HOME (the NDK root) and, off Linux, NDK_HOST_TAG (`windows-x86_64`,
+# `darwin-x86_64`); on a Windows host the compiler wrapper is `aarch64-linux-android24-clang++.cmd`.
+# Raise the API level (24) to the one the consumers target.
+[tool.natpy.recipes.android-arm64-v8a]
+publish = false
+target = "android-arm64-v8a"
+cxx = "${NDK_BIN}/aarch64-linux-android24-clang++"
+ar = "${NDK_BIN}/llvm-ar"
+ccflags = ["-pthread"]                   # -pthread follows the machine running natpy, not the target
+lto-cache = false
+
+[tool.natpy.recipes.android-arm64-v8a.env]
+NDK_BIN = "${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/${NDK_HOST_TAG:-linux-x86_64}/bin"
+
+# ===============================================================================================
+# Variants: one per platform and flavor, built on the recipe of the platform.
+# ===============================================================================================
+
+# -----------------------------------------------------------------------------------------------
+# Windows with LLVM-mingw.
+# -----------------------------------------------------------------------------------------------
+[tool.natpy.variants.windows-gnu-o0]
+recipe = "windows-gnu"
+ci-label = "windows11"
+
+[tool.natpy.variants.windows-gnu-o3-lto]
+inherits = "windows-gnu-o0"
+optimize = 3
+lto = true
+
+[tool.natpy.variants.windows-gnu-os]
+inherits = "windows-gnu-o0"
+optimize = "s"
+
+[tool.natpy.variants.windows-gnu-os-lto]
+inherits = "windows-gnu-os"
+lto = true
+
+# -----------------------------------------------------------------------------------------------
+# Windows, Xbox One and Xbox Series with native MSVC: templates, not published (see the MSVC recipes).
+# -----------------------------------------------------------------------------------------------
+[tool.natpy.variants.windows-msvc-o0]
+recipe = "windows-msvc"
+ci-label = "windows11"
+publish = false
+
+[tool.natpy.variants.windows-msvc-os]
+inherits = "windows-msvc-o0"
+optimize = "s"
+
+[tool.natpy.variants.xbox-one-msvc-o0]
+recipe = "xbox-one-msvc"
+ci-label = "windows11"
+publish = false
+
+[tool.natpy.variants.xbox-one-msvc-os]
+inherits = "xbox-one-msvc-o0"
+optimize = "s"
+
+[tool.natpy.variants.xbox-series-msvc-o0]
+recipe = "xbox-series-msvc"
+ci-label = "windows11"
+publish = false
+
+[tool.natpy.variants.xbox-series-msvc-os]
+inherits = "xbox-series-msvc-o0"
+optimize = "s"
+
+# -----------------------------------------------------------------------------------------------
+# Xbox One and Xbox Series (built by the clang-cl leg, which has the GDK), and the unpublished Windows clang-cl
+# desktop they build on.
+# -----------------------------------------------------------------------------------------------
+[tool.natpy.variants.windows-clangcl-o0]
+recipe = "windows-clangcl"
+ci-label = "windows11"
+publish = false
+
+[tool.natpy.variants.windows-clangcl-o3-lto]
+inherits = "windows-clangcl-o0"
+optimize = 3
+lto = true
+
+[tool.natpy.variants.windows-clangcl-os]
+inherits = "windows-clangcl-o0"
+optimize = "s"
+
+[tool.natpy.variants.windows-clangcl-os-lto]
+inherits = "windows-clangcl-os"
+lto = true
+
+[tool.natpy.variants.xbox-one-o0]
+recipe = "xbox-one"
+ci-label = "windows11"
+
+[tool.natpy.variants.xbox-one-o3-lto]
+inherits = "xbox-one-o0"
+optimize = 3
+lto = true
+
+[tool.natpy.variants.xbox-one-os]
+inherits = "xbox-one-o0"
+optimize = "s"
+
+[tool.natpy.variants.xbox-one-os-lto]
+inherits = "xbox-one-os"
+lto = true
+
+[tool.natpy.variants.xbox-series-o0]
+recipe = "xbox-series"
+ci-label = "windows11"
+
+[tool.natpy.variants.xbox-series-o3-lto]
+inherits = "xbox-series-o0"
+optimize = 3
+lto = true
+
+[tool.natpy.variants.xbox-series-os]
+inherits = "xbox-series-o0"
+optimize = "s"
+
+[tool.natpy.variants.xbox-series-os-lto]
+inherits = "xbox-series-os"
+lto = true
+
+# -----------------------------------------------------------------------------------------------
+# macOS.
+# -----------------------------------------------------------------------------------------------
+[tool.natpy.variants.macos-o0]
+recipe = "macos"
+ci-label = "macos"
+
+[tool.natpy.variants.macos-o3-lto]
+inherits = "macos-o0"
+optimize = 3
+lto = true
+
+[tool.natpy.variants.macos-os]
+inherits = "macos-o0"
+optimize = "s"
+
+[tool.natpy.variants.macos-os-lto]
+inherits = "macos-os"
+lto = true
+
+# -----------------------------------------------------------------------------------------------
+# iOS (built by the macOS leg).
+# -----------------------------------------------------------------------------------------------
+[tool.natpy.variants.ios-arm64-o0]
+recipe = "ios-arm64"
+ci-label = "macos"
+
+[tool.natpy.variants.ios-arm64-o3-lto]
+inherits = "ios-arm64-o0"
+optimize = 3
+lto = true
+
+[tool.natpy.variants.ios-arm64-os]
+inherits = "ios-arm64-o0"
+optimize = "s"
+
+[tool.natpy.variants.ios-arm64-os-lto]
+inherits = "ios-arm64-os"
+lto = true
+
+[tool.natpy.variants.ios-simulator-arm64-o0]
+recipe = "ios-simulator-arm64"
+ci-label = "macos"
+
+[tool.natpy.variants.ios-simulator-arm64-o3-lto]
+inherits = "ios-simulator-arm64-o0"
+optimize = 3
+lto = true
+
+[tool.natpy.variants.ios-simulator-arm64-os]
+inherits = "ios-simulator-arm64-o0"
+optimize = "s"
+
+[tool.natpy.variants.ios-simulator-arm64-os-lto]
+inherits = "ios-simulator-arm64-os"
+lto = true
+
+# -----------------------------------------------------------------------------------------------
+# The browser (built by the Windows LLVM-mingw leg with the Emscripten it fetches). `no_gc` only, and no shared
+# twins: a page loads one module.
+# -----------------------------------------------------------------------------------------------
+[tool.natpy.variants.web-o0]
+recipe = "web"
+ci-label = "windows11"
+backends = ["no_gc"]
+
+[tool.natpy.variants.web-o3-lto]
+inherits = "web-o0"
+optimize = 3
+lto = true
+
+[tool.natpy.variants.web-os]
+inherits = "web-o0"
+optimize = "s"
+
+[tool.natpy.variants.web-os-lto]
+inherits = "web-os"
+lto = true
+
+# -----------------------------------------------------------------------------------------------
+# Linux and the console templates: not published (their recipes are templates, see above).
+# -----------------------------------------------------------------------------------------------
+[tool.natpy.variants.linux-x86_64-o0]
+recipe = "linux-x86_64"
+publish = false
+
+[tool.natpy.variants.linux-x86_64-o3-lto]
+inherits = "linux-x86_64-o0"
+optimize = 3
+lto = true
+
+[tool.natpy.variants.linux-x86_64-os]
+inherits = "linux-x86_64-o0"
+optimize = "s"
+
+[tool.natpy.variants.linux-x86_64-os-lto]
+inherits = "linux-x86_64-os"
+lto = true
+
+[tool.natpy.variants.linux-arm64-o0]
+recipe = "linux-arm64"
+publish = false
+
+[tool.natpy.variants.linux-arm64-o3-lto]
+inherits = "linux-arm64-o0"
+optimize = 3
+lto = true
+
+[tool.natpy.variants.linux-arm64-os]
+inherits = "linux-arm64-o0"
+optimize = "s"
+
+[tool.natpy.variants.linux-arm64-os-lto]
+inherits = "linux-arm64-os"
+lto = true
+
+[tool.natpy.variants.ps4-o0]
+recipe = "ps4"
+publish = false
+
+[tool.natpy.variants.ps4-o3-lto]
+inherits = "ps4-o0"
+optimize = 3
+lto = true
+
+[tool.natpy.variants.ps4-os]
+inherits = "ps4-o0"
+optimize = "s"
+
+[tool.natpy.variants.ps4-os-lto]
+inherits = "ps4-os"
+lto = true
+
+[tool.natpy.variants.ps5-o0]
+recipe = "ps5"
+publish = false
+
+[tool.natpy.variants.ps5-o3-lto]
+inherits = "ps5-o0"
+optimize = 3
+lto = true
+
+[tool.natpy.variants.ps5-os]
+inherits = "ps5-o0"
+optimize = "s"
+
+[tool.natpy.variants.ps5-os-lto]
+inherits = "ps5-os"
+lto = true
+
+[tool.natpy.variants.windows-gdk-x64-o0]
+recipe = "windows-gdk-x64"
+publish = false
+
+[tool.natpy.variants.windows-gdk-x64-o3-lto]
+inherits = "windows-gdk-x64-o0"
+optimize = 3
+lto = true
+
+[tool.natpy.variants.windows-gdk-x64-os]
+inherits = "windows-gdk-x64-o0"
+optimize = "s"
+
+[tool.natpy.variants.windows-gdk-x64-os-lto]
+inherits = "windows-gdk-x64-os"
+lto = true
+
+
+[tool.natpy.variants.windows-gdk-x64-clang-o0]
+recipe = "windows-gdk-x64-clang"
+publish = false
+
+[tool.natpy.variants.windows-gdk-x64-clang-o3-lto]
+inherits = "windows-gdk-x64-clang-o0"
+optimize = 3
+lto = true
+
+[tool.natpy.variants.windows-gdk-x64-clang-os]
+inherits = "windows-gdk-x64-clang-o0"
+optimize = "s"
+
+[tool.natpy.variants.windows-gdk-x64-clang-os-lto]
+inherits = "windows-gdk-x64-clang-os"
+lto = true
+
+[tool.natpy.variants.android-arm64-v8a-o0]
+recipe = "android-arm64-v8a"
+publish = false
+
+[tool.natpy.variants.android-arm64-v8a-o3-lto]
+inherits = "android-arm64-v8a-o0"
+optimize = 3
+lto = true
+
+[tool.natpy.variants.android-arm64-v8a-os]
+inherits = "android-arm64-v8a-o0"
+optimize = "s"
+
+[tool.natpy.variants.android-arm64-v8a-os-lto]
+inherits = "android-arm64-v8a-os"
+lto = true
+
+# -----------------------------------------------------------------------------------------------
+# The shared twins (docs/04-compiler-internals/shared-libraries.md): each flavor again with `linkage = "shared"`, whose
+# flavor id and payload carry `-shared`; on iOS a shared library is a framework. The PlayStation, Switch and Android
+# templates have none (shared-libraries.md §5).
+# -----------------------------------------------------------------------------------------------
+[tool.natpy.variants.windows-gnu-o0-shared]
+inherits = "windows-gnu-o0"
+linkage = "shared"
+
+[tool.natpy.variants.windows-gnu-o3-lto-shared]
+inherits = "windows-gnu-o3-lto"
+linkage = "shared"
+
+[tool.natpy.variants.windows-gnu-os-shared]
+inherits = "windows-gnu-os"
+linkage = "shared"
+
+[tool.natpy.variants.windows-gnu-os-lto-shared]
+inherits = "windows-gnu-os-lto"
+linkage = "shared"
+
+[tool.natpy.variants.windows-msvc-o0-shared]
+inherits = "windows-msvc-o0"
+linkage = "shared"
+
+[tool.natpy.variants.windows-msvc-os-shared]
+inherits = "windows-msvc-os"
+linkage = "shared"
+
+[tool.natpy.variants.windows-clangcl-o0-shared]
+inherits = "windows-clangcl-o0"
+linkage = "shared"
+
+[tool.natpy.variants.windows-clangcl-o3-lto-shared]
+inherits = "windows-clangcl-o3-lto"
+linkage = "shared"
+
+[tool.natpy.variants.windows-clangcl-os-shared]
+inherits = "windows-clangcl-os"
+linkage = "shared"
+
+[tool.natpy.variants.windows-clangcl-os-lto-shared]
+inherits = "windows-clangcl-os-lto"
+linkage = "shared"
+
+[tool.natpy.variants.xbox-one-o0-shared]
+inherits = "xbox-one-o0"
+linkage = "shared"
+
+[tool.natpy.variants.xbox-one-o3-lto-shared]
+inherits = "xbox-one-o3-lto"
+linkage = "shared"
+
+[tool.natpy.variants.xbox-one-os-shared]
+inherits = "xbox-one-os"
+linkage = "shared"
+
+[tool.natpy.variants.xbox-one-os-lto-shared]
+inherits = "xbox-one-os-lto"
+linkage = "shared"
+
+[tool.natpy.variants.xbox-series-o0-shared]
+inherits = "xbox-series-o0"
+linkage = "shared"
+
+[tool.natpy.variants.xbox-series-o3-lto-shared]
+inherits = "xbox-series-o3-lto"
+linkage = "shared"
+
+[tool.natpy.variants.xbox-series-os-shared]
+inherits = "xbox-series-os"
+linkage = "shared"
+
+[tool.natpy.variants.xbox-series-os-lto-shared]
+inherits = "xbox-series-os-lto"
+linkage = "shared"
+
+[tool.natpy.variants.macos-o0-shared]
+inherits = "macos-o0"
+linkage = "shared"
+
+[tool.natpy.variants.macos-o3-lto-shared]
+inherits = "macos-o3-lto"
+linkage = "shared"
+
+[tool.natpy.variants.macos-os-shared]
+inherits = "macos-os"
+linkage = "shared"
+
+[tool.natpy.variants.macos-os-lto-shared]
+inherits = "macos-os-lto"
+linkage = "shared"
+
+[tool.natpy.variants.linux-x86_64-o0-shared]
+inherits = "linux-x86_64-o0"
+linkage = "shared"
+
+[tool.natpy.variants.linux-x86_64-o3-lto-shared]
+inherits = "linux-x86_64-o3-lto"
+linkage = "shared"
+
+[tool.natpy.variants.linux-x86_64-os-shared]
+inherits = "linux-x86_64-os"
+linkage = "shared"
+
+[tool.natpy.variants.linux-x86_64-os-lto-shared]
+inherits = "linux-x86_64-os-lto"
+linkage = "shared"
+
+[tool.natpy.variants.linux-arm64-o0-shared]
+inherits = "linux-arm64-o0"
+linkage = "shared"
+
+[tool.natpy.variants.linux-arm64-o3-lto-shared]
+inherits = "linux-arm64-o3-lto"
+linkage = "shared"
+
+[tool.natpy.variants.linux-arm64-os-shared]
+inherits = "linux-arm64-os"
+linkage = "shared"
+
+[tool.natpy.variants.linux-arm64-os-lto-shared]
+inherits = "linux-arm64-os-lto"
+linkage = "shared"
+
+[tool.natpy.variants.windows-gdk-x64-o0-shared]
+inherits = "windows-gdk-x64-o0"
+linkage = "shared"
+
+[tool.natpy.variants.windows-gdk-x64-o3-lto-shared]
+inherits = "windows-gdk-x64-o3-lto"
+linkage = "shared"
+
+[tool.natpy.variants.windows-gdk-x64-os-shared]
+inherits = "windows-gdk-x64-os"
+linkage = "shared"
+
+[tool.natpy.variants.windows-gdk-x64-os-lto-shared]
+inherits = "windows-gdk-x64-os-lto"
+linkage = "shared"
+
+
+[tool.natpy.variants.windows-gdk-x64-clang-o0-shared]
+inherits = "windows-gdk-x64-clang-o0"
+linkage = "shared"
+
+[tool.natpy.variants.windows-gdk-x64-clang-o3-lto-shared]
+inherits = "windows-gdk-x64-clang-o3-lto"
+linkage = "shared"
+
+[tool.natpy.variants.windows-gdk-x64-clang-os-shared]
+inherits = "windows-gdk-x64-clang-os"
+linkage = "shared"
+
+[tool.natpy.variants.windows-gdk-x64-clang-os-lto-shared]
+inherits = "windows-gdk-x64-clang-os-lto"
+linkage = "shared"
+
+[tool.natpy.variants.xbox-one-msvc-o0-shared]
+inherits = "xbox-one-msvc-o0"
+linkage = "shared"
+
+[tool.natpy.variants.xbox-one-msvc-os-shared]
+inherits = "xbox-one-msvc-os"
+linkage = "shared"
+
+[tool.natpy.variants.xbox-series-msvc-o0-shared]
+inherits = "xbox-series-msvc-o0"
+linkage = "shared"
+
+[tool.natpy.variants.xbox-series-msvc-os-shared]
+inherits = "xbox-series-msvc-os"
+linkage = "shared"
+
+[tool.natpy.variants.ios-arm64-o0-shared]
+inherits = "ios-arm64-o0"
+linkage = "shared"
+
+[tool.natpy.variants.ios-arm64-o3-lto-shared]
+inherits = "ios-arm64-o3-lto"
+linkage = "shared"
+
+[tool.natpy.variants.ios-arm64-os-shared]
+inherits = "ios-arm64-os"
+linkage = "shared"
+
+[tool.natpy.variants.ios-arm64-os-lto-shared]
+inherits = "ios-arm64-os-lto"
+linkage = "shared"
+
+[tool.natpy.variants.ios-simulator-arm64-o0-shared]
+inherits = "ios-simulator-arm64-o0"
+linkage = "shared"
+
+[tool.natpy.variants.ios-simulator-arm64-o3-lto-shared]
+inherits = "ios-simulator-arm64-o3-lto"
+linkage = "shared"
+
+[tool.natpy.variants.ios-simulator-arm64-os-shared]
+inherits = "ios-simulator-arm64-os"
+linkage = "shared"
+
+[tool.natpy.variants.ios-simulator-arm64-os-lto-shared]
+inherits = "ios-simulator-arm64-os-lto"
+linkage = "shared"

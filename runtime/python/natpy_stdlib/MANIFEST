@@ -1,0 +1,63 @@
+# Explicit, checked-in list of every NatPy stdlib .py source.
+#
+# One path per line, relative to this directory (runtime/python/natpy_stdlib/),
+# sorted. Blank lines and lines starting with '#' are ignored.
+#
+# This list is authoritative and DRIVES the build: builder/stdlib_support.py's
+# enumerate_stdlib_modules() reads it to drive codegen, the unified header, the
+# staged copy and the content fingerprint. It asserts this list against what is
+# actually on disk and fails loudly on any mismatch, so a rename/add/remove
+# that forgets to update this file is caught at build time.
+abc.py
+argparse.py
+array.py
+atexit.py
+base64.py
+binascii.py
+builtins.py
+collections.py
+collections/abc.py
+concurrent.py
+concurrent/futures.py
+copy.py
+csv.py
+dataclasses.py
+datetime.py
+enum.py
+functools.py
+gc.py
+html.py
+io.py
+itertools.py
+json.py
+locale.py
+logging.py
+math.py
+os.py
+os/path.py
+pathlib.py
+pickle.py
+platform.py
+random.py
+re.py
+shutil.py
+signal.py
+stat.py
+statistics.py
+string.py
+string/templatelib.py
+struct.py
+sys.py
+tempfile.py
+threading.py
+time.py
+traceback.py
+types.py
+typing.py
+typing_extensions.py
+unittest.py
+urllib.py
+urllib/parse.py
+uuid.py
+zipfile.py
+zlib.py

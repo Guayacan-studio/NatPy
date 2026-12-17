@@ -1,0 +1,129 @@
+#include "cpp_text.h"
+
+#include <cctype>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace natpy::codegen {
+
+namespace {
+
+bool is_ident_char(char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_'; }
+
+size_t skip_space(const std::string& code, size_t i) {
+    while (i < code.size() && std::isspace(static_cast<unsigned char>(code[i])) != 0) ++i;
+    return i;
+}
+
+// Whether the identifier ending just before `i` is a string/character literal encoding prefix.
+bool literal_prefix_before(const std::string& s, size_t i) {
+    size_t b = i;
+    while (b > 0 && is_ident_char(s[b - 1])) --b;
+    std::string_view p(s.data() + b, i - b);
+    return p.empty() || p == "u8" || p == "u" || p == "U" || p == "L";
+}
+
+// Whether the `[` at `i` of `code` (literals blanked) introduces a lambda rather than subscripting, sizing an array,
+// naming `operator[]` or opening a structured binding: an introducer never follows an operand -- `)`, `]`, a
+// literal, or an identifier other than an expression-introducing keyword.
+bool opens_lambda(const std::string& code, size_t i) {
+    size_t prev = i;
+    while (prev > 0 && std::isspace(static_cast<unsigned char>(code[prev - 1])) != 0) --prev;
+    if (prev == 0) return true;
+    const char p = code[prev - 1];
+    if (p == ')' || p == ']' || p == '"' || p == '\'') return false;
+    if (!is_ident_char(p)) return true;
+    size_t word = prev;
+    while (word > 0 && is_ident_char(code[word - 1])) --word;
+    const std::string_view keyword(code.data() + word, prev - word);
+    return keyword == "return" || keyword == "co_return" || keyword == "co_yield" || keyword == "throw";
+}
+
+}  // namespace
+
+std::string blank_comments_and_literals(std::string code) {
+    const size_t n = code.size();
+    auto blank = [&](size_t from, size_t to) {
+        for (size_t k = from; k < to && k < n; ++k) {
+            if (code[k] != '\n') code[k] = ' ';
+        }
+    };
+    size_t i = 0;
+    while (i < n) {
+        char c = code[i];
+        char next = i + 1 < n ? code[i + 1] : '\0';
+        if (c == '/' && next == '/') {
+            size_t e = code.find('\n', i);
+            e = e == std::string::npos ? n : e;
+            blank(i, e);
+            i = e;
+        } else if (c == '/' && next == '*') {
+            size_t e = code.find("*/", i + 2);
+            e = e == std::string::npos ? n : e + 2;
+            blank(i, e);
+            i = e;
+        } else if (c == 'R' && next == '"' && literal_prefix_before(code, i)) {
+            size_t open = code.find('(', i + 2);
+            if (open == std::string::npos) return code;
+            std::string close = ")" + code.substr(i + 2, open - i - 2) + "\"";
+            size_t e = code.find(close, open + 1);
+            e = e == std::string::npos ? n : e + close.size();
+            blank(i + 2, e - 1);
+            i = e;
+        } else if (c == '"' || (c == '\'' && (i == 0 || !is_ident_char(code[i - 1]) || literal_prefix_before(code, i)))) {
+            size_t k = i + 1;
+            while (k < n && code[k] != c) k += code[k] == '\\' ? 2 : 1;
+            blank(i + 1, k);
+            i = k + 1;
+        } else {
+            ++i;
+        }
+    }
+    return code;
+}
+
+std::string strip_capture_default(std::string text) {
+    const std::string code = blank_comments_and_literals(text);
+    // A lambda's body is the first `{` after its introducer at the introducer's own `(`/`[` nesting; a brace in its
+    // capture list or parameter list is deeper.
+    std::vector<size_t> pending;    // per introducer whose body has not opened yet, the nesting it stands at
+    std::vector<bool> braces;       // per open `{`, whether it opened a lambda body
+    std::vector<std::pair<size_t, size_t>> erased;  // [from, to) ranges of `text` to drop, in order
+    size_t nesting = 0;
+    size_t lambda_depth = 0;
+    for (size_t i = 0; i < code.size(); ++i) {
+        const char c = code[i];
+        if (c == '[' && opens_lambda(code, i)) {
+            pending.push_back(nesting);
+            const size_t first = skip_space(code, i + 1);
+            if (lambda_depth == 0 && first < code.size() && (code[first] == '&' || code[first] == '=')) {
+                const size_t after = skip_space(code, first + 1);
+                if (after < code.size() && code[after] == ']') {
+                    erased.emplace_back(i + 1, after);  // `[&]` -> `[]`
+                } else if (after < code.size() && code[after] == ',') {
+                    erased.emplace_back(i + 1, skip_space(code, after + 1));  // `[=, x = e]` -> `[x = e]`
+                }
+            }
+        }
+        if (c == '(' || c == '[') {
+            ++nesting;
+        } else if ((c == ')' || c == ']') && nesting > 0) {
+            --nesting;
+        } else if (c == '{') {
+            const bool body = !pending.empty() && pending.back() == nesting;
+            if (body) {
+                pending.pop_back();
+                ++lambda_depth;
+            }
+            braces.push_back(body);
+        } else if (c == '}' && !braces.empty()) {
+            if (braces.back()) --lambda_depth;
+            braces.pop_back();
+        }
+    }
+    for (auto it = erased.rbegin(); it != erased.rend(); ++it) text.erase(it->first, it->second - it->first);
+    return text;
+}
+
+}  // namespace natpy::codegen

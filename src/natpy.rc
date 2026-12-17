@@ -1,0 +1,9 @@
+// natpy.rc -- the Windows resources builder/scons_main.py links into natpy.exe and into every C++ unit test.
+//
+// natpy.manifest makes UTF-8 the active code page of the process. natpy keeps every narrow string in UTF-8; with the
+// manifest, main's argv, the environment, the C runtime's narrow file functions and std::filesystem's conversions of
+// narrow strings use UTF-8 too, so a path naming characters outside the system's ANSI code page reaches natpy intact
+// (docs/04-compiler-internals/project-layout.md section 4). Windows honors the setting from Windows 10 version 1903.
+
+// CREATEPROCESS_MANIFEST_RESOURCE_ID (1) of type RT_MANIFEST (24).
+1 24 "natpy.manifest"

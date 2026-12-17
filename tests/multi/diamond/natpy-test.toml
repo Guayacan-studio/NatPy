@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "top"
+source-paths = ["."]
+summary = "diamond import DAG (top -> left/right -> base) resolves base once"
+exercises = ["modules.md", "pipeline.md"]

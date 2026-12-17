@@ -1,0 +1,7 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "a builtin's name imported from another module (`from helpers import grow_to as len`, `... as range`, `... as list`) is that module's function, not the builtin: the call runs it, and the loop analyses that trust `len(L)`/`range(n)` to bound an index or `list(...)` to build a fresh list (refcount-elision.md Phases 3b-3e) keep the checked lowering, so the out-of-range index raises IndexError and the shared list grows under its holder as in CPython"
+exercises = ["03-semantics/modules.md", "05-stdlib/builtins.md", "04-compiler-internals/refcount-elision.md"]
+expect-stdout = ["50103", "1006 1006", "1006", "1001", "2 99 100003"]

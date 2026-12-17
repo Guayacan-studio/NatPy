@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "app"
+source-paths = ["."]
+summary = "a compound default (arithmetic on a Final, a ternary of container literals, a dataclass default_factory lambda) declared in one module takes its real value when another module omits it, including a dataclass field skipped before a later keyword argument"
+exercises = ["03-semantics/functions-and-calls.md", "01-type-system/dataclasses.md"]

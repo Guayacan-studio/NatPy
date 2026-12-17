@@ -1,0 +1,8 @@
+kind = "error"
+expect = "check"
+error-stage = "check"
+main = "main"
+source-paths = ["."]
+summary = "calling a `type` alias imported from another module is rejected at check time (CPython: 'typing.TypeAliasType' object is not callable), rather than emitting C++ that does not compile"
+exercises = ["03-semantics/type-aliases.md"]
+expect-error = "'Pt' is a type alias, which exists only at compile time: it cannot be called"

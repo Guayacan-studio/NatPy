@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "a generic class imported under an alias (`from defs import Box as B`) is usable in annotations, explicit construction, subclassing with a concrete argument, and isinstance against the subclass"
+exercises = ["03-semantics/modules.md", "01-type-system/generics.md"]

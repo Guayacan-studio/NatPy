@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "a class declared in another module with a union-parameter __init__ (including a default that belongs to a non-first arm) and an @overload __init__ is constructed, subclassed and used through a from-import alias"
+exercises = ["01-type-system/unions.md", "03-semantics/functions-and-calls.md"]

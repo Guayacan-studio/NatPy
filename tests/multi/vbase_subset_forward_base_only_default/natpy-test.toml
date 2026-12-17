@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "app"
+source-paths = ["."]
+summary = "a cross-module subset-forwarding intermediate class that never names one of the virtual base's own defaulted params leaves it at that default, instead of the whole deep chain being rejected as unforwardable"
+exercises = ["classes-inheritance.md", "functions-and-calls.md"]

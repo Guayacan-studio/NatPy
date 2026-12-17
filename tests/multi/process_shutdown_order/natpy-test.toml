@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "process exit follows CPython's order: an executor's queued task and a non-daemon thread both finish after __main__ returns, and only then do the atexit callbacks run"
+exercises = ["shared-libraries.md", "concurrency.md", "modules.md"]

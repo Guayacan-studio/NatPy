@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "another module's call default, mutable default and class-body values are read from the declaring module's once-evaluated cells: a call that skips a middle default or leaves a keyword-only one unset fills it from the same cell, class variables are shared across modules, and an instance field starts from its class-body value"
+exercises = ["03-semantics/functions-and-calls.md", "01-type-system/classes-inheritance.md"]

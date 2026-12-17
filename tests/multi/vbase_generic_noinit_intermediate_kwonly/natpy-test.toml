@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "a generic most-derived class's own concrete subclass, in a deep all-compiled virtual-base chain, must directly initialize a no-own-__init__ intermediate hop (Marker) sitting above the generic class -- collect_transitive_vbase_inits used to resolve that hop's real param list only from its OWN __init__ (never falling back to its inherited one, the way ctor_param_types/collect_vbase_arg_helper_specs already did), leaving its kwonly-bundling join step believing the hop had zero real params and emitting an unbundled positional call against its synthesized kwonly-struct-taking constructor -- 'allows at most single argument __kw' at compile time. Regression for a real game's ModalPanel[TModalResult] -> IModalPanel -> Panel chain."
+exercises = ["01-type-system/classes-inheritance.md", "01-type-system/generics.md"]

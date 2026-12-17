@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "forward-declared imports through packages: a class of a nested package, re-exported by a facade module and imported under an alias is forward-declared in its declaring module's namespace"
+exercises = ["modules.md", "pipeline.md"]

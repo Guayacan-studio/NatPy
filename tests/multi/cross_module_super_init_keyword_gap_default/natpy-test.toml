@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "app"
+source-paths = ["."]
+summary = "a hand-written subclass's super().__init__(kw=...) call that mentions the base's LAST param by keyword forces emit_source.cpp's keyword-gap-fill to render a default for an earlier omitted param -- when that default is a Name referencing a Final constant declared in the BASE's own (different) module, it must resolve there, not in the subclass's module (previously silently rendered 0)"
+exercises = ["classes-inheritance.md"]

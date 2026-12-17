@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "reaching nested modules: import a.b.c + a.b.c.f(), import a.b.c as x, from a.b import c, 3-level chains, a constant and a class through the chain"
+exercises = ["modules.md"]

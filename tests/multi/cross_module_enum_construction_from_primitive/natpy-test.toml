@@ -1,0 +1,7 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "SomeIntEnum(expr)/SomeStrEnum(expr) runtime construction from a primitive, called on an enum class imported from another module -- the erased enum's `__natpy_check` helper must be qualified against its own declaring module, not the importing module's local `using <Name> = ...` alias spelling"
+exercises = ["value-vs-reference.md"]
+expect-stdout = ["ok"]

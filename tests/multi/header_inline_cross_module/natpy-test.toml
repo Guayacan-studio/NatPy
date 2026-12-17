@@ -1,0 +1,7 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "@__inline__ members of another module: a value type's accessors and a class's property, method and static method called from the importing module, an inline body that reaches a third module"
+exercises = ["cpp-glue.md", "modules.md"]
+expect-stdout = ["30", "4", "10", "22"]

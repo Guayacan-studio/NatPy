@@ -1,0 +1,7 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "importing a module and using its reference type by qualified name"
+exercises = ["modules.md", "pipeline.md"]
+expect-stdout = ["42"]

@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "a"
+source-paths = ["."]
+summary = "transitive imports a -> b -> c -> d resolve end to end"
+exercises = ["modules.md", "pipeline.md"]

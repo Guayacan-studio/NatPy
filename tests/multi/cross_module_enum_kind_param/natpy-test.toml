@@ -1,0 +1,7 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "a bare StrEnum parameter declared in one module erases to str and accepts an enum class declared in another"
+exercises = ["value-vs-reference.md", "generics.md"]
+expect-stdout = ["ok"]

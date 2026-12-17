@@ -1,0 +1,24 @@
+# Fixture driven by tests/harness/test_project_mode_e2e.py (checks 9-12, 15, 16), never by run_tests.py: this directory has
+# no natpy-test.toml. The script copies it to its work directory and replaces @HOST_TARGET@ with the target triple
+# natpy uses on the host.
+#
+# An application that depends on library B (which depends on library A) and has a C source of its own. The compiled
+# bundles are found in the virtual environment the script passes with `--venv`. `host` builds for the host target;
+# `fake` names a target no installed payload serves, so building it fails before any compile.
+[project]
+name = "natpy-e2e-consumer"
+version = "0.1.0"
+description = "Project mode end-to-end fixture: an application that consumes library B"
+dependencies = ["natpy-e2e-libb>=1.0"]
+
+[tool.natpy]
+main = "consumer_main"
+target = "@HOST_TARGET@"
+default-variant = "host"
+sources = ["native/consumer_native.c"]
+include-dirs = ["native/include"]
+
+[tool.natpy.variants.host]
+
+[tool.natpy.variants.fake]
+target = "natpy-e2e-fake-target"

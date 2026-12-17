@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "app"
+source-paths = ["."]
+summary = "a bare Name param default referencing a Final[int|float|bool] constant that is only IMPORTED into its declaring module (not declared there) must resolve through symbol_table to the real declaring module -- previously rendered {} for both the declaration site and a sparse-keyword call-site fill"
+exercises = ["01-type-system/final-constants.md", "modules.md"]

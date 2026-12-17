@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "app"
+source-paths = ["."]
+summary = "a synthesized delegating constructor (class with no own __init__) for a subclass in a DIFFERENT module than its base must resolve a Final-constant-defaulted inherited param against the base's own module, not the subclass's -- previously silently rendered 0/{}"
+exercises = ["classes-inheritance.md", "01-type-system/classes-inheritance.md (typing.final)"]

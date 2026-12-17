@@ -1,0 +1,354 @@
+#pragma once
+
+// Compile-time detection of a compiled type's `__hash__`/`__eq__`/`__lt__`
+// methods -- the sibling mechanism to repr.h's `NatpyHasDunderRepr`/
+// `NatpyHasDunderStr` concepts, used by `PythonHasher`/`PythonEquator`/
+// `PythonLess` (collections.h) to decide whether to dispatch via the dunder
+// or fall back to a sensible default (identity for eq/hash, pointer address
+// for ordering).
+//
+// Deliberately its own header, not folded into repr.h: repr.h includes
+// collections.h (for container repr helpers), so collections.h cannot
+// include repr.h back without a cycle. This header only depends on
+// object.h, so both repr.h and collections.h can include it freely.
+
+#include <concepts>
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <string>
+#include <tuple>
+#include <type_traits>
+
+#include "detail/exception_fwd.h"
+#include "object.h"
+// Pulled in for the unary operator glue below (NullPointerException's null
+// check) -- exceptions.h already includes object.h itself (see its own
+// top-of-file note on why it's the one that includes the other, not the
+// reverse), so this does not introduce a cycle.
+#include "exceptions.h"
+
+namespace NatPy {
+namespace rt {
+
+// The wrapper shapes that already have their own dedicated
+// `PythonHasher`/`PythonEquator`/`natpy_repr_u32` overloads (collections.h,
+// repr.h). They are C++ class types that are not `object`-derived, exactly
+// like a `@value_type` dataclass struct, so `NatpyValueStruct` below has to
+// exclude them explicitly or the generic value-struct dispatch would be a
+// second viable candidate for them wherever partial ordering doesn't
+// already settle it (a dependent call inside another template in those
+// headers, where ADL cannot reach `NatPy::rt` for a `std::tuple`/
+// `std::optional` argument).
+template <typename T>
+struct NatpyIsRtWrapper : std::false_type {};
+template <typename T>
+struct NatpyIsRtWrapper<Ref<T>> : std::true_type {};
+template <typename T>
+struct NatpyIsRtWrapper<NullableRef<T>> : std::true_type {};
+template <typename T>
+struct NatpyIsRtWrapper<std::optional<T>> : std::true_type {};
+template <typename... Ts>
+struct NatpyIsRtWrapper<std::tuple<Ts...>> : std::true_type {};
+template <typename C, typename Tr, typename A>
+struct NatpyIsRtWrapper<std::basic_string<C, Tr, A>> : std::true_type {};
+
+// A `@value_type` dataclass instance held by value: a flat C++ struct that
+// does *not* inherit `object` and is none of the wrapper shapes above
+// (value-vs-reference.md §2). Such a type reaches the RT's generic
+// machinery whenever it is used as a collection element -- a `list[Point]`
+// is a flat array of `Point` structs (value-vs-reference.md §5), and
+// `list<T>`/`dict<K, V>` are polymorphic class templates whose virtual
+// methods (`__contains__`, `count`/`index`, `__repr__`, ...) are all
+// implicitly instantiated together, for every `T`, to build the vtable --
+// so every dispatcher a container body mentions needs an overload that
+// accepts one.
+template <typename T>
+concept NatpyValueStruct = std::is_class_v<T> && !std::is_base_of_v<object, T> && !NatpyIsRtWrapper<T>::value;
+
+// `T&`, not `const T&` -- see repr.h's NatpyHasDunderRepr for the full
+// rationale: compiler-emitted user methods (emit_header.cpp) are never
+// const-qualified, so a const-qualified requires-expression would SFINAE
+// these away even when the method is genuinely present.
+template <typename T>
+concept NatpyHasDunderHash = requires(T& t) {
+    { t.__hash__() } -> std::convertible_to<int64_t>;
+};
+
+// `bool(obj)`/`if obj:`/`while obj:` dispatch (dunder-methods.md §3a): a
+// user-authored `__bool__(self) -> bool` method. Like `__hash__` above, this
+// has no C++ operator token of its own (unlike `__eq__`/`__lt__`/...), so
+// it's detected via a literal method-name probe, not an operator-call one --
+// and stays unrenamed by cpp_method_name (emit_header.cpp), same as
+// `__hash__`/`__len__`/`__abs__`. `T&`, not `const T&`, for the same reason
+// as `NatpyHasDunderHash` above.
+template <typename T>
+concept NatpyHasDunderBool = requires(T& t) {
+    { t.__bool__() } -> std::convertible_to<bool>;
+};
+
+// `__len__(self) -> int`, the truth-test fallback of a class with no `__bool__` of its own
+// (CPython's rule): detected by the same literal method-name probe.
+template <typename T>
+concept NatpyHasDunderLen = requires(T& t) {
+    { t.__len__() } -> std::convertible_to<int64_t>;
+};
+
+// A user-authored `__eq__(self, other) -> bool` lowers to a member
+// `operator==` (not a literal `__eq__` method -- see mapping-tables.md and
+// emit_header.cpp's `cpp_method_name`), taking the same class by
+// `Ref<T>` (codegen's ordinary by-value reference-type argument-passing
+// rule -- value-vs-reference.md). Detected here via an explicit
+// `t.operator==(other)` call, not a bare `t == other`, so this only matches
+// a *member* operator== that T itself declares -- it does not accidentally
+// pick up an unrelated free/global `operator==` overload.
+template <typename T>
+concept NatpyHasDunderEq = requires(T& t, const Ref<T>& other) {
+    { t.operator==(other) } -> std::convertible_to<bool>;
+};
+
+// A user-authored `__lt__`/`__le__`/`__gt__`/`__ge__(self, other) -> bool`
+// each lowers to its own member `operator<`/`operator<=`/`operator>`/
+// `operator>=`, independently of one another -- following the same
+// convention as `__eq__` above, and deliberately *not* deriving the other
+// three from `__lt__` alone (unlike `functools.total_ordering`): CPython
+// itself keeps these four independent (defining only `__lt__` still leaves
+// `<=`/`>`/`>=` raising `TypeError`), and NatPy's fixtures are differential-
+// tested against a real CPython oracle, so diverging here would desync
+// from it. Detected via an explicit `t.operator OP (other)` call so only a
+// member `T` itself declares is matched.
+template <typename T>
+concept NatpyHasDunderLt = requires(T& t, const Ref<T>& other) {
+    { t.operator<(other) } -> std::convertible_to<bool>;
+};
+template <typename T>
+concept NatpyHasDunderLe = requires(T& t, const Ref<T>& other) {
+    { t.operator<=(other) } -> std::convertible_to<bool>;
+};
+template <typename T>
+concept NatpyHasDunderGt = requires(T& t, const Ref<T>& other) {
+    { t.operator>(other) } -> std::convertible_to<bool>;
+};
+template <typename T>
+concept NatpyHasDunderGe = requires(T& t, const Ref<T>& other) {
+    { t.operator>=(other) } -> std::convertible_to<bool>;
+};
+
+// A value-category type that carries both a compiled `__hash__` and a
+// by-value `==`, i.e. one usable as a dict/set key (or a list element) as
+// itself, never through a `Ref<T>` handle. Compiled enum values are the case
+// that exists today (value-vs-reference.md §7): flat structs whose emitted
+// `__hash__` plus defaulted `operator<=>` make them hashable and comparable
+// directly. PythonHasher/PythonEquator (collections.h) use this to dispatch
+// by value -- their `Ref<T>` overloads cannot match a bare struct, and a
+// value type never satisfies this concept by accident, since a `Ref<T>` has
+// no `__hash__` member of its own.
+template <typename T>
+concept NatpyHashableValue = NatpyHasDunderHash<T> && requires(const T& a, const T& b) {
+    { a == b } -> std::convertible_to<bool>;
+};
+
+// The generic `Ref<T> == Ref<T>` / `!=` / `<` / `<=` / `>` / `>=` family:
+// each dispatches to `T`'s own matching dunder (see the concepts above)
+// when `T` declares one, otherwise falls back to pointer-identity/address
+// comparison (a NatPy-specific default -- CPython's own `object.__lt__`
+// etc. raise `TypeError` instead -- but the same fallback PythonLess
+// already uses for sorting an unordered reference type, see collections.h,
+// so this is not a new divergence, just this operator's own frontend to
+// it). `!=` is the one derived pair (from `==`), matching CPython's own
+// default `object.__ne__` (`not __eq__`) when a class doesn't declare its
+// own `__ne__`.
+//
+// Used by two call sites: (1) the mixed NullableRef<T>/Ref<T> `==`/`!=`
+// overloads above (object.h), which need *some* generic `Ref<T> == Ref<T>`
+// to delegate to for an arbitrary reference `T`; (2) emit_source.cpp's
+// Compare-node codegen, which upcasts both operands of a reference-class
+// `==`/`!=`/`<`/`<=`/`>`/`>=` to their common ancestor type (checker.cpp's
+// type_of_compare -- a compile-time error if no common ancestor exists) and
+// then emits a plain `lhs OP rhs`, landing here.
+//
+// Plain function templates, so a same-module, more-specific non-template
+// overload (e.g. `Ref<str>`'s friend content/ordering operators in
+// builtins.py) is preferred by overload resolution wherever both are
+// viable -- these generic versions only apply when nothing more specific
+// exists.
+template <typename T>
+bool operator==(const Ref<T>& lhs, const Ref<T>& rhs) {
+    if constexpr (NatpyHasDunderEq<T>) {
+        return lhs->operator==(rhs);
+    } else {
+        if (lhs.operator->() == rhs.operator->()) return true;
+        if (!lhs || !rhs) return false;
+        return lhs->natpy_dynamic_eq(rhs.operator->());
+    }
+}
+template <typename T>
+bool operator!=(const Ref<T>& lhs, const Ref<T>& rhs) {
+    return !(lhs == rhs);
+}
+template <typename T>
+bool operator<(const Ref<T>& lhs, const Ref<T>& rhs) {
+    if constexpr (NatpyHasDunderLt<T>) {
+        return lhs->operator<(rhs);
+    } else {
+        return lhs.operator->() < rhs.operator->();
+    }
+}
+template <typename T>
+bool operator<=(const Ref<T>& lhs, const Ref<T>& rhs) {
+    if constexpr (NatpyHasDunderLe<T>) {
+        return lhs->operator<=(rhs);
+    } else {
+        return lhs.operator->() <= rhs.operator->();
+    }
+}
+template <typename T>
+bool operator>(const Ref<T>& lhs, const Ref<T>& rhs) {
+    if constexpr (NatpyHasDunderGt<T>) {
+        return lhs->operator>(rhs);
+    } else {
+        return lhs.operator->() > rhs.operator->();
+    }
+}
+template <typename T>
+bool operator>=(const Ref<T>& lhs, const Ref<T>& rhs) {
+    if constexpr (NatpyHasDunderGe<T>) {
+        return lhs->operator>=(rhs);
+    } else {
+        return lhs.operator->() >= rhs.operator->();
+    }
+}
+
+// Unary `__neg__`/`__invert__`/`__pos__` dispatch for reference types
+// (operators-dunders.md §1, dunder-methods.md §3/§6): checker.cpp's
+// type_of_unaryop resolves `-x`/`~x`/`+x` against a class's `__neg__`/
+// `__invert__`/`__pos__` method, and cpp_method_name (emit_header.cpp)
+// renames each to a literal member `operator-`/`operator~`/`operator+` on
+// the *compiled class* `T` itself -- a real, single-argument-less C++
+// member operator, not an `*_impl`-renamed one like the binary arithmetic
+// glue above. That member is reachable as `t.operator-()` where `t` is a
+// `T&`, but `emit_unaryop` (emit_source.cpp) always operates on the `Ref<T>`
+// handle -- `-ref_t`/`~ref_t`/`+ref_t` -- and `Ref<T>` itself declares no
+// unary operators (only `operator->`/`operator bool`), so without a free
+// bridge here `-x` on a reference-typed `x` does not compile at all (this was
+// untested before Phase 0: the only `__neg__` fixture was a `@value_type`,
+// which has a *real* member `operator-` invoked directly by value, no bridge
+// needed). Plain function templates -- not member operators -- matching the
+// comparison operators above, so a more-specific overload elsewhere would
+// still win; gated by the matching `NatpyHasDunderX` concept so a reference
+// type with no such dunder gets a clean "no matching operator" error at the
+// call site instead of silently participating in overload resolution.
+template <typename T>
+concept NatpyHasDunderNeg = requires(T& t) {
+    { t.operator-() } -> std::convertible_to<Ref<T>>;
+};
+template <typename T>
+concept NatpyHasDunderInvert = requires(T& t) {
+    { t.operator~() } -> std::convertible_to<Ref<T>>;
+};
+template <typename T>
+concept NatpyHasDunderPos = requires(T& t) {
+    { t.operator+() } -> std::convertible_to<Ref<T>>;
+};
+
+template <typename T>
+    requires NatpyHasDunderNeg<T>
+Ref<T> operator-(const Ref<T>& self) {
+    if (!self) natpy_raise(natpy_make_ref<NullPointerException>("unary op on None"));
+    return self->operator-();
+}
+template <typename T>
+    requires NatpyHasDunderInvert<T>
+Ref<T> operator~(const Ref<T>& self) {
+    if (!self) natpy_raise(natpy_make_ref<NullPointerException>("unary op on None"));
+    return self->operator~();
+}
+template <typename T>
+    requires NatpyHasDunderPos<T>
+Ref<T> operator+(const Ref<T>& self) {
+    if (!self) natpy_raise(natpy_make_ref<NullPointerException>("unary op on None"));
+    return self->operator+();
+}
+
+// `bool(obj)` / `if obj:` / `while obj:` truthiness dispatch for a compiled
+// class (dunder-methods.md §3a), CPython's order: `T`'s own `__bool__` if it
+// declares one, else `__len__() != 0` if it declares that, else `true` for any
+// non-null reference (`object.__bool__`'s default). The choice is made at
+// compile time (`if constexpr`), so a class pays for the one call it needs and
+// nothing else.
+//
+// Three overloads, mirroring the comparison-operator shape above: `Ref<T>`
+// and `NullableRef<T>` (a null handle -- `None` -- is always `false`,
+// checked before ever probing the concept, exactly like `Ref<T>::operator
+// bool()`/`NullableRef<T>::operator bool()` already do for the plain
+// non-`__bool__` case) and a `@value_type` struct held by value (no null
+// state to check; value-struct methods are always emitted `const`,
+// emit_header.cpp's `emit_value_struct`, so calling `v.__bool__()` through a
+// `const T&` is well-formed).
+// A primitive reached through a type parameter (`all[T]` over `list[int]`): nonzero is truthy.
+template <typename T>
+    requires std::is_arithmetic_v<T>
+constexpr bool natpy_truthy(T v) {
+    return v != T{};
+}
+template <typename T>
+bool natpy_truthy(const Ref<T>& v) {
+    if (!v) return false;
+    if constexpr (NatpyHasDunderBool<T>) {
+        return v->__bool__();
+    } else if constexpr (NatpyHasDunderLen<T>) {
+        return static_cast<int64_t>(v->__len__()) != 0;
+    } else {
+        return true;
+    }
+}
+template <typename T>
+bool natpy_truthy(const NullableRef<T>& v) {
+    if (!v) return false;
+    if constexpr (NatpyHasDunderBool<T>) {
+        return v->__bool__();
+    } else if constexpr (NatpyHasDunderLen<T>) {
+        return static_cast<int64_t>(v->__len__()) != 0;
+    } else {
+        return true;
+    }
+}
+template <typename T>
+    requires NatpyValueStruct<T>
+bool natpy_truthy(const T& v) {
+    if constexpr (NatpyHasDunderBool<T>) {
+        return v.__bool__();
+    } else if constexpr (NatpyHasDunderLen<T>) {
+        return static_cast<int64_t>(v.__len__()) != 0;
+    } else {
+        return true;
+    }
+}
+// A callable reached through a type parameter: always truthy unless empty (None).
+template <typename R, typename... Args>
+bool natpy_truthy(const std::function<R(Args...)>& f) {
+    return static_cast<bool>(f);
+}
+template <typename R, typename... Args>
+bool natpy_truthy(const Function<R(Args...)>& f) {
+    return static_cast<bool>(f);
+}
+// A nullable value (`T | None` over a primitive or value struct): None is falsy.
+template <typename T>
+bool natpy_truthy(const std::optional<T>& v) {
+    return v.has_value() && natpy_truthy(*v);
+}
+// A fixed-shape tuple (tuple.md §4) is truthy iff it has any slots -- known
+// from its type alone; a nullable one is also falsy when None.
+template <typename... Ts>
+constexpr bool natpy_truthy(const std::tuple<Ts...>&) {
+    return sizeof...(Ts) > 0;
+}
+template <typename... Ts>
+constexpr bool natpy_truthy(const std::optional<std::tuple<Ts...>>& v) {
+    return v.has_value() && sizeof...(Ts) > 0;
+}
+
+} // namespace rt
+} // namespace NatPy
+

@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "c"
+source-paths = ["."]
+summary = "forward-declared imports: a <- b <- c, where b only holds references to a's classes and c reaches them through b"
+exercises = ["modules.md", "classes-inheritance.md", "pipeline.md"]

@@ -1,0 +1,8 @@
+kind = "error"
+expect = "error"
+error-stage = "graph"
+main = "a"
+source-paths = ["."]
+summary = "an import cycle a <-> b is rejected during import-graph assembly (v1)"
+exercises = ["modules.md", "pipeline.md"]
+expect-error = "cycle"

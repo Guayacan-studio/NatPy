@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "cross-module PEP 695 type alias (`from defs import IntList`) used directly in an annotation"
+exercises = ["type-aliases.md"]

@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "module-qualified references to declared and re-exported symbols: annotations (plain, generic, stdlib), constructors incl. explicit generics, static/class methods, enum members, functions as values (also stdlib), classmethods through a stdlib module, variables, base classes, except, isinstance"
+exercises = ["modules.md"]

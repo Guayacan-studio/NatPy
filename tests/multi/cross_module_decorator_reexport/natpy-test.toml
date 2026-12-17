@@ -1,0 +1,7 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "a user-defined decorator re-exported with from-import and applied to value-returning and None-returning functions"
+exercises = ["function-decorators.md", "modules.md"]
+expect-stdout = ["decorator-enter", "decorator-enter", "body|hello"]

@@ -1,0 +1,8 @@
+kind = "error"
+expect = "error"
+error-stage = "check"
+main = "main"
+source-paths = ["."]
+summary = "another module's default whose shape cannot be rendered from syntax (arithmetic, a non-enum attribute, keyword or computed constructor arguments, a display holding a name, a unary minus over a name, a subscript, a ternary) is a diagnostic at the call that would fill it, never a C++ error"
+exercises = ["03-semantics/functions-and-calls.md", "sema/checker.cpp's check_explicit_default_fills"]
+expect-error = "is defined in another module and is too complex to be filled in at this call"

@@ -1,0 +1,50 @@
+# natpy-test: kind=case expect=run
+# summary: Python names that a C or C++ compiler claims (MSVC's `_leave`/`__try` SEH keywords, GNU `__attribute__`, C's `_Bool`, standard keywords) as methods, fields, parameters, locals, functions and private methods
+# exercises: 99-codegen-reference/mapping-tables.md, type_mapping.cpp's cpp_safe_identifier
+
+from __future__ import annotations
+from test_registry import ITestRegistry
+
+
+class Session:
+    _leave: int
+    delete: int
+    _Bool: bool
+
+    def __init__(self) -> None:
+        self._leave = 1
+        self.delete = 2
+        self._Bool = True
+
+    def _try(self, _except: int) -> int:
+        return _except + self._leave
+
+    def __finally(self) -> int:
+        return self.delete * 10
+
+    def close(self) -> int:
+        return self.__finally()
+
+    def register(self, union: int, __int64: int) -> int:
+        return union + __int64
+
+
+def _asm(__leave: int) -> int:
+    _finally = __leave + 1
+    __attribute__ = _finally * 2
+    return __attribute__
+
+
+def test_reserved_cpp_identifiers() -> None:
+    s = Session()
+    assert s._try(4) == 5
+    assert s.close() == 20
+    assert s.register(1, 2) == 3
+    assert s._Bool
+    assert _asm(1) == 4
+    _cdecl = [s._leave, s.delete]
+    assert _cdecl == [1, 2]
+
+
+def test_discovery(registry: ITestRegistry) -> None:
+    registry.add_test_method(test_reserved_cpp_identifiers, test_reserved_cpp_identifiers.__name__)

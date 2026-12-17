@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "a local `type X = ...` alias shadows a same-named alias imported via `from m import X`"
+exercises = ["type-aliases.md"]

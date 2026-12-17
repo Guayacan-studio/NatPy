@@ -1,0 +1,8 @@
+kind = "error"
+expect = "error"
+error-stage = "resolve"
+main = "main"
+source-paths = ["."]
+summary = "an invalid decorator definition remains rejected when re-exported through another module"
+exercises = ["function-decorators.md", "modules.md"]
+expect-error = "is not a valid user-defined decorator definition"

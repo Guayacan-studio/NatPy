@@ -1,0 +1,156 @@
+# Example NatPy project: a library built for several targets and published as wheels.
+#
+# Copy this file to `pyproject.toml` at the root of your project and adjust it. `natpy` reads
+# [project] and [tool.natpy] from it; `uv` reads [project], [dependency-groups] and [tool.uv]
+# to install the compiler and the libraries you depend on.
+#
+#   natpy --list-variants                                   what the project builds (JSON)
+#   natpy                                                   builds the default variant
+#   natpy --variant windows-msvc                            builds one recipe
+#   uv sync --group natpy --extra windows-x86-64-msvc       installs the compiler and, for that
+#                                                           target, the bundles of the dependencies
+#
+# References:
+#   docs/04-compiler-internals/project-config.md       every setting, layers, interpolation
+#   docs/04-compiler-internals/wheel-distribution.md   wheels, uv and the registry, CI
+#
+# This file is not named pyproject.toml on purpose: the NatPy repository itself is not a Python
+# project, and a root pyproject.toml would make `uv run scons` treat the checkout as one.
+
+# -----------------------------------------------------------------------------------------------
+# [project]: standard PEP 621 metadata. A dependency on another NatPy library is an ordinary
+# Python dependency, resolved from the registry configured in [[tool.uv.index]] below.
+# -----------------------------------------------------------------------------------------------
+[project]
+name = "mylib"                    # the distribution; the bundle is named mylib too (`lib-name`)
+version = "1.2.0"                 # public PEP 440; a published release equals the git tag without "v"
+# To take the version from the git tag instead (no file to bump), write `dynamic = ["version"]` here
+# in place of `version`, and `version-source = "git"` in [tool.natpy] below.
+description = "Geometry helpers for NatPy"
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "ferris", email = "ferris@example.org" }]
+requires-python = ">=3.12"        # for uv's resolver only; not copied into the wheels
+dependencies = ["otherlib>=2"]    # a NatPy library: its compiled bundle for each target comes with it
+
+# Per-target selection for your own builds: `uv sync --extra windows-x86-64-msvc` installs the
+# dependencies' compiled bundles and the stdlib for that target. The key is the target label as a
+# PEP 685 extra (windows-x86_64-msvc -> windows-x86-64-msvc). The published umbrella wheel already
+# provides these extras; they are listed here so `uv sync --extra` installs them for local builds.
+[project.optional-dependencies]
+windows-x86-64-gnu = ["otherlib[windows-x86-64-gnu]>=2", "natpy-stdlib[windows-x86-64-gnu]"]
+windows-x86-64-msvc = ["otherlib[windows-x86-64-msvc]>=2", "natpy-stdlib[windows-x86-64-msvc]"]
+# Besides the target extras, the published umbrella wheel provides a flavor extra per variant,
+# `<target>-<flavor>` (windows-x86-64-gnu-o3-lto), which installs only that flavor's payloads, the
+# stdlib's and the dependencies' (they must publish that flavor). The umbrella generates these, so a
+# library project does not declare them here; a consumer project can (`--list-variants` then reports
+# `--extra <target>-<flavor>` for a variant built at that flavor).
+
+# -----------------------------------------------------------------------------------------------
+# uv: the compiler is a dependency group (the name `natpy` is the CI template's convention).
+# -----------------------------------------------------------------------------------------------
+[dependency-groups]
+natpy = ["natpy==0.9.0"]          # pins the compiler; it pins natpy-stdlib to the same version
+
+[tool.uv]
+package = false                   # configuration and sources, not an installable Python package
+required-version = ">=0.6"
+environments = ["sys_platform == 'win32'", "sys_platform == 'darwin'"]   # hosts with a natpy wheel
+
+# The registry that holds natpy, natpy-stdlib and the NatPy libraries. Credentials are never written
+# here: UV_INDEX_MYREGISTRY_USERNAME / UV_INDEX_MYREGISTRY_PASSWORD (read) and UV_PUBLISH_USERNAME /
+# UV_PUBLISH_PASSWORD (publish) hold a Forgejo user name and an access token.
+[[tool.uv.index]]
+name = "myregistry"
+url = "https://forgejo.example.org/api/packages/my-org/pypi/simple"
+publish-url = "https://forgejo.example.org/api/packages/my-org/pypi"
+
+# Pin every NatPy distribution this file names to the registry, so a package of the same name on PyPI
+# can never be picked for it. Do not add `explicit = true` to the index: the per-target payload wheels
+# (`otherlib-windows-x86-64-gnu-o3-lto`, ...) are reached only through the umbrellas' extras, uv applies
+# [tool.uv.sources] to the requirements named in this file only, and an explicit index is searched for
+# pinned packages only, so the payloads would be looked up on PyPI and not found. Listed before PyPI, the
+# registry already wins for every name it serves (uv's default `first-index` strategy).
+[tool.uv.sources]
+natpy = { index = "myregistry" }
+natpy-stdlib = { index = "myregistry" }
+otherlib = { index = "myregistry" }
+
+# -----------------------------------------------------------------------------------------------
+# [tool.natpy]: the base recipe. Every variant starts from it.
+# -----------------------------------------------------------------------------------------------
+[tool.natpy]
+emit = "library"                  # a library bundle (the default when `main` is not set)
+default-variant = "windows-gnu"   # what a bare `natpy` builds
+# version-source = "git"           # the version is `git describe` of the work tree (needs dynamic = ["version"])
+source-paths = ["src"]            # module roots (-I); the modules under them are compiled
+optimize = 3                      # -O3 and ...
+lto = true                        # ... -flto: the published flavor is o3-lto
+# plain-dependencies = []         # dependencies that are plain Python packages (no per-target extra)
+
+# Native C, C++, Objective-C and Objective-C++ sources are built with the program:
+# sources = ["native/*.c", "native/*.cpp"]
+# include-dirs = ["native/include"]
+# defines = { MYLIB_TRACE = true, MYLIB_LEVEL = 2 }
+
+# Docs and assets for the library's users (project-config.md section 4.10). These ship in the umbrella
+# wheel and install as <venv>/lib/natpy/{docs,assets}/<dist>/; `readme` above is always among the docs.
+# A string keeps a file's path below the pattern's literal directories (docs/guide/intro.md -> guide/intro.md);
+# a variant's own `docs`/`assets` go into its payload wheel only. `natpy --list-docs` shows what is installed.
+# docs = ["CHANGELOG.md", "docs/**/*.md", { from = "docs/img", include = ["*.png"], to = "img" }]
+# assets = [{ from = "data", include = "**", exclude = ["**/*.tmp"], to = "data" }]
+
+# CI (the generic project pipeline, wheel-distribution.md §10): the Jenkins agent label of a variant with no `ci-label`.
+[tool.natpy.ci]
+default-label = "windows11"
+
+# -----------------------------------------------------------------------------------------------
+# Variants: one complete recipe per target. `target` is required, in the base or in each variant.
+# -----------------------------------------------------------------------------------------------
+
+# Windows with LLVM-mingw (the default toolchain; clang++ is autodetected).
+[tool.natpy.variants.windows-gnu]
+target = "windows-x86_64-gnu"
+
+# Windows with native MSVC. `vcvars` imports the Visual Studio environment, so no Developer Command
+# Prompt is needed.
+[tool.natpy.variants.windows-msvc]
+target = "windows-x86_64-msvc"
+windows-toolchain = "msvc"
+vcvars = "x64"
+
+# A console target is a template: the SDK stays out of the repository and is read from the
+# environment (`${SDK}`) when this variant is built. `natpy --list-variants` never expands it.
+# `publish = false` keeps it out of the published extras until the SDK, an agent and a private
+# registry exist.
+[tool.natpy.variants.console]
+target = "console-arm64"
+publish = false
+ci-label = "console"
+cxx = "${SDK}/bin/clang++"
+ar = "${SDK}/bin/llvm-ar"
+ccflags = ["--sysroot=${SDK}/target"]
+lto-cache = false                 # the LTO-cache link flag is spelled for the host, not the target
+link-inputs = ["vendor/libsdkwrap.a"]            # a prebuilt archive shipped in the bundle's slot
+export-ldflags = ["-lsdk_runtime"]               # added to every consumer's link line
+# Compile settings every consumer applies to its own compiles (headers of this library may need them).
+# Values are stored unexpanded and expanded in the CONSUMER's environment, so no path of this machine
+# reaches a published wheel; an absolute path here is warned about (`strict-exports = true` refuses it).
+# export-ccflags = ["-target", "arm64-apple-ios16.3", "-isysroot", "${IOS_SDK}"]
+# export-defines = { MYLIB_STATIC = true, MYLIB_LEVEL = 2 }
+# export-include-dirs = ["${SDK}/target/include"]
+
+# -----------------------------------------------------------------------------------------------
+# Target recipes: what is true of a target whatever the program is, written once and named by the
+# variants that build for it (project-config.md section 4.9). A recipe never carries a flavor
+# (`optimize`, `lto`, ...) or what to build (`sources`, `main`, ...). `natpy-stdlib:<recipe>` names
+# a recipe the stdlib publishes.
+# -----------------------------------------------------------------------------------------------
+# [tool.natpy.recipes.windows-msvc]
+# target = "windows-x86_64-msvc"
+# windows-toolchain = "msvc"
+# vcvars = "x64"
+#
+# [tool.natpy.variants.windows-msvc-o3]
+# recipe = "windows-msvc"         # or recipe = "natpy-stdlib:windows-msvc"
+# optimize = 3

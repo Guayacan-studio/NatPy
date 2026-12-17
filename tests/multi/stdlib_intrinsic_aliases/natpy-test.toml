@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "stdlib intrinsics resolve by import identity through `import m as x`, `from m import f as g`, the `dataclasses.replace` attribute form, a re-export through a user module and a stdlib name aliased to another intrinsic's spelling; a local, parameter or module variable of the same name is an ordinary callable"
+exercises = ["05-stdlib/modules.md", "sema/checker.cpp's type_of_stdlib_intrinsic"]

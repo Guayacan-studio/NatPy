@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "a dataclass from another module: omitted middle fields take its defaults (incl. default_factory and a call to a function of the defining module), a subclass inherits its constructor, and its synthesized __eq__/__hash__ work as dict keys"
+exercises = ["01-type-system/dataclasses.md", "01-type-system/classes-inheritance.md", "03-semantics/functions-and-calls.md"]

@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "a class-body Final[value_type] constant (`class Colors: gray: Final[Color] = Color(...)`) read across a module boundary resolves to the defining class's own `static inline const` member, with `.` access"
+exercises = ["final-constants.md", "modules.md", "value-vs-reference.md"]

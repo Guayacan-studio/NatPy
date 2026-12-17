@@ -1,0 +1,44 @@
+# IDEs
+.idea/
+.vscode/
+*.swp
+.zcode/
+
+# Builds / artifacts (to be populated as the compiler source lands)
+.cache/
+build/
+dist/
+*.o
+*.obj
+*.pdb
+
+# SCons build metadata (builder/, SConstruct -- see builder/BUILDER.md)
+.sconsign.dblite
+
+# NatPy compiler cache and generated C++ output
+.natpy-cache/
+.natpy-test-work/
+natpy-out/
+
+# Python bytecode (test harness + shim)
+__pycache__/
+*.pyc
+
+# Virtual environments (`uv sync` creates .venv/ in a NatPy project; see docs/04-compiler-internals/project-config.md)
+.venv/
+
+# Default `natpy -o` output
+a.out
+
+# Scratch files/dirs test fixtures write into the harness CWD (repo root).
+# The fixtures clean up on success; these patterns cover an interrupted
+# run so it never dirties `git status`.
+/_io_wave2_filetest_*
+/os_fd_case_*
+/os_fd_native_*
+/os_fs_*
+/os_fsn_*
+/os_meta_*
+
+# CPython 3.14 source for the native AST bridge (downloaded at build time)
+/third_party/cpython-3.14.6/

@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "compiler never confuses a same-named class/method across modules, or a user-declared class with one of the hardcoded runtime exception type names"
+exercises = ["02-runtime-library/exceptions.md", "01-type-system/classes-inheritance.md"]

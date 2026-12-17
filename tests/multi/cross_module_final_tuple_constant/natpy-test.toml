@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "a module-level Final tuple of literals (an inline constexpr) is read across a module boundary by `from m import T` and `m.T`, its len() folds in the importer's own Final constants, and a tuple Final serves as a parameter default declared in another module"
+exercises = ["modules.md", "tuple.md", "final-constants.md"]

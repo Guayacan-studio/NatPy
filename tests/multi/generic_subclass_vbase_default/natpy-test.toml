@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "a generic class over a generic user base (`class Base[T](Root[T])`) whose own __init__ forwards to `super().__init__(items)`, with a subclass relying on the forwarded parameter's default and one passing a value -- the base's type parameter substituted through each subclass's concrete instantiation."
+exercises = ["01-type-system/classes-inheritance.md", "01-type-system/generics.md"]

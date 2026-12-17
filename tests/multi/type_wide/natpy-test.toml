@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "type/class surface across many modules: cross-module generics, 3-level cross-module inheritance with virtual overrides/upcast, properties per level (incl. virtual dispatch through a middle-class ref and descriptor), generic-class properties (own value type; inherited and overridden), and the non-generic virtual-dispatch/property battery repeated over a generic 3-level chain (GenShape/GenCollider/GenCircle), __name__/__module__, type(x)/x.__class__, class-name-as-value, transitive reachability"
+exercises = ["modules.md", "classes-inheritance.md", "generics.md"]

@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "app"
+source-paths = ["."]
+summary = "a virtual base's ctor args survive a cross-module pure-forwarding intermediate class, and a sparse keyword call fills a later param while omitting an earlier `X | None` default"
+exercises = ["classes-inheritance.md", "functions-and-calls.md"]
