@@ -597,6 +597,10 @@ Ref<dict<Ref<builtins::str>, NullableRef<Account>>> lookup_table =
     natpy_make_ref<dict<Ref<builtins::str>, NullableRef<Account>>>();
 ```
 
+`dict(x)` over a mapping (a `dict` or any `Mapping[K, V]`) copies its entries: it is the `{**x}` display (§10), and
+either of them alone, over a `dict` of the same types, is that dict's direct copy (`_natpy_copy`, what `.copy()`
+runs). Any other `x` is an iterable of `(key, value)` pairs. `dict(a=1)` is not supported.
+
 ## 6a. Membership and search take an operand of any type
 
 CPython's `__contains__(self, key: object)` accepts anything: `x in c`,

@@ -2677,7 +2677,7 @@ class dict[K, V](_MutableMapping[K, V]):
     @final
     def _natpy_copy(self) -> dict[K, V]:
         result: dict[K, V] = dict()
-        __emit_cpp__("for (const auto& kv : this->_storage) result->setitem(kv.first, kv.second);")
+        __emit_cpp__("NatPy::rt::natpy_hashed_reserve(result->_storage, this->_storage.size()); for (const auto& kv : this->_storage) result->setitem(kv.first, kv.second);")
         return result
 
     # CPython's `update(mapping)` / `update(iterable_of_pairs)` / `update(**kwargs)`:

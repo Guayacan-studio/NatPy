@@ -1380,6 +1380,12 @@ using SetStorage = sgcl::unordered_map<T, natpy_rt_detail::GcSetMarker, PythonHa
 
 #endif
 
+// Room for `n` entries in a MapStorage/SetStorage, where the backend's map can reserve (sgcl's cannot).
+template <typename Storage>
+void natpy_hashed_reserve(Storage& storage, size_t n) {
+    if constexpr (requires { storage.reserve(n); }) storage.reserve(n);
+}
+
 // `list.buffer_info()`'s address: the first element of a ListStorage, contiguous on both backends.
 // `list[bool]` raises on both, since the no-GC `std::vector<bool>` is bit-packed and has no data().
 template <typename Storage>

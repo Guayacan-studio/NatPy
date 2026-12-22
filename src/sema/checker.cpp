@@ -14176,6 +14176,44 @@ private:
         return type_of_constructor_call_for_tid(*tid, name, expr, node, pos_ast, kw_args);
     }
 
+    // `dict(mapping)` / `dict[K, V](mapping)` copies the mapping's entries (collections.md §3): the `{**mapping}`
+    // display, typed and built as one. False when the argument is no mapping -- `dict.__init__` then takes it as an
+    // iterable of pairs; a possibly-None mapping is an error.
+    bool type_dict_of_mapping(const TypeId& tid, TypedNode& node, const AstNode& arg) {
+        const auto as_display = [&] {
+            node.kind = TypedNodeKind::DictExpr;
+            node.type = make_container_reference("dict");
+            infer_dict_literal_args(node);
+            if (tid.args.empty()) return;
+            ResolvedType want = *node.type;
+            want.id = tid;
+            retarget_container_literal(node, want);
+        };
+        if (arg.kind() == "Dict" && arg.list("values").empty()) {
+            as_display();
+            return true;
+        }
+        size_t diagnostics_mark = diagnostics_.size();
+        std::pair<TypedNode, TypedNode> slots = type_dict_unpack_entry(arg);
+        if (slots.first.type.has_value() && slots.second.type.has_value()) {
+            node.children.push_back(std::move(slots.first));
+            node.children.push_back(std::move(slots.second));
+            as_display();
+            return true;
+        }
+        diagnostics_.erase(diagnostics_.begin() + static_cast<std::ptrdiff_t>(diagnostics_mark), diagnostics_.end());
+        std::optional<ResolvedType> src = slots.first.children[0].type;
+        if (!src.has_value() || !src->nullable) return false;
+        src->set_nullable(false);
+        if (!mapping_entry_types(*src).has_value()) return false;
+        diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                  "cannot build a 'dict' from a possibly-None value of type '" +
+                                      type_identity_display(*src) +
+                                      " | None': narrow it first (e.g. 'assert x is not None')",
+                                  arg.span());
+        return true;
+    }
+
     // Shared by type_of_constructor_call (bare `Box(...)`, `tid` looked up
     // from the bare class name -- generic classes get their own
     // uninstantiated TypeId{module, name, {}}) and the directly-subscripted
@@ -14207,6 +14245,11 @@ private:
                 Severity::Error, Stage::Check,
                 tid.name + "(...) constructor syntax is not supported; use the @property decorator", expr.span());
             return std::nullopt;
+        }
+
+        if (tid.module == "builtins" && tid.name == "dict" && pos_ast.size() == 1 && kw_args.empty() &&
+            type_dict_of_mapping(tid, node, *pos_ast[0])) {
+            return node.type;
         }
 
         const ClassInterface* ci = find_class_interface(tid);

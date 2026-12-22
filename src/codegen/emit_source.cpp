@@ -15406,6 +15406,15 @@ private:
     std::string emit_unpacking_dict_display(const TypedNode& node, const std::string& dict_t, const std::string& key_t,
                                             const std::string& val_t) {
         const size_t n = node.children.size() / 2;
+        // `{**d}` (and `dict(d)`) alone, of a dict of the same types, is its direct copy.
+        if (n == 1 && node.children[0].kind == TypedNodeKind::Unpack && !node.children[0].children.empty()) {
+            const TypedNode& src = node.children[0].children[0];
+            if (src.type.has_value() && !src.type->nullable && is_builtins_module(src.type->id.module) &&
+                src.type->id.name == "dict" && src.type->id.args.size() == 2 &&
+                bare_reference_inner_type(*src.type, own_.dotted_name, &ctx_) == dict_t) {
+                return "(" + emit_expr(src) + ")->_natpy_copy()";
+            }
+        }
         std::string var = fresh_temp_name("__display");
         std::ostringstream oss;
         oss << "[&] { auto " << var << " = NatPy::rt::natpy_make_ref<" << dict_t << ">(); ";
