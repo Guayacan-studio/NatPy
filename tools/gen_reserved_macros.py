@@ -41,7 +41,7 @@ PRELUDE = """#include "natpy_rt/natpy.h"
 
 # Names left out: dunders and `__X`/`__0`, reserved spellings that are no Python name in practice; and the prefixes
 # cpp_safe_identifier renames whole, since every C++ library and SDK release adds macros to them.
-IGNORED = re.compile(r"__[A-Z0-9]|__\w*__$|_LIBCPP_|_GLIBCXX_|MAC_OS_")
+IGNORED = re.compile(r"__[A-Z0-9]|__\w*__$|_LIBCPP_|_GLIBCXX_|__glibcxx_|MAC_OS_")
 
 
 def prelude_macros(compiler: list[str]) -> set[str]:

@@ -304,13 +304,13 @@ renaming every reserved-looking name would break them. The list grows when a
 supported compiler is found to claim another spelling.
 
 The macros are a generated table, `src/codegen/reserved_macros.inc`: the union
-of what each supported toolchain defines (macOS, iOS, LLVM-mingw, glibc,
-Emscripten), so a name is renamed on every host or on none and emitted C++ does
+of what each supported toolchain defines (macOS, iOS, LLVM-mingw, glibc and
+libstdc++, Emscripten), so a name is renamed on every host or on none and emitted C++ does
 not depend on the machine it was emitted on. `tools/gen_reserved_macros.py --
 <compiler>` adds a toolchain's macros, and
 `tests/harness/test_reserved_macros_e2e.py` fails when the host's prelude has
-one the table lacks. The names starting with `_LIBCPP_`, `_GLIBCXX_` or
-`MAC_OS_` are all renamed. A class or a type parameter with any of these names is
+one the table lacks. The names starting with `_LIBCPP_`, `_GLIBCXX_`,
+`__glibcxx_` or `MAC_OS_` are all renamed. A class or a type parameter with any of these names is
 rejected instead ([classes-inheritance.md §2](../01-type-system/classes-inheritance.md)).
 A `cython.int64_t` annotation is a type, not a name, and is not affected.
 

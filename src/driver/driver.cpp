@@ -2914,7 +2914,7 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
             natpy::frontend::parse_module(entry.file_path, r.module_diagnostics,
                                           config.ast_bridge == "python" ? natpy::frontend::AstBridge::Python
                                                                         : natpy::frontend::AstBridge::Native,
-                                          config.verbose, resolve_ast_dump_script(executable_path), "python3",
+                                          config.verbose, resolve_ast_dump_script(executable_path), natpy::frontend::kHostPython,
                                           entry.display_path);
         if (!ast.has_value()) {
             r.parse_failed = true;

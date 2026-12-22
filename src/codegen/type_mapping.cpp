@@ -212,7 +212,7 @@ std::string cpp_safe_identifier(const std::string& name) {
     // Macro families every C++ library or SDK release adds to (tools/gen_reserved_macros.py leaves them out).
     const auto in_macro_family = [&](std::string_view prefix) { return name.compare(0, prefix.size(), prefix) == 0; };
     if (cpp_keywords.count(name) || c_type_names.count(name) || in_macro_family("_LIBCPP_") ||
-        in_macro_family("_GLIBCXX_") || in_macro_family("MAC_OS_") ||
+        in_macro_family("_GLIBCXX_") || in_macro_family("__glibcxx_") || in_macro_family("MAC_OS_") ||
         std::binary_search(std::begin(kReservedMacros), std::end(kReservedMacros), std::string_view(name))) {
         return name + "_npy7";
     }

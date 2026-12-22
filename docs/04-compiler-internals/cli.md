@@ -194,7 +194,7 @@ without the precompiled header. The groups are not part of the flavor id.
 
 | Option | Argument | Meaning |
 |---|---|---|
-| `--ast-bridge` | `native\|python` | Which parser bridge drives stage S1. `native` (the default; glued `--ast-bridge=native` also accepted) parses in-process by linking the curated CPython 3.14.6 parser/AST subset (`natpy_cpython_ast`); `python` shells out to a host `python3`'s `ast` module via `tools/natpy_ast_dump.py`, found next to the install or at `tools/` relative to the working directory. See [architecture.md](../00-overview/architecture.md). |
+| `--ast-bridge` | `native\|python` | Which parser bridge drives stage S1. `native` (the default; glued `--ast-bridge=native` also accepted) parses in-process by linking the curated CPython 3.14.6 parser/AST subset (`natpy_cpython_ast`); `python` shells out to a host `python3`'s (`python`'s on Windows) `ast` module via `tools/natpy_ast_dump.py`, found next to the install or at `tools/` relative to the working directory. See [architecture.md](../00-overview/architecture.md). |
 
 ### Backend (external C++ compilation, stage S7)
 
