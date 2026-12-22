@@ -618,13 +618,16 @@ kept between runs.
    its file name and METADATA, is the tag's PEP 440 version; each compiler wheel requires `natpy-stdlib==V` and
    provides exactly the umbrella's extras; every payload the umbrella requires was built; the umbrella carries the
    recipe file of this release and lists exactly the published recipes; and nothing is for a console. The job then
-   checks PyPI's 100 MB file limit and signs a build provenance attestation for the files.
+   checks PyPI's 100 MB file limit, signs a build provenance attestation for the files and hands the digest of
+   `SHA256SUMS` to the publishing jobs, which refuse files that do not match it.
 4. **Install and run**: `tools/check_installed_wheels.py` installs the wheels offline with uv on clean Windows x64,
    macOS arm64 and macOS x86_64 machines, and builds and runs a program with every flavor, static and shared.
 5. **Publish** from the environment `pypi`, once the installs pass: the payloads, then `natpy-stdlib`, then
-   `natpy-compiler`, because each requires the one before. A re-run skips the files PyPI already holds.
+   `natpy-compiler`, because each requires the one before. `uv publish --check-url` uploads them: a re-run skips the
+   files PyPI already holds and fails if one of them has other contents.
 6. **GitHub release** with the compiler wheels, the Windows zip and `SHA256SUMS`. The macOS `.dmg` is left out: it is
-   neither signed nor notarized there, and Gatekeeper would refuse it.
+   neither signed nor notarized there, and Gatekeeper would refuse it. Releases are immutable: a published one keeps
+   its files and its tag.
 
 Starting the workflow by hand with a version rehearses steps 1 to 4 and publishes nothing; it does not ask for
 the `ci.yml` run, so any branch can be rehearsed.
@@ -642,11 +645,20 @@ linkage.
    writing), so the payload job stops with a rate-limit error; run the failed job again an hour later and it goes on
    where it stopped.
 3. Afterwards, add a trusted publisher (`release.yml`, environment `pypi`) to each project and delete the token: with no
-   token the publishing action authenticates by OIDC and uploads attestations.
+   token `uv publish` authenticates by OIDC. The provenance attestations are GitHub's (`gh attestation verify`); uv
+   creates none for PyPI.
 
 The generic pipeline for other NatPy projects (`docs/04-compiler-internals/wheel-distribution.md` section 10,
 maintained outside this repository) reads the build matrix from `natpy --list-variants` and publishes the same way:
 payloads first, the umbrella last.
+
+### Repository settings the release relies on
+
+- Tags `v*`: one ruleset lets only the maintainer who releases create them, another lets nobody move or delete them.
+- Actions: only GitHub's own and `astral-sh/setup-uv`, each pinned by a full commit SHA. A new action needs both the
+  pin and an entry in that list.
+- Secret scanning with push protection, Dependabot alerts, CodeQL's default setup and private vulnerability reporting
+  (`SECURITY.md`) are on.
 
 ## Verification status
 

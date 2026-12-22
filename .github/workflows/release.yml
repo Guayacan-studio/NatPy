@@ -114,6 +114,8 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    outputs:
+      sums: ${{ steps.sort.outputs.sums }}
     permissions:
       contents: read
       id-token: write           # signs the provenance of the files
@@ -129,6 +131,7 @@ jobs:
           path: built
           merge-multiple: true
       - name: Sort
+        id: sort
         run: |
           mkdir -p release/{payloads,umbrella,compiler,archives}
           mv built/natpy_stdlib_*.whl release/payloads/
@@ -136,7 +139,8 @@ jobs:
           mv built/natpy_compiler-*.whl release/compiler/
           mv built/*.zip release/archives/
           if [ -n "$(ls built)" ]; then echo "::error::unexpected files: $(ls built)"; exit 1; fi
-          (cd release && sha256sum */* | tee SHA256SUMS)
+          (cd release && LC_ALL=C sha256sum */* | tee SHA256SUMS)
+          echo "sums=$(sha256sum < release/SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Release gate
         run: |
           ls release/payloads > payloads.txt
@@ -153,6 +157,7 @@ jobs:
           subject-path: |
             release/*/*.whl
             release/*/*.zip
+            release/SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release
@@ -192,11 +197,11 @@ jobs:
         run: python tools/check_installed_wheels.py --wheels "$RUNNER_TEMP/release" --version "$VERSION" --extra "$EXTRA"
 
   # Each step of the publication needs the one before: the umbrella requires the payloads, the compiler the umbrella.
-  # A re-run skips the files PyPI already holds.
+  # A re-run skips the files PyPI already holds, and fails if PyPI holds one with other contents.
   publish-payloads:
     name: Publish the stdlib payloads
     if: github.event_name == 'push'
-    needs: install
+    needs: [check, install]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     environment: pypi
@@ -208,15 +213,35 @@ jobs:
         with:
           name: release
           path: release
-      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+      # An artifact can be replaced within a run; the output of the job that checked the files cannot.
+      - &verify-files
+        name: These are the files that were checked
+        env:
+          SUMS: ${{ needs.check.outputs.sums }}
+        run: |
+          actual=$(cd release && LC_ALL=C sha256sum */* | sha256sum | cut -d' ' -f1)
+          if [[ -z "$SUMS" || "$actual" != "$SUMS" ]]; then
+            echo "::error::the files differ from the ones 'Check the release' verified"
+            exit 1
+          fi
+          (cd release && LC_ALL=C sha256sum */* | cmp - SHA256SUMS)
+      - &uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          packages-dir: release/payloads
-          password: ${{ secrets.PYPI_API_TOKEN }}       # unset after the first release: OIDC
-          skip-existing: true
+          version: "0.14.0"
+          enable-cache: false
+      - name: Publish
+        env:
+          FILES: release/payloads/*.whl
+          TOKEN: ${{ secrets.PYPI_API_TOKEN }}          # unset after the first release: OIDC
+        run: |
+          oidc=always
+          if [[ -n "$TOKEN" ]]; then export UV_PUBLISH_TOKEN="$TOKEN"; oidc=never; fi
+          uv publish --trusted-publishing "$oidc" --check-url https://pypi.org/simple/ $FILES
 
   publish-umbrella:
     name: Publish natpy-stdlib
-    needs: publish-payloads
+    needs: [check, publish-payloads]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: pypi
@@ -224,15 +249,20 @@ jobs:
       id-token: write
     steps:
       - *release-files
-      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
-        with:
-          packages-dir: release/umbrella
-          password: ${{ secrets.PYPI_API_TOKEN }}
-          skip-existing: true
+      - *verify-files
+      - *uv
+      - name: Publish
+        env:
+          FILES: release/umbrella/*.whl
+          TOKEN: ${{ secrets.PYPI_API_TOKEN }}
+        run: |
+          oidc=always
+          if [[ -n "$TOKEN" ]]; then export UV_PUBLISH_TOKEN="$TOKEN"; oidc=never; fi
+          uv publish --trusted-publishing "$oidc" --check-url https://pypi.org/simple/ $FILES
 
   publish-compiler:
     name: Publish natpy-compiler
-    needs: publish-umbrella
+    needs: [check, publish-umbrella]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: pypi
@@ -240,21 +270,27 @@ jobs:
       id-token: write
     steps:
       - *release-files
-      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
-        with:
-          packages-dir: release/compiler
-          password: ${{ secrets.PYPI_API_TOKEN }}
-          skip-existing: true
+      - *verify-files
+      - *uv
+      - name: Publish
+        env:
+          FILES: release/compiler/*.whl
+          TOKEN: ${{ secrets.PYPI_API_TOKEN }}
+        run: |
+          oidc=always
+          if [[ -n "$TOKEN" ]]; then export UV_PUBLISH_TOKEN="$TOKEN"; oidc=never; fi
+          uv publish --trusted-publishing "$oidc" --check-url https://pypi.org/simple/ $FILES
 
   github-release:
     name: GitHub release
-    needs: publish-compiler
+    needs: [check, publish-compiler]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
     steps:
       - *release-files
+      - *verify-files
       - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
