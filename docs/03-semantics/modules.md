@@ -932,7 +932,10 @@ Rules:
   bare `Final` anywhere else (a parameter, a return type).
 - **Reassignment is a compile-time error** — a later `Assign`, `AugAssign`
   (`x += 1`), or repeated `AnnAssign` targeting a `Final` name is rejected
-  (`sema/checker.cpp`'s `check_assign`/`check_ann_assign`/`check_aug_assign`).
+  (`sema/checker.cpp`'s `check_assign`/`check_ann_assign`/`check_aug_assign`),
+  and so is a walrus or a `for` target, also on a module variable through `global`.
+  `Final` belongs to the name, not to its value: `n = LIMIT` declares an
+  ordinary `n`.
   For a module var this is additionally structural: module top level only
   ever allows one `AnnAssign` per name to begin with.
 - **A `Final` module var of any storage type** (primitive, `str`, an

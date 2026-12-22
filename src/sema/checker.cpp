@@ -6513,6 +6513,18 @@ private:
         return node;
     }
 
+    // A store to the `Final` local, or `global` module variable, that the Name `target` rebinds here (modules.md §8).
+    void reject_final_name_store(const AstNode& target) {
+        const std::string name = get_id(target);
+        std::optional<ResolvedType> declared = lookup_local(name);
+        if (!declared.has_value() && !function_globals_stack_.empty() && function_globals_stack_.back().count(name) != 0) {
+            if (auto it = own_.variables.find(name); it != own_.variables.end()) declared = it->second;
+        }
+        if (!declared.has_value() || !declared->is_final) return;
+        diagnostics_.emplace_back(Severity::Error, Stage::Check, "cannot assign to Final name '" + name + "'",
+                                  target.span());
+    }
+
     void check_aug_assign(const AstNode& stmt, TypedNode& node) {
         node.kind = TypedNodeKind::AugAssign;
         const AstNode* target = stmt.child("target");
@@ -6531,12 +6543,7 @@ private:
             }
             target_declared = tn.annotations.narrowed_from.has_value() ? tn.annotations.narrowed_from : tn.type;
             if (target->kind() == "Name") {
-                std::optional<ResolvedType> existing = lookup_local(get_id(*target));
-                if (existing.has_value() && existing->is_final) {
-                    diagnostics_.emplace_back(Severity::Error, Stage::Check,
-                                               "cannot assign to Final name '" + get_id(*target) + "'",
-                                               target->span());
-                }
+                reject_final_name_store(*target);
             }
             if (target->kind() == "Subscript") {
                 // `x[k] op= v` reads through __getitem__ first (see
@@ -9219,6 +9226,7 @@ private:
             if (kind == TargetKind::Assign) {
                 check_single_assign_target(target, target_node, value_type, value_is_none_literal);
             } else {
+                if (kind == TargetKind::For) reject_final_name_store(target);
                 declare_local(get_id(target), value_type);
                 target_node.type = value_type;
             }
@@ -9872,6 +9880,8 @@ private:
     // element list (each element is itself a target, not a read).
     TypedNode type_expr(const AstNode& expr, bool is_store = false) {
         TypedNode node = type_expr_impl(expr, is_store);
+        // `Final` belongs to the name, not to the value read from it (modules.md §8).
+        if (node.type.has_value() && !is_store) node.type->is_final = false;
         if (node.type.has_value()) check_hashed_value_types(*node.type, expr.span());
         return node;
     }
@@ -10313,11 +10323,8 @@ private:
                 std::string tname = get_id(*target);
                 std::optional<ResolvedType> existing = lookup_local(tname);
                 bool value_is_none = value != nullptr && is_none_literal(*value);
+                reject_final_name_store(*target);
                 if (existing.has_value()) {
-                    if (existing->is_final) {
-                        diagnostics_.emplace_back(Severity::Error, Stage::Check,
-                                                   "cannot assign to Final name '" + tname + "'", target->span());
-                    }
                     check_assignment_compatibility(*existing, value_is_none, target->span());
                     check_nullable_assignment(*existing, value_node.type, value, target->span());
                     declare_local(tname, existing);

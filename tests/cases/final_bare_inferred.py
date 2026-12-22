@@ -66,7 +66,48 @@ def test_class_constants() -> None:
     assert Tuning.ORIGIN.n == 7
 
 
+def pair(value: int = LIMIT) -> tuple[int, int]:
+    value += 1
+    return (value, LIMIT)
+
+
+def test_value_read_from_a_final_is_an_ordinary_value() -> None:
+    n = LIMIT
+    n += 1
+    assert n == 4
+    text = NAME
+    text += "!"
+    assert text == "bare!"
+    names = REGISTRY.names
+    names = names + ["z"]
+    assert names[-1] == "z"
+    a, b = LIMIT, SCALE
+    a += 1
+    b *= 2.0
+    assert (a, b) == (4, 5.0)
+    total = 0
+    for i in range(LIMIT):
+        step = LIMIT if i > 0 else DOUBLED
+        step += i
+        total += step
+    assert total == 15
+    if (w := LIMIT) > 2:
+        w -= 1
+    assert w == 2
+    steps = Tuning.STEPS
+    steps += 1
+    assert steps == 5
+    local: Final = LIMIT
+    copy = local
+    copy += 1
+    assert (local, copy) == (3, 4)
+    assert pair() == (4, 3)
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_module_constants, test_module_constants.__name__)
     registry.add_test_method(test_local_constant, test_local_constant.__name__)
     registry.add_test_method(test_class_constants, test_class_constants.__name__)
+    registry.add_test_method(
+        test_value_read_from_a_final_is_an_ordinary_value, test_value_read_from_a_final_is_an_ordinary_value.__name__
+    )
