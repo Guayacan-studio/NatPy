@@ -748,6 +748,16 @@ std::optional<K> natpy_key_from_object(const NullableRef<object>& o) {
     }
 }
 
+// True for a handle to a `tuple[T, ...]` (`builtins._VarTuple<T>`), the class a fixed-shape tuple converts to.
+template <typename H>
+inline constexpr bool natpy_is_var_tuple_handle_v = [] {
+    if constexpr (natpy_is_handle_v<H> && requires { typename H::element_type; }) {
+        return requires { H::element_type::natpy_from_fixed(std::tuple<>{}); };
+    } else {
+        return false;
+    }
+}();
+
 // The `K`-typed key a lookup for `x` must use: `x` itself when it already is a `K` or
 // widens to one without changing its value (an upcast, `int` into `int | None`), else
 // whatever `K` it holds at runtime -- nullopt when it holds none, in which case only a
@@ -781,6 +791,27 @@ std::optional<K> natpy_lookup_key(const X& x) {
                 return K(*std::get<I>(parts)...);
             }(std::make_index_sequence<std::tuple_size_v<K>>{});
         }
+    } else if constexpr (natpy_is_var_tuple_handle_v<K> && natpy_is_std_tuple_v<X>) {
+        using E = std::decay_t<decltype(*std::declval<const K&>()->begin())>;
+        return std::apply([](const auto&... e) -> std::optional<K> {
+            auto parts = std::make_tuple(natpy_lookup_key<E>(e)...);
+            return std::apply([](const auto&... p) -> std::optional<K> {
+                if (!(p.has_value() && ...)) return std::nullopt;
+                return K(K::element_type::natpy_from_fixed(std::tie(*p...)));
+            }, parts);
+        }, x);
+    } else if constexpr (natpy_is_std_tuple_v<K> && natpy_is_var_tuple_handle_v<X>) {
+        if constexpr (is_nullable_ref<X>::value) {
+            if (x.is_none()) return std::nullopt;
+        }
+        if (x->len() != std::tuple_size_v<K>) return std::nullopt;
+        return [&]<size_t... I>(std::index_sequence<I...>) -> std::optional<K> {
+            [[maybe_unused]] auto items = x->begin();
+            std::tuple<std::optional<std::tuple_element_t<I, K>>...> parts{
+                natpy_lookup_key<std::tuple_element_t<I, K>>(items[I])...};
+            if (!(std::get<I>(parts).has_value() && ...)) return std::nullopt;
+            return K(*std::get<I>(parts)...);
+        }(std::make_index_sequence<std::tuple_size_v<K>>{});
     } else if constexpr (!std::is_arithmetic_v<X> &&
                          (!std::is_pointer_v<X> || std::is_function_v<std::remove_pointer_t<X>>) &&
                          std::is_convertible_v<const X&, K>) {
@@ -946,8 +977,11 @@ struct NatpyEqMatcher {
     const X& x;
     std::optional<T> key;
 
+    // A fixed-shape tuple against `tuple[E, ...]` elements compares in place: no key is built.
+    static constexpr bool kFixedAgainstVarTuple = natpy_is_var_tuple_handle_v<T> && natpy_is_std_tuple_v<X>;
+
     bool possible() const {
-        if constexpr (std::is_same_v<X, T> || (natpy_is_handle_v<T> && natpy_is_handle_v<X>)) {
+        if constexpr (std::is_same_v<X, T> || kFixedAgainstVarTuple || (natpy_is_handle_v<T> && natpy_is_handle_v<X>)) {
             return true;
         } else {
             return key.has_value();
@@ -957,6 +991,11 @@ struct NatpyEqMatcher {
     bool operator()(const T& e) const {
         if constexpr (std::is_same_v<X, T>) {
             return PythonEquator{}(e, x);
+        } else if constexpr (kFixedAgainstVarTuple) {
+            if constexpr (is_nullable_ref<T>::value) {
+                if (e.is_none()) return false;
+            }
+            return e->natpy_equals_fixed(x);
         } else {
             if (key.has_value()) return PythonEquator{}(e, *key);
             if constexpr (natpy_is_handle_v<T> && natpy_is_handle_v<X>) return natpy_py_eq(e, x);
@@ -967,16 +1006,23 @@ struct NatpyEqMatcher {
 
 template <typename T, typename X>
 NatpyEqMatcher<T, X> natpy_eq_matcher(const X& x) {
-    if constexpr (std::is_same_v<X, T>) {
+    if constexpr (std::is_same_v<X, T> || NatpyEqMatcher<T, X>::kFixedAgainstVarTuple) {
         return NatpyEqMatcher<T, X>{x, std::nullopt};
     } else {
         return NatpyEqMatcher<T, X>{x, natpy_lookup_key<T>(x)};
     }
 }
 
+// A fixed-shape tuple searched among `T` handles that are no `tuple[E, ...]` (`Sequence[int]`, `object`) is boxed
+// once, before the search, and compared as the object it is.
+template <typename T, typename X>
+inline constexpr bool natpy_search_boxes_tuple_v =
+    natpy_is_std_tuple_v<X> && natpy_is_handle_v<T> && !natpy_is_var_tuple_handle_v<T>;
+
 // Offset of the first element in [first, last) equal to `x`, or -1.
 template <typename T, typename It, typename X>
 int64_t natpy_scan_index(It first, It last, const X& x) {
+    if constexpr (natpy_search_boxes_tuple_v<T, X>) return natpy_scan_index<T>(first, last, natpy_as_object(x));
     NatpyEqMatcher<T, X> match = natpy_eq_matcher<T>(x);
     if (!match.possible()) return -1;
     int64_t i = 0;
@@ -989,6 +1035,7 @@ int64_t natpy_scan_index(It first, It last, const X& x) {
 // How many elements in [first, last) equal `x`.
 template <typename T, typename It, typename X>
 int64_t natpy_scan_count(It first, It last, const X& x) {
+    if constexpr (natpy_search_boxes_tuple_v<T, X>) return natpy_scan_count<T>(first, last, natpy_as_object(x));
     NatpyEqMatcher<T, X> match = natpy_eq_matcher<T>(x);
     if (!match.possible()) return 0;
     int64_t n = 0;
@@ -1023,7 +1070,9 @@ bool natpy_int_container_contains(C c, const X& x) {
 // handles, see NatpyEqMatcher).
 template <typename K, typename It, typename X, typename Proj>
 bool natpy_hashed_cross_contains(It first, It last, const X& x, Proj proj) {
-    if constexpr (natpy_is_handle_v<K> && natpy_is_handle_v<X>) {
+    if constexpr (natpy_search_boxes_tuple_v<K, X>) {
+        return natpy_hashed_cross_contains<K>(first, last, natpy_as_object(x), proj);
+    } else if constexpr (natpy_is_handle_v<K> && natpy_is_handle_v<X>) {
         NullableRef<object> ox = natpy_as_object(x);
         if (ox.is_none()) return false;
         size_t hx = ox->natpy_dynamic_hash();

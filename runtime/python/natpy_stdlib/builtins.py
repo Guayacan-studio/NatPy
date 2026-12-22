@@ -2362,6 +2362,7 @@ class _VarTuple[T](_Sequence[T]):
     public: template <typename Tup>
     static NatPy::rt::Ref<_VarTuple<T>> natpy_from_fixed(const Tup& t) {
         auto out = NatPy::rt::natpy_make_ref<_VarTuple<T>>();
+        out->_storage.reserve(std::tuple_size_v<Tup>);
         std::apply([&](const auto&... e) { (out->_storage.push_back(NatPy::rt::natpy_convert_elem<T>(e)), ...); }, t);
         return out;
     }
@@ -2376,7 +2377,7 @@ class _VarTuple[T](_Sequence[T]):
         size_t i = 0;
         bool eq = true;
         std::apply([&](const auto&... e) {
-            ((eq = eq && NatPy::rt::PythonEquator{}(_storage[i++], NatPy::rt::natpy_convert_elem<T>(e))), ...);
+            ((eq = eq && NatPy::rt::natpy_eq_matcher<T>(e)(_storage[i++])), ...);
         }, other);
         return eq;
     }

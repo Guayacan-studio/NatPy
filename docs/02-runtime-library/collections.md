@@ -613,7 +613,8 @@ change the operand's value:
   (`natpy_lookup_key`, collections.h): a reference upcast, an NTI downcast back down,
   an unboxed value, or a number the element type can represent exactly. `1.0 in {1}` is
   `True`, `1.5 in {1}` is `False` (never a silent truncation to `1`), `True in {1}` is
-  `True`.
+  `True`. A fixed-shape tuple and a `tuple[T, ...]` convert into each other element by element under the same
+  rule; a linear search among `tuple[T, ...]` elements compares the fixed tuple in place, without building one.
 - When it holds no such element (a `Base` that is not the `Node` the set stores), only a
   cross-type `__eq__` can still match, so the container falls back to Python `==` against
   same-hash elements (`natpy_py_eq`, which dispatches both operands' runtime `__eq__`,
