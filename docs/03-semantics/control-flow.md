@@ -743,6 +743,10 @@ Ref<ListCollection<int64_t>> squares = [&] {
 }();
 ```
 
+A list comprehension with one `for` clause and no `if`, over a `range` that steps by 1 or a builtin
+container, first makes room for its items (`natpy_reserve_items`, `natpy_rt/collections.h`). The
+size is a hint: the reservation is capped at 1024 items, so a huge `range` left early costs nothing.
+
 Dict and set comprehensions follow the identical shape, swapping the
 collection type and insertion call:
 

@@ -15491,9 +15491,12 @@ private:
     // statement -- called lazily (not precomputed) so the elt/key/value
     // expression it emits sees every generator target already
     // `mark_declared` in this emitter's own scope stack.
+    // `reserve_into`, when set, names the list the innermost statement appends exactly one item to per iteration of a
+    // lone generator: a range or a sized container then makes room for its items first (natpy_reserve_items).
     void emit_comprehension_loops(std::ostream& out, const TypedNode& node, const std::vector<AstValue>& generators,
                                     size_t gen_idx, size_t& child_idx, int indent,
-                                    const std::function<void(std::ostream&, int)>& emit_innermost) {
+                                    const std::function<void(std::ostream&, int)>& emit_innermost,
+                                    const char* reserve_into = nullptr) {
         if (gen_idx >= generators.size()) {
             emit_innermost(out, indent);
             return;
@@ -15598,6 +15601,9 @@ private:
             out << ind(indent + 1) << "int64_t __rstop = " << stop_text << ";\n";
             std::optional<int64_t> literal_step = literal_range_step(iter_typed);
             if (!literal_step.has_value()) out << ind(indent + 1) << "int64_t __rstep = " << step_text << ";\n";
+            if (reserve_into != nullptr && literal_step == 1) {
+                out << ind(indent + 1) << "NatPy::rt::natpy_reserve_items(*" << reserve_into << ", __rstart, __rstop);\n";
+            }
             out << ind(indent + 1) << range_loop_header(tname_cpp, literal_step);
             emit_body(out, indent + 2);
             out << ind(indent + 1) << "}\n";
@@ -15628,6 +15634,10 @@ private:
             // intrusive refcounting.
             out << ind(indent) << "{\n";
             out << ind(indent + 1) << loop_source_decl(iter_typed, nullptr, "__list_src") << iter_text << ";\n";
+            if (reserve_into != nullptr) {
+                out << ind(indent + 1) << "NatPy::rt::natpy_reserve_items(*" << reserve_into
+                    << ", 0, static_cast<int64_t>(__list_src->len()));\n";
+            }
             out << ind(indent + 1) << "for (" << elem_cpp_type << " " << tname_cpp << " : *__list_src) {\n";
             emit_body(out, indent + 2);
             out << ind(indent + 1) << "}\n";
@@ -15750,13 +15760,17 @@ private:
         const TypedNode& elt = node.children.back();
         std::string elem = literal_element_type("list", expected_annotation, comprehension_element_type(node));
         std::string list_t = qualified_generic_class_name("list", ctx_) + "<" + elem + ">";
+        const std::vector<AstValue>& generators = node.ast->list("generators");
+        const bool one_per_iteration =
+            generators.size() == 1 && generators[0].is_node() && generators[0].as_node().list("ifs").empty();
         std::ostringstream oss;
         oss << "[&] { auto __result = NatPy::rt::natpy_make_ref<" << list_t << ">();\n";
         size_t child_idx = 0;
         emit_comprehension_loops(oss, node, node.ast->list("generators"), 0, child_idx, 1,
                                    [&](std::ostream& o, int ind_lvl) {
                                        o << ind(ind_lvl) << "__result->append(" << emit_stored_value_expr(elt) << ");\n";
-                                   });
+                                   },
+                                   one_per_iteration ? "__result" : nullptr);
         oss << ind(0) << "return __result; }()";
         return oss.str();
     }

@@ -1917,6 +1917,8 @@ class list[T](_MutableSequence[T]):
         }
     };
 
+    public: void natpy_reserve(size_t n) { _storage.reserve(n); }
+
     public: T getitem(int64_t index) const {
         size_t safe_idx = NatPy::rt::natpy_normalize_and_check_index(index, _storage.size(), "list index out of range");
         return _storage[safe_idx];

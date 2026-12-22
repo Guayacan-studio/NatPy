@@ -1381,6 +1381,15 @@ using SetStorage = sgcl::unordered_map<T, natpy_rt_detail::GcSetMarker, PythonHa
 
 #endif
 
+// Room in a list for the items a comprehension will append, one for each of `[start, stop)`. Only a hint: the loop may
+// end early or its source may change, so what it reserves is bounded, and past the bound growing costs little per item.
+template <typename List>
+void natpy_reserve_items(List& out, int64_t start, int64_t stop) {
+    constexpr uint64_t kMost = 1024;
+    if (start >= stop) return;
+    out.natpy_reserve(static_cast<size_t>(std::min(static_cast<uint64_t>(stop) - static_cast<uint64_t>(start), kMost)));
+}
+
 // Appends `item` `times` times to `out`, growing it once.
 template <typename Storage>
 void natpy_append_filled(Storage& out, const typename Storage::value_type& item, size_t times) {
