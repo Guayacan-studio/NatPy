@@ -1,7 +1,8 @@
 # natpy-test: kind=case expect=run
 # summary: `x in c` / index / count accept an operand of any static type (CPython's
 #          `__contains__(self, key: object)`), matching by Python `==` -- a supertype or
-#          `object` operand, a boxed value, and the int/float/bool numeric tower
+#          `object` operand, a boxed value, the int/float/bool numeric tower, and a fixed-shape
+#          tuple against `tuple[T, ...]` elements or keys (both ways)
 # exercises: 02-runtime-library/collections.md, 03-semantics/operators-dunders.md
 
 from __future__ import annotations
@@ -184,6 +185,33 @@ def test_remove_and_discard_by_value() -> None:
     assert tagged[0].tag == 2
 
 
+def test_fixed_and_variable_length_tuples() -> None:
+    items: list[tuple[int, ...]] = [(1, 2), (), (3,)]
+    assert (1, 2) in items and () in items and (3, 4) not in items and (1, "a") not in items
+    assert (1.0, 2.0) in items and (1.5, 2) not in items
+    assert items.index((3,)) == 2 and items.count((1, 2)) == 1
+    items.remove((1, 2))
+    assert len(items) == 2
+    seen: set[tuple[int, ...]] = {(1, 2), (3,)}
+    assert (1, 2) in seen and (True, 2) in seen and (1, "a") not in seen
+    seen.discard((1, 2))
+    assert len(seen) == 1 and (3,) in seen
+    by_key: dict[tuple[int, ...], str] = {(1, 2): "a"}
+    assert (1, 2) in by_key and (2, 1) not in by_key and by_key.get((1, 2)) == "a"
+    v: tuple[int, ...] = (1, 2)
+    w: tuple[object, ...] = (1, 2)
+    pairs: list[tuple[int, int]] = [(0, 0), (1, 2)]
+    assert v in pairs and w in pairs and pairs.index(v) == 1 and pairs.count(w) == 1
+    assert v in {(1, 2)} and w in {(1, 2)} and v in {(1, 2): 3} and v not in {(1, 2, 3)}
+    names: list[tuple[str | None, ...]] = [("a", None)]
+    assert ("a", None) in names and (None, None) not in names
+    maybe: list[tuple[int, ...] | None] = [None, (1,)]
+    assert (1,) in maybe and None in maybe and maybe.index((1,)) == 1
+    boxed: list[object] = [v, 1]
+    assert (1, 2) in boxed and boxed.count((1, 2)) == 1
+    assert v == (1, 2) and v != (1, 2, 3)
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_supertype_operand_in_containers, test_supertype_operand_in_containers.__name__)
     registry.add_test_method(test_object_operand_in_typed_containers, test_object_operand_in_typed_containers.__name__)
@@ -194,3 +222,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_ordered_dict_and_tuple_membership, test_ordered_dict_and_tuple_membership.__name__)
     registry.add_test_method(test_str_membership, test_str_membership.__name__)
     registry.add_test_method(test_remove_and_discard_by_value, test_remove_and_discard_by_value.__name__)
+    registry.add_test_method(test_fixed_and_variable_length_tuples, test_fixed_and_variable_length_tuples.__name__)

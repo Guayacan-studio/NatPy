@@ -1286,7 +1286,11 @@ private:
     // else is rejected rather than silently taking the base's default through a base-typed call.
     void check_override_defaults(const ClassInterface& ci) {
         for (const ResolvedFunction& m : ci.methods) {
-            if (m.is_static || m.is_classmethod || m.name == "__init__" || m.name.rfind("__natpy_", 0) == 0) continue;
+            const bool is_getter = m.name.rfind("__natpy_get_", 0) == 0;
+            if (m.is_static || m.is_classmethod || m.name == "__init__" ||
+                (m.name.rfind("__natpy_", 0) == 0 && !is_getter)) {
+                continue;
+            }
             const ResolvedFunction* base_m = nullptr;
             const ClassInterface* base_owner = nullptr;
             for (const ResolvedBase& b : ci.bases) {
@@ -1300,6 +1304,8 @@ private:
             }
             if (base_m == nullptr || base_m->is_static || base_m->is_classmethod) continue;
             const std::string owner_name = base_owner != nullptr ? base_owner->name : std::string("a base class");
+            check_override_none_return(ci, m, base_owner, *base_m, owner_name);
+            if (is_getter) continue;
             check_override_kwonly_order(ci, m, *base_m, owner_name);
             for (size_t i = 0; i < m.params.size() && i < base_m->params.size(); ++i) {
                 const ResolvedParam& p = m.params[i];
@@ -1329,6 +1335,39 @@ private:
                     p.span);
             }
         }
+    }
+
+    // A `-> None` override of a value-returning method or property (classes-inheritance.md §5c): the base's callers
+    // read a value, which None is only where the base returns `T | None`. The reverse gives the base's callers a value
+    // where they were promised None. The lowering through the base's slot covers what a covariant return does.
+    void check_override_none_return(const ClassInterface& ci, const ResolvedFunction& m, const ClassInterface* base_owner,
+                                    const ResolvedFunction& base_m, const std::string& owner_name) {
+        if (m.returns_none == base_m.returns_none || m.is_generator || base_m.is_generator || m.is_overload ||
+            base_m.is_overload || !m.overloads.empty() || !base_m.overloads.empty()) {
+            return;
+        }
+        const std::string getter_prefix = "__natpy_get_";
+        const bool is_getter = m.name.rfind(getter_prefix, 0) == 0;
+        if (!is_getter && m.name.rfind("__", 0) == 0) return;
+        const std::string name = is_getter ? m.name.substr(getter_prefix.size()) : m.name;
+        const std::string base_type = base_m.returns_none ? "None" : type_identity_display(base_m.return_type);
+        std::string why;
+        if (base_m.returns_none) {
+            why = "returns a value where '" + owner_name + "." + name + "' returns None";
+        } else if (!base_m.return_type.nullable) {
+            why = "returns None where '" + owner_name + "." + name + "' returns '" + base_type + "'";
+        } else if (!ci.type_params.empty() || (base_owner != nullptr && !base_owner->type_params.empty()) ||
+                   !m.type_params.empty() || m.is_lru_cached ||
+                   std::any_of(m.params.begin(), m.params.end(), [](const ResolvedParam& p) {
+                       return p.kind == natpy::frontend::ParamKind::KeywordOnly;
+                   })) {
+            why = "is declared '-> None' over '" + owner_name + "." + name + "', a generic, memoized or keyword-only "
+                  "method returning '" + base_type + " | None': declare the override's return type as the base does "
+                  "and return None from it";
+        }
+        if (why.empty()) return;
+        diagnostics_.emplace_back(Severity::Error, Stage::Check, "override '" + ci.name + "." + name + "' " + why,
+                                  m.span);
     }
 
     // An override shares the overridden method's keyword-only bundle struct, whose bits and fields are positional
@@ -1572,6 +1611,7 @@ private:
                                                               const std::vector<ResolvedTypeParam>& type_params,
                                                               const std::vector<TypeId>& concrete_args) {
         ResolvedFunction out = fn;
+        out.receiver_substituted = true;
         for (ResolvedParam& p : out.params) {
             p.type = substitute_resolved_type_with_params(p.type, type_params, concrete_args);
             if (p.variadic_element_type.has_value()) {
@@ -1971,6 +2011,31 @@ private:
         return false;
     }
 
+    // True when an argument says less about its type than its slot would: an empty display or a bare `list()`, or a
+    // display of nothing but `None`s. Such an argument binds a type parameter only when no other one does.
+    bool awaits_slot_type(const TypedNode& arg) {
+        if (!arg.type.has_value() || arg.type->is_generator) return false;
+        if (awaits_type_args(arg.type->id)) return true;
+        const bool display = arg.kind == TypedNodeKind::ListExpr || arg.kind == TypedNodeKind::SetExpr ||
+                             arg.kind == TypedNodeKind::DictExpr;
+        return display && std::any_of(arg.type->id.args.begin(), arg.type->id.args.end(), [](const TypeId& a) {
+                   return a.module == "builtins" && a.name == "_NoneType";
+               });
+    }
+
+    // `id` with every type argument still missing (awaits_type_args) set to `object`.
+    TypeId complete_type_args(const TypeId& id) {
+        TypeId out = id;
+        if (out.args.empty()) {
+            if (const ClassInterface* ci = find_class_interface(id)) {
+                out.args.assign(ci->type_params.size(), TypeId{"", "object", {}});
+            }
+            return out;
+        }
+        for (TypeId& a : out.args) a = complete_type_args(a);
+        return out;
+    }
+
     // Each element of an inferred display flows into the joined element type (boxing into
     // `object`, upcasting to a common base) exactly as into an annotated one.
     void mark_display_elements_into(std::vector<TypedNode>::iterator begin, std::vector<TypedNode>::iterator end,
@@ -1978,7 +2043,11 @@ private:
         std::optional<ResolvedType> elem_type = type_from_id(elem);
         if (!elem_type.has_value()) return;
         for (auto it = begin; it != end; ++it) {
-            if (it->kind == TypedNodeKind::Unpack || !it->type.has_value() || it->type->is_none_marker) continue;
+            if (it->kind == TypedNodeKind::Unpack || !it->type.has_value()) continue;
+            if (it->type->is_none_marker) {
+                if (elem_type->nullable) place_none_values(*it, *elem_type);
+                continue;
+            }
             if (same_type_id_exact(it->type->id, elem)) continue;
             maybe_mark_box(*it, *elem_type);
         }
@@ -2210,7 +2279,7 @@ private:
         auto mark = [&](TypedNode& c, const TypeId& slot) {
             std::optional<ResolvedType> slot_type = type_from_id(slot);
             if (slot_type.has_value() && is_var_tuple_type(*slot_type) && c.type.has_value() &&
-                is_fixed_tuple_type(*c.type)) {
+                is_fixed_tuple_type(*c.type) && !c.type->nullable) {
                 c.annotations.to_var_tuple = *slot_type;
             }
         };
@@ -2315,6 +2384,16 @@ private:
                 if (inner.has_value()) return inner;
                 continue;
             }
+            if (child.kind == TypedNodeKind::TupleExpr && !display_has_unpack(child)) {
+                if (std::optional<ResolvedType> sequence = tuple_sequence_target(want_elem)) {
+                    std::optional<ResolvedType> elem = type_from_id(sequence->id.args[0]);
+                    for (const TypedNode& c : child.children) {
+                        if (!elem.has_value()) break;
+                        if (std::optional<DisplayMismatch> inner = display_slot_mismatch(c, *elem, want_elem)) return inner;
+                    }
+                    continue;
+                }
+            }
             if (std::optional<std::string> why = assignability_mismatch(t, want_elem)) {
                 return DisplayMismatch{"incompatible type: " + *why, child.span};
             }
@@ -2341,6 +2420,18 @@ private:
             if (std::optional<DisplayMismatch> m = display_slot_mismatch(node.children[i], *want_elem, want)) return m;
         }
         return std::nullopt;
+    }
+
+    // `child`, an element of a display or a comprehension that fits its slot, when it is a tuple or None-valued.
+    void place_tuple_or_none_element(TypedNode& child, const ResolvedType& slot) {
+        if (child.kind == TypedNodeKind::Unpack || slot.is_type_param || is_object_id(slot.id)) return;
+        const bool tuple = child.kind == TypedNodeKind::TupleExpr ||
+                           (child.type.has_value() && !child.type->is_generator && is_fixed_tuple_type(*child.type));
+        if (tuple) {
+            maybe_mark_box(child, slot);
+        } else {
+            place_none_values(child, slot);
+        }
     }
 
     void retarget_container_literal(TypedNode& node, const ResolvedType& want) {
@@ -2391,9 +2482,6 @@ private:
             // whose own branches are literals.
             if (std::optional<ResolvedType> want_elem = want_arg_for_child(i)) {
                 retarget_value_to_target(node.children[i], *want_elem);
-                if (node.children[i].kind == TypedNodeKind::TupleExpr && is_fixed_tuple_type(*want_elem)) {
-                    node.children[i].annotations.tuple_display_target = *want_elem;
-                }
             }
         }
         // Re-join the display's own element type(s) over the retargeted children, so the
@@ -2419,6 +2507,12 @@ private:
             }
         }
         if (element_error) return;
+        // A tuple element, and one whose value is None, go into the element slot as into any other.
+        for (size_t i = 0; i < node.children.size(); ++i) {
+            if (std::optional<ResolvedType> want_elem = want_arg_for_child(i)) {
+                place_tuple_or_none_element(node.children[i], *want_elem);
+            }
+        }
         // A container-literal element never individually reaches maybe_mark_box's own call
         // sites, so it needs its own funnel into the variance-conversion licensing check (audit
         // #10) -- e.g. `[cats_iterable, dogs_iterable]` with element types `Iterable[Cat]`/
@@ -2524,6 +2618,22 @@ private:
                 }
             }
             return native;
+        }
+        // A tuple converts to another tuple type, and to the classes `tuple[T, ...]` derives from (tuple.md §6).
+        const std::optional<ResolvedType> tuple_slot = type_from_id(target_elem);
+        if (tuple_slot.has_value() && !(current != nullptr && same_type_id_exact(*current, target_elem) &&
+                                        current->nullable == target_elem.nullable)) {
+            bool any_tuple = false;
+            bool all_fit = true;
+            for (auto it = first; it != last; ++it) {
+                for (const ResolvedType& t : display_element_types(*it)) {
+                    any_tuple = any_tuple || is_fixed_tuple_type(t);
+                }
+                all_fit = all_fit && !display_slot_mismatch(*it, *tuple_slot, *tuple_slot).has_value();
+            }
+            if (any_tuple && all_fit && (is_fixed_tuple_type(*tuple_slot) || tuple_sequence_target(*tuple_slot))) {
+                return tuple_slot;
+            }
         }
         bool target_is_object = target_elem.module.empty() && target_elem.name == "object";
         const ClassInterface* elem_ci = target_is_object ? nullptr : find_class_interface(target_elem);
@@ -2663,6 +2773,67 @@ private:
         node.type->id.args = want.id.args;
     }
 
+    // `tuple([(1, 2)])` into a `tuple[tuple[int, ...], ...]`: the display is built with the slot's element type.
+    bool retarget_display_argument(TypedNode& node, const ResolvedType& want) {
+        TypedNode& arg = node.children[0];
+        const bool tuple = arg.kind == TypedNodeKind::TupleExpr && !arg.children.empty() && !display_has_unpack(arg);
+        if (arg.kind != TypedNodeKind::ListExpr && arg.kind != TypedNodeKind::ListComp && !tuple) return false;
+        const std::string& cls = node.type->id.name;
+        if (node.type->id.module != "builtins" || (cls != "list" && cls != "_VarTuple" && cls != "set" && cls != "frozenset")) {
+            return false;
+        }
+        if (want.is_type_param || want.id.module != "builtins" || want.id.name != cls || want.id.args.size() != 1 ||
+            node.type->id.args.size() != 1 || !retarget_arg_is_concrete(want.id.args[0]) || !arg.type.has_value()) {
+            return false;
+        }
+        ResolvedType list_want = *arg.type;
+        list_want.id.args.assign(tuple ? arg.children.size() : 1, want.id.args[0]);
+        if (tuple) {
+            if (display_slot_mismatch(arg, list_want, list_want).has_value()) return false;
+            const bool as_sequence = arg.annotations.to_var_tuple.has_value();
+            arg.annotations.to_var_tuple.reset();
+            maybe_mark_box(arg, list_want);
+            if (as_sequence) arg.annotations.to_var_tuple = type_from_id(TypeId{"builtins", "_VarTuple", want.id.args});
+            node.type->id.args = want.id.args;
+            return true;
+        }
+        if (arg.kind == TypedNodeKind::ListExpr) {
+            if (display_mismatch(arg, list_want).has_value()) return false;
+        } else if (std::optional<ResolvedType> elem = type_from_id(want.id.args[0]);
+                   arg.children.empty() || !elem.has_value() ||
+                   display_slot_mismatch(arg.children.back(), *elem, want).has_value()) {
+            return false;
+        }
+        retarget_value_to_target(arg, list_want);
+        if (!same_slots(arg.type->id, list_want.id)) return false;
+        node.type->id.args = want.id.args;
+        return true;
+    }
+
+    // `set(src)`/`frozenset(src)` builds each element at the slot's element type, as the `{*src}` display does:
+    // `x: set[object] = set((1, "a"))`.
+    void retarget_iterable_constructor_call(TypedNode& node, const ResolvedType& want) {
+        if (node.kind != TypedNodeKind::Call || node.children.size() != 1 || !node.type.has_value()) return;
+        if (retarget_display_argument(node, want)) return;
+        if (node.type->id.module != "builtins" || (node.type->id.name != "set" && node.type->id.name != "frozenset")) {
+            return;
+        }
+        const std::optional<ResolvedType>& src = node.children[0].type;
+        if (!src.has_value() || src->nullable || src->is_generator) return;
+        if (want.is_type_param || want.id.module != node.type->id.module || want.id.name != node.type->id.name ||
+            want.id.args.size() != 1 || !retarget_arg_is_concrete(want.id.args[0])) {
+            return;
+        }
+        std::optional<ResolvedType> elem = type_from_id(want.id.args[0]);
+        if (!elem.has_value()) return;
+        const std::vector<ResolvedType> elem_types = unpack_element_types(*src);
+        if (elem_types.empty() && !is_fixed_tuple_type(*src)) return;
+        for (const ResolvedType& t : elem_types) {
+            if (!slot_assignable(t, *elem)) return;
+        }
+        node.type->id.args = want.id.args;
+    }
+
     // Retargets one value expression flowing into a slot of type `want`: a class reference into a `Callable`
     // slot (retarget_class_value_to_callable), a `[...]`/`{...}` literal (empty or not), a bare
     // `list()`/`dict()`/... call, a comprehension, or a conditional (`retarget_conditional_branches`) whose
@@ -2728,8 +2899,98 @@ private:
         retarget_none_callable_elements(node, want, /*type_only=*/true);
         retarget_repeated_display(node, want);
         retarget_bare_constructor_call(node, want);
+        retarget_iterable_constructor_call(node, want);
         retarget_comprehension_elt(node, want);
         retarget_conditional_branches(node, want);
+        if (node.kind == TypedNodeKind::TupleExpr && !want.is_type_param &&
+            !display_slot_mismatch(node, want, want).has_value()) {
+            place_tuple_display(node, want);
+        }
+    }
+
+    // The `tuple[T, ...]` a fixed tuple becomes in a `want` slot, whatever its elements; nullopt when `want` is no
+    // class `tuple[T, ...]` derives from.
+    std::optional<ResolvedType> tuple_sequence_target(const ResolvedType& want) {
+        ResolvedType empty;
+        empty.id = TypeId{"", "tuple", {}};
+        return fixed_tuple_conversion_target(empty, want, SourceSpan{}, /*quiet=*/true);
+    }
+
+    // A tuple display flowing into `want` -- a fixed tuple, or a class `tuple[T, ...]` derives from -- puts each
+    // element into its own slot as if it flowed there alone, so the tuple is built as the slot's in one step. The
+    // display already fits. Placing it again in the same slot changes nothing.
+    void place_tuple_display(TypedNode& node, const ResolvedType& want) {
+        if (node.kind != TypedNodeKind::TupleExpr || node.children.empty() || display_has_unpack(node)) return;
+        ResolvedType slots = want;
+        slots.set_nullable(false);
+        if (!is_fixed_tuple_type(slots)) {
+            std::optional<ResolvedType> sequence = tuple_sequence_target(want);
+            if (!sequence.has_value()) return;
+            // `natpy_from_fixed` converts plain elements itself; the ones built for their slot are placed.
+            if (std::none_of(node.children.begin(), node.children.end(), [&](const TypedNode& c) {
+                    return c.kind == TypedNodeKind::TupleExpr || c.kind == TypedNodeKind::IfExp ||
+                           c.kind == TypedNodeKind::BoolOp || c.kind == TypedNodeKind::Call || is_display_node(c) ||
+                           c.kind == TypedNodeKind::ListComp || c.kind == TypedNodeKind::SetComp ||
+                           c.kind == TypedNodeKind::DictComp || (c.type.has_value() && is_fixed_tuple_type(*c.type));
+                })) {
+                return;
+            }
+            slots.id = TypeId{"", "tuple", std::vector<TypeId>(node.children.size(), sequence->id.args[0])};
+        }
+        if (slots.id.args.size() != node.children.size() || contains_out_of_scope_type_param(slots.id)) return;
+        std::optional<ResolvedType>& placed = node.annotations.tuple_display_target;
+        if (placed.has_value() && same_slots(placed->id, slots.id)) return;
+        placed = slots;
+        for (size_t i = 0; i < node.children.size(); ++i) {
+            TypedNode& child = node.children[i];
+            std::optional<ResolvedType> slot = type_from_id(slots.id.args[i]);
+            if (!slot.has_value()) continue;
+            child.annotations.box_action = BoxAction::None;
+            child.annotations.to_var_tuple.reset();
+            maybe_mark_box(child, *slot);
+            retarget_value_to_target(child, *slot);
+        }
+        bool& at_slot = node.annotations.tuple_built_at_slot;
+        // A display with a None element has no complete type of its own.
+        at_slot = at_slot || !node.type.has_value() || !same_slots(node.type->id, slots.id);
+        for (size_t i = 0; i < node.children.size() && !at_slot; ++i) {
+            const TypedNode& child = node.children[i];
+            at_slot = !child.type.has_value() || !same_slots(child.type->id, slots.id.args[i]) ||
+                      child.type->nullable != slots.id.args[i].nullable;
+        }
+        if (at_slot && node.type.has_value()) node.type->id = slots.id;
+    }
+
+    // Type identity down to the nullability of each type argument.
+    static bool same_slots(const TypeId& a, const TypeId& b) {
+        if (a.module != b.module || a.name != b.name || a.is_type_param != b.is_type_param ||
+            a.args.size() != b.args.size()) {
+            return false;
+        }
+        for (size_t i = 0; i < a.args.size(); ++i) {
+            if (a.args[i].nullable != b.args[i].nullable || !same_slots(a.args[i], b.args[i])) return false;
+        }
+        return true;
+    }
+
+    // True when a fixed tuple `have` reaches the fixed tuple `want` only element by element: C++'s own conversion
+    // between two `std::tuple`s covers a promoted number, an upcast handle and an added `None`, not a boxed value,
+    // a handle that is both upcast and made nullable, or a nested tuple of another kind.
+    bool fixed_tuple_needs_conversion(const TypeId& have, const TypeId& want) {
+        for (size_t i = 0; i < have.args.size() && i < want.args.size(); ++i) {
+            const TypeId& h = have.args[i];
+            const TypeId& w = want.args[i];
+            if (same_slots(h, w)) continue;
+            if (is_fixed_tuple_id(h)) {
+                if (!is_fixed_tuple_id(w) || fixed_tuple_needs_conversion(h, w)) return true;
+                continue;
+            }
+            const std::optional<ResolvedType> ht = type_from_id(h);
+            const bool handle = ht.has_value() && ht->category != TypeCategory::Value && !ht->is_native_cpp;
+            if (is_object_id(w) && !handle) return true;
+            if (handle && w.nullable && !h.nullable) return true;
+        }
+        return false;
     }
 
     // Ternary / `or` / `and` counterpart of retarget_value_to_target: a fresh literal (or bare constructor call)
@@ -2774,6 +3035,7 @@ private:
             contains_type_param(want.id)) {
             return;
         }
+        if (adopt_tuple_sequence_type(node, want)) return;
         auto number_or_tuple = [](const ResolvedType& t) {
             return is_numeric_primitive(t) || !native_scalar_cpp(t).empty() ||
                    (!t.is_generator && t.id.module.empty() && t.id.name == "tuple");
@@ -2805,6 +3067,32 @@ private:
         ResolvedType adopted = want;
         adopted.is_final = false;
         node.type = std::move(adopted);
+    }
+
+    // The same for a slot a fixed tuple converts into (`Sequence[int]`, `tuple[int, ...]`) and branches that are not
+    // all one fixed tuple, which as a whole would convert by itself: `(1, 2) if c else ()`. True when `want` is such
+    // a slot, which no number or fixed tuple is.
+    bool adopt_tuple_sequence_type(TypedNode& node, const ResolvedType& want) {
+        if (is_object_id(want.id) || !tuple_sequence_target(want).has_value()) return false;
+        if (node.annotations.to_var_tuple.has_value() || (is_fixed_tuple_type(*node.type) && !node.type->nullable)) {
+            return true;
+        }
+        std::vector<const TypedNode*> parts;
+        collect_value_branches(node, parts);
+        bool any_tuple = false;
+        for (const TypedNode* part : parts) {
+            if (!part->type.has_value() || part->type->is_generator) return true;
+            if (part->type->is_none_marker) continue;
+            any_tuple = any_tuple || is_fixed_tuple_type(*part->type);
+            if (assignability_mismatch(*part->type, want).has_value()) return true;
+        }
+        if (!any_tuple) return true;
+        ResolvedType adopted = want;
+        adopted.is_final = false;
+        // Nothing but a `None` branch, or a nullable one, makes the value nullable.
+        adopted.set_nullable(node.type->nullable);
+        node.type = std::move(adopted);
+        return true;
     }
 
     // Re-derives a `x or y`/`x and y` chain's type from its operands after they were retargeted.
@@ -2874,6 +3162,19 @@ private:
             as_want = generic_base_instantiation(node.type->id, want.id);
         }
         if (!as_want.has_value() || as_want->args.size() != 1 || !(as_want->args[0] == have_elem)) return;
+        if (TypedNode& e = node.children.back();
+            !is_object_id(want.id.args[0]) &&
+            (e.kind == TypedNodeKind::TupleExpr || e.kind == TypedNodeKind::IfExp || e.kind == TypedNodeKind::BoolOp ||
+             (e.type.has_value() && is_fixed_tuple_type(*e.type)))) {
+            std::optional<ResolvedType> slot = type_from_id(want.id.args[0]);
+            if (slot.has_value() && (is_fixed_tuple_type(*slot) || tuple_sequence_target(*slot).has_value()) &&
+                !display_slot_mismatch(e, *slot, want).has_value()) {
+                maybe_mark_box(e, *slot);
+                retarget_value_to_target(e, *slot);
+                node.type->id.args = {want.id.args[0]};
+                return;
+            }
+        }
         const TypeId& want_elem = want.id.args[0];
         if (want_elem == have_elem || want_elem.is_type_param || want_elem.name.empty()) return;
         TypedNode& elt = node.children.back();
@@ -4178,6 +4479,11 @@ private:
         if (slot.id.module == target.id.module && slot.id.name == target.id.name && slot.id.args == target.id.args) {
             return true;
         }
+        // The numeric promotions every other slot makes (`(1, 2)` as a `tuple[float, ...]`).
+        if (is_numeric_primitive(slot) && is_numeric_primitive(target)) {
+            return target.id.name == "float" || (target.id.name == "int" && slot.id.name == "bool");
+        }
+        if (is_fixed_tuple_type(slot)) return !assignability_mismatch(slot, target).has_value();
         return is_class_like_type(target) && is_class_like_type(slot) && class_derives_from(slot.id, target.id);
     }
 
@@ -4634,10 +4940,18 @@ private:
         return true;
     }
 
-    void maybe_mark_box(TypedNode& value_node, const ResolvedType& target_type) {
-        if (value_node.kind == TypedNodeKind::TupleExpr && is_fixed_tuple_type(target_type)) {
-            value_node.annotations.tuple_display_target = target_type;
+    // Names the whole tuple's type when the display has one, else the element that does not fit.
+    void report_display_mismatch(const TypedNode& display, const ResolvedType& target, const DisplayMismatch& m) {
+        if (display.type.has_value() && display.type->id.args.size() == display.children.size()) {
+            if (std::optional<std::string> why = assignability_mismatch(*display.type, target)) {
+                diagnostics_.emplace_back(Severity::Error, Stage::Check, "incompatible type: " + *why, display.span);
+                return;
+            }
         }
+        diagnostics_.emplace_back(Severity::Error, Stage::Check, m.message, m.span);
+    }
+
+    void maybe_mark_box(TypedNode& value_node, const ResolvedType& target_type) {
         // Every typed slot a value flows into -- return, assignment,
         // annotated declaration, bound argument, container element, yield --
         // routes through here: the one place a value's type is checked
@@ -4656,13 +4970,13 @@ private:
         check_native_slot(value_node, target_type);
         // A tuple display's elements go into the target tuple's slots one by one.
         if (value_node.kind == TypedNodeKind::TupleExpr && is_fixed_tuple_type(target_type) &&
-            target_type.id.args.size() == value_node.children.size()) {
-            for (size_t i = 0; i < value_node.children.size(); ++i) {
-                if (std::optional<ResolvedType> slot = type_from_id(target_type.id.args[i])) {
-                    check_native_slot(value_node.children[i], *slot);
-                    place_none_values(value_node.children[i], *slot);
-                }
+            target_type.id.args.size() == value_node.children.size() && !display_has_unpack(value_node)) {
+            if (std::optional<DisplayMismatch> m = display_slot_mismatch(value_node, target_type, target_type)) {
+                report_display_mismatch(value_node, target_type, *m);
+                return;
             }
+            place_tuple_display(value_node, target_type);
+            return;
         }
         size_t diagnostics_mark = diagnostics_.size();
         if (value_node.type.has_value() && is_range_type(*value_node.type) && !value_node.type->nullable) {
@@ -4679,6 +4993,13 @@ private:
             !value_node.type->is_generator) {
             if (std::optional<ResolvedType> vt = fixed_tuple_conversion_target(*value_node.type, target_type,
                                                                               value_node.span)) {
+                if (value_node.kind == TypedNodeKind::TupleExpr) {
+                    if (std::optional<DisplayMismatch> m = display_slot_mismatch(value_node, target_type, target_type)) {
+                        diagnostics_.emplace_back(Severity::Error, Stage::Check, m->message, m->span);
+                        return;
+                    }
+                    place_tuple_display(value_node, target_type);
+                }
                 value_node.annotations.to_var_tuple = *vt;
                 return;
             }
@@ -4694,6 +5015,13 @@ private:
             collect_value_branches(value_node, parts);
             for (const TypedNode* part : parts) {
                 if (!part->type.has_value()) continue;
+                if (part->kind == TypedNodeKind::TupleExpr && !display_has_unpack(*part)) {
+                    if (std::optional<DisplayMismatch> m = display_slot_mismatch(*part, target_type, target_type)) {
+                        report_display_mismatch(*part, target_type, *m);
+                        return;
+                    }
+                    continue;
+                }
                 if (std::optional<std::string> why = assignability_mismatch(*part->type, target_type)) {
                     diagnostics_.emplace_back(Severity::Error, Stage::Check, "incompatible type: " + *why,
                                               part->span);
@@ -4701,6 +5029,21 @@ private:
                 }
             }
         }
+        if (value_node.type.has_value() && !value_node.type->is_generator && is_fixed_tuple_type(*value_node.type) &&
+            is_fixed_tuple_type(target_type) && diagnostics_.size() == diagnostics_mark &&
+            fixed_tuple_needs_conversion(value_node.type->id, target_type.id)) {
+            value_node.annotations.to_var_tuple = target_type;
+            value_node.annotations.to_var_tuple->set_nullable(value_node.type->nullable && target_type.nullable);
+        }
+        if (value_node.type.has_value() && !value_node.type->is_generator && value_node.type->nullable &&
+            target_type.nullable && is_fixed_tuple_type(*value_node.type) && !is_fixed_tuple_type(target_type) &&
+            diagnostics_.size() == diagnostics_mark) {
+            if (std::optional<ResolvedType> vt = tuple_sequence_target(target_type)) {
+                value_node.annotations.to_var_tuple = *vt;
+                value_node.annotations.to_var_tuple->set_nullable(true);
+            }
+        }
+        if (is_object_id(target_type.id)) type_none_slots(value_node);
         // `object` and `object | None` both have id `{"", "object"}` --
         // nullability lives on ResolvedType::nullable / id.nullable, not on
         // the TypeId's module/name, so this single identity check covers the
@@ -6296,6 +6639,43 @@ private:
         return type_from_id(TypeId{"builtins", "_Iterable", {t.id.args[0]}});
     }
 
+    // `a, b = (1, 2), []`: each element of the display goes into its own target's slot, when that already has a type,
+    // as `a = (1, 2)` would put it there.
+    void place_unpacked_display(const AstNode& target, TypedNode& target_node, TypedNode& value_node) {
+        const std::vector<AstValue>& elts = target.list("elts");
+        if (value_node.kind != TypedNodeKind::TupleExpr || display_has_unpack(value_node) ||
+            value_node.children.size() != elts.size() || target_node.children.size() != elts.size()) {
+            return;
+        }
+        bool placed = false;
+        for (size_t i = 0; i < elts.size(); ++i) {
+            if (!elts[i].is_node()) continue;
+            const AstNode& elt = elts[i].as_node();
+            TypedNode& child = value_node.children[i];
+            if (elt.kind() == "Starred") return;
+            if (elt.kind() == "Tuple" || elt.kind() == "List") {
+                place_unpacked_display(elt, target_node.children[i], child);
+                placed = true;
+                continue;
+            }
+            std::optional<ResolvedType> slot;
+            if (elt.kind() == "Name") {
+                if (get_id(elt) == "_") continue;
+                slot = lookup_local(get_id(elt));
+            } else if (elt.kind() == "Attribute" || elt.kind() == "Subscript") {
+                slot = list_slice_store_slot(elt, target_node.children[i]);
+                if (!slot.has_value()) slot = target_node.children[i].type;
+            }
+            if (!slot.has_value() || slot->is_none_marker) continue;
+            if (child.ast != nullptr && is_none_literal(*child.ast)) continue;
+            check_nullable_assignment(*slot, child.type, child.ast, elt.span());
+            maybe_mark_box(child, *slot);
+            retarget_value_to_target(child, *slot);
+            placed = true;
+        }
+        if (placed) infer_tuple_literal_args(value_node);
+    }
+
     void check_assign(const AstNode& stmt, TypedNode& node) {
         node.kind = TypedNodeKind::Assign;
         const AstNode* value = stmt.child("value");
@@ -6311,6 +6691,9 @@ private:
             const AstNode& target = tv.as_node();
             TypedNode target_node = type_expr(target, /*is_store=*/true);
             if (target.kind() == "Tuple" || target.kind() == "List") {
+                if (value_node.has_value() && stmt.list("targets").size() == 1) {
+                    place_unpacked_display(target, target_node, *value_node);
+                }
                 check_tuple_target_assign(target, target_node, value, value_node.has_value() ? &*value_node : nullptr);
             } else if (target.kind() == "Name") {
                 std::string tname = get_id(target);
@@ -9244,6 +9627,27 @@ private:
         }
     }
 
+    // An element unpacked from a value that is no display (`a, b = f()`) goes into the slot its target already has
+    // as an assigned value does.
+    void convert_unpacked_element(TypedNode& target_node, const std::optional<ResolvedType>& slot,
+                                  const std::optional<ResolvedType>& elem_type) {
+        if (!slot.has_value() || slot->is_none_marker || !elem_type.has_value() || elem_type->is_none_marker) return;
+        TypedNode element;
+        element.span = target_node.span;
+        element.type = elem_type;
+        maybe_mark_box(element, *slot);
+        TypedAnnotations& to = target_node.annotations;
+        to.unpacked_from.reset();
+        if (element.annotations.box_action == BoxAction::None && !element.annotations.to_var_tuple.has_value() &&
+            !element.annotations.variance_conversion.has_value()) {
+            return;
+        }
+        to.unpacked_from = elem_type;
+        to.box_action = element.annotations.box_action;
+        to.to_var_tuple = element.annotations.to_var_tuple;
+        to.variance_conversion = element.annotations.variance_conversion;
+    }
+
     // Binds an assignment, `for` or comprehension target to a value of type `value_type`
     // (control-flow.md §1b, tuple.md §4a): a name, an attribute or subscript (not in a
     // comprehension), or a `Tuple`/`List` of targets nested to any depth, with at most one
@@ -9262,6 +9666,7 @@ private:
                 return;
             }
             if (kind == TargetKind::Assign) {
+                if (value_display == nullptr) convert_unpacked_element(target_node, lookup_local(get_id(target)), value_type);
                 check_single_assign_target(target, target_node, value_type, value_is_none_literal);
             } else {
                 if (kind == TargetKind::For) reject_final_name_store(target);
@@ -9308,6 +9713,7 @@ private:
             return;
         }
         if ((k == "Attribute" || k == "Subscript") && kind != TargetKind::Comprehension) {
+            if (value_display == nullptr) convert_unpacked_element(target_node, target_node.type, value_type);
             check_single_assign_target(target, target_node, value_type, value_is_none_literal);
             return;
         }
@@ -10365,10 +10771,24 @@ private:
                 if (existing.has_value()) {
                     check_assignment_compatibility(*existing, value_is_none, target->span());
                     check_nullable_assignment(*existing, value_node.type, value, target->span());
+                    if (!existing->is_none_marker) {
+                        maybe_mark_box(value_node, *existing);
+                        retarget_value_to_target(value_node, *existing);
+                        if (value_node.type.has_value()) walrus_type = value_node.type;
+                    }
                     declare_local(tname, existing);
                     node.annotations.walrus_unwrap = existing->nullable && !value_is_none &&
                                                      walrus_type.has_value() && !walrus_type->nullable &&
                                                      !walrus_type->is_none_marker;
+                    // The expression reads the target back, so it has the target's type once the value converted.
+                    if (!value_is_none && !existing->is_none_marker && !existing->is_type_param &&
+                        walrus_type.has_value() && !walrus_type->is_none_marker && !walrus_type->is_type_param &&
+                        !same_slots(walrus_type->id, existing->id)) {
+                        const bool nullable = walrus_type->nullable;
+                        walrus_type = existing;
+                        walrus_type->is_final = false;
+                        walrus_type->set_nullable(nullable);
+                    }
                 } else {
                     declare_local(tname, walrus_type);
                 }
@@ -12314,8 +12734,31 @@ private:
                             display.annotations.literal_target_element_type = type_from_id(want.id.args[0]);
                         }
                     };
-                    // Only a display holding a `None` element needs it: any other display compares through its
-                    // own element type (`[1, 2] == [1.0, 2]`, and the incompatible-elements diagnostic).
+                    // Only a display holding a `None` element, or a tuple the other operand holds as a
+                    // `tuple[T, ...]`, needs it: any other display compares through its own element type
+                    // (`[1, 2] == [1.0, 2]`, and the incompatible-elements diagnostic).
+                    std::function<bool(const TypedNode&, const TypeId&)> holds_converted_tuple =
+                        [&](const TypedNode& n, const TypeId& want) {
+                            if (n.kind == TypedNodeKind::TupleExpr && !is_fixed_tuple_id(want)) {
+                                return want.module == "builtins" && want.name == "_VarTuple";
+                            }
+                            if (!is_display(n) || want.args.empty()) return false;
+                            const size_t values = n.kind == TypedNodeKind::DictExpr ? n.children.size() / 2 : 0;
+                            for (size_t c = 0; c < n.children.size(); ++c) {
+                                const size_t slot = n.kind == TypedNodeKind::TupleExpr  ? c
+                                                    : n.kind == TypedNodeKind::DictExpr ? (c < values ? 0 : 1)
+                                                                                        : 0;
+                                if (slot < want.args.size() && holds_converted_tuple(n.children[c], want.args[slot])) {
+                                    return true;
+                                }
+                            }
+                            return false;
+                        };
+                    auto builds_at = [&](const TypedNode& display, const TypedNode& other) {
+                        return display.kind != TypedNodeKind::TupleExpr || is_fixed_tuple_type(*other.type)
+                                   ? holds_converted_tuple(display, other.type->id)
+                                   : false;
+                    };
                     std::function<bool(const TypedNode&)> holds_none = [&](const TypedNode& n) {
                         for (const TypedNode& c : n.children) {
                             if (c.ast != nullptr && is_none_literal(*c.ast)) return true;
@@ -12323,7 +12766,8 @@ private:
                         }
                         return false;
                     };
-                    if (!holds_none(r_node) && !holds_none(l_node)) {
+                    if (!holds_none(r_node) && !holds_none(l_node) && !builds_at(r_node, l_node) &&
+                        !builds_at(l_node, r_node)) {
                         // nothing to build
                     } else if (is_display(r_node) && !is_display(l_node)) {
                         build_at(r_node, without_none(*l_node.type));
@@ -12819,6 +13263,7 @@ private:
         for (const TypedNode& child : node.children) by_ast[child.ast] = &child;
         std::map<std::string, TypeParamBinding> bindings;
         std::vector<std::string> conflicts;
+        std::vector<std::pair<const TypeId*, const TypedNode*>> awaiting;
         for (size_t i = 0; i < cbp.args_in_param_order.size() && i < fn.params.size(); ++i) {
             const AstNode* arg = cbp.args_in_param_order[i];
             if (arg == nullptr) continue;
@@ -12835,6 +13280,10 @@ private:
                         record_type_param_binding(name, id, VariancePosition::Invariant, bindings, conflicts);
                     }
                 }
+                continue;
+            }
+            if (awaits_slot_type(*it->second)) {
+                awaiting.emplace_back(&fn.params[i].type.id, it->second);
                 continue;
             }
             const ResolvedType& arg_type = *it->second->type;
@@ -12861,8 +13310,27 @@ private:
                     collect_arg_type_param_bindings(declared, elem, bindings, conflicts);
                     continue;
                 }
+                if (awaits_slot_type(*it->second)) {
+                    awaiting.emplace_back(&declared, it->second);
+                    continue;
+                }
                 collect_arg_type_param_bindings(declared, arg_type, bindings, conflicts);
             }
+        }
+        // What the other arguments bound is these ones' slot type (retarget_value_to_target builds them as it); what
+        // is still open takes their own type, `object` where they have none.
+        std::map<std::string, TypeParamBinding> late;
+        for (const auto& [declared, arg] : awaiting) {
+            ResolvedType arg_type = *arg->type;
+            arg_type.id = complete_type_args(arg_type.id);
+            std::map<std::string, TypeParamBinding> own;
+            std::vector<std::string> own_conflicts;
+            collect_arg_type_param_bindings(*declared, arg_type, own, own_conflicts);
+            for (auto& [name, binding] : own) late.try_emplace(name, std::move(binding));
+        }
+        std::set<std::string> from_awaiting;
+        for (auto& [name, binding] : late) {
+            if (bindings.try_emplace(name, std::move(binding)).second) from_awaiting.insert(name);
         }
         std::map<std::string, TypeId> out = resolve_type_param_bindings(bindings, conflicts);
         for (const std::string& msg : conflicts) {
@@ -12877,6 +13345,11 @@ private:
         for (const ResolvedTypeParam& tp : fn.type_params) {
             auto bit = out.find(tp.name);
             if (bit == out.end() || tp.constraints.empty() || bit->second.is_type_param) continue;
+            // `sum([])`: nothing says which one, so the first.
+            if (from_awaiting.count(tp.name) != 0 && is_object_id(bit->second)) {
+                bit->second = tp.constraints.front().id;
+                continue;
+            }
             if (std::any_of(tp.constraints.begin(), tp.constraints.end(),
                             [&](const ResolvedType& c) { return c.id == bit->second; })) {
                 continue;
@@ -13169,7 +13642,9 @@ private:
                              const ClassInterface* receiver_ci = nullptr, const TypeId* receiver_id = nullptr,
                              std::map<std::string, TypeId>* out_fn_bindings = nullptr) {
         auto box_target = [&](const ResolvedType& t) -> ResolvedType {
-            if (receiver_ci != nullptr && receiver_id != nullptr) return substitute_via_receiver(t, *receiver_ci, *receiver_id);
+            if (receiver_ci != nullptr && receiver_id != nullptr && !fn.receiver_substituted) {
+                return substitute_via_receiver(t, *receiver_ci, *receiver_id);
+            }
             return t;
         };
         // Which argument lands in which parameter slot -- computed here,
@@ -13250,12 +13725,21 @@ private:
                 if (pending.count(arg_nodes[i]) == 0) typed_by_ast[arg_nodes[i]] = &node.children[base + i];
             }
             std::map<std::string, TypeId> bindings;
+            std::vector<std::pair<size_t, const TypedNode*>> awaiting;
             for (size_t i = 0; i < plan_args.size() && i < fn.params.size(); ++i) {
                 const AstNode* arg = plan_args[i];
                 if (arg == nullptr) continue;
                 auto it = typed_by_ast.find(arg);
                 if (it == typed_by_ast.end() || !it->second->type.has_value()) continue;
+                if (awaits_slot_type(*it->second)) {
+                    awaiting.emplace_back(i, it->second);
+                    continue;
+                }
                 collect_type_param_bindings(fn.params[i].type.id, it->second->type->id, bindings);
+            }
+            // As in infer_call_type_param_bindings, an empty display binds only what no other argument did.
+            for (const auto& [i, arg] : awaiting) {
+                collect_type_param_bindings(fn.params[i].type.id, complete_type_args(arg->type->id), bindings);
             }
             // Only the parameters actually bound are substituted; an unbound
             // one must stay the literal type param so the fallbacks that key
@@ -14182,6 +14666,44 @@ private:
         return type_of_constructor_call_for_tid(*tid, name, expr, node, pos_ast, kw_args);
     }
 
+    // `dict(mapping)` / `dict[K, V](mapping)` copies the mapping's entries (collections.md §3): the `{**mapping}`
+    // display, typed and built as one. False when the argument is no mapping -- `dict.__init__` then takes it as an
+    // iterable of pairs; a possibly-None mapping is an error.
+    bool type_dict_of_mapping(const TypeId& tid, TypedNode& node, const AstNode& arg) {
+        const auto as_display = [&] {
+            node.kind = TypedNodeKind::DictExpr;
+            node.type = make_container_reference("dict");
+            infer_dict_literal_args(node);
+            if (tid.args.empty()) return;
+            ResolvedType want = *node.type;
+            want.id = tid;
+            retarget_container_literal(node, want);
+        };
+        if (arg.kind() == "Dict" && arg.list("values").empty()) {
+            as_display();
+            return true;
+        }
+        size_t diagnostics_mark = diagnostics_.size();
+        std::pair<TypedNode, TypedNode> slots = type_dict_unpack_entry(arg);
+        if (slots.first.type.has_value() && slots.second.type.has_value()) {
+            node.children.push_back(std::move(slots.first));
+            node.children.push_back(std::move(slots.second));
+            as_display();
+            return true;
+        }
+        diagnostics_.erase(diagnostics_.begin() + static_cast<std::ptrdiff_t>(diagnostics_mark), diagnostics_.end());
+        std::optional<ResolvedType> src = slots.first.children[0].type;
+        if (!src.has_value() || !src->nullable) return false;
+        src->set_nullable(false);
+        if (!mapping_entry_types(*src).has_value()) return false;
+        diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                  "cannot build a 'dict' from a possibly-None value of type '" +
+                                      type_identity_display(*src) +
+                                      " | None': narrow it first (e.g. 'assert x is not None')",
+                                  arg.span());
+        return true;
+    }
+
     // Shared by type_of_constructor_call (bare `Box(...)`, `tid` looked up
     // from the bare class name -- generic classes get their own
     // uninstantiated TypeId{module, name, {}}) and the directly-subscripted
@@ -14213,6 +14735,11 @@ private:
                 Severity::Error, Stage::Check,
                 tid.name + "(...) constructor syntax is not supported; use the @property decorator", expr.span());
             return std::nullopt;
+        }
+
+        if (tid.module == "builtins" && tid.name == "dict" && pos_ast.size() == 1 && kw_args.empty() &&
+            type_dict_of_mapping(tid, node, *pos_ast[0])) {
+            return node.type;
         }
 
         const ClassInterface* ci = find_class_interface(tid);
@@ -16478,11 +17005,33 @@ private:
                 std::optional<ResolvedType> inferred;
                 std::optional<TypeId> tid = class_type_id_by_name(fname);
                 const ClassInterface* set_ci = tid.has_value() ? find_class_interface(*tid) : nullptr;
-                if (set_ci != nullptr && set_ci->type_params.size() == 1 && arg.type.has_value() &&
-                    !arg.type->id.args.empty()) {
+                // A fixed tuple yields each of its slots, a `range` its ints; an empty tuple says as little as no
+                // argument, so the use site decides (retarget_iterable_constructor_call).
+                if (set_ci != nullptr && arg.type.has_value() && !arg.type->nullable && !arg.type->is_generator &&
+                    (is_fixed_tuple_type(*arg.type) || is_range_type(*arg.type))) {
                     ResolvedType rt;
                     rt.id = *tid;
-                    rt.id.args = {arg.type->id.args[0]};
+                    rt.category = set_ci->category;
+                    if (is_range_type(*arg.type)) {
+                        rt.id.args = {TypeId{"", "int", {}}};
+                    } else if (std::optional<ResolvedType> joined = tuple_display_element_type(arg)) {
+                        rt.id.args = {joined->id};
+                        ResolvedType slots = *arg.type;
+                        slots.id.args.assign(arg.children.size(), joined->id);
+                        maybe_mark_box(arg, slots);
+                    } else if (!arg.type->id.args.empty()) {
+                        rt.id.args = {fixed_tuple_element_type(arg.type->id).id};
+                    }
+                    node.children.push_back(std::move(arg));
+                    return rt;
+                }
+                if (set_ci != nullptr && set_ci->type_params.size() == 1 && arg.type.has_value() &&
+                    (!arg.type->id.args.empty() || element_type_of_iterable(arg.type).has_value())) {
+                    ResolvedType rt;
+                    rt.id = *tid;
+                    // `zip`/`enumerate` yield a tuple of their type arguments.
+                    std::optional<ResolvedType> elem = element_type_of_iterable(arg.type);
+                    rt.id.args = {elem.has_value() ? elem->id : arg.type->id.args[0]};
                     rt.category = set_ci->category;
                     inferred = rt;
                 }
@@ -18873,6 +19422,48 @@ private:
         return merged;
     }
 
+    // A tuple display with an untyped or None element, whose type names no slots.
+    static bool lacks_slot_types(const TypedNode& n) {
+        return n.kind == TypedNodeKind::TupleExpr && !n.children.empty() && n.type.has_value() &&
+               (n.type->id.args.empty() ||
+                (!n.annotations.tuple_built_at_slot && std::any_of(n.children.begin(), n.children.end(), lacks_slot_types)));
+    }
+
+    // Gives such a display a type of its own: `object | None` for a None element, any other element's own type.
+    void type_none_slots(TypedNode& n) {
+        if (!lacks_slot_types(n) || display_has_unpack(n)) return;
+        ResolvedType slots = *n.type;
+        slots.id.args.clear();
+        for (TypedNode& c : n.children) {
+            type_none_slots(c);
+            if (!c.type.has_value() || c.type->is_generator || lacks_slot_types(c)) return;
+            TypeId slot = c.type->is_none_marker ? TypeId{"", "object", {}} : c.type->id;
+            slot.nullable = c.type->is_none_marker || c.type->nullable;
+            slots.id.args.push_back(std::move(slot));
+        }
+        place_tuple_display(n, slots);
+    }
+
+    // The slots of two tuples of one length, `(1, None) if c else (2, 3)`, each joined with the other's: a None
+    // element makes its slot nullable. nullopt when a slot has no such join.
+    std::optional<ResolvedType> join_none_slots(TypedNode& a, TypedNode& b) {
+        const TypedNode& lacking = lacks_slot_types(a) ? a : b;
+        const TypedNode& other = lacks_slot_types(a) ? b : a;
+        if (!lacks_slot_types(lacking) || lacks_slot_types(other) || !other.type.has_value() || other.type->nullable ||
+            !is_fixed_tuple_type(*other.type) || other.type->id.args.size() != lacking.children.size()) {
+            return std::nullopt;
+        }
+        ResolvedType joined = *other.type;
+        for (size_t i = 0; i < lacking.children.size(); ++i) {
+            const TypedNode& c = lacking.children[i];
+            if (c.type.has_value() && c.type->is_none_marker) joined.id.args[i].nullable = true;
+        }
+        if (display_slot_mismatch(lacking, joined, joined).has_value()) return std::nullopt;
+        maybe_mark_box(a, joined);
+        maybe_mark_box(b, joined);
+        return joined;
+    }
+
     // The ternary's type: a bare `None` branch makes the other branch's type nullable; two
     // branches of different types join (join_types -- their nearest common class, else `object`,
     // exactly as a value-preserving `or` does). Two branches of the same identity that only
@@ -18887,6 +19478,24 @@ private:
     std::optional<ResolvedType> merge_ifexp_branch_types(const std::optional<ResolvedType>& body_type,
                                                           const std::optional<ResolvedType>& orelse_type,
                                                           TypedNode& body, TypedNode& orelse) {
+        if (std::optional<ResolvedType> joined = join_none_slots(body, orelse)) return joined;
+        // Tuples of different shapes join as an `or` chain's do: `(1, 2) if c else ()` is a `tuple[int, ...]`.
+        if (body_type.has_value() && orelse_type.has_value() && !orelse_type->is_none_marker && !body_type->is_none_marker) {
+            if (lacks_slot_types(body) || lacks_slot_types(orelse)) {
+                type_none_slots(body);
+                type_none_slots(orelse);
+                if (!lacks_slot_types(body) && !lacks_slot_types(orelse)) {
+                    return merge_ifexp_branch_types(body.type, orelse.type, body, orelse);
+                }
+            }
+            std::vector<TypedNode> branches(2);
+            branches[0].type = body_type;
+            branches[1].type = orelse_type;
+            if (std::optional<ResolvedType> joined = boolop_tuple_join(branches)) {
+                joined->set_nullable(body_type->nullable || orelse_type->nullable);
+                return joined;
+            }
+        }
         int adopt_side = -1;
         std::optional<ResolvedType> merged =
             merge_ifexp_branch_types(body_type, orelse_type, body.ast, orelse.ast, &adopt_side);

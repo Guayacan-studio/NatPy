@@ -213,15 +213,54 @@ propagates and leaves the container unchanged, as with `--no-gc`.
 Covered by `tests/cases/gc_container_exceptions.py`.
 
 
-## See also
+## 8. Containers of different element types compare unequal through `object`
 
-- [`cpp-glue.md`](cpp-glue.md) — the `__emit_cpp__`/`__cpp_include__`
-  mechanism several of the workarounds above lean on.
-- [`generics.md`](../01-type-system/generics.md) — PEP 695 generics as real
-  C++ templates; gap 3 is an instance of that translation being
-  incomplete for certain call shapes.
+```python
+def same(a: object, b: object) -> bool:
+    return a == b
 
-## 8. A fixed tuple has no `+` and no `*`
+xs: list[int] = []
+same([], xs)  # False; True in CPython
+```
+
+`==` between two `object`s dispatches on the left operand's class, and `list[object]` and `list[int]`
+are two classes: only containers with the same type arguments compare by content there. (Tuples do
+compare across element types.) Comparing the rest would need every `list`/`dict`/`set` instantiation to
+expose its elements as `object` through a virtual method.
+
+**Workaround**: compare with the static types in place (`xs == []`), or build both sides with the same
+annotated type.
+
+## 9. A generic call's result does not take the element type of its slot
+
+```python
+def make() -> list[object]: ...
+def same[T](xs: list[T]) -> list[T]: ...
+
+a: list[int] = make()     # C++ error, not a NatPy diagnostic
+b: list[int] = same([])   # `T` is inferred from the argument alone: `object`
+c: list[int] = sorted([])
+```
+
+A call's type arguments come from its arguments, never from the slot its result flows into, and the
+checker does not reject the `list[object]` that results.
+
+**Workaround**: give the argument a typed local (`empty: list[int] = []; b = same(empty)`).
+
+## 10. An override that narrows a nullable result of a generic base
+
+```python
+class A[T]:
+    def p(self) -> T | None: ...
+
+class C(A[int]):
+    def p(self) -> int: ...   # C++ error: differing return types
+```
+
+**Workaround**: declare the override with the base's own result type (`int | None`).
+
+
+## 11. A fixed tuple has no `+` and no `*`
 
 `tuple[int, int]` is a `std::tuple` whose arity is part of its type
 ([tuple.md](../02-runtime-library/tuple.md)), and neither operator is implemented for it, with a constant
@@ -244,7 +283,7 @@ more = zero + (1, 2)
 filled = tuple([0] * 3)
 ```
 
-## 9. `type(x) is C` does not narrow `x`
+## 12. `type(x) is C` does not narrow `x`
 
 `type(x) is C` (or `==`) compares the exact class at run time, but in the branch it guards `x` keeps its
 declared type, where mypy narrows it to `C`:
@@ -258,3 +297,11 @@ def area(shape: Shape) -> int:
 
 **Workaround**: `isinstance`, which narrows, adding the exact test where a subclass must not match:
 `if isinstance(shape, Square) and type(shape) is Square:`.
+
+## See also
+
+- [`cpp-glue.md`](cpp-glue.md) — the `__emit_cpp__`/`__cpp_include__`
+  mechanism several of the workarounds above lean on.
+- [`generics.md`](../01-type-system/generics.md) — PEP 695 generics as real
+  C++ templates; gap 3 is an instance of that translation being
+  incomplete for certain call shapes.

@@ -77,6 +77,8 @@ LIBRARY_BUNDLE_E2E_SCRIPTS = [
     # No natpy run: the runtime headers define no mutable per-image state (shared-libraries.md I1).
     HARNESS_DIR / "test_runtime_state_lint_e2e.py",
     HARNESS_DIR / "test_no_rtti_lint_e2e.py",
+    # No natpy run: every macro of the host toolchain's prelude is a name the code generator renames.
+    HARNESS_DIR / "test_reserved_macros_e2e.py",
     # Shared libraries end to end: two shared bundles and the shared stdlib linked into a program (shared-libraries.md).
     HARNESS_DIR / "test_library_bundle_shared_e2e.py",
     # C and C++ hosts of shared libraries: their entry points, entry function and --host-flags (shared-libraries.md §3d).

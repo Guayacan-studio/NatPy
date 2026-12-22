@@ -233,6 +233,19 @@ def test_rebinds_existing_local() -> None:
     assert src.calls == 3
 
 
+def test_converts_into_the_target() -> None:
+    path: tuple[int, ...] = ()
+    if len(path := (1, 2)) == 2:
+        assert path == (1, 2)
+    thing: object = 1
+    if (thing := "a") is not None:
+        assert thing == "a"
+    things: list[object] = []
+    if len(things := [2]) == 1:
+        things.append("b")
+    assert len(things) == 2
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_in_if, test_in_if.__name__)
     registry.add_test_method(test_in_bare_truthy_if, test_in_bare_truthy_if.__name__)
@@ -249,3 +262,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_non_nullable_reference_target, test_non_nullable_reference_target.__name__)
     registry.add_test_method(test_in_constructor_field_init, test_in_constructor_field_init.__name__)
     registry.add_test_method(test_rebinds_existing_local, test_rebinds_existing_local.__name__)
+    registry.add_test_method(test_converts_into_the_target, test_converts_into_the_target.__name__)

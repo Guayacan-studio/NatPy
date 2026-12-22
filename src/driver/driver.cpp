@@ -734,7 +734,7 @@ std::size_t resolve_job_count(int configured_jobs) {
 // shares one epoch; the day a triple's epoch first needs to diverge from
 // another's, this becomes a per-triple table instead of one constant, not
 // a redesign of the numbering scheme itself.
-constexpr int kNatpyAbiEpoch = 7;
+constexpr int kNatpyAbiEpoch = 8;
 
 // The manifest `schema_version` this compiler reads and writes (library-bundles.md §6, "Manifest compatibility"). A
 // manifest is written at 2 unless a slot carries one of the compile exports (`ccflags`, `defines`, `include_dirs`),

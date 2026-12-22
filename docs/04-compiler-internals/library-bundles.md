@@ -159,7 +159,7 @@ the bundle stays exactly what the build wrote.
     { "name": "otherlib", "version": "2.3.0" }
   ],
   "natpy_compiler_version": "0.9.3",
-  "abi_epoch": 7,
+  "abi_epoch": 8,
   "embeds_source": false,
   "compat": {
     "toolchain": "clang", "toolchain_major": 17,
@@ -689,7 +689,11 @@ a new stdlib module does not; whether adding a new flavor axis value (a new
 optimization token or sanitizer) counts is genuinely unclear and should be
 decided when it first comes up rather than speculatively now.
 
-**Epoch history.** The epoch is `6` (it was `5`). `6`: `array.array` became `@final`, gained the
+**Epoch history.** The epoch is `8`. `8`: more Python names get the `_npy7` suffix (every macro of a supported
+toolchain's prelude and the fixed-width C type names,
+[mapping-tables.md](../99-codegen-reference/mapping-tables.md#reserved-identifier-mangling)), so a bundle built before
+exports `signal.SIGINT` or `str.isascii` under another symbol; and generated code calls `set.natpy_reserve`. `7`: a
+fixed tuple parameter is passed as `const T&`. `6`: `array.array` became `@final`, gained the
 non-virtual `setitem(int64_t, T)` that `a[i] = v` lowers to, and `bytearray` gained
 `setitem(int64_t, int64_t)` -- generated code calls them directly, so a bundle built before the change
 lacks the symbols and `array`'s vtable no longer carries its overridable methods.

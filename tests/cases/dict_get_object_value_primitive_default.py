@@ -12,7 +12,7 @@
 #   `BoxAction::Box`, matching what `NatPy::rt::box(...)` actually returns.
 # exercises: src/codegen/emit_source.cpp emit_call's generic-nullable-type-param argument wrap
 from __future__ import annotations
-from typing import cast
+from typing import Sequence, cast
 from test_registry import ITestRegistry
 
 
@@ -50,6 +50,14 @@ def test_dict_get_object_str_default_present() -> None:
     assert get_str_default(d, "k") == "hi"
 
 
+def test_dict_get_variable_tuple_default() -> None:
+    d: dict[str, tuple[int, ...]] = {"a": (1, 2)}
+    s: dict[str, Sequence[int]] = {}
+    assert d.get("a", (3,)) == (1, 2) and d.get("b", (3,)) == (3,) and d.get("b", ()) == ()
+    assert d.pop("a", (9,)) == (1, 2) and d.pop("a", (9, 8)) == (9, 8)
+    assert len(s.get("k", (4, 5))) == 2 and len(s.get("k", range(3))) == 3
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_dict_get_object_int_default_absent,
                               test_dict_get_object_int_default_absent.__name__)
@@ -59,3 +67,4 @@ def test_discovery(registry: ITestRegistry) -> None:
                               test_dict_get_object_float_default_absent.__name__)
     registry.add_test_method(test_dict_get_object_str_default_present,
                               test_dict_get_object_str_default_present.__name__)
+    registry.add_test_method(test_dict_get_variable_tuple_default, test_dict_get_variable_tuple_default.__name__)

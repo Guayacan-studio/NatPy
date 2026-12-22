@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 from test_registry import ITestRegistry
-from typing import Optional, Union
+from typing import Callable, Optional, Union
 
 
 # ---- nullability_guard_clause ----
@@ -305,6 +305,23 @@ def test_derived_to_base_optional() -> None:
     print('derived to base optional ok')
 
 
+# ---- is_none_with_nullable_type_arguments ----
+
+def nullable_pair() -> tuple[str | None, str | None]:
+    return None, "b"
+
+
+def test_is_none_with_nullable_type_arguments() -> None:
+    names: list[str | None] = [None]
+    table: dict[str, int | None] = {"a": None}
+    pair: tuple[int | None, int] = (None, 1)
+    call: Callable[[int | None], int | None] = lambda x: x
+    maybe: list[int | None] | None = None
+    assert names is not None and table is not None and pair is not None and call is not None
+    assert not (nullable_pair() is None) and nullable_pair()[0] is None
+    assert maybe is None
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_nullability_guard_clause, test_nullability_guard_clause.__name__)
     registry.add_test_method(test_nullability_narrowing, test_nullability_narrowing.__name__)
@@ -316,3 +333,5 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_nullable_value_local_reassign, test_nullable_value_local_reassign.__name__)
     registry.add_test_method(test_nullable_value_chained_none, test_nullable_value_chained_none.__name__)
     registry.add_test_method(test_derived_to_base_optional, test_derived_to_base_optional.__name__)
+    registry.add_test_method(test_is_none_with_nullable_type_arguments,
+                             test_is_none_with_nullable_type_arguments.__name__)

@@ -281,18 +281,18 @@ A Python-visible name that happens to spell a **reserved C++ keyword**
 **keyword, builtin or predefined macro a supported compiler claims** (MSVC's
 `__try`/`__leave` and their single-underscore aliases `_try`/`_leave`/
 `_except`/`_finally`/`_asm`, `__declspec`, `__int64`; GNU `__attribute__`,
-`__typeof__`; C's `_Bool`/`_Atomic`/`_Pragma`; `__FILE__`, `__func__`, ...) or a
-**curated object-like C standard-library macro** (`stdin`/`stdout`/`stderr`,
-`errno`, `SEEK_SET`/`SEEK_CUR`/`SEEK_END`, `EOF`, `NULL`, `EXIT_SUCCESS`,
-`environ`, ...) is emitted with a deterministic `_npy7` suffix — the single
+`__typeof__`; C's `_Bool`/`_Atomic`/`_Pragma`; `__FILE__`, `__func__`, ...), a
+**C type name emitted code spells** (`int64_t`, `uint8_t`, `size_t`, ...) or a
+**macro of the prelude** every generated translation unit includes (`stdin`,
+`errno`, `SEEK_SET`, `M_PI`, `SIGINT`, `ENOENT`, `INT64_C`, `alloca`, ...) is emitted with a deterministic `_npy7` suffix — the single
 scheme, applied by `cpp_safe_identifier` (`src/codegen/type_mapping.cpp`)
 symmetrically at every declaration and every reference: module variable,
 class field, method / free-function name, parameter, and local. The
 Python-visible name is untouched (`sys.stdout` stays `sys.stdout`, and
 resolves to `NatPy::sys::stdout_npy7`). The mangler is idempotent and a
 no-op on NatPy-internal names (`__main__`, `self`, `cls`, dunders — none of
-which are in either set). Names that are neither a keyword nor a curated
-macro pass through verbatim (e.g. `type` is left alone — a member /
+which are in any of the sets). Names in none of these sets
+pass through verbatim (e.g. `type` is left alone — a member /
 parameter / local named `type` is fine; the per-class nested
 type-descriptor it would otherwise clash with is emitted as `type_npy7`,
 `src/codegen/emit_header.cpp`).
@@ -302,6 +302,17 @@ of the C++ standard's reserved identifiers: the stdlib's own `_Iterable`-
 style class names are spelled that way in hand-written runtime C++, so
 renaming every reserved-looking name would break them. The list grows when a
 supported compiler is found to claim another spelling.
+
+The macros are a generated table, `src/codegen/reserved_macros.inc`: the union
+of what each supported toolchain defines (macOS, iOS, LLVM-mingw, glibc,
+Emscripten), so a name is renamed on every host or on none and emitted C++ does
+not depend on the machine it was emitted on. `tools/gen_reserved_macros.py --
+<compiler>` adds a toolchain's macros, and
+`tests/harness/test_reserved_macros_e2e.py` fails when the host's prelude has
+one the table lacks. The names starting with `_LIBCPP_`, `_GLIBCXX_` or
+`MAC_OS_` are all renamed. A class or a type parameter with any of these names is
+rejected instead ([classes-inheritance.md §2](../01-type-system/classes-inheritance.md)).
+A `cython.int64_t` annotation is a type, not a name, and is not affected.
 
 ## 8. Memory / reference-counting reference
 

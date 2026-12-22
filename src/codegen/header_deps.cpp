@@ -436,7 +436,7 @@ public:
              {&a.narrowed_from, &a.callee_narrowed_from, &a.dunder_other_cast, &a.overload_arg_cast,
               &a.iteration_element_type, &a.literal_native_type, &a.aug_native_result_type, &a.none_result_value,
               &a.literal_target_element_type, &a.literal_target_key_type, &a.literal_target_value_type,
-              &a.to_var_tuple, &a.dunder_other_to_var_tuple, &a.cython_type_arg}) {
+              &a.to_var_tuple, &a.tuple_display_target, &a.unpacked_from, &a.dunder_other_to_var_tuple, &a.cython_type_arg}) {
             if (t->has_value()) resolved(**t);
         }
         if (a.variance_conversion.has_value()) {

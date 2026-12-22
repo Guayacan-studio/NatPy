@@ -105,7 +105,9 @@ arguments bind them exactly like a generic function call's (joins included),
 through `__init__`'s parameters -- a dataclass's synthesized one, or one
 inherited through generic bases -- and the arguments are then typed against
 the bound parameter types, so an empty `[]` next to an argument that binds `T`
-builds as a `list[T]`. Inside a generic body `T` may bind to the enclosing
+builds as a `list[T]`, in either order: an argument that waits for its slot's type (an empty
+display, a bare `list()`, a display of only `None`s) binds a type parameter only when no other
+argument does, as `object` (a constrained one's first constraint: `sum([])` is `0`). Inside a generic body `T` may bind to the enclosing
 class's own type parameter, whatever its name.
 
 ## 3. Type-checking a generic body

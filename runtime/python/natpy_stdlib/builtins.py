@@ -2360,9 +2360,12 @@ class _VarTuple[T](_Sequence[T]):
     }
 
     public: template <typename Tup>
-    static NatPy::rt::Ref<_VarTuple<T>> natpy_from_fixed(const Tup& t) {
+    static NatPy::rt::Ref<_VarTuple<T>> natpy_from_fixed(Tup&& t) {
         auto out = NatPy::rt::natpy_make_ref<_VarTuple<T>>();
-        std::apply([&](const auto&... e) { (out->_storage.push_back(NatPy::rt::natpy_convert_elem<T>(e)), ...); }, t);
+        out->_storage.reserve(std::tuple_size_v<std::remove_cvref_t<Tup>>);
+        std::apply([&](auto&&... e) {
+            (out->_storage.push_back(NatPy::rt::natpy_convert_elem<T>(std::forward<decltype(e)>(e))), ...);
+        }, std::forward<Tup>(t));
         return out;
     }
 
@@ -2376,7 +2379,7 @@ class _VarTuple[T](_Sequence[T]):
         size_t i = 0;
         bool eq = true;
         std::apply([&](const auto&... e) {
-            ((eq = eq && NatPy::rt::PythonEquator{}(_storage[i++], NatPy::rt::natpy_convert_elem<T>(e))), ...);
+            ((eq = eq && NatPy::rt::natpy_eq_matcher<T>(e)(_storage[i++])), ...);
         }, other);
         return eq;
     }
@@ -2677,7 +2680,7 @@ class dict[K, V](_MutableMapping[K, V]):
     @final
     def _natpy_copy(self) -> dict[K, V]:
         result: dict[K, V] = dict()
-        __emit_cpp__("for (const auto& kv : this->_storage) result->setitem(kv.first, kv.second);")
+        __emit_cpp__("NatPy::rt::natpy_hashed_reserve(result->_storage, this->_storage.size()); for (const auto& kv : this->_storage) result->setitem(kv.first, kv.second);")
         return result
 
     # CPython's `update(mapping)` / `update(iterable_of_pairs)` / `update(**kwargs)`:
@@ -2959,6 +2962,9 @@ class _BaseSet[T](_Set[T]):
 #else
     public: void insert_item(const T& item) { this->_storage.insert_or_assign(item, natpy_rt_detail::GcSetMarker{}); }
 #endif
+
+    // Room for `n` elements: a source whose length is known (`set(range(n))`).
+    public: void natpy_reserve(size_t n) { NatPy::rt::natpy_hashed_reserve(this->_storage, n); }
 
     public: bool erase_item(const T& item) { return this->_storage.erase(item) > 0; }
 

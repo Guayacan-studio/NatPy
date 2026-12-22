@@ -1048,9 +1048,9 @@ struct TypedAnnotations {
     std::vector<std::string> print_keywords;
     // `round(x, ndigits)`: children are (x, ndigits).
     bool round_ndigits = false;
-    // A fixed-shape tuple value flowing into a `tuple[T, ...]` slot (tuple.md §8), or a `range`
-    // into an `Iterable[int]`-like one (builtins.md §3a): the reference sequence type
-    // (`_VarTuple[T]` / `_RangeSequence`) the value is converted to.
+    // A fixed-shape tuple value flowing into a slot of another tuple type (tuple.md §6) -- a `tuple[T, ...]`, or a
+    // fixed tuple whose slots its own do not convert to by themselves -- or a `range` into an `Iterable[int]`-like
+    // one (builtins.md §3a): the type (`_VarTuple[T]`, the fixed tuple, `_RangeSequence`) the value is converted to.
     std::optional<natpy::sema::ResolvedType> to_var_tuple;
     // A BinOp dispatched to a `tuple[T, ...]` dunder whose other operand is a
     // fixed-shape tuple: that operand is converted to this type.
@@ -1069,6 +1069,12 @@ struct TypedAnnotations {
     // A tuple display flowing into a fixed-tuple slot (any slot: argument, field, element, store): the slot's
     // type, so a `None` element is spelled for the slot's own nullable storage (std::nullopt for a value type).
     std::optional<natpy::sema::ResolvedType> tuple_display_target;
+    // The display's own element types differ from that slot's: its node carries the slot's type, each element is
+    // converted to its slot, and the tuple is spelled with it instead of being deduced.
+    bool tuple_built_at_slot = false;
+    // On an unpacking's element target that already has a type (`a, b = f()`): the type of the element it receives,
+    // which this node's own `box_action`/`to_var_tuple`/`variance_conversion` convert to the target's.
+    std::optional<natpy::sema::ResolvedType> unpacked_from;
     // `functools.partial(f, a, kw=c)` lowered to a lambda (functions-and-calls.md §12): the names of the
     // bound values evaluated once at the `partial` call, each captured by value under that name. Child
     // `1 + i` of the Lambda node is the initializer of name `i`; the lambda body is child 0.

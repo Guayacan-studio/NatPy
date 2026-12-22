@@ -286,6 +286,7 @@ NatPy/
 │
 ├── tools/                       # dev utilities
 │   ├── check_installed_wheels.py # installs a release's wheels and builds with them (release.yml)
+│   ├── gen_reserved_macros.py   # refreshes src/codegen/reserved_macros.inc from a toolchain's prelude
 │   └── natpy_ast_dump.py        # exists — stdlib-only ast.parse()→JSON dump script,
 │                                 #   the python-fallback bridge's script, invoked as a
 │                                 #   subprocess by parser_subprocess (--ast-bridge python)

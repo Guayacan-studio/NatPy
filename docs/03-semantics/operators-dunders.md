@@ -834,7 +834,8 @@ operand) that decided them, never a synthetic `bool` (a chain read only for its
 truth is a condition, [dunder-methods.md §3](dunder-methods.md) `__bool__`). Their static type is the **join** of the
 branches (checker.cpp's `join_types`, tuple.md §4): the branches' shared type, their
 nearest common class, a number both hold when one of them is a `cython.*` native
-scalar ([primitives.md §2.1a](../01-type-system/primitives.md)), else `object`, into
+scalar ([primitives.md §2.1a](../01-type-system/primitives.md)), a `tuple[T, ...]` for fixed tuples of
+different shapes ([tuple.md §6](../02-runtime-library/tuple.md)), else `object`, into
 which each selected branch is boxed as it is -- `n or 2.5` is the `int` itself or `2.5`,
 and prints as CPython does. A `None` branch makes the join nullable (`n or None`); a
 chain of nothing but `None`s is None. An `or`/`and` operand with no type of its own (a
@@ -844,7 +845,7 @@ Into a typed slot -- a return, an annotated local or field, an argument -- each
 branch must fit the slot on its own (a ternary of an `int` and a `str` into an `int`
 slot is rejected at the `str`). When the slot is a number or a fixed tuple and the
 branches join to something else (`x: float = n if c else 0.5`, `(1, 2) if c else
-(0.5, 1.5)` into `tuple[float, float]`), the expression takes the slot's type and every
+(0.5, 1.5)` into `tuple[float, float]`, `(1, 2) if c else ()` into `Sequence[int]`), the expression takes the slot's type and every
 branch converts to it, exactly as it would on its own (`adopt_slot_number_type`): no
 `object` is built for a slot that holds a number. Each branch is converted explicitly
 (`static_cast<T>`), never left to C++'s `?:`, whose usual arithmetic conversions would
