@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <list>
 #include <mutex>
@@ -1368,6 +1369,68 @@ using SetStorage = sgcl::unordered_map<T, natpy_rt_detail::GcSetMarker, PythonHa
 template <typename Storage>
 void natpy_hashed_reserve(Storage& storage, size_t n) {
     if constexpr (requires { storage.reserve(n); }) storage.reserve(n);
+}
+
+// Room in a list for the items a comprehension will append, one for each of `[start, stop)`. Only a hint: the loop may
+// end early or its source may change, so what it reserves is bounded, and past the bound growing costs little per item.
+template <typename List>
+void natpy_reserve_items(List& out, int64_t start, int64_t stop) {
+    constexpr uint64_t kMost = 1024;
+    if (start >= stop) return;
+    out.natpy_reserve(static_cast<size_t>(std::min(static_cast<uint64_t>(stop) - static_cast<uint64_t>(start), kMost)));
+}
+
+// Appends `item` `times` times to `out`, growing it once.
+template <typename Storage>
+void natpy_append_filled(Storage& out, const typename Storage::value_type& item, size_t times) {
+    using T = typename Storage::value_type;
+    if (times == 0) return;
+#if defined(NATPY_RT_NO_GC)
+    if constexpr (requires { out.append_repeated_slot(item, times); }) {
+        natpy_retain_repeats(item, times);
+        out.append_repeated_slot(item, times);
+        return;
+    }
+#endif
+    if constexpr (std::is_default_constructible_v<T>) {  // resize() needs it, even with a value to copy
+        out.resize(out.size() + times, item);
+    } else {
+        out.reserve(out.size() + times);
+        for (size_t i = 0; i < times; ++i) out.push_back(item);
+    }
+}
+
+// Appends the items of `src` `times` times to `out`, which may be `src` itself (`xs *= n`), growing it once: the
+// core of sequence repetition. The caller has checked the total with natpy_repeated_len.
+template <typename Storage>
+void natpy_append_repeated(Storage& out, const Storage& src, size_t times) {
+    using T = typename Storage::value_type;
+    const size_t k = src.size();
+    if (k == 0 || times == 0) return;
+    if (k == 1) {
+        const T item = src[0];
+        natpy_append_filled(out, item, times);
+        return;
+    }
+    const size_t at = out.size();
+    const size_t total = at + k * times;
+#if defined(NATPY_RT_NO_GC)
+    if constexpr (requires { out.append_repeated_slots(src, times); }) {
+        for (const T& item : src) natpy_retain_repeats(item, times);
+        out.append_repeated_slots(src, times);
+        return;
+    }
+#endif
+    if constexpr (std::is_trivially_copyable_v<T> && std::is_default_constructible_v<T> && !std::is_same_v<T, bool>) {
+        out.resize(total);
+        std::memcpy(static_cast<void*>(out.data() + at), src.data(), k * sizeof(T));
+        natpy_fill_repeated(out.data() + at, k, total - at);
+    } else {
+        out.reserve(total);
+        for (size_t r = 0; r < times; ++r) {
+            for (size_t i = 0; i < k; ++i) out.push_back(src[i]);
+        }
+    }
 }
 
 // `list.buffer_info()`'s address: the first element of a ListStorage, contiguous on both backends.

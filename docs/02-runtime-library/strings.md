@@ -187,6 +187,11 @@ mixed with a user `__add__` override) — the checker resolves plain
 lowering is only ever reached for genuine, statically-plain `str`
 concatenation.
 
+`sep.join(items)` over a `list[str]` or a `tuple[str, ...]` reads the items twice, once for the size and
+once to copy (`natpy_put_bytes`, `natpy_rt/string.h`); any other iterable is first collected into a list,
+so an iterator that changes the list it walks is seen as in CPython. One item comes back itself.
+`s * n` likewise builds its bytes once, and both know the result's codepoint count without scanning it.
+
 ## 5. Indexing, slicing, iteration
 
 These three primitives are a prerequisite for

@@ -53,6 +53,8 @@ NATPY_RT_API std::atomic<uint64_t>& natpy_refcount_stats_releases();
 namespace refcount_detail {
 inline void obj_retain(const object* o) noexcept;
 inline void obj_release(const object* o) noexcept;
+inline void obj_retain_n(const object* o, uint32_t n) noexcept;
+inline void obj_release_n(const object* o, uint32_t n) noexcept;
 }  // namespace refcount_detail
 
 template <typename T>
@@ -355,6 +357,17 @@ public:
     NATPY_RT_FORCE_INLINE T* operator->() const noexcept { return ptr_; }
 };
 
+// A list's bulk count updates (detail/ref_list_storage.h, natpy_append_repeated) for a handle that may be null:
+// `n` more references to its object, and `n` fewer while the handle itself keeps one.
+template <typename Handle>
+NATPY_RT_FORCE_INLINE void natpy_retain_repeats(const Handle& h, size_t n) noexcept {
+    if (h) refcount_detail::obj_retain_n(h.operator->(), static_cast<uint32_t>(n));
+}
+template <typename Handle>
+NATPY_RT_FORCE_INLINE void natpy_release_repeats(const Handle& h, size_t n) noexcept {
+    if (h) refcount_detail::obj_release_n(h.operator->(), static_cast<uint32_t>(n));
+}
+
 // Nullable companion of natpy_borrow_to_owned: a borrowed `T*` that may be
 // null (a Phase-4 borrowed `NullableRef<T>` parameter, spelled `T*`) back to
 // an owning NullableRef<T>. A null stays null; a non-null pointer is
@@ -407,6 +420,22 @@ public:
         natpy_refcount_stats_retains().fetch_add(1, std::memory_order_relaxed);
 #endif
         ref_count_.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    // `n` new references in one update (a list repeated `n` times).
+    void retain_n(uint32_t n) const noexcept {
+#if defined(NATPY_RT_REFCOUNT_STATS)
+        natpy_refcount_stats_retains().fetch_add(n, std::memory_order_relaxed);
+#endif
+        ref_count_.fetch_add(n, std::memory_order_relaxed);
+    }
+
+    // Gives up `n` references of a caller that keeps at least one more: never the last.
+    void release_n(uint32_t n) const noexcept {
+#if defined(NATPY_RT_REFCOUNT_STATS)
+        natpy_refcount_stats_releases().fetch_add(n, std::memory_order_relaxed);
+#endif
+        ref_count_.fetch_sub(n, std::memory_order_release);
     }
 
     void release() const noexcept {
@@ -478,6 +507,8 @@ namespace refcount_detail {
 // `retain`/`release` (see the forward declaration above).
 inline void obj_retain(const object* o) noexcept { o->retain(); }
 inline void obj_release(const object* o) noexcept { o->release(); }
+inline void obj_retain_n(const object* o, uint32_t n) noexcept { o->retain_n(n); }
+inline void obj_release_n(const object* o, uint32_t n) noexcept { o->release_n(n); }
 }  // namespace refcount_detail
 
 // `D` is the object's complete class, so a non-virtual destructor is the right one (object.h has none virtual).

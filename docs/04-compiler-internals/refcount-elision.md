@@ -198,7 +198,8 @@ below), reads the element in place: S6b emits `T* x = __lb[i].operator->();`
 — no handle copy and no bounds check per element. "Cannot change the list" is
 a conservative allowlist over the body (`LoopBodyScan`): operators, comparisons
 and truth tests only on `int`/`float`/`bool`/`str`; field (not property) reads
-and stores, and augmented assignments to a plain field of inert type; subscripts of builtin sequences (and of a
+and stores, and augmented assignments to a plain field or a local of inert type (any other type may have an in-place
+dunder: `ys *= 2` grows the list `ys` names); subscripts of builtin sequences (and of a
 `dict` with an inert key); `len`/`abs`/`min`/`max`/`int`/`float`/`bool`/`str`/`round`/`range`/
 `print`/`isinstance` over inert arguments; the stdlib `math` module's numeric functions (`math.sqrt`, ...) over
 inert arguments; `str` methods; nested `for` over a

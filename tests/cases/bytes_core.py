@@ -229,6 +229,52 @@ def test_bytes_defaults_and_fields() -> None:
     assert packet == Packet(b"xy", b"")
 
 
+# ---- repetition ----
+
+def test_bytes_repetition() -> None:
+    for n in range(-1, 70):
+        k = max(n, 0)
+        r = b"ab\x00" * n
+        assert len(r) == 3 * k and r.count(b"ab\x00") == k
+        assert n * b"z" == bytes([122] * k)
+        ba = bytearray(b"\xffq") * n
+        assert len(ba) == 2 * k and ba.count(b"\xffq") == k
+    assert b"" * (1 << 62) == b"" and bytearray() * (1 << 62) == b""
+
+
+def test_bytearray_repetition_in_place() -> None:
+    ba = bytearray(b"xy")
+    alias = ba
+    ba *= 3
+    assert alias is ba and alias == b"xyxyxy"
+    ba *= 1
+    assert alias == b"xyxyxy"
+    other = ba * 1
+    assert other is not ba and other == ba
+    ba *= 0
+    assert alias is ba and len(alias) == 0
+
+
+def test_bytes_repetition_too_long() -> None:
+    message = ""
+    try:
+        b"ab" * (1 << 62)
+    except OverflowError as e:
+        message = str(e)
+    assert message == "repeated bytes are too long"
+    raised = 0
+    ba = bytearray(b"ab")
+    try:
+        ba * (1 << 62)
+    except MemoryError:
+        raised += 1
+    try:
+        ba *= 1 << 62
+    except MemoryError:
+        raised += 1
+    assert raised == 2 and ba == b"ab"
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_bytes_literals, test_bytes_literals.__name__)
     registry.add_test_method(test_bytes_constructors, test_bytes_constructors.__name__)
@@ -237,3 +283,6 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_bytes_operators_and_truthiness, test_bytes_operators_and_truthiness.__name__)
     registry.add_test_method(test_bytes_iteration_and_sequences, test_bytes_iteration_and_sequences.__name__)
     registry.add_test_method(test_bytes_defaults_and_fields, test_bytes_defaults_and_fields.__name__)
+    registry.add_test_method(test_bytes_repetition, test_bytes_repetition.__name__)
+    registry.add_test_method(test_bytearray_repetition_in_place, test_bytearray_repetition_in_place.__name__)
+    registry.add_test_method(test_bytes_repetition_too_long, test_bytes_repetition_too_long.__name__)

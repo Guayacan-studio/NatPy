@@ -1136,7 +1136,9 @@ struct LoopBodyScan {
                 expr(s.child("value"));
                 return;
             }
-            if (t == nullptr || t->kind() != "Name" || t->string_field("id").value_or("") == source ||
+            // A target of any other type may have an in-place dunder, which changes the object itself: `ys *= 2` and
+            // `ys += "ab"` grow the list `ys` names, a user's `__iadd__` runs whatever it likes.
+            if (t == nullptr || t->kind() != "Name" || t->string_field("id").value_or("") == source || !inert(t) ||
                 !inert(s.child("value"))) {
                 ok = false;
                 return;

@@ -148,6 +148,34 @@ inline std::string utf8_encode_codepoint(uint32_t cp) {
     return out;
 }
 
+// Copies `piece` to `to` and returns the end of the copy. A piece of up to 16 bytes, the usual one when many are
+// joined, takes two overlapping moves of a fixed size rather than a call to memcpy.
+inline char* natpy_put_bytes(char* to, std::string_view piece) noexcept {
+    const char* from = piece.data();
+    const size_t n = piece.size();
+    if (n > 16) {
+        std::memcpy(to, from, n);
+    } else if (n >= 8) {
+        uint64_t head, tail;
+        std::memcpy(&head, from, 8);
+        std::memcpy(&tail, from + n - 8, 8);
+        std::memcpy(to, &head, 8);
+        std::memcpy(to + n - 8, &tail, 8);
+    } else if (n >= 4) {
+        uint32_t head, tail;
+        std::memcpy(&head, from, 4);
+        std::memcpy(&tail, from + n - 4, 4);
+        std::memcpy(to, &head, 4);
+        std::memcpy(to + n - 4, &tail, 4);
+    } else if (n != 0) {
+        const char first = from[0], middle = from[n / 2], last = from[n - 1];
+        to[0] = first;
+        to[n / 2] = middle;
+        to[n - 1] = last;
+    }
+    return to + n;
+}
+
 // A 64-bit hash of a byte string, eight bytes per step. `str.__hash__` and `bytes.__hash__` share it.
 inline size_t natpy_hash_bytes(const void* data, size_t n) noexcept {
     constexpr uint64_t kMul = 0x9fb21c651e98df25ULL;

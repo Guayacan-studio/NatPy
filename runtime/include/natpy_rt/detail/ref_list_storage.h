@@ -15,13 +15,14 @@
 #include <utility>
 
 #include "../export.h"
+#include "../slicing.h"
 
 namespace NatPy::rt::ref_list_detail {
 
 // Pointer-sized handle slots, relocated bytewise: a handle is one pointer and nothing points at a handle in a list.
 class RefSlotVector {
 public:
-    using Destroy = void (*)(void* slot) noexcept;
+    using Destroy = void (*)(void* first, size_t n) noexcept;
 
     explicit RefSlotVector(Destroy destroy) noexcept : destroy_(destroy) {}
     RefSlotVector(const RefSlotVector&) = delete;
@@ -61,12 +62,22 @@ template <typename R>
 class RefListStorage {
     static_assert(sizeof(R) == sizeof(void*) && std::is_standard_layout_v<R>, "a handle is one pointer");
 
-    static void destroy_slot(void* slot) noexcept { std::destroy_at(static_cast<R*>(slot)); }
+    static void destroy_slots(void* first, size_t n) noexcept {
+        R* const r = static_cast<R*>(first);
+        for (size_t i = 0; i < n;) {
+            // A run of one object (`[x] * n`) gives up its references in one update, all but the last.
+            size_t next = i + 1;
+            while (next < n && r[next].operator->() == r[i].operator->()) ++next;
+            if (next - i > 1) natpy_release_repeats(r[i], next - i - 1);
+            std::destroy_at(r + i);
+            i = next;
+        }
+    }
 
     R* at_slot(size_t i) const noexcept { return reinterpret_cast<R*>(v_.slots() + i); }
     size_t index_of(const R* p) const noexcept { return static_cast<size_t>(p - begin()); }
 
-    ref_list_detail::RefSlotVector v_{&destroy_slot};
+    ref_list_detail::RefSlotVector v_{&destroy_slots};
 
 public:
     using value_type = R;
@@ -179,6 +190,25 @@ public:
     }
     iterator insert(const_iterator pos, std::initializer_list<R> init) {
         return insert(pos, init.begin(), init.end());
+    }
+
+    // Appends the slots of `src` (which may be this storage) `times` times, bytewise: the caller has already taken
+    // the references they hold (natpy_append_repeated, collections.h).
+    void append_repeated_slots(const RefListStorage& src, size_t times) {
+        const size_t k = src.size();
+        const size_t added = k * times;
+        v_.reserve(size() + added);
+        void** to = static_cast<void**>(v_.open_gap(size(), added));
+        std::memcpy(to, src.v_.slots(), k * sizeof(void*));
+        natpy_fill_repeated(to, k, added);
+    }
+    // The same for one handle, `times` times.
+    void append_repeated_slot(const R& item, size_t times) {
+        v_.reserve(size() + times);
+        void** to = static_cast<void**>(v_.open_gap(size(), times));
+        void* slot;
+        std::memcpy(&slot, static_cast<const void*>(&item), sizeof(slot));
+        std::fill_n(to, times, slot);
     }
 
     iterator erase(const_iterator pos) noexcept { return erase(pos, pos + 1); }

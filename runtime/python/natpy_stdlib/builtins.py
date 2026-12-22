@@ -793,16 +793,27 @@ class str(_Sequence[str], _PathLike):
     # a NEW str holding this string's bytes repeated `n` times; n<=0 yields
     # the empty string, matching CPython's `str.__mul__` semantics.
     def __mul__(self, n: int) -> str:
+        if __emit_cpp__[int]("NatPy::rt::natpy_repeated_len(this->_storage.nbytes(), n, 1)") < 0:
+            raise OverflowError("repeated string is too long")
         __emit_cpp__("""
+        const std::string_view piece = this->_storage.bytes();
+        const size_t times = n > 0 ? static_cast<size_t>(n) : 0;
+        const size_t total = piece.size() * times;
         std::string result;
-        if (n > 0) {
-            std::string_view piece = this->_storage.bytes();
-            result.reserve(piece.size() * static_cast<size_t>(n));
-            for (int64_t i = 0; i < n; ++i) {
-                result += piece;
-            }
+        char small[128];
+        if (total == 0 || piece.size() == 1) {
+            result.assign(total, total == 0 ? '\\0' : piece[0]);
+        } else if (total <= sizeof(small)) {
+            char* end = small;
+            for (size_t i = 0; i < times; ++i) end = NatPy::rt::natpy_put_bytes(end, piece);
+            result.assign(small, total);
+        } else {
+            result.resize(total);
+            std::memcpy(result.data(), piece.data(), piece.size());
+            NatPy::rt::natpy_fill_repeated(result.data(), piece.size(), total);
         }
-        return NatPy::rt::natpy_make_ref<str>(std::move(result));
+        return NatPy::rt::natpy_make_ref<str>(
+            NatPy::rt::StringStorage(std::move(result), this->_storage.length() * times));
         """)
 
     def __rmul__(self, n: int) -> str:
@@ -1269,34 +1280,48 @@ class str(_Sequence[str], _PathLike):
 
     # --- Splitting / joining / partitioning --------------------------------
 
-    # One pass over the parts into a list, then one buffer of the exact size: linear in the output, where
-    # `result = result + sep + part` copied the whole accumulated string for every part (and decoded it again to
-    # count its codepoints), so joining the lines of a 100 KB file cost about 140 MB of copying.
+    # Linear in the output: a list or tuple is read in place, any other iterable is taken into a list first, and the
+    # items are measured, then copied into one buffer of the exact size.
     def join(self, parts: _Iterable[str]) -> str:
+        if isinstance(parts, list[str]):
+            given_list: list[str] = parts
+            return __emit_cpp__[str]("this->natpy_join_items(*given_list)")
+        if isinstance(parts, _VarTuple[str]):
+            given_tuple: _VarTuple[str] = parts
+            return __emit_cpp__[str]("this->natpy_join_items(*given_tuple)")
         items: list[str] = []
         for part in parts:
             items.append(part)
-        if len(items) == 0:
-            return ""
-        if len(items) == 1:
-            return items[0]
-        __emit_cpp__("""
+        return __emit_cpp__[str]("this->natpy_join_items(*items)")
+
+    __emit_cpp__("""
+    // `Items` is a `list[str]` or `tuple[str, ...]`; a single item is the result itself, as in CPython.
+    public: template <typename Items>
+    NatPy::rt::Ref<str> natpy_join_items(const Items& items) const {
+        const size_t count = items.len();
+        if (count == 1) return *items.begin();
         const std::string_view sep = this->_storage.bytes();
-        const size_t count = static_cast<size_t>(items->len());
-        size_t total = sep.size() * (count - 1);
-        for (const auto& item : *items) total += item->_storage.nbytes();
         std::string out;
-        out.reserve(total);
-        size_t points = this->_storage.length() * (count - 1);
-        bool first = true;
-        for (const auto& item : *items) {
-            if (!first) out += sep;
-            first = false;
-            out += item->_storage.bytes();
-            points += item->_storage.length();
+        size_t points = 0;
+        if (count != 0) {
+            size_t total = sep.size() * (count - 1);
+            points = this->_storage.length() * (count - 1);
+            for (const auto& item : items) {
+                total += item->_storage.nbytes();
+                points += item->_storage.length();
+            }
+            out.resize(total);
+            char* to = out.data();
+            bool first = true;
+            for (const auto& item : items) {
+                if (!first) to = NatPy::rt::natpy_put_bytes(to, sep);
+                first = false;
+                to = NatPy::rt::natpy_put_bytes(to, item->_storage.bytes());
+            }
         }
         return NatPy::rt::natpy_make_ref<str>(NatPy::rt::StringStorage(std::move(out), points));
-        """)
+    }
+    """)
 
     def partition(self, sep: str) -> tuple[str, str, str]:
         idx: int = self.find(sep)
@@ -1868,6 +1893,32 @@ class list[T](_MutableSequence[T]):
 
     public: explicit list(std::initializer_list<T> init) : _storage(init) {}
 
+    // `[item, ...] * count`, whose operands codegen writes in evaluation order (emit_list_literal).
+    public: template <size_t K> struct Repeated {
+        T items[K];
+        int64_t count;
+
+        NatPy::rt::Ref<list<T>> make() const {
+            auto result = NatPy::rt::natpy_make_ref<list<T>>();
+            auto& out = result->_storage;
+            const int64_t len = NatPy::rt::natpy_repeated_len(K, count, sizeof(T));
+            if (len == 0) return result;
+            if constexpr (K == 1) {
+                if (len > 0) {
+                    NatPy::rt::natpy_append_filled(out, items[0], static_cast<size_t>(len));
+                    return result;
+                }
+            }
+            if (len > 0) out.reserve(static_cast<size_t>(len));
+            for (const T& item : items) out.push_back(item);
+            if (len < 0) return result->__mul__(count);  // too long: raises
+            NatPy::rt::natpy_append_repeated(out, out, static_cast<size_t>(count - 1));
+            return result;
+        }
+    };
+
+    public: void natpy_reserve(size_t n) { _storage.reserve(n); }
+
     public: T getitem(int64_t index) const {
         size_t safe_idx = NatPy::rt::natpy_normalize_and_check_index(index, _storage.size(), "list index out of range");
         return _storage[safe_idx];
@@ -2097,22 +2148,25 @@ class list[T](_MutableSequence[T]):
     # category elements are repeated by reference (same object, not deep-
     # copied), exactly like CPython's own `[obj] * 3` aliasing.
     def __mul__(self, n: int) -> list[T]:
+        if __emit_cpp__[int]("NatPy::rt::natpy_repeated_len(this->_storage.size(), n, sizeof(T))") < 0:
+            raise MemoryError("")
         result: list[T] = list()
-        count: int = n
-        if count < 0:
-            count = 0
-        rep: int = 0
-        while rep < count:
-            i: int = 0
-            length: int = len(self)
-            while i < length:
-                result.append(self[i])
-                i = i + 1
-            rep = rep + 1
+        if n > 0:
+            __emit_cpp__("NatPy::rt::natpy_append_repeated(result->_storage, this->_storage, static_cast<size_t>(n));")
         return result
 
     def __rmul__(self, n: int) -> list[T]:
         return self.__mul__(n)
+
+    # `xs *= n`: this same list, as in CPython.
+    def __imul__(self, n: int) -> list[T]:
+        if n <= 0:
+            self.clear()
+            return self
+        if __emit_cpp__[int]("NatPy::rt::natpy_repeated_len(this->_storage.size(), n, sizeof(T))") < 0:
+            raise MemoryError("")
+        __emit_cpp__("NatPy::rt::natpy_append_repeated(this->_storage, this->_storage, static_cast<size_t>(n - 1));")
+        return self
 
     # `list + list`: a new list; `other` must be a list (CPython rejects any other iterable).
     def __add__(self, other: list[T]) -> list[T]:
@@ -2490,11 +2544,11 @@ class _VarTuple[T](_Sequence[T]):
         return result
 
     def __mul__(self, n: int) -> _VarTuple[T]:
+        if __emit_cpp__[int]("NatPy::rt::natpy_repeated_len(this->_storage.size(), n, sizeof(T))") < 0:
+            raise MemoryError("")
         result: _VarTuple[T] = _VarTuple()
-        rep: int = 0
-        while rep < n:
-            __emit_cpp__("for (const T& e : *this) result->natpy_push(e);")
-            rep = rep + 1
+        if n > 0:
+            __emit_cpp__("NatPy::rt::natpy_append_repeated(result->_storage, this->_storage, static_cast<size_t>(n));")
         return result
 
     def __rmul__(self, n: int) -> _VarTuple[T]:
@@ -2583,6 +2637,11 @@ class dict[K, V](_MutableMapping[K, V]):
     }
 
     public: bool erase_key(const K& key) { return _storage.erase(key) > 0; }
+
+    // Room for `n` entries at once, where the backend's table can be told: fewer rehashes while it fills.
+    public: void natpy_reserve([[maybe_unused]] size_t n) {
+        if constexpr (requires { _storage.reserve(n); }) _storage.reserve(n);
+    }
 
     public: auto begin() { return _storage.begin(); }
     public: auto end() { return _storage.end(); }
@@ -4297,12 +4356,11 @@ class bytes(_ByteSeq):
         return result
 
     def __mul__(self, n: int) -> bytes:
-        result: bytes = bytes()
-        __emit_cpp__("""
-        for (int64_t i = 0; i < n; ++i) {
-            result->_storage.insert(result->_storage.end(), this->_storage.begin(), this->_storage.end());
-        }
-        """)
+        if __emit_cpp__[int]("NatPy::rt::natpy_repeated_len(this->_storage.size(), n, 1)") < 0:
+            raise OverflowError("repeated bytes are too long")
+        result: bytes = __emit_cpp__[bytes]("NatPy::rt::natpy_make_ref<bytes>()")
+        if n > 0:
+            __emit_cpp__("NatPy::rt::natpy_append_repeated(result->_storage, this->_storage, static_cast<size_t>(n));")
         return result
 
     def __rmul__(self, n: int) -> bytes:
@@ -4622,28 +4680,23 @@ class bytearray(_ByteSeq, _MutableSequence[int]):
         return self
 
     def __mul__(self, n: int) -> bytearray:
-        result: bytearray = bytearray()
-        __emit_cpp__("""
-        for (int64_t i = 0; i < n; ++i) {
-            result->_storage.insert(result->_storage.end(), this->_storage.begin(), this->_storage.end());
-        }
-        """)
+        if __emit_cpp__[int]("NatPy::rt::natpy_repeated_len(this->_storage.size(), n, 1)") < 0:
+            raise MemoryError("")
+        result: bytearray = __emit_cpp__[bytearray]("NatPy::rt::natpy_make_ref<bytearray>()")
+        if n > 0:
+            __emit_cpp__("NatPy::rt::natpy_append_repeated(result->_storage, this->_storage, static_cast<size_t>(n));")
         return result
 
     def __rmul__(self, n: int) -> bytearray:
         return self.__mul__(n)
 
     def __imul__(self, n: int) -> bytearray:
-        __emit_cpp__("""
-        std::vector<uint8_t> original = this->_storage;
-        if (n <= 0) {
-            this->_storage.clear();
-        } else {
-            for (int64_t i = 1; i < n; ++i) {
-                this->_storage.insert(this->_storage.end(), original.begin(), original.end());
-            }
-        }
-        """)
+        if n <= 0:
+            self.clear()
+            return self
+        if __emit_cpp__[int]("NatPy::rt::natpy_repeated_len(this->_storage.size(), n, 1)") < 0:
+            raise MemoryError("")
+        __emit_cpp__("NatPy::rt::natpy_append_repeated(this->_storage, this->_storage, static_cast<size_t>(n - 1));")
         return self
 
     @staticmethod
