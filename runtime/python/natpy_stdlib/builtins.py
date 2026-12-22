@@ -2961,6 +2961,9 @@ class _BaseSet[T](_Set[T]):
     public: void insert_item(const T& item) { this->_storage.insert_or_assign(item, natpy_rt_detail::GcSetMarker{}); }
 #endif
 
+    // Room for `n` elements: a source whose length is known (`set(range(n))`).
+    public: void natpy_reserve(size_t n) { NatPy::rt::natpy_hashed_reserve(this->_storage, n); }
+
     public: bool erase_item(const T& item) { return this->_storage.erase(item) > 0; }
 
     public: size_t len() const { return this->_storage.size(); }

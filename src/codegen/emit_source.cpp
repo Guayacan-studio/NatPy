@@ -14131,10 +14131,29 @@ private:
                     } else if (node.children[0].type.has_value() && !node.children[0].type->id.args.empty()) {
                         elem_t = classify_nested_type_id(node.children[0].type->id.args[0], ctx_);
                     }
-                    std::string elem = literal_element_type(fname, expected_annotation, elem_t);
+                    const TypedNode& src = node.children[0];
+                    const bool of_tuple = src.type.has_value() && is_fixed_tuple(*src.type);
+                    const bool of_range = src.type.has_value() && src.type->category == TypeCategory::Value &&
+                                          is_builtins_module(src.type->id.module) && src.type->id.name == "range";
+                    // The call's own type: the source's element type, or what its slot widened it to.
+                    std::string elem =
+                        literal_element_type(fname, expected_annotation, elem_t,
+                                             node.type.has_value() && node.type->id.args.size() == 1
+                                                 ? &node.type->id.args[0]
+                                                 : nullptr);
                     std::ostringstream oss;
                     oss << "[&] { auto __s = NatPy::rt::natpy_make_ref<" << container_t << "<" << elem << ">>(); ";
-                    oss << emit_ctor_iterable_loop(node.children[0], "__s->insert_item(__e); ");
+                    if (of_tuple || of_range) {
+                        oss << emit_static_length_source(src, classify_nested_type_id(TypeId{"", "int", {}}, ctx_),
+                                                         std::nullopt, "__s->insert_item", elem,
+                                                         "__s->natpy_reserve");
+                    } else {
+                        const bool converts =
+                            elem_t.has_value() && cpp_storage_type(*elem_t, own_.dotted_name, &ctx_) != elem;
+                        oss << emit_ctor_iterable_loop(
+                            src, converts ? feed_display_slot("__e", elem_t, std::nullopt, "__s->insert_item", elem)
+                                          : "__s->insert_item(__e); ");
+                    }
                     oss << "return __s; }()";
                     return oss.str();
                 }
@@ -15200,34 +15219,54 @@ private:
     std::string emit_unpack_into(const TypedNode& unpack, const std::string& sink, const std::string& slot_cpp) {
         if (unpack.children.empty()) return "";
         const TypedNode& src = unpack.children[0];
-        auto feed = [&](const std::string& elem_text, const std::optional<ResolvedType>& elem_type) {
-            std::string text = elem_text;
-            if (unpack.annotations.to_var_tuple.has_value()) {
-                text = var_tuple_from_fixed(text, *unpack.annotations.to_var_tuple);
-            }
-            return sink + "(" + convert_to_display_slot(text, elem_type, slot_cpp) + "); ";
-        };
         std::ostringstream oss;
         oss << "{ ";
         bool fixed_tuple = src.type.has_value() && src.type->id.module.empty() && src.type->id.name == "tuple";
         bool is_range = src.type.has_value() && src.type->category == TypeCategory::Value &&
                         is_builtins_module(src.type->id.module) && src.type->id.name == "range";
-        if (fixed_tuple) {
-            std::string tmp = fresh_temp_name("__unpack_tuple");
-            oss << hoist_decl(src) << tmp << " = " << emit_expr(src) << "; ";
-            for (size_t i = 0; i < src.type->id.args.size(); ++i) {
-                oss << feed("std::get<" + std::to_string(i) + ">(" + tmp + ")",
-                            classify_nested_type_id(src.type->id.args[i], ctx_));
-            }
-        } else if (is_range) {
-            std::string tmp = fresh_temp_name("__unpack_range");
-            oss << "auto " << tmp << " = " << emit_expr(src) << "; ";
-            oss << "for (int64_t __i = 0, __n = " << tmp << ".len(); __i < __n; ++__i) { "
-                << feed(tmp + "[__i]", unpack.type) << "} ";
+        if (fixed_tuple || is_range) {
+            oss << emit_static_length_source(src, unpack.type, unpack.annotations.to_var_tuple, sink, slot_cpp, "");
         } else {
-            oss << emit_ctor_iterable_loop(src, feed("__e", unpack.type));
+            oss << emit_ctor_iterable_loop(
+                src, feed_display_slot("__e", unpack.type, unpack.annotations.to_var_tuple, sink, slot_cpp));
         }
         oss << "} ";
+        return oss.str();
+    }
+
+    static bool is_fixed_tuple(const ResolvedType& t) {
+        return t.id.module.empty() && t.id.name == "tuple" && !t.is_generator;
+    }
+
+    std::string feed_display_slot(const std::string& elem_text, const std::optional<ResolvedType>& elem_type,
+                                  const std::optional<ResolvedType>& to_var_tuple, const std::string& sink,
+                                  const std::string& slot_cpp) {
+        const std::string text = to_var_tuple.has_value() ? var_tuple_from_fixed(elem_text, *to_var_tuple) : elem_text;
+        return sink + "(" + convert_to_display_slot(text, elem_type, slot_cpp) + "); ";
+    }
+
+    // The elements of `src`, a fixed-shape tuple or a `range` (whose elements have type `range_elem`), fed into
+    // `sink` with no intermediate container. `reserve`, when not empty, is told how many come.
+    std::string emit_static_length_source(const TypedNode& src, const std::optional<ResolvedType>& range_elem,
+                                          const std::optional<ResolvedType>& to_var_tuple, const std::string& sink,
+                                          const std::string& slot_cpp, const std::string& reserve) {
+        std::ostringstream oss;
+        if (is_fixed_tuple(*src.type)) {
+            std::string tmp = fresh_temp_name("__unpack_tuple");
+            const std::vector<TypeId>& slots = src.type->id.args;
+            oss << hoist_decl(src) << tmp << " = " << emit_expr(src) << "; ";
+            if (!reserve.empty() && slots.size() > 1) oss << reserve << "(" << slots.size() << "); ";
+            for (size_t i = 0; i < slots.size(); ++i) {
+                oss << feed_display_slot("std::get<" + std::to_string(i) + ">(" + tmp + ")",
+                                         classify_nested_type_id(slots[i], ctx_), to_var_tuple, sink, slot_cpp);
+            }
+            return oss.str();
+        }
+        std::string tmp = fresh_temp_name("__unpack_range");
+        oss << "auto " << tmp << " = " << emit_expr(src) << "; ";
+        if (!reserve.empty()) oss << reserve << "(static_cast<size_t>(" << tmp << ".len())); ";
+        oss << "for (int64_t __i = 0, __n = " << tmp << ".len(); __i < __n; ++__i) { "
+            << feed_display_slot(tmp + "[__i]", range_elem, to_var_tuple, sink, slot_cpp) << "} ";
         return oss.str();
     }
 

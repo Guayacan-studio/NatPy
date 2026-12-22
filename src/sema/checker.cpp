@@ -2702,6 +2702,29 @@ private:
         node.type->id.args = want.id.args;
     }
 
+    // `set(src)`/`frozenset(src)` builds each element at the slot's element type, as the `{*src}` display does:
+    // `x: set[object] = set((1, "a"))`.
+    void retarget_iterable_constructor_call(TypedNode& node, const ResolvedType& want) {
+        if (node.kind != TypedNodeKind::Call || node.children.size() != 1 || !node.type.has_value()) return;
+        if (node.type->id.module != "builtins" || (node.type->id.name != "set" && node.type->id.name != "frozenset")) {
+            return;
+        }
+        const std::optional<ResolvedType>& src = node.children[0].type;
+        if (!src.has_value() || src->nullable || src->is_generator) return;
+        if (want.is_type_param || want.id.module != node.type->id.module || want.id.name != node.type->id.name ||
+            want.id.args.size() != 1 || !retarget_arg_is_concrete(want.id.args[0])) {
+            return;
+        }
+        std::optional<ResolvedType> elem = type_from_id(want.id.args[0]);
+        if (!elem.has_value()) return;
+        const std::vector<ResolvedType> elem_types = unpack_element_types(*src);
+        if (elem_types.empty() && !is_fixed_tuple_type(*src)) return;
+        for (const ResolvedType& t : elem_types) {
+            if (!slot_assignable(t, *elem)) return;
+        }
+        node.type->id.args = want.id.args;
+    }
+
     // Retargets one value expression flowing into a slot of type `want`: a class reference into a `Callable`
     // slot (retarget_class_value_to_callable), a `[...]`/`{...}` literal (empty or not), a bare
     // `list()`/`dict()`/... call, a comprehension, or a conditional (`retarget_conditional_branches`) whose
@@ -2767,6 +2790,7 @@ private:
         retarget_none_callable_elements(node, want, /*type_only=*/true);
         retarget_repeated_display(node, want);
         retarget_bare_constructor_call(node, want);
+        retarget_iterable_constructor_call(node, want);
         retarget_comprehension_elt(node, want);
         retarget_conditional_branches(node, want);
     }
@@ -16506,6 +16530,21 @@ private:
                 std::optional<ResolvedType> inferred;
                 std::optional<TypeId> tid = class_type_id_by_name(fname);
                 const ClassInterface* set_ci = tid.has_value() ? find_class_interface(*tid) : nullptr;
+                // A fixed tuple yields each of its slots, a `range` its ints; an empty tuple says as little as no
+                // argument, so the use site decides (retarget_iterable_constructor_call).
+                if (set_ci != nullptr && arg.type.has_value() && !arg.type->nullable &&
+                    (is_fixed_tuple_type(*arg.type) || is_range_type(*arg.type))) {
+                    ResolvedType rt;
+                    rt.id = *tid;
+                    rt.category = set_ci->category;
+                    if (is_range_type(*arg.type)) {
+                        rt.id.args = {TypeId{"", "int", {}}};
+                    } else if (!arg.type->id.args.empty()) {
+                        rt.id.args = {fixed_tuple_element_type(arg.type->id).id};
+                    }
+                    node.children.push_back(std::move(arg));
+                    return rt;
+                }
                 if (set_ci != nullptr && set_ci->type_params.size() == 1 && arg.type.has_value() &&
                     !arg.type->id.args.empty()) {
                     ResolvedType rt;

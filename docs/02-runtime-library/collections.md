@@ -658,6 +658,10 @@ in-place operators) exist only on `set[T]`.
   `isdisjoint`, `issubset`, `issuperset`) and the operators (`|`, `&`, `-`, `^` and the
   in-place forms).
 
+`set(x)`/`frozenset(x)` adds each element of `x`. A fixed tuple is unrolled slot by slot and a `range` counted, both
+with no intermediate container and with room reserved for the elements where the backend's map can reserve; the
+element type is the join of the tuple's slots, or the use site's (`x: set[object] = set((1, "a"))`).
+
 ### Storage semantics
 
 ```cpp

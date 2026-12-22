@@ -1,7 +1,7 @@
 # natpy-test: kind=case expect=run
 # summary: the dict/set/frozenset/OrderedDict method surface -- update/setdefault/popitem/
 #          copy/|, the set-algebra update family, and frozenset's own-typed results
-#          (`frozenset | set` is a frozenset)
+#          (`frozenset | set` is a frozenset); `set(x)`/`frozenset(x)` of a fixed tuple or a range
 # exercises: 02-runtime-library/collections.md, 05-stdlib/scope-triage.md
 
 from __future__ import annotations
@@ -223,6 +223,27 @@ def test_ordered_dict_surface() -> None:
     assert len(od) == 0
 
 
+def api__size(xs: set[object]) -> int:
+    return len(xs)
+
+
+def test_set_and_frozenset_of_tuples_and_ranges() -> None:
+    assert sorted(set((3, 1, 2, 3))) == [1, 2, 3] and sorted(frozenset(range(3))) == [0, 1, 2]
+    names = ("a", "b", "a")
+    fs: frozenset[str] = frozenset(names)
+    assert len(fs) == 2 and "b" in fs and frozenset(("a",)) == {"a"}
+    mixed = set((1, "a"))
+    assert 1 in mixed and "a" in mixed and len(mixed) == 2
+    empty: set[int] = set(())
+    empty.add(4)
+    assert empty == {4} and len(frozenset(range(0))) == 0
+    nodes = frozenset((api__Node(), api__Base()))
+    assert len(nodes) == 2
+    floats: frozenset[float] = frozenset((1.5, 2))
+    assert 2.0 in floats and 1.5 in floats
+    assert api__size(set((1, "a"))) == 2 and api__size(set(range(3))) == 3 and api__size(set([1, 2])) == 2
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_dict_update_shapes, test_dict_update_shapes.__name__)
     registry.add_test_method(test_dict_update_widens_elements, test_dict_update_widens_elements.__name__)
@@ -239,3 +260,5 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_frozenset_is_hashable_and_set_mixes,
                              test_frozenset_is_hashable_and_set_mixes.__name__)
     registry.add_test_method(test_ordered_dict_surface, test_ordered_dict_surface.__name__)
+    registry.add_test_method(test_set_and_frozenset_of_tuples_and_ranges,
+                             test_set_and_frozenset_of_tuples_and_ranges.__name__)
