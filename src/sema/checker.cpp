@@ -2010,6 +2010,31 @@ private:
         return false;
     }
 
+    // True when an argument says less about its type than its slot would: an empty display or a bare `list()`, or a
+    // display of nothing but `None`s. Such an argument binds a type parameter only when no other one does.
+    bool awaits_slot_type(const TypedNode& arg) {
+        if (!arg.type.has_value() || arg.type->is_generator) return false;
+        if (awaits_type_args(arg.type->id)) return true;
+        const bool display = arg.kind == TypedNodeKind::ListExpr || arg.kind == TypedNodeKind::SetExpr ||
+                             arg.kind == TypedNodeKind::DictExpr;
+        return display && std::any_of(arg.type->id.args.begin(), arg.type->id.args.end(), [](const TypeId& a) {
+                   return a.module == "builtins" && a.name == "_NoneType";
+               });
+    }
+
+    // `id` with every type argument still missing (awaits_type_args) set to `object`.
+    TypeId complete_type_args(const TypeId& id) {
+        TypeId out = id;
+        if (out.args.empty()) {
+            if (const ClassInterface* ci = find_class_interface(id)) {
+                out.args.assign(ci->type_params.size(), TypeId{"", "object", {}});
+            }
+            return out;
+        }
+        for (TypeId& a : out.args) a = complete_type_args(a);
+        return out;
+    }
+
     // Each element of an inferred display flows into the joined element type (boxing into
     // `object`, upcasting to a common base) exactly as into an annotated one.
     void mark_display_elements_into(std::vector<TypedNode>::iterator begin, std::vector<TypedNode>::iterator end,
@@ -12837,6 +12862,7 @@ private:
         for (const TypedNode& child : node.children) by_ast[child.ast] = &child;
         std::map<std::string, TypeParamBinding> bindings;
         std::vector<std::string> conflicts;
+        std::vector<std::pair<const TypeId*, const TypedNode*>> awaiting;
         for (size_t i = 0; i < cbp.args_in_param_order.size() && i < fn.params.size(); ++i) {
             const AstNode* arg = cbp.args_in_param_order[i];
             if (arg == nullptr) continue;
@@ -12853,6 +12879,10 @@ private:
                         record_type_param_binding(name, id, VariancePosition::Invariant, bindings, conflicts);
                     }
                 }
+                continue;
+            }
+            if (awaits_slot_type(*it->second)) {
+                awaiting.emplace_back(&fn.params[i].type.id, it->second);
                 continue;
             }
             const ResolvedType& arg_type = *it->second->type;
@@ -12879,8 +12909,27 @@ private:
                     collect_arg_type_param_bindings(declared, elem, bindings, conflicts);
                     continue;
                 }
+                if (awaits_slot_type(*it->second)) {
+                    awaiting.emplace_back(&declared, it->second);
+                    continue;
+                }
                 collect_arg_type_param_bindings(declared, arg_type, bindings, conflicts);
             }
+        }
+        // What the other arguments bound is these ones' slot type (retarget_value_to_target builds them as it); what
+        // is still open takes their own type, `object` where they have none.
+        std::map<std::string, TypeParamBinding> late;
+        for (const auto& [declared, arg] : awaiting) {
+            ResolvedType arg_type = *arg->type;
+            arg_type.id = complete_type_args(arg_type.id);
+            std::map<std::string, TypeParamBinding> own;
+            std::vector<std::string> own_conflicts;
+            collect_arg_type_param_bindings(*declared, arg_type, own, own_conflicts);
+            for (auto& [name, binding] : own) late.try_emplace(name, std::move(binding));
+        }
+        std::set<std::string> from_awaiting;
+        for (auto& [name, binding] : late) {
+            if (bindings.try_emplace(name, std::move(binding)).second) from_awaiting.insert(name);
         }
         std::map<std::string, TypeId> out = resolve_type_param_bindings(bindings, conflicts);
         for (const std::string& msg : conflicts) {
@@ -12895,6 +12944,11 @@ private:
         for (const ResolvedTypeParam& tp : fn.type_params) {
             auto bit = out.find(tp.name);
             if (bit == out.end() || tp.constraints.empty() || bit->second.is_type_param) continue;
+            // `sum([])`: nothing says which one, so the first.
+            if (from_awaiting.count(tp.name) != 0 && is_object_id(bit->second)) {
+                bit->second = tp.constraints.front().id;
+                continue;
+            }
             if (std::any_of(tp.constraints.begin(), tp.constraints.end(),
                             [&](const ResolvedType& c) { return c.id == bit->second; })) {
                 continue;
@@ -13268,12 +13322,21 @@ private:
                 if (pending.count(arg_nodes[i]) == 0) typed_by_ast[arg_nodes[i]] = &node.children[base + i];
             }
             std::map<std::string, TypeId> bindings;
+            std::vector<std::pair<size_t, const TypedNode*>> awaiting;
             for (size_t i = 0; i < plan_args.size() && i < fn.params.size(); ++i) {
                 const AstNode* arg = plan_args[i];
                 if (arg == nullptr) continue;
                 auto it = typed_by_ast.find(arg);
                 if (it == typed_by_ast.end() || !it->second->type.has_value()) continue;
+                if (awaits_slot_type(*it->second)) {
+                    awaiting.emplace_back(i, it->second);
+                    continue;
+                }
                 collect_type_param_bindings(fn.params[i].type.id, it->second->type->id, bindings);
+            }
+            // As in infer_call_type_param_bindings, an empty display binds only what no other argument did.
+            for (const auto& [i, arg] : awaiting) {
+                collect_type_param_bindings(fn.params[i].type.id, complete_type_args(arg->type->id), bindings);
             }
             // Only the parameters actually bound are substituted; an unbound
             // one must stay the literal type param so the fallbacks that key
