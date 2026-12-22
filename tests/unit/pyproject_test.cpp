@@ -287,7 +287,7 @@ dependencies = ["mylib>=1.2"]
 ps5 = ["mylib[ps5]", "natpy-stdlib[ps5]"]
 windows-x86-64-msvc = ["mylib[windows-x86-64-msvc]", "natpy-stdlib[windows-x86-64-msvc]"]
 [dependency-groups]
-natpy = ["natpy==0.9.0"]                 # compiler pin; group name is the Jenkins convention
+natpy = ["natpy-compiler==0.9.0"]                 # compiler pin; group name is the Jenkins convention
 [tool.uv]
 package = false
 required-version = ">=0.6"
@@ -3663,9 +3663,9 @@ void test_recipe_references() {
     NATPY_CHECK(load(dir, meta + "dependencies = [\"my-game>=1\"]\n" + tail).project.has_value());
     NATPY_CHECK(load(dir, meta + "dependencies = [\"my-game[sdl]>=1\"]\n" + tail).project.has_value());
     NATPY_CHECK(load(dir, meta + "[project.optional-dependencies]\nsdk = [\"my-game\"]\n" + tail).project.has_value());
-    NATPY_CHECK(load(dir, meta + "\n[dependency-groups]\nnatpy = [\"natpy>=1\", {include-group = \"x\"}]\n"
+    NATPY_CHECK(load(dir, meta + "\n[dependency-groups]\nnatpy = [\"natpy-compiler>=1\", {include-group = \"x\"}]\n"
                            "dev = [\"My.Game==1\"]\n" + tail).project.has_value());
-    NATPY_CHECK(!load(dir, meta + "\n[dependency-groups]\nnatpy = [\"natpy>=1\"]\n" + tail).project.has_value());
+    NATPY_CHECK(!load(dir, meta + "\n[dependency-groups]\nnatpy = [\"natpy-compiler>=1\"]\n" + tail).project.has_value());
     // The project's own distribution is named without the prefix.
     const std::string own = head + "recipe = \"Demo:local\"\n";
     EXPECT_ERROR_AT_TEXT(load(dir, own).diagnostics, own, "\"Demo:local\"",
@@ -4335,8 +4335,8 @@ void test_recipe_attach_errors() {
     a = attach(dir, stdlib_consumer, serve(env_root, {{"natpy-stdlib", stdlib}}));
     NATPY_CHECK_EQ(a.code, 1);
     EXPECT_IN(a.sink, diag::Severity::Error, diag::Stage::Resolve, "pyproject.toml", 0, 0,
-              "the recipes of 'natpy-stdlib' were written by natpy 1.11.0, but this is natpy 1.12.0: align the natpy and "
-              "natpy-stdlib pins");
+              "the recipes of 'natpy-stdlib' were written by natpy 1.11.0, but this is natpy 1.12.0: align the "
+              "natpy-compiler and natpy-stdlib pins");
     a = attach(dir, consumer, serve(env_root, installed(recipe_file_of(producer, kProvider, "provider-lib", "2.0", "1.11.0"))));
     NATPY_CHECK_EQ(a.code, 0);
     NATPY_CHECK_EQ(errors_of(a.sink), "");

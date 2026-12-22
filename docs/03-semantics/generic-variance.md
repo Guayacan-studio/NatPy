@@ -69,7 +69,7 @@ NatPy deliberately has **no syntax for declaring variance**:
 - A bracket-syntax marker (`class Iterable[+T]:`) cannot be parsed at all.
   NatPy parses PEP 695 type-parameter lists through the real, unmodified
   upstream CPython 3.14 grammar (`builder/cpython_ast_support.py` fetches it
-  verbatim from the official GitHub tag archive at build time -- see
+  verbatim from python.org's release tarball at build time -- see
   `AGENTS.md`'s "CPython 3.14 AST dependency" section) -- a `+`/`-` prefix
   inside a `[...]` type-parameter list is not a production in that grammar.
   Confirmed directly: `ast.parse("class Foo[+T]:\n    pass\n")` on a real

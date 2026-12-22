@@ -11,7 +11,7 @@ opt-in `env.Alias`, never part of `env.Default()` — stages a package
 directly from this SCons build's own output paths
 (`builder/packaging_support.py::stage_package_contents()` against
 `NativeBuildPlan`) and wraps it for the platform's distribution conventions,
-writing the result under `dist/` for `Jenkinsfile`'s `archiveArtifacts`.
+writing the result under `dist/`.
 Build it with `scons stdlib` (or a plain `scons -j8`, which
 builds `natpy` but not the stdlib bundle) followed by `scons
 package`; an explicit `version=<string>` `ARGUMENTS` override names the
@@ -133,9 +133,8 @@ pipeline on top of this build's native staging:
    <out>.dmg` wraps the (optionally signed/notarized) bundle into
    `dist/natpy-<version>-macos-<arch|universal>.dmg`.
 
-These four env vars are exactly what the Jenkinsfile's `MacOS` stage already
-binds (`SIGNING_IDENTITY`, `APPLE_NOTARY_USR`/`_PSW` from the
-`apple_notary` credential, `APPLE_NOTARY_ID`) — no extra `scons ARGUMENTS`
+These four env vars (`SIGNING_IDENTITY`, `APPLE_NOTARY_USR`/`_PSW`,
+`APPLE_NOTARY_ID`) are all signing needs — no extra `scons ARGUMENTS`
 plumbing needed for signing; `build_macos_dmg()` reads them straight from
 `os.environ` the same way the old script did.
 
@@ -198,37 +197,24 @@ time and, for a dynamically-linked backend, at their program's run time too.
 
 ## 4. CI
 
-`Jenkinsfile` runs a package stage per platform, gated on version tags
-(`when { tag 'v*' }`) — packaging runs on a tag build **instead of** the
-build and test stages, not in addition to them (an intentional behavior change from the
-previous CMake-based Jenkinsfile, which ran Build+Test+Package on every tag;
-see `builder/BUILDER.md`'s "Jenkinsfile / CI" section). Windows:
-`scons package mode=retail version="${env.TAG_NAME}"`. macOS:
-`scons package mode=retail universal=1 version="${env.TAG_NAME}"` —
-`universal=1` so the tagged release `.dmg` is the arm64+x86_64 fat build,
-not a host-architecture-only one. The resulting
-`dist/natpy-*-windows-x86_64.zip` / `dist/natpy-*-macos-*.dmg` is uploaded
-via the same Forgejo `publish_package()` mechanism as before. The macOS
-agent's Apple notarization credential wiring (`apple_notary`/`keychain`
-Jenkins credential IDs, `SIGNING_IDENTITY`/team-id constants, `security
-unlock-keychain`) is kept verbatim in the `Jenkinsfile` and is now live
-again — `scons package` signs, notarizes, and staples using exactly those
-env vars (§2 above), the same credential bindings the pre-SCons
-`package_macos.py` used. On a tag the same legs also build and publish the
-wheels of §5.
+A tag `v*` starts `.github/workflows/release.yml` ([`builder/BUILDER.md`](../../builder/BUILDER.md), "CI and
+releases"), which packages with `scons package wheel=1 mode=retail version=<tag>` on Windows and the same with
+`universal=1` on macOS, and runs the whole of `ci.yml` before publishing anything. The Windows zip is attached to the
+GitHub release. The `.dmg` is not: the hosted runner has no signing identity (§2), and Gatekeeper refuses an unsigned
+one; macOS users install the compiler wheel. A maintainer with a Developer ID builds the signed, notarized and stapled
+`.dmg` by setting the variables of §2.
 
 ## 5. Wheels
 
-A tagged release also ships as Python wheels on the project's Forgejo PyPI
-registry (`https://forgejo.example.org/api/packages/my-org/pypi`), next to
-the generic-registry zip and dmg of §4. A project that depends on NatPy then pins
+A tagged release ships as Python wheels on PyPI: `natpy-compiler`, `natpy-stdlib` and one
+`natpy-stdlib-<target>-<flavor>` payload per published variant. A project that depends on NatPy then pins
 the compiler and the stdlib in `uv.lock` together with its libraries; the
 layouts and the reasons for them are in
 [wheel-distribution.md](wheel-distribution.md) (§4.3 and §9).
 
 **The compiler wheel.** `scons package wheel=1`
 (`builder/wheel_support.py`, called from `builder/packaging_support.py`) adds,
-next to the zip or dmg, `dist/natpy-<V>-py3-none-<platform>.whl`:
+next to the zip or dmg, `dist/natpy_compiler-<V>-py3-none-<platform>.whl`:
 `win_amd64` from the Windows (LLVM-mingw) leg and `macosx_<minos>_0_universal2`
 from the macOS leg. `<minos>` is read from the binary; a universal build passes
 `-mmacosx-version-min=13.3` (the first macOS with floating-point
@@ -245,60 +231,40 @@ compiler wheel yet.
 **The stdlib wheels.** The stdlib is a NatPy library project of its own,
 `runtime/python/natpy_stdlib/pyproject.toml`. `scons stdlib_wheels` runs, for
 each of its published variants whose target is this toolchain's host triple, or one of the leg's aliases
-(`wheel_support.STDLIB_LEG_ALIASES`): for LLVM-mingw, the browser (`web-wasm32`); for clang-cl, *only* the Xbox
-One and Xbox Series targets, whose payloads clang-cl compiles against the GXDK headers, so that agent needs the
-GDK and Visual Studio's Clang component (the desktop `windows-x86_64-clangcl` variants are not published); for macOS, the iOS device and
+(`wheel_support.STDLIB_LEG_ALIASES`): for LLVM-mingw, the browser (`web-wasm32`); for macOS, the iOS device and
 simulator targets, compiled by the same Apple Clang against the Xcode SDKs, located with `xcrun` (`packaging_support.apple_sdk_environment`), so that agent needs a full Xcode),
 `natpy --project runtime/python/natpy_stdlib --variant <v> --emit wheel -o
 dist/natpy-stdlib --cxx $CXX --ar $AR` with the toolchain's environment, using the `natpy` the same
-build produced. No leg builds an MSVC (`cl.exe`) payload: the MSVC variants are `publish = false` templates.
+build produced. The console, clang-cl and MSVC (`cl.exe`) variants are
+`publish = false` templates: nothing for the Xbox is built or distributed, and whoever has the GDK builds those
+payloads with `natpy --project runtime/python/natpy_stdlib --variant xbox-series-o0 --emit wheel`.
 `scons stdlib_umbrella_wheel` writes the `natpy-stdlib` umbrella wheel once,
 with `--emit umbrella-wheel`; besides the extras it carries the stdlib's target
 recipes (`recipes/natpy-stdlib.toml`,
 [project-config.md §12](project-config.md#12-published-recipes)). The payloads are published at `o0`, `o3-lto`, `os` and `os-lto`
-(the last two optimize for size), without `-g`, for every published target, the Xbox consoles included
-([library-bundles.md §4a](library-bundles.md)). Only a tag build runs the `package` and
-`stdlib_wheels` aliases, so only a tag build signs and notarizes the macOS `.dmg`: the Jenkinsfile
-binds the Apple credentials to its `Package` stage alone, and a change-request build never sees them.
+(the last two optimize for size), without `-g`, for every published target
+([library-bundles.md §4a](library-bundles.md)).
 
-**The release pipeline.** On a tag, the root `Jenkinsfile`:
-
-1. runs `wheel=1 stdlib_wheels` in the Windows (LLVM-mingw) and macOS package
-   legs, and `stdlib_umbrella_wheel` in the Windows one; the clang-cl leg's
-   only stage on a tag runs `scons stdlib_wheels backend=clang-cl mode=retail`,
-   which builds the Xbox console payloads;
-2. has each leg publish its own stdlib payloads with `uv publish` from the
-   agent that built them (payloads are hundreds of megabytes: they never travel
-   through the controller), write the file names it published to
-   `dist/published-<leg>.txt`, and stash that list with its small wheels (the
-   compiler wheel, on Windows also the umbrella);
-3. in a final `Publish wheels` stage unstashes everything and runs
-   `python builder/wheel_support.py check-release <tag>`, which fails the build
-   unless every wheel's version (file name and METADATA) is the tag's PEP 440
-   version and public, each compiler wheel requires `natpy-stdlib==V` and
-   provides exactly the umbrella's extras (target and flavor extras), the umbrella carries the recipe
-   file of this release and lists in its marker exactly the recipes the stdlib project publishes, and
-   every payload the umbrella requires was published by some leg;
-4. only then publishes the `natpy-stdlib` umbrella and, last, the compiler
-   wheels — each requires `natpy-stdlib==V`, so the umbrella goes first.
-
-No stage builds stdlib variants of targets outside its leg's host triple and aliases: the templates
-(Linux, the PlayStations, MSVC) are `publish = false`, and a variant no leg builds with `publish = true` would
-make the check of step 3 fail rather than ship an umbrella with a missing
-payload (an open question of
+**The release pipeline.** `.github/workflows/release.yml` builds the wheels in parallel jobs (the compiler wheel of each
+host, the umbrella, and the payloads by target), collects them, and runs
+`python builder/wheel_support.py check-release <tag>`. The gate fails unless every wheel's version (file name and
+METADATA) is the tag's PEP 440 version and public, each compiler wheel requires `natpy-stdlib==V` and provides exactly
+the umbrella's extras (target and flavor extras), the umbrella carries the recipe file of this release and lists in its
+marker exactly the recipes the stdlib project publishes, every payload the umbrella requires was built, and no payload,
+extra or recipe is a console's. The wheels are then installed and used on clean machines, and only after that, with the
+test battery green, are they published on PyPI: payloads, umbrella, compiler, in that order, because each requires the
+one before. A template variant (Linux, the consoles, MSVC) is `publish = false`; one that no job builds with
+`publish = true` makes the gate fail rather than ship an umbrella with a missing payload (an open question of
 [wheel-distribution.md](wheel-distribution.md#open-design-questions)).
 
-The generic zip/dmg upload of §4 is unchanged. Credentials are the Jenkins
-credential the zip upload already uses, exposed to `uv publish` as
-`UV_PUBLISH_USERNAME`/`UV_PUBLISH_PASSWORD`; `--check-url` makes a re-run of a
-tag build skip what the registry already holds.
+Setting PyPI up, and why the first release needs a token, is in [`builder/BUILDER.md`](../../builder/BUILDER.md).
 
 **Trying it locally:**
 
 ```bash
 scons package wheel=1 stdlib_wheels stdlib_umbrella_wheel mode=retail
 uv venv t
-uv pip install --python t --no-index --find-links dist --find-links dist/natpy-stdlib natpy
+uv pip install --python t --no-index --find-links dist --find-links dist/natpy-stdlib natpy-compiler
 t/Scripts/natpy.exe -O3 -flto -I x x/hello.py      # t/bin/natpy on POSIX
 ```
 

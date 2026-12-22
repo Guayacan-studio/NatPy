@@ -929,8 +929,8 @@ bool ProjectRun::check_dependencies(const project::ResolvedVariant& variant, con
     bool ok = true;
     for (const Wanted& item : wanted) {
         const std::string& dist = item.dist;
-        // The requirement that would install the library for this target; the stdlib's extra is reached through natpy.
-        const std::string spelled = (item.stdlib ? std::string("natpy") : dist) + "[" + variant.extra + "]";
+        // The requirement that would install the library for this target; the stdlib's extra is reached through natpy-compiler.
+        const std::string spelled = (item.stdlib ? std::string("natpy-compiler") : dist) + "[" + variant.extra + "]";
         const std::string install_hint =
             variant.uv_sync_args.empty() ? "add " + spelled + " to your dependencies and run `uv sync`"
                                          : "run `uv sync --extra " + variant.uv_sync_args.back() + "`";

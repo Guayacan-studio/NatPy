@@ -1,0 +1,253 @@
+name: Release
+
+# A tag `v<version>` on main builds every wheel, checks and installs them, and publishes them on PyPI and as a GitHub
+# release. Started by hand it does everything but publish. See builder/BUILDER.md, "CI and releases".
+
+on:
+  push:
+    tags: ["v[0-9]*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to rehearse, as a tag (v1.26.0rc1). Nothing is published.
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
+
+jobs:
+  plan:
+    name: Check the tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The version is a public one
+        run: |
+          if ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?$ ]]; then
+            echo "::error::'$VERSION' is not v<major>.<minor>.<patch>[a|b|rc<n>]"
+            exit 1
+          fi
+      - name: The tag is on main
+        if: github.event_name == 'push'
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$VERSION is not a commit of main"
+            exit 1
+          fi
+
+  tests:
+    needs: plan
+    uses: ./.github/workflows/ci.yml
+
+  # Release builds restore no cache: what is published comes from the sources and the pinned downloads alone.
+  build:
+    name: Build (${{ matrix.name }})
+    needs: plan
+    runs-on: ${{ matrix.windows && 'windows-2025' || 'macos-15' }}
+    timeout-minutes: 350
+    strategy:
+      matrix:
+        include:
+          - { name: compiler-windows, windows: true, scons: package wheel=1 stdlib_umbrella_wheel }
+          - { name: stdlib-windows, windows: true, scons: stdlib_wheels stdlib_variants=windows-gnu-* }
+          - { name: stdlib-web, windows: true, scons: stdlib_wheels stdlib_variants=web-* }
+          - { name: compiler-macos, windows: false, scons: package wheel=1 universal=1 }
+          - { name: stdlib-macos, windows: false, scons: stdlib_wheels stdlib_variants=macos-* }
+          - { name: stdlib-ios, windows: false, scons: stdlib_wheels stdlib_variants=ios-arm64-* }
+          - { name: stdlib-ios-simulator, windows: false, scons: stdlib_wheels stdlib_variants=ios-simulator-arm64-* }
+    env:
+      WHAT: ${{ matrix.scons }}
+      PLATFORM: ${{ matrix.windows && 'target_platform=windows-desktop toolchain=mingw' || 'target_platform=macos-desktop toolchain=clang' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Build
+        run: |
+          set -f                # stdlib_variants holds patterns for SCons, not for the shell
+          scons $WHAT $PLATFORM mode=retail "version=$VERSION"
+      # The .dmg is left out: it is not signed or notarized here, and Gatekeeper refuses it.
+      - name: Collect
+        run: |
+          mkdir out
+          find dist -type f \( -name '*.whl' -o -name '*.zip' \) -exec cp {} out/ \;
+          ls -l out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: built-${{ matrix.name }}
+          path: out/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  check:
+    name: Check the release
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write           # signs the provenance of the files
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: built-*
+          path: built
+          merge-multiple: true
+      - name: Sort
+        run: |
+          mkdir -p release/{payloads,umbrella,compiler,archives}
+          mv built/natpy_stdlib_*.whl release/payloads/
+          mv built/natpy_stdlib-*.whl release/umbrella/
+          mv built/natpy_compiler-*.whl release/compiler/
+          mv built/*.zip release/archives/
+          if [ -n "$(ls built)" ]; then echo "::error::unexpected files: $(ls built)"; exit 1; fi
+          (cd release && sha256sum */* | tee SHA256SUMS)
+      - name: Release gate
+        run: |
+          ls release/payloads > payloads.txt
+          python builder/wheel_support.py check-release "$VERSION" \
+            --compiler 'release/compiler/*.whl' --umbrella 'release/umbrella/*.whl' --published payloads.txt
+          for tag in win_amd64 universal2; do ls release/compiler/*"$tag".whl; done
+      - name: PyPI takes files of up to 100 MB
+        run: |
+          large=$(find release -name '*.whl' -size +100000000c)
+          if [ -n "$large" ]; then echo "::error::too large for PyPI: $large"; exit 1; fi
+      - if: github.event_name == 'push'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            release/*/*.whl
+            release/*/*.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: release/
+          compression-level: 0
+          retention-days: 7
+
+  install:
+    name: Install and run (${{ matrix.runner }})
+    needs: check
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-2025, extra: windows-x86-64-gnu }
+          - { runner: macos-15, extra: macos-universal }
+          - { runner: macos-15-intel, extra: macos-universal }
+    env:
+      EXTRA: ${{ matrix.extra }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+      # The wheels bring natpy, not a C++ compiler.
+      - if: runner.os == 'Windows'
+        run: >-
+          python -c "from builder import mingw_support as m;
+          print(m.resolve_llvm_mingw_bin_dir(m.prepare_llvm_mingw_toolchain()))" >> "$GITHUB_PATH"
+      - name: Install the wheels and build a program with each flavor
+        run: python tools/check_installed_wheels.py --wheels "$RUNNER_TEMP/release" --version "$VERSION" --extra "$EXTRA"
+
+  # Each step of the publication needs the one before: the umbrella requires the payloads, the compiler the umbrella.
+  # A re-run skips the files PyPI already holds.
+  publish-payloads:
+    name: Publish the stdlib payloads
+    if: github.event_name == 'push'
+    needs: [tests, install]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - &release-files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: release/payloads
+          password: ${{ secrets.PYPI_API_TOKEN }}       # unset after the first release: OIDC
+          skip-existing: true
+
+  publish-umbrella:
+    name: Publish natpy-stdlib
+    needs: publish-payloads
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - *release-files
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: release/umbrella
+          password: ${{ secrets.PYPI_API_TOKEN }}
+          skip-existing: true
+
+  publish-compiler:
+    name: Publish natpy-compiler
+    needs: publish-umbrella
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - *release-files
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: release/compiler
+          password: ${{ secrets.PYPI_API_TOKEN }}
+          skip-existing: true
+
+  github-release:
+    name: GitHub release
+    needs: publish-compiler
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - *release-files
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          prerelease=()
+          if [[ "$VERSION" =~ (a|b|rc)[0-9]+$ ]]; then prerelease=(--prerelease); fi
+          gh release create "$VERSION" --verify-tag --generate-notes "${prerelease[@]}" \
+            release/compiler/*.whl release/archives/*.zip release/SHA256SUMS

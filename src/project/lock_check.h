@@ -27,18 +27,18 @@ struct LockReport {
 
     std::vector<LockIssue> issues;     // in file order
     std::vector<std::string> notes;    // what was not checked and why (a development compiler)
-    int natpy_entries = 0;             // locked entries of natpy, natpy-stdlib and natpy-stdlib-* that were compared
+    int natpy_entries = 0;             // locked entries of natpy-compiler, natpy-stdlib and natpy-stdlib-* that were compared
 
     bool consistent() const { return parse_error.empty() && issues.empty(); }
 };
 
 /// Checks the `[[package]]` entries of `toml_text` (the lock named `file_label` in messages).
 ///
-///   * Tier 1: `natpy`, `natpy-stdlib` and every `natpy-stdlib-*` entry must be at `reference_version`, the
+///   * Tier 1: `natpy-compiler`, `natpy-stdlib` and every `natpy-stdlib-*` entry must be at `reference_version`, the
 ///     compiler's own PEP 440 version (compared as PEP 440 versions, so 1.10 equals 1.10.0). Every entry is checked:
 ///     a package locked once per resolution fork appears several times. When the compiler is a development build
 ///     (version `0+...` or with a local segment, or no version at all) it is no reference: the entries are compared
-///     with the locked `natpy` entry instead (the first one; else the first `natpy-stdlib*` entry) and a note says so.
+///     with the locked `natpy-compiler` entry instead (the first one; else the first `natpy-stdlib*` entry) and a note says so.
 ///   * Tier 2: an umbrella `U` with `[package.optional-dependencies]` lists, in its extra `K`, the payload
 ///     distributions `U-K-<flavor>`; each locked payload must be at the version of `U` (an entry with an explicit
 ///     `version` is compared by it). Pins of the umbrella itself are not in the lock, so nothing more is checked.

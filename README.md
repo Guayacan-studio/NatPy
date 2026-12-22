@@ -98,7 +98,7 @@ natpy --variant ps5             # imports the bundles `uv sync --extra ps5` inst
 
 Per-target sketches (the SDK environment — `INCLUDE`/`LIB`, NDK, SDK roots — is yours to provide):
 
-- **Xbox (GDK, clang-cl)**: `recipe = "natpy-stdlib:xbox-series"` or `"natpy-stdlib:xbox-one"` (published: Visual Studio's Clang with the MSVC ABI, the GXDK headers, defines and console libraries from `GXDKLatest`, no Visual Studio environment), with `uv sync --extra xbox-series`. MSVC `cl.exe` remains possible with your own recipe (`windows-toolchain = "msvc"`, the stdlib's unpublished `xbox-series-msvc` template) and stdlib payloads you build yourself.
+- **Xbox (GDK, clang-cl)**: nothing for the consoles is published. With the GDK installed, build the stdlib payload yourself (`natpy --project runtime/python/natpy_stdlib --variant xbox-series-o0 --emit wheel`) and copy the `xbox-*` recipes of `runtime/python/natpy_stdlib/pyproject.toml` into your project; see [`project-config.md`](docs/04-compiler-internals/project-config.md) section 11.3.
 - **Windows ARM64**: `target = "windows-arm64-msvc"` with `cxx = ...\Hostx64\arm64\cl.exe` (MSVC), or `target = "windows-arm64-gnu"` with `cxx = "aarch64-w64-mingw32-clang++"` and `ar = "aarch64-w64-mingw32-llvm-ar"` (LLVM-mingw).
 - **PlayStation (clang)**: `target = "ps5"`, `cxx = <SDK>/bin/<vendor>-clang++`, `ar = <SDK>/bin/<vendor>-ar`, `ccflags = ["--sysroot=..."]`.
 - **Android (NDK)**: `target = "android-arm64-v8a"`, `cxx = $NDK/.../bin/aarch64-linux-android24-clang++`, `ar = $NDK/.../bin/llvm-ar`.
@@ -122,8 +122,8 @@ app against it; a consumer asking for a triple the bundle lacks gets a hard erro
 Portable Windows/macOS release archives are built by `scons package
 mode=retail`; see
 [`docs/04-compiler-internals/packaging.md`](docs/04-compiler-internals/packaging.md)
-for the archive layout and how to build one locally. Releases also ship as Python wheels
-(`natpy` for the compiler, `natpy-stdlib` for the standard library) that `uv` installs into a
+for the archive layout and how to build one locally. Releases ship as Python wheels on PyPI
+(`natpy-compiler` for the compiler, `natpy-stdlib` for the standard library) that `uv` installs into a
 project's virtual environment together with its NatPy libraries; see
 [`docs/04-compiler-internals/wheel-distribution.md`](docs/04-compiler-internals/wheel-distribution.md).
 To try a compiler, stdlib or library change in a project before it is released, build the wheels locally and

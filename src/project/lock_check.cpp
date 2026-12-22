@@ -50,7 +50,10 @@ bool is_stdlib_family(const std::string& name) {
     return name == "natpy-stdlib" || name.rfind("natpy-stdlib-", 0) == 0;
 }
 
-bool is_natpy_family(const std::string& name) { return name == "natpy" || is_stdlib_family(name); }
+// The compiler's distribution. `natpy` on PyPI is an unrelated project, so that name is not NatPy's here.
+constexpr std::string_view kCompilerDist = "natpy-compiler";
+
+bool is_natpy_family(const std::string& name) { return name == kCompilerDist || is_stdlib_family(name); }
 
 std::optional<std::string> string_of(const toml::table& table, std::string_view key) {
     if (const toml::value<std::string>* value = table.get(key) != nullptr ? table.get(key)->as_string() : nullptr) {
@@ -109,7 +112,7 @@ LockReport check_lock(std::string_view toml_text, std::string_view file_label, s
         }
     }
 
-    // --- Tier 1: the NatPy distributions against the compiler (or, for a development compiler, against the lock's own natpy)
+    // --- Tier 1: the NatPy distributions against the compiler (or, for a development compiler, against the lock's own natpy-compiler)
     const std::optional<package::Version> compiler = package::parse_version(reference_version);
     std::string reference;
     std::string reference_name;
@@ -119,7 +122,7 @@ LockReport check_lock(std::string_view toml_text, std::string_view file_label, s
     } else {
         const LockedPackage* anchor = nullptr;
         for (const LockedPackage& package : packages) {
-            if (package.name == "natpy" && !package.version.empty()) {
+            if (package.name == kCompilerDist && !package.version.empty()) {
                 anchor = &package;
                 break;
             }
@@ -138,7 +141,7 @@ LockReport check_lock(std::string_view toml_text, std::string_view file_label, s
             (anchor != nullptr ? " (against " + anchor->name + " " + anchor->version + ")" : std::string()));
         if (anchor != nullptr) {
             reference = anchor->version;
-            reference_name = anchor->name == "natpy" ? "the locked natpy" : "the locked " + anchor->name;
+            reference_name = "the locked " + anchor->name;
         }
     }
     if (!reference.empty()) {

@@ -9,7 +9,7 @@
 
 ## 1. The idea
 
-Everything a project consumes from NatPy is a wheel: the compiler (`natpy`), the
+Everything a project consumes from NatPy is a wheel: the compiler (`natpy-compiler`), the
 stdlib (`natpy-stdlib` plus one payload per target and flavor) and every library
 (`mylib` plus its payloads). A wheel built locally is the same file the registry
 would serve, with a *local* version (`1.18.2.post2+gb054546e`: the commits since
@@ -19,7 +19,7 @@ that one environment; nothing is published, `uv.lock` and `pyproject.toml` stay
 as they are, and `uv sync --locked` puts the registry's versions back.
 
 ```
-NatPy checkout ──build──► natpy + natpy-stdlib wheels ─┐
+NatPy checkout ──build──► compiler + stdlib wheels ────┐
                                                        ├─install──► consumer's .venv ──► `uv run --no-sync …`
 library checkout ─build──► mylib payload + umbrella ───┘
 ```
@@ -87,7 +87,7 @@ disappear until `uv sync`.
 - **`natpy --check-lock` fails** on a local version (it checks the installed packages
   against `uv.lock`); skip it in local runs. Never commit a `uv.lock` that names a local version.
 - **A local version is refused by the registry** (`+…` segment); a release is built from a tag. Once the change
-  is released, bump the pin with `uv lock --upgrade-package natpy` and drop the local install.
+  is released, bump the pin with `uv lock --upgrade-package natpy-compiler` and drop the local install.
 - **Rebuild when the source changes.** The wheels are snapshots: build again after
   every compiler or stdlib change, then install again (`--reinstall` is cheap).
 - **One host.** `build` produces what this machine's toolchain can: the macOS stdlib

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""The stdlib's Xbox recipes, compiled by clang-cl, end to end (project-config.md §12.3, project-layout.md §4): what a
-game does with the published wheels.
+"""The stdlib's Xbox recipes, compiled by clang-cl, end to end (project-config.md §12.3, project-layout.md §4). None
+of this is published: it is what a console developer builds from this repository.
 
 For each console the stdlib payload wheel is built from the stdlib project (`--variant xbox-series-os-lto`,
-`xbox-one-os`), installed with the stdlib umbrella into a virtual environment, and a program on the recipe
-(`recipe = "natpy-stdlib:xbox-series"`) links against it. The program is then read, never run (running needs a
+`xbox-one-os`), installed into a virtual environment, and a program on a copy of the recipe
+(`recipe = "xbox-series"`) links against it. The program is then read, never run (running needs a
 devkit): `llvm-objdump -p` shows that it imports none of the libraries the recipe withholds (`/NODEFAULTLIB`), and
 `llvm-objdump -d` that Xbox Series code uses AVX2 (`-march=znver2`) and that no code natpy compiled for Xbox One (the
 game's objects, the stdlib payload's archive) does (`-march=btver2`). The Xbox One program itself may hold AVX2: the
@@ -28,12 +28,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bundle_e2e_common import (REPO_ROOT, add_common_args, clang_cl_cxx, discard_short_work_directory,  # noqa: E402
-                               reset_workdir, run_cmd, short_work_directory)
+                               recipe_tables, reset_workdir, run_cmd, short_work_directory)
 
 TAG = "test_clangcl_xbox_e2e"
 STDLIB_PROJECT = REPO_ROOT / "runtime" / "python" / "natpy_stdlib"
 # The stdlib payload's deepest files sit about 150 characters below the work directory.
 WORK_DIRECTORY_DEPTH = 170
+# The recipes the game copies from the stdlib project, bases included.
+RECIPES = ("windows-clangcl", "xbox-common", "xbox-one", "xbox-series")
 
 # (console, stdlib variant, the program's flavor keys, whether its code may use AVX2)
 CONSOLES = (
@@ -124,11 +126,8 @@ def main() -> int:
     (venv / "pyvenv.cfg").write_text(f"home = {Path(sys.executable).parent}\ninclude-system-site-packages = false\n",
                                      encoding="utf-8")
 
-    # The umbrella (the recipes) and each console's payload, as `uv sync --extra <console>` would install them.
+    # Each console's payload, installed as its wheel lays it out.
     wheels = work / "wheels"
-    built = run_cmd([natpy, "--project", str(STDLIB_PROJECT), "--emit", "umbrella-wheel", "-o", str(wheels)], TAG)
-    if built.returncode != 0:
-        return fail("--emit umbrella-wheel of the stdlib project", built.stdout, built.stderr)
     for _console, variant, _flavor, _avx2 in CONSOLES:
         built = run_cmd([natpy, "--project", str(STDLIB_PROJECT), "--variant", variant, "--emit", "wheel",
                          "-o", str(wheels)], TAG)
@@ -140,10 +139,11 @@ def main() -> int:
     project = work / "game"
     (project / "src").mkdir(parents=True)
     (project / "src" / "game_main.py").write_text(PROGRAM, encoding="utf-8")
-    variants = "".join(f'\n[tool.natpy.variants.{console}]\nrecipe = "natpy-stdlib:{console}"\n{flavor}'
+    variants = "".join(f'\n[tool.natpy.variants.{console}]\nrecipe = "{console}"\n{flavor}'
                        for console, _variant, flavor, _avx2 in CONSOLES)
     (project / "pyproject.toml").write_text(
-        '[project]\nname = "natpy-e2e-xbox"\nversion = "0.1.0"\n\n[tool.natpy]\nmain = "game_main"\n' + variants,
+        '[project]\nname = "natpy-e2e-xbox"\nversion = "0.1.0"\n\n[tool.natpy]\nmain = "game_main"\n\n'
+        + recipe_tables(STDLIB_PROJECT / "pyproject.toml", RECIPES) + variants,
         encoding="utf-8")
     listing = run_cmd([natpy, "--project", str(project), "--venv", str(venv), "--list-variants"], TAG)
     if listing.returncode != 0:

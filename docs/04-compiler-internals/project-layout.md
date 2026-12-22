@@ -86,6 +86,7 @@ NatPy/
 │                                 #     static library. NATPY_CPYTHON_SOURCE_DIR /
 │                                 #     NATPY_SKIP_CPYTHON_FETCH environment variables
 │                                 #     override/skip the fetch.
+│   ├── fetch_support.py          #   every download of the build, checked against a pinned SHA-256
 │   ├── mingw_support.py          #   downloads/caches the LLVM-mingw toolchain
 │   ├── stdlib_support.py         #   builds the stdlib as a .natpylib bundle per backend
 │                                 #     (natpy --emit library) and merges them (--bundle-merge)
@@ -283,13 +284,14 @@ NatPy/
 │   ├── cases/  errors/  multi/  harness/  unit/  README.md
 │
 ├── tools/                       # dev utilities
+│   ├── check_installed_wheels.py # installs a release's wheels and builds with them (release.yml)
 │   └── natpy_ast_dump.py        # exists — stdlib-only ast.parse()→JSON dump script,
 │                                 #   the python-fallback bridge's script, invoked as a
 │                                 #   subprocess by parser_subprocess (--ast-bridge python)
 │
-└── (CI)                         # the Jenkins pipelines are kept outside this public
-                                 #   repository; builder/BUILDER.md "Jenkinsfile / CI" and
-                                 #   wheel-distribution.md §10 specify what they run
+└── .github/                     # CI and the release: workflows/ci.yml, workflows/release.yml,
+                                 #   actions/setup, the hash-locked requirements-build.txt
+                                 #   (builder/BUILDER.md, "CI and releases")
 ```
 
 ## 3. Configuration files
@@ -299,7 +301,7 @@ NatPy/
 | `SConstruct` | Root SCons entry point — a one-liner calling `builder.scons_main.main()`. This is the single command surface for all three platforms: `scons -j8 [mode=...] [target_platform=...] [toolchain=...]`. |
 | `builder/model.py` | `BuildMode`/`HostPlatform`/`TargetPlatform`/`ToolchainKind` enums, `BuildRequest.create()` (converts SCons `ARGUMENTS` into a resolved request), `default_toolchain()` (Windows defaults to LLVM-mingw, not MSVC), and `cache_key()` (`"<mode>-<target_platform>-<toolchain>"`, e.g. `local_debug-macos-desktop-clang`) partitioning `build/scons/<cache_key>/`. |
 | `builder/scons_main.py` | Orchestration: the `natpy` executable target, the `natpy_cpython_ast` static-library target (the curated CPython parser/AST subset the native bridge links), the per-backend stdlib bundle builds (`natpy --emit library --no-stdlib`) merged into one bundle per flavor, the `libnatpy_miniz.a` archive, and the `test_harness`/`test_cpp`/`test`/`test_shared`/`stdlib`/`package`/`stdlib_wheels`/`stdlib_umbrella_wheel` aliases (the last two run the built `natpy` in project mode on the stdlib's own project, [wheel-distribution.md §9](wheel-distribution.md#9-natpy-itself-as-wheels)). The native parse is in-process; `tools/natpy_ast_dump.py` is only the `--ast-bridge python` fallback (invoked as a subprocess, not built by this SCons build) — see the "CPython 3.14 AST dependency" revision in [architecture.md](../00-overview/architecture.md). |
-| `builder/cpython_ast_support.py` | Build-time fetch of the CPython 3.14.6 source (idempotent download+extract of the v3.14.6 zip) into a local per-user cache, `~/.cache/natpy/cpython-3.14.6/` by default, outside the repo checkout — some CI workers run their workspace off a network-mounted share that has been observed to corrupt writes under CPython's ~5700-file extract. `NATPY_CPYTHON_SOURCE_DIR` overrides the cache location; `NATPY_SKIP_CPYTHON_FETCH=1` forces the fetch to fail instead of reaching the network. `scons_main.py` then compiles the curated parser/AST subset into the `natpy_cpython_ast` static library; there is currently no build-time switch to skip that compile (see [architecture.md](../00-overview/architecture.md)). |
+| `builder/cpython_ast_support.py` | Build-time fetch of the CPython 3.14.6 source (idempotent download+extract of python.org's release tarball, checked against a pinned SHA-256 by `builder/fetch_support.py`) into a local per-user cache, `~/.cache/natpy/cpython-3.14.6/` by default, outside the repo checkout — some CI workers run their workspace off a network-mounted share that has been observed to corrupt writes under CPython's ~5700-file extract. `NATPY_CPYTHON_SOURCE_DIR` overrides the cache location; `NATPY_SKIP_CPYTHON_FETCH=1` forces the fetch to fail instead of reaching the network. `scons_main.py` then compiles the curated parser/AST subset into the `natpy_cpython_ast` static library; there is currently no build-time switch to skip that compile (see [architecture.md](../00-overview/architecture.md)). |
 | `pyproject.toml` | End-user **project** configuration consumed by `natpy` in project mode: `[project]` metadata, `[tool.natpy]` settings and per-target `[tool.natpy.variants.<name>]` recipes ([project-config.md](project-config.md)); `uv` reads the same file for the compiler pin, the dependencies and the registry ([wheel-distribution.md](wheel-distribution.md)). Distinct from SCons, which builds the compiler itself. The repository root has **no** `pyproject.toml` on purpose: `uv run scons` in CI would treat the checkout as a Python project. `pyproject.toml.example` is the commented starting point, and `runtime/python/natpy_stdlib/pyproject.toml` is the stdlib's own project. |
 | `.clang-format`, `.clang-tidy` | Style/lint for the compiler's own C++ sources. |
 | `.gitignore` | Excludes `build/` (`build/scons/<cache_key>/...`, `build/natpy-stdlib/`), `dist/` (the wheels), `.idea/`, `.venv/` (the environment `uv sync` creates in a NatPy project), `.natpy-cache/`, `natpy-out/`, and `third_party/cpython-3.14.6/` (only relevant if `NATPY_CPYTHON_SOURCE_DIR` is overridden back under the repo — the default fetch target, `~/.cache/natpy/`, is outside the repo entirely). |
@@ -366,7 +368,7 @@ relying on SCons's own MSVC auto-detection to find `cl.exe`/`link.exe`/
 `lib.exe` rather than hardcoding a compiler path. On Windows x64 this
 auto-detection finds the installed toolset and the fixture harness, the C++
 unit tests and every end-to-end script pass with it; see
-`builder/BUILDER.md`'s "MSVC support" / "Jenkinsfile" sections for the
+`builder/BUILDER.md`'s "MSVC support" section for the
 verified configuration, and the `troubleshoot-windows-build-errors` skill
 for a host where detection fails.
 
@@ -413,11 +415,11 @@ whose natpy is linked from the objects of `build/scons/<key>/obj`: the backend
 does not change natpy) build its stdlib bundles and run the harness with `--windows-toolchain
 clang-cl` and no `--cxx`/`--ar`, which exercises the autodetection; the
 sanitizer runtimes under the compiler's `lib/clang/<major>/lib/windows` are put
-on the harness's `PATH`. The stdlib's published Xbox recipes (`xbox-one`,
+on the harness's `PATH`. The stdlib's Xbox recipes (`xbox-one`,
 `xbox-series`) are clang-cl's: `-march=btver2`/`-march=znver2`, through which
 Clang also decides `vzeroupper`, and the console libraries passed as `-L`/`-l`;
-their MSVC templates (`xbox-one-msvc`, `xbox-series-msvc`, `/arch:AVX`/`/arch:AVX2`)
-are not published (`runtime/python/natpy_stdlib/pyproject.toml`).
+neither they nor their MSVC templates (`xbox-one-msvc`, `xbox-series-msvc`,
+`/arch:AVX`/`/arch:AVX2`) are published (`runtime/python/natpy_stdlib/pyproject.toml`).
 
 ### Linux — clang
 
@@ -427,8 +429,9 @@ scons -j8 target_platform=linux-desktop
 
 Uses clang from `PATH`. `mode=retail` builds and runs on Debian trixie (clang 19,
 libstdc++, arm64), and that `natpy` builds the `web-*` stdlib variants and
-WebAssembly programs with emsdk; the fixture battery has not been run on Linux,
-and Linux is not wired into the Jenkins pipeline. A source tree without git
+WebAssembly programs with emsdk; the fixture battery, `test_cpp` and the
+end-to-end scripts pass there. CI runs them on Ubuntu x86_64 with clang 19,
+without gating (§5). A source tree without git
 metadata (a container build's copy) passes `version=<v>` to stamp the version
 `git describe` would otherwise provide. Only the `test_*` aliases need the
 oracle's Python 3.14; building `natpy` and the stdlib does not.
@@ -628,50 +631,21 @@ the runtime prelude into the project's output directory instead.
 
 ## 5. Continuous integration
 
-`Jenkinsfile` runs `scons` builds/tests directly (no more `cmake
---preset`/`cmake --build`/`ctest` anywhere), across worker legs each on
-their own labeled Jenkins worker (no hosted-runner matrix — these are the
-project's own machines):
+GitHub Actions runs `scons` directly on hosted runners (`.github/workflows/ci.yml` and `release.yml`):
 
-| Stage | Worker label | Toolchain | `scons` args (Build/Test) |
-|---|---|---|---|
-| MacOS | `macos` | Apple Clang | *(none — host defaults)* |
-| Windows (mingw) | `windows11` | LLVM-mingw clang | `target_platform=windows-desktop` |
-| Windows (clang-cl) | `windows11` | LLVM-mingw clang (natpy), Visual Studio's Clang (emitted code) | `target_platform=windows-desktop toolchain=mingw backend=clang-cl` |
+| Job | Runner | Toolchain | `scons test` arguments | Compiled besides |
+|---|---|---|---|---|
+| Windows x64 | `windows-2025` | LLVM-mingw clang | `target_platform=windows-desktop toolchain=mingw` | `web_smoke`: the browser payload, and a program run under Node |
+| macOS arm64 | `macos-15` | Apple Clang | `target_platform=macos-desktop toolchain=clang` | the `ios-*-o0` stdlib payloads |
+| Linux x64 (does not gate) | `ubuntu-24.04` | Clang 19 | `target_platform=linux-desktop` | - |
 
-The Build/Test legs above compile host-architecture-only (matching the old
-CMake build's own default), but the macOS **Package** stage (tag builds
-only, §2 above/[packaging.md](packaging.md) §2) passes `universal=1`,
-producing an arm64+x86_64 fat `.dmg` — the equivalent of the old CMake
-build's `CMAKE_OSX_ARCHITECTURES=arm64;x86_64`, now applied only where it's
-actually needed (a distributable release artifact) rather than to every CI
-compile, since a universal compile takes roughly twice as long per TU.
-`target_platform=linux-desktop` remains valid for local/manual builds but is
-not wired into the Jenkins pipeline. On a tag, the Windows (LLVM-mingw) and
-macOS package legs also build the compiler wheel and the stdlib wheels of their
-host target, the clang-cl leg builds and publishes the Xbox console stdlib wheels (no leg builds an MSVC
-one: `toolchain=msvc` and `--windows-toolchain msvc` stay supported, but no CI leg runs them), and a
-final stage publishes the `natpy-stdlib` umbrella and the compiler wheels
-([packaging.md §5](packaging.md#5-wheels)).
-Each leg's `Build` stage: `git submodule update --init` (not recursive: sgcl's
-test-only googletest is no input; needed
-for `third_party/sgcl` and `third_party/tomlplusplus` — see §2/§3 above) → `scons
-<scons args> mode=testing` (which fetches the CPython 3.14.6 source via
-`builder/cpython_ast_support.py` and compiles the curated subset into
-`natpy_cpython_ast`). The `Test` stage then runs `scons test
-<scons args> mode=testing` — the `test_harness` + `test_cpp` combined alias
-([testing.md](testing.md)) — with the built `natpy` and that platform's own
-`--cxx` for the build/run tiers; the harness builds every program once more
-against the tree's `-shared` stdlib ([shared-libraries.md §3c](shared-libraries.md)).
-Neither stage passes `-j`: SCons and the harness size their parallelism by the
-agent's CPUs and available memory. The `Build` stage also builds, never runs,
-the `o0` stdlib payloads no fixture runs on: iOS on the macOS leg, the browser
-and the Xbox consoles (compiled by clang-cl, natpy only linked again) on the
-LLVM-mingw leg; the clang-cl leg runs only on a tag. These stages run for PRs targeting `main`;
-a failing platform blocks the merge. (The CPython AST dependency is a build-time fetch, not a submodule
-checkout: see the "CPython 3.14 AST dependency" revision in
-[architecture.md](../00-overview/architecture.md). `third_party/sgcl` and
-`third_party/tomlplusplus` are the repo's git submodules.)
+Every job builds with `mode=testing` for the host architecture alone; only the release's macOS package passes
+`universal=1`, because a universal compile takes about twice as long per translation unit. `scons test` is the
+`test_harness` + `test_cpp` alias ([testing.md](testing.md)). No job passes `-j`: SCons and the harness size their
+parallelism by the machine's CPUs and available memory. No job builds with MSVC or clang-cl, and none builds
+anything for a console: `toolchain=msvc`, `backend=clang-cl` and the Xbox recipes stay supported for whoever has the
+toolchains. A tag builds and publishes the wheels ([packaging.md §5](packaging.md#5-wheels)). Triggers, caches and
+the release are described in [`builder/BUILDER.md`](../../builder/BUILDER.md), "CI and releases".
 
 ## Open design questions
 
@@ -684,7 +658,7 @@ checkout: see the "CPython 3.14 AST dependency" revision in
 - **Which LLVM clang-cl builds with.** `--windows-toolchain clang-cl` uses the
   Clang of the Visual Studio installation, whose LLVM major version moves with
   Visual Studio updates; a ThinLTO bundle is refused by a consumer of another
-  major (`compat.toolchain`), so the CI agents' Visual Studio has to be held at
+  major (`compat.toolchain`), so a team that shares such bundles has to hold its Visual Studio at
   one version. Fetching a pinned official LLVM (as `builder/mingw_support.py`
   fetches LLVM-mingw) and pairing it with Visual Studio's STL and the Windows
   SDK would decouple the two; it is not done.

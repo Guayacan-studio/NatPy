@@ -135,6 +135,26 @@ def norm_name(text: str) -> str:
     return re.sub(r"[-_.]+", "-", text).lower()
 
 
+def recipe_tables(pyproject: Path, names: tuple[str, ...]) -> str:
+    """The `[tool.natpy.recipes.<name>]` tables of `pyproject`, as written."""
+    tables: dict[str, list[str]] = {}
+    current = None
+    for line in pyproject.read_text(encoding="utf-8").splitlines():
+        if line.startswith("["):
+            header = line.strip()
+            current = header[len("[tool.natpy.recipes."):-1] if header.startswith("[tool.natpy.recipes.") else None
+            if current in names:
+                tables[current] = []
+            else:
+                current = None
+        if current is not None:
+            tables[current].append(line)
+    missing = [name for name in names if name not in tables]
+    if missing:
+        raise RuntimeError(f"{pyproject} has no recipe {missing}")
+    return "\n\n".join("\n".join(tables[name]).rstrip() for name in names) + "\n"
+
+
 def clang_cl_cxx() -> str:
     """The clang++ natpy's `--windows-toolchain clang-cl` autodetects (locate_toolchain, src/backend/cxx_invoke.cpp):
     the Clang tools of the Visual Studio whose environment is active (`VCINSTALLDIR`), else those of the newest Visual

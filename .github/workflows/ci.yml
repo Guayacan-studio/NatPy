@@ -1,0 +1,98 @@
+name: CI
+
+# Pull requests run on GitHub's own machines, with a read-only token and no secret. See builder/BUILDER.md, "CI and
+# releases".
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  quick:
+    name: Self-tests and oracle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: python builder/wheel_support.py
+      - run: python tools/local_wheels.py --self-test
+      - run: python tests/harness/run_tests.py --oracle-only
+
+  test:
+    name: Test (${{ matrix.name }})
+    needs: quick
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 350
+    continue-on-error: ${{ matrix.informative }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64, LLVM-mingw
+            id: windows
+            runner: windows-2025
+            scons: target_platform=windows-desktop toolchain=mingw
+            cross: web_smoke
+            informative: false
+          - name: macOS arm64, Apple Clang
+            id: macos
+            runner: macos-15
+            scons: target_platform=macos-desktop toolchain=clang
+            cross: stdlib_wheels stdlib_variants=ios-*-o0
+            informative: false
+          # Nothing is released for Linux yet, so a failure is reported without failing the run.
+          - name: Linux x64, Clang 19
+            id: linux
+            runner: ubuntu-24.04
+            scons: target_platform=linux-desktop
+            cross: ""
+            informative: true
+    env:
+      SCONS_ARGS: ${{ matrix.scons }}
+      CROSS: ${{ matrix.cross }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0        # the version stamped into natpy comes from `git describe`
+          submodules: true
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          cache: "true"
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends clang-19 llvm-19 lld-19
+          echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
+
+      - name: Build
+        run: scons $SCONS_ARGS mode=testing
+      - name: Test
+        run: scons test $SCONS_ARGS mode=testing
+      # The targets this machine compiles for but cannot run in the fixture battery: iOS, and the browser under Node.
+      - name: Cross targets
+        if: matrix.cross != ''
+        run: |
+          set -f                # stdlib_variants holds patterns for SCons, not for the shell
+          rm -rf build/scons/testing-*/test-work
+          scons $CROSS $SCONS_ARGS mode=testing
+      - name: Disk left
+        if: always()
+        run: df -h .

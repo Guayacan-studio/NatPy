@@ -1,0 +1,7 @@
+version: 2
+updates:
+  # The workflows pin every action by commit; this proposes the updates.
+  - package-ecosystem: github-actions
+    directories: ["/", "/.github/actions/setup"]
+    schedule:
+      interval: monthly

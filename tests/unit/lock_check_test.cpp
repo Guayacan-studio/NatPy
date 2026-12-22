@@ -47,7 +47,7 @@ std::string describe(const LockReport& report) {
 }
 
 void test_consistent() {
-    const std::string lock = kHeader + package("natpy", "1.10.0") + package("natpy-stdlib", "1.10") +
+    const std::string lock = kHeader + package("natpy-compiler", "1.10.0") + package("natpy-stdlib", "1.10") +
                              package("natpy-stdlib-ios-arm64-os", "1.10.0") +
                              package("natpy-stdlib-windows-x86-64-msvc-o0", "1.10.0") +
                              package("requests", "2.0.0") + package("mygame", "0.0.0");
@@ -59,6 +59,9 @@ void test_consistent() {
     // A lock with no NatPy distribution at all, and an empty one, are consistent.
     NATPY_CHECK(check_lock(kHeader + package("requests", "2.0.0"), "uv.lock", "1.10").consistent());
     NATPY_CHECK(check_lock("", "uv.lock", "1.10").consistent());
+    // `natpy` is an unrelated project on PyPI: its version says nothing about the compiler.
+    NATPY_CHECK_EQ(check_lock(kHeader + package("natpy", "0.1.4"), "uv.lock", "1.10").natpy_entries, 0);
+    NATPY_CHECK(check_lock(kHeader + package("natpy", "0.1.4"), "uv.lock", "1.10").consistent());
     // The virtual root project has no version; a root named like a NatPy distribution is not compared.
     NATPY_CHECK(check_lock(kHeader + "\n[[package]]\nname = \"natpy-stdlib-app\"\nsource = { virtual = \".\" }\n",
                            "uv.lock", "1.10")
@@ -67,7 +70,7 @@ void test_consistent() {
 
 void test_stale_entries() {
     // A stale payload: reported once, at its version line.
-    const std::string payload = kHeader + package("natpy", "1.10.0") + package("natpy-stdlib", "1.10.0") +
+    const std::string payload = kHeader + package("natpy-compiler", "1.10.0") + package("natpy-stdlib", "1.10.0") +
                                 package("natpy-stdlib-ios-arm64-os", "1.8.0");
     LockReport report = check_lock(payload, "uv.lock", "1.10.0");
     NATPY_CHECK(!report.consistent());
@@ -75,11 +78,11 @@ void test_stale_entries() {
     NATPY_CHECK_EQ(report.issues[0].message, "natpy-stdlib-ios-arm64-os is 1.8.0 but the compiler is 1.10.0");
     NATPY_CHECK_EQ(report.issues[0].line, line_of(payload, "1.8.0"));
 
-    // natpy itself, and the umbrella, are checked too.
-    const std::string old_compiler = kHeader + package("natpy", "1.8.0") + package("natpy-stdlib", "1.10.0");
+    // The compiler itself, and the umbrella, are checked too.
+    const std::string old_compiler = kHeader + package("natpy-compiler", "1.8.0") + package("natpy-stdlib", "1.10.0");
     report = check_lock(old_compiler, "uv.lock", "1.10.0");
     NATPY_REQUIRE(report.issues.size() == 1u);
-    NATPY_CHECK_EQ(report.issues[0].message, "natpy is 1.8.0 but the compiler is 1.10.0");
+    NATPY_CHECK_EQ(report.issues[0].message, "natpy-compiler is 1.8.0 but the compiler is 1.10.0");
     NATPY_CHECK_EQ(report.issues[0].line, line_of(old_compiler, "1.8.0"));
     report = check_lock(kHeader + package("natpy-stdlib", "1.9.0"), "uv.lock", "1.10.0");
     NATPY_REQUIRE(report.issues.size() == 1u);
@@ -94,7 +97,7 @@ void test_stale_entries() {
     NATPY_CHECK_EQ(report.issues[1].message, "natpy-stdlib-b-o0 is 1.9.0 but the compiler is 1.10.0");
 
     // A version that is no PEP 440 version differs from every other text.
-    NATPY_CHECK(!check_lock(kHeader + package("natpy", "main"), "uv.lock", "1.10").consistent());
+    NATPY_CHECK(!check_lock(kHeader + package("natpy-compiler", "main"), "uv.lock", "1.10").consistent());
     // A name is normalized before it is recognized.
     NATPY_CHECK(!check_lock(kHeader + package("NatPy_Stdlib", "1.8"), "uv.lock", "1.10").consistent());
 }
@@ -111,21 +114,21 @@ void test_forks() {
 }
 
 void test_development_compiler() {
-    // A development build is no reference: the entries are compared with the locked natpy.
+    // A development build is no reference: the entries are compared with the locked natpy-compiler.
     for (const char* dev : {"0+unknown", "0+gabc1234", "1.10.post3+gabc1234", "1.10+dirty", "not a version", ""}) {
-        const std::string consistent = kHeader + package("natpy", "1.10.0") + package("natpy-stdlib", "1.10") +
+        const std::string consistent = kHeader + package("natpy-compiler", "1.10.0") + package("natpy-stdlib", "1.10") +
                                        package("natpy-stdlib-ios-arm64-os", "1.10.0");
         const LockReport ok = check_lock(consistent, "uv.lock", dev);
         NATPY_CHECK(ok.consistent());
         NATPY_REQUIRE(ok.notes.size() == 1u);
-        NATPY_CHECK(ok.notes[0].find("compared with each other (against natpy 1.10.0)") != std::string::npos);
+        NATPY_CHECK(ok.notes[0].find("compared with each other (against natpy-compiler 1.10.0)") != std::string::npos);
 
         const std::string stale = consistent + package("natpy-stdlib-macos-universal-os", "1.8.0");
         const LockReport bad = check_lock(stale, "uv.lock", dev);
         NATPY_REQUIRE(bad.issues.size() == 1u);
-        NATPY_CHECK_EQ(bad.issues[0].message, "natpy-stdlib-macos-universal-os is 1.8.0 but the locked natpy is 1.10.0");
+        NATPY_CHECK_EQ(bad.issues[0].message, "natpy-stdlib-macos-universal-os is 1.8.0 but the locked natpy-compiler is 1.10.0");
     }
-    // Without a locked natpy the first stdlib entry is the anchor; without any NatPy entry there is nothing to say.
+    // Without a locked natpy-compiler the first stdlib entry is the anchor; without any NatPy entry there is nothing to say.
     const LockReport anchored = check_lock(kHeader + package("natpy-stdlib", "1.10.0") + package("natpy-stdlib-x-o0", "1.9"),
                                            "uv.lock", "0+unknown");
     NATPY_REQUIRE(anchored.issues.size() == 1u);
@@ -192,10 +195,10 @@ void test_invalid_documents() {
     NATPY_CHECK(check_lock("package = 3\n", "uv.lock", "1.10").consistent());
     NATPY_CHECK(check_lock("[[package]]\nname = 3\nversion = 4\n[[package]]\nversion = \"1\"\n", "uv.lock", "1.10")
                     .consistent());
-    NATPY_CHECK(check_lock("[[package]]\nname = \"natpy\"\nversion = 4\n", "uv.lock", "1.10").consistent());
+    NATPY_CHECK(check_lock("[[package]]\nname = \"natpy-compiler\"\nversion = 4\n", "uv.lock", "1.10").consistent());
     // Keys and markers uv writes elsewhere are ignored.
     NATPY_CHECK(check_lock(kHeader + "resolution-markers = [\"sys_platform == 'win32'\"]\n[manifest]\nmembers = [\"a\"]\n" +
-                               package("natpy", "1.10"),
+                               package("natpy-compiler", "1.10"),
                            "uv.lock", "1.10")
                     .consistent());
 }

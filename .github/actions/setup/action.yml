@@ -1,0 +1,29 @@
+name: Set up the build
+description: uv, a Python 3.14 environment with the hash-locked SCons first on PATH, and the cached LLVM-mingw archive
+
+inputs:
+  cache:
+    description: Restore the LLVM-mingw archive from the Actions cache (its SHA-256 is checked again before use)
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        version: "0.14.0"
+        enable-cache: false
+
+    # The harness needs Python 3.14 for its oracle, and SCons hands its own interpreter to it.
+    - shell: bash
+      run: |
+        uv venv --python 3.14 "$RUNNER_TEMP/build-env"
+        uv pip install --python "$RUNNER_TEMP/build-env" --require-hashes -r .github/requirements-build.txt
+        if [ "$RUNNER_OS" = Windows ]; then scripts=Scripts; else scripts=bin; fi
+        echo "$RUNNER_TEMP/build-env/$scripts" >> "$GITHUB_PATH"
+
+    - if: inputs.cache == 'true' && runner.os == 'Windows'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/natpy/llvm-mingw/downloads
+        key: llvm-mingw-${{ hashFiles('builder/mingw_support.py') }}
