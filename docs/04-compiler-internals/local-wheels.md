@@ -10,7 +10,7 @@
 ## 1. The idea
 
 Everything a project consumes from NatPy is a wheel: the compiler (`natpy-compiler`), the
-stdlib (`natpy-stdlib` plus one payload per target and flavor) and every library
+stdlib (`natpy-stdlib` plus its payloads, one or two per target and linkage) and every library
 (`mylib` plus its payloads). A wheel built locally is the same file the registry
 would serve, with a *local* version (`1.18.2.post2+gb054546e`: the commits since
 the tag and the hash, `+dirty` for uncommitted changes). Installing it with
@@ -45,7 +45,9 @@ uv sync --locked                                       # back to the registry's 
 `build` runs `scons package wheel=1 stdlib_wheels stdlib_umbrella_wheel`
 ([BUILDER.md](../../builder/BUILDER.md) "Wheels") or, with `--stdlib-variant`, the compiler wheel and
 `natpy --project runtime/python/natpy_stdlib --variant <v> --emit wheel` for the named variants
-(`--list-variants` names them) and the umbrella. Use a separate worktree for it when
+(`--list-variants` names them) and the umbrella. The stdlib's payloads hold several flavors (`wheel-group`,
+[project-config.md §4.6](project-config.md#46-variant-only-keys)), so one variant builds the others of its wheel too:
+`macos-o0` also `macos-os`. Use a separate worktree for it when
 another build of the same checkout is running: SCons state is per checkout.
 `install` takes `--target <t>` to install only the stdlib payloads of that target
 (the compiler, the umbrella and the other wheels always go) and `--wheels <dir>`
@@ -71,8 +73,8 @@ program (`uv sync` before the first install) supplies everything else, and a
 same-version wheel on the registry can never shadow a local one (`--no-index`).
 
 `install` also removes what the new wheels leave stale: a payload of a family it replaced at another version
-(`natpy-stdlib-macos-universal-o3-lto==1.18.2` when only some flavors were rebuilt), because NatPy refuses an
-environment that holds one library at two versions. Build the flavors the project links, or accept that the others
+(`natpy-stdlib-macos-universal-lto==1.18.2` when only the other payload was rebuilt), because NatPy refuses an
+environment that holds one library at two versions. Build the payloads the project links, or accept that the others
 disappear until `uv sync`.
 
 ## 4. What to know

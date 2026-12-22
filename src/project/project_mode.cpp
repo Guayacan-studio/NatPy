@@ -614,6 +614,8 @@ private:
     int emit_umbrella();
     int build_variant();
     int emit_visual_studio();
+    int build_wheel_group(const project::ResolvedVariant& variant);
+    int build_resolved(const project::ResolvedVariant& variant, fs::path* bundle);
 
     // --- pieces of a variant build -----------------------------------------------------------------------------
     bool ensure_venv();
@@ -633,11 +635,13 @@ private:
     backend::ProcessResult spawn(const std::vector<std::string>& argv, const EnvList& env, const std::string& cwd);
     // Appends the --color the user gave, if any, to a child natpy's command line.
     void append_color(std::vector<std::string>& argv) const;
-    int pack_payload_wheel(const project::ResolvedVariant& variant, const fs::path& bundle);
+    int pack_payload_wheel(const project::ResolvedVariant& variant, const std::string& flavors,
+                           const std::vector<fs::path>& bundles);
     void report_artifact(const char* kind, const fs::path& path);
 
     // The layers that set a key, root of the `inherits` chain first and the variant last.
     std::vector<const project::VariantDecl*> layers_of(const std::string& variant_name) const;
+    std::vector<std::string> wheel_candidates(const std::string& variant_name) const;
 
     std::vector<package::WheelFile> license_files(const std::string& dist_info) const;
 
@@ -696,7 +700,8 @@ int ProjectRun::run_all() {
     // A listing and an umbrella need every recipe; a build only the ones its variant uses.
     const bool whole_project = args_.list_variants || args_.emit == "umbrella-wheel" ||
                                (!args_.emit_vcxproj.empty() && args_.variant.empty());
-    const std::vector<std::string> built = {variant_to_build()};
+    std::vector<std::string> built = {variant_to_build()};
+    if (args_.emit == "wheel") built = wheel_candidates(built.front());
     if (const int code = attach_external_recipes(whole_project ? nullptr : &built); code != 0) return code;
 
     if (args_.list_variants) return list_variants();
@@ -737,6 +742,27 @@ std::vector<const project::VariantDecl*> ProjectRun::layers_of(const std::string
     }
     std::reverse(chain.begin(), chain.end());
     return chain;
+}
+
+// The variants that can share the payload wheel of `variant_name`: the published ones of its `wheel-group`, whatever
+// their target; just itself when it is in none.
+std::vector<std::string> ProjectRun::wheel_candidates(const std::string& variant_name) const {
+    const auto group_of = [this](const std::string& name) {
+        std::optional<std::string> group;
+        bool publish = true;
+        for (const project::VariantDecl* link : layers_of(name)) {
+            if (link->wheel_group.has()) group = link->wheel_group.value;
+            if (link->publish.has()) publish = *link->publish.value;
+        }
+        return publish ? group : std::nullopt;
+    };
+    const std::optional<std::string> group = group_of(variant_name);
+    if (!group.has_value()) return {variant_name};
+    std::vector<std::string> names;
+    for (const project::VariantDecl& decl : model_->variants) {
+        if (group_of(decl.name) == group) names.push_back(decl.name);
+    }
+    return names;
 }
 
 // Where the layer that decided `member` wrote it: the nearest setter along the base recipe, the variant's recipes, the
@@ -1201,9 +1227,11 @@ std::vector<package::WheelFile> ProjectRun::license_files(const std::string& dis
     return files;
 }
 
-// A payload wheel: the merged bundle under <name>.data/data/lib/natpy/bundles/<target>/, metadata that names the
-// payload distribution and carries the license, and no dependencies (the umbrella's extra pulls it in).
-int ProjectRun::pack_payload_wheel(const project::ResolvedVariant& variant, const fs::path& bundle) {
+// A payload wheel: the merged bundles under <name>.data/data/lib/natpy/bundles/<target>/, metadata that names the
+// payload distribution and carries the license, and no dependencies (the umbrella's extra pulls it in). `variant` is
+// the one the bundle was built from, or any of the group whose `flavors` the bundles are.
+int ProjectRun::pack_payload_wheel(const project::ResolvedVariant& variant, const std::string& flavors,
+                                   const std::vector<fs::path>& bundles) {
     package::WheelSpec spec;
     spec.generator = "natpy " + compiler_version_;
     spec.root_is_purelib = true;
@@ -1213,33 +1241,35 @@ int ProjectRun::pack_payload_wheel(const project::ResolvedVariant& variant, cons
     metadata.name = variant.payload_dist;
     metadata.version = variant.version;
     metadata.summary = model_->project.description.empty()
-                           ? "NatPy bundle of " + variant.dist + " for " + variant.target + " (" + variant.flavor + ")"
+                           ? "NatPy bundle of " + variant.dist + " for " + variant.target + " (" + flavors + ")"
                            : model_->project.description;
     metadata.license_expression = model_->project.license_expression;
     metadata.license = model_->project.license_text;
     metadata.license_files = model_->project.license_files;
 
-    const std::string data_prefix =
-        package::data_dirname(spec) + "/data/lib/natpy/bundles/" + variant.target + "/" + utf8(bundle.filename()) + "/";
-    // The walk goes through the extended-length spelling (an installed bundle is deep); every file is handed on by its
-    // plain path, because the packaging code extends the paths it opens itself.
-    const fs::path base = driver::extended_path(bundle);
-    std::error_code ec;
-    std::size_t count = 0;
-    for (fs::recursive_directory_iterator it(base, ec), end; !ec && it != end; it.increment(ec)) {
-        std::error_code kind;
-        if (!it->is_regular_file(kind)) continue;
-        const fs::path relative = it->path().lexically_relative(base);
-        const std::u8string archive_relative = relative.generic_u8string();
-        package::WheelFile file;
-        file.archive_path =
-            data_prefix + std::string(reinterpret_cast<const char*>(archive_relative.data()), archive_relative.size());
-        file.source = bundle / relative;
-        spec.files.push_back(std::move(file));
-        ++count;
+    for (const fs::path& bundle : bundles) {
+        const std::string data_prefix =
+            package::data_dirname(spec) + "/data/lib/natpy/bundles/" + variant.target + "/" + utf8(bundle.filename()) + "/";
+        // The walk goes through the extended-length spelling (an installed bundle is deep); every file is handed on by
+        // its plain path, because the packaging code extends the paths it opens itself.
+        const fs::path base = driver::extended_path(bundle);
+        std::error_code ec;
+        std::size_t count = 0;
+        for (fs::recursive_directory_iterator it(base, ec), end; !ec && it != end; it.increment(ec)) {
+            std::error_code kind;
+            if (!it->is_regular_file(kind)) continue;
+            const fs::path relative = it->path().lexically_relative(base);
+            const std::u8string archive_relative = relative.generic_u8string();
+            package::WheelFile file;
+            file.archive_path =
+                data_prefix + std::string(reinterpret_cast<const char*>(archive_relative.data()), archive_relative.size());
+            file.source = bundle / relative;
+            spec.files.push_back(std::move(file));
+            ++count;
+        }
+        if (ec) return internal_error("cannot read the bundle " + utf8(bundle) + ": " + ec.message(), 1);
+        if (count == 0) return internal_error("the bundle " + utf8(bundle) + " holds no files", 1);
     }
-    if (ec) return internal_error("cannot read the bundle " + utf8(bundle) + ": " + ec.message(), 1);
-    if (count == 0) return internal_error("the bundle " + utf8(bundle) + " holds no files", 1);
     add_asset_files(spec, variant.payload_dist, variant.files);
     for (package::WheelFile& file : license_files(package::dist_info_dirname(spec))) spec.files.push_back(std::move(file));
 
@@ -1294,6 +1324,53 @@ int ProjectRun::build_variant() {
         }
     }
 
+    if (wheel && variant.wheel_group.has_value()) return build_wheel_group(variant);
+    fs::path bundle;
+    if (const int code = build_resolved(variant, &bundle); code != 0) return code;
+    return wheel && builds_bundle ? pack_payload_wheel(variant, variant.flavor, {bundle}) : 0;
+}
+
+// Every variant that shares the payload wheel of `variant`, then the wheel: one that lacked a flavor its umbrella
+// extras promise would install without it.
+int ProjectRun::build_wheel_group(const project::ResolvedVariant& variant) {
+    // Which variants those are is settled without reading a variable: a variant of another target may name an SDK this
+    // machine lacks. Then all of them are resolved before the first is built.
+    std::map<std::string, std::string> by_flavor;   // flavor -> variant
+    for (const std::string& name : wheel_candidates(variant.name)) {
+        const std::optional<project::ResolvedVariant> other =
+            project::resolve_variant(*model_, name, args_, resolve_options(false), result_.diagnostics);
+        if (!other.has_value()) return 2;
+        if (other->emit != "library" || other->payload_dist != variant.payload_dist) continue;
+        const auto [same, inserted] = by_flavor.emplace(other->flavor, other->name);
+        if (!inserted) {
+            return config_error(find_variant(*model_, other->name)->pos,
+                                "variants " + squote(same->second) + " and " + squote(other->name) + " of the wheel " +
+                                    squote(variant.payload_dist) + " both build flavor " + squote(other->flavor) +
+                                    " (a flavor or target option of the command line applies to the whole "
+                                    "'wheel-group'; --emit library builds one variant)");
+        }
+    }
+    std::vector<project::ResolvedVariant> members;
+    std::vector<std::string> flavors;
+    for (const auto& [flavor, name] : by_flavor) {
+        std::optional<project::ResolvedVariant> member =
+            project::resolve_variant(*model_, name, args_, resolve_options(true), result_.diagnostics);
+        if (!member.has_value()) return 2;
+        members.push_back(std::move(*member));
+        flavors.push_back(flavor);
+    }
+
+    std::vector<fs::path> bundles;
+    for (const project::ResolvedVariant& member : members) {
+        if (const int code = build_resolved(member, &bundles.emplace_back()); code != 0) return code;
+    }
+    if (variant.child.check || variant.child.compile_only) return 0;
+    return pack_payload_wheel(variant, join(flavors, ", "), bundles);
+}
+
+// Runs the children of one variant and merges a library's backends; `*bundle` is then the merged bundle.
+int ProjectRun::build_resolved(const project::ResolvedVariant& variant, fs::path* bundle) {
+    const bool builds_bundle = !(variant.child.check || variant.child.compile_only);
     // --- the world the children run in
     if (!ensure_venv()) return 2;
     const std::string& venv = venv_;
@@ -1331,10 +1408,8 @@ int ProjectRun::build_variant() {
         return 0;
     }
 
-    fs::path merged;
-    if (const int code = merge_bundles(variant, backend_bundles, env, merged); code != 0) return code;
-    report_artifact("bundle", merged);
-    if (wheel) return pack_payload_wheel(variant, merged);
+    if (const int code = merge_bundles(variant, backend_bundles, env, *bundle); code != 0) return code;
+    report_artifact("bundle", *bundle);
     return 0;
 }
 
@@ -1563,7 +1638,7 @@ int ProjectRun::emit_umbrella() {
 
     // One extra per target of the published library variants: its payloads, the stdlib's extra, the same extra of
     // every NatPy dependency, then whatever the project itself lists under that extra. Then one extra per variant,
-    // `<extra>-<flavor>`, that selects a single payload: the payload, the stdlib's extra of the same name and the
+    // `<extra>-<flavor>`, that selects a single flavor: its payload, the stdlib's extra of the same name and the
     // same-named extra of every NatPy dependency (a dependency must publish that flavor for that target; the project's
     // own optional-dependencies are not merged into it).
     std::map<std::string, std::vector<const project::ResolvedVariant*>> by_extra;
@@ -1581,10 +1656,13 @@ int ProjectRun::emit_umbrella() {
         MarkerTarget marker_target{variants.front()->target, extra, {}, {}};
         bool group_uses_stdlib = false;
         for (const project::ResolvedVariant* variant : variants) {
-            package::Requirement payload;
-            payload.name = variant->payload_dist;
-            payload.specifier = "==" + variant->version;
-            group.requires_dist.push_back(std::move(payload));
+            if (std::find(marker_target.dists.begin(), marker_target.dists.end(), variant->payload_dist) ==
+                marker_target.dists.end()) {
+                package::Requirement payload;
+                payload.name = variant->payload_dist;
+                payload.specifier = "==" + variant->version;
+                group.requires_dist.push_back(std::move(payload));
+            }
             marker_target.flavors.push_back(variant->flavor);
             marker_target.dists.push_back(variant->payload_dist);
             group_uses_stdlib = group_uses_stdlib || uses_stdlib(*variant);

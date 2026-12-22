@@ -1207,6 +1207,17 @@ def stdlib_flavors(target: str) -> tuple[str, ...]:
     return STDLIB_MSVC_FLAVORS if target in STDLIB_MSVC_TARGETS else STDLIB_FLAVORS
 
 
+def stdlib_payload(variant: dict, flavor: str) -> str:
+    """The payload distribution of a stdlib variant: one per published target and linkage (`wheel-group`), macOS with
+    its static LTO flavors apart, and one per flavor for the templates."""
+    base = f"natpy-stdlib-{variant['extra']}"
+    if not variant["publish"]:
+        return norm_name(f"{base}-{flavor}")
+    if flavor.endswith("-shared"):
+        return base + "-shared"
+    return base + ("-lto" if variant["target"] == "macos-universal" and flavor.endswith("-lto") else "")
+
+
 def check_13_stdlib_variants(ctx: Context) -> str:
     if not (STDLIB_PROJECT / "pyproject.toml").is_file():
         raise CheckSkipped(f"{STDLIB_PROJECT / 'pyproject.toml'} does not exist yet")
@@ -1226,7 +1237,7 @@ def check_13_stdlib_variants(ctx: Context) -> str:
             expect_eq(variant["emit"], "library", f"{what}.emit")
             expect_eq(variant["backends"], ["gc", "no_gc"], f"{what}.backends")
             expect_eq(variant["extra"], norm_name(target), f"{what}.extra")
-            expect_eq(variant["dist"], norm_name(f"natpy-stdlib-{variant['extra']}-{flavor}"), f"{what}.dist")
+            expect_eq(variant["dist"], stdlib_payload(variant, flavor), f"{what}.dist")
             expect_eq(variant["linkage"], "static", f"{what}.linkage")
     # The shared twins (shared-libraries.md): every desktop target again, its flavor and payload carrying `-shared`.
     for target in STDLIB_SHARED_TARGETS:
@@ -1236,7 +1247,7 @@ def check_13_stdlib_variants(ctx: Context) -> str:
                                         f"{flavor}")
             what = f"stdlib variant {variant['name']}"
             expect_eq(variant["linkage"], "shared", f"{what}.linkage")
-            expect_eq(variant["dist"], norm_name(f"natpy-stdlib-{variant['extra']}-{flavor}-shared"), f"{what}.dist")
+            expect_eq(variant["dist"], stdlib_payload(variant, flavor + "-shared"), f"{what}.dist")
     for flavor in STDLIB_FLAVORS:
         variant = by_build.get((STDLIB_WEB_TARGET, flavor))
         expect(variant is not None, f"the stdlib project lists no variant for target {STDLIB_WEB_TARGET}, flavor {flavor}")
@@ -1244,7 +1255,7 @@ def check_13_stdlib_variants(ctx: Context) -> str:
         expect_eq(variant["emit"], "library", f"{what}.emit")
         expect_eq(variant["backends"], ["no_gc"], f"{what}.backends")
         expect_eq(variant["extra"], norm_name(STDLIB_WEB_TARGET), f"{what}.extra")
-        expect_eq(variant["dist"], norm_name(f"natpy-stdlib-{variant['extra']}-{flavor}"), f"{what}.dist")
+        expect_eq(variant["dist"], stdlib_payload(variant, flavor), f"{what}.dist")
         expect_eq(variant["linkage"], "static", f"{what}.linkage")
         expect((STDLIB_WEB_TARGET, flavor + "-shared") not in by_build,
                f"the stdlib project lists a shared variant for target {STDLIB_WEB_TARGET}, flavor {flavor}")
@@ -1771,6 +1782,84 @@ optimize = "s"
 """
 
 
+GROUP_PYPROJECT = """\
+[project]
+name = "natpy-e2e-group"
+version = "1.0.0"
+
+[tool.natpy]
+target = "@HOST_TARGET@"
+emit = "library"
+
+[tool.natpy.variants.o0]
+wheel-group = ""
+
+[tool.natpy.variants.os]
+inherits = "o0"
+optimize = "s"
+
+[tool.natpy.variants.os-shared]
+inherits = "os"
+linkage = "shared"
+
+[tool.natpy.variants.o3]
+optimize = 3
+
+[tool.natpy.variants.dbg]
+inherits = "o0"
+optimize = 1
+publish = false
+
+# Its variable exists on no machine: building the group of another target must not read it.
+[tool.natpy.variants.elsewhere]
+target = "elsewhere"
+defines = { SDK = "${NATPY_E2E_NO_SUCH_VARIABLE}" }
+wheel-group = ""
+"""
+
+
+def check_group_wheel(ctx: Context) -> None:
+    """`wheel-group` (project-config.md section 4.6): `--emit wheel` on one variant builds the flavors that share its
+    payload and packs their bundles in one wheel, which the umbrella requires once per target."""
+    project = ctx.work / "group"
+    (project / "src").mkdir(parents=True)
+    (project / "src" / "grouped.py").write_text("def twice(x: int) -> int:\n    return 2 * x\n", encoding="utf-8")
+    (project / "pyproject.toml").write_text(GROUP_PYPROJECT.replace("@HOST_TARGET@", ctx.host_target),
+                                            encoding="utf-8", newline="\n")
+    out = ctx.work / "dist_group"
+    # The toolchain of the run without its mode flags: -O would give every variant one flavor.
+    proc = ctx.natpy("--project", project, "--variant", "os", "--emit", "wheel", "-o", out,
+                     *toolchain_flag(ctx.args, with_mode=False), cwd=ctx.work, flags=False)
+    expect(proc.returncode == 0, f"--emit wheel of a grouped variant exited {proc.returncode}", proc)
+    esc = "natpy_e2e_group_" + ctx.host_extra.replace("-", "_")
+    expect_eq([w.name for w in out.glob("*.whl")], [f"{esc}-1.0.0-py3-none-any.whl"], "the wheels of the group")
+    with zipfile.ZipFile(out / f"{esc}-1.0.0-py3-none-any.whl") as zf:
+        base = f"{esc}-1.0.0.data/data/lib/natpy/bundles/{ctx.host_target}/"
+        manifests = sorted(n for n in zf.namelist() if n.endswith("/natpylib-manifest.json"))
+        expect_eq(manifests, [f"{base}natpy_e2e_group-1.0.0+{flavor}.natpylib/natpylib-manifest.json"
+                              for flavor in ("o0", "os")], "the bundles in the grouped wheel")
+
+    proc = ctx.natpy("--project", project, "--variant", "os", "--emit", "wheel", "-o", out, "-O", "3", cwd=ctx.work,
+                     flags=False)
+    expect(proc.returncode == 2 and "applies to the whole 'wheel-group'" in combined(proc),
+           "an option that gives the group one flavor must be refused", proc)
+
+    proc = ctx.natpy("--project", project, "--emit", "umbrella-wheel", "-o", out, cwd=ctx.work, flags=False)
+    expect(proc.returncode == 0, f"--emit umbrella-wheel of the grouped project exited {proc.returncode}", proc)
+    with zipfile.ZipFile(out / "natpy_e2e_group-1.0.0-py3-none-any.whl") as zf:
+        headers, _ = parse_metadata(zf.read("natpy_e2e_group-1.0.0.dist-info/METADATA").decode("utf-8"))
+        marker = json.loads(zf.read("natpy_e2e_group-1.0.0.data/data/lib/natpy/dists/natpy-e2e-group.json"))
+    extra, dist = ctx.host_extra, f"natpy-e2e-group-{ctx.host_extra}"
+    found = [value for name, value in headers if name == "Requires-Dist" and value.startswith(dist)]
+    expect_eq(found, [f'{name}==1.0.0; extra == "{key}"' for key, name in (
+        (extra, dist), (extra, f"{dist}-o3"), (extra, f"{dist}-shared"),
+        (f"{extra}-o0", dist), (f"{extra}-o3", f"{dist}-o3"), (f"{extra}-os", dist),
+        (f"{extra}-os-shared", f"{dist}-shared"))], "the payloads the umbrella requires")
+    host = next(target for target in marker["targets"] if target["target"] == ctx.host_target)
+    expect_eq((host["flavors"], host["dists"]),
+              (["o0", "o3", "os", "os-shared"], [dist, f"{dist}-o3", dist, f"{dist}-shared"]), "the marker")
+
+
 def check_21_flavor_extras(ctx: Context) -> str:
     """The umbrella of a library with the flavors o0, o3-lto and os (wheel-distribution.md section 4.2): one extra per
     target, and one per variant, `<target>-<flavor>`, that selects a single payload, the stdlib of that flavor and the
@@ -1779,6 +1868,7 @@ def check_21_flavor_extras(ctx: Context) -> str:
     flavors the dependency publishes."""
     version = ctx.natpy_version
     expect(version, "prerequisite check 5 did not read natpy_version")
+    check_group_wheel(ctx)
     project = ctx.work / "flavors"
     (project / "src").mkdir(parents=True)
     (project / "pyproject.toml").write_text(FLAVORS_PYPROJECT.replace("@HOST_TARGET@", ctx.host_target),

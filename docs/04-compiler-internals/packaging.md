@@ -207,7 +207,8 @@ one; macOS users install the compiler wheel. A maintainer with a Developer ID bu
 ## 5. Wheels
 
 A tagged release ships as Python wheels on PyPI: `natpy-compiler`, `natpy-stdlib` and one
-`natpy-stdlib-<target>-<flavor>` payload per published variant. A project that depends on NatPy then pins
+`natpy-stdlib-<target>[-shared]` payload per published target and linkage (macOS also `-lto`), with every flavor in it.
+A project that depends on NatPy then pins
 the compiler and the stdlib in `uv.lock` together with its libraries; the
 layouts and the reasons for them are in
 [wheel-distribution.md](wheel-distribution.md) (§4.3 and §9).
@@ -230,7 +231,7 @@ compiler wheel yet.
 
 **The stdlib wheels.** The stdlib is a NatPy library project of its own,
 `runtime/python/natpy_stdlib/pyproject.toml`. `scons stdlib_wheels` runs, for
-each of its published variants whose target is this toolchain's host triple, or one of the leg's aliases
+each payload of its published variants whose target is this toolchain's host triple, or one of the leg's aliases
 (`wheel_support.STDLIB_LEG_ALIASES`): for LLVM-mingw, the browser (`web-wasm32`); for macOS, the iOS device and
 simulator targets, compiled by the same Apple Clang against the Xcode SDKs, located with `xcrun` (`packaging_support.apple_sdk_environment`), so that agent needs a full Xcode),
 `natpy --project runtime/python/natpy_stdlib --variant <v> --emit wheel -o

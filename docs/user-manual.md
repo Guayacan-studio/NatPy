@@ -180,7 +180,8 @@ uv run --no-sync natpy --variant ps5  # natpy finds .venv by itself; no --lib ne
 only, add the flavor to the extra: `mylib[ps5-os]` downloads just the `os`
 payload of `mylib`, of the libraries it depends on and of the stdlib (they must
 all publish `os` for `ps5`, or `natpy` stops with a message that names the
-flavors they do publish). A project that declares `ps5-os` among its extras
+flavors they do publish). A library can pack several flavors of a target in one
+payload, as the stdlib does; the others in it then come along. A project that declares `ps5-os` among its extras
 gets `--extra ps5-os` from `--list-variants` for a variant built at `os`.
 
 `natpy --check-lock` checks the lock without building anything: the compiler,

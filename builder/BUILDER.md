@@ -517,7 +517,7 @@ produce them, all under `dist/`:
   NatPy library project of its own, `runtime/python/natpy_stdlib/pyproject.toml`
   (`{windows-gnu, windows-clangcl, windows-msvc, macos, ios-arm64, ios-simulator-arm64, web, xbox-one, xbox-series, xbox-one-msvc, xbox-series-msvc, linux-x86_64, linux-arm64}-{o0, o3-lto, os, os-lto}`
   variants, only `o0` and `os` for the MSVC ones, plus PlayStation and Android templates; the console, MSVC,
-  `windows-clangcl`, Linux and Android ones are `publish = false`). For each published variant whose
+  `windows-clangcl`, Linux and Android ones are `publish = false`). For each payload of the published variants whose
   `target` is this toolchain's host triple (`windows-x86_64-gnu`, `macos-universal`) -- and, besides
   (`wheel_support.STDLIB_LEG_ALIASES`), on macOS the `ios-arm64` and
   `ios-simulator-arm64` payloads, compiled by the same Apple Clang against the Xcode SDKs, and on LLVM-mingw the
@@ -528,16 +528,17 @@ produce them, all under `dist/`:
         -o dist/natpy-stdlib --cxx <scons CXX> --ar <scons AR>
   ```
 
-  with `env["ENV"]` as the process environment. The variants come from `--list-variants`, so the graph needs no
+  where `<v>` is any variant of the payload: natpy builds all the flavors that share it (`wheel-group`). It runs with `env["ENV"]` as the process environment. The variants come from `--list-variants`, so the graph needs no
   knowledge of them. `stdlib_variants=<patterns>` (comma-separated fnmatch patterns) narrows them; a pattern that
-  matches none fails the build. The result is
-  `natpy_stdlib_<target>_<flavor>-<V>-py3-none-any.whl` per variant.
+  matches none fails the build. The result is `natpy_stdlib_<target>[_shared]-<V>-py3-none-any.whl` per target and
+  linkage, and `natpy_stdlib_macos_universal_lto` besides. Patterns that select only a part of a payload build those
+  variants' bundles and write no wheel (CI's `ios-*-o0`).
   A browser variant (`wheel_support.EMSCRIPTEN_TARGETS`) is the exception to that command line: it gets neither
   `--cxx` nor `--ar`, because its recipe names `em++` and `emar`, and its environment has the Emscripten SDK on
   `PATH`. `emscripten_support.py` provides the SDK the way `mingw_support.py` provides llvm-mingw: the one `EMSDK`
   names when it is set, otherwise emsdk `EMSDK_VERSION` downloaded (`NATPY_EMSDK_URL` overrides the archive,
   `NATPY_EMSDK_SHA256` its digest), installed and activated once under `~/.cache/natpy/emsdk/`.
-- **`scons web_smoke`** builds the `web-o0` payload, compiles `tests/web/smoke.py` against it with the settings of
+- **`scons web_smoke`** builds the `web-o0` bundle, compiles `tests/web/smoke.py` against it with the settings of
   the stdlib's `web` recipe and runs the program under the SDK's Node; it fails unless the program ends with its
   sentinel line. It is the only check that executes WebAssembly (the fixture battery runs host binaries).
 - **`scons stdlib_umbrella_wheel`** writes the metadata-only `natpy-stdlib`
@@ -635,14 +636,14 @@ the `ci.yml` run, so any branch can be rehearsed.
 
 ### Setting up PyPI
 
-The wheels are 38 PyPI projects: `natpy-compiler`, `natpy-stdlib` and one payload project per target, flavor and
-linkage.
+The wheels are 12 PyPI projects: `natpy-compiler`, `natpy-stdlib` and ten payloads, `natpy-stdlib-<target>` and
+`natpy-stdlib-<target>-shared` (the browser has no shared one) plus `natpy-stdlib-macos-universal-lto`.
 
 1. In the repository's settings, create the environment `pypi` with a required reviewer, limited to tags `v*`. Each of the three publishing jobs
    asks for the approval.
 2. For the first release, store an account-wide PyPI token there as the secret `PYPI_API_TOKEN`. A pending trusted
    publisher cannot replace it: PyPI accepts one pending publisher per repository, workflow and environment, and there
-   are 38 projects to create. PyPI also limits new projects to 4 in any 24 hours for a personal account and 10 a day
+   are 12 projects to create. PyPI also limits new projects to 4 in any 24 hours for a personal account and 10 a day
    for an organization, so the payload job stops with a rate-limit error; run the failed job again a day later and it
    goes on where it stopped.
 3. Afterwards, add a trusted publisher (`release.yml`, environment `pypi`) to each project and delete the token: with no

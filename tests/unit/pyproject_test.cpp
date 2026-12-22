@@ -2347,6 +2347,50 @@ diag::DiagnosticSink resolve_all_errors(const ProjectFile& project, const cli::P
     return sink;
 }
 
+// `wheel-group`: the flavors of a target that share a payload wheel.
+void test_wheel_group() {
+    const fs::path dir = new_project("wheel_group");
+    const std::string head = kProjectTable + "[tool.natpy]\ntarget = \"iOS_arm64\"\n";
+    const ProjectFile project =
+        load_clean(dir, head + "[tool.natpy.variants.a]\nwheel-group = \"\"\n"
+                               "[tool.natpy.variants.b]\ninherits = \"a\"\noptimize = \"s\"\n"
+                               "[tool.natpy.variants.b-shared]\ninherits = \"b\"\nlinkage = \"shared\"\n"
+                               "[tool.natpy.variants.c]\ninherits = \"a\"\nlto = true\nwheel-group = \"Big_lto\"\n"
+                               "[tool.natpy.variants.d]\noptimize = 3\n");
+    const std::string dist = resolve_ok(project, "a").dist;
+    NATPY_CHECK_EQ(resolve_ok(project, "a").payload_dist, dist + "-ios-arm64");
+    NATPY_CHECK_EQ(resolve_ok(project, "b").payload_dist, dist + "-ios-arm64");
+    NATPY_CHECK_EQ(resolve_ok(project, "b").flavor_extra, "ios-arm64-os");
+    NATPY_CHECK_EQ(resolve_ok(project, "b-shared").payload_dist, dist + "-ios-arm64-shared");
+    NATPY_CHECK_EQ(resolve_ok(project, "c").payload_dist, dist + "-ios-arm64-big-lto");
+    NATPY_CHECK_EQ(resolve_ok(project, "d").payload_dist, dist + "-ios-arm64-o3");
+    NATPY_CHECK(!resolve_ok(project, "d").wheel_group.has_value());
+    NATPY_CHECK_EQ(errors_of(resolve_all_errors(project)), "");
+
+    // An unpublished variant keeps a wheel of its own, so it never overwrites a published one.
+    const ProjectFile local =
+        load_clean(dir, head + "[tool.natpy.variants.a]\nwheel-group = \"\"\n"
+                               "[tool.natpy.variants.dbg]\ninherits = \"a\"\npublish = false\noptimize = 1\n");
+    NATPY_CHECK_EQ(resolve_ok(local, "dbg").payload_dist, dist + "-ios-arm64-o1");
+
+    // One name, two groups: a group called like the shared twins' suffix, or like a flavor.
+    const std::string shared = head + "[tool.natpy.variants.a]\nwheel-group = \"shared\"\n"
+                                      "[tool.natpy.variants.b]\nwheel-group = \"\"\nlinkage = \"shared\"\n";
+    EXPECT_ERROR_AT_TEXT(resolve_all_errors(load_clean(dir, shared)), shared, "[tool.natpy.variants.b]",
+                         "variants 'a' and 'b' would both be packed as");
+    const std::string flavor = head + "[tool.natpy.variants.a]\nwheel-group = \"o3\"\n"
+                                      "[tool.natpy.variants.b]\noptimize = 3\n";
+    EXPECT_ERROR_AT_TEXT(resolve_all_errors(load_clean(dir, flavor)), flavor, "[tool.natpy.variants.b]",
+                         "variants 'a' and 'b' would both be packed as");
+
+    const std::string bad = head + "[tool.natpy.variants.a]\nwheel-group = \"-x\"\n";
+    EXPECT_ERROR_AT_TEXT(load(dir, bad).diagnostics, bad, "\"-x\"", "'wheel-group' must be a part of");
+    const std::string docs = head + "[tool.natpy.variants.a]\nwheel-group = \"\"\n"
+                                    "[tool.natpy.variants.b]\ninherits = \"a\"\noptimize = 2\ndocs = [\"*.md\"]\n";
+    EXPECT_ERROR_AT_TEXT(load(dir, docs).diagnostics, docs, "[tool.natpy.variants.b]",
+                         "variant 'b' shares its payload wheel");
+}
+
 void test_duplicate_target_flavor() {
     const fs::path dir = new_project("duplicates");
     const std::string head = kProjectTable + "[tool.natpy]\ntarget = \"ps5\"\n";
@@ -4855,6 +4899,7 @@ int main() {
     test_interpolation_errors();
     test_empty_expansions();
     test_lazy_interpolation();
+    test_wheel_group();
     test_duplicate_target_flavor();
     test_extras_collision();
     test_flavor_extras();

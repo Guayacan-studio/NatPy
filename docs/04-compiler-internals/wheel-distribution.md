@@ -21,7 +21,7 @@ Three kinds of wheel carry NatPy output:
 
 | Wheel | Distribution | Tag | Content |
 |---|---|---|---|
-| payload | `<dist>-<extra>-<flavor>` (`mylib-ps5-o3-lto`) | `py3-none-any` | one `.natpylib` bundle: one target, one flavor, both memory-model backends |
+| payload | `<dist>-<extra>-<flavor>` (`mylib-ps5-o3-lto`) | `py3-none-any` | one `.natpylib` bundle: one target, one flavor, both memory-model backends; or the bundles of several flavors of the target (`wheel-group`, §3) |
 | umbrella | `<dist>` (`mylib`) | `py3-none-any` | metadata and a small marker file; **no bundle**. Its extras select the targets, and one flavor of a target |
 | compiler | `natpy` | `py3-none-<platform>` (`win_amd64`, `macosx_13_0_universal2`) | the executable, the runtime headers and the host stdlib |
 
@@ -70,7 +70,8 @@ A target extra installs every published flavor of the target. The **flavor
 extra** `<target>-<flavor>` (`ps5-o3-lto`, `windows-x86-64-msvc-os`) installs
 one: the single payload, the stdlib of that flavor and the same flavor extra of
 every NatPy dependency — a game that links only `os` downloads only `os`.
-Every published library variant has one, always. A flavor extra needs every
+Every published library variant has one, always. When the flavors of a target share a payload (`wheel-group`), a flavor
+extra installs that payload, the other flavors in it included. A flavor extra needs every
 dependency to publish that flavor for that target (the *dependency rule*, §4.2);
 a consumer can always bypass the extras and name payload distributions directly
 (`mylib-ps5-o3-lto==1.2.0`).
@@ -109,7 +110,7 @@ an umbrella whose payloads are missing (§8).
 | distribution | PEP 503 normalization of `[project].name`: lowercase, every run of `-`, `_` and `.` replaced by one `-` |
 | extra | PEP 685 normalization of the target label: `windows-x86_64-msvc` → `windows-x86-64-msvc`; two targets that normalize alike are an error |
 | flavor extra | the normalization of `<extra>-<flavor>`, e.g. `ps5-o3-lto`; one per published library variant. It shares one namespace with the target extras and the project's own optional-dependency groups: two sources that normalize alike are an error (a project group with a target extra's name is merged into it; one with a flavor extra's name is refused) |
-| payload distribution | the normalization of `<dist>-<extra>-<flavor>`, e.g. `mylib-ps5-o3-lto` |
+| payload distribution | the normalization of `<dist>-<extra>-<flavor>`, e.g. `mylib-ps5-o3-lto`; of `<dist>-<extra>[-<group>][-shared]` for the variants of a `wheel-group` ([project-config.md §4.6](project-config.md#46-variant-only-keys)), e.g. `natpy-stdlib-ios-arm64` |
 | wheel file, `.dist-info`, `.data` | the normalized name with `-` replaced by `_`: `<esc>-<version>-py3-none-any.whl`, `<esc>-<version>.dist-info`, `<esc>-<version>.data` |
 | payload content | `<esc>-<version>.data/data/lib/natpy/bundles/<raw target>/<lib>-<version>+<flavor>.natpylib/**` — the target label as written, not normalized |
 | umbrella marker | `<esc>-<version>.data/data/lib/natpy/dists/<dist>.json` |
@@ -127,6 +128,7 @@ installation from a missing target ([project-config.md §9](project-config.md#9-
  "recipes":["ps5"]}
 ```
 
+`dists[i]` is the payload that holds `flavors[i]`; flavors of one `wheel-group` repeat it.
 `recipes` lists the names of the target recipes the umbrella publishes (empty when
 there are none); it is an additive field, the schema stays at `1`.
 
@@ -219,7 +221,8 @@ and the file ends with `mylib_ps5_o3_lto-1.2.0.dist-info/RECORD,,`. The payload
 wheel's metadata is `Name`, `Version`, `Summary` and the license; it has no
 `Requires-Dist`: the umbrella's extra pulls it in, and everything the bundle
 needs is inside it. `Summary` is the project's `description`, else
-`NatPy bundle of <dist> for <target> (<flavor>)`; the license is
+`NatPy bundle of <dist> for <target> (<flavor>)`; a grouped wheel holds one bundle directory per flavor and names them
+all there. The license is
 `License-Expression` (or `License` for a `{ text = ... }`), and the files of
 `license-files` are stored under `<dist-info>/licenses/`. Only the bundle's
 regular files go into the wheel, each under its path in the bundle, so the
@@ -289,7 +292,7 @@ With `NV` the natpy version that built the umbrella, the requirements are:
 - **unconditional:** every `[project].dependencies` entry, and
   `natpy-stdlib==NV` (unless the library variants build with `no-stdlib`);
 - **per target extra `t`:** each published payload of `t`, `<payload>==V;
-  extra == "t"` (one per flavor, in flavor order); `natpy-stdlib[t]==NV; extra
+  extra == "t"` (in flavor order, each payload once); `natpy-stdlib[t]==NV; extra
   == "t"` (when a variant of `t` uses the stdlib); every dependency that is not
   in `plain-dependencies`,
   `<dep>[<its extras> + t]<specifier>; (<its marker>) and extra == "t"`; then
@@ -602,7 +605,7 @@ ci-label = "ps5"
   distribution the project names itself — the compiler, `natpy-stdlib` and every
   library umbrella — to the registry, so a same-named package on PyPI can never
   be chosen for it. The payload wheels (`mylib-ps5-o3-lto`,
-  `natpy-stdlib-ps5-o0`, ...) are reached only through an umbrella's extra, and
+  `natpy-stdlib-ios-arm64`, ...) are reached only through an umbrella's extra, and
   `uv` applies `sources` to the requirements a project names itself, not to its
   transitive ones; they are found because the registry is listed before PyPI and
   `uv`'s default `index-strategy = "first-index"` takes a name the registry
@@ -791,12 +794,16 @@ builds its payloads with an Emscripten SDK the build fetches into the agent's ca
 `PATH`. The other
 console targets (PS4, PS5, Windows GDK for PC titles, Android arm64) are templates driven by `${SDK}` variables with `publish = false`, for
 their owners to complete. Its `[tool.natpy.ci]` sets the registry URLs of the
-Jenkins template. The result is the `natpy-stdlib` umbrella plus payloads such as
-`natpy-stdlib-windows-x86-64-gnu-o3-lto`, published at `o0`, `o3-lto`, `os` and `os-lto` for every published target.
+Jenkins template. The result is the `natpy-stdlib` umbrella plus one payload per target,
+`natpy-stdlib-windows-x86-64-gnu` for instance, that holds `o0`, `o3-lto`, `os` and `os-lto` (`wheel-group = ""`): PyPI
+limits how many projects an account creates in a day, and a project per flavor would be 38 of them. macOS is the
+exception, because its universal archives exceed PyPI's 100 MB together: `natpy-stdlib-macos-universal` holds `o0` and
+`os`, `natpy-stdlib-macos-universal-lto` the two LTO flavors. The unpublished templates have no group, so whoever builds
+one gets a wheel of that flavor.
 The
 targets also have each flavor's shared twin, `<platform>-<flavor>-shared` with `linkage = "shared"` -- every one but the
 browser and the PlayStation, Switch and Android templates, frameworks on iOS and DLLs on Xbox -- whose payload is
-`natpy-stdlib-macos-universal-o3-lto-shared` and whose umbrella extra is `<target>-<flavor>-shared`
+`natpy-stdlib-<target>-shared`, all four flavors in it, and whose umbrella extra is `<target>-<flavor>-shared`
 ([shared-libraries.md](shared-libraries.md)); the leg of each target builds them with the static ones.
 
 **The compiler** is a platform wheel (§4.3): `natpy_compiler-V-py3-none-win_amd64.whl` and
@@ -815,7 +822,7 @@ any project; a project that installs `natpy-stdlib` payloads gets those first
 The stdlib umbrella therefore provides a target extra per target and a flavor
 extra per variant (`natpy-stdlib[ios-arm64-os]`), and the compiler wheel
 provides the same set, so `natpy-compiler[ios-arm64-os]` installs the compiler and only
-the `os` stdlib payload of that target.
+the stdlib payload of that target that holds `os`.
 
 Packaging a release is described in [packaging.md](packaging.md) and the SCons
 side in [`builder/BUILDER.md`](../../builder/BUILDER.md).
@@ -843,7 +850,8 @@ Pipeline Utility Steps plugin (`readJSON`) and scripted `parallel`.
    `uv run --no-sync natpy --project . --list-variants > plan.json`, read with
    `readJSON`. A project with no variant is an error. On a tag build,
    `TAG_NAME` without its leading `v` must equal `project.version`.
-2. **Build:** one `parallel` branch per variant, on the agent labelled with the
+2. **Build:** one `parallel` branch per application variant and per payload (the library variants with the same
+   `variants[].dist` are one wheel, which `--emit wheel` on any of them builds whole), on the agent labelled with the
    variant's `ci_label` (else the default label, else the plan agent): `uv sync
    --locked --group <natpy-group> <uv_sync_args>`, then
    - a library: `natpy --project . --variant <v> --emit wheel -o dist` on every

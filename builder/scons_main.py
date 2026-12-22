@@ -1431,7 +1431,7 @@ def main() -> None:
         except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
             print(f"[stdlib_wheels] failed: {error}", file=sys.stderr)
             return 1
-        print(f"[stdlib_wheels] wrote {', '.join(variants)} into {packaging_support.stdlib_wheel_dir(dist_dir)}")
+        print(f"[stdlib_wheels] built {', '.join(variants)}; wheels in {packaging_support.stdlib_wheel_dir(dist_dir)}")
         return None
 
     stdlib_wheels_cmd = env.Alias("stdlib_wheels", [executable, str(stdlib_pyproject)], _run_stdlib_wheels)

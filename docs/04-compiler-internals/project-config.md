@@ -404,13 +404,25 @@ library order ([library-bundles.md §5.2](library-bundles.md#52-consuming-a-bund
 | `recipe` | recipe reference (§4.9): `"name"` or `"dist:name"`; `""` clears | none | V | — |
 | `ci-label` | Jenkins label | `[tool.natpy.ci] default-label` | V | — |
 | `publish` | bool | `true` | V | — |
+| `wheel-group` | part of a distribution name, or `""` | none: a payload wheel per flavor | V | — |
 | `file-groups` | array of tables (§4.8) | `[]` | V | append along `inherits` |
 
 `publish = false` keeps a variant out of the umbrella wheel's extras, out of
 the `(target, flavor)` uniqueness check and out of the CI publish step; console
 templates and local-only variants use it (§11).
 
-`publish`, `ci-label` and `recipe` describe the variant's role rather than a build option,
+`wheel-group` packs several flavors of a target in one payload wheel, which keeps the number of distributions a
+registry has to create small. The published library variants of one target with the same group and the same linkage
+share the payload `<dist>-<extra>[-<group>][-shared]`: `""` names it after the target alone, and the shared twins are
+always a wheel of their own. `--emit wheel` on any of them builds the whole group and writes that wheel, so a grouped
+wheel never lacks a flavor. `--emit library` still builds one; it is also how to override a flavor or the target from
+the command line, because on a grouped wheel such an option applies to every variant and is an error once two of them
+coincide. An unpublished variant ignores the key and keeps a wheel of its own flavor. The
+umbrella's extras stay the same, but a flavor extra then installs every flavor of the group. Two payloads that would
+get one name without being one group are an error, and so are `docs` or `assets` on a grouped variant (§4.10): they
+install under the payload's name.
+
+`publish`, `wheel-group`, `ci-label` and `recipe` describe the variant's role rather than a build option,
 so they are inherited along the `inherits` chain, the nearest one winning: a
 variant derived from an unpublished or console-bound one stays so, and a variant derived
 from one that names a recipe builds on that recipe too (`recipe = ""` drops it). A variant that
@@ -605,7 +617,7 @@ docs = ["platform/ps5/*.md"]                      # only in this variant's paylo
 
 **Where they ship.** The lists of `[tool.natpy]` go into the **umbrella** wheel: one copy per release, installed by
 anyone who depends on the library, whatever extras it selects. A variant's lists go into **that variant's payload**
-wheel only, for what is true of one target or flavor. The `[tool.natpy]` lists are therefore *not* merged into a
+wheel only, for what is true of one target or flavor (a variant with a `wheel-group` has none: §4.6). The `[tool.natpy]` lists are therefore *not* merged into a
 variant; a variant's own lists *append* along its `inherits` chain, root first. Neither key is a recipe key: a recipe
 that sets one is an error. In a project with no library (no umbrella) or in a variant that builds none (no payload),
 the keys are ignored with a warning. The `.natpylib` bundle never holds them, so a bundle stays what the build wrote.
@@ -650,7 +662,7 @@ differs from every other name by more than case. A variant starts from the
 `[tool.natpy]` table (its base recipe), so common settings are written once
 there. `inherits = "<other>"` starts from another variant first; the chain is
 single (a variant inherits from at most one other), is resolved root first, and
-a cycle is an error; `publish` and `ci-label` travel down the chain too (§4.6).
+a cycle is an error; `publish`, `wheel-group` and `ci-label` travel down the chain too (§4.6).
 The stdlib project declares its `{windows-gnu, windows-msvc, windows-clangcl, macos, xbox-one, xbox-series,
 xbox-one-msvc, xbox-series-msvc, ios-arm64, ios-simulator-arm64, web, linux-x86_64, linux-arm64}-{o0, o3-lto, os, os-lto}`
 variants (only `o0` and `os` for the unpublished MSVC templates, [library-bundles.md §4a](library-bundles.md)) this way:
@@ -921,7 +933,8 @@ For one variant, in order:
    A failed merge ends the run with the merge's exit code.
 5. **Pack** (`--emit wheel`): write the payload wheel into the wheel directory
    ([wheel-distribution.md §4.1](wheel-distribution.md#41-the-payload-wheel)), with the variant's
-   own `docs` and `assets` (§4.10). `--emit umbrella-wheel` needs no build and writes only the
+   own `docs` and `assets` (§4.10). A variant with a `wheel-group` (§4.6) runs steps 1 to 4 for every variant of its
+   group, in flavor order, and packs all their bundles. `--emit umbrella-wheel` needs no build and writes only the
    umbrella, with the `[tool.natpy]` ones and the readme.
 6. **Report** every file written: `natpy: wrote <path>` on stderr in human mode,
    one `{"type":"artifact","kind":"bundle|wheel|binary|shared","path":"..."}` object per
@@ -1058,7 +1071,7 @@ records: an ELF soname, an `@rpath/` install name.
 **Linkage** (`linkage`, `--linkage`) is how the variant builds and links NatPy
 libraries, the stdlib included ([shared-libraries.md](shared-libraries.md)):
 `"shared"` gives it the `-shared` flavor, so its payload wheel is
-`<dist>-<target>-<flavor>-shared`, and a binary variant gets the libraries
+`<dist>-<target>-<flavor>-shared` (`<dist>-<target>[-<group>]-shared` with a `wheel-group`), and a binary variant gets the libraries
 deployed beside it unless `deploy = false`. `emit = "shared"` is a shared
 library by definition. **`binary-ldflags`** are link options only a program
 takes -- an entry point, a subsystem -- added after the `ldflags` of a `binary`
