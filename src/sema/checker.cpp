@@ -16598,7 +16598,7 @@ private:
                 const ClassInterface* set_ci = tid.has_value() ? find_class_interface(*tid) : nullptr;
                 // A fixed tuple yields each of its slots, a `range` its ints; an empty tuple says as little as no
                 // argument, so the use site decides (retarget_iterable_constructor_call).
-                if (set_ci != nullptr && arg.type.has_value() && !arg.type->nullable &&
+                if (set_ci != nullptr && arg.type.has_value() && !arg.type->nullable && !arg.type->is_generator &&
                     (is_fixed_tuple_type(*arg.type) || is_range_type(*arg.type))) {
                     ResolvedType rt;
                     rt.id = *tid;
@@ -16612,10 +16612,12 @@ private:
                     return rt;
                 }
                 if (set_ci != nullptr && set_ci->type_params.size() == 1 && arg.type.has_value() &&
-                    !arg.type->id.args.empty()) {
+                    (!arg.type->id.args.empty() || element_type_of_iterable(arg.type).has_value())) {
                     ResolvedType rt;
                     rt.id = *tid;
-                    rt.id.args = {arg.type->id.args[0]};
+                    // `zip`/`enumerate` yield a tuple of their type arguments.
+                    std::optional<ResolvedType> elem = element_type_of_iterable(arg.type);
+                    rt.id.args = {elem.has_value() ? elem->id : arg.type->id.args[0]};
                     rt.category = set_ci->category;
                     inferred = rt;
                 }
