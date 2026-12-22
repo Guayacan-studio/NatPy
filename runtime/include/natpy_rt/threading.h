@@ -650,7 +650,8 @@ struct NatpyThread {
     std::atomic<bool> daemon{false};
     std::atomic<uint64_t> ident{0};
     std::atomic<int64_t> native{0};
-    // Signalled once `run()` returns, for a timed join.
+    // `done_cv` is signalled once `run()` returns, for a timed join. `done_m` also guards `th`, which `start()` sets
+    // and any number of joiners may reap.
     std::mutex done_m;
     std::condition_variable done_cv;
 
@@ -704,11 +705,27 @@ inline void natpy_rt_thread_finish(const std::shared_ptr<NatpyThreadExit>& exit)
     v.erase(std::remove(v.begin(), v.end(), exit), v.end());
 }
 
+// Whether the calling thread is the one `t` runs. An OS thread id is reused once its thread is gone, hence `done`.
+inline bool natpy_rt_thread_is_current(const NatpyThread& t) noexcept {
+    return !t.done.load(std::memory_order_acquire) && t.ident.load() == natpy_rt_thread_ident();
+}
+
 // Forgets a joined thread.
 inline void natpy_rt_thread_unregister(NatpyThread* t) noexcept {
     std::lock_guard<std::mutex> g(detail_threading::registry_mutex());
     auto& v = detail_threading::registry();
     v.erase(std::remove(v.begin(), v.end(), t->exit), v.end());
+}
+
+// Waits for a started thread, daemon or not, and forgets it. `exit` is what a daemon thread, detached by `start()`,
+// can still be waited through.
+inline void natpy_rt_thread_join(NatpyThread& t) {
+    t.exit->wait();
+    {
+        std::lock_guard<std::mutex> g(t.done_m);
+        if (t.th.joinable()) t.th.join();
+    }
+    natpy_rt_thread_unregister(&t);
 }
 
 namespace detail_threading {

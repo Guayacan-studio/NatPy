@@ -11,7 +11,9 @@
 from __future__ import annotations
 
 import threading
+import time
 from threading import Lock, RLock, Thread, Event, get_ident, active_count
+from natpy import __emit_cpp__
 from test_registry import ITestRegistry
 
 
@@ -260,6 +262,117 @@ def test_active_count_at_least_one() -> None:
     assert threading.active_count() >= 1
 
 
+# --- join and target lifetime ---------------------------------------------
+
+def test_join_waits_for_a_daemon() -> None:
+    done: list[int] = []
+
+    def slow() -> None:
+        time.sleep(0.05)
+        done.append(1)
+
+    t: Thread = Thread(target=slow, daemon=True)
+    t.start()
+    t.join()
+    assert done == [1]
+    assert not t.is_alive()
+    t.join()
+
+
+def test_timed_join_of_a_daemon() -> None:
+    gate: Event = Event()
+
+    def wait_gate() -> None:
+        gate.wait()
+
+    t: Thread = Thread(target=wait_gate, daemon=True)
+    t.start()
+    t.join(0.01)
+    assert t.is_alive()
+    gate.set()
+    t.join(30.0)
+    assert not t.is_alive()
+
+
+def _join_error(t: Thread, timeout: float | None) -> str:
+    try:
+        t.join(timeout)
+    except RuntimeError as e:
+        return str(e)
+    return ""
+
+
+def test_join_errors() -> None:
+    assert _join_error(Thread(target=lambda: None), None) == "cannot join thread before it is started"
+    assert _join_error(Thread(target=lambda: None, daemon=True), 0.1) == "cannot join thread before it is started"
+    box: list[Thread] = []
+    errors: list[str] = []
+
+    def join_self() -> None:
+        errors.append(_join_error(box[0], None))
+
+    box.append(Thread(target=join_self))
+    box[0].start()
+    box[0].join()
+    assert errors == ["cannot join current thread"]
+
+
+def test_several_threads_join_one() -> None:
+    gate: Event = Event()
+
+    def wait_gate() -> None:
+        gate.wait()
+
+    t: Thread = Thread(target=wait_gate)
+    t.start()
+
+    def join_it() -> None:
+        t.join()
+
+    joiners: list[Thread] = [Thread(target=join_it) for _ in range(4)]
+    for j in joiners:
+        j.start()
+    gate.set()
+    for j in joiners:
+        j.join()
+    assert not t.is_alive()
+
+
+_released: list[int] = []
+
+
+class Payload:
+    n: int
+
+    def __init__(self, n: int) -> None:
+        self.n = n
+
+    def __del__(self) -> None:
+        _released.append(self.n)
+
+    def work(self) -> None:
+        pass
+
+    def fail(self) -> None:
+        raise ValueError("ends the thread")
+
+
+def _run_payloads(kept: list[Thread]) -> None:
+    kept.append(Thread(target=Payload(1).work))
+    kept.append(Thread(target=Payload(2).fail))
+    for t in kept:
+        t.start()
+        t.join()
+
+
+def test_finished_thread_releases_its_target() -> None:
+    kept: list[Thread] = []
+    _run_payloads(kept)
+    __emit_cpp__("#if !defined(NATPY_RT_NO_GC)\n    for (int i = 0; i < 4; ++i) sgcl::collector::force_collect(true);\n#endif")
+    assert len(kept) == 2
+    assert sorted(_released) == [1, 2]
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_lock_acquire_release_locked, test_lock_acquire_release_locked.__name__)
     registry.add_test_method(test_lock_double_release_raises, test_lock_double_release_raises.__name__)
@@ -281,3 +394,8 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_is_alive_transitions, test_is_alive_transitions.__name__)
     registry.add_test_method(test_get_ident_differs_across_threads, test_get_ident_differs_across_threads.__name__)
     registry.add_test_method(test_active_count_at_least_one, test_active_count_at_least_one.__name__)
+    registry.add_test_method(test_join_waits_for_a_daemon, test_join_waits_for_a_daemon.__name__)
+    registry.add_test_method(test_timed_join_of_a_daemon, test_timed_join_of_a_daemon.__name__)
+    registry.add_test_method(test_join_errors, test_join_errors.__name__)
+    registry.add_test_method(test_several_threads_join_one, test_several_threads_join_one.__name__)
+    registry.add_test_method(test_finished_thread_releases_its_target, test_finished_thread_releases_its_target.__name__)
