@@ -39,7 +39,7 @@ configuration error, and so is a project with neither). The `visual-studio` tabl
 
 ```toml
 [tool.natpy.variants.xbox-series-debug]
-recipe = "natpy-stdlib:xbox-series"
+recipe = "xbox-series"            # a copy of the stdlib's recipe (project-config.md §11.3)
 optimize = 0
 debug = true
 visual-studio = { version = 2026, game-config = "MicrosoftGame.config", args = "--level 1",

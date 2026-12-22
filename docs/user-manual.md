@@ -110,8 +110,8 @@ natpy --variant android-arm64   # build that recipe
 (compiler, SDK environment, defines, flags) can be written once as a *recipe*
 and named by every variant that builds for that target, or taken from a library
 that publishes it: the stdlib publishes one per platform (`windows-gnu`,
-`macos`, `ios-arm64`, `ios-simulator-arm64`, `web`, `xbox-one`, `xbox-series`;
-the Xbox ones compile with Visual Studio's Clang and need no Visual Studio environment).
+`macos`, `ios-arm64`, `ios-simulator-arm64`, `web`). The consoles' recipes and stdlib are
+not published: see [project-config.md](04-compiler-internals/project-config.md), section 11.3.
 
 ```toml
 [tool.natpy.recipes.android-arm64]            # your own
@@ -122,8 +122,8 @@ cxx = "${NDK_BIN}/aarch64-linux-android24-clang++"
 recipe = "android-arm64"
 main = "game.main"
 
-[tool.natpy.variants.game-series]
-recipe = "natpy-stdlib:xbox-series"           # the stdlib's: the GXDK headers, defines and flags
+[tool.natpy.variants.game-ios]
+recipe = "natpy-stdlib:ios-arm64"             # the stdlib's: the SDK, the target and the flags
 main = "game.main"
 optimize = 3
 ```
@@ -133,8 +133,7 @@ the program (`main`, `sources`, ...) and the flavor (`optimize`, `lto`, ...) sta
 in your variant, which can still override anything the recipe sets. A published
 recipe is read from the virtual environment, so run `uv sync` first (`uv sync
 --group natpy` for the stdlib's), and it reads the SDK location from an
-environment variable you define: `GXDKLatest` for the Xbox recipes (the GDK
-installer sets it), `IOS_SDK` and `IOS_SIMULATOR_SDK` for the iOS ones (Xcode's
+environment variable you define: `IOS_SDK` and `IOS_SIMULATOR_SDK` for the iOS ones (Xcode's
 default paths when unset); the `web` recipe (the browser, through Emscripten) reads none
 and finds `em++` and `emar` on `PATH`. You may name the recipes of `natpy-stdlib` and of the
 libraries you list in `dependencies`; `natpy -v` prints which recipes a build
@@ -159,18 +158,16 @@ dependencies = ["mylib>=1.2"]
 ps5 = ["mylib[ps5]", "natpy-stdlib[ps5]"]    # what `uv sync --extra ps5` installs
 
 [dependency-groups]
-natpy = ["natpy==0.9.0"]                     # the compiler (Windows and macOS wheels)
+natpy = ["natpy-compiler==1.25.0"]           # the compiler (Windows and macOS wheels)
 
 [tool.uv]
 package = false
 
-[[tool.uv.index]]
+[[tool.uv.index]]                            # only for libraries of your own registry
 name = "myregistry"
 url = "https://forgejo.example.org/api/packages/my-org/pypi/simple"
 
-[tool.uv.sources]                            # NatPy packages come from the registry, never from PyPI
-natpy = { index = "myregistry" }
-natpy-stdlib = { index = "myregistry" }
+[tool.uv.sources]                            # natpy-compiler and natpy-stdlib come from PyPI
 mylib = { index = "myregistry" }
 ```
 

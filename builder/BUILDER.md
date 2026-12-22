@@ -37,20 +37,28 @@ compiled `.py` projects (that is `natpy`'s own driver, see
   toolchain, declares the `natpy_cpython_ast` and `natpy` object compiles,
   links `natpy`, declares the stdlib/test/package aliases, sets
   `env.Default(...)`.
+- `builder/fetch_support.py` -- `fetch_verified()`, the one way a file enters the
+  build from the network: it requires the SHA-256 pinned next to the URL,
+  deletes a file that has another one and stops the build, and checks a cached
+  archive again before each extraction. Standard library only; its self-test is
+  part of `python builder/wheel_support.py`.
 - `builder/cpython_ast_support.py` -- fetches/extracts the native AST
   bridge's pinned CPython 3.14.6 source tree into
   `~/.cache/natpy/cpython-3.14.6/`, idempotently. Skips if `Python/ast.c` is
   already present; `NATPY_CPYTHON_SOURCE_DIR` points at an already-extracted
   tree; `NATPY_SKIP_CPYTHON_FETCH=1` forces an offline failure instead of
-  reaching out to GitHub. Falls back to `curl` when the host Python's TLS
-  trust store cannot verify GitHub's certificate.
+  reaching out to python.org, whose release tarball is the source. Falls back to `curl` when the host
+  Python's TLS trust store cannot verify the certificate.
 - `builder/mingw_support.py` -- downloads/caches the project-hosted
   llvm-mingw archive (UCRT x86_64), extracts it under
   `~/.cache/natpy/llvm-mingw/`, and resolves CC/CXX/AR/RANLIB/LINK plus the
-  PATH overlay SCons needs. Only called for `ToolchainKind.MINGW`.
+  PATH overlay SCons needs. Only called for `ToolchainKind.MINGW`. A mirror
+  (`NATPY_LLVM_MINGW_URL`) must serve the pinned bytes; `NATPY_LLVM_MINGW_SHA256` names the digest of a
+  deliberately different archive.
 - `builder/emscripten_support.py` -- provides the Emscripten SDK that builds the
   stdlib's browser payloads (`web-wasm32`): the one `EMSDK` names, or emsdk at a
-  pinned version installed once under `~/.cache/natpy/emsdk/`, plus the PATH
+  pinned version installed once under `~/.cache/natpy/emsdk/` (the emsdk archive and the compiler, Node and Python
+  packages it installs are all pinned by digest, and an unpinned download fails the build), plus the PATH
   overlay and the Node a child process needs. Only called when a leg builds a
   variant of a `wheel_support.EMSCRIPTEN_TARGETS` target or runs `scons web_smoke`.
 - `builder/stdlib_support.py` -- the stdlib bundle build (see below).
@@ -60,7 +68,7 @@ compiled `.py` projects (that is `natpy`'s own driver, see
   standard-library Python only (no SCons import), so it also runs as a script:
   the `git describe` -> PEP 440 mapping, the deterministic wheel writer, the
   Mach-O minimum-OS reader behind the macOS platform tag, the `check-release`
-  gate of the Jenkinsfile and its self-test (see "Wheels").
+  gate of the release workflow and its self-test (see "Wheels").
 - `builder/BUILDER.md` -- this file.
 
 `env.Decider("content")` is applied to the whole build. `.sconsign.dblite`
@@ -124,7 +132,7 @@ flavor the tree holds: `local_debug` and `testing` -> `o0`, `retail` ->
 | `mode=` | Optimization | LTO | Debug info | Used by |
 |---|---|---|---|---|
 | `local_debug` (default) | none (`-O0`/`/Od`) | no | yes (`-g`/`/Z7`) | local edit/compile/debug cycles |
-| `testing` | none (`-O0`/`/Od`) | no | no | CI Build/Test stages (see Jenkinsfile) |
+| `testing` | none (`-O0`/`/Od`) | no | no | CI builds and tests (`.github/workflows/ci.yml`) |
 | `retail` | full (`-O3`/`/O2`) | yes (`-flto`/`/GL`+`/LTCG`) | no | `scons package` |
 
 `testing` is deliberately unoptimized: CI only needs correctness, and `-O3`
@@ -170,7 +178,7 @@ inside the bundle's slot and is linked through the manifest's `link` list.
 (`-O 0 --no-line-directives`) -> `o0`; `retail` (`-O 3 -flto`) -> `o3-lto`.
 The flavor id is derived from the flags by `flavor_id()`
 (`src/driver/flavor.{h,cpp}`; `-g` is not part of it). The `os`/`os-lto` flavors (`-O s`) are
-published for every published target, the Xbox consoles included, by the `stdlib_wheels` variants; any other flavor
+published for every published target by the `stdlib_wheels` variants; any other flavor
 (`-fsanitize=address`, ...) is produced by invoking
 `natpy --emit library` directly with those flags and `-o` pointing at a
 bundles directory; it is not an SCons target. A consumer whose flags derive a
@@ -333,9 +341,8 @@ bridge's `SOABI` define uses the same convention
 
 `toolchain=<clang|mingw|msvc>` wins over `default_toolchain()`'s
 platform-based pick. A plain `target_platform=windows-desktop` build resolves
-to mingw; MSVC is only used when `toolchain=msvc` is passed. The Jenkinsfile
-selects the toolchain explicitly for every leg (`toolchain=mingw|clang`, plus `backend=clang-cl` on the clang-cl
-leg); no leg builds with MSVC.
+to mingw; MSVC is only used when `toolchain=msvc` is passed. The workflows
+select the toolchain explicitly (`toolchain=mingw|clang`); no CI job builds with MSVC or clang-cl.
 
 Windows builds link `pathcch`/`bcrypt` and swap `dynload_shlib.c` for
 `dynload_win.c` (plus `PC/invalid_parameter_handler.c`), for both Windows
@@ -431,10 +438,8 @@ own `mingw_support.resolve_llvm_mingw_bin_dir()`, and `zip_stage_dir()`).
 
 ### macOS codesigning, notarization and universal builds
 
-Signing is driven by environment variables, matching the Jenkins credential
-bindings of the `Package` stage of the `MacOS` leg (the credentials are bound
-there and nowhere else, so a change-request build never sees them and never
-signs or notarizes: `scons package` is an opt-in alias that only a tag runs):
+Signing is driven by environment variables. No CI job sets them, so what CI packages is unsigned; a maintainer
+who holds the Developer ID sets them for a local `scons package`:
 
 - `SIGNING_IDENTITY` (a `Developer ID Application: ...` identity) signs the
   bundle with the hardened runtime (`codesign --deep --options runtime`).
@@ -471,7 +476,7 @@ signs or notarizes: `scons package` is an opt-in alias that only a tag runs):
 ### Version string
 
 `resolve_version()` in `packaging_support.py`: an explicit `version=`
-argument wins (the Jenkinsfile feeds `env.TAG_NAME`); otherwise
+argument wins (the release workflow passes the tag); otherwise
 `git describe --tags --always --dirty`; finally the literal `"dev"` when git
 is unavailable, so `scons package` still works from a throwaway or shallow
 checkout. This names the zip and the dmg only; the wheels take their version
@@ -479,13 +484,13 @@ from the `NATPY_VERSION` stamped into the binary (see "Wheels").
 
 ### Wheels
 
-A tagged release also ships as Python wheels on the Forgejo PyPI registry
+A tagged release ships as Python wheels on PyPI
 (`docs/04-compiler-internals/packaging.md` section 5; layouts in
 `docs/04-compiler-internals/wheel-distribution.md`). Three SCons commands
 produce them, all under `dist/`:
 
 - **`scons package wheel=1`** also writes the compiler wheel
-  `dist/natpy-<V>-py3-none-<platform>.whl` next to the zip or the dmg.
+  `dist/natpy_compiler-<V>-py3-none-<platform>.whl` next to the zip or the dmg.
   `packaging_support.build_compiler_wheel()` stages the tree of the zip
   (`stage_package_contents()`, into `build/scons/<cache_key>/wheel-stage/`)
   and `wheel_support.build_compiler_wheel()` packs it: `bin/` becomes
@@ -507,16 +512,14 @@ produce them, all under `dist/`:
     is found. The zip ships only `libc++.dll` and `libunwind.dll`.
   - The wheel requires `natpy-stdlib==V` and provides one extra per target the
     stdlib publishes, read from `natpy --project runtime/python/natpy_stdlib
-    --list-variants` (so `natpy[ps5]` brings `natpy-stdlib[ps5]`).
+    --list-variants` (so `natpy-compiler[ios-arm64]` brings `natpy-stdlib[ios-arm64]`).
 - **`scons stdlib_wheels`** builds the stdlib's payload wheels. The stdlib is a
   NatPy library project of its own, `runtime/python/natpy_stdlib/pyproject.toml`
   (`{windows-gnu, windows-clangcl, windows-msvc, macos, ios-arm64, ios-simulator-arm64, web, xbox-one, xbox-series, xbox-one-msvc, xbox-series-msvc, linux-x86_64, linux-arm64}-{o0, o3-lto, os, os-lto}`
-  variants, only `o0` and `os` for the MSVC ones, plus `publish = false` console and Android templates; the MSVC,
-  `windows-clangcl` and Linux variants are `publish = false` too). For each published variant whose
-  `target` is this toolchain's host triple (`windows-x86_64-gnu`, `macos-universal`) -- and, with
-  `backend=clang-cl`, only the `xbox-one` and `xbox-series` payloads, compiled by Visual Studio's Clang against the
-  GXDK headers (`GXDKLatest`; `wheel_support.STDLIB_LEG_ALIASES`), so that agent needs the GDK and Visual Studio's
-  Clang component, and on macOS the `ios-arm64` and
+  variants, only `o0` and `os` for the MSVC ones, plus PlayStation and Android templates; the console, MSVC,
+  `windows-clangcl`, Linux and Android ones are `publish = false`). For each published variant whose
+  `target` is this toolchain's host triple (`windows-x86_64-gnu`, `macos-universal`) -- and, besides
+  (`wheel_support.STDLIB_LEG_ALIASES`), on macOS the `ios-arm64` and
   `ios-simulator-arm64` payloads, compiled by the same Apple Clang against the Xcode SDKs, and on LLVM-mingw the
   `web-wasm32` ones -- it runs the `natpy` this build produced:
 
@@ -525,15 +528,15 @@ produce them, all under `dist/`:
         -o dist/natpy-stdlib --cxx <scons CXX> --ar <scons AR>
   ```
 
-  with `env["ENV"]` as the process environment. A `backend=clang-cl` build passes neither `--cxx` nor `--ar`:
-  its recipes say `windows-toolchain = "clang-cl"`, which natpy autodetects. The variants come from `--list-variants`, so the
-  graph needs no knowledge of them. The result is
+  with `env["ENV"]` as the process environment. The variants come from `--list-variants`, so the graph needs no
+  knowledge of them. `stdlib_variants=<patterns>` (comma-separated fnmatch patterns) narrows them; a pattern that
+  matches none fails the build. The result is
   `natpy_stdlib_<target>_<flavor>-<V>-py3-none-any.whl` per variant.
   A browser variant (`wheel_support.EMSCRIPTEN_TARGETS`) is the exception to that command line: it gets neither
   `--cxx` nor `--ar`, because its recipe names `em++` and `emar`, and its environment has the Emscripten SDK on
   `PATH`. `emscripten_support.py` provides the SDK the way `mingw_support.py` provides llvm-mingw: the one `EMSDK`
-  names when it is set, otherwise emsdk `EMSDK_VERSION` downloaded (`NATPY_EMSDK_URL` overrides the archive),
-  installed and activated once under `~/.cache/natpy/emsdk/`.
+  names when it is set, otherwise emsdk `EMSDK_VERSION` downloaded (`NATPY_EMSDK_URL` overrides the archive,
+  `NATPY_EMSDK_SHA256` its digest), installed and activated once under `~/.cache/natpy/emsdk/`.
 - **`scons web_smoke`** builds the `web-o0` payload, compiles `tests/web/smoke.py` against it with the settings of
   the stdlib's `web` recipe and runs the program under the SDK's Node; it fails unless the program ends with its
   sentinel line. It is the only check that executes WebAssembly (the fixture battery runs host binaries).
@@ -552,7 +555,7 @@ Locally:
 ```sh
 scons package wheel=1 stdlib_wheels stdlib_umbrella_wheel mode=retail
 uv venv t
-uv pip install --python t --no-index --find-links dist --find-links dist/natpy-stdlib natpy
+uv pip install --python t --no-index --find-links dist --find-links dist/natpy-stdlib natpy-compiler
 ```
 
 To use these wheels in another project without a release, `tools/local_wheels.py` builds and installs them
@@ -566,142 +569,79 @@ the recipe it names) and the recipes it publishes as read from its
 `natpy --list-variants` reports (exit 1 on a difference; the build itself takes
 its variants and extras from natpy, so this is the independent check);
 `check-release <tag> --compiler <glob> --umbrella <glob> --published <glob>` is
-the gate of "Publishing the wheels".
+the gate of "Release" below.
 
-## Jenkinsfile / CI
+## CI and releases
 
-NatPy's CI pipeline invokes this SCons build. Its `Jenkinsfile` is maintained
-outside this public repository; this section documents what it runs, so another
-CI system can reproduce it.
+GitHub Actions runs everything on hosted runners. Every action is pinned by commit
+(`.github/dependabot.yml` proposes updates), SCons is installed with `--require-hashes`
+(`.github/requirements-build.txt`), and `.github/actions/setup` prepares both. The build fetches its own
+toolchains and submodules (`mingw_support.py`, `emscripten_support.py`, `cpython_ast_support.py`,
+`submodule_support.py`), each download checked against its pinned SHA-256.
 
-### Triggers
+Nothing for a console is built or published: the Xbox variants and recipes of the stdlib project are
+`publish = false`, `check-release` refuses a console payload, extra or recipe even if one appears, and no runner
+has a console SDK.
 
-- **PR** (`changeRequest target: 'main'`): on the LLVM-mingw and macOS legs,
-  build (`scons ...`), then test (`scons test ...`, the `test_harness` +
-  `test_cpp` alias: the fixture battery, the programs it builds once more
-  against the shared stdlib (`--shared-subset`), the end-to-end scripts and the
-  C++ unit tests). No stage passes `-j`: SCons runs as many jobs as the agent's
-  CPUs and available memory hold, and the harness schedules its jobs over both
-  (`docs/04-compiler-internals/testing.md` section 9). The test stage empties
-  its harness work directory (`test-work`) before it runs and after it passes:
-  stale fixture directories would otherwise grow a workspace by tens of GB.
-  What carries over between runs is the agent's compile cache
-  (`~/.cache/natpy/compile-cache`, or `NATPY_COMPILE_CACHE`;
-  `docs/04-compiler-internals/pipeline.md` section 7b), keyed by content, so a
-  run recompiles only what changed. Each leg also builds, never runs, the
-  `o0` stdlib payloads of the targets no fixture runs on, with the wheels
-  thrown away (`scons stdlib_wheels stdlib_variants=...`; `stdlib_variants` is
-  a comma-separated list of fnmatch patterns over the variant names, and one
-  matching no variant fails the build): the macOS leg `ios-*-o0` (device and
-  simulator); the LLVM-mingw leg `web-o0` (the browser, with the Emscripten
-  SDK the build fetches) and `xbox-series-o0,xbox-one-o0`, compiled by
-  clang-cl through the `backend=clang-cl` tree, which shares natpy's objects
-  with the leg's own tree, so natpy is only linked there, never compiled
-  again. The clang-cl leg runs only on a tag. No packaging. Jenkins builds a
-  change request merged with `main`, so the build and test of the merged result
-  is what `main` would get: the `main`/`master` branch runs neither again. The
-  whole battery against the shared stdlib (`scons test_shared`) and `scons
-  web_smoke` (a browser program run under Node) are left to a run by hand;
-  every other stdlib flavor of those targets to the tag build, which builds
-  them all.
-- **Tag** (`tag 'v*'`): package only; there is no build or test stage. A tag is
-  expected to be cut from a commit that already went through a green PR run,
-  which the pipeline does not re-verify at tag time. Each leg's `Package` stage
-  builds `natpy` in retail mode itself (the LLVM-mingw one, with the browser's
-  stdlib wheels besides its own; the clang-cl one, with the Xbox stdlib wheels;
-  the macOS one, with the iOS ones). A final stage
-  publishes the wheels (see "Publishing the wheels").
+### `ci.yml`: every pull request and every push to `main`
 
-### Bootstrap
+A read-only token and no secret, so a pull request from a fork runs the same jobs.
 
-SCons manages the llvm-mingw toolchain (`mingw_support.py`), the Emscripten SDK
-of the browser payloads (`emscripten_support.py`), the CPython
-AST bridge source (`cpython_ast_support.py`) and the two git submodules it
-compiles against (`submodule_support.py`) itself, so the pipeline has no
-bootstrap step for any of them -- a tag build, which runs only the `Package`
-stages, relies on that. `third_party/sgcl` and `third_party/tomlplusplus` are
-real dependencies: header-only `CPPPATH` entries, sgcl's for the GC-backend
-stdlib build and `natpy_runtime_tests_gc`, toml++'s for `natpy` itself (it
-reads `pyproject.toml`) and the tests that compile `src/project/pyproject.cpp`.
-`ensure_submodules` checks a sentinel header of each and runs `git submodule
-update --init -- <path>` for one that is missing (a stat per
-submodule otherwise); `NATPY_SKIP_SUBMODULE_UPDATE=1` turns that into an error
-naming the submodule, for an offline machine. The Jenkinsfile's own
-`git submodule update` in `prepare_workspace` is therefore redundant and kept
-only as a cheap early step of the `Build` stages.
-Building the Xbox payloads (the LLVM-mingw leg of a change request, the clang-cl leg of a tag) needs no Visual Studio
-environment: natpy finds Visual Studio's Clang, the MSVC STL and the Windows SDK itself; a `windows11` agent has them
-and the GDK. Its Visual Studio version is the oldest a console team can consume the Xbox wheels with
-(`docs/04-compiler-internals/wheel-distribution.md` section 9).
+- **Self-tests and oracle** (Ubuntu): `python builder/wheel_support.py`, `python tools/local_wheels.py --self-test`,
+  and the fixtures under CPython alone (`run_tests.py --oracle-only`). The other jobs wait for it.
+- **Test** on Windows x64 (LLVM-mingw), macOS arm64 (Apple Clang) and Linux x64 (Clang 19; reported, not gating):
+  `scons mode=testing`, then `scons test mode=testing` (the fixture battery on both backends, the programs once more
+  against the shared stdlib, the end-to-end scripts and the C++ unit tests).
+- **Cross targets**, after the tests: Windows runs `scons web_smoke` (the browser payload, and a program run under
+  Node); macOS compiles the `ios-*-o0` stdlib payloads and runs nothing.
 
-### `CLEAN_BUILD` parameter
+The only cache is the LLVM-mingw archive, whose digest is checked again on every run. The compile cache is not
+kept between runs.
 
-Wipes `build/scons`, the root of every `<cache_key>` subdirectory
-(`builder/model.py`'s `build_plan_for_request()`), and `build/natpy-stdlib`,
-where the stdlib wheels' project-mode builds keep their per-variant trees. The
-whole tree is wiped rather than one subdirectory because one Windows leg uses
-two: its own and the `-clangcl` one of the Xbox payloads, which keeps natpy's
-objects in the first (`compiler_key()`).
+### `release.yml`: a tag `v<major>.<minor>.<patch>[a|b|rc<n>]`
 
-### Test and package stages
+1. **Check the tag**: a public version, on `main`. The tests of `ci.yml` run in parallel with the builds.
+2. **Build** in `mode=retail version=<tag>`, restoring no cache:
 
-`scons test <args>` runs both kinds of test per platform. `--natpy`,
-`--cxx` and `--windows-toolchain msvc` are resolved inside `scons_main.py`
-(the harness step reads the same `cxx` the build's `Environment` resolved),
-so the Jenkinsfile passes none of them.
+   | Job | `scons` targets |
+   |---|---|
+   | `compiler-windows` | `package wheel=1 stdlib_umbrella_wheel` |
+   | `stdlib-windows`, `stdlib-web` | `stdlib_wheels` with `stdlib_variants=windows-gnu-*`, `web-*` |
+   | `compiler-macos` | `package wheel=1 universal=1` |
+   | `stdlib-macos`, `stdlib-ios`, `stdlib-ios-simulator` | `stdlib_wheels` with `stdlib_variants=macos-*`, `ios-arm64-*`, `ios-simulator-arm64-*` |
 
-`scons package` receives `env.TAG_NAME` as `version=`. The Forgejo
-`publish_package()` upload globs the output names listed under "Packaging"
-(`.zip` for Windows, `.dmg` for macOS). The Apple signing environment
-variables and the `security unlock-keychain` step are bound on the macOS
-agent.
+3. **Check the release**: `python builder/wheel_support.py check-release <tag>` fails unless every wheel's version, in
+   its file name and METADATA, is the tag's PEP 440 version; each compiler wheel requires `natpy-stdlib==V` and
+   provides exactly the umbrella's extras; every payload the umbrella requires was built; the umbrella carries the
+   recipe file of this release and lists exactly the published recipes; and nothing is for a console. The job then
+   checks PyPI's 100 MB file limit and signs a build provenance attestation for the files.
+4. **Install and run**: `tools/check_installed_wheels.py` installs the wheels offline with uv on clean Windows x64,
+   macOS arm64 and macOS x86_64 machines, and builds and runs a program with every flavor, static and shared.
+5. **Publish** from the environment `pypi`, once tests and installs pass: the payloads, then `natpy-stdlib`, then
+   `natpy-compiler`, because each requires the one before. A re-run skips the files PyPI already holds.
+6. **GitHub release** with the compiler wheels, the Windows zip and `SHA256SUMS`. The macOS `.dmg` is left out: it is
+   neither signed nor notarized there, and Gatekeeper would refuse it.
 
-### Publishing the wheels
+Starting the workflow by hand with a version rehearses steps 1 to 4 and publishes nothing.
 
-On a tag the legs also build and publish the wheels of "Wheels". Each leg
-wipes `dist/` first, so a reused workspace never contributes the wheels of an
-older tag, and then runs:
+### Setting up PyPI
 
-| Leg | Command (after `target_platform=... toolchain=... mode=retail`) | Publishes from its agent | Stashes for the last stage |
-|---|---|---|---|
-| Windows (LLVM-mingw) | `scons package wheel=1 stdlib_wheels stdlib_umbrella_wheel` | the `windows-gnu` payloads | the compiler wheel, the umbrella, the list of payloads it published |
-| Windows (clang-cl) | `scons stdlib_wheels backend=clang-cl` (no `package`) | the `xbox-one` and `xbox-series` payloads | the list of payloads it published |
-| macOS | `scons package wheel=1 stdlib_wheels` (`universal=1`) | the `macos` payloads | the compiler wheel, the list of payloads it published |
+The wheels are 38 PyPI projects: `natpy-compiler`, `natpy-stdlib` and one payload project per target, flavor and
+linkage.
 
-Payloads are hundreds of megabytes, so each leg runs `uv publish
---publish-url https://forgejo.example.org/api/packages/my-org/pypi
---check-url https://forgejo.example.org/api/packages/my-org/pypi/simple
-dist/natpy-stdlib/natpy_stdlib_*.whl` itself, with the
-registry's service-account credential bound as
-`UV_PUBLISH_USERNAME`/`UV_PUBLISH_PASSWORD`; only the small wheels travel
-through the controller as stashes. `--check-url` makes `uv publish` skip a file
-the registry already holds, so re-running a tag build is safe (a rebuilt wheel
-has different bytes, which the registry refuses under an existing file name:
-see `docs/04-compiler-internals/wheel-distribution.md` section 8). The glob
-`natpy_stdlib_*` matches the payloads and not the umbrella, whose name has a
-hyphen after `natpy_stdlib`.
+1. In the repository's settings, create the environment `pypi` with a required reviewer, limited to tags `v*`. Each of the three publishing jobs
+   asks for the approval.
+2. For the first release, store an account-wide PyPI token there as the secret `PYPI_API_TOKEN`. A pending trusted
+   publisher cannot replace it: PyPI accepts one pending publisher per repository, workflow and environment, and there
+   are 38 projects to create. PyPI also limits how many projects an account creates per hour (20 at the time of
+   writing), so the payload job stops with a rate-limit error; run the failed job again an hour later and it goes on
+   where it stopped.
+3. Afterwards, add a trusted publisher (`release.yml`, environment `pypi`) to each project and delete the token: with no
+   token the publishing action authenticates by OIDC and uploads attestations.
 
-The final `Publish wheels` stage (agent `windows11`, tags only) unstashes the
-three stashes and runs `python builder/wheel_support.py check-release <tag>`.
-The gate fails the build unless every wheel's version, in its file name and its
-METADATA, is the PEP 440 version of the tag (a leading `v` removed) and public,
-every compiler wheel requires `natpy-stdlib==<that version>` and provides
-exactly the extras the umbrella provides (Python writes the one and natpy the
-other, so the targets must agree), and every payload the umbrella requires was
-published by some leg (it is listed in a leg's published-payloads file), and the
-umbrella carries `lib/natpy/recipes/natpy-stdlib.toml` for this release (written by
-this version of natpy) while its marker lists exactly the recipes the stdlib project
-publishes. Only then does it `uv publish` the `natpy-stdlib`
-umbrella and, last, the compiler wheels: each requires `natpy-stdlib==V`, and no
-consumer can resolve an umbrella whose payloads are missing. A published stdlib
-variant that no leg builds -- a non-host target with `publish = true` -- makes
-the gate fail instead of shipping an umbrella that points at a missing payload.
-
-The generic pipeline for other NatPy projects
-(`docs/04-compiler-internals/wheel-distribution.md` section 10, maintained
-outside this repository) reads the build
-matrix from `natpy --list-variants` and publishes the same way (payloads from
-their agents, the umbrella last).
+The generic pipeline for other NatPy projects (`docs/04-compiler-internals/wheel-distribution.md` section 10,
+maintained outside this repository) reads the build matrix from `natpy --list-variants` and publishes the same way:
+payloads first, the umbrella last.
 
 ## Verification status
 
@@ -736,18 +676,17 @@ Not verified:
 
 - `scons package wheel=1 stdlib_wheels stdlib_umbrella_wheel` in
   `mode=retail`, the macOS platform tag on a real fat executable, and
-  `uv publish --check-url` against the live Forgejo registry. The same
+  `uv publish --check-url` against a live registry. The same
   pipeline is verified in `mode=testing` on Windows LLVM-mingw (including the
   `o3-lto` stdlib variant): its compiler wheel, installed with uv into a venv
   together with the stdlib payloads, builds a program outside the repository
   without `NATPY_PREFIX`, and `uv publish` was exercised only against a local
-  registry; the live publishing flow is first exercised by a tagged Jenkins
-  build.
+  registry; the live publishing flow is first exercised by the first tag.
 - `mode=local_debug` and `mode=retail` on MSVC (`/Z7`+`/DEBUG`, `/O2`+`/GL`+
   `/LTCG`), and whether the `mode=retail` Windows zip runs standalone.
 - Linux in CI: on Linux arm64 in a container (Debian, clang 19, libstdc++, GNU ld) the fixture battery
-  passes against both stdlib linkages, with `test_cpp` and every end-to-end script, but no Jenkins leg
-  runs Linux, and `package` defines no Linux format.
+  passes against both stdlib linkages, with `test_cpp` and every end-to-end script; the x86_64 CI job is
+  informative until it has a record, and `package` defines no Linux format.
 - The signed/notarized macOS path (needs a Developer ID certificate and a
-  notary API key; first exercised by a tagged Jenkins release build), and a
+  notary API key; no CI job has them), and a
   clean (non-dirty) resolved version against a real tagged checkout.

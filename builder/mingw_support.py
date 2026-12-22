@@ -3,15 +3,12 @@ from __future__ import annotations
 import logging
 import os
 import shutil
-import subprocess
-import urllib.error
 import urllib.parse
-import urllib.request
 import zipfile
 from pathlib import Path
 from typing import Final
 
-from builder.model import run_cmd
+from builder import fetch_support
 
 """Acquisition and resolution helpers for the cached llvm-mingw toolchain used
 by NatPy's Windows target build (see builder/BUILDER.md). A `mingw`-toolchain
@@ -27,7 +24,9 @@ resolved toolchain is ToolchainKind.MINGW, so a macOS/Linux host build never
 touches it.
 
 The default archive is upstream llvm-mingw's pinned GitHub release;
-`NATPY_LLVM_MINGW_URL` points the build at a mirror instead.
+`NATPY_LLVM_MINGW_URL` points the build at a mirror instead. Its SHA-256 is pinned
+here (builder/fetch_support.py); `NATPY_LLVM_MINGW_SHA256` names another one for an
+archive that is deliberately not the pinned release.
 """
 
 LLVM_MINGW_ARCHIVE_URL_ENV: Final = "NATPY_LLVM_MINGW_URL"
@@ -35,6 +34,9 @@ LLVM_MINGW_DEFAULT_URL: Final = (
     "https://github.com/mstorsjo/llvm-mingw/releases/download/20260407/"
     "llvm-mingw-20260407-ucrt-x86_64.zip"
 )
+LLVM_MINGW_SHA256_ENV: Final = "NATPY_LLVM_MINGW_SHA256"
+# The digest GitHub publishes for the release asset.
+LLVM_MINGW_SHA256: Final = "3fc6e54b5f1102089d4d37095ba49f7b24e22290da78178b514a86b3126c6d9e"
 LLVM_MINGW_TRIPLE: Final = "x86_64-w64-mingw32"
 LLVM_MINGW_RUNTIME_DLLS: Final = (
     "libc++.dll",
@@ -70,21 +72,6 @@ def expected_llvm_mingw_root(cache_root: Path | None = None) -> Path:
     return resolved_cache_root / "extracted" / _archive_stem(_archive_url())
 
 
-def _download(url: str, destination: Path) -> None:
-    """Download one URL to disk, falling back to curl for hosts whose Python
-    build lacks a working CA bundle (curl ships preinstalled on Windows 11,
-    which is where this path matters)."""
-    try:
-        urllib.request.urlretrieve(url, destination)
-    except urllib.error.URLError as exc:
-        logging.warning("natpy mingw: python download of %s failed (%s); retrying with curl", url, exc)
-        curl = shutil.which("curl") or shutil.which("curl.exe")
-        if curl is None:
-            raise RuntimeError(f"natpy mingw: failed to download {url}: {exc}, and no curl on PATH to retry") from exc
-
-        run_cmd([curl, "-fL", "-o", str(destination), url], check=True)
-
-
 def _find_bin_dir(install_dir: Path) -> Path | None:
     """Locate the extracted toolchain's bin/ directory, whatever depth the
     archive's own top-level folder puts it at."""
@@ -96,32 +83,22 @@ def _find_bin_dir(install_dir: Path) -> Path | None:
 
 def prepare_llvm_mingw_toolchain(cache_root: Path | None = None) -> Path:
     """Download and extract the llvm-mingw toolchain once, then reuse it for
-    every subsequent mingw build. Idempotent: a `.complete` marker next to the
-    extracted tree short-circuits the download+extract on every call after the
-    first (same idea as cpython_ast_support.ensure_cpython_source's
-    already-present fast path)."""
+    every subsequent mingw build. Idempotent: a `.complete` marker in the
+    extracted tree, holding the archive's SHA-256, short-circuits every call
+    after the first; a tree without that digest was not verified and is
+    extracted again."""
     resolved_cache_root = cache_root or resolve_llvm_mingw_cache_root()
     url = _archive_url()
+    sha256 = fetch_support.pinned_sha256(LLVM_MINGW_SHA256, LLVM_MINGW_SHA256_ENV)
     archive_name = Path(urllib.parse.urlparse(url).path).name
     install_dir = resolved_cache_root / "extracted" / _archive_stem(url)
     marker_path = install_dir / ".complete"
 
-    if marker_path.exists():
+    if marker_path.is_file() and marker_path.read_text(encoding="utf-8").strip() == sha256:
         logging.info("natpy mingw: %s already present, skipping fetch", install_dir)
         return install_dir
 
-    downloads_dir = resolved_cache_root / "downloads"
-    downloads_dir.mkdir(parents=True, exist_ok=True)
-    archive_path = downloads_dir / archive_name
-
-    if not archive_path.exists() or not zipfile.is_zipfile(archive_path):
-        logging.info("natpy mingw: downloading %s", url)
-        tmp_path = archive_path.with_suffix(archive_path.suffix + ".part")
-        _download(url, tmp_path)
-        tmp_path.rename(archive_path)
-
-    if not zipfile.is_zipfile(archive_path):
-        raise RuntimeError(f"natpy mingw: downloaded payload at {archive_path} is not a valid zip archive")
+    archive_path = fetch_support.fetch_verified(url, resolved_cache_root / "downloads" / archive_name, sha256)
 
     logging.info("natpy mingw: extracting %s", archive_path)
     shutil.rmtree(install_dir, ignore_errors=True)
@@ -134,7 +111,7 @@ def prepare_llvm_mingw_toolchain(cache_root: Path | None = None) -> Path:
             f"natpy mingw: extraction incomplete; no {LLVM_MINGW_TRIPLE}-clang++ found under {install_dir}"
         )
 
-    marker_path.touch()
+    marker_path.write_text(sha256 + "\n", encoding="utf-8")
     logging.info("natpy mingw: ready at %s", install_dir)
     return install_dir
 

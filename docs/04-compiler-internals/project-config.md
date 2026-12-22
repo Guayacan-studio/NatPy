@@ -548,8 +548,8 @@ distribution); with a distribution it names a recipe that distribution published
 and the distribution is compared by its PEP 503 normalization. A reference is
 never interpolated, because the recipe decides the `target` and the target is
 known before any variable is read. The extras of a distribution select payloads,
-not recipes, so `natpy-stdlib[xbox-one]:xbox-one` is refused with the spelling that
-works (`natpy-stdlib:xbox-one`). A project may name only `natpy-stdlib`, which every
+not recipes, so `natpy-stdlib[ios-arm64]:ios-arm64` is refused with the spelling that
+works (`natpy-stdlib:ios-arm64`). A project may name only `natpy-stdlib`, which every
 NatPy build can reach, or a distribution it declares in `[project].dependencies`,
 `[project.optional-dependencies]` or `[dependency-groups]`; its own distribution is
 written without the prefix.
@@ -1231,7 +1231,7 @@ while the matrix is built.
 | `variants[].dist`, `.wheel` | The payload distribution and wheel file name ([wheel-distribution.md §3](wheel-distribution.md#3-names-and-versions)); `""` for a variant that is not a library. |
 | `variants[].output` | The `output` path with `/` separators, relative to the project root (absolute when it lies on another drive). |
 | `variants[].flavor_extra` | The flavor extra that selects this variant's payload (`ps5-o3-lto`); `""` for a variant that is not a library. |
-| `variants[].recipe` | The recipe the variant builds on, as written but with the distribution normalized (`"natpy-stdlib:xbox-one"`), `""` for none. Additive. |
+| `variants[].recipe` | The recipe the variant builds on, as written but with the distribution normalized (`"natpy-stdlib:ios-arm64"`), `""` for none. Additive. |
 | `variants[].recipes` | The recipe chain that was merged, root first: `[{"dist","name","version"}]`; `dist` and `version` are `""` for the project's own recipes. Additive. |
 | `variants[].uv_sync_args` | `["--extra", "<extra>-<flavor>"]` when that is a key of `[project.optional-dependencies]`, else `["--extra", "<extra>"]` when the target's extra is, otherwise `[]`: the arguments that install this variant's dependencies for its target (and flavor). |
 
@@ -1286,7 +1286,7 @@ the `--lib-flavor` that names the library (or all of them), or, for the stdlib,
 at o0, o3-lto, but not os`); this is what a missing flavor extra on the umbrella
 (wheel-distribution.md §4.2, "The dependency rule") turns into.
 
-The same check covers the stdlib as `natpy-stdlib`, with the hint `natpy[<extra>]`
+The same check covers the stdlib as `natpy-stdlib`, with the hint `natpy-compiler[<extra>]`
 since the compiler's per-target extras pull `natpy-stdlib[<extra>]`
 ([wheel-distribution.md §9](wheel-distribution.md#9-natpy-itself-as-wheels)). It
 applies only when the environment holds the `natpy-stdlib` marker, the variant
@@ -1358,7 +1358,7 @@ pyproject.toml:12:1: error: unknown key 'optmize' in [tool.natpy.variants.ps5] (
 An error inside a recipe file another distribution published points at the file,
 `<venv>/lib/natpy/recipes/<dist>.toml:12:5` (the JSON diagnostic's `file`), and is
 followed by a note at the `recipe` value of the project that brought the recipe
-in (`the recipe 'natpy-stdlib:xbox-one' is inherited by variant 'game'`). An
+in (`the recipe 'mylib:xbox-one' is inherited by variant 'game'`). An
 undefined variable in a recipe — `${GXDKLatest}` on a machine without the GDK — is
 a configuration error (exit 2) found when the variant is resolved, before any child
 starts. A recipe that cannot be read at all is an installation problem (exit 1,
@@ -1463,11 +1463,16 @@ ldflags = ["/LIBPATH:${GDK_ROOT}/lib/x64"]
 `${GDK_ENV_SCRIPT}` is read when the variant is resolved (from the machine's
 environment), so it names the script, not something the script defines.
 
-For the consoles themselves (Xbox One and Series) there is nothing to write: the
-stdlib publishes their recipes (§12.3), so a game says `recipe =
-"natpy-stdlib:xbox-series"` and defines `GXDKLatest`. Those recipes compile with clang-cl, so besides the GDK the
-game needs only Visual Studio's "C++ Clang Compiler for Windows" component, and no Visual Studio environment. To debug such a variant in
-Visual Studio, `natpy --project . --emit-vcxproj vs` writes a project whose
+For the consoles themselves (Xbox One and Series) NatPy publishes neither recipes nor
+stdlib payloads. The stdlib project has both as `publish = false` tables
+(`runtime/python/natpy_stdlib/pyproject.toml`), for a team that has the GDK: copy the
+recipes `windows-clangcl`, `xbox-common` and `xbox-one` or `xbox-series` into the game's
+`[tool.natpy.recipes]`, build the payload with `natpy --project runtime/python/natpy_stdlib
+--variant xbox-series-o0 --emit wheel` from the checkout of the compiler's own version,
+install that wheel in the game's environment, and define `GXDKLatest` (the GXDK root with a
+trailing separator; the GDK installer sets it). Those recipes compile with clang-cl, so
+besides the GDK the game needs only Visual Studio's "C++ Clang Compiler for Windows"
+component, and no Visual Studio environment. To debug such a variant in Visual Studio, `natpy --project . --emit-vcxproj vs` writes a project whose
 `Gaming.Xbox.Scarlett.x64` configuration deploys with the game's
 `visual-studio.game-config = "MicrosoftGame.config"` ([visual-studio.md](visual-studio.md)).
 
@@ -1541,7 +1546,7 @@ output = "build/web/index.html"      # em++ writes index.html, index.js and inde
 binary-ldflags = ["-sALLOW_MEMORY_GROWTH=1"]
 ```
 
-The stdlib payload comes with the `web-wasm32` extra (`natpy[web-wasm32]`). The recipe compiles and links with
+The stdlib payload comes with the `web-wasm32` extra (`natpy-compiler[web-wasm32]`). The recipe compiles and links with
 `-fwasm-exceptions`, so a C or C++ library the program links (built with CMake or a makefile, outside natpy) has to be
 compiled with the same flag, or the link fails on its `setjmp`/`longjmp` or exception symbols. The page's event loop
 owns the only thread: a `__main__` that loops forever freezes the tab, so a program with a frame loop hands the frame
@@ -1551,8 +1556,8 @@ file system, a page template, exported runtime methods -- goes in `binary-ldflag
 ## 12. Published recipes
 
 A recipe can be published so that other projects build on it: the NatPy stdlib
-publishes the recipes of every target it supports, and any NatPy library can do the
-same. A consumer then writes `recipe = "natpy-stdlib:xbox-one"` instead of
+publishes the recipes of the targets it has payloads for, and any NatPy library can do the
+same. A consumer then writes `recipe = "natpy-stdlib:ios-arm64"` instead of
 repeating the toolchain, SDK paths, defines and flags of that target.
 
 ### 12.1 What a published recipe may say
@@ -1596,11 +1601,11 @@ it — and each recipe is preceded by a comment naming the recipes it was flatte
 from:
 
 ```toml
-# Written by natpy for the recipes of natpy-stdlib; a consumer reads it, nobody edits it.
+# Written by natpy for the recipes of mylib; a consumer reads it, nobody edits it.
 [natpy-recipes]
 schema-version = 1
-dist = "natpy-stdlib"
-version = "1.12.0"
+dist = "mylib"
+version = "2.0.0"
 natpy-version = "1.12.0"
 
 # xbox-one, flattened from: xbox-one, xbox-common, windows-clangcl
@@ -1665,26 +1670,25 @@ option turns the lookup off: a project that does not want a library's recipes do
 not name them.
 
 **The stdlib's recipes.** `natpy-stdlib` publishes one recipe per platform it builds a payload for, and builds
-those payloads on the same recipes: `windows-gnu`, `macos`, `ios-arm64`, `ios-simulator-arm64`, `web`, `xbox-one` and
-`xbox-series`. A recipe reads its SDK from an environment variable the consumer defines:
+those payloads on the same recipes: `windows-gnu`, `macos`, `ios-arm64`, `ios-simulator-arm64` and
+`web`. A recipe reads its SDK from an environment variable the consumer defines:
 
 | Variable | Used by | Meaning |
 |---|---|---|
-| `GXDKLatest` | `xbox-one`, `xbox-series` | The GXDK root, with a trailing separator (`C:\Program Files (x86)\Microsoft GDK\260403\GXDK\`); the GDK installer sets it. Undefined, the recipe stops with an error at its own line in the recipe file. |
 | `IOS_SDK` | `ios-arm64` | The iPhoneOS SDK (`xcrun --sdk iphoneos --show-sdk-path`); Xcode's default path when unset. |
 | `IOS_SIMULATOR_SDK` | `ios-simulator-arm64` | The iPhoneSimulator SDK; Xcode's default path when unset. |
 
-NatPy defines none of them; the names are the contract. The console recipes are compiled by clang-cl
-(`windows-toolchain = "clang-cl"`), so like `windows-gnu` they need no Visual Studio environment: only Visual Studio's
-"C++ Clang Compiler for Windows" component and the GDK. A console recipe also sets the GUI subsystem and the C runtime's
-entry point (`-Wl,/SUBSYSTEM:WINDOWS,/ENTRY:mainCRTStartup`) as `binary-ldflags`, which only a program's link line reads:
-a library build never links, so the stdlib payloads are unaffected. The libraries the console needs (`-l<lib>`), the
-`/NODEFAULTLIB` set (`-Wl,/NODEFAULTLIB:<lib>`) and the GXDK library directories (`-L<dir>`) are `export-ldflags` of the
-stdlib bundle, which every consumer's link line already gets. Each console's CPU is named with `-march` (`btver2` for
-Xbox One, `znver2` for Xbox Series). `windows-clangcl` and `xbox-common` (the consoles' bases), the MSVC recipes
-`windows-msvc`, `xbox-msvc-common`, `xbox-one-msvc` and `xbox-series-msvc` (no MSVC payload is published), and
-`linux-x86_64`, `linux-arm64`, `ps4`, `ps5`, `windows-gdk-x64`, `windows-gdk-x64-clang` and `android-arm64-v8a` are
-private templates (§11).
+NatPy defines none of them; the names are the contract. Every other recipe of the stdlib project is private
+(`publish = false`): `windows-clangcl`, `xbox-common`, `xbox-one` and `xbox-series` (clang-cl), `windows-msvc`,
+`xbox-msvc-common`, `xbox-one-msvc` and `xbox-series-msvc` (`cl.exe`), and `linux-x86_64`, `linux-arm64`, `ps4`, `ps5`,
+`windows-gdk-x64`, `windows-gdk-x64-clang` and `android-arm64-v8a` (§11). No payload of theirs is published either.
+
+The Xbox recipes compile with clang-cl (`windows-toolchain = "clang-cl"`), so they need no Visual Studio environment:
+only Visual Studio's "C++ Clang Compiler for Windows" component and the GDK. They set the GUI subsystem and the C
+runtime's entry point (`-Wl,/SUBSYSTEM:WINDOWS,/ENTRY:mainCRTStartup`) as `binary-ldflags`, which only a program's link
+line reads. The libraries the console needs (`-l<lib>`), the `/NODEFAULTLIB` set and the GXDK library directories
+(`-L<dir>`) are `export-ldflags` of the stdlib bundle built with them, which every consumer's link line gets. Each
+console's CPU is named with `-march` (`btver2` for Xbox One, `znver2` for Xbox Series).
 
 `web` builds for the browser with Emscripten (`target = "web-wasm32"`, §11.7) and reads no variable: `em++` and
 `emar` are bare names, so an activated emsdk has to be on `PATH`. It compiles and links with `-fwasm-exceptions`,

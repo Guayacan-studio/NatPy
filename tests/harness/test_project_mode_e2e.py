@@ -54,8 +54,8 @@ variant uses the stdlib flavor the tree ships). Checks, one `PASS <n>` / `SKIP <
   25. a recipe that cannot be used: extras in the reference, an undeclared distribution, an unknown name, no or a damaged
       installation, an error inside the recipe file (exit 2 or 1, the way out in the message, positions in the file)
   26. the recipes of the stdlib: the umbrella natpy writes for runtime/python/natpy_stdlib carries exactly the published
-      ones; a consumer gets the target, extra and uv arguments of xbox-series and ios-arm64; the Xbox recipe without
-      GXDKLatest exits 2 at the recipe file; the host's desktop recipe builds and runs; another natpy's recipes are refused
+      ones, none of a console; a consumer gets the target, extra and uv arguments of web and ios-arm64; the host's desktop
+      recipe builds and runs; another natpy's recipes are refused
   27. `--emit-vcxproj` (visual-studio.md): the app's variants alpha, beta and delta as three configurations of one
       Visual Studio project (MSVC flags as MSBuild properties, unique objects, C source and file groups, absolute
       `#line` paths); with MSVC or clang-cl on Windows, msbuild builds each configuration (a ClangCL one with
@@ -63,7 +63,7 @@ variant uses the stdlib flavor the tree ships). Checks, one `PASS <n>` / `SKIP <
       flags and none of MSBuild's defaults that differ, a body edit rebuilds in one pass and a new module asks for a
       reload
   28. `--emit-vcxproj` for the consoles: with MSVC or clang-cl on Windows and the GDK installed, the stdlib is built
-      for both consoles (xbox-one and xbox-series, or with MSVC their -msvc templates), a game on the stdlib's own Xbox recipes
+      for both consoles (xbox-one and xbox-series, or with MSVC their -msvc templates), a game on copies of the stdlib's Xbox recipes
       becomes a project with Gaming.Xbox.XboxOne.x64 and Gaming.Xbox.Scarlett.x64 configurations, and msbuild builds
       both through the GDK's platforms (build only)
   30. stale bundles: a bundle of another version left in a backend's directory before the build is removed, and one that
@@ -92,8 +92,8 @@ import traceback
 import zipfile
 from pathlib import Path
 
-from bundle_e2e_common import (REPO_ROOT, add_common_args, host_target, norm_name, reset_workdir, selected_part,
-                               short_work_directory, toolchain_flag, tree_stdlib_flavor)
+from bundle_e2e_common import (REPO_ROOT, add_common_args, host_target, norm_name, recipe_tables, reset_workdir,
+                               selected_part, short_work_directory, toolchain_flag, tree_stdlib_flavor)
 
 TAG = "test_project_mode_e2e"
 FIXTURES = REPO_ROOT / "tests" / "multi"
@@ -1189,16 +1189,15 @@ def check_12_real_uv(ctx: Context) -> str:
 # The targets the stdlib project builds and the flavors it declares (wheel-distribution.md section 9): the
 # `{windows-gnu, windows-msvc, windows-clangcl, macos, ios-*, linux-x86_64, linux-arm64, xbox-*}-{o0, o3-lto, os, os-lto}`
 # variants, found here by what they build, not by name. The MSVC templates have no LTO flavor (library-bundles.md
-# section 4a); the clang-cl Xbox consoles have.
+# section 4a); the clang-cl Xbox templates have.
 STDLIB_TARGETS = ("windows-x86_64-gnu", "windows-x86_64-msvc", "windows-x86_64-clangcl", "macos-universal", "ios-arm64",
                   "ios-simulator-arm64", "linux-x86_64", "linux-arm64", "xbox-one", "xbox-series", "xbox-one-msvc",
                   "xbox-series-msvc")
 STDLIB_FLAVORS = ("o0", "o3-lto", "os", "os-lto")
 STDLIB_SHARED_TARGETS = STDLIB_TARGETS
 STDLIB_MSVC_TARGETS = ("windows-x86_64-msvc", "xbox-one-msvc", "xbox-series-msvc")
-# What CI publishes (packaging.md section 5): no MSVC payload, and of the clang-cl targets only the consoles.
-STDLIB_PUBLISHED_TARGETS = ["ios-arm64", "ios-simulator-arm64", "macos-universal", "web-wasm32", "windows-x86_64-gnu",
-                            "xbox-one", "xbox-series"]
+# What CI publishes (packaging.md section 5): no console, MSVC or clang-cl payload.
+STDLIB_PUBLISHED_TARGETS = ["ios-arm64", "ios-simulator-arm64", "macos-universal", "web-wasm32", "windows-x86_64-gnu"]
 STDLIB_MSVC_FLAVORS = ("o0", "os")
 # The browser: the collector's threads do not exist in a page, and a page loads one module, so no shared twin.
 STDLIB_WEB_TARGET = "web-wasm32"
@@ -1257,7 +1256,7 @@ def check_13_stdlib_variants(ctx: Context) -> str:
     return (f"{len(listing['variants'])} variants listed; the library variants for windows-gnu, windows-msvc, "
             "windows-clangcl, macos, ios, linux and both Xbox consoles at o0, o3-lto, os and os-lto (MSVC at o0 and os) "
             "are there, and the -shared twins of every one; the browser's four are no_gc only, with no shared twin; "
-            "only mingw, macOS, iOS, the browser and the Xbox consoles are published")
+            "only mingw, macOS, iOS and the browser are published")
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -1672,9 +1671,9 @@ def check_20_check_lock(ctx: Context) -> str:
     work = ctx.work / "check_lock"
     work.mkdir(parents=True)
     header = 'version = 1\nrevision = 5\nrequires-python = ">=3.14"\n'
-    good = (header + lock_package("natpy", version) + lock_package("natpy-stdlib", version)
+    good = (header + lock_package("natpy-compiler", version) + lock_package("natpy-stdlib", version)
             + lock_package("natpy-stdlib-ios-arm64-os", version) + lock_package("requests", "2.0.0"))
-    stale = (header + lock_package("natpy", version) + lock_package("natpy-stdlib", version)
+    stale = (header + lock_package("natpy-compiler", version) + lock_package("natpy-stdlib", version)
              + lock_package("natpy-stdlib-ios-arm64-os", "1.8.0"))
     stale_line = stale.split("\n").index('version = "1.8.0"') + 1
     (work / "good.lock").write_text(good, encoding="utf-8", newline="\n")
@@ -1687,7 +1686,7 @@ def check_20_check_lock(ctx: Context) -> str:
 
     proc = ctx.natpy("--check-lock", "--lock", work / "stale.lock", cwd=ctx.work, flags=False)
     expect_eq(proc.returncode, 1, "exit code of a lock with a stale payload", proc)
-    pattern = rf"stale\.lock:{stale_line}: error: natpy-stdlib-ios-arm64-os is 1\.8\.0 but (the compiler|the locked natpy) is "
+    pattern = rf"stale\.lock:{stale_line}: error: natpy-stdlib-ios-arm64-os is 1\.8\.0 but (the compiler|the locked natpy-compiler) is "
     expect(re.search(pattern, combined(proc)) is not None,
            f"the human message does not name the payload at line {stale_line}", proc)
 
@@ -2640,15 +2639,14 @@ def check_25_recipe_errors(ctx: Context) -> str:
 # Check 26 -- the recipes of the stdlib
 # ---------------------------------------------------------------------------------------------------------------
 
-STDLIB_RECIPES = ["ios-arm64", "ios-simulator-arm64", "macos", "web", "windows-gnu", "xbox-one", "xbox-series"]
+STDLIB_RECIPES = ["ios-arm64", "ios-simulator-arm64", "macos", "web", "windows-gnu"]
 
 
 def check_26_stdlib_recipes(ctx: Context) -> str:
     """The `natpy-stdlib` umbrella publishes the recipes of the platforms the stdlib builds (project-config.md section 12,
     wheel-distribution.md section 9): the umbrella natpy writes for the stdlib project carries exactly the published
-    names, a consumer that names them gets the platform's target, extra and `uv sync` arguments, a console recipe asks
-    for `GXDKLatest` in the file's own words, a desktop recipe builds and runs, and a stdlib written by another natpy is
-    refused."""
+    names, a consumer that names them gets the platform's target, extra and `uv sync` arguments, a desktop
+    recipe builds and runs, and a stdlib written by another natpy is refused."""
     if not (STDLIB_PROJECT / "pyproject.toml").is_file():
         raise CheckSkipped(f"{STDLIB_PROJECT / 'pyproject.toml'} does not exist")
     expect(ctx.listing("app"), "no listing of the app project")
@@ -2669,21 +2667,6 @@ def check_26_stdlib_recipes(ctx: Context) -> str:
     expect_eq(sorted(document["recipes"]), STDLIB_RECIPES, "the recipes the stdlib recipe file holds")
     expect_eq(document["natpy-recipes"]["natpy-version"], ctx.natpy_version, "natpy-version of the recipe file")
     expect_eq(document["natpy-recipes"]["dist"], "natpy-stdlib", "dist of the recipe file")
-    # The consoles are compiled by clang-cl: their private bases are flattened in, the console's CPU is named, and no
-    # Visual Studio environment is asked for.
-    for console, header_dir, march in (("xbox-one", "XboxOne", "btver2"), ("xbox-series", "Scarlett", "znver2")):
-        xbox = document["recipes"][console]
-        expect_eq((xbox["target"], xbox.get("windows-toolchain")), (console, "clang-cl"), f"{console} target and toolchain")
-        # A program's own link options, which a shared library's link never gets.
-        expect_eq(xbox["binary-ldflags"], ["-Wl,/SUBSYSTEM:WINDOWS,/ENTRY:mainCRTStartup"],
-                  f"{console}: the console's subsystem and entry point")
-        expect("ldflags" not in xbox, f"{console} ldflags: {xbox.get('ldflags')}")
-        expect("export-ldflags" not in xbox, "a producer-local export-ldflags reached the recipe file")
-        expect(xbox["include-dirs"] == ["${GXDKLatest}gameKit/Include", f"${{GXDKLatest}}gameKit/Include/{header_dir}"],
-               f"{console} include-dirs: {xbox['include-dirs']}")
-        expect(f"-march={march}" in xbox.get("ccflags", []), f"{console} ccflags: {xbox.get('ccflags')}")
-        expect("vcvars" not in xbox, f"{console}: a clang-cl recipe needs no Visual Studio environment")
-
     # A fresh environment holding the stdlib umbrella (a metadata-only stand-in for the payloads, like check 12).
     venv = ctx.work / "stdlib_venv"
     venv.mkdir(parents=True, exist_ok=True)
@@ -2703,9 +2686,9 @@ def check_26_stdlib_recipes(ctx: Context) -> str:
         handle.write('def __main__() -> int:\n    print("recipe-ok")\n    return 0\n')
     pyproject = (
         '[project]\nname = "natpy-e2e-stdlib-recipes"\nversion = "0.1.0"\n\n'
-        '[project.optional-dependencies]\nxbox-series = ["natpy-stdlib[xbox-series]"]\nios-arm64 = ["natpy-stdlib[ios-arm64]"]\n\n'
+        '[project.optional-dependencies]\nweb-wasm32 = ["natpy-stdlib[web-wasm32]"]\nios-arm64 = ["natpy-stdlib[ios-arm64]"]\n\n'
         '[tool.natpy]\nmain = "stdlib_recipe_main"\n\n'
-        '[tool.natpy.variants.xbox]\nrecipe = "natpy-stdlib:xbox-series"\n\n'
+        '[tool.natpy.variants.page]\nrecipe = "natpy-stdlib:web"\n\n'
         '[tool.natpy.variants.ios]\nrecipe = "natpy-stdlib:ios-arm64"\n'
         + (f'\n[tool.natpy.variants.desktop]\nrecipe = "natpy-stdlib:{desktop}"\n' if desktop else "")
     )
@@ -2713,27 +2696,18 @@ def check_26_stdlib_recipes(ctx: Context) -> str:
         handle.write(pyproject)
 
     # Environment variable names are case-insensitive on Windows, and os.environ spells them in upper case there.
-    sdk_variables = {"GXDKLATEST", "IOS_SDK", "IOS_SIMULATOR_SDK"}
+    sdk_variables = {"IOS_SDK", "IOS_SIMULATOR_SDK"}
     env = {name: value for name, value in ctx.env.items() if name.upper() not in sdk_variables}
     proc = ctx.natpy("--project", project, "--venv", venv, "--list-variants", cwd=ctx.work, env=env, flags=False)
     expect(proc.returncode == 0, f"--list-variants of the stdlib consumer exited {proc.returncode}", proc)
     by_name = {variant["name"]: variant for variant in json.loads(proc.stdout)["variants"]}
-    for variant, target in (("xbox", "xbox-series"), ("ios", "ios-arm64")):
+    for variant, recipe, target in (("page", "web", "web-wasm32"), ("ios", "ios-arm64", "ios-arm64")):
         entry = by_name[variant]
         expect_eq(entry["target"], target, f"{variant}.target")
         expect_eq(entry["extra"], target, f"{variant}.extra")
         expect_eq(entry["uv_sync_args"], ["--extra", target], f"{variant}.uv_sync_args")
-        expect_eq(entry["recipe"], f"natpy-stdlib:{target}", f"{variant}.recipe")
-        expect_eq([use["name"] for use in entry["recipes"]], [target], f"{variant}.recipes")
-
-    # A console recipe asks for the GDK in its own words, before any child starts.
-    proc = ctx.natpy("--project", project, "--variant", "xbox", "--venv", venv, "--check", cwd=ctx.work, env=env)
-    expect_eq(proc.returncode, 2, "exit code of the Xbox variant without GXDKLatest", proc)
-    text = combined(proc)
-    expect("undefined variable 'GXDKLatest'" in text and "natpy-stdlib.toml:" in text and "recipes" in text,
-           "the error does not name GXDKLatest at the recipe file", proc)
-    expect("is inherited by variant 'xbox'" in text, "no note at the reference", proc)
-    expect(not list((project / "build").rglob("natpy.rsp")), "a child build was started without GXDKLatest")
+        expect_eq(entry["recipe"], f"natpy-stdlib:{recipe}", f"{variant}.recipe")
+        expect_eq([use["name"] for use in entry["recipes"]], [recipe], f"{variant}.recipes")
 
     # The desktop recipe of the host builds (and runs) against the tree's stdlib.
     ran = "listed only"
@@ -2762,7 +2736,8 @@ def check_26_stdlib_recipes(ctx: Context) -> str:
         handle.write(text)
     proc = ctx.natpy("--project", project, "--venv", stale, "--list-variants", cwd=ctx.work, env=env, flags=False)
     expect_eq(proc.returncode, 1, "exit code with a natpy-stdlib written by another natpy", proc)
-    expect("align the natpy and natpy-stdlib pins" in combined(proc), "no 'align the natpy and natpy-stdlib pins' message", proc)
+    expect("align the natpy-compiler and natpy-stdlib pins" in combined(proc),
+           "no 'align the natpy-compiler and natpy-stdlib pins' message", proc)
 
     # No environment: the stdlib's recipes come with the compiler's dependency group.
     lonely = ctx.work / "stdlib_recipes_noenv"
@@ -2771,8 +2746,8 @@ def check_26_stdlib_recipes(ctx: Context) -> str:
     expect_eq(proc.returncode, 1, "exit code with no virtual environment", proc)
     expect("run `uv sync --group natpy`" in combined(proc), "no 'uv sync --group natpy' hint", proc)
     return (f"the stdlib umbrella carries exactly {len(STDLIB_RECIPES)} recipes (marker and file agree, producer-local export "
-            f"flags absent); a consumer gets the target, extra and uv arguments of xbox-series and ios-arm64; the Xbox "
-            f"recipe without GXDKLatest exits 2 at the recipe file; {ran}; another natpy's recipes exit 1 with the "
+            f"flags absent); a consumer gets the target, extra and uv arguments of web and ios-arm64; "
+            f"{ran}; another natpy's recipes exit 1 with the "
             "align hint")
 
 
@@ -2918,32 +2893,13 @@ def check_27_visual_studio(ctx: Context) -> str:
 # Check 28 -- Visual Studio projects for the consoles
 # ---------------------------------------------------------------------------------------------------------------
 
-# The stdlib's recipes a console game builds on, copied from its pyproject.toml so the check follows them: the published
-# clang-cl ones, or with MSVC the unpublished `-msvc` templates.
+# The stdlib's recipes a console game builds on, copied from its pyproject.toml so the check follows them: the
+# clang-cl ones, or with MSVC the `-msvc` ones. None is published.
 XBOX_RECIPES = ("windows-clangcl", "xbox-common", "xbox-one", "xbox-series")
 XBOX_PLATFORMS = {"xbox-one": ("Gaming.Xbox.XboxOne.x64", "gen8", "_GAMING_XBOX_XBOXONE"),
                   "xbox-series": ("Gaming.Xbox.Scarlett.x64", "gen9", "_GAMING_XBOX_SCARLETT")}
 XBOX_MSVC_RECIPES = ("windows-msvc", "xbox-msvc-common", "xbox-one-msvc", "xbox-series-msvc")
 XBOX_CLANG_MARCH = {"xbox-one": "btver2", "xbox-series": "znver2"}
-
-
-def recipe_tables(pyproject: Path, names: tuple[str, ...]) -> str:
-    """The `[tool.natpy.recipes.<name>]` tables of `pyproject`, as written."""
-    tables: dict[str, list[str]] = {}
-    current = None
-    for line in pyproject.read_text(encoding="utf-8").splitlines():
-        if line.startswith("["):
-            header = line.strip()
-            current = header[len("[tool.natpy.recipes."):-1] if header.startswith("[tool.natpy.recipes.") else None
-            if current in names:
-                tables[current] = []
-            else:
-                current = None
-        if current is not None:
-            tables[current].append(line)
-    missing = [name for name in names if name not in tables]
-    expect(not missing, f"{pyproject} has no recipe {missing}")
-    return "\n\n".join("\n".join(tables[name]).rstrip() for name in names) + "\n"
 
 
 def gdk_vctargets(work: Path, msbuild: str) -> Path | None:

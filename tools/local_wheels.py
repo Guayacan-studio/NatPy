@@ -202,7 +202,7 @@ def self_test() -> int:
         (base / "p" / "pyvenv.cfg").write_text("")
         assert environment_of(base / "p", {"UV_PROJECT_ENVIRONMENT": "/v/e"}) == base / "p"
         for name in (
-            "natpy-1.0-py3-none-any.whl",
+            "natpy_compiler-1.0-py3-none-any.whl",
             "natpy_stdlib-1.0-py3-none-any.whl",
             "natpy_stdlib_macos_universal_o0-1.0-py3-none-any.whl",
             "natpy_stdlib_ios_arm64_o0-1.0-py3-none-any.whl",
@@ -213,19 +213,19 @@ def self_test() -> int:
         assert len(names) == 4 and "readme.txt" not in names
         only_macos = [w.name for w in wheels_in([base], ["macos-universal"])]
         assert only_macos == [
-            "natpy-1.0-py3-none-any.whl",
+            "natpy_compiler-1.0-py3-none-any.whl",
             "natpy_stdlib-1.0-py3-none-any.whl",
             "natpy_stdlib_macos_universal_o0-1.0-py3-none-any.whl",
         ], only_macos
         installed = {
-            "natpy": "1.0",
+            "natpy-compiler": "1.0",
             "natpy-stdlib": "1.0",
             "natpy-stdlib-macos-universal-o0": "1.0",
             "natpy-stdlib-macos-universal-o3-lto": "0.9",
             "natpy-stdlib-macos-universal-os": "1.0",
             "other": "3",
         }
-        wheels = [Path("natpy-1.0-py3-none-any.whl"), Path("natpy_stdlib-1.0-py3-none-any.whl"),
+        wheels = [Path("natpy_compiler-1.0-py3-none-any.whl"), Path("natpy_stdlib-1.0-py3-none-any.whl"),
                   Path("natpy_stdlib_macos_universal_o0-1.0-py3-none-any.whl")]
         assert stale_packages(installed, wheels) == ["natpy-stdlib-macos-universal-o3-lto"]
         command = install_command(Path("/v"), [Path("/w/a.whl")])

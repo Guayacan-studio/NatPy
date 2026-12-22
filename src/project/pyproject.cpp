@@ -4410,8 +4410,8 @@ int attach_all(ProjectFile& project, const RecipeLocator& locate, const std::str
             const std::string message = "the recipes of " + squote(dist) + " were written by natpy " +
                                         content.natpy_version + ", but this is natpy " + compiler_version;
             if (dist == "natpy-stdlib") {
-                resolve_error(item.pos, message + ": align the natpy and natpy-stdlib pins (`uv lock --upgrade-package "
-                                                  "natpy`, then `uv sync`)");
+                resolve_error(item.pos, message + ": align the natpy-compiler and natpy-stdlib pins (`uv lock "
+                                                  "--upgrade-package natpy-compiler`, then `uv sync`)");
                 continue;
             }
             d.warning(item.pos, message + "; its recipes may use settings this natpy does not know");

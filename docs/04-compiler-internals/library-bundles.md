@@ -329,9 +329,9 @@ overrides the derived id. See
 [module-resolution.md §2](../05-stdlib/module-resolution.md) for the full
 lookup and `--no-stdlib`.
 
-The flavors a release publishes for every published target are `o0`, `o3-lto`, `os` and `os-lto` (the last two
+The flavors a release publishes for every published target (Windows with LLVM-mingw, macOS, iOS, the browser) are `o0`, `o3-lto`, `os` and `os-lto` (the last two
 optimize for size: `-Os`, `/O1 /Os` on MSVC). The Xbox consoles are compiled by clang-cl, whose ThinLTO archives are
-compact bitcode that any lld-link of the same LLVM major links. A release publishes no MSVC target; the stdlib project's
+compact bitcode that any lld-link of the same LLVM major links. A release publishes no console, clang-cl or MSVC target; the stdlib project's
 MSVC templates (`windows-x86_64-msvc`, `xbox-one-msvc`, `xbox-series-msvc`) declare only `o0` and `os`: an MSVC LTO
 archive holds `/GL` objects, the compiler's whole intermediate form, several times the size of native code (gigabytes
 for a game), which only the exact MSVC toolset that built them can link. Any flavor can still be built from source; the matrix below is for a stdlib built with `o0` and `o3-lto`, and the

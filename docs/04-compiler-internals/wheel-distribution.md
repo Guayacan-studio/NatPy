@@ -2,8 +2,8 @@
 
 > How compiled NatPy output is distributed as Python wheels. A library's
 > [`.natpylib` bundles](library-bundles.md) ship as `py3-none-any` *payload*
-> wheels plus a metadata-only *umbrella* wheel on a PyPI-compatible registry
-> (Forgejo); `uv` resolves, locks and installs them into the consumer's virtual
+> wheels plus a metadata-only *umbrella* wheel on PyPI or a compatible registry
+> (Forgejo, for one); `uv` resolves, locks and installs them into the consumer's virtual
 > environment, where `natpy` finds them without a single `--lib`. NatPy itself —
 > the compiler per host platform and the stdlib per target — ships the same way,
 > so a project pins its compiler, stdlib and libraries in one `uv.lock`. A
@@ -12,7 +12,7 @@
 *Status: implemented. The payload and umbrella wheels are written by
 `natpy --emit wheel` / `--emit umbrella-wheel` (`src/package/`,
 `src/project/project_mode.cpp`), the compiler wheel by `builder/wheel_support.py`,
-and the pipelines by the two Jenkinsfiles of §10; the project side (what
+and published by the pipelines of §10; the project side (what
 `--emit wheel` is asked to build) is [project-config.md](project-config.md).*
 
 ## 1. Overview
@@ -337,8 +337,8 @@ Built by `builder/wheel_support.py` (standard-library Python only), tagged for
 its host platform, with `Root-Is-Purelib: false`:
 
 ```
-natpy-0.9.0-py3-none-win_amd64.whl
-├── natpy-0.9.0.data/
+natpy_compiler-0.9.0-py3-none-win_amd64.whl
+├── natpy_compiler-0.9.0.data/
 │   ├── scripts/                                 # → <venv>/Scripts (bin/ on POSIX)
 │   │   ├── natpy.exe
 │   │   └── *.dll                                # the mingw runtime DLLs natpy.exe imports (today libc++.dll and libunwind.dll)
@@ -346,13 +346,13 @@ natpy-0.9.0-py3-none-win_amd64.whl
 │       ├── include/natpy_rt/…  include/sgcl/…  include/miniz.h
 │       ├── lib/natpy/docs/natpy/…               # NatPy's manual and spec (§7.1), as in the zip
 │       └── lib/natpy/stdlib/natpy_stdlib-<V>+o3-lto.natpylib/…   # host stdlib, as in the zip
-└── natpy-0.9.0.dist-info/
+└── natpy_compiler-0.9.0.dist-info/
     ├── METADATA                                 # Requires-Dist: natpy-stdlib==0.9.0 (+ per-target extras)
     ├── WHEEL                                    # Tag: py3-none-win_amd64
     └── RECORD
 ```
 
-The metadata is `Name: natpy`, a one-line `Summary`, `License-Expression: MIT`,
+The metadata is `Name: natpy-compiler`, a one-line `Summary`, `License-Expression: MIT`,
 a `Project-URL` for the repository, `Requires-Dist: natpy-stdlib==V` and, for
 every target extra `e` the stdlib project publishes (`project.extras` of its
 `--list-variants`) and every flavor extra (`project.flavor_extras`),
@@ -381,12 +381,12 @@ After `uv sync --locked --group natpy --extra ps5` (Windows):
 
 ```
 .venv/
-├── Scripts/natpy.exe (+ DLLs)                   # natpy wheel; resolve_install_prefix() finds .venv/
-├── include/natpy_rt/ …                          # natpy wheel
-├── lib/natpy/stdlib/natpy_stdlib-…+o3-lto.natpylib/   # natpy wheel (host fallback)
+├── Scripts/natpy.exe (+ DLLs)                   # compiler wheel; resolve_install_prefix() finds .venv/
+├── include/natpy_rt/ …                          # compiler wheel
+├── lib/natpy/stdlib/natpy_stdlib-…+o3-lto.natpylib/   # compiler wheel (host fallback)
 ├── lib/natpy/dists/{mylib,otherlib,natpy-stdlib}.json # umbrella markers (project-config.md §9 checks)
 ├── lib/natpy/recipes/{mylib,natpy-stdlib}.toml        # published target recipes (project-config.md §12)
-├── lib/natpy/docs/natpy/…                             # natpy wheel: the manual and the spec (§7.1)
+├── lib/natpy/docs/natpy/…                             # compiler wheel: the manual and the spec (§7.1)
 ├── lib/natpy/docs/{mylib,mylib-ps5-o3-lto}/…          # umbrella and payload docs (§7.1)
 ├── lib/natpy/assets/mylib/…                           # umbrella assets
 ├── lib/natpy/bundles/ps5/
@@ -557,7 +557,7 @@ ps5 = ["mylib[ps5]", "natpy-stdlib[ps5]"]
 windows-x86-64-msvc = ["mylib[windows-x86-64-msvc]", "natpy-stdlib[windows-x86-64-msvc]"]
 
 [dependency-groups]
-natpy = ["natpy==0.9.0"]                 # compiler pin; the group name is the Jenkins convention
+natpy = ["natpy-compiler==0.9.0"]        # compiler pin; the group name is the CI convention
 
 [tool.uv]
 package = false
@@ -569,9 +569,7 @@ name = "myregistry"
 url = "https://forgejo.example.org/api/packages/my-org/pypi/simple"
 publish-url = "https://forgejo.example.org/api/packages/my-org/pypi"
 
-[tool.uv.sources]                        # the NatPy distributions named above come from the registry only
-natpy = { index = "myregistry" }
-natpy-stdlib = { index = "myregistry" }
+[tool.uv.sources]                        # your own libraries come from your registry; natpy-compiler and natpy-stdlib from PyPI
 mylib = { index = "myregistry" }
 
 [tool.natpy]
@@ -645,7 +643,7 @@ uv run --no-sync natpy --check-lock       # uv.lock against this compiler: exit 
 ```
 
 `--check-lock` ([cli.md §2](cli.md#2-options)) reads `./uv.lock` (or `--lock
-<path>`) and requires `natpy`, `natpy-stdlib` and every `natpy-stdlib-*` payload
+<path>`) and requires `natpy-compiler`, `natpy-stdlib` and every `natpy-stdlib-*` payload
 to be at the compiler's version, and a library's payloads at their umbrella's.
 It is part of the compiler binary because the CLI has no subcommands and the
 compiler wheel ships no Python tooling. It cannot check the exact pins of an
@@ -758,11 +756,11 @@ with the targets
 `macosx_13_0_universal2` tag), MSVC `vcvars = "x64"`, and Linux `publish = false`
 until an agent exists. Those platform settings are **target recipes**
 ([project-config.md §4.9 and §12](project-config.md#12-published-recipes)):
-`windows-gnu`, `macos`, `ios-arm64`, `ios-simulator-arm64`, `web`, `xbox-one` and `xbox-series` are published in
+`windows-gnu`, `macos`, `ios-arm64`, `ios-simulator-arm64` and `web` are published in
 the `natpy-stdlib` umbrella wheel (`lib/natpy/recipes/natpy-stdlib.toml`, listed in the marker), so a project builds for
-the same target with `recipe = "natpy-stdlib:xbox-series"` instead of repeating the toolchain, SDK paths, defines and
-flags, and the stdlib payloads are built with exactly the recipe the programs that link them use. `windows-clangcl` and
-`xbox-common` (the bases of the consoles), the MSVC recipes `windows-msvc`, `xbox-msvc-common`, `xbox-one-msvc` and
+the same target with `recipe = "natpy-stdlib:ios-arm64"` instead of repeating the toolchain, SDK paths, defines and
+flags, and the stdlib payloads are built with exactly the recipe the programs that link them use. `windows-clangcl`,
+`xbox-common`, `xbox-one` and `xbox-series`, the MSVC recipes `windows-msvc`, `xbox-msvc-common`, `xbox-one-msvc` and
 `xbox-series-msvc`, and the templates `linux-x86_64`, `linux-arm64`, `ps4`, `ps5`, `windows-gdk-x64`,
 `windows-gdk-x64-clang` and `android-arm64-v8a` are private recipes: no payload of theirs is published. Windows desktop
 ships with LLVM-mingw only; a team that needs the MSVC ABI on the desktop, or MSVC itself, builds its own payloads from
@@ -773,22 +771,23 @@ Apple Clang with `-target arm64-apple-ios16.3` (`-simulator` for the Apple-silic
 iPhoneOS or iPhoneSimulator SDK of Xcode (`scons stdlib_wheels` asks `xcrun --sdk iphoneos|iphonesimulator
 --show-sdk-path` for the path and hands it over as `IOS_SDK`/`IOS_SIMULATOR_SDK`, unless the environment sets them; the
 macOS agent therefore needs a full Xcode, not just the command-line tools): an iOS app
-installs `natpy[ios-arm64]` (or `natpy[ios-simulator-arm64]`), and `os.popen` fails with `ENOSYS` there as on a console. `xbox-one` and `xbox-series` are published and are real console builds, compiled by clang-cl (Visual Studio's
-Clang for the MSVC ABI, `lld-link`, `llvm-ar`): they inherit `windows-clangcl` through the private `xbox-common` and add
+installs `natpy-compiler[ios-arm64]` (or `natpy-compiler[ios-simulator-arm64]`), and `os.popen` fails with `ENOSYS` there as on a console. `xbox-one` and `xbox-series`
+are not published (what may be distributed of a console build depends on the platform holder's agreements), but they
+are real console builds for a team with the GDK, compiled by clang-cl (Visual Studio's Clang for the MSVC ABI, `lld-link`, `llvm-ar`): they inherit `windows-clangcl` through the private `xbox-common` and add
 the GXDK (`GXDKLatest`) include directories, the `WINAPI_FAMILY_GAMES` partition defines, the per-console define
 (`_GAMING_XBOX_XBOXONE`, `_GAMING_XBOX_SCARLETT`), the console CPU (`-march=btver2` on One, `-march=znver2` on Series)
 and, as `export-ldflags`, the link line any console program needs (`-Wl,/NODEFAULTLIB:...`, the GXDK library
 directories and libraries as `-L`/`-l`). The console has no child processes, so `os.pipe` and `os.popen` fail with
-`ENOSYS` there. A console game installs `natpy[xbox-one]` or `natpy[xbox-series]` and, like an LLVM-mingw or Apple Clang
+`ENOSYS` there. A console game copies their recipes, builds and installs the payload itself
+([project-config.md §11.3](project-config.md#113-xbox-gdk-msvc-clexe)) and, like an LLVM-mingw or Apple Clang
 program, needs no Visual Studio environment: only Visual Studio's "C++ Clang Compiler for Windows" component and the
-GDK. They publish all four flavors and are built by the clang-cl leg, which needs the same two on its agent. What a
-consumer's toolchain must match ([library-bundles.md §4a.3](library-bundles.md#4a3-consumer-compatibility-rules)): its MSVC STL may not be older than the agent's, and an LTO
-flavor needs the agent's LLVM major version (`compat.toolchain`), so the agent's Visual Studio sets the oldest Visual
-Studio a console team can build with. `web`
+GDK. What a consumer's toolchain must match
+([library-bundles.md §4a.3](library-bundles.md#4a3-consumer-compatibility-rules)): its MSVC STL may not be older than
+the one the payload was built with, and an LTO flavor needs the same LLVM major version (`compat.toolchain`). `web`
 (`web-wasm32`, the browser through Emscripten) is published too, with the `no_gc` backend only and no shared twins
 ([project-config.md §12.3](project-config.md#123-using-a-recipe-another-distribution-published)): the LLVM-mingw leg
 builds its payloads with an Emscripten SDK the build fetches into the agent's cache (`builder/emscripten_support.py`;
-`EMSDK` names an installed one instead), and a browser program installs `natpy[web-wasm32]` and runs with `em++` on
+`EMSDK` names an installed one instead), and a browser program installs `natpy-compiler[web-wasm32]` and runs with `em++` on
 `PATH`. The other
 console targets (PS4, PS5, Windows GDK for PC titles, Android arm64) are templates driven by `${SDK}` variables with `publish = false`, for
 their owners to complete. Its `[tool.natpy.ci]` sets the registry URLs of the
@@ -800,22 +799,22 @@ browser and the PlayStation, Switch and Android templates, frameworks on iOS and
 `natpy-stdlib-macos-universal-o3-lto-shared` and whose umbrella extra is `<target>-<flavor>-shared`
 ([shared-libraries.md](shared-libraries.md)); the leg of each target builds them with the static ones.
 
-**The compiler** is a platform wheel (§4.3): `natpy-V-py3-none-win_amd64.whl` and
-`natpy-V-py3-none-macosx_<minos>_0_universal2.whl`. It carries the executable,
+**The compiler** is a platform wheel (§4.3): `natpy_compiler-V-py3-none-win_amd64.whl` and
+`natpy_compiler-V-py3-none-macosx_<minos>_0_universal2.whl`. It carries the executable,
 the mingw runtime DLLs the executable really imports (found by a recursive
 `llvm-objdump -p` and intersected with the list in `builder/mingw_support.py`),
 `include/{natpy_rt,sgcl,miniz.h}` and the host stdlib (the same tree that
 `stage_package_contents` stages for the zip and the dmg). `V` is the PEP 440 form
 of the version stamped into the binary. Its metadata requires
 `natpy-stdlib==V` and, for every published stdlib extra `e`, provides the extra
-`e` that requires `natpy-stdlib[e]==V`; so `natpy[ps5]` brings the PS5 stdlib.
+`e` that requires `natpy-stdlib[e]==V`; so `natpy-compiler[ps5]` brings the PS5 stdlib.
 The host stdlib inside the wheel keeps the compiler usable on its own, outside
 any project; a project that installs `natpy-stdlib` payloads gets those first
 (§6.3). Linux has no compiler wheel yet (§11).
 
 The stdlib umbrella therefore provides a target extra per target and a flavor
 extra per variant (`natpy-stdlib[ios-arm64-os]`), and the compiler wheel
-provides the same set, so `natpy[ios-arm64-os]` installs the compiler and only
+provides the same set, so `natpy-compiler[ios-arm64-os]` installs the compiler and only
 the `os` stdlib payload of that target.
 
 Packaging a release is described in [packaging.md](packaging.md) and the SCons
@@ -864,30 +863,16 @@ runs; credentials come from the Jenkins credential, exposed as the `UV_INDEX_*`
 variables of §7 around the `uv sync` steps and as `UV_PUBLISH_*` around the
 publish steps only.
 
-**NatPy's own release** (its CI `Jenkinsfile`, likewise kept outside this repository) applies the same
-idea to the compiler and the stdlib, with fixed legs instead of a plan. On a tag
-the Windows (LLVM-mingw) leg builds the zip, the compiler wheel, the
-`windows-x86_64-gnu` stdlib payloads and the `natpy-stdlib` umbrella; the macOS
-leg the universal dmg, the compiler wheel and the `macos-universal` payloads;
-the Windows clang-cl leg, whose only stage on a tag is `Package` (it builds natpy in
-retail mode), the `xbox-one` and `xbox-series` payloads. No leg builds or publishes an MSVC payload. Every leg publishes its
-payloads with `uv publish` from its own agent and records the wheels it
-published in `dist/published-<leg>.txt`; the small wheels and those lists are
-stashed. The last stage, `Publish wheels`, unstashes them and runs
-`python builder/wheel_support.py check-release <tag>`: every wheel's version is
-the tag's and public, each compiler wheel requires `natpy-stdlib==V` and
-provides the umbrella's extras, the umbrella carries the recipe file of the
-stdlib for this release and lists exactly the recipes the stdlib project publishes,
-and every payload the umbrella requires was published by some leg — a published stdlib variant that no leg builds fails the
-gate instead of shipping an umbrella that points at a missing payload. Only
-then does it publish the `natpy-stdlib` umbrella and, last, the compiler wheels
-(each of which requires `natpy-stdlib==V`). The generic zip and dmg upload
-remains. Details are in [packaging.md §5](packaging.md#5-wheels) and
-[`builder/BUILDER.md`](../../builder/BUILDER.md).
+**NatPy's own release** (`.github/workflows/release.yml`) applies the same idea to the compiler and the stdlib, with
+fixed jobs instead of a plan: Windows (LLVM-mingw) builds the zip, the compiler wheel, the umbrella and the
+`windows-x86_64-gnu` and `web-wasm32` payloads; macOS the universal compiler wheel and the macOS and iOS payloads.
+Everything passes `python builder/wheel_support.py check-release <tag>` and an installation on clean machines before the
+payloads, the `natpy-stdlib` umbrella and, last, the compiler wheels are published on PyPI. Details are in
+[packaging.md §5](packaging.md#5-wheels) and [`builder/BUILDER.md`](../../builder/BUILDER.md).
 
 ## 11. Operational notes
 
-- **Registry.** The Forgejo PyPI registry takes uploads at `…/pypi` and serves
+- **Registry.** NatPy's own wheels are on PyPI. A project's libraries go to a registry of its own; a Forgejo PyPI registry takes uploads at `…/pypi` and serves
   the simple index at `…/pypi/simple`. Forgejo documents `twine`; `uv publish
   --check-url` is the specified command and `uvx twine upload` the fallback
   when the registry does not honor it. The registry's size limit must admit the
@@ -914,7 +899,7 @@ remains. Details are in [packaging.md §5](packaging.md#5-wheels) and
   `<prefix>\lib\natpy\bundles`). The `cl.exe` path-length limit above still applies to a deep share path.
 - **Compiler wheel on Windows.** The mingw runtime DLLs sit in `Scripts/`, which
   is on `PATH` when the environment is active or `uv run` is used. `uv tool
-  install natpy` isolates the tool and may not carry the DLLs: it is not a
+  install natpy-compiler` isolates the tool and may not carry the DLLs: it is not a
   supported way to install the compiler. The headers natpy uses are the
   environment's `include/`, which other installed packages may also populate.
 - **macOS.** The wheel tag must match the binary's minimum OS version. A bare
@@ -929,8 +914,8 @@ remains. Details are in [packaging.md §5](packaging.md#5-wheels) and
   (`linkage = "shared"`) ships its own shared library and the files it loads in
   turn (`runtime-files`) in its slot, and every consumer deploys them beside its
   output ([shared-libraries.md §3b, §3c](shared-libraries.md)).
-- **NDA'd targets.** Payloads for console targets are published only to the
-  private registry. The public repository's console variants are
+- **NDA'd targets.** No payload, extra or recipe for a console is published, and the release
+  gate refuses one. The repository's console variants are
   `${SDK}`-driven templates with `publish = false`.
 - **Linux.** Compiler wheels exist only for win32 and darwin hosts. A Linux agent
   needs a preinstalled `natpy` until a manylinux wheel exists; library payloads
@@ -975,11 +960,11 @@ remains. Details are in [packaging.md §5](packaging.md#5-wheels) and
   payload carries the same bytes (hundreds of megabytes). The compiler wheel
   could depend on the payload instead, at the cost of a compiler that cannot
   build until it is installed.
-- **A stdlib stage for non-host targets.** The root `Jenkinsfile` has one leg per
-  host target. A stdlib variant with `publish = true` for another target (an
-  Android or console payload that needs its SDK on its agent) has no stage; the
+- **A stdlib job for non-host targets.** The release workflow builds the payloads of its
+  hosts' toolchains only. A stdlib variant with `publish = true` for another target (an
+  Android or console payload that needs its SDK on its agent) has no job; the
   release gate (§10) fails rather than publish an umbrella that points at it. A
-  stage built from the stdlib project's `--list-variants`, like the generic
+  job built from the stdlib project's `--list-variants`, like the generic
   template's, would close the gap; today every such variant is a
   `publish = false` template.
 - **An explicit index for the payload wheels.** Marking the registry

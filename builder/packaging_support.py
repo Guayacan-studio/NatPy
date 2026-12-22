@@ -462,7 +462,7 @@ def build_compiler_wheel(
     mingw_toolchain_root: Path | None,
     process_env: dict[str, str],
 ) -> Path:
-    """Write `natpy-<V>-py3-none-<platform>.whl` into `output_dir` from the tree `stage_package_contents()` stages
+    """Write `natpy_compiler-<V>-py3-none-<platform>.whl` into `output_dir` from the tree `stage_package_contents()` stages
     (the one the zip and the dmg hold). `natpy_version` is the NATPY_VERSION stamped into the binary; the wheel
     requires `natpy-stdlib==V` and provides one extra per target the stdlib publishes, which `natpy
     --list-variants` of the stdlib project reports. A mingw build bundles the runtime DLLs `natpy.exe` imports."""
@@ -508,8 +508,7 @@ def build_stdlib_wheels(
 ) -> list[str]:
     """Build the payload wheel of every stdlib variant this toolchain builds, into `dist/natpy-stdlib`: those whose
     target is its host triple and that leg's aliases (`wheel_support.STDLIB_LEG_ALIASES`: the browser for LLVM-mingw,
-    iOS for macOS, only the Xbox consoles for clang-cl, whose desktop variants are not published; an MSVC build has
-    none): `natpy --project runtime/python/natpy_stdlib --variant <v> --emit wheel -o <dir> --cxx <cxx> --ar <ar>` with
+    iOS for macOS; an MSVC or clang-cl build has none, because nothing it could build is published): `natpy --project runtime/python/natpy_stdlib --variant <v> --emit wheel -o <dir> --cxx <cxx> --ar <ar>` with
     the SCons toolchain's environment. A clang-cl build (`backend=clang-cl`) passes neither `--cxx` nor `--ar`: its
     recipes say `windows-toolchain = "clang-cl"`, which natpy autodetects, and the SCons toolchain is the one natpy
     itself was built with. A browser variant
@@ -522,7 +521,7 @@ def build_stdlib_wheels(
     host = stdlib_host_triple(plan.request)
     names = wheel_support.stdlib_variants_for_leg(listing, host)
     if not names:
-        raise RuntimeError(f"the stdlib project has no variant for the target {host}")
+        raise RuntimeError(f"the stdlib project publishes no variant that a build for {host} makes")
     if only:
         names = [name for name in names if any(fnmatch.fnmatchcase(name, pattern) for pattern in only)]
         if not names:

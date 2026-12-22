@@ -13,12 +13,16 @@
 # below build the stdlib on these recipes, and the recipes without `publish = false` are the ones every project can use
 # with `recipe = "natpy-stdlib:<name>"`: the stdlib payloads and the programs that link them are therefore built with
 # exactly the same settings. A recipe carries no flavor (that is the variant's `optimize`/`lto`) and no files, and reads the
-# SDK from an environment variable the consumer defines: `GXDKLatest` (Xbox; the GDK installer sets it, with a trailing
-# backslash), `IOS_SDK` and `IOS_SIMULATOR_SDK` (iOS; Xcode's default paths when unset).
+# SDK from an environment variable the consumer defines: `IOS_SDK` and `IOS_SIMULATOR_SDK` (iOS; Xcode's default paths when
+# unset), `GXDKLatest` (Xbox; the GDK installer sets it, with a trailing backslash).
+#
+# Nothing built against a console SDK is published: the GDK and the PlayStation SDK are licensed, so their recipes and
+# variants say `publish = false` and a console developer builds them. `check_release` (builder/wheel_support.py) refuses a
+# release that holds one.
 #
 # Variants are `<platform>-<flavor>`: the published flavors are o0, o3-lto, os (optimize for size) and os-lto,
 # never with `-g`. Every other flavor of a platform inherits its `-o0` sibling and changes only `optimize` and
-# `lto` (`optimize = "s"` is a string: a TOML integer stops at 3). The Xbox consoles are compiled by clang-cl, whose
+# `lto` (`optimize = "s"` is a string: a TOML integer stops at 3). The Xbox templates are compiled by clang-cl, whose
 # ThinLTO archives are compact bitcode that any lld-link of the same LLVM major version links (compat.toolchain_major).
 # The MSVC templates (windows-msvc, xbox-one-msvc, xbox-series-msvc) are not published and declare only o0 and os: an
 # MSVC LTO archive holds `/GL` objects, the compiler's whole intermediate form (several times the native code, gigabytes
@@ -100,7 +104,7 @@ windows-toolchain = "clang-cl"
 # GXDK root comes from the `GXDKLatest` environment variable the GDK installer sets (a trailing backslash is part of the
 # value). `xbox-common` is the shared private base: the console libraries a program links with are its own to list, only
 # what any console program needs is exported (`export-ldflags` reaches consumers through the bundle manifest, not through
-# the recipe file). A console program is a GUI-subsystem executable with the C runtime's entry point, which the
+# the recipe file). Not published. A console program is a GUI-subsystem executable with the C runtime's entry point, which the
 # `binary-ldflags` say: a program's link takes them, a shared library's (a `-shared` flavor) never does. Flags are
 # spelled for Clang's GNU-style driver (linker options through `-Wl,`, `-L`/`-l` for library directories and names);
 # `-march` names each console's CPU, so Clang also decides `vzeroupper` from it (Zen 2 wants it, Jaguar does not).
@@ -126,6 +130,7 @@ export-ldflags = [
 ]
 
 [tool.natpy.recipes.xbox-one]
+publish = false
 inherits = "xbox-common"
 target = "xbox-one"
 defines = { _GAMING_XBOX_XBOXONE = 1 }
@@ -134,6 +139,7 @@ ccflags = ["-march=btver2"]
 export-ldflags = ["-L${GXDKLatest}gameKit/Lib/amd64/XboxOne"]
 
 [tool.natpy.recipes.xbox-series]
+publish = false
 inherits = "xbox-common"
 target = "xbox-series"
 defines = { _GAMING_XBOX_SCARLETT = 1 }
@@ -336,8 +342,8 @@ inherits = "xbox-series-msvc-o0"
 optimize = "s"
 
 # -----------------------------------------------------------------------------------------------
-# Xbox One and Xbox Series (built by the clang-cl leg, which has the GDK), and the unpublished Windows clang-cl
-# desktop they build on.
+# Xbox One and Xbox Series, and the Windows clang-cl desktop they build on: templates, not published. A console
+# developer builds them on a machine with the GDK.
 # -----------------------------------------------------------------------------------------------
 [tool.natpy.variants.windows-clangcl-o0]
 recipe = "windows-clangcl"
@@ -360,6 +366,7 @@ lto = true
 [tool.natpy.variants.xbox-one-o0]
 recipe = "xbox-one"
 ci-label = "windows11"
+publish = false
 
 [tool.natpy.variants.xbox-one-o3-lto]
 inherits = "xbox-one-o0"
@@ -377,6 +384,7 @@ lto = true
 [tool.natpy.variants.xbox-series-o0]
 recipe = "xbox-series"
 ci-label = "windows11"
+publish = false
 
 [tool.natpy.variants.xbox-series-o3-lto]
 inherits = "xbox-series-o0"

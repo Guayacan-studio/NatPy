@@ -122,8 +122,8 @@ as the `--ast-bridge python` fallback.
 **How the native bridge works.** At build time, SCons fetches and extracts the
 CPython 3.14.6 source (via
 [`builder/cpython_ast_support.py`](https://github.com/guayacan-studio/natpy/blob/main/builder/cpython_ast_support.py), an
-idempotent download+extract of the v3.14.6 zip, invoked from
-`builder/scons_main.py`) into a per-user local cache,
+idempotent download+extract of python.org's 3.14.6 release tarball, checked against a pinned SHA-256
+and invoked from `builder/scons_main.py`) into a per-user local cache,
 `~/.cache/natpy/cpython-3.14.6/` by default (override with the
 `NATPY_CPYTHON_SOURCE_DIR` environment variable) — deliberately outside the
 repo checkout, since a network-mounted CI workspace can silently corrupt

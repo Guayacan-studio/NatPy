@@ -45,7 +45,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 VECTORS_PATH = REPO_ROOT / "tests" / "unit" / "data" / "pep440_git_describe_vectors.txt"
 STDLIB_PROJECT_DIR = REPO_ROOT / "runtime" / "python" / "natpy_stdlib"
 
-COMPILER_DIST = "natpy"
+# `natpy` on PyPI is another project; the program, the import package and `lib/natpy/` keep the short name.
+COMPILER_DIST = "natpy-compiler"
 STDLIB_DIST = "natpy-stdlib"
 COMPILER_SUMMARY = "Ahead-of-time compiler that transpiles statically-typed Python modules into native C++"
 COMPILER_LICENSE = "MIT"
@@ -636,7 +637,7 @@ def build_compiler_wheel(
     imports_of: Callable[[Path], Iterable[str]] | None = None,
     timestamp: int | None = None,
 ) -> Path:
-    """Writes `natpy-<V>-py3-none-<platform_tag>.whl` into `out_dir` and returns its path.
+    """Writes `natpy_compiler-<V>-py3-none-<platform_tag>.whl` into `out_dir` and returns its path.
 
     `stage_dir` is the tree `stage_package_contents` stages: `bin/` becomes `<name>.data/scripts/` (installed into the
     environment's `Scripts/`, `bin/` on POSIX) and everything else (`include/`, `lib/natpy/stdlib/`) becomes
@@ -823,14 +824,10 @@ def compare_stdlib_plan(expected: Mapping, natpy_listing: Mapping) -> list[str]:
     return differences
 
 
-# The stdlib targets a build leg produces besides the host triple of its toolchain. A console's stdlib payload is
-# compiled by the clang-cl the leg already has, against the GXDK headers named by the variant (`GXDKLatest`, which the
-# GDK installer sets), so the leg runs on an agent that has the GDK; a bundle is found (and an extra named) by target
-# label. The clang-cl leg publishes only these: its own host triple's variants are not published.
+# The stdlib targets a build leg produces besides the host triple of its toolchain.
 STDLIB_LEG_ALIASES: Mapping[str, tuple[str, ...]] = {
     # The browser is compiled by an Emscripten the leg fetches (EMSCRIPTEN_TARGETS), not by its LLVM-mingw.
     "windows-x86_64-gnu": ("web-wasm32",),
-    "windows-x86_64-clangcl": ("xbox-one", "xbox-series"),
     # iOS is cross-compiled by the macOS leg's Apple Clang against the iPhoneOS / iPhoneSimulator SDKs of Xcode.
     "macos-universal": ("ios-arm64", "ios-simulator-arm64"),
 }
@@ -921,6 +918,16 @@ def _expand(patterns: Iterable[str]) -> list[Path]:
     return sorted({Path(match) for pattern in patterns for match in glob.glob(pattern)})
 
 
+# Names of what is built against a licensed console SDK (the Microsoft GDK, the PlayStation and Switch SDKs). A release
+# never carries one, whatever `publish` says in the stdlib project.
+_CONSOLE_NAME = re.compile(r"(?:^|[-_])(?:xbox|gdk|gxdk|playstation|ps[45]|switch|nx)(?:[-_]|$)", re.IGNORECASE)
+
+
+def console_names(names: Iterable[str]) -> list[str]:
+    """Those of `names` (targets, extras, recipes, distributions, wheel files) that belong to a console SDK, sorted."""
+    return sorted({name for name in names if _CONSOLE_NAME.search(name)})
+
+
 def _umbrella_recipe_problems(umbrella: Path, version: str, names: Sequence[str]) -> list[str]:
     """The `natpy-stdlib` umbrella carries `lib/natpy/recipes/natpy-stdlib.toml` for this release and its marker lists
     exactly the recipes the stdlib project publishes (project-config.md section 12)."""
@@ -954,6 +961,8 @@ def _umbrella_recipe_problems(umbrella: Path, version: str, names: Sequence[str]
                             f"{umbrella.name}: the recipe file's {key} is {header.get(key)!r}, expected {expected!r}"
                         )
                 held = sorted(document.get("recipes", {}))
+                if consoles := console_names(held):
+                    problems.append(f"{umbrella.name}: it carries the console recipes {consoles}")
                 if held != sorted(names):
                     problems.append(
                         f"{umbrella.name}: the recipe file holds {held}, but the project publishes {list(names)}"
@@ -980,7 +989,8 @@ def check_release(
       `published_lists` (text files with one payload wheel file name per line), so the umbrella, which goes out last,
       never points at a payload that does not exist;
     - the umbrella carries the recipe file of the stdlib for this release, and its marker lists exactly the recipes
-      the stdlib project publishes (`recipes`; default: the ones `read_stdlib_plan` finds in its pyproject.toml).
+      the stdlib project publishes (`recipes`; default: the ones `read_stdlib_plan` finds in its pyproject.toml);
+    - nothing built against a console SDK is in the release: no payload, extra, requirement or recipe (`console_names`).
     """
     problems: list[str] = []
     try:
@@ -1026,6 +1036,12 @@ def check_release(
                 published.add(os.path.basename(line))
     if not published:
         problems.append("no stdlib payload wheel is recorded as published")
+    if consoles := console_names(published):
+        problems.append(f"console payloads must not be distributed: {consoles}")
+    for path, metadata in metadata_of.items():
+        named = _provides_extras(metadata) | {name for name, _extras, _spec in _requirements(metadata)}
+        if consoles := console_names(named):
+            problems.append(f"{path.name}: it names the console targets {consoles}")
 
     if len(umbrellas) == 1 and umbrellas[0] in metadata_of:
         umbrella, umbrella_metadata = umbrellas[0], metadata_of[umbrellas[0]]
@@ -1330,8 +1346,8 @@ def _selftest_compiler_wheel(t: _Checks, scratch: Path) -> Path:
             imports_of=fake_imports,
         )
         version = "1.1.post98+ge74ab12"
-        dist_info, data = f"natpy-{version}.dist-info", f"natpy-{version}.data"
-        t.eq(wheel.name, f"natpy-{version}-py3-none-win_amd64.whl", "compiler wheel file name")
+        dist_info, data = f"natpy_compiler-{version}.dist-info", f"natpy_compiler-{version}.data"
+        t.eq(wheel.name, f"natpy_compiler-{version}-py3-none-win_amd64.whl", "compiler wheel file name")
         with zipfile.ZipFile(wheel) as archive:
             t.check(archive.testzip() is None, "the zip is intact")
             names = archive.namelist()
@@ -1368,7 +1384,7 @@ def _selftest_compiler_wheel(t: _Checks, scratch: Path) -> Path:
             )
             metadata = archive.read(f"{dist_info}/METADATA").decode()
             expected_metadata = (
-                "Metadata-Version: 2.4\nName: natpy\n"
+                "Metadata-Version: 2.4\nName: natpy-compiler\n"
                 f"Version: {version}\n"
                 f"Summary: {COMPILER_SUMMARY}\n"
                 f"License-Expression: {COMPILER_LICENSE}\n"
@@ -1451,11 +1467,11 @@ def _selftest_compiler_wheel(t: _Checks, scratch: Path) -> Path:
         # The macOS shape: the executable has no extension and nothing else is a script.
         mac_stage = _make_stage(scratch / "mac", exe_name="natpy")
         mac = build_compiler_wheel(mac_stage, scratch / "out6", "v1.1", "macosx_11_0_universal2", ["macos-universal"])
-        t.eq(mac.name, "natpy-1.1-py3-none-macosx_11_0_universal2.whl", "macOS wheel file name")
+        t.eq(mac.name, "natpy_compiler-1.1-py3-none-macosx_11_0_universal2.whl", "macOS wheel file name")
         with zipfile.ZipFile(mac) as archive:
-            t.check("natpy-1.1.data/scripts/natpy" in archive.namelist(), "the macOS executable is a script")
+            t.check("natpy_compiler-1.1.data/scripts/natpy" in archive.namelist(), "the macOS executable is a script")
             t.check(
-                b"Tag: py3-none-macosx_11_0_universal2" in archive.read("natpy-1.1.dist-info/WHEEL"), "macOS WHEEL tag"
+                b"Tag: py3-none-macosx_11_0_universal2" in archive.read("natpy_compiler-1.1.dist-info/WHEEL"), "macOS WHEEL tag"
             )
         return wheel
     finally:
@@ -1593,7 +1609,7 @@ def _selftest_release_gate(t: _Checks, scratch: Path) -> None:
     def gate(tag: str = "v1.2.0", lists: str = "published/*.txt") -> list[str]:
         return check_release(
             tag,
-            [str(dist / "natpy-*-py3-none-*.whl")],
+            [str(dist / "natpy_compiler-*-py3-none-*.whl")],
             [str(dist / "natpy-stdlib" / "natpy_stdlib-*.whl")],
             [str(release / lists)],
             recipe_names,
@@ -1639,10 +1655,10 @@ def _selftest_release_gate(t: _Checks, scratch: Path) -> None:
     )
     unpinned = _write_wheel_zip(
         dist / "unpinned",
-        "natpy-1.2.0-py3-none-win_amd64.whl",
-        "natpy-1.2.0.dist-info",
+        "natpy_compiler-1.2.0-py3-none-win_amd64.whl",
+        "natpy_compiler-1.2.0.dist-info",
         [],
-        "Metadata-Version: 2.4\nName: natpy\nVersion: 1.2.0\n"
+        "Metadata-Version: 2.4\nName: natpy-compiler\nVersion: 1.2.0\n"
         + "".join(f'Provides-Extra: {extra}\nRequires-Dist: x; extra == "{extra}"\n' for extra in sorted(extras)),
         _render_wheel_file("natpy 1.2.0", False, "py3-none-win_amd64"),
         None,
@@ -1690,10 +1706,68 @@ def _selftest_release_gate(t: _Checks, scratch: Path) -> None:
         any("cannot be read" in p for p in gate_umbrella("broken", members(text="[natpy-recipes\n"))),
         "a recipe file that is not TOML is reported",
     )
+    # Console payloads, extras and recipes are refused even when every list agrees on them.
+    t.eq(
+        console_names(["natpy-stdlib-xbox-one-o0", "natpy_stdlib_ps5_os-1.2.0-py3-none-any.whl", "windows-gdk-x64",
+                       "macos-universal", "windows-x86-64-gnu-o0", "web-wasm32", "ios-arm64-os-lto-shared"]),
+        ["natpy-stdlib-xbox-one-o0", "natpy_stdlib_ps5_os-1.2.0-py3-none-any.whl", "windows-gdk-x64"],
+        "the console names",
+    )
+    with_console = [*recipe_names, "xbox-one"]
+    t.check(
+        any("console recipes" in p for p in gate_umbrella(
+            "console", _fake_recipe_members("1.2.0", with_console), with_console)),
+        "a console recipe is refused even when the project publishes it",
+    )
+    console_wheel = build_compiler_wheel(stage_dir, dist / "console", "v1.2.0", "win_amd64", [*extras, "xbox-series"])
+    t.check(any("console targets" in p for p in gate_on(console_wheel)), "a console extra is refused")
+    (published / "console.txt").write_text("natpy_stdlib_xbox_one_o0-1.2.0-py3-none-any.whl\n")
+    t.check(any("must not be distributed" in p for p in gate_on(win)), "a published console payload is refused")
+    (published / "console.txt").unlink()
     t.check(
         gate_umbrella("other_names", members(), ["macos", "ps5"]) != [],
         "the gate compares with the recipes the project publishes",
     )
+
+
+def _selftest_fetch(t: _Checks, scratch: Path) -> None:
+    """The verified downloads of builder/fetch_support.py, over file URLs."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import fetch_support
+
+    scratch.mkdir(parents=True)
+    source = scratch / "source.bin"
+    source.write_bytes(b"pinned")
+    digest = hashlib.sha256(b"pinned").hexdigest()
+    target = scratch / "downloads" / "archive.bin"
+    fetch_support.fetch_verified(source.as_uri(), target, digest)
+    t.eq(target.read_bytes(), b"pinned", "a file with the pinned digest is kept")
+    target.write_bytes(b"replaced")
+    fetch_support.fetch_verified(source.as_uri(), target, digest)
+    t.eq(target.read_bytes(), b"pinned", "a cached file with another digest is downloaded again")
+    source.write_bytes(b"tampered")
+    fetch_support.fetch_verified(source.as_uri(), target, digest)
+    t.eq(target.read_bytes(), b"pinned", "a verified cached file needs no download")
+    target.unlink()
+    t.raises(
+        fetch_support.ChecksumMismatch,
+        lambda: fetch_support.fetch_verified(source.as_uri(), target, digest),
+        "a download with another digest",
+    )
+    t.eq(list(target.parent.iterdir()), [], "a refused download leaves nothing behind")
+    saved = os.environ.pop("NATPY_SELFTEST_SHA256", None)
+    try:
+        t.eq(fetch_support.pinned_sha256(digest, "NATPY_SELFTEST_SHA256"), digest, "the pinned digest is the default")
+        os.environ["NATPY_SELFTEST_SHA256"] = "A" * 64
+        t.eq(fetch_support.pinned_sha256(digest, "NATPY_SELFTEST_SHA256"), "a" * 64, "the variable names another digest")
+        os.environ["NATPY_SELFTEST_SHA256"] = "none"
+        t.raises(
+            ValueError, lambda: fetch_support.pinned_sha256(digest, "NATPY_SELFTEST_SHA256"), "a value that is no digest"
+        )
+    finally:
+        os.environ.pop("NATPY_SELFTEST_SHA256", None)
+        if saved is not None:
+            os.environ["NATPY_SELFTEST_SHA256"] = saved
 
 
 # The scope tables of docs/04-compiler-internals/project-config.md section 4.
@@ -1947,8 +2021,6 @@ def _selftest_stdlib_project(t: _Checks) -> None:
         for prefix, target in (
             ("windows-gnu", "windows-x86_64-gnu"),
             ("macos", "macos-universal"),
-            ("xbox-one", "xbox-one"),
-            ("xbox-series", "xbox-series"),
             ("ios-arm64", "ios-arm64"),
             ("ios-simulator-arm64", "ios-simulator-arm64"),
             ("web", "web-wasm32"),
@@ -1975,8 +2047,6 @@ def _selftest_stdlib_project(t: _Checks) -> None:
             "macos-universal",
             "web-wasm32",
             "windows-x86-64-gnu",
-            "xbox-one",
-            "xbox-series",
         ],
         "published stdlib extras",
     )
@@ -2000,37 +2070,46 @@ def _selftest_stdlib_project(t: _Checks) -> None:
             f"{base}-{flavor}"
             for base in (
                 "linux-x86_64", "linux-arm64", "ps4", "ps5", "windows-gdk-x64", "windows-gdk-x64-clang",
-                "android-arm64-v8a",
+                "android-arm64-v8a", "xbox-one", "xbox-series",
             )
             for flavor in flavors
         }
         | {
             f"{base}-{flavor}-shared"
-            for base in ("linux-x86_64", "linux-arm64", "windows-gdk-x64", "windows-gdk-x64-clang", "windows-clangcl")
+            for base in (
+                "linux-x86_64", "linux-arm64", "windows-gdk-x64", "windows-gdk-x64-clang", "windows-clangcl",
+                "xbox-one", "xbox-series",
+            )
             for flavor in flavors
         }
         | {f"windows-clangcl-{flavor}" for flavor in flavors}
         | {f"{prefix}-{flavor}{linkage}" for prefix in msvc_prefixes for flavor in msvc_flavors for linkage in ("", "-shared")},
-        "Linux, the console templates, the MSVC templates and the Windows clang-cl desktop are not published",
+        "Linux, the consoles, the MSVC templates and the Windows clang-cl desktop are not published",
     )
 
     # The target recipes (project-config.md sections 4.9 and 12): the umbrella wheel publishes one per platform, and the
-    # shared Xbox base and the templates stay private.
+    # consoles and the other templates stay private.
     recipes = recipe["recipes"]
     t.eq(
         plan["recipes"],
         [
-            "ios-arm64", "ios-simulator-arm64", "macos", "web", "windows-gnu", "xbox-one", "xbox-series",
+            "ios-arm64", "ios-simulator-arm64", "macos", "web", "windows-gnu",
         ],
         "the recipes the stdlib umbrella publishes",
     )
     t.eq(
         {name for name in recipes if not recipes[name].get("publish", True)},
         {
-            "windows-clangcl", "xbox-common", "windows-msvc", "xbox-msvc-common", "xbox-one-msvc", "xbox-series-msvc",
+            "windows-clangcl", "xbox-common", "xbox-one", "xbox-series", "windows-msvc", "xbox-msvc-common", "xbox-one-msvc", "xbox-series-msvc",
             "linux-x86_64", "linux-arm64", "ps4", "ps5", "windows-gdk-x64", "windows-gdk-x64-clang", "android-arm64-v8a",
         },
-        "the clang-cl and Xbox bases, the MSVC recipes and the templates are private recipes",
+        "the clang-cl base, the consoles, the MSVC recipes and the templates are private recipes",
+    )
+    t.eq(
+        console_names([*plan["recipes"], *plan["extras"], *plan["flavor_extras"],
+                       *(v["dist"] for v in plan["variants"] if v["publish"])]),
+        [],
+        "the stdlib project publishes nothing built against a console SDK",
     )
     for console in ("xbox-one", "xbox-series"):
         t.eq(recipes[console].get("inherits"), "xbox-common", f"{console} builds on the shared Xbox recipe")
@@ -2040,7 +2119,7 @@ def _selftest_stdlib_project(t: _Checks) -> None:
     t.eq(recipes["windows-clangcl"].get("windows-toolchain"), "clang-cl", "the clang-cl recipe selects clang-cl")
     t.check(
         all("vcvars" not in recipes[name] for name in ("windows-clangcl", "xbox-common", "xbox-one", "xbox-series")),
-        "the published Xbox recipes need no Visual Studio environment",
+        "the clang-cl Xbox recipes need no Visual Studio environment",
     )
     t.eq(
         recipes["xbox-common"].get("binary-ldflags"),
@@ -2073,28 +2152,19 @@ def _selftest_stdlib_project(t: _Checks) -> None:
             t.check("${PROJECT_ROOT" not in json.dumps(declaration), f"published recipe {name} does not name the project root")
     pairs = [(v["target"], v["flavor"]) for v in plan["variants"] if v["publish"]]
     t.eq(len(pairs), len(set(pairs)), "(target, flavor) is unique among the published variants")
-    # `scons stdlib_wheels` builds the variants of its own host triple (and of its aliases, the consoles), one
-    # Jenkinsfile leg per triple below; a published variant of any other target would be an umbrella extra whose
-    # payload no leg builds.
-    hosts = ("windows-x86_64-gnu", "windows-x86_64-clangcl", "macos-universal")
+    # `scons stdlib_wheels` builds the variants of its own host triple and of its aliases, one platform of the release
+    # workflow per triple below; a published variant of any other target would be an umbrella extra whose payload no
+    # job builds.
+    hosts = ("windows-x86_64-gnu", "macos-universal")
     leg_targets = set().union(*(stdlib_leg_targets(host) for host in hosts))
     t.eq(
         {v["target"] for v in plan["variants"] if v["publish"]} - leg_targets,
         set(),
-        "every published stdlib variant is built by a leg of the root Jenkinsfile",
+        "every published stdlib variant is built by a job of the release workflow",
     )
     listing = {"variants": plan["variants"]}
     t.eq(stdlib_variants_for_leg(listing, "windows-x86_64-msvc"), [], "no leg builds an MSVC payload")
-    t.eq(
-        sorted(stdlib_variants_for_leg(listing, "windows-x86_64-clangcl")),
-        sorted(
-            f"{prefix}-{flavor}{linkage}"
-            for prefix in ("xbox-one", "xbox-series")
-            for flavor in flavors
-            for linkage in ("", "-shared")
-        ),
-        "the clang-cl leg builds the Xbox payloads, every flavor, static and shared",
-    )
+    t.eq(stdlib_variants_for_leg(listing, "windows-x86_64-clangcl"), [], "no leg builds a clang-cl payload")
     t.eq(
         sorted(stdlib_variants_for_leg(listing, "windows-x86_64-gnu")),
         sorted(
@@ -2227,6 +2297,7 @@ def run_selftest() -> int:
             ("compiler wheel", lambda: _selftest_compiler_wheel(checks, scratch / "wheel")),
             ("release gate", lambda: _selftest_release_gate(checks, scratch / "gate")),
             ("natpy docs", lambda: _selftest_natpy_docs(checks, scratch / "docs")),
+            ("verified downloads", lambda: _selftest_fetch(checks, scratch / "fetch")),
         ]
         for label, group in groups:
             try:

@@ -22,7 +22,8 @@ via an intrusive reference-counting memory model.
 - Source-level dependency: `natpy` parses `.py` source **in-process** by
   linking a hand-curated subset of CPython 3.14.6's parser/AST C files (the
   "native bridge", see [architecture.md](docs/00-overview/architecture.md#cpython-314-ast-dependency)).
-  The CPython source is fetched at build time into a local per-user cache
+  The CPython source is fetched at build time from python.org, checked against a pinned SHA-256 like every
+  other download of the build (`builder/fetch_support.py`), into a local per-user cache
   (`~/.cache/natpy/cpython-3.14.6/`, override via `NATPY_CPYTHON_SOURCE_DIR`
   — kept off the repo checkout because some CI workers run their workspace
   off a network-mounted share that corrupts writes under CPython's ~5700-file
@@ -208,7 +209,7 @@ The document map:
   project mode: `pyproject.toml` `[project]` + `[tool.natpy]` + per-target
   `[tool.natpy.variants.<name>]` recipes (key reference, layers and
   interpolation, `env-script`/`vcvars`/`env`), published and inheritable
-  target recipes (`[tool.natpy.recipes]`, `recipe = "natpy-stdlib:xbox-one"`),
+  target recipes (`[tool.natpy.recipes]`, `recipe = "natpy-stdlib:ios-arm64"`),
   their lowering to classic child invocations, native sources
   (C/C++/Objective-C/Objective-C++), `--list-variants`, virtual-environment
   checks, `config`-stage errors.
@@ -220,7 +221,7 @@ The document map:
   libraries, the stdlib and the compiler as Python wheels on a `uv`
   registry: `py3-none-any` payload + umbrella wheels with per-target extras
   (not platform tags, fat wheels or per-target indexes), naming/versions,
-  wheel and venv layouts, uv/Forgejo setup, the Jenkins flow.
+  wheel and venv layouts, uv and registry setup, the CI flow.
 - [`docs/04-compiler-internals/local-wheels.md`](docs/04-compiler-internals/local-wheels.md) —
   trying a compiler/stdlib/library change in a consuming project before any
   release: `tools/local_wheels.py` builds the wheels here and installs them over
@@ -475,7 +476,7 @@ after expansion from the environment) change; `--rebuild-pch` forces it.
 built once (`natpy --emit library --no-stdlib --lib-name natpy_stdlib …`,
 driven by SCons per backend and merged with `natpy --bundle-merge`) into an
 ordinary `.natpylib`, one per **flavor** (`o0`, `o3-lto`, `os`, `os-lto`, …; id derived from
-`-O`/`-flto`/`-fsanitize=`/`--linkage`, `-g` excluded; a release publishes the four named ones for every published target, iOS and the Xbox consoles (compiled by clang-cl, `--windows-toolchain clang-cl`) included; no MSVC (`cl.exe`) flavor is published, its recipes are templates;
+`-O`/`-flto`/`-fsanitize=`/`--linkage`, `-g` excluded; a release publishes the four named ones on PyPI for Windows (LLVM-mingw), macOS, iOS and the browser; no console, clang-cl or MSVC flavor is published, their recipes are templates a team with the SDK builds itself;
 [library-bundles.md §4a](docs/04-compiler-internals/library-bundles.md)).
 natpy implicitly registers it as the lowest-priority library root, so a
 consuming build deserializes stdlib interfaces from `.ntpi` files (no S1/S2/S4
@@ -572,7 +573,7 @@ machine running natpy, so `--no-lto-cache` omits it for a cross target.
 Note: Validated on macOS (Apple Clang) and on Windows (LLVM-mingw clang, MSVC `cl.exe` and, for the emitted
 code, Visual Studio's clang-cl (`backend=clang-cl`); full harness and end-to-end scripts). Linux (clang, libstdc++, GNU ld) passes the fixture
 battery against both the static and the shared stdlib, the C++ unit tests and every end-to-end script in a Debian
-container on arm64, but no CI leg runs it.
+container on arm64, and a CI leg runs it without gating (`.github/workflows/ci.yml`).
 
 ### Testing
 
