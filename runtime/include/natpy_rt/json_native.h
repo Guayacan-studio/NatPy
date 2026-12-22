@@ -314,8 +314,7 @@ inline StringFault scan_string(std::string_view text, int64_t& pos, std::string_
                 case 'r': *to++ = '\r'; break;
                 case 't': *to++ = '\t'; break;
                 case 'u': {
-                    // The digits must be followed by something, at least the closing quote.
-                    if (end - p <= 5) return fault(StringFault::UnicodeEscape, p);
+                    if (end - p < 5) return fault(StringFault::UnicodeEscape, p);
                     int32_t cp = hex4(p + 1);
                     if (cp < 0) return fault(StringFault::UnicodeEscape, p);
                     if (cp >= 0xD800 && cp <= 0xDBFF && end - p > 11 && p[5] == '\\' && p[6] == 'u') {

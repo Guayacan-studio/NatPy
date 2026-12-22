@@ -171,6 +171,19 @@ void test_json_malformed_utf8() {
     NATPY_CHECK_EQ(quoted("ab\xF0", false), std::string("\"ab\xF0\""));
 }
 
+// A complete `\uXXXX` that ends the text leaves the string unterminated; a cut one is the fault itself.
+void test_json_escape_at_the_end() {
+    const auto scan = [](std::string_view text) {
+        int64_t pos = 1;
+        std::string_view out;
+        json_rt::Buffer scratch;
+        return json_rt::scan_string(text, pos, out, scratch);
+    };
+    NATPY_CHECK(scan("\"\\u1234") == json_rt::StringFault::Unterminated);
+    NATPY_CHECK(scan("\"\\u123") == json_rt::StringFault::UnicodeEscape);
+    NATPY_CHECK(scan("\"\\u1234\"") == json_rt::StringFault::None);
+}
+
 }  // namespace
 
 int main() {
@@ -184,6 +197,7 @@ int main() {
     test_copy_has_its_own_table();
     test_json_escapes_at_every_fill_level();
     test_json_malformed_utf8();
+    test_json_escape_at_the_end();
     NatPy::rt::natpy_rt_process_shutdown();
     return natpy::test::finish("string_storage_test");
 }
