@@ -213,6 +213,53 @@ propagates and leaves the container unchanged, as with `--no-gc`.
 Covered by `tests/cases/gc_container_exceptions.py`.
 
 
+## 8. Containers of different element types compare unequal through `object`
+
+```python
+def same(a: object, b: object) -> bool:
+    return a == b
+
+xs: list[int] = []
+same([], xs)  # False; True in CPython
+```
+
+`==` between two `object`s dispatches on the left operand's class, and `list[object]` and `list[int]`
+are two classes: only containers with the same type arguments compare by content there. (Tuples do
+compare across element types.) Comparing the rest would need every `list`/`dict`/`set` instantiation to
+expose its elements as `object` through a virtual method.
+
+**Workaround**: compare with the static types in place (`xs == []`), or build both sides with the same
+annotated type.
+
+## 9. A generic call's result does not take the element type of its slot
+
+```python
+def make() -> list[object]: ...
+def same[T](xs: list[T]) -> list[T]: ...
+
+a: list[int] = make()     # C++ error, not a NatPy diagnostic
+b: list[int] = same([])   # `T` is inferred from the argument alone: `object`
+c: list[int] = sorted([])
+```
+
+A call's type arguments come from its arguments, never from the slot its result flows into, and the
+checker does not reject the `list[object]` that results.
+
+**Workaround**: give the argument a typed local (`empty: list[int] = []; b = same(empty)`).
+
+## 10. An override that narrows a nullable result of a generic base
+
+```python
+class A[T]:
+    def p(self) -> T | None: ...
+
+class C(A[int]):
+    def p(self) -> int: ...   # C++ error: differing return types
+```
+
+**Workaround**: declare the override with the base's own result type (`int | None`).
+
+
 ## See also
 
 - [`cpp-glue.md`](cpp-glue.md) — the `__emit_cpp__`/`__cpp_include__`

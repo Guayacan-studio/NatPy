@@ -5128,8 +5128,17 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // parameter (a slot of a bare generic call's result, e.g. `zip(a, b)`'s `T`) is declared
     // `auto`, deducing the real type from the value instead of naming an undeclared `T`.
     void emit_target_bind(std::ostream& out, int indent, const AstNode& target_ast, const TypedNode& target_typed,
-                          const std::string& value_text, bool fresh_names) {
+                          const std::string& element_text, bool fresh_names) {
         const std::string& k = target_ast.kind();
+        std::string value_text = element_text;
+        if (target_typed.annotations.unpacked_from.has_value()) {
+            TypedNode element;
+            element.type = target_typed.annotations.unpacked_from;
+            element.annotations.box_action = target_typed.annotations.box_action;
+            element.annotations.to_var_tuple = target_typed.annotations.to_var_tuple;
+            element.annotations.variance_conversion = target_typed.annotations.variance_conversion;
+            value_text = apply_expr_conversions(element, element_text);
+        }
         if (k == "Name") {
             if (target_typed.annotations.discarded_target) return;
             std::string name = target_ast.string_field("id").value_or("");
@@ -7275,6 +7284,57 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return inner + "::natpy_from_fixed(" + text + ")";
     }
 
+    // `text`, a fixed tuple of static type `from`, as the tuple type `to` (tuple.md §6): a `tuple[T, ...]` or a class
+    // it derives from, or a fixed tuple, element by element where C++'s own tuple conversion does not reach. A
+    // nullable `from` (into a nullable `to`) keeps its None.
+    std::string convert_tuple(const std::string& text, const ResolvedType& from, const ResolvedType& to) {
+        const std::string to_cpp = cpp_storage_type(to, own_.dotted_name, &ctx_);
+        if (cpp_storage_type(from, own_.dotted_name, &ctx_) == to_cpp) return text;
+        ResolvedType held = from;
+        held.set_nullable(false);
+        if (from.nullable) {
+            const std::string local = fresh_temp_name("__held");
+            const std::string value = local + ".value()";
+            return "[&]() -> " + to_cpp + " { auto&& " + local + " = " + text + "; if (!" + local +
+                   ".has_value()) return " + to_cpp + "(); return " + to_cpp + "(" + convert_tuple_element(value, held, to) +
+                   "); }()";
+        }
+        if (!is_fixed_tuple(to)) {
+            if (to.id.args.size() != 1) return text;
+            const TypeId& elem = to.id.args[0];
+            ResolvedType uniform = from;
+            uniform.id.args.assign(from.id.args.size(), elem);
+            // `natpy_from_fixed` converts plain elements itself.
+            const bool nested = std::any_of(from.id.args.begin(), from.id.args.end(), [&](const TypeId& a) {
+                return a.module.empty() && a.name == "tuple" && !(elem.module.empty() && elem.name == "object");
+            });
+            return var_tuple_from_fixed(nested ? convert_tuple(text, held, uniform) : text,
+                                        ResolvedType{TypeId{"builtins", "_VarTuple", {elem}}, TypeCategory::Reference});
+        }
+        ResolvedType bare = to;
+        bare.set_nullable(false);
+        const std::string bare_cpp = cpp_storage_type(bare, own_.dotted_name, &ctx_);
+        if (from.id.args.size() != to.id.args.size()) return text;
+        const std::string local = fresh_temp_name("__tuple");
+        std::string elements;
+        for (size_t i = 0; i < from.id.args.size(); ++i) {
+            elements += (i == 0 ? "" : ", ") +
+                        convert_tuple_element("std::get<" + std::to_string(i) + ">(" + local + ")",
+                                              classify_nested_type_id(from.id.args[i], ctx_),
+                                              classify_nested_type_id(to.id.args[i], ctx_));
+        }
+        return "[&] { auto&& " + local + " = " + text + "; return " + bare_cpp + "{" + elements + "}; }()";
+    }
+
+    std::string convert_tuple_element(const std::string& text, const ResolvedType& from, const ResolvedType& to) {
+        const std::string to_cpp = cpp_storage_type(to, own_.dotted_name, &ctx_);
+        if (cpp_storage_type(from, own_.dotted_name, &ctx_) == to_cpp || from.is_none_marker) return text;
+        if (is_fixed_tuple(from) && !(to.id.module.empty() && to.id.name == "object")) return convert_tuple(text, from, to);
+        ResolvedType result = to;
+        if (!from.nullable) result.set_nullable(false);
+        return upcast_ref_into_nullable(convert_branch_to_result(text, from, result), from, to_cpp);
+    }
+
     // Whether `node`, a call or getter read lowered to a C++ `void` expression, is read for its value -- `y = g()`,
     // `print(a.p)` -- rather than run as a statement, returned from a `void` function or converted by its slot.
     bool reads_void_result(const TypedNode& node) const {
@@ -7295,6 +7355,12 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // whose key parameters may genuinely differ, functions-and-calls.md §11) can apply a
     // specific node's conversions without re-running `emit_expr_inner` (which would
     // re-evaluate the underlying expression, defeating the hoist).
+    std::string converted_tuple(const TypedNode& node, const std::string& text) {
+        const ResolvedType& to = *node.annotations.to_var_tuple;
+        return node.type.has_value() && is_fixed_tuple(*node.type) ? convert_tuple(text, *node.type, to)
+                                                                   : var_tuple_from_fixed(text, to);
+    }
+
     std::string apply_expr_conversions(const TypedNode& node, std::string text) {
         // Refcount elision (S5.5): the ownership/borrow analysis proved this
         // read is a true last use of an owned handle flowing into an
@@ -7307,7 +7373,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (node.annotations.consume == TypedAnnotations::Consume::Move) {
             text = "std::move(" + text + ")";
         }
-        if (node.annotations.to_var_tuple.has_value()) text = var_tuple_from_fixed(text, *node.annotations.to_var_tuple);
+        if (node.annotations.to_var_tuple.has_value()) text = converted_tuple(node, text);
         if (node.annotations.variance_conversion.has_value()) {
             text = wrap_variance_view(text, *node.annotations.variance_conversion);
         }
@@ -7807,6 +7873,16 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             std::string gen_ns = qualified_generic_class_name("_Generator", ctx_);
             return "NatPy::rt::natpy_to_object([&] { auto __g = std::move(" + expr_text + "); return NatPy::rt::natpy_make_ref<" +
                    gen_ns + "<typename decltype(__g)::value_type>>(std::move(__g)); }())";
+        }
+        // A nullable value (`int | None`, a nullable tuple) is None or the box of what it holds.
+        if (t.has_value() && t->nullable && is_optional_storage(*t)) {
+            ResolvedType held = *t;
+            held.set_nullable(false);
+            const std::string local = fresh_temp_name("__held");
+            const std::string object_t(kNullableObjectRefCppType);
+            return "[&]() -> " + object_t + " { auto&& " + local + " = " + expr_text + "; if (!" + local +
+                   ".has_value()) return " + object_t + "(); return " + object_t + "(" +
+                   wrap_box(local + ".value()", held) + "); }()";
         }
         // A fixed tuple / a `range` held as `object` is the reference sequence it converts to in any
         // Iterable slot -- `tuple[J, ...]` (J: the slots' common type, else `object`) / the
@@ -10470,7 +10546,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         std::optional<ResolvedType> target = std::exchange(tuple_display_target_, std::nullopt);
         const AstNode* target_annotation = std::exchange(tuple_display_annotation_, nullptr);
         if (display_has_unpack(tuple_node)) return emit_unpacking_tuple(tuple_node);
-        if (tuple_node.children.size() < 2) {
+        const bool at_slot = tuple_node.annotations.tuple_built_at_slot && tuple_node.type.has_value();
+        if (tuple_node.children.size() < 2 && !at_slot) {
             std::string joined = tuple_node.children.empty() ? "" : emit_stored_value_expr(tuple_node.children[0]);
             return "std::make_tuple(" + joined + ")";
         }
@@ -10484,7 +10561,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 if (arg.module.empty() && arg.name == "Callable") has_callable = true;
             }
         }
-        const std::string tuple_type = has_callable && tuple_node.type
+        const std::string tuple_type = (has_callable || at_slot) && tuple_node.type
                                            ? cpp_storage_type(*tuple_node.type, own_.dotted_name, &ctx_)
                                            : "std::tuple";
         auto element = [&](const TypedNode& elt) -> std::string {
@@ -10547,6 +10624,15 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             }
             std::string text = emit_stored_value_expr(elt);
             tuple_display_target_.reset();
+            if (at_slot && elt.type.has_value() && elt.annotations.box_action == BoxAction::None) {
+                const size_t idx = static_cast<size_t>(&elt - tuple_node.children.data());
+                const ResolvedType& have =
+                    elt.annotations.to_var_tuple.has_value() ? *elt.annotations.to_var_tuple : *elt.type;
+                return upcast_ref_into_nullable(
+                    text, have,
+                    cpp_storage_type(classify_nested_type_id(tuple_node.type->id.args[idx], ctx_), own_.dotted_name, &ctx_),
+                    elt.annotations.variance_conversion.has_value() || elt.annotations.none_value_to_slot);
+            }
             if (has_callable || elt.kind != TypedNodeKind::Name || elt.type || elt.ast == nullptr) return text;
             std::string prefix;
             if (find_free_function_for_value(elt.ast->string_field("id").value_or(""), prefix) == nullptr) return text;
@@ -15474,9 +15560,7 @@ private:
                                  src.type->id.name == "dict";
             // A fixed-shape tuple key/value bound for a `tuple[T, ...]` slot (tuple.md §6).
             auto slot = [&](const std::string& text, const TypedNode& s, const std::string& slot_cpp) {
-                std::string t = s.annotations.to_var_tuple.has_value()
-                                    ? var_tuple_from_fixed(text, *s.annotations.to_var_tuple)
-                                    : text;
+                std::string t = s.annotations.to_var_tuple.has_value() ? converted_tuple(s, text) : text;
                 return convert_to_display_slot(t, s.type, slot_cpp);
             };
             if (concrete_dict) {
@@ -15791,7 +15875,9 @@ private:
                                                         const TypedNode& elt) {
         if (!node.type.has_value() || node.type->id.args.size() != arg_count) return elt.type;
         const TypeId& built = node.type->id.args[arg_idx];
-        if (built.is_type_param || built.name.empty() || !built.args.empty()) return elt.type;
+        const bool tuple_placed = elt.type.has_value() && is_fixed_tuple(*elt.type) &&
+                                  (elt.annotations.to_var_tuple.has_value() || elt.annotations.tuple_built_at_slot);
+        if (built.is_type_param || built.name.empty() || (!built.args.empty() && !tuple_placed)) return elt.type;
         if (elt.type.has_value() && elt.type->id == built) return elt.type;
         return classify_nested_type_id(built, ctx_);
     }
@@ -15950,6 +16036,7 @@ private:
             }
             return wrap_box(text, from);
         }
+        if (!same && is_fixed_tuple(from) && !is_fixed_tuple(result)) return convert_tuple(text, from, result);
         if (same || result.nullable) return text;
         const bool number = (result.category == TypeCategory::Value && result.id.module.empty() &&
                              (result.id.name == "int" || result.id.name == "float" || result.id.name == "bool")) ||
@@ -15958,7 +16045,25 @@ private:
                            from.id.module.empty() && from.id.name == "tuple";
         if (!number && !tuple) return text;
         std::string cpp_type = cpp_storage_type(result, own_.dotted_name, &ctx_);
+        if (tuple && tuple_reaches_only_by_element(from.id, result.id)) return convert_tuple(text, from, result);
         return number ? "static_cast<" + cpp_type + ">(" + text + ")" : cpp_type + "(" + text + ")";
+    }
+
+    // The checker's fixed_tuple_needs_conversion, for a branch of a conditional that adopted its slot's type.
+    bool tuple_reaches_only_by_element(const TypeId& have, const TypeId& want) {
+        for (size_t i = 0; i < have.args.size() && i < want.args.size(); ++i) {
+            const ResolvedType h = classify_nested_type_id(have.args[i], ctx_);
+            const ResolvedType w = classify_nested_type_id(want.args[i], ctx_);
+            if (cpp_storage_type(h, own_.dotted_name, &ctx_) == cpp_storage_type(w, own_.dotted_name, &ctx_)) continue;
+            if (is_fixed_tuple(h)) {
+                if (!is_fixed_tuple(w) || tuple_reaches_only_by_element(have.args[i], want.args[i])) return true;
+                continue;
+            }
+            const bool handle = h.category != TypeCategory::Value && !h.is_native_cpp;
+            if (w.id.module.empty() && w.id.name == "object" && !handle) return true;
+            if (handle && w.nullable && !h.nullable) return true;
+        }
+        return false;
     }
 
     std::string emit_ifexp(const TypedNode& node) {
@@ -16003,12 +16108,18 @@ private:
             }
             // Branches of two different classes joined into a common base (checker.cpp's
             // merge_ifexp_branch_types): `?:` needs both operands as that one C++ type.
-            if (node.type->category == TypeCategory::Reference && !node.type->is_type_param &&
-                !into_object_or_number_or_tuple) {
+            if ((node.type->category == TypeCategory::Reference || node.type->category == TypeCategory::Interface) &&
+                !node.type->is_type_param && !into_object_or_number_or_tuple) {
                 std::string cpp_type = cpp_storage_type(*node.type, own_.dotted_name, &ctx_);
                 bool into_object = node.type->id.module.empty() && node.type->id.name == "object";
                 auto upcast = [&](const TypedNode& child, std::string& text) {
                     if (!child.type.has_value() || child.annotations.box_action == BoxAction::Box) return;
+                    if (is_fixed_tuple(*child.type) && !child.annotations.to_var_tuple.has_value() && !into_object) {
+                        ResolvedType held = *child.type;
+                        held.set_nullable(false);
+                        text = cpp_type + "(" + convert_tuple(text, held, *node.type) + ")";
+                        return;
+                    }
                     if (into_object && !(child.type->id.module.empty() && child.type->id.name == "object")) {
                         text = wrap_box(text, child.type);
                         return;
@@ -16040,7 +16151,9 @@ private:
             for (size_t i = 1; i < 3; ++i) {
                 const TypedNode& child = node.children[i];
                 std::string& text = i == 1 ? true_expr : false_expr;
-                if (!into_object || text == "nullptr" || !child.type.has_value() ||
+                if (!(into_object || (child.type.has_value() && is_fixed_tuple(*child.type) &&
+                                      !child.annotations.to_var_tuple.has_value())) ||
+                    text == "nullptr" || !child.type.has_value() ||
                     child.annotations.box_action == BoxAction::Box) {
                     continue;
                 }
@@ -16075,15 +16188,19 @@ private:
             // already-typed value into std::optional<T>(...) so both operands
             // share one literal `?:` type.
             std::string cpp_type = cpp_storage_type(*node.type, own_.dotted_name, &ctx_);
-            auto wrap = [&](std::string& text) {
+            auto wrap = [&](std::string& text, const TypedNode& child) {
                 if (text == "nullptr") {
                     text = "std::nullopt";
-                } else {
-                    text = cpp_type + "(" + text + ")";
+                    return;
                 }
+                if (child.type.has_value() && is_fixed_tuple(*child.type) && is_fixed_tuple(*node.type) &&
+                    tuple_reaches_only_by_element(child.type->id, node.type->id)) {
+                    text = convert_tuple(text, *child.type, *node.type);
+                }
+                text = cpp_type + "(" + text + ")";
             };
-            wrap(true_expr);
-            wrap(false_expr);
+            wrap(true_expr, node.children[1]);
+            wrap(false_expr, node.children[2]);
         }
         return "(" + test + " ? " + true_expr + " : " + false_expr + ")";
     }

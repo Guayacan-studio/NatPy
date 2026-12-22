@@ -172,6 +172,32 @@ def test_tuple_target_assign_subscript_and_attribute_mix() -> None:
     assert holder.x == 100
 
 
+def tupletarget__call() -> tuple[tuple[int, int], int]:
+    return ((1, 2), 3)
+
+
+class tupletarget__Holder:
+    path: tuple[int, ...]
+
+    def __init__(self) -> None:
+        self.path = ()
+
+
+def test_tuple_target_assign_into_typed_targets() -> None:
+    path: tuple[int, ...] = ()
+    items: list[int] = []
+    path, items = (1, 2), []
+    items.append(3)
+    assert path == (1, 2) and items == [3]
+    thing: object = 0
+    path, thing = tupletarget__call()
+    assert path == (1, 2) and str(thing) == "3"
+    h = tupletarget__Holder()
+    slots: dict[str, object] = {}
+    (h.path, slots["k"]), items = ((4,), "v"), [5]
+    assert h.path == (4,) and slots["k"] == "v" and items == [5]
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_tuple_target_assign_plain, test_tuple_target_assign_plain.__name__)
     registry.add_test_method(test_tuple_target_assign_subscript_swap, test_tuple_target_assign_subscript_swap.__name__)
@@ -181,3 +207,5 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_tuple_target_assign_complex_rhs, test_tuple_target_assign_complex_rhs.__name__)
     registry.add_test_method(test_tuple_target_assign_rhs_evaluated_once, test_tuple_target_assign_rhs_evaluated_once.__name__)
     registry.add_test_method(test_tuple_target_assign_subscript_and_attribute_mix, test_tuple_target_assign_subscript_and_attribute_mix.__name__)
+    registry.add_test_method(test_tuple_target_assign_into_typed_targets,
+                             test_tuple_target_assign_into_typed_targets.__name__)

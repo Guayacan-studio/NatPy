@@ -439,8 +439,8 @@ template <typename T>
 bool natpy_boxed_percent_tuple(const T& v, std::vector<NatpyPercentArg>& out);
 
 // Defined in object.h: one element converted to a slot type (boxing into `object`).
-template <typename T, typename U>
-T natpy_convert_elem(const U& v);
+template <typename T, typename Arg>
+T natpy_convert_elem(Arg&& v);
 
 // A boxed primitive's class, declared again in object.h and defined by the `builtins` owner.
 NATPY_RT_API Ref<type> natpy_int_class();

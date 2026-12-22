@@ -451,14 +451,27 @@ Ref<ListT> natpy_reversed_fallback(SrcT src) {
     return out;
 }
 
+// A `Ref<Derived>` reaches a `NullableRef<Base>` through `Ref<Base>`: two user conversions in one step.
+template <typename T, typename U>
+constexpr bool natpy_upcasts_into_nullable() {
+    if constexpr (is_nullable_ref<T>::value && is_ref<U>::value) {
+        return std::is_convertible_v<const U&, std::remove_cvref_t<decltype(std::declval<const T&>().unwrap())>>;
+    } else {
+        return false;
+    }
+}
+
 // One element of a fixed tuple converted to a `tuple[T, ...]`'s element type:
 // a value into an `object` slot is boxed, anything else converts directly.
-template <typename T, typename U>
-T natpy_convert_elem(const U& v) {
+template <typename T, typename Arg>
+T natpy_convert_elem(Arg&& v) {
+    using U = std::remove_cvref_t<Arg>;
     if constexpr (std::is_same_v<U, std::nullptr_t>) {
         return T();  // a `None` literal: the (necessarily nullable) slot's own None
-    } else if constexpr (std::is_convertible_v<const U&, T>) {
-        return T(v);
+    } else if constexpr (std::is_convertible_v<Arg&&, T>) {
+        return T(std::forward<Arg>(v));
+    } else if constexpr (natpy_upcasts_into_nullable<T, U>()) {
+        return T(std::remove_cvref_t<decltype(std::declval<const T&>().unwrap())>(std::forward<Arg>(v)));
     } else if constexpr (is_ref<U>::value) {
         return T(Ref<object>(v));  // a reference into an `object`/`object | None` slot: upcast, never box
     } else if constexpr (is_nullable_ref<U>::value) {
