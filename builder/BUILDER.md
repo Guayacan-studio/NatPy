@@ -585,7 +585,10 @@ has a console SDK.
 
 ### `ci.yml`: every pull request and every push to `main`
 
-A read-only token and no secret, so a pull request from a fork runs the same jobs.
+A read-only token and no secret, so a pull request from a fork runs the same jobs. A pull request is tested merged
+into `main`, not as its branch stands. The ruleset of `main` requires the self-tests, Windows and macOS jobs to pass on
+a branch that is up to date with `main`, so what was tested is what `main` becomes; the push then tests the merged
+commit itself, which is the run a release asks for.
 
 - **Self-tests and oracle** (Ubuntu): `python builder/wheel_support.py`, `python tools/local_wheels.py --self-test`,
   and the fixtures under CPython alone (`run_tests.py --oracle-only`). The other jobs wait for it.
@@ -600,7 +603,8 @@ kept between runs.
 
 ### `release.yml`: a tag `v<major>.<minor>.<patch>[a|b|rc<n>]`
 
-1. **Check the tag**: a public version, on `main`. The tests of `ci.yml` run in parallel with the builds.
+1. **Check the tag**: a public version, on a commit of `main` whose own `ci.yml` run passed. The release repeats no
+   test of `ci.yml`; a tag pushed before that run ends fails here, and the job can be run again afterwards.
 2. **Build** in `mode=retail version=<tag>`, restoring no cache:
 
    | Job | `scons` targets |
@@ -617,12 +621,13 @@ kept between runs.
    checks PyPI's 100 MB file limit and signs a build provenance attestation for the files.
 4. **Install and run**: `tools/check_installed_wheels.py` installs the wheels offline with uv on clean Windows x64,
    macOS arm64 and macOS x86_64 machines, and builds and runs a program with every flavor, static and shared.
-5. **Publish** from the environment `pypi`, once tests and installs pass: the payloads, then `natpy-stdlib`, then
+5. **Publish** from the environment `pypi`, once the installs pass: the payloads, then `natpy-stdlib`, then
    `natpy-compiler`, because each requires the one before. A re-run skips the files PyPI already holds.
 6. **GitHub release** with the compiler wheels, the Windows zip and `SHA256SUMS`. The macOS `.dmg` is left out: it is
    neither signed nor notarized there, and Gatekeeper would refuse it.
 
-Starting the workflow by hand with a version rehearses steps 1 to 4 and publishes nothing.
+Starting the workflow by hand with a version rehearses steps 1 to 4 and publishes nothing; it does not ask for
+the `ci.yml` run, so any branch can be rehearsed.
 
 ### Setting up PyPI
 

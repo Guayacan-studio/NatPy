@@ -199,7 +199,7 @@ time and, for a dynamically-linked backend, at their program's run time too.
 
 A tag `v*` starts `.github/workflows/release.yml` ([`builder/BUILDER.md`](../../builder/BUILDER.md), "CI and
 releases"), which packages with `scons package wheel=1 mode=retail version=<tag>` on Windows and the same with
-`universal=1` on macOS, and runs the whole of `ci.yml` before publishing anything. The Windows zip is attached to the
+`universal=1` on macOS, after checking that `ci.yml` passed on `main` for the tagged commit. The Windows zip is attached to the
 GitHub release. The `.dmg` is not: the hosted runner has no signing identity (§2), and Gatekeeper refuses an unsigned
 one; macOS users install the compiler wheel. A maintainer with a Developer ID builds the signed, notarized and stapled
 `.dmg` by setting the variables of §2.
@@ -251,8 +251,8 @@ host, the umbrella, and the payloads by target), collects them, and runs
 METADATA) is the tag's PEP 440 version and public, each compiler wheel requires `natpy-stdlib==V` and provides exactly
 the umbrella's extras (target and flavor extras), the umbrella carries the recipe file of this release and lists in its
 marker exactly the recipes the stdlib project publishes, every payload the umbrella requires was built, and no payload,
-extra or recipe is a console's. The wheels are then installed and used on clean machines, and only after that, with the
-test battery green, are they published on PyPI: payloads, umbrella, compiler, in that order, because each requires the
+extra or recipe is a console's. The wheels are then installed and used on clean machines, and only after that
+are they published on PyPI: payloads, umbrella, compiler, in that order, because each requires the
 one before. A template variant (Linux, the consoles, MSVC) is `publish = false`; one that no job builds with
 `publish = true` makes the gate fail rather than ship an umbrella with a missing payload (an open question of
 [wheel-distribution.md](wheel-distribution.md#open-design-questions)).
