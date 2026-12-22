@@ -452,7 +452,8 @@ string-literal expression (a module docstring) is also permitted but the
 compiler emits no code for it at all. Every other statement kind — bare
 expression statements (`print(...)`, free function calls), `while` /
 `for` / `try` / `raise` / `assert` / `del` / augmented assignment, and any
-`if` that is not a conditional import block — is a compile-time error at
+`if` that is not a conditional import block (`if __name__ == "__main__":`
+included: `__main__()` is the program's start) — is a compile-time error at
 module scope (S2, `Stage::Outline`).
 
 A module's only executable top-level content, then, is its own

@@ -1331,6 +1331,40 @@ void validate_conditional_import_block(const AstNode& if_node, DiagnosticSink& d
     }
 }
 
+struct ConditionalArms {
+    bool any_import = false;
+    bool any_other = false;
+};
+
+void scan_conditional_arms(const AstNode& if_node, ConditionalArms& arms) {
+    for (const char* field : {"body", "orelse"}) {
+        for (const AstValue& v : if_node.list(field)) {
+            if (!v.is_node()) continue;
+            const std::string& kind = v.as_node().kind();
+            if (kind == "If") {
+                scan_conditional_arms(v.as_node(), arms);
+            } else {
+                (kind == "Import" || kind == "ImportFrom" ? arms.any_import : arms.any_other) = true;
+            }
+        }
+    }
+}
+
+// A module-level `if` that selects no import is a program's code, not a conditional import: `if __name__ == ...:`.
+void report_module_level_if(const AstNode& if_node, DiagnosticSink& diagnostics) {
+    const AstNode* test = if_node.child("test");
+    const AstNode* left = test != nullptr && test->kind() == "Compare" ? test->child("left") : nullptr;
+    const bool main_guard = left != nullptr && left->kind() == "Name" && get_id(*left) == "__name__";
+    diagnostics.emplace_back(
+        Severity::Error, Stage::Outline,
+        main_guard ? "'if __name__ == ...' is not allowed at module top level, which only declares: the program starts "
+                     "in 'def __main__() -> int' of the entry module (modules.md §6)"
+                   : "'if' is not allowed at module top level, which only declares: it may only select imports "
+                     "(modules.md §9) -- run code from a function, the program's being 'def __main__() -> int' "
+                     "(modules.md §6)",
+        if_node.span());
+}
+
 // Module top level is declarations-only (modules.md's normative rule): a
 // module's public surface is exactly its imports/classes/functions/
 // variables/type-aliases, nothing else runs merely by importing it. Only
@@ -1384,7 +1418,13 @@ void walk_module_body(const AstNode& module_node, ModuleOutline& outline, Diagno
             continue;
         }
         if (kind == "If") {
-            if (seen_non_import) {
+            ConditionalArms arms;
+            scan_conditional_arms(stmt, arms);
+            if (!arms.any_import) {
+                report_module_level_if(stmt, diagnostics);
+                continue;
+            }
+            if (seen_non_import && !arms.any_other) {
                 diagnostics.emplace_back(
                     Severity::Error, Stage::Outline,
                     "late import: a conditional import block must precede every other module-level "

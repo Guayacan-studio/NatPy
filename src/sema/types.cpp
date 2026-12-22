@@ -1555,8 +1555,13 @@ std::optional<ResolvedType> TypeResolver::resolve(TypeExpr expr, DiagnosticSink&
             rt.is_none_marker = true;
             return rt;
         }
-        diagnostics.emplace_back(Severity::Error, Stage::Resolve, "a literal cannot be used as a type expression",
-                                  expr->span());
+        const std::optional<std::string> quoted = expr->string_field("value");
+        diagnostics.emplace_back(Severity::Error, Stage::Resolve,
+                                 quoted.has_value() ? "a string cannot be used as a type expression: write '" + *quoted +
+                                                          "' without the quotes (a class may be named before its "
+                                                          "declaration)"
+                                                    : "a literal cannot be used as a type expression",
+                                 expr->span());
         return std::nullopt;
     }
     if (kind == "Name") {

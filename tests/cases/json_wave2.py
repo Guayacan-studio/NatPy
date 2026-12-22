@@ -375,6 +375,20 @@ def test_dump_appends_to_existing_stream_position() -> None:
     assert buf.getvalue() == "prefix:5"
 
 
+class Opaque:
+    pass
+
+
+def test_not_serializable_names_the_type() -> None:
+    message = ""
+    data: dict[str, object | None] = {"a": Opaque()}
+    try:
+        json.dumps(data)
+    except TypeError as e:
+        message = str(e)
+    assert message == "Object of type Opaque is not JSON serializable"
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_dumps_primitives, test_dumps_primitives.__name__)
     registry.add_test_method(test_loads_primitives, test_loads_primitives.__name__)
@@ -397,3 +411,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_dump_load_stream, test_dump_load_stream.__name__)
     registry.add_test_method(test_dump_load_stream_kwargs_forwarded, test_dump_load_stream_kwargs_forwarded.__name__)
     registry.add_test_method(test_dump_appends_to_existing_stream_position, test_dump_appends_to_existing_stream_position.__name__)
+    registry.add_test_method(test_not_serializable_names_the_type, test_not_serializable_names_the_type.__name__)

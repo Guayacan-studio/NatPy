@@ -200,7 +200,7 @@ class JSONEncoder:
     """
 
     def default(self, o: object) -> object:
-        raise TypeError("Object of type is not JSON serializable")
+        raise TypeError(f"Object of type {type(o).__name__} is not JSON serializable")
 
     def encode(self, o: object) -> str:
         return dumps(o)
@@ -506,7 +506,7 @@ def _encode_into(value: object | None, opts: _EncodeOptions, parts: list[str], d
         replacement2: object | None = default_opt(v)
         _encode_into(replacement2, opts, parts, depth)
         return
-    raise TypeError("Object of type is not JSON serializable")
+    raise TypeError(f"Object of type {type(v).__name__} is not JSON serializable")
 
 
 # --- loads ---------------------------------------------------------------
