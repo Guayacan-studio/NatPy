@@ -220,3 +220,41 @@ Covered by `tests/cases/gc_container_exceptions.py`.
 - [`generics.md`](../01-type-system/generics.md) — PEP 695 generics as real
   C++ templates; gap 3 is an instance of that translation being
   incomplete for certain call shapes.
+
+## 8. A fixed tuple has no `+` and no `*`
+
+`tuple[int, int]` is a `std::tuple` whose arity is part of its type
+([tuple.md](../02-runtime-library/tuple.md)), and neither operator is implemented for it, with a constant
+count either:
+
+```python
+row = (0,) * 3                       # error
+pair = (1, 2) + (3,)                 # error
+cells: tuple[int, ...] = (0,) * 3    # error: the right side is still a fixed tuple
+```
+
+The homogeneous `tuple[T, ...]` has both, with itself on the left.
+
+**Workaround**: write the elements out, start from a `tuple[T, ...]`, or build it from a list.
+
+```python
+zero: tuple[int, ...] = (0,)
+cells = zero * 3
+more = zero + (1, 2)
+filled = tuple([0] * 3)
+```
+
+## 9. `type(x) is C` does not narrow `x`
+
+`type(x) is C` (or `==`) compares the exact class at run time, but in the branch it guards `x` keeps its
+declared type, where mypy narrows it to `C`:
+
+```python
+def area(shape: Shape) -> int:
+    if type(shape) is Square:
+        return shape.side            # error: 'Shape' has no 'side'
+    return 0
+```
+
+**Workaround**: `isinstance`, which narrows, adding the exact test where a subclass must not match:
+`if isinstance(shape, Square) and type(shape) is Square:`.
