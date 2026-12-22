@@ -29,115 +29,50 @@
 namespace NatPy {
 namespace rt {
 
-// Canonical trampoline for a bound method's `Callable` value (emit_bound_method): a genuine
-// function TEMPLATE instantiated per (member-function pointer, Recv, R, Args...) -- keyed on
-// `MemberPtr` as a C++20 non-type template parameter -- rather than a per-call-site lambda.
-// `c.method` written at two different call sites for the same class/method must produce the SAME
-// function pointer for BoundMethodThunk's identity comparison (below) to see them as equal
-// (CPython: `c.method == c.method` is True even though each access builds a fresh bound-method
-// object), and only a template instantiation gives that: it is merged/deduplicated the same way
-// any other `inline`/template function's address is guaranteed consistent across every reference
-// (the one-definition rule), whereas a hand-written non-capturing lambda's closure type is unique
-// to its own source location -- two syntactically-identical `+[](...){...}` literals emitted at
-// two different call sites decay to two DIFFERENT function pointers even though they compile to
-// identical code. Confirmed the hard way: an earlier per-call-site-lambda version of
-// emit_bound_method compiled fine but failed `c.method == c.method` at runtime for exactly this
-// reason.
-template <auto MemberPtr, typename Recv, typename R, typename... Args>
-R natpy_bound_method_trampoline(const Recv& recv, Args... args) {
-    if constexpr (std::is_member_function_pointer_v<decltype(MemberPtr)>) {
+// A bound method (`c.method`, emit_source.cpp's emit_bound_method) as a callable: the receiver, called through a
+// method known at compile time, so it is one word for a `Ref` receiver and fits a std::function's inline buffer.
+// `Recv` is an owning `Ref<Class>`, a `@value_type` copy, or the raw `Class*` of a callable that stays within the
+// frame of the method that made it.
+template <auto Method, typename Recv, typename R, typename... Args>
+struct BoundMethod {
+    mutable Recv recv;  // a `@value_type` method is not const
+
+    R operator()(Args... args) const {
         if constexpr (std::is_pointer_v<Recv>) {
-            return (recv->*MemberPtr)(std::forward<Args>(args)...);
+            return (recv->*Method)(std::forward<Args>(args)...);
+        } else if constexpr (is_ref<Recv>::value) {
+            return (recv.operator->()->*Method)(std::forward<Args>(args)...);
         } else {
-            return (recv.operator->()->*MemberPtr)(std::forward<Args>(args)...);
-        }
-    } else {
-        // A `@staticmethod`/`@classmethod` compiles to a plain (non-member) C++ function
-        // (emit_bound_method): `MemberPtr` names its address directly, and the receiver -- kept
-        // only to give this trampoline the same `(const Recv&, Args...)` shape every other bound
-        // method uses -- is unused.
-        (void)recv;
-        return MemberPtr(std::forward<Args>(args)...);
-    }
-}
-
-// A bound method (`c.method`, checker.cpp's bound_method_value) lowered to a `std::function`
-// keeps its identity through this small functor instead of an opaque capturing lambda, so two
-// `Callable` values built from the *same* (receiver, method) pair compare equal via `==`, the way
-// CPython's own bound-method equality works (`a.method == a.method` is True; `a.method ==
-// b.method` is False for `a is not b`) -- the (receiver identity, underlying function) pair,
-// mirroring `instancemethod.__self__`/`__func__`.
-//
-// Deliberately templated on `<R, Args...>` only, NOT the receiver's own C++ type (`Recv` -- a raw
-// `Class*` for `self`/`this`, a `Ref<Class>` for any other receiver expression): the receiver's
-// address and the trampoline (one per compiled method) are erased into the Callable identity
-// (natpy_identity, function.h) at construction, while the typed invocation path (`call_`) still
-// knows `Recv`.
-template <typename R, typename... Args>
-class BoundMethodThunk {
-public:
-    template <typename Recv>
-    BoundMethodThunk(Recv recv, R (*trampoline)(const Recv&, Args...))
-        : recv_id_(identity_ptr(recv)),
-          trampoline_id_(reinterpret_cast<const void*>(trampoline)),
-          call_([recv = std::move(recv), trampoline](Args... args) -> R {
-              return trampoline(recv, std::forward<Args>(args)...);
-          }) {}
-
-    R operator()(Args... args) const { return call_(std::forward<Args>(args)...); }
-
-    // Identity, not full equality: same underlying receiver object (by address) and same
-    // trampoline (so the exact same compiled method) -- mirrors CPython's `instancemethod.__eq__`,
-    // not a deep comparison of the receiver's own contents.
-    bool operator==(const BoundMethodThunk& other) const noexcept {
-        return recv_id_ == other.recv_id_ && trampoline_id_ == other.trampoline_id_;
-    }
-
-    // Hash over exactly the two fields `operator==` compares, so equal thunks (same receiver,
-    // same trampoline) always hash equal -- required by PythonHasher's Callable overload below.
-    size_t natpy_identity_hash() const noexcept {
-        size_t h = std::hash<const void*>()(recv_id_);
-        h ^= std::hash<const void*>()(trampoline_id_) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
-        return h;
-    }
-
-private:
-    template <typename Recv>
-    static const void* identity_ptr(const Recv& r) {
-        if constexpr (std::is_pointer_v<Recv>) {
-            return static_cast<const void*>(r);
-        } else {
-            return static_cast<const void*>(r.operator->());
+            return (recv.*Method)(std::forward<Args>(args)...);
         }
     }
-
-public:
-    // The (receiver, trampoline) pair as a Callable identity (function.h).
-    NatpyCallableIdentity natpy_identity() const noexcept {
-        NatpyCallableIdentity id;
-        id.kind = NatpyCallableIdentity::Kind::Bound;
-        id.a = reinterpret_cast<uintptr_t>(recv_id_);
-        id.b = reinterpret_cast<uintptr_t>(trampoline_id_);
-        return id;
-    }
-
-private:
-    const void* recv_id_;
-    const void* trampoline_id_;
-    std::function<R(Args...)> call_;
 };
 
-// Builds the `std::function<R(Args...)>` a bound-method `Callable` value lowers to
-// (emit_bound_method), wrapping a `BoundMethodThunk` instead of a raw capturing lambda so the
-// callable keeps a comparable identity (see BoundMethodThunk's own comment above). `Recv`/`R`/
-// `Args...` are all deduced from the two arguments -- codegen passes `recv` plus a
-// `&natpy_bound_method_trampoline<&Class::method, Recv, R, Args...>` (a plain function pointer once
-// instantiated), so no explicit template argument list is needed here.
-template <typename Recv, typename R, typename... Args>
-Function<R(Args...)> natpy_make_bound_method_thunk(Recv recv, R (*trampoline)(const Recv&, Args...)) {
-    BoundMethodThunk<R, Args...> thunk(std::move(recv), trampoline);
-    NatpyCallableIdentity id = thunk.natpy_identity();
-    return Function<R(Args...)>::natpy_with_identity(std::function<R(Args...)>(std::move(thunk)), id);
+// The `Callable` of a bound method. Its identity (function.h) is the receiver object and `NameHash`, the
+// natpy_type_hash of the method's name: one object has one method of a name, whichever class it is read through, and
+// a hash is the same in every image of the process (shared-libraries.md I2). It stands for CPython's
+// `__self__`/`__func__` pair; a `@value_type` receiver is a copy with no identity, so neither has the callable.
+// A `@staticmethod`/`@classmethod` is a plain C++ function, the same callable through any receiver.
+template <uint64_t NameHash, auto Method, typename Recv, typename R, typename... Args>
+Function<R(Args...)> natpy_make_bound_method(Recv recv) {
+    if constexpr (!std::is_member_function_pointer_v<decltype(Method)>) {
+        return Function<R(Args...)>(Method);
+    } else {
+        NatpyCallableIdentity id;
+        if constexpr (std::is_pointer_v<Recv> || is_ref<Recv>::value) {
+            id.kind = NatpyCallableIdentity::Kind::Bound;
+            const object* self;  // the same address whichever base the receiver is typed as
+            if constexpr (std::is_pointer_v<Recv>) {
+                self = recv;
+            } else {
+                self = recv.operator->();
+            }
+            id.a = reinterpret_cast<uintptr_t>(self);
+            id.b = NameHash;
+        }
+        return Function<R(Args...)>::natpy_with_identity(
+            std::function<R(Args...)>(BoundMethod<Method, Recv, R, Args...>{std::move(recv)}), id);
+    }
 }
 
 // Unified hash dispatcher managed by the compiler.

@@ -4487,8 +4487,8 @@ private:
             if (handled) value_node.annotations.callable_branch_mismatch.reset();
             if (handled && !contains_type_param(target_type.id)) {
                 value_node.type = target_type;
-                value_node.type->nullable = false;
-                value_node.type->id.nullable = false;
+                auto is_none = [](const TypedNode& arm) { return arm.type.has_value() && arm.type->is_none_marker; };
+                value_node.type->set_nullable(is_none(value_node.children[1]) || is_none(value_node.children[2]));
             }
             return handled;
         }
@@ -15432,6 +15432,15 @@ private:
                 TypedNode a0 = type_expr(*pos_ast[1]);
                 a0.annotations.box_action = BoxAction::Unbox;
                 std::optional<ResolvedType> target = resolver_.resolve(pos_ast[0], diagnostics_);
+                if (target.has_value() && !target->nullable && !target->is_type_param && a0.type.has_value() &&
+                    a0.type->is_none_marker) {
+                    diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                              "cannot cast None to '" + type_identity_display(*target) +
+                                                  "'; cast to '" + type_identity_display(*target) +
+                                                  " | None' or remove the cast",
+                                              expr.span());
+                    return target;
+                }
                 if (target.has_value()) check_cast_relatedness(a0, *target, expr.span());
                 node.children.push_back(std::move(a0));
                 return target;

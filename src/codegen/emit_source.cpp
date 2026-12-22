@@ -1270,6 +1270,10 @@ private:
     // call against, mirroring Python's own single-base `super()` semantics.
     const ClassInterface* current_method_owner_class_ = nullptr;
 
+    // The lambdas and nested `def`s around the code being emitted, within the current function. Inside one,
+    // `super()` spells the `this` it would leave implicit, which own_self_in_closure must see.
+    int closure_depth_ = 0;
+
     // Generator-body emission state (control-flow.md §3), set for the
     // duration of emit_free_function/emit_method's body alongside
     // current_return_annotation_ above: true while emitting a generator
@@ -7788,7 +7792,19 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return "!(" + strip_one_paren_if_full(text) + ")";
     }
 
+    // `expr_text`, of static type `t`, as an `object` handle. A nullable `t` gives a `NullableRef<object>` whose
+    // null is `None`: a `std::optional` is never itself the boxed value (natpy_box refuses one).
     std::string wrap_box(const std::string& expr_text, const std::optional<ResolvedType>& t) {
+        if (t.has_value() && t->nullable && !t->is_generator && !t->is_none_marker) {
+            if (t->is_type_param) return "NatPy::rt::natpy_to_nullable_object(" + expr_text + ")";
+            if (is_optional_storage(*t)) {
+                ResolvedType held = *t;
+                held.set_nullable(false);
+                return "[&]() -> NatPy::rt::NullableRef<NatPy::rt::object> { auto&& __natpy_held = " + expr_text +
+                       "; if (!__natpy_held.has_value()) return nullptr; return " +
+                       wrap_box("__natpy_held.value()", held) + "; }()";
+            }
+        }
         // A generator's raw coroutine handle becomes an object as its `_Generator[T]` wrapper (the
         // same one an `Iterable[T]` slot gets), never boxed as its element type.
         if (t.has_value() && t->is_generator) {
@@ -8717,7 +8733,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             const ResolvedBase& super_base = current_method_owner_class_->bases[natpy::sema::super_base_index(
                 *current_method_owner_class_, attr, super_lookup)];
             std::string base_type_text = bare_reference_inner_type(ResolvedType{super_base.id}, own_.dotted_name, &ctx_);
-            return base_type_text + "::__natpy_get_" + attr + "()";
+            return (closure_depth_ > 0 ? "this->" : "") + base_type_text + "::__natpy_get_" + attr + "()";
         }
 
         std::string base = emit_expr(node.children[0]);
@@ -9096,12 +9112,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         }
 
         std::string cpp_name = covariant_call_name(*ci, attr, cpp_method_name(attr, ci->is_value_type), ctx_, own_.dotted_name);
-        // The receiver's exact C++ type, needed as the trampoline's own explicit `Recv` template
-        // argument below: `self`/`this` is always a raw `Class*` inside a method body (never a
-        // `Ref<Class>`), while every other receiver expression (a local, or an expression
-        // receiver like a property-descriptor accessor call, both still captured/re-evaluated
-        // exactly as before, just now through natpy_make_bound_method_thunk's first argument) goes
-        // through its ordinary `cpp_storage_type` (a `Ref<Class>`).
+        // The receiver as the callable holds it: a `Ref<Class>` or a `@value_type` copy, owned, since the callable
+        // may outlive the read; `self` in a callable proven to stay within the frame is its raw `Class*`.
         // Generic-class args (e.g. a property descriptor's `_Property<Ref<MyClass>, int64_t>`,
         // or a bound method on a generic class's own instance) come from the receiver's *concrete*
         // resolved type (`node.children[0].type->id`), not `ci->id` (the class's bare declaration,
@@ -9110,20 +9122,12 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // generic class's member (here, via pointer-to-member) needs it fully instantiated
         // (`_Property<...>::`), not the bare template name alone.
         std::string generic_args = render_generic_args(node.children[0].type->id, own_.dotted_name, &ctx_);
-        std::string recv_type = (recv == "this")
+        const bool raw_self = recv == "this" && node.annotations.closure_within_frame && !ci->is_value_type;
+        std::string recv_type = raw_self
                                      ? (qualified_class_name(ci->id, own_.dotted_name, &ctx_) + generic_args + "*")
                                      : cpp_storage_type(*node.children[0].type, own_.dotted_name, &ctx_);
-        // A bound method's `Callable` value is built via `natpy_make_bound_method_thunk` (collections.h),
-        // passing `&NatPy::rt::natpy_bound_method_trampoline<&Class::method, Recv, R, Args...>` as the
-        // trampoline instead of a fresh non-capturing lambda per call site: the thunk's identity
-        // comparison (BoundMethodThunk::operator==) needs the SAME method read at two different
-        // source locations (`c.method` written twice) to produce the SAME function-pointer value
-        // (CPython: `c.method == c.method` is True) -- a `+[](...){...}` lambda's closure type is
-        // unique to its own call site and would break that even though both lambdas compile to
-        // identical code, whereas a function TEMPLATE's instantiation is canonical/merged for a
-        // given set of template arguments (the same guarantee an ordinary `inline` function's
-        // address already relies on), so referencing the same `&Class::method` from anywhere
-        // always yields the same address.
+        // `natpy_make_bound_method<hash of the name, &Class::method, Recv, R, Args...>` (collections.h), never a
+        // lambda: the name is half of the callable's identity, so `c.method` written at two places compares equal.
         std::string qualified_class = qualified_class_name(ci->id, own_.dotted_name, &ctx_) + generic_args;
         std::string member_ptr = "&" + qualified_class + "::" + cpp_name;
         if (node.annotations.selected_overload_value.has_value()) {
@@ -9137,17 +9141,19 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                              : "static_cast<" + ret_type + " (" + qualified_class + "::*)(" + type_list + ")>(" +
                                    member_ptr + ")";
         }
-        std::string trampoline = "&NatPy::rt::natpy_bound_method_trampoline<" + member_ptr + ", " + recv_type + ", " +
-                                  ret_type + (type_list.empty() ? "" : ", " + type_list) + ">";
-        // A refcount-elided (Borrowed) receiver is a bare `Class*`; the thunk outlives the borrow, so it
-        // captures an owning handle, the type `recv_type` names.
+        // A refcount-elided (Borrowed) receiver is a bare `Class*`; the callable outlives the borrow, so it
+        // holds an owning handle, the type `recv_type` names.
         std::string owned_recv = recv;
+        if (recv == "this" && !raw_self) {
+            owned_recv = ci->is_value_type ? "(*this)" : "NatPy::rt::natpy_self_ref(this)";
+        }
         const TypedNode& recv_node = node.children[0];
         if (recv != "this" && recv_node.kind == TypedNodeKind::Name && recv_node.ast != nullptr &&
             is_borrowed(recv_node.ast->string_field("id").value_or(""))) {
             owned_recv = "NatPy::rt::natpy_borrow_to_owned(" + recv + ")";
         }
-        return "NatPy::rt::natpy_make_bound_method_thunk(" + owned_recv + ", " + trampoline + ")";
+        return "NatPy::rt::natpy_make_bound_method<NatPy::rt::natpy_type_hash(\"" + attr + "\"), " + member_ptr + ", " + recv_type + ", " + ret_type +
+               (type_list.empty() ? "" : ", " + type_list) + ">(" + owned_recv + ")";
     }
 
     static bool is_str_type(const std::optional<ResolvedType>& t) {
@@ -10212,7 +10218,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // has no `operator==` of its own (by design -- it can't compare arbitrary closures), so a
         // bare `lhs == rhs` here is a hard C++ compile error. Route through `PythonEquator`
         // instead (collections.h's Callable overload), which recognizes a plain function's or a
-        // bound method's own identity (natpy_make_bound_method_thunk, emit_bound_method) and raises at
+        // bound method's own identity (natpy_make_bound_method, emit_bound_method) and raises at
         // runtime only for a genuinely opaque lambda/closure on either side -- the same "identity,
         // not full closure equality" contract `list[Callable[...]].remove`/`.index`/`.count`
         // already rely on for their own element comparisons. Only Eq/NotEq: Callable has no
@@ -13956,7 +13962,8 @@ private:
                 bool target_is_object = node.type.has_value() && node.type->category == TypeCategory::Reference &&
                                          node.type->id.module.empty() && node.type->id.name == "object" &&
                                          !node.type->nullable;
-                if (target_is_object && src_type.has_value() && src_type->category == TypeCategory::Value) {
+                if (target_is_object && src_type.has_value() && src_type->category == TypeCategory::Value &&
+                    !src_type->nullable) {
                     return maybe_box_for_target(node.children[0], *node.type);
                 }
                 // A value already statically of the target type: `typing.cast` is a no-op, and
@@ -14472,9 +14479,11 @@ private:
                     std::string recv = emit_expr(node.children[0]);
                     if (base_ci != nullptr && base_ci->is_value_type) {
                         receiver_prefix = "(" + recv + ").";
-                    } else if (recv != "this") {
+                    } else if (recv != "this" || closure_depth_ > 0) {
                         receiver_prefix = "(" + recv + ")->";
                     }
+                } else if (closure_depth_ > 0 && receiver_class_for_construction_ == nullptr) {
+                    receiver_prefix = "this->";
                 }
                 std::string cpp_name = base_ci != nullptr ? cpp_method_name(attr, base_ci->is_value_type) : attr;
                 if (base_ci != nullptr) cpp_name = covariant_call_name(*base_ci, attr, cpp_name, ctx_, own_.dotted_name);
@@ -14981,8 +14990,7 @@ private:
         // A def whose local was declared ahead (local_decl_plan.h) assigns it.
         out << ind(indent);
         if (!is_declared(name)) out << "NatPy::rt::Function<" << ret_type << "(" << type_list << ")> ";
-        out << cpp_safe_identifier(name) << " = [=]("
-            << param_list << ") -> " << ret_type << " ";
+        out << cpp_safe_identifier(name) << " = ";
         mark_declared(name);
 
         push_scope();
@@ -15018,12 +15026,18 @@ private:
         std::vector<FinallyFrame> saved_finally_stack = std::move(finally_stack_);
         std::vector<RaiseContext> saved_raise_contexts = std::move(raise_contexts_);
         bool saved_has_slot = has_return_slot_;
-        out << "{\n";
+        std::ostringstream body;
         push_scope();
-        begin_return_slot(out, indent + 1, node.children[0], returns_none ? std::string() : ret_type);
-        emit_block_stmts(out, node.children[0], indent + 1);
+        ++closure_depth_;
+        begin_return_slot(body, indent + 1, node.children[0], returns_none ? std::string() : ret_type);
+        emit_block_stmts(body, node.children[0], indent + 1);
+        --closure_depth_;
         pop_scope();
-        out << ind(indent) << "}";
+        std::string body_text = body.str();
+        const SelfCapture self = own_self_in_closure(node, body_text);
+        out << "[=" << self.capture << "](" << param_list << ")" << (self.mutable_copy ? " mutable" : "") << " -> "
+            << ret_type << " {\n"
+            << body_text << ind(indent) << "}";
         finally_stack_ = std::move(saved_finally_stack);
         raise_contexts_ = std::move(saved_raise_contexts);
         protected_yield_depth_ = saved_protected_yield_depth;
@@ -15792,6 +15806,27 @@ private:
         return oss.str();
     }
 
+    // How a closure reaches `self`. One that may outlive the call that creates it owns the receiver: `body` is
+    // rewritten to go through a captured handle -- one word, so `self` and one more capture still fit a
+    // std::function's inline buffer -- or, in a `@value_type`, reads the captured copy. One proven to stay within
+    // the frame (TypedAnnotations::closure_within_frame) reads the frame's own `this`.
+    // `capture` is what to add after the closure's `=`; `mutable_copy` whether the copy needs a `mutable` lambda.
+    struct SelfCapture {
+        std::string capture;
+        bool mutable_copy = false;
+    };
+    SelfCapture own_self_in_closure(const TypedNode& node, std::string& body) const {
+        if (node.annotations.closure_within_frame) return {};
+        if (member_scope_class_ != nullptr && member_scope_class_->is_value_type) {
+            std::string probe = body;
+            if (!retarget_this(probe, "")) return {};
+            return {", *this", true};
+        }
+        if (!retarget_this(body, kClosureSelf)) return {};
+        return {std::string(", ") + kClosureSelf + " = NatPy::rt::natpy_self_ref(this)", false};
+    }
+    static constexpr const char* kClosureSelf = "__natpy_self";
+
     std::string emit_lambda(const TypedNode& node) {
         // An adapter for a compiler-intrinsic builtin passed as a value
         // (checker.cpp's try_type_callable_value_adapter) keeps `.ast` pointed at
@@ -15825,7 +15860,9 @@ private:
         if (!node.children.empty() && node.children[0].type.has_value() && node.children[0].type->is_none_marker) {
             discarded_value_node_ = &node.children[0];  // a `-> None` lambda returns its call's `void`
         }
+        ++closure_depth_;
         std::string body_text = !node.children.empty() ? emit_stored_value_expr(node.children[0]) : std::string("0");
+        --closure_depth_;
         discarded_value_node_ = outer_discarded;
         pop_scope();
 
@@ -15844,7 +15881,9 @@ private:
         // `std::function<R(Args...)>` the target Callable-typed slot
         // expects (mapping-tables.md's Callable[[A], R] -> std::function<
         // R(A)> routing in type_mapping.cpp).
-        return "[" + captures + "](" + params + ") { return " + body_text + "; }";
+        const SelfCapture self = own_self_in_closure(node, body_text);
+        return "[" + captures + self.capture + "](" + params + ")" + (self.mutable_copy ? " mutable" : "") +
+               " { return " + body_text + "; }";
     }
 
     // A ternary branch or a selected `or`/`and` operand (`text`, of static type `from`; already
@@ -15861,17 +15900,6 @@ private:
                           from.id.args == result.id.args;
         if (result.id.module.empty() && result.id.name == "object") {
             if (same) return text;
-            const bool handle = (from.category == TypeCategory::Reference || from.category == TypeCategory::Interface) &&
-                                !is_optional_storage(from) && !from.is_generator;
-            if (handle) return wrap_box(text, from);
-            if (from.nullable) {
-                // `int | None` into `object | None`: the value boxed, None kept.
-                ResolvedType held = from;
-                held.set_nullable(false);
-                return "[&]() -> NatPy::rt::NullableRef<NatPy::rt::object> { auto&& __natpy_held = " + text +
-                       "; if (!__natpy_held.has_value()) return nullptr; return " +
-                       wrap_box("__natpy_held.value()", held) + "; }()";
-            }
             return wrap_box(text, from);
         }
         if (same || result.nullable) return text;
@@ -15896,10 +15924,14 @@ private:
         std::string true_expr = emit_stored_value_expr(node.children[1]);
         std::string false_expr = emit_stored_value_expr(node.children[2]);
         // Callable branches (a function, a lambda, an adapter) are distinct C++ types: give `?:` one, the result's
-        // `std::function`.
-        if (node.type.has_value() && !node.type->nullable && node.type->id.module.empty() &&
-            node.type->id.name == "Callable") {
+        // `std::function`; nullable, the optional of it, whose empty value a `None` branch is.
+        if (node.type.has_value() && node.type->id.module.empty() && node.type->id.name == "Callable") {
             std::string cpp_type = cpp_storage_type(*node.type, own_.dotted_name, &ctx_);
+            if (node.type->nullable) {
+                auto is_none = [](const TypedNode& arm) { return arm.type.has_value() && arm.type->is_none_marker; };
+                if (is_none(node.children[1])) true_expr.clear();
+                if (is_none(node.children[2])) false_expr.clear();
+            }
             return "(" + test + " ? " + cpp_type + "(" + true_expr + ") : " + cpp_type + "(" + false_expr + "))";
         }
         if (node.type.has_value() && !node.type->nullable) {

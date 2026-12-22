@@ -790,11 +790,15 @@ identity-based callable equality:
   CPython's own `instancemethod.__self__`/`__func__` equality: `c.method == c.method` is `True`
   (same receiver, same method) even though each read builds a logically fresh bound-method value;
   `a.method == b.method` is `False` for `a is not b`. `emit_bound_method` builds this through
-  `natpy_make_bound_method_thunk` (`collections.h`), which wraps the receiver plus a canonical
-  trampoline in a `BoundMethodThunk` and records the pair as the `Function`'s identity. The
-  trampoline is `&natpy_bound_method_trampoline<&Class::method, Recv, R, Args...>`, a function
-  **template** instantiation (not a per-call-site lambda), so `c.method` written at two different
-  source locations still yields the identical function-pointer value.
+  `natpy_make_bound_method<name hash, &Class::method, Recv, R, Args...>` (`collections.h`), which
+  records the receiver object's address and a compile-time hash of the method's name as the
+  `Function`'s identity. An object has one method of a given name, so `c.method` yields the same
+  identity wherever it is written: at two source locations, as `self.method` inside the class, or
+  through a base of a subclass that overrides it. No address of the method takes part, so the
+  identity is also the same in every shared-library image.
+- **A bound method of a `@value_type`** holds a copy of its receiver, which has no identity, so
+  neither has the callable: comparing or hashing two raises `ValueError`, like closures below.
+- **A `@staticmethod` or `@classmethod`** read through an instance is the plain function.
 - **A lambda or other closure** has no identity; comparing two of those raises `ValueError` at
   runtime rather than silently answering `False` for what may actually be the same callable. When
   only one side has an identity the answer is known (`False`).

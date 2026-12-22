@@ -431,6 +431,9 @@ struct TypedAnnotations {
     // never becomes a typed child of its own Call node, so its narrowing rides here instead.
     std::optional<natpy::sema::ResolvedType> callee_narrowed_from;
     std::optional<ClosureCaptureInfo> closure;
+    // A lambda, nested `def` or bound method proven not to outlive the function that creates it (S5.5,
+    // refcount-elision.md "Escape helper"): it reads `self` through the frame's own pointer. False means it owns.
+    bool closure_within_frame = false;
     BoxAction box_action = BoxAction::None;
     std::optional<VarianceConversion> variance_conversion;
 
@@ -722,7 +725,7 @@ struct TypedAnnotations {
     // checker.cpp's select_value_overload). Codegen emits
     // `static_cast<R(*)(P...)>(&f)` for a free function/`@staticmethod`, or
     // the equivalent `R (Cls::*)(P...)` member-pointer cast for a bound
-    // method's `natpy_make_bound_method_thunk` trampoline, so C++ overload
+    // method's `natpy_make_bound_method`, so C++ overload
     // resolution picks the identical one signature the checker selected.
     std::optional<size_t> selected_overload_value;
 

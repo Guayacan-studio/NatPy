@@ -500,6 +500,7 @@ class Thread:
             this->_h.started.store(true);
             this->_h.daemon.store(this->_daemon);
             NatPy::rt::natpy_rt_thread_active_counter().fetch_add(1);
+            std::lock_guard<std::mutex> __guard(this->_h.done_m);
             this->_h.th = std::thread([__self, __exit = this->_h.exit]() mutable {
                 {
                     // Released before `finish`: this thread's reference may be the last one.
@@ -517,17 +518,12 @@ class Thread:
                 }
                 NatPy::rt::natpy_rt_thread_finish(__exit);
             });
+            if (this->_daemon) this->_h.th.detach();
         }
         """)
 
-    def _detach(self) -> None:
-        __emit_cpp__("if (this->_h.th.joinable()) { this->_h.th.detach(); }")
-
     def _register_nondaemon(self) -> None:
         __emit_cpp__("NatPy::rt::natpy_rt_thread_register_nondaemon(&this->_h);")
-
-    def _unregister(self) -> None:
-        __emit_cpp__("NatPy::rt::natpy_rt_thread_unregister(&this->_h);")
 
     def start(self) -> None:
         """Spawn the OS thread and run `self.run()` on it. Raises
@@ -538,31 +534,40 @@ class Thread:
         if __emit_cpp__[bool]("NatPy::rt::natpy_rt_process_finalizing()"):
             raise RuntimeError("can't create new thread at interpreter shutdown")
         self._spawn()
-        if self._daemon:
-            self._detach()
-        else:
+        if not self._daemon:
             self._register_nondaemon()
 
     def run(self) -> None:
-        """The thread's body. The default calls `self._target()` if a
-        target was given; a subclass overrides this instead.
+        """The thread's body. The default calls the target, if one was
+        given, and releases it, so a finished `Thread` keeps nothing the
+        target captured alive; a subclass overrides this instead.
         """
-        __emit_cpp__("if (this->_has_target) { this->_target_fn(); }")
+        __emit_cpp__("""
+        if (this->_has_target) {
+            this->_has_target = false;
+            std::function<void()> __target = std::move(this->_target_fn);
+            this->_target_fn = nullptr;
+            __target();
+        }
+        """)
 
     def join(self, timeout: float | None = None) -> None:
         """Wait for the thread to finish. With `timeout`, wait at most
         that many seconds and then return regardless -- check `is_alive()`
-        afterwards.
+        afterwards. Raises `RuntimeError` for a thread that was not started
+        and for the calling thread itself.
         """
+        if not self._is_started():
+            raise RuntimeError("cannot join thread before it is started")
+        if __emit_cpp__[bool]("NatPy::rt::natpy_rt_thread_is_current(this->_h)"):
+            raise RuntimeError("cannot join current thread")
         if timeout is None:
-            __emit_cpp__("if (this->_h.th.joinable()) { this->_h.th.join(); }")
-            self._unregister()
+            __emit_cpp__("NatPy::rt::natpy_rt_thread_join(this->_h);")
             return
         real_timeout: float = timeout
         __emit_cpp__("""
-        if (NatPy::rt::natpy_rt_thread_wait_done(this->_h, real_timeout) && this->_h.th.joinable()) {
-            this->_h.th.join();
-            NatPy::rt::natpy_rt_thread_unregister(&this->_h);
+        if (NatPy::rt::natpy_rt_thread_wait_done(this->_h, real_timeout)) {
+            NatPy::rt::natpy_rt_thread_join(this->_h);
         }
         """)
 

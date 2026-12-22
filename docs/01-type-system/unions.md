@@ -210,8 +210,8 @@ parameter/return signature, nullability included: the compiler selects the
 first such expansion (declaration order) and emits a `static_cast` to its
 exact C++ function-pointer type (`R(*)(P...)` for a free function or a
 `@staticmethod`/`@classmethod`) or member-pointer type (`R (Cls::*)(P...)`
-for a bound instance method, folded into its usual `natpy_make_bound_method_thunk`
-trampoline). No signature matching exactly -- e.g. every arm names a
+for a bound instance method, folded into its usual `natpy_make_bound_method`
+argument). No signature matching exactly -- e.g. every arm names a
 different class than the target -- is a compile error naming every
 available signature: `no signature of 'f' matches Callable[[...], R];
 available: (...), (...)`. An unannotated `c = mtd` still cannot be used as a

@@ -7,7 +7,7 @@
 #   `object`-typed slot, even when nothing in the program ever actually hashed that value. Fixed
 #   by giving `PythonHasher` a `std::function` overload mirroring `PythonEquator`'s existing
 #   identity-based Callable equality: a plain function hashes by its function-pointer target, a
-#   bound method by its (receiver, trampoline) identity pair (matching CPython's own
+#   bound method by its (receiver, method) identity pair (matching CPython's own
 #   identity-based hash for functions/bound methods). An arbitrary lambda/closure (no representable
 #   identity once erased into `std::function`, same limitation PythonEquator's Callable overload
 #   already documents for `==`) raises instead of silently returning an inconsistent hash -- not

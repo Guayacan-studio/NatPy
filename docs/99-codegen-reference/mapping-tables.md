@@ -325,7 +325,7 @@ supported compiler is found to claim another spelling.
 | `Boxed<T>`, `natpy_box(const T&)`, `natpy_unbox<T>(const Ref<object>&)` | Wrap a value type into a reference-counted `object`; `box` is implicit when the destination is `object`; a box's NTI id is `T`'s, and `unbox` is an exact NTI test that raises `ValueError` when the object is not a `Boxed<T>` (see value-vs-reference.md §6, memory-model.md §5). |
 | `natpy_try_cast<T>(p)` / `natpy_isa<T>(p)` | NTI: the `T` subobject of `p`'s object, or null / whether there is one; O(1) against compile-time ids, null-safe, looks through variance views ([runtime-type-info.md §5](../01-type-system/runtime-type-info.md)). |
 | `natpy_downcast_ref<D>(ref)` / `natpy_downcast_nullable_ref<D>(ref)` | Checked narrowing of a handle on `natpy_try_cast`; `ValueError("Invalid cast from <class> to <target>")` on a mismatch (memory-model.md §2). |
-| `natpy_cast_object<T>(o)` | `cast(T, o)` from `object`: `natpy_downcast_ref` for a reference `T`, `natpy_unbox` for a value, item by item for a tuple (memory-model.md §5). |
+| `natpy_cast_object<T>(o)` | `cast(T, o)` from `object`: `natpy_downcast_ref` for a reference `T`, `natpy_unbox` for a value, item by item for a tuple (memory-model.md §5); a nullable `T` keeps `None`. A wrong cast raises `ValueError`. |
 | `NullableRef<T> == Ref<T>` / `Ref<T> == NullableRef<T>` (+ `!=`) | Mixed nullable/non-nullable comparison (e.g. a `str \| None`-returning call compared against a literal): `false` if the nullable side is None, else delegates to `Ref<T> == Ref<T>` (content equality for `str`, identity otherwise). Generic template, `object.h` (strings.md §3). |
 
 See: [memory-model.md](../01-type-system/memory-model.md),
@@ -451,5 +451,7 @@ or `typeid`, and it compiles with `-fno-rtti` / `/GR-`.
 | dataclass `other.__class__ is self.__class__` | `natpy_dataclass_peer`: `other->__natpy_ti__()->id == self->__natpy_ti__()->id` |
 | every class body | `NATPY_RT_TYPE_INFO(C)` (a non-generic class with a module `.cpp`: `NATPY_RT_TYPE_INFO_OWNED(C)` + the `__natpy_ti__` declaration, defined in the `.cpp` by `NATPY_RT_TYPE_INFO_DEFINE(C)`), `natpy_type_id`, `natpy_primary`, `natpy_bases`, `natpy_qualname` |
 | `Callable[[A], R]` | `NatPy::rt::Function<R(A)>`: a `std::function` plus its identity (plain function / bound method / none), which `==` and `hash` use |
+| `lambda: self.x` / a nested `def` reading `self` | `[=, __natpy_self = natpy_self_ref(this)]`, or `[=]` over the frame's `this` when proven not to outlive the call; `[=, *this]` in a `@value_type` (control-flow.md §2) |
+| `obj.m` / `self.m` as a value | `natpy_make_bound_method<natpy_type_hash("m"), &C::m, Ref<C>, R, A...>(obj)`: owns the receiver; its identity is the (object, method) pair (operators-dunders.md §9) |
 
 See: [runtime-type-info.md §5a, §6, §8](../01-type-system/runtime-type-info.md), [operators-dunders.md §9](../03-semantics/operators-dunders.md).

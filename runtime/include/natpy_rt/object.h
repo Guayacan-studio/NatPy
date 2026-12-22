@@ -403,13 +403,18 @@ std::remove_cvref_t<T> natpy_copy(const T& v) {
 }
 
 // `natpy_to_object(v)` -- the uniform "unify a Python value into an `object`
-// reference". Three overloads:
+// reference". Four overloads:
 //   - a value type:      call natpy_box(v)            -> Ref<object>
+//   - an optional value: box what it holds            -> NullableRef<object>, None null
 //   - a Ref<U> handle:   upcast to Ref<object>  -> identity, no allocation
 //   - a NullableRef<U>:  upcast preserving nullness -> NullableRef<object>
 template <typename T, typename = std::enable_if_t<!is_ref<T>::value && !is_nullable_ref<T>::value>>
 Ref<object> natpy_to_object(const T& v) {
     return natpy_box(v);
+}
+template <typename U>
+NullableRef<object> natpy_to_object(const std::optional<U>& v) {
+    return v.has_value() ? NullableRef<object>(natpy_box(*v)) : NullableRef<object>();
 }
 template <typename U>
 Ref<object> natpy_to_object(const Ref<U>& v) {
