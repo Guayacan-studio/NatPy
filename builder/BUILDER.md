@@ -642,9 +642,9 @@ linkage.
    asks for the approval.
 2. For the first release, store an account-wide PyPI token there as the secret `PYPI_API_TOKEN`. A pending trusted
    publisher cannot replace it: PyPI accepts one pending publisher per repository, workflow and environment, and there
-   are 38 projects to create. PyPI also limits how many projects an account creates per hour (20 at the time of
-   writing), so the payload job stops with a rate-limit error; run the failed job again an hour later and it goes on
-   where it stopped.
+   are 38 projects to create. PyPI also limits new projects to 4 in any 24 hours for a personal account and 10 a day
+   for an organization, so the payload job stops with a rate-limit error; run the failed job again a day later and it
+   goes on where it stopped.
 3. Afterwards, add a trusted publisher (`release.yml`, environment `pypi`) to each project and delete the token: with no
    token `uv publish` authenticates by OIDC. The provenance attestations are GitHub's (`gh attestation verify`); uv
    creates none for PyPI.

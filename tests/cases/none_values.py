@@ -168,9 +168,31 @@ def test_none_overrides_of_nullable_results() -> None:
     print(LOG)
 
 
+none_arm__ran: list[int] = []
+
+
+def none_arm__note() -> None:
+    none_arm__ran.append(1)
+
+
+def none_arm__inc(n: int) -> int:
+    return n + 1
+
+
+def test_none_call_in_a_callable_conditional_runs() -> None:
+    none_arm__ran.clear()
+    for use in [True, False]:
+        f: Callable[[int], int] | None = none_arm__inc if use else none_arm__note()
+        g: Callable[[int], int] | None = None if use else none_arm__inc
+        assert (f is not None) == use and (g is None) == use
+    assert len(none_arm__ran) == 1
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_none_values, test_none_values.__name__)
     registry.add_test_method(test_none_values_into_nullable_slots, test_none_values_into_nullable_slots.__name__)
     registry.add_test_method(test_none_values_into_generic_slots, test_none_values_into_generic_slots.__name__)
     registry.add_test_method(test_none_getters, test_none_getters.__name__)
     registry.add_test_method(test_none_overrides_of_nullable_results, test_none_overrides_of_nullable_results.__name__)
+    registry.add_test_method(test_none_call_in_a_callable_conditional_runs,
+                             test_none_call_in_a_callable_conditional_runs.__name__)

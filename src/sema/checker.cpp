@@ -1355,7 +1355,9 @@ private:
         if (base_m.returns_none) {
             why = "returns a value where '" + owner_name + "." + name + "' returns None";
         } else if (!base_m.return_type.nullable) {
-            why = "returns None where '" + owner_name + "." + name + "' returns '" + base_type + "'";
+            why = (m.is_noreturn ? std::string("is declared to never return") : std::string("returns None")) + " where '" +
+                  owner_name + "." + name + "' returns '" + base_type + "'" +
+                  (m.is_noreturn ? ": declare the override's return type as the base does" : "");
         } else if (!ci.type_params.empty() || (base_owner != nullptr && !base_owner->type_params.empty()) ||
                    !m.type_params.empty() || m.is_lru_cached ||
                    std::any_of(m.params.begin(), m.params.end(), [](const ResolvedParam& p) {
@@ -3471,8 +3473,14 @@ private:
         if (cls->is_type_param) {
             message = "a method cannot be called through a 'type[" + shown + "]' value: its class is a type parameter -- "
                       "call '" + attr + "' on an instance, or pass it as a Callable";
-        } else if (ci != nullptr && find_method_in_class_or_bases(*ci, attr) != nullptr) {
-            message = "'" + shown + "." + attr + "' is an instance method: call it on an instance";
+        } else if (const ResolvedFunction* m = ci != nullptr ? find_method_in_class_or_bases(*ci, attr) : nullptr) {
+            message = m->is_static || m->is_classmethod
+                          ? "'" + attr + "' cannot be called through a class value: write '" + shown + "." + attr + "(...)'"
+                          : "'" + shown + "." + attr + "' is an instance method: call it on an instance";
+        } else if (ci != nullptr && std::any_of(ci->class_vars.begin(), ci->class_vars.end(),
+                                                [&](const ResolvedField& f) { return f.name == attr; })) {
+            message = "class variable '" + shown + "." + attr + "' cannot be called through the class: read it into a "
+                      "variable first";
         } else if (ci != nullptr && (find_field_in_class_or_bases(*ci, attr) != nullptr ||
                                      find_property_in_class_or_bases(*ci, attr) != nullptr)) {
             message = "'" + shown + "." + attr + "' is an instance attribute: read it from an instance";
@@ -6438,6 +6446,12 @@ private:
     // assignment targets sharing one RHS (`a = b = []`) can avoid emitting
     // the same message once per target.
     bool check_empty_container_literal_inference(const AstNode& value, const std::optional<ResolvedType>& target_type) {
+        // `dict({})` is the `{}` it copies.
+        if (value.kind() == "Call" && value.child("func") != nullptr && value.child("func")->kind() == "Name" &&
+            get_id(*value.child("func")) == "dict" && value.list("args").size() == 1 && value.list("keywords").empty() &&
+            value.list("args")[0].as_node().kind() == "Dict" && class_type_id_by_name("dict").value_or(TypeId{}).module == "builtins") {
+            return check_empty_container_literal_inference(value.list("args")[0].as_node(), target_type);
+        }
         if (!is_empty_container_literal(value) || has_concrete_container_args(target_type)) return false;
         diagnostics_.emplace_back(
             Severity::Error, Stage::Check,

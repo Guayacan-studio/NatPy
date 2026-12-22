@@ -7288,6 +7288,21 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return inner + "::natpy_from_fixed(" + text + ")";
     }
 
+    // The declaration naming the value of `text` for a lambda that reads it piece by piece, and how to read it back out.
+    struct HeldValue {
+        std::string name;
+        std::string decl;
+        std::string read;
+    };
+
+    // A reference only to a path of names, which outlives the lambda: anything with a call in it (`make()->n`) may
+    // point into a temporary that dies with the declaration, so it is held by value and its pieces are moved out.
+    HeldValue hold_value(const std::string& text, const std::string& hint) {
+        const std::string local = fresh_temp_name(hint);
+        if (is_name_path(text)) return {local, "auto&& " + local + " = " + text + "; ", local};
+        return {local, "auto " + local + " = " + text + "; ", "std::move(" + local + ")"};
+    }
+
     // `text`, a fixed tuple of static type `from`, as the tuple type `to` (tuple.md §6): a `tuple[T, ...]` or a class
     // it derives from, or a fixed tuple, element by element where C++'s own tuple conversion does not reach. A
     // nullable `from` (into a nullable `to`) keeps its None.
@@ -7297,11 +7312,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         ResolvedType held = from;
         held.set_nullable(false);
         if (from.nullable) {
-            const std::string local = fresh_temp_name("__held");
-            const std::string value = local + ".value()";
-            return "[&]() -> " + to_cpp + " { auto&& " + local + " = " + text + "; if (!" + local +
-                   ".has_value()) return " + to_cpp + "(); return " + to_cpp + "(" + convert_tuple_element(value, held, to) +
-                   "); }()";
+            const HeldValue value = hold_value(text, "__held");
+            return "[&]() -> " + to_cpp + " { " + value.decl + "if (!" + value.name + ".has_value()) return " + to_cpp +
+                   "(); return " + to_cpp + "(" + convert_tuple_element(value.read + ".value()", held, to) + "); }()";
         }
         if (!is_fixed_tuple(to)) {
             if (to.id.args.size() != 1) return text;
@@ -7319,15 +7332,15 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         bare.set_nullable(false);
         const std::string bare_cpp = cpp_storage_type(bare, own_.dotted_name, &ctx_);
         if (from.id.args.size() != to.id.args.size()) return text;
-        const std::string local = fresh_temp_name("__tuple");
+        const HeldValue value = hold_value(text, "__tuple");
         std::string elements;
         for (size_t i = 0; i < from.id.args.size(); ++i) {
             elements += (i == 0 ? "" : ", ") +
-                        convert_tuple_element("std::get<" + std::to_string(i) + ">(" + local + ")",
+                        convert_tuple_element("std::get<" + std::to_string(i) + ">(" + value.read + ")",
                                               classify_nested_type_id(from.id.args[i], ctx_),
                                               classify_nested_type_id(to.id.args[i], ctx_));
         }
-        return "[&] { auto&& " + local + " = " + text + "; return " + bare_cpp + "{" + elements + "}; }()";
+        return "[&] { " + value.decl + "return " + bare_cpp + "{" + elements + "}; }()";
     }
 
     std::string convert_tuple_element(const std::string& text, const ResolvedType& from, const ResolvedType& to) {
@@ -7879,11 +7892,10 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             if (is_optional_storage(*t)) {
                 ResolvedType held = *t;
                 held.set_nullable(false);
-                const std::string local = fresh_temp_name("__held");
+                const HeldValue value = hold_value(expr_text, "__held");
                 const std::string object_t(kNullableObjectRefCppType);
-                return "[&]() -> " + object_t + " { auto&& " + local + " = " + expr_text + "; if (!" + local +
-                       ".has_value()) return " + object_t + "(); return " + object_t + "(" +
-                       wrap_box(local + ".value()", held) + "); }()";
+                return "[&]() -> " + object_t + " { " + value.decl + "if (!" + value.name + ".has_value()) return " +
+                       object_t + "(); return " + object_t + "(" + wrap_box(value.read + ".value()", held) + "); }()";
             }
         }
         // A generator's raw coroutine handle becomes an object as its `_Generator[T]` wrapper (the
@@ -16140,9 +16152,14 @@ private:
         if (node.type.has_value() && node.type->id.module.empty() && node.type->id.name == "Callable") {
             std::string cpp_type = cpp_storage_type(*node.type, own_.dotted_name, &ctx_);
             if (node.type->nullable) {
-                auto is_none = [](const TypedNode& arm) { return arm.type.has_value() && arm.type->is_none_marker; };
-                if (is_none(node.children[1])) true_expr.clear();
-                if (is_none(node.children[2])) false_expr.clear();
+                // A None arm that is not the literal is an expression with effects, evaluated before its empty value.
+                auto arm = [&](const TypedNode& child, const std::string& text) -> std::string {
+                    if (!child.type.has_value() || !child.type->is_none_marker) return cpp_type + "(" + text + ")";
+                    if (text == "nullptr") return cpp_type + "()";
+                    return "((void)(" + text + "), " + cpp_type + "())";
+                };
+                return "(" + test + " ? " + arm(node.children[1], true_expr) + " : " + arm(node.children[2], false_expr) +
+                       ")";
             }
             return "(" + test + " ? " + cpp_type + "(" + true_expr + ") : " + cpp_type + "(" + false_expr + "))";
         }

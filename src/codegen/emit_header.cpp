@@ -3851,9 +3851,18 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
             const std::string fwd_name = covariant_cpp_name(original_cpp_name, covariant.base_depth);
             const std::string fwd_noexcept = base_slot_emits_noexcept(ci, m, ctx) ? " noexcept" : "";
             // A `-> None` override returns None through the base's slot.
+            const std::string fwd_call = cpp_name + "(" + call_args + ")";
+            // `Ref<Sub>` reaches `NullableRef<Base>` through `Ref<Base>`: C++ chains only one conversion.
+            static const std::string kNullableRef = "NatPy::rt::NullableRef<";
+            const bool narrows_none = !m.returns_none && !m.return_type.nullable && !m.return_type.is_type_param &&
+                                      (m.return_type.category == TypeCategory::Reference ||
+                                       m.return_type.category == TypeCategory::Interface) &&
+                                      covariant.base_return.rfind(kNullableRef, 0) == 0;
             const std::string fwd_body =
-                m.returns_none ? " { " + cpp_name + "(" + call_args + "); return " + covariant.base_return + "(); }\n"
-                               : " { return " + cpp_name + "(" + call_args + "); }\n";
+                m.returns_none ? " { " + fwd_call + "; return " + covariant.base_return + "(); }\n"
+                : narrows_none ? " { return NatPy::rt::Ref<" + covariant.base_return.substr(kNullableRef.size()) + "(" +
+                                     fwd_call + "); }\n"
+                               : " { return " + fwd_call + "; }\n";
             out << "    virtual " << covariant.base_return << " " << fwd_name << "("
                 << render_params(m.params, current_module, true, &ctx) << ")" << fwd_noexcept << " override";
             if (cpp_out != nullptr) {

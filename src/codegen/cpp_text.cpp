@@ -150,4 +150,24 @@ bool retarget_this(std::string& text, const std::string& handle) {
     return true;
 }
 
+bool is_name_path(const std::string& text) {
+    static const std::string kGet = "std::get<";
+    static const std::string kValue = ".value()";
+    if (text.size() > kValue.size() && text.compare(text.size() - kValue.size(), kValue.size(), kValue) == 0) {
+        return is_name_path(text.substr(0, text.size() - kValue.size()));
+    }
+    if (text.rfind(kGet, 0) == 0 && text.back() == ')') {
+        size_t i = kGet.size();
+        while (i < text.size() && std::isdigit(static_cast<unsigned char>(text[i])) != 0) ++i;
+        if (text.compare(i, 2, ">(") != 0) return false;
+        return is_name_path(text.substr(i + 2, text.size() - i - 3));
+    }
+    for (size_t i = 0; i < text.size(); ++i) {
+        const bool arrow = text[i] == '-' && i + 1 < text.size() && text[i + 1] == '>';
+        if (arrow) ++i;
+        if (!arrow && !is_ident_char(text[i]) && text[i] != '.' && text[i] != ':') return false;
+    }
+    return !text.empty() && std::isdigit(static_cast<unsigned char>(text[0])) == 0;
+}
+
 }  // namespace natpy::codegen

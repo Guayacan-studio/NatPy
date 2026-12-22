@@ -10,6 +10,7 @@
 #include "test_check.h"
 
 using natpy::codegen::blank_comments_and_literals;
+using natpy::codegen::is_name_path;
 using natpy::codegen::retarget_this;
 using natpy::codegen::strip_capture_default;
 
@@ -34,6 +35,16 @@ void test_outermost_lambdas_lose_the_default() {
                    std::string("[__p0 = f(1)](auto p) { return g(__p0, p); }"));
     // An explicit by-reference capture is not a capture-default.
     NATPY_CHECK_EQ(strip_capture_default("[&x] { return x; }()"), std::string("[&x] { return x; }()"));
+}
+
+void test_name_paths() {
+    for (const char* path : {"x", "this->a.b", "m::x", "__held.value()", "std::get<0>(x->t)", "std::get<1>(h.value())"}) {
+        NATPY_CHECK(is_name_path(path));
+    }
+    for (const char* other : {"", "1", "make()->n", "std::get<0>(f())", "std::get<0>(a) + std::get<1>(b)", "xs[0]",
+                              "std::move(x)", "f().value()"}) {
+        NATPY_CHECK(!is_name_path(other));
+    }
 }
 
 void test_nested_lambdas_keep_the_default() {
@@ -93,6 +104,7 @@ void test_retarget_this() {
 int main() {
     test_blanking();
     test_outermost_lambdas_lose_the_default();
+    test_name_paths();
     test_nested_lambdas_keep_the_default();
     test_brackets_that_open_no_lambda();
     test_literals_and_comments_are_not_code();
