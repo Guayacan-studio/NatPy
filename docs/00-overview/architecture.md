@@ -151,7 +151,7 @@ success AST JSON and the `{"error":"SyntaxError",...}` shape).
 **Text the native bridge decodes.** Its interpreters run without CPython's
 import system, so CPython never gives them a codec state (its
 `_PyCodec_InitRegistry()` ends by importing the `encodings` package);
-`natpy_cpython_init_codecs()` (`stubs.c`) installs one in each: the built-in
+`natpy_cpython_init_interpreter()` (`stubs.c`) installs one in each: the built-in
 error handlers and a codec search function that knows no codec. Malformed
 source text — bytes that are not UTF-8, a truncated `\x` escape — is a parse
 error with CPython's own message, and an encoding declaration (PEP 263) is
@@ -164,6 +164,12 @@ The file name the parser quotes in messages is decoded from natpy's UTF-8 path
 with replacement characters, so no file name can fail it, and `str` values
 reach the JSON as their code points, as `json.dump`'s `ensure_ascii` writes
 them — a lone surrogate included.
+
+**Warnings and other exceptions.** A source CPython parses with a warning (an
+invalid escape such as `"\d"`, `0x1for x in y`) parses: both bridges ignore
+warnings, since neither has a place to show one. An exception that is no
+`SyntaxError` (`MemoryError` for source nested too deep) is reported as a parse
+error by its type and text.
 
 **The `python3` fallback bridge.** When `--ast-bridge python` is selected (or
 when built with `-DNATPY_NATIVE_AST=OFF`), `natpy` shells out to a `python3`

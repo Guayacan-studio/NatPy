@@ -43,7 +43,7 @@
 
 // Defined in cpython_glue/stubs.c.
 extern "C" int natpy_cpython_bootstrap(void);
-extern "C" int natpy_cpython_init_codecs(void);
+extern "C" int natpy_cpython_init_interpreter(void);
 
 namespace natpy::frontend {
 
@@ -109,7 +109,7 @@ int ensure_bootstrapped() {
 }
 
 // Ensures the calling thread has a CPython thread state current to parse
-// against, with the codec state natpy_cpython_init_codecs() installs (no
+// against, with the state natpy_cpython_init_interpreter() installs (no
 // interpreter of this bridge gets one from CPython itself). Returns false
 // (with `err` set) only on genuine subinterpreter-creation failure or when
 // that state cannot be allocated.
@@ -128,9 +128,9 @@ bool ensure_thread_interpreter(std::string& err) {
         }
         g_has_worker_interpreter = true;
     }
-    if (natpy_cpython_init_codecs() < 0) {
+    if (natpy_cpython_init_interpreter() < 0) {
         PyErr_Clear();
-        err = "cannot allocate the interpreter's codec state";
+        err = "cannot allocate the interpreter's parser state";
         return false;
     }
     return true;
@@ -1329,8 +1329,18 @@ std::string syntax_error_json(PyObject* exc) {
     J w;
     w.raw("{\"error\":\"SyntaxError\",\"message\":");
     PyObject* msg = PyObject_GetAttrString(exc, "msg");
-    if (msg == nullptr) PyErr_Clear();
-    write_string_pyobject(w, msg);  // null when the exception has no str `msg`
+    if (msg == nullptr || !PyUnicode_Check(msg)) {
+        // Not a SyntaxError (a MemoryError past the parser's nesting limit, ...): its type and text.
+        PyErr_Clear();
+        Py_XDECREF(msg);
+        PyObject* text = PyObject_Str(exc);
+        const bool has_text = text != nullptr && PyUnicode_GetLength(text) > 0;
+        msg = has_text ? PyUnicode_FromFormat("%s: %U", Py_TYPE(exc)->tp_name, text)
+                       : PyUnicode_FromString(Py_TYPE(exc)->tp_name);
+        Py_XDECREF(text);
+        if (msg == nullptr) PyErr_Clear();
+    }
+    write_string_pyobject(w, msg);
     Py_XDECREF(msg);
     bool wrote;
     w.raw(",\"lineno\":");
