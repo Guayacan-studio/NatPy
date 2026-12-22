@@ -1,9 +1,9 @@
 #pragma once
 
 // The byte-level half of `json.py` (docs/05-stdlib/modules.md): escaping and unescaping strings, and converting
-// numbers, straight between UTF-8 text and one buffer. A `str` per character or per fragment costs an allocation
-// each, which dominated both directions. Everything that is Python-shaped -- options, hooks, containers, error
-// messages -- stays in `json.py`; nothing here names a generated type.
+// numbers, straight between UTF-8 text and one buffer, with no `str` allocated per character or fragment. Everything
+// that is Python-shaped -- options, hooks, containers, error messages -- stays in `json.py`; nothing here names a
+// generated type.
 
 #include <algorithm>
 #include <array>
@@ -123,9 +123,10 @@ public:
             put(std::string_view(p, run));
             p += run;
             if (p == end) break;
-            // Byte by byte while escapes are near, with room for the longest escape of each byte.
+            // Byte by byte while escapes are near, with room for the longest escape of each byte; a character that
+            // starts on the round's last byte ends past it, and its surrogate pair takes one escape more.
             const char* const stop = p + std::min<size_t>(static_cast<size_t>(end - p), kEscapeRound);
-            char* to = room(kEscapeRound * kLongestEscape);
+            char* to = room((kEscapeRound + 1) * kLongestEscape);
             for (int plain = 0; p < stop && plain < 16;) {
                 const unsigned char c = static_cast<unsigned char>(*p);
                 if (kPlain[c] & plain_bit) {
@@ -137,11 +138,14 @@ public:
                 if (c < 0x80) {
                     to = put_escape(to, c);
                     ++p;
-                } else if (c < 0xE0) {
+                } else if (const size_t len = multibyte_length(p, end); len == 0) {
+                    // Only text from outside (`sys.argv`) can be malformed: CPython holds such a byte as this surrogate.
+                    to = put_u16(to, 0xDC00 + uint32_t{c});
+                    ++p;
+                } else if (len == 2) {
                     to = put_u16(to, (uint32_t{c} & 0x1F) << 6 | (static_cast<unsigned char>(p[1]) & 0x3F));
                     p += 2;
                 } else {
-                    const size_t len = utf8_codepoint_length(c);
                     const uint32_t cp = utf8_decode_codepoint({p, len});
                     p += len;
                     if (cp > 0xFFFF) {
@@ -174,6 +178,17 @@ public:
 private:
     static constexpr size_t kEscapeRound = 128;
     static constexpr size_t kLongestEscape = 6;  // of a byte: a surrogate pair stands for four
+
+    // Length of the multibyte character at `p`, or 0 when its bytes are not one.
+    static size_t multibyte_length(const char* p, const char* end) noexcept {
+        const auto lead = static_cast<unsigned char>(*p);
+        const size_t len = lead < 0xC2 ? 0 : lead < 0xE0 ? 2 : lead < 0xF0 ? 3 : lead < 0xF5 ? 4 : 0;
+        if (static_cast<size_t>(end - p) < len) return 0;
+        for (size_t i = 1; i < len; ++i) {
+            if (static_cast<signed char>(p[i]) >= -64) return 0;
+        }
+        return len;
+    }
 
     static char* put_u16(char* to, uint32_t v) noexcept {
         // A nibble per byte, then the digit of each: '0' and up, or 'a' and up past nine.

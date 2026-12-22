@@ -493,9 +493,10 @@ class Thread:
     def _is_started(self) -> bool:
         return __emit_cpp__[bool]("this->_h.started.load()")
 
-    def _spawn(self) -> None:
+    def _spawn(self) -> bool:
+        """Starts the OS thread; `False`, with nothing changed, if the system refuses one."""
         __emit_cpp__("""
-        {
+        try {
             NatPy::rt::Ref<Thread> __self = NatPy::rt::natpy_self_ref(this);
             this->_h.started.store(true);
             this->_h.daemon.store(this->_daemon);
@@ -519,6 +520,11 @@ class Thread:
                 NatPy::rt::natpy_rt_thread_finish(__exit);
             });
             if (this->_daemon) this->_h.th.detach();
+            return true;
+        } catch (...) {
+            NatPy::rt::natpy_rt_thread_active_counter().fetch_sub(1);
+            this->_h.started.store(false);
+            return false;
         }
         """)
 
@@ -527,13 +533,15 @@ class Thread:
 
     def start(self) -> None:
         """Spawn the OS thread and run `self.run()` on it. Raises
-        `RuntimeError` if this `Thread` was already started.
+        `RuntimeError` if this `Thread` was already started or the system
+        refuses another thread.
         """
         if self._is_started():
             raise RuntimeError("threads can only be started once")
         if __emit_cpp__[bool]("NatPy::rt::natpy_rt_process_finalizing()"):
             raise RuntimeError("can't create new thread at interpreter shutdown")
-        self._spawn()
+        if not self._spawn():
+            raise RuntimeError("can't start new thread")
         if not self._daemon:
             self._register_nondaemon()
 

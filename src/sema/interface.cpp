@@ -3211,7 +3211,6 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
     // candidates are probed against a private sink so a normal function is not
     // rejected merely for not matching the decorator contract; a valid
     // contract is still published because another module may import it.
-    bool wraps_imported = module_imports_symbol(outline, "functools", "wraps");
     std::set<std::string> referenced_decorator_names;
     for (const FunctionSig& fn : outline.functions) {
         for (const natpy::frontend::DecoratorApplication& app : fn.decorator_apps) {
@@ -3229,7 +3228,7 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
         if (tpl.def == nullptr) continue;
         DiagnosticSink probe;
         DiagnosticSink& target = referenced_decorator_names.count(tpl.name) != 0 ? diagnostics : probe;
-        std::optional<DecoratorSchema> schema = validate_decorator_definition(*tpl.def, wraps_imported, target);
+        std::optional<DecoratorSchema> schema = validate_decorator_definition(*tpl.def, target);
         if (!schema.has_value()) continue;
         schema->defining_module = outline.dotted_name;
         schema->origin_name = schema->name;

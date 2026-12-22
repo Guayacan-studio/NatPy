@@ -117,6 +117,9 @@ void collect_decorator_apps(const AstNode& func_def, const std::set<std::string>
                             std::vector<DecoratorApplication>& out) {
     for (const AstValue& deco_value : func_def.list("decorator_list")) {
         if (!deco_value.is_node()) continue;
+        const AstNode* base = deco_value.as_node().kind() == "Attribute" ? deco_value.as_node().child("value") : nullptr;
+        // `@x.setter` on `x` is the property's, also where an imported module is called `x`.
+        if (base != nullptr && base->kind() == "Name" && get_id(*base) == func_def.string_field("name").value_or("")) continue;
         std::optional<DecoratorApplication> app =
             extract_decorator_application(deco_value.as_node(), module_fn_names, module_bindings);
         if (app.has_value()) out.push_back(std::move(*app));
@@ -1866,6 +1869,51 @@ bool is_module_cpp_include_stmt(const AstNode& stmt) {
     return func != nullptr && func->kind() == "Name" && get_id(*func) == "__cpp_include__";
 }
 
+namespace {
+
+// `from .b import x` as the absolute import it means: a package is its `__init__.py`'s own module, any other module's
+// is its parent. Descends into conditional-import arms (modules.md §9).
+void resolve_relative_import(AstNode& stmt, const std::string& dotted_name, DiagnosticSink& diagnostics) {
+    if (stmt.kind() == "If") {
+        for (const char* arm : {"body", "orelse"}) {
+            AstValue* stmts = stmt.get_mutable(arm);
+            if (stmts == nullptr || !stmts->is_list()) continue;
+            for (AstValue& v : stmts->as_list_mutable()) {
+                if (v.is_node()) resolve_relative_import(v.as_node_mutable(), dotted_name, diagnostics);
+            }
+        }
+        return;
+    }
+    const int64_t level = stmt.kind() == "ImportFrom" ? stmt.int_field("level").value_or(0) : 0;
+    if (level == 0) return;
+    const std::string& file = stmt.span().file;
+    const size_t slash = file.find_last_of("/\\");
+    const bool is_package = file.substr(slash == std::string::npos ? 0 : slash + 1) == "__init__.py";
+    std::string package = dotted_name;
+    for (int64_t i = is_package ? 1 : 0; i < level && !package.empty(); ++i) {
+        const size_t dot = package.rfind('.');
+        package = dot == std::string::npos ? "" : package.substr(0, dot);
+    }
+    if (package.empty()) {
+        diagnostics.emplace_back(Severity::Error, Stage::Outline,
+                                 "relative import beyond the top-level package: '" + dotted_name + "' is not that deep in one",
+                                 stmt.span());
+        return;
+    }
+    const std::string module = stmt.string_field("module").value_or("");
+    const auto replace_field = [&](const char* name, AstValue value) {
+        if (AstValue* old = stmt.get_mutable(name)) {
+            *old = std::move(value);
+        } else {
+            stmt.set_field(name, std::move(value));
+        }
+    };
+    replace_field("module", AstValue(module.empty() ? package : package + "." + module));
+    replace_field("level", AstValue(int64_t{0}));
+}
+
+}  // namespace
+
 ModuleOutline extract_outline(AstNode module_ast, const std::string& dotted_name,
                               DiagnosticSink& diagnostics) {
     ModuleOutline outline(std::move(module_ast));
@@ -1878,6 +1926,11 @@ ModuleOutline extract_outline(AstNode module_ast, const std::string& dotted_name
         return outline;
     }
 
+    if (AstValue* body = outline.ast.get_mutable("body"); body != nullptr && body->is_list()) {
+        for (AstValue& v : body->as_list_mutable()) {
+            if (v.is_node()) resolve_relative_import(v.as_node_mutable(), dotted_name, diagnostics);
+        }
+    }
     canonicalize_compiler_markers(outline.ast, dotted_name, diagnostics);
 
     // Pre-pass: collect local function names and syntactic import bindings so

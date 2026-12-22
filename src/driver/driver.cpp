@@ -3031,7 +3031,8 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
                 for (const auto& f : o.functions) if (f.name == name) return true;
                 for (const auto& v : o.variables) if (v.name == name) return true;
                 for (const auto& imp : o.imports) {
-                    if (imp.kind != natpy::frontend::ImportKind::FromImport) continue;
+                    // What a package imports from itself (`from . import b`) are its submodules, not symbols.
+                    if (imp.kind != natpy::frontend::ImportKind::FromImport || imp.module == module) continue;
                     for (const auto& sym : imp.symbols) {
                         if (sym.alias.value_or(sym.name) == name) return true;
                     }

@@ -1,6 +1,6 @@
 // Unit tests of StringStorage::byte_offset / the lazily built checkpoint table (runtime/include/natpy_rt/string.h):
 // the 255/256-codepoint threshold, the checkpoint stride, mixed 1- to 4-byte codepoints, invalid and truncated
-// UTF-8, slices, and concurrent first access. Checked through test_check.h (always on).
+// UTF-8, slices, and concurrent first access; and the JSON string writer over the same text (json_native.h). Checked through test_check.h (always on).
 
 #include <algorithm>
 #include <cstdint>
@@ -9,6 +9,7 @@
 #include <thread>
 #include <vector>
 
+#include "natpy_rt/json_native.h"
 #include "natpy_rt/natpy.h"
 #include "test_check.h"
 
@@ -134,6 +135,42 @@ void test_copy_has_its_own_table() {
     NATPY_CHECK_EQ(copy.length(), original->length());
 }
 
+std::string quoted(std::string_view text, bool ascii) {
+    json_rt::Buffer out;
+    out.put_quoted(text, ascii);
+    return out.take();
+}
+
+// The JSON writer's rounds of escapes, at every fill level of its buffer: a round ending in a surrogate pair is the
+// longest one.
+void test_json_escapes_at_every_fill_level() {
+    const std::string text = std::string(127, '\x01') + kPieces[3];
+    std::string want = "\"";
+    for (int i = 0; i < 127; ++i) want += "\\u0001";
+    want += "\\ud83d\\ude00\"";
+    size_t wrong = 0;
+    for (size_t before = 0; before < 3000; ++before) {
+        json_rt::Buffer out;
+        const std::string filler(before, 'x');
+        for (char c : filler) out.put(c);
+        out.put_quoted(text, true);
+        out.put(std::string_view(filler));
+        wrong += out.view() != filler + want + filler;
+    }
+    NATPY_CHECK_EQ(wrong, size_t{0});
+}
+
+// A byte that is part of no character is the surrogate CPython holds it as, wherever the text ends.
+void test_json_malformed_utf8() {
+    NATPY_CHECK_EQ(quoted("ab\xF0", true), std::string("\"ab\\udcf0\""));
+    NATPY_CHECK_EQ(quoted("\x80", true), std::string("\"\\udc80\""));
+    NATPY_CHECK_EQ(quoted("ab\xE2\x82", true), std::string("\"ab\\udce2\\udc82\""));
+    NATPY_CHECK_EQ(quoted("q\xC3", true), std::string("\"q\\udcc3\""));
+    NATPY_CHECK_EQ(quoted("\xE2zz", true), std::string("\"\\udce2zz\""));
+    NATPY_CHECK_EQ(quoted("\xC3\xA9\xE2\x82\xAC", true), std::string("\"\\u00e9\\u20ac\""));
+    NATPY_CHECK_EQ(quoted("ab\xF0", false), std::string("\"ab\xF0\""));
+}
+
 }  // namespace
 
 int main() {
@@ -145,6 +182,8 @@ int main() {
     test_invalid_and_truncated_utf8();
     test_concurrent_first_access();
     test_copy_has_its_own_table();
+    test_json_escapes_at_every_fill_level();
+    test_json_malformed_utf8();
     NatPy::rt::natpy_rt_process_shutdown();
     return natpy::test::finish("string_storage_test");
 }

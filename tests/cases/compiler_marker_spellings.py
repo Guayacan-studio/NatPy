@@ -18,6 +18,7 @@ from dataclasses import field as record_field
 from enum import IntEnum
 from functools import cache as memo
 from natpy import value_type as flat
+from typing import Callable
 from typing import final as sealed
 from test_registry import ITestRegistry
 
@@ -106,6 +107,44 @@ def widen(x: int | str) -> int | str:
     return x
 
 
+def logged[**P, R](func: Callable[P, R]) -> Callable[P, R]:
+    @ft.wraps(func)
+    def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+        CALLS.count += 1
+        return func(*args, **kwargs)
+    return wrapper
+
+
+@logged
+def triple(x: int) -> int:
+    return 3 * x
+
+
+@sealed
+class Node:
+    _kind: int = 1
+
+    @property
+    def abc(self) -> int:
+        """Called like an imported module."""
+        return self._kind
+
+    @abc.setter
+    def abc(self, value: int) -> None:
+        self._kind = value
+
+
+def test_qualified_wraps() -> None:
+    CALLS.count = 0
+    assert triple(2) == 6 and CALLS.count == 1
+
+
+def test_property_named_like_a_module() -> None:
+    node = Node()
+    node.abc = 4
+    assert node.abc == 4
+
+
 def test_dataclass_spellings() -> None:
     assert Qualified(1) == Qualified(1)
     a = Qualified(1)
@@ -142,3 +181,5 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_own_field_function, test_own_field_function.__name__)
     registry.add_test_method(test_class_and_method_markers, test_class_and_method_markers.__name__)
     registry.add_test_method(test_function_markers, test_function_markers.__name__)
+    registry.add_test_method(test_qualified_wraps, test_qualified_wraps.__name__)
+    registry.add_test_method(test_property_named_like_a_module, test_property_named_like_a_module.__name__)

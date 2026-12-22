@@ -2831,6 +2831,14 @@ private:
         const std::vector<ResolvedType> elem_types = unpack_element_types(*src);
         if (elem_types.empty() && !is_fixed_tuple_type(*src)) return;
         for (const ResolvedType& t : elem_types) {
+            if (elem->nullable || !(t.nullable || t.is_none_marker) || elem->id == none_value_type_id()) continue;
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "incompatible type: a possibly-None element in a '" + type_identity_display(want) +
+                                          "' whose element type is not nullable",
+                                      node.children[0].span);
+            return;
+        }
+        for (const ResolvedType& t : elem_types) {
             if (!slot_assignable(t, *elem)) return;
         }
         node.type->id.args = want.id.args;

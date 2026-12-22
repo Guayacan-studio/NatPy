@@ -85,15 +85,28 @@ private:
         diagnostics_.emplace_back(Severity::Error, Stage::Outline, std::move(message), span);
     }
 
-    // Conditional-import arms (modules.md §9) are flattened in: every arm's bindings are candidates.
+    // `typing_extensions` re-exports `typing`'s markers.
+    static std::string home_name(const std::string& qualified) {
+        static const std::string kExtensions = "typing_extensions.";
+        return qualified.rfind(kExtensions, 0) == 0 ? "typing." + qualified.substr(kExtensions.size()) : qualified;
+    }
+
+    // The arms of a conditional import (modules.md §9) are all collected, since S2.6 selects one only later. A name
+    // they bind to different things has no single meaning here (`ambiguous_`).
     void collect_bindings(const std::vector<AstValue>& stmts) {
         for (const AstValue& v : stmts) {
             if (!v.is_node()) continue;
             const AstNode& stmt = v.as_node();
             const std::string& kind = stmt.kind();
             if (kind == "If") {
+                const std::map<std::string, std::string> before = symbols_;
                 collect_bindings(stmt.list("body"));
+                const std::map<std::string, std::string> then = std::exchange(symbols_, before);
                 collect_bindings(stmt.list("orelse"));
+                for (const auto& [name, qualified] : then) {
+                    const auto [it, added] = symbols_.emplace(name, qualified);
+                    if (!added && it->second != qualified) ambiguous_.emplace(name, qualified);
+                }
             } else if (is_def(stmt) || kind == "ClassDef") {
                 symbols_[stmt.string_field("name").value_or("")] = dotted_name_ + "." + stmt.string_field("name").value_or("");
             } else if (kind == "AnnAssign") {
@@ -113,7 +126,7 @@ private:
             const std::string name = v.as_node().string_field("name").value_or("");
             const std::optional<std::string> alias = v.as_node().string_field("asname");
             if (stmt.kind() == "ImportFrom") {
-                symbols_[alias.value_or(name)] = from + "." + name;
+                symbols_[alias.value_or(name)] = home_name(from + "." + name);
             } else {
                 // `import a.b` binds `a`; `import a.b as c` binds the submodule itself.
                 const std::string top = name.substr(0, name.find('.'));
@@ -131,7 +144,7 @@ private:
         const std::string head = text->substr(0, dot);
         const std::string rest = dot == std::string::npos ? "" : text->substr(dot);
         if (auto it = symbols_.find(head); it != symbols_.end()) return it->second + rest;
-        if (auto it = modules_.find(head); it != modules_.end()) return it->second + rest;
+        if (auto it = modules_.find(head); it != modules_.end()) return home_name(it->second + rest);
         return std::nullopt;
     }
 
@@ -191,6 +204,19 @@ private:
         return marker;
     }
 
+    // A decorator whose name one arm of a conditional import binds to a marker and the other to something else.
+    bool reject_ambiguous(const AstNode& deco) {
+        const std::optional<std::string> text = dotted_text(callee_of(deco));
+        if (!text.has_value()) return false;
+        auto other = ambiguous_.find(*text);
+        if (other == ambiguous_.end()) return false;
+        const std::string& bound = symbols_.at(*text);
+        if (find_marker(other->second) == nullptr && find_marker(bound) == nullptr) return false;
+        error(deco.span(), "decorator '@" + *text + "' is '" + other->second + "' in one arm of a conditional import and '" +
+                               bound + "' in the other: give them different names (function-decorators.md §2)");
+        return true;
+    }
+
     // A bare name that spells a marker but is bound to something else: later stages match the spelling, so it cannot
     // be left in place.
     bool reject_impostor(const AstNode& deco) {
@@ -231,6 +257,7 @@ private:
     }
 
     void visit_class_decorator(AstValue& deco, const std::string& cls_name) {
+        if (reject_ambiguous(deco.as_node())) return;
         const Marker* marker = canonicalize(deco);
         if (marker != nullptr && marker->on_class) return;
         const AstNode& node = deco.as_node();
@@ -261,8 +288,9 @@ private:
     void visit_def_decorator(AstValue& deco, const std::string& def_name) {
         const AstNode* callee = callee_of(deco.as_node());
         const AstNode* base = callee != nullptr && callee->kind() == "Attribute" ? callee->child("value") : nullptr;
-        // `@x.setter` / `@x.deleter`: `x` is a class-scope name, so it wins over a module binding.
-        if (base != nullptr && deco.as_node().kind() == "Attribute" && base->kind() == "Name" && modules_.count(id_of(*base)) == 0) {
+        // `@x.setter` / `@x.deleter`: `x` is the property of that name, which wins over a module called like it.
+        if (base != nullptr && deco.as_node().kind() == "Attribute" && base->kind() == "Name" &&
+            (id_of(*base) == def_name || modules_.count(id_of(*base)) == 0)) {
             const std::string attr = callee->string_field("attr").value_or("");
             if (attr == "setter" || attr == "deleter") {
                 if (id_of(*base) == def_name) return;
@@ -272,6 +300,7 @@ private:
                 return;
             }
         }
+        if (reject_ambiguous(deco.as_node())) return;
         const Marker* marker = canonicalize(deco);
         const AstNode& node = deco.as_node();
         if (marker != nullptr && marker->on_function) return;
@@ -331,8 +360,11 @@ private:
             return;
         }
         const std::optional<std::string> text = dotted_text(callee);
-        // S4 reports a decorator definition whose `wraps` is not imported (function-decorators.md §3).
-        if (!qualified.has_value() && text == std::optional<std::string>("wraps")) return;
+        if (!qualified.has_value() && text == std::optional<std::string>("wraps")) {
+            error(deco.as_node().span(), "'" + def_name + "' uses '@wraps(...)' but 'from functools import wraps' is missing "
+                                         "(function-decorators.md §10)");
+            return;
+        }
         error(deco.as_node().span(), "decorator " + (text.has_value() ? "'@" + *text + "' " : std::string()) +
                                          "on the nested function '" + def_name +
                                          "' is not supported: decorate a module-level function instead "
@@ -343,6 +375,7 @@ private:
     DiagnosticSink& diagnostics_;
     std::map<std::string, std::string> symbols_;  // local name -> `module.name`
     std::map<std::string, std::string> modules_;  // local name -> module
+    std::map<std::string, std::string> ambiguous_;  // what another conditional arm binds a name of `symbols_` to
 };
 
 }  // namespace

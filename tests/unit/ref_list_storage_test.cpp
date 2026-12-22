@@ -117,6 +117,32 @@ void test_resize_reserve_and_algorithms() {
     NATPY_CHECK_EQ(live, 0);
 }
 
+// A repetition the system refuses counts no reference: the list and its objects are as before.
+void test_refused_repetition() {
+    {
+        const size_t too_many = (size_t{1} << 45) - 1;
+        Storage pair;
+        pair.push_back(item(1));
+        pair.push_back(item(2));
+        Storage one;
+        one.push_back(item(3));
+        for (Storage* source : {&pair, &one}) {
+            bool refused = false;
+            try {
+                NatPy::rt::natpy_append_repeated(*source, *source, too_many);
+            } catch (...) {
+                refused = true;
+            }
+            NATPY_CHECK(refused);
+        }
+        NATPY_CHECK_EQ(live, 3);
+        NATPY_CHECK(values(pair) == (std::vector<int>{1, 2}) && values(one) == (std::vector<int>{3}));
+        NatPy::rt::natpy_append_repeated(pair, pair, 2);
+        NATPY_CHECK(values(pair) == (std::vector<int>{1, 2, 1, 2, 1, 2}));
+    }
+    NATPY_CHECK_EQ(live, 0);
+}
+
 // `list.buffer_info()`'s address deduces from either storage shape (collections.h).
 void test_buffer_address() {
     {
@@ -137,6 +163,7 @@ int main() {
     ref_list_storage_test::test_push_insert_erase();
     ref_list_storage_test::test_self_range_insert_and_copies();
     ref_list_storage_test::test_resize_reserve_and_algorithms();
+    ref_list_storage_test::test_refused_repetition();
     ref_list_storage_test::test_buffer_address();
     return natpy::test::finish("ref_list_storage_test");
 }

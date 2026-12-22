@@ -274,6 +274,10 @@ plain directories). A package with an `__init__.py` is the module of the package
 is `shapes`), imported like any other. Deviation from CPython: importing `shapes.util.maths` alone neither
 compiles nor initializes `shapes` for it; only a module that imports `shapes` itself does.
 
+A relative import (`from .b import f`, `from . import b`, `from ..c import g`) is rewritten at the start of S2 to the
+absolute one it means: `.` is the package itself in an `__init__.py` and the parent package in any other module. One
+that leaves the top-level package is a compile error.
+
 Imports and classes are module-level only: an `import` or a `class` inside a function (or an
 `import` in a class body) is a compile error (`src/frontend/unsupported_syntax.cpp`).
 

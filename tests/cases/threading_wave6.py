@@ -317,6 +317,42 @@ def test_join_errors() -> None:
     assert errors == ["cannot join current thread"]
 
 
+class _JoinsInDel(Thread):
+    log: list[str]
+    gate: Event
+
+    def __init__(self, log: list[str], gate: Event) -> None:
+        super().__init__()
+        self.log = log
+        self.gate = gate
+
+    def run(self) -> None:
+        self.gate.wait()
+
+    def __del__(self) -> None:
+        self.log.append(_join_error(self, None))
+
+
+def test_last_reference_released_by_the_thread() -> None:
+    # Its `__del__` runs on the thread itself, or on a collector thread once the thread is over: neither may block.
+    log: list[str] = []
+    gate: Event = Event()
+
+    def leave_running() -> None:
+        _JoinsInDel(log, gate).start()
+
+    leave_running()
+    gate.set()
+    last: Thread = Thread(target=lambda: None)
+    last.start()
+    last.join()
+    for _ in range(200):
+        if len(log) > 0:
+            break
+        time.sleep(0.005)
+    assert len(log) == 0 or log[0].lower() in ["", "cannot join current thread"]
+
+
 def test_several_threads_join_one() -> None:
     gate: Event = Event()
 
@@ -397,5 +433,7 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_join_waits_for_a_daemon, test_join_waits_for_a_daemon.__name__)
     registry.add_test_method(test_timed_join_of_a_daemon, test_timed_join_of_a_daemon.__name__)
     registry.add_test_method(test_join_errors, test_join_errors.__name__)
+    registry.add_test_method(test_last_reference_released_by_the_thread,
+                             test_last_reference_released_by_the_thread.__name__)
     registry.add_test_method(test_several_threads_join_one, test_several_threads_join_one.__name__)
     registry.add_test_method(test_finished_thread_releases_its_target, test_finished_thread_releases_its_target.__name__)

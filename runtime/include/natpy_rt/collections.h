@@ -215,7 +215,7 @@ struct PythonHasher {
         if (!fn) return static_cast<size_t>(0);
         if (fn.natpy_identity().kind != NatpyCallableIdentity::Kind::None) return fn.natpy_identity().hash();
         natpy_throw_value_error(
-            "callable hashing is only supported for plain functions and bound methods, not lambdas or closures");
+            "callable hashing is only supported for plain functions and bound methods of class instances, not lambdas, closures or methods of a value type");
         return 0;
     }
 
@@ -352,7 +352,7 @@ struct PythonEquator {
         const NatpyCallableIdentity& r = rhs.natpy_identity();
         if (l.kind != NatpyCallableIdentity::Kind::None || r.kind != NatpyCallableIdentity::Kind::None) return l == r;
         natpy_throw_value_error(
-            "callable equality is only supported for plain functions and bound methods, not lambdas or closures");
+            "callable equality is only supported for plain functions and bound methods of class instances, not lambdas, closures or methods of a value type");
         return false;
     }
 
@@ -1387,6 +1387,7 @@ void natpy_append_filled(Storage& out, const typename Storage::value_type& item,
     if (times == 0) return;
 #if defined(NATPY_RT_NO_GC)
     if constexpr (requires { out.append_repeated_slot(item, times); }) {
+        out.reserve(out.size() + times);  // may throw: before any reference is counted
         natpy_retain_repeats(item, times);
         out.append_repeated_slot(item, times);
         return;
@@ -1416,6 +1417,7 @@ void natpy_append_repeated(Storage& out, const Storage& src, size_t times) {
     const size_t total = at + k * times;
 #if defined(NATPY_RT_NO_GC)
     if constexpr (requires { out.append_repeated_slots(src, times); }) {
+        out.reserve(total);  // may throw: before any reference is counted
         for (const T& item : src) natpy_retain_repeats(item, times);
         out.append_repeated_slots(src, times);
         return;
