@@ -9938,9 +9938,11 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 if (operand_type.has_value()) {
                     operand_is_nullable = operand_type->nullable;
                     if (!operand_is_nullable) {
+                        // Only the outermost storage says whether the value itself may be None: `list[str | None]`
+                        // is a `Ref` whose type argument is nullable.
                         std::string cpp_stor = cpp_storage_type(*operand_type, own_.dotted_name, &ctx_);
-                        operand_is_nullable = cpp_stor.find("NullableRef") != std::string::npos ||
-                                              cpp_stor.find("optional") != std::string::npos;
+                        operand_is_nullable = cpp_stor.rfind("NatPy::rt::NullableRef<", 0) == 0 ||
+                                              cpp_stor.rfind("std::optional<", 0) == 0;
                     }
                 }
                 // A `-> None` call's value is None. The operand is still evaluated for its side effects
