@@ -544,7 +544,8 @@ It is also boxed when flowing into an `object`-typed slot, and unboxed via `cast
 Calling the class with a member's value (`Color("my_red")`, or `Priority(2)` for an int-valued
 `Enum`) looks the member up and raises `ValueError` for a value no member carries. Members are
 singletons, so `is` between two members compares the members. A member that repeats an earlier
-member's value -- an alias in CPython -- is not supported on a plain `Enum` and is rejected.
+member's value -- an alias in CPython -- is not supported on a plain `Enum` and is rejected;
+`@enum.unique` rejects it on an `IntEnum` or `StrEnum` too.
 
 Lowering an enum type happens like this:
 

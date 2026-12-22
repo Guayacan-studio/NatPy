@@ -504,28 +504,12 @@ void check_root_super_init_args(const ModuleOutline& outline, DiagnosticSink& di
     }
 }
 
-// The decorator's trailing name, unwrapping a `Call` (`@verify(...)`) to its
-// callee -- unlike outline.cpp's own `decorator_name_is`, this also handles
-// a dotted spelling (`@enum.member`/`@enum.member(...)`) via `simple_name_of`
-// (Name -> id, Attribute -> trailing attr), needed for the enum.md "won't
-// implement" decorator rejections below.
-std::optional<std::string> decorator_trailing_name(const AstNode& decorator) {
-    if (decorator.kind() == "Call") {
-        const AstNode* func = decorator.child("func");
-        return func != nullptr ? simple_name_of(func) : std::nullopt;
-    }
-    return simple_name_of(&decorator);
-}
-
 // Rule: `enum.Enum`/`IntEnum`/`StrEnum` declaration restrictions
 // (value-vs-reference.md §7's "won't implement" list, point 3, plus the
 // implicit-final rule): `Flag`/`IntFlag` bases, the `int`/`str` + `Enum`
 // mixed-base spelling (CPython's own `class X(int, Enum)` shape -- NatPy
-// requires `IntEnum`/`StrEnum` instead), subclassing an already-declared
-// enum class (every enum is implicitly final, no `@final` opt-in needed),
-// and the handful of decorators this compiler will never support
-// (`@verify`, `@global_enum`, `@enum.member`, `@enum.nonmember`,
-// `@enum.property`).
+// requires `IntEnum`/`StrEnum` instead) and subclassing an already-declared
+// enum class (every enum is implicitly final, no `@final` opt-in needed).
 // A bare `Enum`/`IntEnum`/`StrEnum` parameter annotation lowers the method to
 // a C++ *member template* (value-vs-reference.md §7), and a member template
 // cannot be virtual. On an ordinary reference class that would silently cost
@@ -581,9 +565,6 @@ void check_enum_kind_method_params(const ModuleOutline& outline, TypeResolver& r
 }
 
 void check_enum_declaration(const ModuleOutline& outline, TypeResolver& resolver, DiagnosticSink& diagnostics) {
-    static const std::set<std::string> kRejectedEnumDecorators = {
-        "verify", "global_enum", "member", "nonmember", "property",
-    };
     auto find_own_class_decl = [&](const std::string& name) -> const ClassDecl* {
         for (const ClassDecl& c : outline.classes) {
             if (c.name == name) return &c;
@@ -631,19 +612,6 @@ void check_enum_declaration(const ModuleOutline& outline, TypeResolver& resolver
                                           "' mixes a built-in 'int'/'str' base with 'Enum'; use 'IntEnum' or "
                                           "'StrEnum' instead (value-vs-reference.md §7)",
                                       cls.span);
-        }
-        if (!has_enum_base) continue;
-        const AstNode* class_ast = find_class_def_ast(outline.ast, cls.name);
-        if (class_ast == nullptr) continue;
-        for (const AstValue& deco_value : class_ast->list("decorator_list")) {
-            if (!deco_value.is_node()) continue;
-            std::optional<std::string> deco_name = decorator_trailing_name(deco_value.as_node());
-            if (deco_name.has_value() && kRejectedEnumDecorators.count(*deco_name)) {
-                diagnostics.emplace_back(Severity::Error, Stage::Resolve,
-                                          "class '" + cls.name + "' uses unsupported enum decorator '@" + *deco_name +
-                                              "' (value-vs-reference.md §7 -- not implemented)",
-                                          cls.span);
-            }
         }
     }
 }

@@ -155,6 +155,7 @@ NatPy/
 │   │   ├── unsupported_syntax.{h,cpp} # rejects syntax NatPy has no lowering for (right after S1)
 │   │   ├── desugar_tstring / desugar_with / desugar_yield_from.{h,cpp}
 │   │   │                        #   AST-level lowerings of t-strings, `with` and `yield from`
+│   │   ├── canonical_markers.{h,cpp} # compiler decorators and dataclasses.field resolved through the imports
 │   │   └── outline.{h,cpp}      #   ModuleOutline extraction + FP_out
 │   ├── graph/                   # S2.6 + S3
 │   │   ├── conditional_imports.{h,cpp} # S2.6 conditional-import selection (modules.md §9)

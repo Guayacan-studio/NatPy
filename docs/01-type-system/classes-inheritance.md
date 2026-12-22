@@ -449,6 +449,10 @@ class Counter:
   never reach the replacement CPython calls. Both are compile errors (`the static method
   'f' of class 'B' replaces the instance method 'f' of base class 'A'`).
 - dataclasses can be frozen with `@dataclass(frozen=True)` to make them immutable.
+- The class decorators are `@dataclass`, `@value_type`, `@final`, `@enum.unique`, `@runtime_checkable` and the
+  cpp-glue `@__cpp_include__` / `@__instantiate__`, each under whatever name it is imported
+  ([function-decorators.md §2](../03-semantics/function-decorators.md)). Any other class decorator is a compile
+  error: a class has no run-time object it could replace or register.
 
 ### `dataclass` signature
 

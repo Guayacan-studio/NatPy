@@ -1890,7 +1890,7 @@ ClassInterface resolve_class(const ClassDecl& cls, const std::string& own_module
         // A member repeating an earlier member's value is, in CPython, an alias of that member (same object,
         // skipped by iteration). A plain Enum lowers every member to its own discriminant, which an alias would
         // duplicate -- rejected rather than miscompiled.
-        if (ci.enum_kind == EnumKind::Plain) {
+        if (ci.enum_kind == EnumKind::Plain || cls.enum_unique) {
             for (size_t i = 0; i < ci.enum_members.size(); ++i) {
                 const ResolvedEnumMember& m = ci.enum_members[i];
                 for (size_t j = 0; j < i; ++j) {
@@ -2729,7 +2729,7 @@ bool validate_decorator_application(const DecoratorSchema& schema, const std::ve
 // "unknown user-defined decorator" rejection below.
 const std::set<std::string> kRecognizedCompilerDecorators = {
     "property", "staticmethod", "classmethod", "overload", "abstractmethod",
-    "final", "__inline__", "__noexcept__", "__opaque_body__"};
+    "final", "__inline__", "__noexcept__", "__opaque_body__", "lru_cache", "cache"};
 
 // Rejects one decorator_list's applications whose callee resolves to no local
 // or imported decorator contract and is not a compiler-recognized decorator

@@ -1,5 +1,7 @@
 #include "outline.h"
 
+#include "canonical_markers.h"
+
 #include <algorithm>
 #include <functional>
 #include <set>
@@ -20,8 +22,8 @@ namespace {
 std::string get_id(const AstNode& node) { return node.string_field("id").value_or(""); }
 
 // Matches a bare `@name` (Name node) or a called `@name(...)` (Call node
-// whose func is a Name). Qualified decorators (`@mod.name`) are not matched
-// -- best-effort per S2's own charter; none of the fixture battery uses one.
+// whose func is a Name). A compiler marker reaches here under its one canonical spelling, however the source
+// spelled it (canonical_markers.h).
 bool decorator_name_is(const AstNode& decorator, const std::string& name) {
     if (decorator.kind() == "Name") {
         return get_id(decorator) == name;
@@ -189,7 +191,7 @@ std::optional<CppIncludeSpec> interpret_cpp_include_decorator(const AstNode& dec
     return spec;
 }
 
-DataclassInfo interpret_dataclass_decorator(const AstNode& decorator) {
+DataclassInfo interpret_dataclass_decorator(const AstNode& decorator, DiagnosticSink& diagnostics) {
     DataclassInfo info;
     info.present = true;
     info.frozen = false;  // dataclass's own defaults
@@ -199,14 +201,20 @@ DataclassInfo interpret_dataclass_decorator(const AstNode& decorator) {
     if (decorator.kind() != "Call") {
         return info;  // bare `@dataclass`
     }
+    auto error = [&](const std::string& message, const SourceSpan& span) {
+        diagnostics.emplace_back(Severity::Error, Stage::Outline, message + " (classes-inheritance.md §5)", span);
+    };
+    if (!decorator.list("args").empty()) error("@dataclass takes keyword options only", decorator.span());
     for (const AstValue& kw_value : decorator.list("keywords")) {
         if (!kw_value.is_node()) continue;
         const AstNode& kw = kw_value.as_node();
         std::optional<std::string> arg_name = kw.string_field("arg");
         const AstNode* value = kw.child("value");
-        if (!arg_name.has_value() || value == nullptr) continue;
-        std::optional<bool> b = constant_bool(*value);
-        if (!b.has_value()) continue;
+        std::optional<bool> b = value != nullptr ? constant_bool(*value) : std::nullopt;
+        if (!arg_name.has_value() || !b.has_value()) {
+            error("@dataclass option '" + arg_name.value_or("**") + "' must be a literal True or False", kw.span());
+            continue;
+        }
         if (*arg_name == "frozen") {
             info.frozen = *b;
         } else if (*arg_name == "eq") {
@@ -219,23 +227,22 @@ DataclassInfo interpret_dataclass_decorator(const AstNode& decorator) {
             info.init = *b;
         } else if (*arg_name == "repr") {
             info.repr = *b;
+        } else if (*arg_name == "match_args" || *arg_name == "kw_only" || *arg_name == "slots" ||
+                   *arg_name == "weakref_slot") {
+            const bool is_default = *b == (*arg_name == "match_args");
+            if (!is_default) {
+                error("@dataclass option '" + *arg_name + "=" + (*b ? "True" : "False") + "' is not supported", kw.span());
+            }
+        } else {
+            error("@dataclass has no option '" + *arg_name + "'", kw.span());
         }
     }
     return info;
 }
 
-// `field(...)` / `dataclasses.field(...)` on a class-body annotated assignment.
+// A class-body annotated assignment's `dataclasses.field(...)` (canonical_markers.h).
 bool is_dataclass_field_call(const AstNode& value) {
-    if (value.kind() != "Call") return false;
-    const AstNode* func = value.child("func");
-    if (func == nullptr) return false;
-    if (func->kind() == "Name") return get_id(*func) == "field";
-    if (func->kind() == "Attribute") {
-        const AstNode* base = func->child("value");
-        return func->string_field("attr").value_or("") == "field" && base != nullptr && base->kind() == "Name" &&
-               get_id(*base) == "dataclasses";
-    }
-    return false;
+    return value.kind() == "Call" && decorator_name_is(value, kDataclassFieldMarker);
 }
 
 // Reads the `field(...)` options that shape the generated methods; every other option is left
@@ -690,19 +697,12 @@ void fold_noexcept_decorator(const AstNode& deco, FunctionSig& sig) {
     sig.noexcept_spec = *flag ? NoexceptSpec::On : NoexceptSpec::Off;
 }
 
-// `@lru_cache`, `@lru_cache(...)`, `@cache`, each optionally spelled `functools.<name>`: folds the decorator into
-// `sig`'s lru-cache fields. Returns false when `deco` is not one of those spellings.
+// `@lru_cache`, `@lru_cache(...)`, `@cache`: folds the decorator into `sig`'s lru-cache fields. Returns false when
+// `deco` is not one of those.
 bool fold_lru_cache_decorator(const AstNode& deco, FunctionSig& sig) {
     const AstNode* callee = deco.kind() == "Call" ? deco.child("func") : &deco;
-    if (callee == nullptr) return false;
-    std::string name;
-    if (callee->kind() == "Name") {
-        name = get_id(*callee);
-    } else if (callee->kind() == "Attribute") {
-        const AstNode* base = callee->child("value");
-        if (base == nullptr || base->kind() != "Name" || get_id(*base) != "functools") return false;
-        name = callee->string_field("attr").value_or("");
-    }
+    if (callee == nullptr || callee->kind() != "Name") return false;
+    const std::string name = get_id(*callee);
     if (name != "lru_cache" && name != "cache") return false;
     sig.is_lru_cached = true;
     sig.lru_cache_maxsize = name == "cache" ? -1 : 128;
@@ -890,9 +890,11 @@ ClassDecl extract_class(const AstNode& class_def, const std::set<std::string>& m
         if (decorator_name_is(deco, "value_type")) {
             decl.is_value_type = true;
         } else if (decorator_name_is(deco, "dataclass")) {
-            decl.dataclass = interpret_dataclass_decorator(deco);
+            decl.dataclass = interpret_dataclass_decorator(deco, diagnostics);
         } else if (decorator_name_is(deco, "final")) {
             decl.is_final = true;
+        } else if (decorator_name_is(deco, "unique")) {
+            decl.enum_unique = true;
         } else if (decorator_name_is(deco, "__cpp_include__")) {
             // A class may stack several `@__cpp_include__(...)` decorators
             // (one per header) -- each occurrence appends its own entry,
@@ -1501,45 +1503,26 @@ bool natpy_symbol_imported(const ModuleOutline& outline, const std::string& name
 void require_natpy_symbol(const ModuleOutline& outline, const std::string& name,
                            const natpy::diagnostics::SourceSpan& span, DiagnosticSink& diagnostics) {
     if (natpy_symbol_imported(outline, name)) return;
-    diagnostics.emplace_back(Severity::Error, Stage::Outline,
-                              "'" + name + "' is used without 'from natpy import " + name +
-                                  "' -- the cpp-glue primitives (__cpp_include__, __emit_cpp__, "
-                                  "__inline__, __noexcept__, __opaque_body__, __instantiate__) must be imported like any other "
-                                  "non-builtin symbol before use (docs/04-compiler-internals/"
-                                  "cpp-glue.md)",
-                              span);
+    diagnostics.emplace_back(Severity::Error, Stage::Outline, missing_natpy_import_message(name), span);
 }
 
-void validate_function_natpy_glue_usage(const ModuleOutline& outline, const FunctionSig& fn,
-                                         DiagnosticSink& diagnostics) {
-    if (fn.is_inline) require_natpy_symbol(outline, "__inline__", fn.span, diagnostics);
-    if (fn.noexcept_spec != NoexceptSpec::Default || fn.noexcept_malformed) {
-        require_natpy_symbol(outline, "__noexcept__", fn.span, diagnostics);
-    }
+void validate_function_natpy_glue_usage(const FunctionSig& fn, DiagnosticSink& diagnostics) {
     if (fn.noexcept_malformed) {
         diagnostics.emplace_back(Severity::Error, Stage::Outline,
                                  "@__noexcept__ takes no argument or one literal bool (True or False)", fn.span);
     }
-    if (fn.is_opaque_body) require_natpy_symbol(outline, "__opaque_body__", fn.span, diagnostics);
 }
 
-// Walks the already-extracted outline (classes/methods/functions) checking
-// that every decorator/class-body-`__emit_cpp__` use of a natpy cpp-glue
-// primitive is backed by a real `from natpy import <name>` in this same
-// file (cpp-glue.md's mandatory-import rule, part A). Method-body
+// Walks the already-extracted outline checking the arguments of the natpy cpp-glue decorators, and that a class-body
+// `__emit_cpp__` is backed by a real `from natpy import __emit_cpp__` in this same file (cpp-glue.md's
+// mandatory-import rule; canonical_markers.cpp checks the decorators' imports). Method-body
 // `__emit_cpp__` usage is a separate, S5/S6 concern -- see sema/checker.cpp
 // (BodyChecker never sees class-body/decorator forms, since class bodies
 // and decorator lists are not walked as generic statement lists).
 void validate_natpy_glue_imports(const ModuleOutline& outline, DiagnosticSink& diagnostics) {
     for (const ClassDecl& cls : outline.classes) {
-        if (!cls.cpp_includes.empty()) {
-            require_natpy_symbol(outline, "__cpp_include__", cls.span, diagnostics);
-        }
         if (!cls.emit_cpp.empty()) {
             require_natpy_symbol(outline, "__emit_cpp__", cls.span, diagnostics);
-        }
-        if (!cls.instantiations.empty() || cls.instantiate_malformed) {
-            require_natpy_symbol(outline, "__instantiate__", cls.span, diagnostics);
         }
         if (cls.instantiate_malformed) {
             diagnostics.emplace_back(Severity::Error, Stage::Outline,
@@ -1552,11 +1535,11 @@ void validate_natpy_glue_imports(const ModuleOutline& outline, DiagnosticSink& d
                                      cls.span);
         }
         for (const FunctionSig& method : cls.methods) {
-            validate_function_natpy_glue_usage(outline, method, diagnostics);
+            validate_function_natpy_glue_usage(method, diagnostics);
         }
     }
     for (const FunctionSig& fn : outline.functions) {
-        validate_function_natpy_glue_usage(outline, fn, diagnostics);
+        validate_function_natpy_glue_usage(fn, diagnostics);
     }
 }
 
@@ -1894,6 +1877,8 @@ ModuleOutline extract_outline(AstNode module_ast, const std::string& dotted_name
                                   outline.ast.span());
         return outline;
     }
+
+    canonicalize_compiler_markers(outline.ast, dotted_name, diagnostics);
 
     // Pre-pass: collect local function names and syntactic import bindings so
     // decorator applications can be retained for S4 resolution. Import

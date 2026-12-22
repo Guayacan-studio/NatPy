@@ -46,6 +46,7 @@ NATPY_SOURCES = [
     "src/frontend/parser.cpp",
     "src/frontend/ast.cpp",
     "src/frontend/json.cpp",
+    "src/frontend/canonical_markers.cpp",
     "src/frontend/outline.cpp",
     "src/frontend/desugar_with.cpp",
     "src/frontend/desugar_yield_from.cpp",
