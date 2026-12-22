@@ -620,8 +620,9 @@ kept between runs.
    recipe file of this release and lists exactly the published recipes; and nothing is for a console. The job then
    checks PyPI's 100 MB file limit, signs a build provenance attestation for the files and hands the digest of
    `SHA256SUMS` to the publishing jobs, which refuse files that do not match it.
-4. **Install and run**: `tools/check_installed_wheels.py` installs the wheels offline with uv on clean Windows x64,
-   macOS arm64 and macOS x86_64 machines, and builds and runs a program with every flavor, static and shared.
+4. **Install and run**: `tools/check_installed_wheels.py` installs the wheels offline with uv on clean Windows x64
+   and macOS x86_64 machines, and builds and runs a program with every flavor, static and shared. The arm64 half of the
+   universal macOS wheels is not run there: hosted arm64 machines are scarce, and each job waits for one of its own.
 5. **Publish** from the environment `pypi`, once the installs pass: the payloads, then `natpy-stdlib`, then
    `natpy-compiler`, because each requires the one before. `uv publish --check-url` uploads them: a re-run skips the
    files PyPI already holds and fails if one of them has other contents.

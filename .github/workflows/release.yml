@@ -165,6 +165,7 @@ jobs:
           compression-level: 0
           retention-days: 7
 
+  # macOS arm64 machines are scarce, so the universal wheels are installed on the Intel one only.
   install:
     name: Install and run (${{ matrix.runner }})
     needs: check
@@ -175,7 +176,6 @@ jobs:
       matrix:
         include:
           - { runner: windows-2025, extra: windows-x86-64-gnu }
-          - { runner: macos-15, extra: macos-universal }
           - { runner: macos-15-intel, extra: macos-universal }
     env:
       EXTRA: ${{ matrix.extra }}
