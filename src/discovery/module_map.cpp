@@ -4,6 +4,7 @@
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
+#include <tuple>
 
 namespace natpy::discovery {
 
@@ -83,6 +84,12 @@ std::string path_to_dotted_name(const std::string& file_path, const std::string&
             }
         }
 
+        // A package's `__init__.py` is the package itself; one directly in the root has no package to name.
+        const std::string init = ".__init__";
+        if (dotted.size() > init.size() && dotted.compare(dotted.size() - init.size(), init.size(), init) == 0) {
+            dotted.resize(dotted.size() - init.size());
+        }
+
         return dotted;
     } catch (...) {
         return "";
@@ -99,150 +106,79 @@ std::string relative_display_path(const fs::path& abs_file, const std::string& m
     return ec ? abs_file.string() : rel.string();
 }
 
+namespace {
+
+// Which file a dotted name means when several have it, as `sys.path` decides: the earliest root, then a package over a
+// module. The path only makes the order total, so the walk order of a directory never matters.
+struct Candidate {
+    std::size_t root = 0;
+    bool is_module = false;  // false for a package's `__init__.py`
+    std::string file_path;
+    std::string display_root;  // empty: shown by absolute path
+
+    bool operator<(const Candidate& other) const {
+        return std::tie(root, is_module, file_path) < std::tie(other.root, other.is_module, other.file_path);
+    }
+};
+
+}  // namespace
+
 std::map<std::string, ModuleEntry> discover_modules(
     const std::vector<std::string>& source_roots,
     const std::vector<std::string>& explicit_inputs) {
-    std::map<std::string, ModuleEntry> result;
-
-    for (const auto& input : explicit_inputs) {
-        fs::path input_path(input);
-        bool is_regular_file = false;
-        bool is_directory = false;
-
-        // Check if input exists on disk
-        if (fs::exists(input_path)) {
-            is_regular_file = fs::is_regular_file(input_path);
-            is_directory = fs::is_directory(input_path);
+    std::map<std::string, Candidate> chosen;
+    auto add = [&](const fs::path& abs_file, const std::string& root_path, std::size_t root, bool absolute_display = false) {
+        const std::string dotted_name = path_to_dotted_name(abs_file.string(), root_path);
+        if (dotted_name.empty()) return false;
+        Candidate candidate{root, abs_file.filename() != "__init__.py", abs_file.string(),
+                            absolute_display ? std::string() : root_path};
+        auto [it, inserted] = chosen.emplace(dotted_name, candidate);
+        if (!inserted && candidate < it->second) it->second = std::move(candidate);
+        return true;
+    };
+    // A file belongs to the first source root that contains it, else to `fallback_root`: the directory it was found
+    // through, which ranks after every source root, in input order.
+    auto add_file = [&](const fs::path& file, const fs::path& fallback_root, std::size_t input, bool lone_file) {
+        const fs::path abs_file = fs::absolute(file);
+        for (std::size_t r = 0; r < source_roots.size(); ++r) {
+            if (add(abs_file, fs::absolute(source_roots[r]).string(), r)) return;
         }
+        add(abs_file, fs::absolute(fallback_root).string(), source_roots.size() + input, lone_file);
+    };
 
-        if (is_regular_file && input_path.extension() == ".py") {
-            // Handle .py file
-            fs::path abs_file = fs::absolute(input_path);
-            std::string dotted_name;
-            std::string matched_root;
-
-            // Find which source_root (if any) contains this file
-            for (const auto& root : source_roots) {
-                fs::path abs_root = fs::absolute(root);
-                try {
-                    fs::path rel = fs::relative(abs_file, abs_root);
-                    std::string rel_str = rel.string();
-
-                    // Check if path doesn't escape root
-                    if (rel_str.find("..") == std::string::npos) {
-                        dotted_name = path_to_dotted_name(abs_file.string(), abs_root.string());
-                        if (!dotted_name.empty()) {
-                            matched_root = abs_root.string();
-                            break;
-                        }
-                    }
-                } catch (...) {
-                    // continue to next root
-                }
-            }
-
-            // If no source_root matched, use the file's parent directory as ad-hoc root
-            if (dotted_name.empty()) {
-                std::string parent = abs_file.parent_path().string();
-                dotted_name = abs_file.stem().string();
-            }
-
-            if (!dotted_name.empty()) {
-                ModuleEntry entry;
-                entry.dotted_name = dotted_name;
-                entry.file_path = abs_file.string();
-                entry.display_path = relative_display_path(abs_file, matched_root);
-                entry.src_hash = hash_file_contents(abs_file.string());
-                result[dotted_name] = entry;
-            }
-        } else if (is_directory) {
-            // Walk directory recursively for .py files
+    for (std::size_t i = 0; i < explicit_inputs.size(); ++i) {
+        const fs::path input_path(explicit_inputs[i]);
+        if (fs::is_regular_file(input_path) && input_path.extension() == ".py") {
+            add_file(input_path, fs::absolute(input_path).parent_path(), i, true);
+        } else if (fs::is_directory(input_path)) {
             for (const auto& entry : fs::recursive_directory_iterator(input_path)) {
                 if (fs::is_regular_file(entry) && entry.path().extension() == ".py") {
-                    fs::path abs_file = fs::absolute(entry.path());
-                    std::string dotted_name;
-                    std::string matched_root;
-
-                    // Find which source_root (if any) contains this file
-                    for (const auto& root : source_roots) {
-                        fs::path abs_root = fs::absolute(root);
-                        try {
-                            fs::path rel = fs::relative(abs_file, abs_root);
-                            std::string rel_str = rel.string();
-
-                            // Check if path doesn't escape root
-                            if (rel_str.find("..") == std::string::npos) {
-                                dotted_name = path_to_dotted_name(abs_file.string(), abs_root.string());
-                                if (!dotted_name.empty()) {
-                                    matched_root = abs_root.string();
-                                    break;
-                                }
-                            }
-                        } catch (...) {
-                            // continue to next root
-                        }
-                    }
-
-                    // If no source_root matched, use the input directory as ad-hoc root
-                    if (dotted_name.empty()) {
-                        fs::path abs_input = fs::absolute(input_path);
-                        matched_root = abs_input.string();
-                        try {
-                            fs::path rel = fs::relative(abs_file, abs_input);
-                            std::string rel_str = rel.string();
-
-                            // Remove .py extension
-                            if (rel_str.size() >= 3 && rel_str.substr(rel_str.size() - 3) == ".py") {
-                                rel_str = rel_str.substr(0, rel_str.size() - 3);
-                            }
-
-                            // Replace separators with dots
-                            for (char& c : rel_str) {
-                                if (c == '/' || c == '\\') {
-                                    c = '.';
-                                }
-                            }
-
-                            dotted_name = rel_str;
-                        } catch (...) {
-                            dotted_name = "";
-                        }
-                    }
-
-                    if (!dotted_name.empty()) {
-                        ModuleEntry mod_entry;
-                        mod_entry.dotted_name = dotted_name;
-                        mod_entry.file_path = abs_file.string();
-                        mod_entry.display_path = relative_display_path(abs_file, matched_root);
-                        mod_entry.src_hash = hash_file_contents(abs_file.string());
-                        result[dotted_name] = mod_entry;
-                    }
+                    add_file(entry.path(), input_path, i, false);
                 }
             }
         } else {
-            // Treat as dotted module name and resolve against source_roots
-            for (const auto& root : source_roots) {
-                fs::path resolved = fs::absolute(fs::path(dotted_name_to_path(input, root)));
-
-                if (fs::exists(resolved) && fs::is_regular_file(resolved)) {
-                    fs::path abs_file = fs::absolute(resolved);
-                    std::string dotted_name = path_to_dotted_name(abs_file.string(), fs::absolute(root).string());
-
-                    if (!dotted_name.empty()) {
-                        ModuleEntry entry;
-                        entry.dotted_name = dotted_name;
-                        entry.file_path = abs_file.string();
-                        entry.display_path = relative_display_path(abs_file, fs::absolute(root).string());
-                        entry.src_hash = hash_file_contents(abs_file.string());
-                        result[dotted_name] = entry;
-                    }
-                    break;  // Use first matching root
-                }
+            // A dotted module name. One that no root has is left for S3 to report as unknown.
+            for (std::size_t r = 0; r < source_roots.size(); ++r) {
+                const std::string root = fs::absolute(source_roots[r]).string();
+                const fs::path module = dotted_name_to_path(explicit_inputs[i], root);
+                const fs::path package = fs::path(module).replace_extension() / "__init__.py";
+                const bool is_package = fs::is_regular_file(package);
+                if (!is_package && !fs::is_regular_file(module)) continue;
+                add(is_package ? package : module, root, r);
+                break;
             }
-            // If no source_root had the module, skip silently (S3's job to report unknown)
         }
     }
 
+    std::map<std::string, ModuleEntry> result;
+    for (const auto& [dotted_name, candidate] : chosen) {
+        ModuleEntry entry;
+        entry.dotted_name = dotted_name;
+        entry.file_path = candidate.file_path;
+        entry.display_path = relative_display_path(candidate.file_path, candidate.display_root);
+        entry.src_hash = hash_file_contents(candidate.file_path);
+        result.emplace(dotted_name, std::move(entry));
+    }
     return result;
 }
 

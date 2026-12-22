@@ -3142,6 +3142,73 @@ def check_30_stale_bundles(ctx: Context) -> str:
             "built was not taken for the build's own")
 
 
+# ---------------------------------------------------------------------------------------------------------------
+# Check 31 -- source root precedence
+# ---------------------------------------------------------------------------------------------------------------
+
+ROOTS_PYPROJECT = """\
+[project]
+name = "natpy-e2e-roots"
+version = "0.1.0"
+
+[tool.natpy]
+main = "rootsmain"
+target = "host"
+
+[tool.natpy.variants.base]
+source-paths = ["src"]
+
+[tool.natpy.variants.overlaid]
+source-paths = ["overlay", "src"]
+
+[tool.natpy.variants.inputs]
+source-paths = ["overlay", "src"]
+inputs = ["src", "overlay"]
+
+[tool.natpy.variants.last]
+source-paths = ["src", "overlay"]
+"""
+
+
+def check_31_source_roots(ctx: Context) -> str:
+    """The earliest source root that has a module wins (cli.md section 1), in project mode and on the classic command
+    line, whatever the order of the inputs. Each file returns what it is, so `-c` output tells which one was taken."""
+    project = ctx.work / "roots"
+    for name, text in (
+        ("src/rootsmain.py", "from pkg.setting import value\n\n\ndef __main__() -> int:\n    return value()\n"),
+        ("src/pkg/setting.py", "def value() -> int:\n    return 111\n"),
+        ("overlay/pkg/setting.py", "def value() -> int:\n    return 222\n"),
+        ("pyproject.toml", ROOTS_PYPROJECT),
+    ):
+        path = project / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8", newline="\n")
+
+    def taken(out: Path, proc: subprocess.CompletedProcess, label: str) -> int:
+        expect(proc.returncode == 0, f"{label}: natpy exited {proc.returncode}", proc)
+        text = "".join(p.read_text(encoding="utf-8") for p in out.rglob("setting.cpp"))
+        found = [n for n in (111, 222) if f"INT64_C({n})" in text]
+        expect(len(found) == 1, f"{label}: the emitted module holds {found}", proc)
+        return found[0]
+
+    for variant, expected in (("base", 111), ("overlaid", 222), ("inputs", 222), ("last", 111)):
+        proc = ctx.natpy("--project", project, "--variant", variant, "-c", cwd=ctx.work)
+        expect_eq(taken(project / "build" / "natpy" / variant, proc, variant), expected, f"variant {variant}")
+
+    src, overlay = project / "src", project / "overlay"
+    for index, (roots, inputs, expected) in enumerate((
+        ((overlay, src), (src, overlay), 222),
+        ((src, overlay), (src, overlay), 111),
+        ((src, overlay), (overlay, src), 111),
+        ((overlay, src), ("rootsmain", "pkg.setting"), 222),
+        ((overlay, src), (src / "rootsmain.py", src / "pkg" / "setting.py", overlay / "pkg" / "setting.py"), 222),
+    )):
+        out = ctx.work / "roots_classic" / str(index)
+        proc = ctx.natpy("-c", *(a for r in roots for a in ("-I", r)), "--out-dir", out, *inputs, cwd=ctx.work)
+        expect_eq(taken(out, proc, f"classic {index}"), expected, f"classic invocation {index}")
+    return "the earliest source root wins in 4 variants and 5 classic invocations, whatever the order of the inputs"
+
+
 CHECKS = [
     (1, check_1_app_variants),
     (2, check_2_list_variants),
@@ -3173,6 +3240,7 @@ CHECKS = [
     (28, check_28_visual_studio_consoles),
     (29, check_29_shared_linkage),
     (30, check_30_stale_bundles),
+    (31, check_31_source_roots),
 ]
 
 
@@ -3184,7 +3252,7 @@ PREREQUISITES = {6: (5,), 7: (5, 6), 8: (5, 6), 9: (5, 6, 7), 10: (5, 6, 7), 11:
 # The script's independent parts (`--part K/4`), each run with its prerequisites in a work directory of its own; split
 # so that each takes a similar time.
 PARTS = ((5, 6, 7, 8, 9, 10, 11, 15, 21, 22), (12, 16, 20, 24, 25), (1, 2, 3, 4, 13, 14, 17, 18, 19, 23),
-         (26, 27, 28, 29, 30))
+         (26, 27, 28, 29, 30, 31))
 assert sorted(n for part in PARTS for n in part) == [n for n, _ in CHECKS], "every check belongs to exactly one part"
 
 

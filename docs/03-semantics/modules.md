@@ -270,7 +270,9 @@ module becomes `import a.b as b`. A symbol a module declares under the same name
 a submodule. Deviation from CPython: `import os` followed by `os.path` works whenever the module
 `os.path` exists, even for a package that does not import its own submodule (CPython would raise
 `AttributeError`). Intermediate packages need not be modules (`shapes` and `shapes.util` here are
-plain directories).
+plain directories). A package with an `__init__.py` is the module of the package's name (`shapes/__init__.py`
+is `shapes`), imported like any other. Deviation from CPython: importing `shapes.util.maths` alone neither
+compiles nor initializes `shapes` for it; only a module that imports `shapes` itself does.
 
 Imports and classes are module-level only: an `import` or a `class` inside a function (or an
 `import` in a class body) is a compile error (`src/frontend/unsupported_syntax.cpp`).

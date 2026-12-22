@@ -261,6 +261,11 @@ error ([cli.md §1](cli.md#1-synopsis)). An entry that names an existing path
 (relative to the project root) is that path, any other entry must be a dotted
 module name, and a source path that is not a directory is an error.
 
+The order of `source-paths` is a precedence: when several roots have a module of the
+same dotted name, the earliest root's is compiled ([cli.md §1](cli.md#1-synopsis)), whatever
+the order of `inputs`. A variant that replaces some modules lists its overlay directory first
+(`source-paths = ["overlay", "src"]`).
+
 ### 4.2 Target and toolchain
 
 | Key | Type | Default | Scope | Merge |

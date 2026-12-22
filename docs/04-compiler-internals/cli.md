@@ -25,6 +25,16 @@ module, a dotted name is resolved against the `-I` roots. `-I` only tells
 an imported module that is not among the inputs is an `unknown module` error.
 The usual invocation is therefore `natpy -I src src`.
 
+When several files have the same dotted name, one is compiled and the others are
+ignored, chosen as `sys.path` chooses: the file under the **earliest `-I`** root
+wins (a file under no root ranks after all of them, in input order), and within one
+root the package `a/b/__init__.py` wins over the module `a/b.py`. The order of the
+inputs under `-I` roots and of the entries of a directory never matters, so an overlay
+goes first: `natpy -I overlay -I src overlay src`. The choice is made per module:
+unlike CPython, where the first root with a package hides that package in the others,
+`overlay/pkg/a.py` and `src/pkg/b.py` are both compiled. A package's `__init__.py` is the module
+`a.b` itself ([modules.md §2a](../03-semantics/modules.md)).
+
 **Project mode.** Instead of inputs and flags, a project can describe its
 builds in `pyproject.toml` (`[tool.natpy]` and per-target
 `[tool.natpy.variants.<name>]` tables) and run `natpy` with no inputs. The mode
