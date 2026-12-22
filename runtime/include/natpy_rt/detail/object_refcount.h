@@ -592,6 +592,7 @@ public:
 // Box: wraps a value type into a fresh Ref<object>.
 template <typename T>
 Ref<object> natpy_box(const T& v) {
+    static_assert(!natpy_is_std_optional_v<T>, "NatPy: box what a `T | None` holds, never the optional (None is null)");
     return Ref<object>(new Boxed<T>(v));
 }
 

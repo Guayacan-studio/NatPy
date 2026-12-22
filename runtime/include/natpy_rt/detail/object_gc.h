@@ -518,6 +518,7 @@ void natpy_rt_destroy(D*) noexcept {}
 // Ref<object>'s sgcl::unique_ptr<T>&& constructor above.
 template <typename T>
 Ref<object> natpy_box(const T& v) {
+    static_assert(!natpy_is_std_optional_v<T>, "NatPy: box what a `T | None` holds, never the optional (None is null)");
     return Ref<object>(sgcl::make_tracked<Boxed<T>>(v));
 }
 

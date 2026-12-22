@@ -415,6 +415,8 @@ T natpy_cast_object(const Ref<object>& src) {
         return natpy_downcast_ref<typename T::element_type>(src);
     } else if constexpr (is_nullable_ref<T>::value) {
         return T(natpy_downcast_ref<typename nullable_ref_pointee<T>::type>(src));
+    } else if constexpr (is_std_optional<T>::value) {
+        return T(natpy_cast_object<typename T::value_type>(src));
     } else if constexpr (natpy_is_std_tuple_v<T>) {
         object* p = natpy_view_target_or_null(src.operator->());
         if (natpy_isa<Boxed<T>>(p)) return natpy_unbox<T>(src);
@@ -436,7 +438,7 @@ T natpy_cast_object(const Ref<object>& src) {
 // expressible and differential-testable.
 template <typename T>
 T natpy_cast_object(const NullableRef<object>& src) {
-    if constexpr (is_nullable_ref<T>::value) {
+    if constexpr (is_nullable_ref<T>::value || is_std_optional<T>::value) {
         if (src.is_none()) return natpy_none;
     }
     return natpy_cast_object<T>(Ref<object>(src.unwrap()));
@@ -455,6 +457,11 @@ T natpy_cast_object(const S& src) {
         return src;
     } else if constexpr (is_optional_of<T, S>::value) {
         return T(src);
+    } else if constexpr (std::is_same_v<S, std::nullptr_t> || std::is_same_v<S, natpy_none_t>) {
+        return T(natpy_none);  // the checker accepts a None source for a `T | None` target only
+    } else if constexpr (is_std_optional<S>::value) {
+        if (src.has_value()) return natpy_cast_object<T>(*src);
+        return natpy_cast_object<T>(NullableRef<object>());
     } else if constexpr (is_ref<S>::value || is_nullable_ref<S>::value) {
         if constexpr (std::is_convertible_v<const S&, T>) {
             return T(src);

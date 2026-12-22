@@ -325,7 +325,7 @@ supported compiler is found to claim another spelling.
 | `Boxed<T>`, `natpy_box(const T&)`, `natpy_unbox<T>(const Ref<object>&)` | Wrap a value type into a reference-counted `object`; `box` is implicit when the destination is `object`; a box's NTI id is `T`'s, and `unbox` is an exact NTI test that raises `ValueError` when the object is not a `Boxed<T>` (see value-vs-reference.md §6, memory-model.md §5). |
 | `natpy_try_cast<T>(p)` / `natpy_isa<T>(p)` | NTI: the `T` subobject of `p`'s object, or null / whether there is one; O(1) against compile-time ids, null-safe, looks through variance views ([runtime-type-info.md §5](../01-type-system/runtime-type-info.md)). |
 | `natpy_downcast_ref<D>(ref)` / `natpy_downcast_nullable_ref<D>(ref)` | Checked narrowing of a handle on `natpy_try_cast`; `ValueError("Invalid cast from <class> to <target>")` on a mismatch (memory-model.md §2). |
-| `natpy_cast_object<T>(o)` | `cast(T, o)` from `object`: `natpy_downcast_ref` for a reference `T`, `natpy_unbox` for a value, item by item for a tuple (memory-model.md §5). |
+| `natpy_cast_object<T>(o)` | `cast(T, o)` from `object`: `natpy_downcast_ref` for a reference `T`, `natpy_unbox` for a value, item by item for a tuple (memory-model.md §5); a nullable `T` keeps `None`. A wrong cast raises `ValueError`. |
 | `NullableRef<T> == Ref<T>` / `Ref<T> == NullableRef<T>` (+ `!=`) | Mixed nullable/non-nullable comparison (e.g. a `str \| None`-returning call compared against a literal): `false` if the nullable side is None, else delegates to `Ref<T> == Ref<T>` (content equality for `str`, identity otherwise). Generic template, `object.h` (strings.md §3). |
 
 See: [memory-model.md](../01-type-system/memory-model.md),

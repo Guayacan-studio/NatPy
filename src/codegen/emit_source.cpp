@@ -7788,7 +7788,19 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return "!(" + strip_one_paren_if_full(text) + ")";
     }
 
+    // `expr_text`, of static type `t`, as an `object` handle. A nullable `t` gives a `NullableRef<object>` whose
+    // null is `None`: a `std::optional` is never itself the boxed value (natpy_box refuses one).
     std::string wrap_box(const std::string& expr_text, const std::optional<ResolvedType>& t) {
+        if (t.has_value() && t->nullable && !t->is_generator && !t->is_none_marker) {
+            if (t->is_type_param) return "NatPy::rt::natpy_to_nullable_object(" + expr_text + ")";
+            if (is_optional_storage(*t)) {
+                ResolvedType held = *t;
+                held.set_nullable(false);
+                return "[&]() -> NatPy::rt::NullableRef<NatPy::rt::object> { auto&& __natpy_held = " + expr_text +
+                       "; if (!__natpy_held.has_value()) return nullptr; return " +
+                       wrap_box("__natpy_held.value()", held) + "; }()";
+            }
+        }
         // A generator's raw coroutine handle becomes an object as its `_Generator[T]` wrapper (the
         // same one an `Iterable[T]` slot gets), never boxed as its element type.
         if (t.has_value() && t->is_generator) {
@@ -13956,7 +13968,8 @@ private:
                 bool target_is_object = node.type.has_value() && node.type->category == TypeCategory::Reference &&
                                          node.type->id.module.empty() && node.type->id.name == "object" &&
                                          !node.type->nullable;
-                if (target_is_object && src_type.has_value() && src_type->category == TypeCategory::Value) {
+                if (target_is_object && src_type.has_value() && src_type->category == TypeCategory::Value &&
+                    !src_type->nullable) {
                     return maybe_box_for_target(node.children[0], *node.type);
                 }
                 // A value already statically of the target type: `typing.cast` is a no-op, and
@@ -15861,17 +15874,6 @@ private:
                           from.id.args == result.id.args;
         if (result.id.module.empty() && result.id.name == "object") {
             if (same) return text;
-            const bool handle = (from.category == TypeCategory::Reference || from.category == TypeCategory::Interface) &&
-                                !is_optional_storage(from) && !from.is_generator;
-            if (handle) return wrap_box(text, from);
-            if (from.nullable) {
-                // `int | None` into `object | None`: the value boxed, None kept.
-                ResolvedType held = from;
-                held.set_nullable(false);
-                return "[&]() -> NatPy::rt::NullableRef<NatPy::rt::object> { auto&& __natpy_held = " + text +
-                       "; if (!__natpy_held.has_value()) return nullptr; return " +
-                       wrap_box("__natpy_held.value()", held) + "; }()";
-            }
             return wrap_box(text, from);
         }
         if (same || result.nullable) return text;
@@ -15896,10 +15898,14 @@ private:
         std::string true_expr = emit_stored_value_expr(node.children[1]);
         std::string false_expr = emit_stored_value_expr(node.children[2]);
         // Callable branches (a function, a lambda, an adapter) are distinct C++ types: give `?:` one, the result's
-        // `std::function`.
-        if (node.type.has_value() && !node.type->nullable && node.type->id.module.empty() &&
-            node.type->id.name == "Callable") {
+        // `std::function`; nullable, the optional of it, whose empty value a `None` branch is.
+        if (node.type.has_value() && node.type->id.module.empty() && node.type->id.name == "Callable") {
             std::string cpp_type = cpp_storage_type(*node.type, own_.dotted_name, &ctx_);
+            if (node.type->nullable) {
+                auto is_none = [](const TypedNode& arm) { return arm.type.has_value() && arm.type->is_none_marker; };
+                if (is_none(node.children[1])) true_expr.clear();
+                if (is_none(node.children[2])) false_expr.clear();
+            }
             return "(" + test + " ? " + cpp_type + "(" + true_expr + ") : " + cpp_type + "(" + false_expr + "))";
         }
         if (node.type.has_value() && !node.type->nullable) {
