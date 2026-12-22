@@ -3147,6 +3147,44 @@ private:
         return class_type_value_descriptor_for(*cid);
     }
 
+    // `C.attr(...)` where no lookup found a callable `attr`: `base` typed as `base_type` is a class (a bare generic
+    // one, `list`, has no type of its own), whose descriptor has no such member in C++ either. No-op for an instance.
+    void diagnose_unknown_class_member_call(const AstNode& base, const std::optional<ResolvedType>& base_type,
+                                            const std::string& attr, const SourceSpan& span) {
+        std::optional<TypeId> cls;
+        if (base_type.has_value() && is_type_value_type(base_type->id)) {
+            cls = base_type->id.args[0];
+        } else if (base.kind() == "Name") {
+            const std::string name = get_id(base);
+            const bool shadowed = lookup_local(name).has_value() || own_.variables.count(name) != 0;
+            if (!base_type.has_value() && !shadowed) cls = class_type_id_by_name(name);
+            if (base_type.has_value() && is_builtin_class_value(name)) cls = TypeId{"", name, {}};
+        }
+        if (!cls.has_value()) return;
+        ResolvedType cls_type;
+        cls_type.id = *cls;
+        cls_type.is_type_param = cls->is_type_param;
+        const std::string shown = type_identity_display(cls_type);
+        const ClassInterface* ci = cls->is_type_param ? nullptr : find_class_interface(*cls);
+        std::string message;
+        if (cls->is_type_param) {
+            message = "a method cannot be called through a 'type[" + shown + "]' value: its class is a type parameter -- "
+                      "call '" + attr + "' on an instance, or pass it as a Callable";
+        } else if (ci != nullptr && find_method_in_class_or_bases(*ci, attr) != nullptr) {
+            message = "'" + shown + "." + attr + "' is an instance method: call it on an instance";
+        } else if (ci != nullptr && (find_field_in_class_or_bases(*ci, attr) != nullptr ||
+                                     find_property_in_class_or_bases(*ci, attr) != nullptr)) {
+            message = "'" + shown + "." + attr + "' is an instance attribute: read it from an instance";
+        } else if (is_object_level_member(attr)) {
+            message = "'" + shown + "' declares no '" + attr + "' to call through the class: use the operator or builtin "
+                      "it implements on the instance ('==', 'hash()', 'repr()', 'str()', ...)";
+        } else {
+            const bool builtin = cls->module.empty() || cls->module == "builtins";
+            message = "type object '" + shown + "' has no attribute '" + attr + "'" + (builtin ? " in NatPy" : "");
+        }
+        diagnostics_.emplace_back(Severity::Error, Stage::Check, message, span);
+    }
+
     // Like class_type_id_by_name, but also recognizes the builtin runtime-
     // library exception names (Exception/KeyError/TypeError -- see
     // sema/types.cpp's matching resolve_name case) that aren't own-module
@@ -17500,6 +17538,7 @@ private:
                                                    "' object has no attribute '" + attr + "'",
                                                expr.span());
                 }
+                diagnose_unknown_class_member_call(*base, base_type, attr, expr.span());
                 // Includes `super().<method>(*seq)` (base_type/ci unresolved for a
                 // `super()` receiver, emit_source.cpp's own dedicated super() call
                 // codegen branch) -- type_call_arg still unwraps a `*expr` spread here
