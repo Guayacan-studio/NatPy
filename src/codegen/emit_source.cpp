@@ -9279,6 +9279,18 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return self_text + (self_is_value ? "." : "->") + *ann.resolved_dunder + "(" + other_text + ")";
     }
 
+    // `[x, y] * n` through the builtin list's own `__mul__` over an `int`: built in one go, without the short list first.
+    static bool repeats_list_literal(const TypedNode& node) {
+        const TypedNode& list = node.children[0];
+        const std::optional<ResolvedType>& count = node.children[1].type;
+        const std::optional<natpy::ir::CalleeRef>& callee = node.annotations.callee;
+        return list.kind == TypedNodeKind::ListExpr && !list.children.empty() && !display_has_unpack(list) &&
+               !node.annotations.dunder_reflected && !node.annotations.dunder_other_cast.has_value() &&
+               callee.has_value() && callee->kind == natpy::ir::CalleeRef::Kind::Function &&
+               (callee->key == "builtins::list.__mul__" || callee->key == "natpy_stdlib.builtins::list.__mul__") &&
+               count.has_value() && !count->nullable && count->id.module.empty() && count->id.name == "int";
+    }
+
     // `lhs_override`: the AugAssign path's own independently-checked *read* node for a
     // Subscript target (checker.cpp's type_subscript_as_read) -- `x[k] op= v` computes its
     // left operand through this node instead of `node.children[0]` (the Store-context node,
@@ -9289,6 +9301,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         const TypedNode& lhs_node = lhs_override != nullptr ? *lhs_override : node.children[0];
         const TypedNode& rhs_node = node.children[1];
         if (node.annotations.percent_format) return emit_percent_format(lhs_node, rhs_node, node.annotations.percent_bytes);
+        if (lhs_override == nullptr && repeats_list_literal(node)) {
+            return emit_list_literal(lhs_node, nullptr, &rhs_node);
+        }
         std::string lhs = emit_value_expr(lhs_node);
         std::string rhs = emit_value_expr(rhs_node);
         if (node.annotations.dunder_other_to_var_tuple.has_value()) {
@@ -15226,7 +15241,9 @@ private:
         return oss.str();
     }
 
-    std::string emit_list_literal(const TypedNode& node, const AstNode* expected_annotation) {
+    // With `repeat`, the non-empty literal `node` times that count (repeats_list_literal).
+    std::string emit_list_literal(const TypedNode& node, const AstNode* expected_annotation,
+                                  const TypedNode* repeat = nullptr) {
         std::optional<ResolvedType> first = !node.children.empty() ? node.children[0].type : std::nullopt;
         // The checker's use-site-directed element type (a `list[Base]`
         // parameter/annotation the literal is being built for) outranks
@@ -15254,6 +15271,13 @@ private:
         // path above.
         std::string list_t = qualified_generic_class_name("list", ctx_) + "<" + elem + ">";
         if (node.children.empty()) return "NatPy::rt::natpy_make_init<" + list_t + ">()";
+        if (repeat != nullptr) {
+            // Braces: the items are evaluated in order, before the count.
+            std::string items;
+            for (const TypedNode& c : node.children) items += (items.empty() ? "" : ", ") + emit_literal_element(c, elem);
+            return "typename " + list_t + "::template Repeated<" + std::to_string(node.children.size()) + ">{{" + items +
+                   "}, static_cast<int64_t>(" + emit_value_expr(*repeat) + ")}.make()";
+        }
         if (display_has_unpack(node)) return emit_unpacking_display(node, list_t, "append", elem);
         std::ostringstream oss;
         // Explicit std::initializer_list<...>{...} rather than a bare

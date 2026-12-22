@@ -432,9 +432,68 @@ def test_list_loop_release() -> None:
     assert t == 100 or t == 106
 
 
+class Appender:
+    xs: list[int]
+
+    def __init__(self, xs: list[int]) -> None:
+        self.xs = xs
+
+    def __iadd__(self, n: int) -> Appender:
+        for i in range(n):
+            self.xs.append(i)
+        return self
+
+
+def repeat_alias(xs: list[int], ys: list[int]) -> int:
+    total = 0
+    for i in range(3):
+        total += xs[i]
+        ys *= 2
+        total += len(xs)
+    return total
+
+
+def clear_alias(xs: list[int], ys: list[int]) -> int:
+    n = 0
+    for x in xs:
+        n += x
+        if n > 2:
+            ys *= 0
+    return n
+
+
+def extend_alias(xs: list[str], ys: list[str]) -> int:
+    total = 0
+    for i in range(3):
+        total += len(xs[i]) + len(xs)
+        ys += "abcdefgh"
+    return total
+
+
+def append_through(xs: list[int], acc: Appender) -> int:
+    total = 0
+    for i in range(3):
+        total += xs[i] + len(xs)
+        acc += 100
+    return total
+
+
+def test_in_place_operators_change_an_aliased_list() -> None:
+    a = [1, 2, 3]
+    assert repeat_alias(a, a) == 48 and len(a) == 24
+    b = [1, 2, 3]
+    assert clear_alias(b, b) == 3 and len(b) == 0
+    c = ["p", "q", "r"]
+    assert extend_alias(c, c) == 36 and len(c) == 27
+    d = [1, 2, 3]
+    assert append_through(d, Appender(d)) == 315 and len(d) == 303
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_pair_loops, test_pair_loops.__name__)
     registry.add_test_method(test_checked_reads, test_checked_reads.__name__)
     registry.add_test_method(test_not_borrowed, test_not_borrowed.__name__)
     registry.add_test_method(test_field_release, test_field_release.__name__)
     registry.add_test_method(test_list_loop_release, test_list_loop_release.__name__)
+    registry.add_test_method(test_in_place_operators_change_an_aliased_list,
+                              test_in_place_operators_change_an_aliased_list.__name__)

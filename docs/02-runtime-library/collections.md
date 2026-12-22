@@ -146,6 +146,14 @@ key-only iterator adapter (`natpy_rt_detail::GcSetIterator`, in
 `natpy_set_storage_begin()`/`natpy_set_storage_end()` wrappers in `collections.h` unify
 the iteration interface across both backends.
 
+**Repetition.** `xs * n`, `n * xs` and `xs *= n` size the result once and copy in bulk
+(`natpy_append_repeated`, `natpy_rt/collections.h`, which `tuple[T, ...]`, `bytes`, `bytearray` and
+`array` share); under `--no-gc` each repeated object's count is raised once by `n`. `xs *= n` changes
+`xs` itself, as in CPython. Codegen emits `[a, b] * n` as `list<T>::Repeated<2>{{a, b}, n}.make()`,
+with no short list first; the braces keep Python's evaluation order. A result beyond the address space
+raises what CPython raises: `MemoryError` for `list`, `tuple`, `bytearray` and `array`, `OverflowError`
+for `bytes` and `str`.
+
 ## 2. Collections of nullable reference types — flat arrays of pointers
 
 When a user declares a collection of nullable reference types, such as

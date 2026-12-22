@@ -417,7 +417,7 @@ void* RefSlotVector::open_gap(size_t pos, size_t n) {
 }
 
 void RefSlotVector::close_gap(size_t pos, size_t n) noexcept {
-    for (size_t i = pos; i < pos + n; ++i) destroy_(slots_ + i);
+    if (n != 0) destroy_(slots_ + pos, n);
     if (pos + n < size_) std::memmove(slots_ + pos, slots_ + pos + n, (size_ - pos - n) * sizeof(void*));
     size_ -= n;
 }

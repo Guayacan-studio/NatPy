@@ -12,7 +12,9 @@
 // size_t/int64_t -- so this header has no dependency on either string.h or
 // collections.h and both can include it safely.
 
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <optional>
 #include <stdexcept>
 
@@ -113,6 +115,25 @@ constexpr NormalizedRange natpy_normalize_slice(const Slice& slice, int64_t boun
     return NormalizedRange{start, stop, step, length};
 }
 
+
+// The item count of `len` items repeated `n` times (0 when `n` is not positive), or -1 when that many items of
+// `item_size` bytes exceed the address space: the caller raises what CPython raises for its type.
+inline int64_t natpy_repeated_len(size_t len, int64_t n, size_t item_size) noexcept {
+    if (n <= 0 || len == 0) return 0;
+    const uint64_t most = static_cast<uint64_t>(PTRDIFF_MAX) / item_size;
+    if (static_cast<uint64_t>(n) > most / len) return -1;
+    return static_cast<int64_t>(len) * n;
+}
+
+// Fills `to[0, total)`, whose first `k` items are in place, by doubling what is there.
+template <typename T>
+void natpy_fill_repeated(T* to, size_t k, size_t total) noexcept {
+    for (size_t done = k; done < total;) {
+        const size_t step = done < total - done ? done : total - done;
+        std::memcpy(static_cast<void*>(to + done), to, step * sizeof(T));
+        done += step;
+    }
+}
 
 } // namespace rt
 } // namespace NatPy

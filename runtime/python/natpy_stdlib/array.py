@@ -619,28 +619,23 @@ class array[T: (int, float)](MutableSequence[T]):
         return self
 
     def __mul__(self, n: int) -> array[T]:
+        if __emit_cpp__[int]("NatPy::rt::natpy_repeated_len(this->_storage.size(), n, 1)") < 0:
+            raise MemoryError("")
         result: array[T] = __emit_cpp__[array[T]]("this->natpy_fresh()")
-        __emit_cpp__("""
-        for (int64_t i = 0; i < n; ++i) {
-            result->_storage.insert(result->_storage.end(), this->_storage.begin(), this->_storage.end());
-        }
-        """)
+        if n > 0:
+            __emit_cpp__("NatPy::rt::natpy_append_repeated(result->_storage, this->_storage, static_cast<size_t>(n));")
         return result
 
     def __rmul__(self, n: int) -> array[T]:
         return self.__mul__(n)
 
     def __imul__(self, n: int) -> array[T]:
-        __emit_cpp__("""
-        std::vector<uint8_t> original = this->_storage;
-        if (n <= 0) {
-            this->_storage.clear();
-        } else {
-            for (int64_t i = 1; i < n; ++i) {
-                this->_storage.insert(this->_storage.end(), original.begin(), original.end());
-            }
-        }
-        """)
+        if n <= 0:
+            __emit_cpp__("this->_storage.clear();")
+            return self
+        if __emit_cpp__[int]("NatPy::rt::natpy_repeated_len(this->_storage.size(), n, 1)") < 0:
+            raise MemoryError("")
+        __emit_cpp__("NatPy::rt::natpy_append_repeated(this->_storage, this->_storage, static_cast<size_t>(n - 1));")
         return self
 
     def __copy__(self) -> array[T]:
