@@ -1611,6 +1611,7 @@ private:
                                                               const std::vector<ResolvedTypeParam>& type_params,
                                                               const std::vector<TypeId>& concrete_args) {
         ResolvedFunction out = fn;
+        out.receiver_substituted = true;
         for (ResolvedParam& p : out.params) {
             p.type = substitute_resolved_type_with_params(p.type, type_params, concrete_args);
             if (p.variadic_element_type.has_value()) {
@@ -13241,7 +13242,9 @@ private:
                              const ClassInterface* receiver_ci = nullptr, const TypeId* receiver_id = nullptr,
                              std::map<std::string, TypeId>* out_fn_bindings = nullptr) {
         auto box_target = [&](const ResolvedType& t) -> ResolvedType {
-            if (receiver_ci != nullptr && receiver_id != nullptr) return substitute_via_receiver(t, *receiver_ci, *receiver_id);
+            if (receiver_ci != nullptr && receiver_id != nullptr && !fn.receiver_substituted) {
+                return substitute_via_receiver(t, *receiver_ci, *receiver_id);
+            }
             return t;
         };
         // Which argument lands in which parameter slot -- computed here,

@@ -248,6 +248,9 @@ struct ResolvedFunction {
     // parameter defaults are the implementation's (a stub's `= ...` only says
     // the parameter is optional).
     std::vector<ResolvedFunction> overloads;
+    // Checker-local, never serialized: this copy's types already carry the receiver's type arguments, so
+    // substituting them again would capture a type parameter those arguments mention.
+    bool receiver_substituted = false;
     // On an overload itself (is_overload): its index in the implementation
     // entry's `overloads`, i.e. the suffix of its body's overload_body_key.
     size_t overload_index = 0;
