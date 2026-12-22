@@ -12108,6 +12108,11 @@ private:
                     arg_text = "this";
                 } else if (arg_node.ast != nullptr && is_none_literal(*arg_node.ast)) {
                     arg_text = "nullptr";
+                } else if (arg_node.annotations.to_var_tuple.has_value()) {
+                    // The converted sequence is a fresh object its temporary owns until the call returns.
+                    arg_text = "(" + emit_expr(arg_node) + ").operator->()";
+                } else if (arg_node.annotations.none_value_to_slot) {
+                    arg_text = "((void)(" + emit_expr_inner(arg_node, nullptr) + "), nullptr)";
                 } else if (arg_node.kind == TypedNodeKind::Name && arg_node.ast != nullptr &&
                            !arg_node.annotations.narrowed_from.has_value() &&
                            !arg_node.annotations.variance_conversion.has_value() &&
@@ -12292,11 +12297,14 @@ private:
                 // `NatPy::rt::natpy_box(...)` call, whose real C++ type is `Ref<object>`, not
                 // `arg_node.type`'s bare storage type -- wrapping in `std::optional<int64_t>(...)`
                 // around a `Ref<object>` value fails to compile (no such conversion). Build the
-                // wrapper's element type from what `arg_text` actually IS after boxing.
+                // wrapper's element type from what `arg_text` actually IS after boxing, or after its
+                // conversion to a `tuple[T, ...]` (tuple.md §6).
                 std::string elem = arg_node.annotations.box_action == BoxAction::Box
                                         ? kObjectRefCppType
-                                        : cpp_storage_type(*arg_node.type, own_.dotted_name,
-                                                            &ctx_);
+                                        : cpp_storage_type(arg_node.annotations.to_var_tuple.has_value()
+                                                                ? *arg_node.annotations.to_var_tuple
+                                                                : *arg_node.type,
+                                                            own_.dotted_name, &ctx_);
                 arg_text = "NatPy::rt::Nullable<" + elem + ">(" + arg_text + ")";
             }
             // A `const T&` aggregate slot (value-vs-reference.md §4a) binds the caller's own object: one the

@@ -1,9 +1,10 @@
 # natpy-test: kind=case expect=run
 # summary: homogeneous variable-length `tuple[T, ...]` -- construction from displays/tuple(),
-#   indexing, slicing, len/in/count/index, ==/</hash against fixed-shape tuples, +, *, dict keys,
+#   indexing, slicing, len/in/count/index, ==/</hash against fixed-shape tuples, +, *, dict keys, borrowed parameters,
 #   runtime-checked unpacking, iteration, container-literal elements, isinstance/type name, and
 #   object-typed equality/hash of boxed values.
 from __future__ import annotations
+from typing import Sequence
 from test_registry import ITestRegistry
 
 
@@ -80,8 +81,27 @@ def test_identity_and_object_equality() -> None:
     assert str(maybe) == "q" and f"{maybe}" == "q"
 
 
+def count_all(xs: tuple[int, ...], names: Sequence[str] | None = None) -> int:
+    return len(xs) + (0 if names is None else len(names))
+
+
+class Tally:
+    @staticmethod
+    def of(xs: Sequence[int]) -> int:
+        return len(xs)
+
+
+def test_fixed_tuples_into_borrowed_parameters() -> None:
+    pair = (1, 2)
+    assert count_all((1,)) == 1 and count_all(pair) == 2 and count_all(()) == 0
+    assert count_all(xs=(1, 2, 3), names=("a", "b")) == 5
+    assert Tally.of((4, 5)) == 2 and Tally.of(pair) == 2 and Tally.of(range(3)) == 3
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_basics, test_basics.__name__)
     registry.add_test_method(test_operators, test_operators.__name__)
     registry.add_test_method(test_containers_and_unpacking, test_containers_and_unpacking.__name__)
     registry.add_test_method(test_identity_and_object_equality, test_identity_and_object_equality.__name__)
+    registry.add_test_method(test_fixed_tuples_into_borrowed_parameters,
+                             test_fixed_tuples_into_borrowed_parameters.__name__)
