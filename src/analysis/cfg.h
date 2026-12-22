@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace natpy::frontend {
@@ -146,5 +147,11 @@ FunctionCfg build_function_cfg(const natpy::ir::TypedFunctionBody& body,
                                const std::unordered_map<const natpy::frontend::AstNode*,
                                                         natpy::ir::TypedNode*>& types,
                                const CfgOptions& options = {});
+
+// The lambdas, nested `def`s and bound-method reads of `body` that never outlive the call of `body` that creates
+// them, by AST node (refcount-elision.md "Escape helper"). Anything not proven is left out.
+std::unordered_set<const natpy::frontend::AstNode*> closures_within_frame(const natpy::ir::TypedFunctionBody& body,
+                                                                          const natpy::sema::ResolvedFunction* rf,
+                                                                          const std::string& receiver_name);
 
 }  // namespace natpy::analysis

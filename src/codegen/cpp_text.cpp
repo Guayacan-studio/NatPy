@@ -126,4 +126,28 @@ std::string strip_capture_default(std::string text) {
     return text;
 }
 
+bool retarget_this(std::string& text, const std::string& handle) {
+    static const std::string kSelfRef = "NatPy::rt::natpy_self_ref(this)";
+    const std::string code = blank_comments_and_literals(text);
+    std::string out;
+    size_t copied = 0;
+    for (size_t i = code.find("this"); i != std::string::npos; i = code.find("this", i + 4)) {
+        const size_t end = i + 4;
+        if ((i != 0 && is_ident_char(code[i - 1])) || (end < code.size() && is_ident_char(code[end]))) continue;
+        const size_t call = kSelfRef.size() - 5;  // up to and including the `(` of `natpy_self_ref(`
+        if (i >= copied + call && code.compare(i - call, kSelfRef.size(), kSelfRef) == 0) {
+            out.append(text, copied, i - call - copied).append(handle);
+            copied = end + 1;
+        } else {
+            out.append(text, copied, i - copied).append(handle);
+            if (code.compare(end, 2, "->") != 0) out += ".operator->()";
+            copied = end;
+        }
+    }
+    if (copied == 0) return false;
+    out.append(text, copied, std::string::npos);
+    text = std::move(out);
+    return true;
+}
+
 }  // namespace natpy::codegen

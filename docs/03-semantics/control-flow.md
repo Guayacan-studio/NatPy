@@ -340,6 +340,18 @@ compile-time error:
   change them. Pass the value as an argument instead (`functools.partial`, or
   a factory function returning the closure).
 
+**A closure keeps `self` alive**, as CPython's does. A lambda or nested `def`
+that reads `self` captures an owning handle and goes through it
+(`[=, __natpy_self = natpy_self_ref(this)]`; in a `@value_type`, which has no
+identity, a copy: `[=, *this]`), so it may be returned, stored or handed to
+another thread after the last other reference to the object is gone. Only a
+closure proven not to outlive the call that creates it -- invoked on the spot,
+bound to a local that is only called, or the `key=` of `sorted`/`min`/`max`/
+`list.sort` ([refcount-elision.md "Escape helper"](../04-compiler-internals/refcount-elision.md))
+-- reads the frame's own `this`, at no cost. An object that stores a closure
+over itself is a reference cycle, which `--no-gc` never frees
+([memory-model.md "Why SGCL by default"](../01-type-system/memory-model.md)).
+
 A closure that only *reads* captured outer state, and is never followed by a
 mutation of that state, is unaffected and lowers exactly as shown below.
 

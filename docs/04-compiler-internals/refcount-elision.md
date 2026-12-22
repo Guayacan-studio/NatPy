@@ -50,10 +50,9 @@ transform that relies on "some other handle keeps this alive" is sound only
 when that handle is on the current thread and provably live across the whole
 region. Escape into another thread happens by value-capture into
 `threading.Thread(target=...)`; the escape analysis (below) treats a closure
-capture of a tracked value as an escape *unless* the closure is a `key=` /
-predicate lambda handed to a synchronous stdlib higher-order function
-(`sorted` / `min` / `max` / `map` / `filter` / `any` / `all` / `reduce` /
-`list.sort`), which consumes its callable inline and never retains it.
+capture of a tracked value as an escape *unless* the closure provably stays
+within the frame, such as the `key=` lambda of `sorted` / `min` / `max` /
+`list.sort`, which consume their callable inline and never retain it.
 
 ## The analysis (Phase 1)
 
@@ -120,8 +119,9 @@ itself provably cannot outlive the current frame: it is (1) immediately
 invoked (`(lambda: ...)()`, never bound to a name), (2) bound to a local
 whose every other use is the callee position of a `Call` (never returned,
 stored, passed as an argument, or captured by an escaping closure), or (3)
-a `key=` / predicate argument to a synchronous stdlib HOF (`sorted` / `min`
-/ `max` / `map` / `filter` / `any` / `all` / `reduce` / `list.sort`). The
+the `key=` argument of the builtin `sorted` / `min` / `max` or of `sort` on a
+`list` (a user method named `sort` may keep its key). `map` and `filter` are
+lazy: the iterator they return keeps the callable, so their closures escape. The
 CFG builder then walks the closure's body in the enclosing block instead of
 emitting `ClosureCapture` reads — role-aware for a `Lambda` (so
 `bias.base` inside `sorted(xs, key=lambda r: r.key + bias.base)` reads
@@ -133,6 +133,14 @@ else — returned, stored in a field/global/container, passed to a call
 outside that allowlist (`threading.Thread(target=...)`, `functools.partial`,
 callback registration), or captured by an escaping closure — still
 escapes.
+
+The same proof decides how a closure or bound method reaches `self`
+(control-flow.md §2): `closures_within_frame` (`cfg.h`) marks the ones that stay
+within the call that creates them (`TypedAnnotations::closure_within_frame`),
+which read the raw `this`; every other one owns the receiver. For `self`, forms
+(1) and (3) count at any closure depth, since the enclosing closure keeps the
+object alive meanwhile. With `-fno-refcount-opt` nothing is marked and every
+closure owns.
 
 ## The transforms
 
@@ -631,7 +639,7 @@ temporary array per row that a buffer kept between frames would replace.
 - **Non-escaping closures beyond structural call-only / IIFE /
   synchronous-HOF detection.** The escape helper (above) now recognizes an
   immediately-invoked lambda, a local used only as a callee, and a
-  synchronous-HOF `key=` / predicate argument. What is left: interprocedural
+  synchronous `key=` argument. What is left: interprocedural
   closure flow (passed to another function that itself never retains it —
   today just an opaque callee, so it escapes); escape through a data
   structure the local, per-function analysis can't see through (stored into

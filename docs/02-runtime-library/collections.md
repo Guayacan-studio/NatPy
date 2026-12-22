@@ -518,7 +518,8 @@ storage.
   ([classes-inheritance.md §5a](../01-type-system/classes-inheritance.md)).
 - **Callables** (`Callable[...]`, `NatPy::rt::Function`): hashed and compared by
   their recorded identity — a plain function by its address, a bound method
-  by its (receiver, method) pair; a lambda or closure has none, so hashing or
+  by its (receiver, method) pair; a lambda, a closure or a bound method of a
+  `@value_type` has none, so hashing or
   comparing two of them raises `ValueError`
   ([operators-dunders.md §9](../03-semantics/operators-dunders.md),
   [runtime-type-info.md §8](../01-type-system/runtime-type-info.md)).

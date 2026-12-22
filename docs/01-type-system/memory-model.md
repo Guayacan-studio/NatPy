@@ -23,6 +23,24 @@ structural weakness: **it cannot collect reference cycles**. Two objects that
 point at each other (directly, or through a container) never reach a zero
 count, and leak for the life of the program.
 
+An object that stores a closure or a bound method over itself is such a cycle:
+`self.cb = lambda: self.x` and `self.cb = self.on_click` own `self`
+([control-flow.md §2](../03-semantics/control-flow.md)). Under `--no-gc`, declare
+the field nullable and clear it when the object is done with it:
+
+```python
+class Button:
+    x: int
+    cb: Callable[[], int] | None
+
+    def __init__(self) -> None:
+        self.x = 1
+        self.cb = lambda: self.x   # button -> closure -> button
+
+    def close(self) -> None:
+        self.cb = None             # breaks the cycle: the last handle now frees the button
+```
+
 SGCL resolves this. It is a concurrent mark-and-sweep collector with a cheap,
 lock-free write barrier — `tracked_ptr<T>` assignments cost a single atomic
 store, cheaper than intrusive refcounting's atomic increment/decrement pair,

@@ -111,8 +111,75 @@ def test_unsubscribe_by_bound_method_identity() -> None:
     assert listener.seen == 7  # unchanged -- the callback was actually removed
 
 
+class Meter:
+    level: int
+
+    def __init__(self) -> None:
+        self.level = 0
+
+    def read(self) -> int:
+        return self.level
+
+    def own_read(self) -> Callable[[], int]:
+        return self.read
+
+    @staticmethod
+    def unit() -> int:
+        return 1
+
+
+class LoudMeter(Meter):
+    pass
+
+
+class FixedMeter(Meter):
+    def read(self) -> int:
+        return 9
+
+
+def test_bound_method_of_self_equals_the_one_read_outside() -> None:
+    m = Meter()
+    inside: Callable[[], int] = m.own_read()
+    outside: Callable[[], int] = m.read
+    assert inside == outside
+    assert hash(inside) == hash(outside)
+    assert [inside].count(outside) == 1
+    assert inside != Meter().own_read()
+
+
+def test_inherited_bound_method_equality_through_a_base() -> None:
+    loud = LoudMeter()
+    base: Meter = loud
+    a: Callable[[], int] = loud.read
+    b: Callable[[], int] = base.read
+    assert a == b
+    assert hash(a) == hash(b)
+
+
+def test_overridden_bound_method_equality_through_a_base() -> None:
+    fixed = FixedMeter()
+    base: Meter = fixed
+    a: Callable[[], int] = fixed.read
+    b: Callable[[], int] = base.read
+    assert a() == b() == 9
+    assert a == b
+    assert a != fixed.unit
+
+
+def test_static_method_is_one_callable() -> None:
+    a: Callable[[], int] = Meter().unit
+    b: Callable[[], int] = Meter().unit
+    assert a == b
+    assert a() == 1
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_plain_function_equality, test_plain_function_equality.__name__)
     registry.add_test_method(test_bound_method_equality_same_receiver, test_bound_method_equality_same_receiver.__name__)
     registry.add_test_method(test_bound_method_equality_different_receiver, test_bound_method_equality_different_receiver.__name__)
     registry.add_test_method(test_unsubscribe_by_bound_method_identity, test_unsubscribe_by_bound_method_identity.__name__)
+    registry.add_test_method(test_bound_method_of_self_equals_the_one_read_outside, test_bound_method_of_self_equals_the_one_read_outside.__name__)
+    registry.add_test_method(test_inherited_bound_method_equality_through_a_base, test_inherited_bound_method_equality_through_a_base.__name__)
+    registry.add_test_method(test_overridden_bound_method_equality_through_a_base,
+                             test_overridden_bound_method_equality_through_a_base.__name__)
+    registry.add_test_method(test_static_method_is_one_callable, test_static_method_is_one_callable.__name__)

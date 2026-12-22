@@ -451,5 +451,7 @@ or `typeid`, and it compiles with `-fno-rtti` / `/GR-`.
 | dataclass `other.__class__ is self.__class__` | `natpy_dataclass_peer`: `other->__natpy_ti__()->id == self->__natpy_ti__()->id` |
 | every class body | `NATPY_RT_TYPE_INFO(C)` (a non-generic class with a module `.cpp`: `NATPY_RT_TYPE_INFO_OWNED(C)` + the `__natpy_ti__` declaration, defined in the `.cpp` by `NATPY_RT_TYPE_INFO_DEFINE(C)`), `natpy_type_id`, `natpy_primary`, `natpy_bases`, `natpy_qualname` |
 | `Callable[[A], R]` | `NatPy::rt::Function<R(A)>`: a `std::function` plus its identity (plain function / bound method / none), which `==` and `hash` use |
+| `lambda: self.x` / a nested `def` reading `self` | `[=, __natpy_self = natpy_self_ref(this)]`, or `[=]` over the frame's `this` when proven not to outlive the call; `[=, *this]` in a `@value_type` (control-flow.md §2) |
+| `obj.m` / `self.m` as a value | `natpy_make_bound_method<natpy_type_hash("m"), &C::m, Ref<C>, R, A...>(obj)`: owns the receiver; its identity is the (object, method) pair (operators-dunders.md §9) |
 
 See: [runtime-type-info.md §5a, §6, §8](../01-type-system/runtime-type-info.md), [operators-dunders.md §9](../03-semantics/operators-dunders.md).
