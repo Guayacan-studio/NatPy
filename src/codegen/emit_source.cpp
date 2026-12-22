@@ -7275,6 +7275,18 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return inner + "::natpy_from_fixed(" + text + ")";
     }
 
+    // Whether `node`, a call or getter read lowered to a C++ `void` expression, is read for its value -- `y = g()`,
+    // `print(a.p)` -- rather than run as a statement, returned from a `void` function or converted by its slot.
+    bool reads_void_result(const TypedNode& node) const {
+        return node.type.has_value() && node.type->is_none_marker && &node != discarded_value_node_ &&
+               !node.annotations.none_value_to_slot;
+    }
+
+    // That value: None, once the expression ran, in the storage of a None-typed value (cpp_storage_type).
+    static std::string void_result_value(const std::string& text) {
+        return "(" + text + ", NatPy::rt::NullableRef<NatPy::rt::object>())";
+    }
+
     // The conversions `emit_expr` applies around an already-computed base expression text for
     // `node` -- `std::move`, `to_var_tuple`, a variance view, boxing, and the selected
     // overload's own argument cast, in that order. Factored out so a caller that must supply
@@ -7965,10 +7977,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 std::string call_text = emit_call(node, expected_annotation);
                 // A `-> None` call (C++ `void`) whose value is read -- `y = g()`, `print(g())`, `[g()]` -- is
                 // None after it runs: the always-null storage of a None-typed value (cpp_storage_type).
-                if (node.type.has_value() && node.type->is_none_marker && &node != discarded_value_node_ &&
-                    !node.annotations.none_value_to_slot) {
-                    return "(" + call_text + ", NatPy::rt::NullableRef<NatPy::rt::object>())";
-                }
+                if (reads_void_result(node)) return void_result_value(call_text);
                 // dict.get/.pop's narrowed result (TypedAnnotations::
                 // is_narrowed_dict_get_pop_call, typed_ir.h): a provably-non-null
                 // `default` argument makes the checked type non-nullable, while the
@@ -8717,7 +8726,13 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             const ResolvedBase& super_base = current_method_owner_class_->bases[natpy::sema::super_base_index(
                 *current_method_owner_class_, attr, super_lookup)];
             std::string base_type_text = bare_reference_inner_type(ResolvedType{super_base.id}, own_.dotted_name, &ctx_);
-            return base_type_text + "::__natpy_get_" + attr + "()";
+            const std::string getter = "__natpy_get_" + attr;
+            const ClassInterface* super_ci = find_class_interface(super_base.id, ctx_);
+            const std::string read =
+                base_type_text + "::" +
+                (super_ci != nullptr ? covariant_call_name(*super_ci, getter, getter, ctx_, own_.dotted_name) : getter) +
+                "()";
+            return reads_void_result(node) ? void_result_value(read) : read;
         }
 
         std::string base = emit_expr(node.children[0]);
@@ -8985,8 +9000,11 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                     } else {
                         getter_op = "->";
                     }
-                    return (getter_op == "->" ? deref_read(node.children[0], base) : base) + getter_op +
-                           "__natpy_get_" + attr + "()";
+                    const std::string getter = "__natpy_get_" + attr;
+                    const std::string read = (getter_op == "->" ? deref_read(node.children[0], base) : base) +
+                                             getter_op +
+                                             covariant_call_name(*ci, getter, getter, ctx_, own_.dotted_name) + "()";
+                    return reads_void_result(node) ? void_result_value(read) : read;
                 }
             }
         }

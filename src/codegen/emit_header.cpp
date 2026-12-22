@@ -247,9 +247,15 @@ std::string base_class_cpp_name(const ResolvedBase& b, const std::string& curren
 // below (the nested `type` class's own property data-member initializer,
 // targeting its own local `__tp<...>` alias); every property-descriptor read
 // lowers to a plain member access.
-std::string render_property_ctor_args(const std::string& class_cpp_name, const PropertyInfo& p) {
+// A `-> None` getter returns C++ `void` where `fget` returns `V`, so its slot is a lambda yielding None.
+std::string render_property_ctor_args(const std::string& class_cpp_name, const PropertyInfo& p,
+                                      const std::string& getter_name) {
     std::ostringstream out;
-    out << "&" << class_cpp_name << "::__natpy_get_" << p.name << ", ";
+    if (p.value_type.is_none_marker) {
+        out << "[](const auto& __i) { __i->" << getter_name << "(); return NatPy::rt::NullableRef<NatPy::rt::object>(); }, ";
+    } else {
+        out << "&" << class_cpp_name << "::" << getter_name << ", ";
+    }
     if (p.setter.has_value()) {
         out << "&" << class_cpp_name << "::__natpy_set_" << p.name;
     } else {
@@ -435,14 +441,8 @@ const ResolvedFunction* find_declaring_class(const ClassInterface& ci, const std
     return nullptr;
 }
 
-bool is_property_accessor(const ClassInterface& ci, const ResolvedFunction& m) {
-    for (const PropertyInfo& p : ci.properties) {
-        for (const std::optional<size_t>& idx : {std::optional<size_t>(p.getter), p.setter, p.deleter}) {
-            if (idx.has_value() && *idx < ci.methods.size() && ci.methods[*idx].name == m.name) return true;
-        }
-    }
-    return false;
-}
+// A property getter narrows its return type like an ordinary method; a setter or deleter returns nothing.
+bool is_property_getter(const ResolvedFunction& m) { return m.name.rfind("__natpy_get_", 0) == 0; }
 }  // namespace
 
 CovariantSlot covariant_slot(const ClassInterface& owner, const ResolvedFunction& m, const AnnotationContext& ctx,
@@ -450,8 +450,8 @@ CovariantSlot covariant_slot(const ClassInterface& owner, const ResolvedFunction
     CovariantSlot slot;
     if (budget == 0) return slot;
     if (!owner.type_params.empty() || owner.is_value_type || m.is_static || m.is_classmethod || m.is_generator ||
-        m.returns_none || !m.type_params.empty() || !m.overloads.empty() || m.is_overload || m.is_lru_cached ||
-        m.name.rfind("__", 0) == 0 || has_keyword_only_params(m.params) || is_property_accessor(owner, m)) {
+        !m.type_params.empty() || !m.overloads.empty() || m.is_overload || m.is_lru_cached ||
+        (m.name.rfind("__", 0) == 0 && !is_property_getter(m)) || has_keyword_only_params(m.params)) {
         return slot;
     }
     for (const ResolvedBase& b : owner.bases) {
@@ -461,7 +461,7 @@ CovariantSlot covariant_slot(const ClassInterface& owner, const ResolvedFunction
         const ResolvedFunction* bm = find_declaring_class(*bci, m.name, ctx, base_owner);
         if (bm == nullptr) continue;
         if (!base_owner->type_params.empty()) return slot;  // a generic base's slot is substituted, not narrowed
-        if (bm->params.size() != m.params.size() || bm->returns_none) return slot;
+        if (bm->params.size() != m.params.size() || (bm->returns_none && !m.returns_none)) return slot;
         for (size_t i = 0; i < bm->params.size(); ++i) {
             if (cpp_param_type(bm->params[i].type, current_module, &ctx) !=
                     cpp_param_type(m.params[i].type, current_module, &ctx) ||
@@ -2271,7 +2271,9 @@ void emit_type_descriptor(std::ostringstream& out, const ClassInterface& ci, con
                     << "            struct __natpy_tag { static constexpr uint64_t natpy_registry_key() { return " << key
                     << "; } };\n"
                     << "            return NatPy::rt::natpy_process_static<__natpy_tag, NatPy::rt::Ref<__natpy_P>>([] {\n"
-                    << "                return NatPy::rt::natpy_make_init<__natpy_P>(" << render_property_ctor_args(class_cpp_name, p)
+                    << "                return NatPy::rt::natpy_make_init<__natpy_P>(" << render_property_ctor_args(
+                           class_cpp_name, p,
+                           covariant_call_name(ci, "__natpy_get_" + p.name, "__natpy_get_" + p.name, ctx, current_module))
                     << ");\n            });\n        }\n";
         }
     }
@@ -3848,15 +3850,18 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
             // converting `Ref<Sub>` to `Ref<Base>` needs both complete.
             const std::string fwd_name = covariant_cpp_name(original_cpp_name, covariant.base_depth);
             const std::string fwd_noexcept = base_slot_emits_noexcept(ci, m, ctx) ? " noexcept" : "";
+            // A `-> None` override returns None through the base's slot.
+            const std::string fwd_body =
+                m.returns_none ? " { " + cpp_name + "(" + call_args + "); return " + covariant.base_return + "(); }\n"
+                               : " { return " + cpp_name + "(" + call_args + "); }\n";
             out << "    virtual " << covariant.base_return << " " << fwd_name << "("
                 << render_params(m.params, current_module, true, &ctx) << ")" << fwd_noexcept << " override";
             if (cpp_out != nullptr) {
                 out << ";\n";
                 *cpp_out << covariant.base_return << " " << ci.name << "::" << fwd_name << "("
-                         << render_params(m.params, current_module, false, &ctx) << ")" << fwd_noexcept
-                         << " { return " << cpp_name << "(" << call_args << "); }\n";
+                         << render_params(m.params, current_module, false, &ctx) << ")" << fwd_noexcept << fwd_body;
             } else {
-                out << " { return " << cpp_name << "(" << call_args << "); }\n";
+                out << fwd_body;
             }
         }
         if (has_adapter) emit_generator_adapter(out, ci, m, original_cpp_name, cpp_name, current_module, ctx);

@@ -1286,7 +1286,11 @@ private:
     // else is rejected rather than silently taking the base's default through a base-typed call.
     void check_override_defaults(const ClassInterface& ci) {
         for (const ResolvedFunction& m : ci.methods) {
-            if (m.is_static || m.is_classmethod || m.name == "__init__" || m.name.rfind("__natpy_", 0) == 0) continue;
+            const bool is_getter = m.name.rfind("__natpy_get_", 0) == 0;
+            if (m.is_static || m.is_classmethod || m.name == "__init__" ||
+                (m.name.rfind("__natpy_", 0) == 0 && !is_getter)) {
+                continue;
+            }
             const ResolvedFunction* base_m = nullptr;
             const ClassInterface* base_owner = nullptr;
             for (const ResolvedBase& b : ci.bases) {
@@ -1300,6 +1304,8 @@ private:
             }
             if (base_m == nullptr || base_m->is_static || base_m->is_classmethod) continue;
             const std::string owner_name = base_owner != nullptr ? base_owner->name : std::string("a base class");
+            check_override_none_return(ci, m, base_owner, *base_m, owner_name);
+            if (is_getter) continue;
             check_override_kwonly_order(ci, m, *base_m, owner_name);
             for (size_t i = 0; i < m.params.size() && i < base_m->params.size(); ++i) {
                 const ResolvedParam& p = m.params[i];
@@ -1329,6 +1335,39 @@ private:
                     p.span);
             }
         }
+    }
+
+    // A `-> None` override of a value-returning method or property (classes-inheritance.md §5c): the base's callers
+    // read a value, which None is only where the base returns `T | None`. The reverse gives the base's callers a value
+    // where they were promised None. The lowering through the base's slot covers what a covariant return does.
+    void check_override_none_return(const ClassInterface& ci, const ResolvedFunction& m, const ClassInterface* base_owner,
+                                    const ResolvedFunction& base_m, const std::string& owner_name) {
+        if (m.returns_none == base_m.returns_none || m.is_generator || base_m.is_generator || m.is_overload ||
+            base_m.is_overload || !m.overloads.empty() || !base_m.overloads.empty()) {
+            return;
+        }
+        const std::string getter_prefix = "__natpy_get_";
+        const bool is_getter = m.name.rfind(getter_prefix, 0) == 0;
+        if (!is_getter && m.name.rfind("__", 0) == 0) return;
+        const std::string name = is_getter ? m.name.substr(getter_prefix.size()) : m.name;
+        const std::string base_type = base_m.returns_none ? "None" : type_identity_display(base_m.return_type);
+        std::string why;
+        if (base_m.returns_none) {
+            why = "returns a value where '" + owner_name + "." + name + "' returns None";
+        } else if (!base_m.return_type.nullable) {
+            why = "returns None where '" + owner_name + "." + name + "' returns '" + base_type + "'";
+        } else if (!ci.type_params.empty() || (base_owner != nullptr && !base_owner->type_params.empty()) ||
+                   !m.type_params.empty() || m.is_lru_cached ||
+                   std::any_of(m.params.begin(), m.params.end(), [](const ResolvedParam& p) {
+                       return p.kind == natpy::frontend::ParamKind::KeywordOnly;
+                   })) {
+            why = "is declared '-> None' over '" + owner_name + "." + name + "', a generic, memoized or keyword-only "
+                  "method returning '" + base_type + " | None': declare the override's return type as the base does "
+                  "and return None from it";
+        }
+        if (why.empty()) return;
+        diagnostics_.emplace_back(Severity::Error, Stage::Check, "override '" + ci.name + "." + name + "' " + why,
+                                  m.span);
     }
 
     // An override shares the overridden method's keyword-only bundle struct, whose bits and fields are positional

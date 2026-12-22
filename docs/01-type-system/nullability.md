@@ -282,7 +282,7 @@ runs first and the expression is an always-null `object | None`
 (`(g(), NullableRef<object>())`), the same storage a value whose only type is `None`
 gets (`x = None` with nothing else assigned, `None or None`). An expression statement,
 a `return g()` from a `-> None` function and a `-> None` lambda's body keep the bare
-C++ `void` call.
+C++ `void` call. A `-> None` property getter (`a.p`) reads the same way.
 
 Into a typed slot it is checked like the literal `None` (checker.cpp's `place_none_values`, from the one funnel
 every slot goes through): a nullable slot — `x: int | None = g()`, an `int | None` argument or return, a branch of
