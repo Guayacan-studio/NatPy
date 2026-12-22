@@ -1269,34 +1269,48 @@ class str(_Sequence[str], _PathLike):
 
     # --- Splitting / joining / partitioning --------------------------------
 
-    # One pass over the parts into a list, then one buffer of the exact size: linear in the output, where
-    # `result = result + sep + part` copied the whole accumulated string for every part (and decoded it again to
-    # count its codepoints), so joining the lines of a 100 KB file cost about 140 MB of copying.
+    # Linear in the output: a list or tuple is read in place, any other iterable is taken into a list first, and the
+    # items are measured, then copied into one buffer of the exact size.
     def join(self, parts: _Iterable[str]) -> str:
+        if isinstance(parts, list[str]):
+            given_list: list[str] = parts
+            return __emit_cpp__[str]("this->natpy_join_items(*given_list)")
+        if isinstance(parts, _VarTuple[str]):
+            given_tuple: _VarTuple[str] = parts
+            return __emit_cpp__[str]("this->natpy_join_items(*given_tuple)")
         items: list[str] = []
         for part in parts:
             items.append(part)
-        if len(items) == 0:
-            return ""
-        if len(items) == 1:
-            return items[0]
-        __emit_cpp__("""
+        return __emit_cpp__[str]("this->natpy_join_items(*items)")
+
+    __emit_cpp__("""
+    // `Items` is a `list[str]` or `tuple[str, ...]`; a single item is the result itself, as in CPython.
+    public: template <typename Items>
+    NatPy::rt::Ref<str> natpy_join_items(const Items& items) const {
+        const size_t count = items.len();
+        if (count == 1) return *items.begin();
         const std::string_view sep = this->_storage.bytes();
-        const size_t count = static_cast<size_t>(items->len());
-        size_t total = sep.size() * (count - 1);
-        for (const auto& item : *items) total += item->_storage.nbytes();
         std::string out;
-        out.reserve(total);
-        size_t points = this->_storage.length() * (count - 1);
-        bool first = true;
-        for (const auto& item : *items) {
-            if (!first) out += sep;
-            first = false;
-            out += item->_storage.bytes();
-            points += item->_storage.length();
+        size_t points = 0;
+        if (count != 0) {
+            size_t total = sep.size() * (count - 1);
+            points = this->_storage.length() * (count - 1);
+            for (const auto& item : items) {
+                total += item->_storage.nbytes();
+                points += item->_storage.length();
+            }
+            out.resize(total);
+            char* to = out.data();
+            bool first = true;
+            for (const auto& item : items) {
+                if (!first) to = NatPy::rt::natpy_put_bytes(to, sep);
+                first = false;
+                to = NatPy::rt::natpy_put_bytes(to, item->_storage.bytes());
+            }
         }
         return NatPy::rt::natpy_make_ref<str>(NatPy::rt::StringStorage(std::move(out), points));
-        """)
+    }
+    """)
 
     def partition(self, sep: str) -> tuple[str, str, str]:
         idx: int = self.find(sep)
