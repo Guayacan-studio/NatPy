@@ -2635,6 +2635,11 @@ class dict[K, V](_MutableMapping[K, V]):
 
     public: bool erase_key(const K& key) { return _storage.erase(key) > 0; }
 
+    // Room for `n` entries at once, where the backend's table can be told: fewer rehashes while it fills.
+    public: void natpy_reserve([[maybe_unused]] size_t n) {
+        if constexpr (requires { _storage.reserve(n); }) _storage.reserve(n);
+    }
+
     public: auto begin() { return _storage.begin(); }
     public: auto end() { return _storage.end(); }
     public: auto begin() const { return _storage.begin(); }
