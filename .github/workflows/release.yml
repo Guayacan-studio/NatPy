@@ -31,6 +31,9 @@ jobs:
     name: Check the tag
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read             # reads the CI runs of the tagged commit
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -49,10 +52,19 @@ jobs:
             echo "::error::$VERSION is not a commit of main"
             exit 1
           fi
-
-  tests:
-    needs: plan
-    uses: ./.github/workflows/ci.yml
+      - name: CI passed on main for this commit
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$sha"
+          passed=$(gh api "$runs&status=success" --jq .total_count)
+          if [[ "$passed" == 0 ]]; then
+            gh api "$runs" --jq '.workflow_runs[] | "\(.html_url) \(.status) \(.conclusion)"'
+            echo "::error::CI has not passed on main for $sha; once it has, run this job again"
+            exit 1
+          fi
 
   # Release builds restore no cache: what is published comes from the sources and the pinned downloads alone.
   build:
@@ -184,7 +196,7 @@ jobs:
   publish-payloads:
     name: Publish the stdlib payloads
     if: github.event_name == 'push'
-    needs: [tests, install]
+    needs: install
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     environment: pypi

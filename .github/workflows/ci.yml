@@ -7,14 +7,15 @@ on:
   pull_request:
   push:
     branches: [main]
-  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# A group per commit on main: a group holds one waiting run and cancels the others, and a release needs the run of its
+# own commit.
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
