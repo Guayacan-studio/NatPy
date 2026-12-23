@@ -328,6 +328,11 @@ bool natpy_truthy(const T& v) {
         return true;
     }
 }
+template <typename F>
+    requires std::is_function_v<F>
+constexpr bool natpy_truthy(F*) {
+    return true;
+}
 // A callable reached through a type parameter: always truthy unless empty (None).
 template <typename R, typename... Args>
 bool natpy_truthy(const std::function<R(Args...)>& f) {

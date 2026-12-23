@@ -801,8 +801,11 @@ There are special cases that are optimized on lowering:
      reverse lookup is emitted for it.
 
    `.value` is the identity. `str()` already matches CPython (since 3.11
-   `IntEnum`/`StrEnum` inherit `int.__str__`/`str.__str__`), and `repr()`
-   routes through the same reverse lookup to keep `<MyInt.A0: 1>`. Every
+   `IntEnum`/`StrEnum` inherit `int.__str__`/`str.__str__`), and `repr()`,
+   `!r`, `%r` and a dataclass's `repr` of such a field route through the same
+   reverse lookup to keep `<MyInt.A0: 1>` (`NatpyEnumMember`, repr.h); inside a
+   container the member is a plain `1`. Next to a value of another type (`p if c
+   else 3`, `[p, 3]`) it is the `int`/`str` it erases to. Every
    `str`/`int` method works on a member, because the value genuinely is one.
    Aliases (two names, one value) resolve to the first name, as in CPython,
    and `isinstance(x, int)` on an `IntEnum` is now simply true — the

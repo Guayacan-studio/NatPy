@@ -2472,6 +2472,12 @@ public:
                 << ">& " << kw_n << ") -> " << impl_ret << " {\n";
         std::string impl_call = cpp_safe_identifier(impl->name) + "(";
         std::vector<std::string> impl_args;
+        // A borrowed parameter takes the raw pointer (refcount-elision.md).
+        auto pass_to_impl = [&](const ResolvedParam& p, const std::string& local) {
+            const bool borrowed = p.ownership == natpy::sema::ParamOwnership::Borrowed &&
+                                  (p.passing == ParamPassing::Ref || p.passing == ParamPassing::NullableRef);
+            impl_args.push_back(borrowed ? local + ".operator->()" : local);
+        };
         std::string kwstruct_local;
         std::vector<std::string> kw_present_flags;
         std::vector<std::string> kw_struct_fields;
@@ -2509,7 +2515,7 @@ public:
                                 << "positional argument: '" << p.name << "'\");\n";
                     }
                     adapter << ind(b + 1) << "}();\n";
-                    impl_args.push_back(local);
+                    pass_to_impl(p, local);
                     ++pos;
                     break;
                 }
@@ -2532,7 +2538,7 @@ public:
                             << decode_boxed_value(args_n + "->getitem(static_cast<int64_t>(" + i + "))", elem)
                             << ");\n";
                     adapter << ind(b + 2) << "}\n";
-                    impl_args.push_back(local);
+                    pass_to_impl(p, local);
                     break;
                 }
                 case natpy::frontend::ParamKind::KeywordOnly: {
@@ -2597,7 +2603,7 @@ public:
                     adapter << ind(b + 2) << "if (!(" << skip_cond << ")) " << local << "->setitem(" << it << "->first, "
                             << decode_boxed_value(it + "->second", elem) << ");\n";
                     adapter << ind(b + 2) << "}\n";
-                    impl_args.push_back(local);
+                    pass_to_impl(p, local);
                     break;
                 }
                 case natpy::frontend::ParamKind::PositionalOnly:
@@ -7860,6 +7866,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                     break;
                 case ConversionKind::Number:
                 case ConversionKind::Upcast:
+                    if (erased_enum_as(have, *step.to)) break;
+                    [[fallthrough]];
                 case ConversionKind::ExactCast:
                     // A bare `self` is the raw `this`; a cast to a handle needs one.
                     if (text == "this") text = "NatPy::rt::natpy_self_ref(this)";
@@ -9382,21 +9390,23 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // erased enum gets in place of a struct (emit_header.cpp's
     // emit_erased_enum_helpers).
     std::string render_erased_enum_helper(const ClassInterface& eci, const char* what) {
-        // Deliberately NOT render_class_name(eci.id): that helper prefers a
-        // local `using <Name> = <qualified>;` alias when this module imported
-        // the class by its bare name (render_imported_name's
-        // imported_aliases_by_symbol_ lookup) -- correct for spelling the
-        // *class* itself, but these free helper functions are never aliased
-        // (only the class name gets a `using`), so borrowing that short
-        // spelling here produces an unqualified name with no matching
-        // declaration in the current namespace at all (found the hard way
-        // cross-module: `BlendMode__natpy_check` used from outside
-        // sdl3_render, where only `BlendMode` itself is aliased). Always
-        // qualify against the enum's own true declaring module instead.
-        std::string qualified = (eci.id.module.empty() || eci.id.module == own_.dotted_name)
-                                     ? eci.name
-                                     : module_namespace(eci.id.module) + "::" + cpp_safe_identifier(eci.name);
-        return qualified + "__natpy_" + what;
+        return erased_enum_helper(eci, what, own_.dotted_name);
+    }
+
+    // Whether `have` is an IntEnum/StrEnum and `to` the `int`/`str` its members are in C++.
+    bool erased_enum_as(const std::optional<ResolvedType>& have, const ResolvedType& to) const {
+        if (!have.has_value() || have->nullable || to.nullable) return false;
+        const ClassInterface* ci = find_class_interface(have->id, ctx_);
+        if (ci == nullptr || !natpy::sema::is_erased_enum_kind(ci->enum_kind)) return false;
+        return to.id.args.empty() && (to.id.module.empty() || is_builtins_module(to.id.module)) &&
+               to.id.name == (ci->enum_kind == EnumKind::IntEnum ? "int" : "str");
+    }
+
+    // `text`, the value of `n`, for something that writes its `repr()`: a member of an erased enum brings its own.
+    std::string with_enum_repr(const TypedNode& n, const std::string& text) {
+        const ClassInterface* eci = n.type.has_value() ? find_class_interface(n.type->id, ctx_) : nullptr;
+        if (eci == nullptr || !natpy::sema::is_erased_enum_kind(eci->enum_kind)) return text;
+        return "NatPy::rt::NatpyEnumMember(" + text + ", " + render_erased_enum_helper(*eci, "repr") + "_of)";
     }
 
     // The underlying literal a named member of an erased enum carries.
@@ -9540,16 +9550,21 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (bytes_mode) return emit_bytes_percent_format(fmt_node, args_node);
         std::string str_type = render_imported_name("builtins", "str");
         std::string fmt = "(" + emit_expr(fmt_node) + ")->bytes()";
+        // Only `%r` and `%a` read an argument's repr.
+        const AstValue* literal = fmt_node.kind == TypedNodeKind::Constant && fmt_node.ast != nullptr ? fmt_node.ast->get("value") : nullptr;
+        const bool reads_repr = literal == nullptr || !literal->is_string() ||
+                                literal->as_string().find_first_of("ra") != std::string::npos;
+        auto argument = [&](const TypedNode& n) { return reads_repr ? with_enum_repr(n, emit_expr(n)) : emit_expr(n); };
         const std::optional<ResolvedType>& at = args_node.type;
         std::string call;
         if (args_node.kind == TypedNodeKind::TupleExpr && !display_has_unpack(args_node)) {
             call = "NatPy::rt::natpy_percent_format_tuple(" + fmt;
-            for (const TypedNode& e : args_node.children) call += ", " + emit_expr(e);
+            for (const TypedNode& e : args_node.children) call += ", " + argument(e);
             call += ")";
         } else if (at.has_value() && !at->nullable && is_builtins_module(at->id.module) && at->id.name == "dict") {
             call = "NatPy::rt::natpy_percent_format_mapping(" + fmt + ", " + emit_expr(args_node) + ")";
         } else {
-            call = "NatPy::rt::natpy_percent_format(" + fmt + ", " + emit_expr(args_node) + ")";
+            call = "NatPy::rt::natpy_percent_format(" + fmt + ", " + argument(args_node) + ")";
         }
         return "NatPy::rt::natpy_make_ref<" + str_type + ">(" + call + ")";
     }
@@ -12652,7 +12667,7 @@ private:
                         }
                     }
                     if (kw_text.empty()) {
-                        kw_text = emit_expr(*it->second);
+                        kw_text = render_raw_arg(*it->second);
                         // Same derived-to-base upcast the positional path
                         // applies (see the maybe_upcast_arg call in
                         // emit_call): a struct field typed `NullableRef<Base>`
@@ -12708,6 +12723,7 @@ private:
     //   via the same collect_value_type_fields field-order primitive
     //   asdict/astuple/replace already use, recursively deep-copying each
     //   field.
+    // - A class that holds itself, through any of these, is copied by a lambda that calls itself.
     std::string emit_deepcopy_value(const std::string& expr_text, const ResolvedType& type, int depth = 0) {
         const TypeId& id = type.id;
         bool is_builtin = id.module.empty() || id.module == "builtins";
@@ -12766,21 +12782,61 @@ private:
             bool arg_is_value = type.category == TypeCategory::Value;
             std::string accessor = arg_is_value ? "." : "->";
             std::string class_name = render_class_name(id);
+            const std::string key = natpy::sema::canonical_type_id(id);
+            // Inside the copy of its own class: the lambda below, passed to itself.
+            if (auto open = deepcopy_open_.find(key); open != deepcopy_open_.end()) {
+                return open->second + "(" + open->second + ", " + expr_text + ")";
+            }
+            const bool recursive = holds_class(type, key);
+            const bool in_place = !recursive && is_name_path(expr_text);
+            const std::string source = in_place ? expr_text : "__dc_x" + suffix;
+            if (recursive) deepcopy_open_[key] = "__dc_self" + suffix;
             std::string joined;
             bool first = true;
             for (const ResolvedField& f : collect_value_type_fields(*ci, ctx_)) {
                 if (!first) joined += ", ";
                 first = false;
-                joined += emit_deepcopy_value(expr_text + accessor + f.name, f.type, depth + 1);
+                joined += emit_deepcopy_value(source + accessor + cpp_safe_identifier(f.name), f.type, depth + 1);
             }
-            if (arg_is_value) return class_name + "(" + joined + ")";
-            return "NatPy::rt::natpy_make_ref<" + class_name + ">(" + joined + ")";
+            deepcopy_open_.erase(key);
+            const std::string built = arg_is_value ? class_name + "(" + joined + ")"
+                                                   : "NatPy::rt::natpy_make_ref<" + class_name + ">(" + joined + ")";
+            if (in_place) return built;
+            if (!recursive) return "[&] { auto&& " + source + " = " + expr_text + "; return " + built + "; }()";
+            const std::string storage = cpp_storage_type(type, own_.dotted_name, &ctx_);
+            const std::string copy = "__dc_copy" + suffix;
+            return "[&] { auto " + copy + " = [&](const auto& __dc_self" + suffix + ", const " + storage + "& " + source +
+                   ") -> " + storage + " { return " + built + "; }; return " + copy + "(" + copy + ", " + expr_text +
+                   "); }()";
         }
         // Unsupported shape -- checker.cpp's deepcopy_supported already
         // rejected this at compile time, so this is unreachable in
         // practice; fall back to a bare copy defensively rather than
         // emitting malformed C++.
         return expr_text;
+    }
+
+    // The recursive dataclasses whose copy is being written (canonical id), and the name of its lambda inside itself.
+    std::map<std::string, std::string> deepcopy_open_;
+
+    // Whether a value of the dataclass `type` holds, at any depth, one of the class `key`.
+    bool holds_class(const ResolvedType& type, const std::string& key) const {
+        std::set<std::string> seen;
+        std::function<bool(const TypeId&)> reaches = [&](const TypeId& id) -> bool {
+            for (const TypeId& arg : id.args) {
+                if (reaches(arg)) return true;
+            }
+            const std::string own = natpy::sema::canonical_type_id(id);
+            if (own == key) return true;
+            const ClassInterface* ci = seen.insert(own).second ? find_class_interface(id, ctx_) : nullptr;
+            if (ci == nullptr || !ci->dataclass.present) return false;
+            const std::vector<ResolvedField> fields = collect_value_type_fields(*ci, ctx_);
+            return std::any_of(fields.begin(), fields.end(), [&](const ResolvedField& f) { return reaches(f.type.id); });
+        };
+        const ClassInterface* ci = find_class_interface(type.id, ctx_);
+        if (ci == nullptr) return false;
+        const std::vector<ResolvedField> fields = collect_value_type_fields(*ci, ctx_);
+        return std::any_of(fields.begin(), fields.end(), [&](const ResolvedField& f) { return reaches(f.type.id); });
     }
 
     // `list(SomeEnum)`/`tuple(SomeEnum)`/`sorted(SomeEnum, ...)`/`reversed(SomeEnum)` (SomeEnum the
@@ -13108,14 +13164,17 @@ private:
             const ClassInterface* ci = arg_type.has_value() ? find_class_interface(arg_type->id, ctx_) : nullptr;
             bool arg_is_value = arg_type.has_value() && arg_type->category == TypeCategory::Value;
             std::string accessor = arg_is_value ? "." : "->";
-            std::string instance_text = emit_expr(node.children[0]);
+            const std::string text = emit_expr(node.children[0]);
+            const bool path = is_name_path(text) || is_bare_self_or_cls_name(node.children[0]);
+            const std::string instance_text = path ? text : fresh_temp_name("__instance");
+            if (!path) own_prelude_->add("auto " + instance_text + " = " + text + ";", !released_quietly(arg_type));
             std::string joined;
             if (ci != nullptr) {
                 bool first = true;
                 for (const ResolvedField& f : collect_value_type_fields(*ci, ctx_)) {
                     if (!first) joined += ", ";
                     first = false;
-                    joined += instance_text + accessor + f.name;
+                    joined += instance_text + accessor + cpp_safe_identifier(f.name);
                 }
             }
             return "std::make_tuple(" + joined + ")";
@@ -13131,14 +13190,16 @@ private:
             const ClassInterface* ci = arg_type.has_value() ? find_class_interface(arg_type->id, ctx_) : nullptr;
             bool arg_is_value = arg_type.has_value() && arg_type->category == TypeCategory::Value;
             std::string accessor = arg_is_value ? "." : "->";
-            std::string instance_text = emit_expr(node.children[0]);
+            const HeldValue instance = hold_value(emit_expr(node.children[0]), "__instance");
+            const bool nullable = node.type.has_value() && node.type->id.args.size() == 2 && node.type->id.args[1].nullable;
             std::string dict_t = render_imported_name("builtins", "dict") + "<NatPy::rt::Ref<" +
-                                  render_imported_name("builtins", "str") + ">, " + kObjectRefCppType + ">";
+                                  render_imported_name("builtins", "str") + ">, " +
+                                  (nullable ? kNullableObjectRefCppType : kObjectRefCppType) + ">";
             std::ostringstream oss;
-            oss << "[&] { auto __d = NatPy::rt::natpy_make_ref<" << dict_t << ">(); ";
+            oss << "[&] { " << instance.decl << "auto __d = NatPy::rt::natpy_make_ref<" << dict_t << ">(); ";
             if (ci != nullptr) {
                 for (const ResolvedField& f : collect_value_type_fields(*ci, ctx_)) {
-                    std::string field_text = instance_text + accessor + f.name;
+                    std::string field_text = instance.name + accessor + cpp_safe_identifier(f.name);
                     std::optional<ResolvedType> field_type = f.type;
                     oss << "__d->setitem(" << render_str_literal(f.name) << ", "
                         << wrap_box(field_text, field_type) << "); ";
@@ -13425,6 +13486,23 @@ private:
                 const std::vector<AstValue>& raw_args = call_ast.list("args");
                 const std::optional<ResolvedType>& operand_type = node.children[0].type;
                 std::string operand_text = emit_expr(node.children[0]);
+                // One test may read the operand several times.
+                if (operand_type.has_value() && operand_type->category != TypeCategory::Value &&
+                    !operand_type->is_generator && raw_args.size() == 2 && raw_args[1].is_node() &&
+                    (raw_args[1].as_node().kind() == "Tuple" || operand_type->id.name == "object") &&
+                    evaluation_order().effect(node.children[0], {}) == EvalEffect::Effectful) {
+                    const std::string local = fresh_temp_name("__operand");
+                    own_prelude_->add("auto " + local + " = " + operand_text + ";", !released_quietly(operand_type));
+                    operand_text = local;
+                }
+                // The answer the operand's static type gives, behind the operand's own effects.
+                auto decided = [&](bool answer) -> std::string {
+                    const TypedNode& operand = node.children[0];
+                    const bool inert = is_side_effect_free_leaf(operand) || operand.kind == TypedNodeKind::Name;
+                    if (answer && operand_type->nullable) return "(" + operand_text + ").has_value()";
+                    const std::string text = answer ? "true" : "false";
+                    return inert ? text : "((void)(" + operand_text + "), " + text + ")";
+                };
                 // `isinstance(self, Derived)`/`isinstance(cls, Derived)`:
                 // the operand is the implicit receiver, which resolves to
                 // the bare C++ `this` pointer (resolved_name's own
@@ -13598,7 +13676,7 @@ private:
                         // `Point` compares as the class it actually names).
                         TypeId target_cid = class_id_for_name(cls_name);
                         bool names_match =
-                            (cls_name == "int" && operand_type->id.name == "int") ||
+                            (cls_name == "int" && (operand_type->id.name == "int" || operand_type->id.name == "bool")) ||
                             (cls_name == "float" && operand_type->id.name == "float") ||
                             (cls_name == "bool" && operand_type->id.name == "bool") ||
                             (!target_cid.name.empty() && target_cid.module == operand_type->id.module &&
@@ -13639,7 +13717,7 @@ private:
                         return or_enum_marker("NatPy::rt::natpy_isa<" + render_class_name(class_id_for_name("str")) + ">(" + operand_ptr_text + ")");
                     }
                     if (cls_name == "int") {
-                        return or_enum_marker("NatPy::rt::natpy_isa<NatPy::rt::Boxed<int64_t>>(" + operand_ptr_text + ")");
+                        return or_enum_marker("NatPy::rt::natpy_is_int(" + operand_ptr_text + ")");
                     }
                     if (cls_name == "float") {
                         return "NatPy::rt::natpy_isa<NatPy::rt::Boxed<double>>(" + operand_ptr_text + ")";
@@ -13767,13 +13845,19 @@ private:
                             if (!check.has_value()) continue;
                             checks.push_back(*check);
                         }
-                        if (checks.empty()) return "false";
+                        const bool is_value = operand_type.has_value() && operand_type->category == TypeCategory::Value;
+                        if (checks.empty()) return is_value ? decided(false) : "false";
+                        if (is_value && std::find(checks.begin(), checks.end(), "true") != checks.end()) return decided(true);
                         std::string joined = checks[0];
                         for (size_t i = 1; i < checks.size(); ++i) joined += " || " + checks[i];
                         return "(" + joined + ")";
                     }
                     std::optional<std::string> check = resolve_check(cls_node, false);
-                    if (check.has_value()) return *check;
+                    if (check.has_value()) {
+                        const bool folded = *check == "true" || *check == "false";
+                        const bool is_value = operand_type.has_value() && operand_type->category == TypeCategory::Value;
+                        return folded && is_value ? decided(*check == "true") : *check;
+                    }
                 }
             }
 
@@ -13793,7 +13877,7 @@ private:
                 // `str.__str__`, so the erased spelling is already correct.
                 if (bname == "repr" && node.children.size() == 1 && node.children[0].type.has_value()) {
                     if (const ClassInterface* eci = find_class_interface(node.children[0].type->id, ctx_)) {
-                        if (natpy::sema::is_erased_enum_kind(eci->enum_kind)) {
+                        if (natpy::sema::is_erased_enum_kind(eci->enum_kind) && !node.children[0].type->nullable) {
                             return render_erased_enum_helper(*eci, "repr") + "_of(" + emit_expr(node.children[0]) + ")";
                         }
                     }
@@ -13816,7 +13900,8 @@ private:
                 std::string args;
                 for (size_t i = 0; i < node.children.size(); ++i) {
                     if (i != 0) args += ", ";
-                    args += emit_expr(node.children[i]);
+                    const std::string arg = emit_expr(node.children[i]);
+                    args += bname == "repr" ? with_enum_repr(node.children[i], arg) : arg;
                 }
                 // natpy_str/natpy_repr already return `Ref<builtins::str>`
                 // directly (repr.h) -- no extra `natpy_make_ref<str>(...)` wrap
@@ -15174,6 +15259,8 @@ private:
                        ? "(*this)"
                        : "NatPy::rt::natpy_self_ref(this)";
         }
+        // Converts to either nullable storage, where `nullptr` is no std::optional.
+        if (arg_node.ast != nullptr && is_none_literal(*arg_node.ast)) return "NatPy::rt::natpy_none";
         return emit_expr(arg_node);
     }
 
@@ -15227,6 +15314,7 @@ private:
         const AstNode* args_node = node.ast->child("args");
 
         std::vector<std::pair<std::string, std::string>> params;  // (cpp_type, name)
+        std::map<std::string, std::string> own_copies;  // the parameters the body assigns, by value: name -> cpp_type
         if (args_node != nullptr) {
             auto collect = [&](const char* field_name) {
                 for (const AstValue& v : args_node->list(field_name)) {
@@ -15236,6 +15324,9 @@ private:
                     const AstNode* ann = a.child("annotation");
                     std::string cpp_type = ann != nullptr ? render_type_annotation(ann, ctx_, true) : "auto";
                     params.emplace_back(cpp_type, pname);
+                    if (ann != nullptr && name_bound_in(node.ast->list("body"), pname)) {
+                        own_copies[pname] = render_type_annotation(ann, ctx_, false);
+                    }
                 }
             };
             collect("posonlyargs");
@@ -15261,12 +15352,11 @@ private:
         std::string param_list;
         std::string type_list;
         for (size_t i = 0; i < params.size(); ++i) {
-            if (i != 0) {
-                param_list += ", ";
-                type_list += ", ";
-            }
-            param_list += params[i].first + " " + cpp_safe_identifier(params[i].second);
-            type_list += params[i].first;
+            const auto& [type, param] = params[i];
+            auto copy = own_copies.find(param);
+            param_list += (i != 0 ? ", " : "") + (copy != own_copies.end() ? copy->second : type) + " " +
+                          cpp_safe_identifier(param);
+            type_list += (i != 0 ? ", " : "") + type;
         }
 
         // A def whose local was declared ahead (local_decl_plan.h) assigns it.
@@ -16504,10 +16594,13 @@ private:
     // `{value!conv:spec}` as a `std::string`-valued C++ expression.
     std::string formatted_value_expr(const AstNode& part, const TypedNode& node, size_t& child_idx) {
         if (child_idx >= node.children.size()) return "std::string()";
-        std::string value = emit_expr(node.children[child_idx++]);
+        const TypedNode& value_node = node.children[child_idx++];
+        std::string value = emit_expr(value_node);
+        const char conversion = formatted_value_conversion(part);
+        if (conversion == 'r' || conversion == 'a') value = with_enum_repr(value_node, value);
         std::string spec = "\"\"";
         if (const AstNode* spec_ast = part.child("format_spec")) spec = joined_str_spec_expr(*spec_ast, node, child_idx);
-        return format_helper_for_conversion(formatted_value_conversion(part)) + "(" + value + ", " + spec + ")";
+        return format_helper_for_conversion(conversion) + "(" + value + ", " + spec + ")";
     }
 
     // An f-string (modules.md §7) is its pieces concatenated: each field through the runtime's `format()` helpers,
@@ -16581,6 +16674,7 @@ private:
             }
             const StrFormatField& f = *piece.field;
             std::string value = emit_expr(node.children[f.value_child]);
+            if (f.conversion == 'r' || f.conversion == 'a') value = with_enum_repr(node.children[f.value_child], value);
             std::string spec = f.spec.empty() ? "\"\"" : str_format_pieces_expr(f.spec, node);
             parts.emplace_back(false, format_helper_for_conversion(f.conversion) + "(" + value + ", " + spec + ")");
         }

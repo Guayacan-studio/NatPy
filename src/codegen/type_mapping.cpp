@@ -1318,27 +1318,38 @@ std::optional<std::pair<std::string, std::string>> virtual_module_import_owner(c
     return std::nullopt;
 }
 
-// The erased `IntEnum`/`StrEnum` class a bare annotation name refers to, or
-// null. Own module first, then any interface in scope -- the AST path has only
-// the spelling to go on, and an enum name is not otherwise ambiguous here.
-const natpy::sema::ClassInterface* erased_enum_by_bare_name(const std::string& name, const AnnotationContext& ctx) {
-    auto erased = [](const natpy::sema::ClassInterface* ci) {
-        return ci != nullptr && natpy::sema::is_erased_enum_kind(ci->enum_kind) ? ci : nullptr;
-    };
-    if (ctx.own_interface != nullptr) {
-        auto it = ctx.own_interface->classes.find(name);
-        if (it != ctx.own_interface->classes.end()) return erased(&it->second);
+// The erased `IntEnum`/`StrEnum` class the annotation `E` or `m.E` names in this module, or null.
+const natpy::sema::ClassInterface* erased_enum_of_annotation(const AstNode& expr, const AnnotationContext& ctx) {
+    std::string module = ctx.own_interface != nullptr ? ctx.own_interface->dotted_name : "";
+    std::string name;
+    if (expr.kind() == "Name") {
+        name = get_id(expr);
+        if (ctx.active_type_params.count(name) != 0) return nullptr;
+        if (ctx.own_interface != nullptr && ctx.own_interface->classes.count(name) == 0) {
+            auto sym = ctx.own_interface->symbol_table.find(name);
+            if (sym == ctx.own_interface->symbol_table.end()) return nullptr;
+            module = sym->second.module;
+            name = sym->second.name;
+        }
+    } else if (std::optional<std::pair<std::string, std::string>> path = dotted_prefix_and_leaf(expr)) {
+        const std::map<std::string, std::string> bindings = module_bindings_of(ctx.outline);
+        auto bound = bindings.find(path->first);
+        if (bound == bindings.end()) return nullptr;
+        module = bound->second;
+        name = path->second;
+    } else {
+        return nullptr;
     }
     if (ctx.all_interfaces != nullptr) {
-        for (const auto& [mod, iface] : *ctx.all_interfaces) {
-            (void)mod;
-            auto cit = iface.classes.find(name);
-            if (cit != iface.classes.end()) {
-                if (const natpy::sema::ClassInterface* hit = erased(&cit->second)) return hit;
+        if (auto m = ctx.all_interfaces->find(module); m != ctx.all_interfaces->end()) {
+            if (auto rx = m->second.reexports.find(name); rx != m->second.reexports.end()) {
+                module = rx->second.module;
+                name = rx->second.name;
             }
         }
     }
-    return nullptr;
+    const natpy::sema::ClassInterface* ci = find_class_interface_anywhere(module, name, ctx);
+    return ci != nullptr && natpy::sema::is_erased_enum_kind(ci->enum_kind) ? ci : nullptr;
 }
 
 // The bare (unwrapped, nullability stripped) C++ type of an imported alias's already-resolved
@@ -1367,17 +1378,11 @@ BareType bare_type_of(const AstNode& expr, const AnnotationContext& ctx) {
     // ResolvedType path, applied here for the AST-based path (local variable
     // annotations), which is the only one that can see nested nullability.
     if (k == "Name" || k == "Attribute") {
-        std::string bare_name;
-        if (k == "Name") {
-            bare_name = get_id(expr);
-        } else if (std::optional<std::string> a = expr.string_field("attr")) {
-            bare_name = *a;
-        }
-        const natpy::sema::ClassInterface* eci =
-            bare_name.empty() ? nullptr : erased_enum_by_bare_name(bare_name, ctx);
-        // The bare `IntEnum`/`StrEnum` base names no declared class, so erased_enum_by_bare_name never sees it.
-        if (eci == nullptr && k == "Name" && bare_name == "IntEnum") return {"int64_t", true};
-        if (eci == nullptr && k == "Name" && bare_name == "StrEnum") {
+        const std::string bare_name = k == "Name" ? get_id(expr) : std::string();
+        const natpy::sema::ClassInterface* eci = erased_enum_of_annotation(expr, ctx);
+        // The bare `IntEnum`/`StrEnum` base names no declared class, so erased_enum_of_annotation never sees it.
+        if (eci == nullptr && bare_name == "IntEnum") return {"int64_t", true};
+        if (eci == nullptr && bare_name == "StrEnum") {
             return {qualified_class_name(TypeId{"builtins", "str", {}}, ctx.own_interface->dotted_name, &ctx), false};
         }
         if (eci != nullptr) {

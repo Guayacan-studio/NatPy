@@ -33,7 +33,9 @@ else the nearest dataclass's synthesized constructor over that field list.
 each field is recursively deep-copied and the instance rebuilt via the
 identical field-order walk `asdict`/`astuple`/`replace` use below, following
 the same leaf-compiler-intrinsic shape (`checker.cpp`'s `deepcopy_supported`,
-`emit_source.cpp`'s `emit_deepcopy_value`).
+`emit_source.cpp`'s `emit_deepcopy_value`). A dataclass that holds itself
+(`kids: list[Node]`) is copied by a lambda that calls itself. There is no memo:
+an object reached twice is copied twice, and a cycle never ends.
 
 All four functions below (and `is_dataclass`, `copy.deepcopy`) are **leaf
 compiler intrinsics** — recognized by *import identity* in `checker.cpp`'s
@@ -106,7 +108,8 @@ form calls `astuple` on the nested field itself.
 which recurses into nested dataclass/list/dict/tuple field values and
 deep-copies everything. NatPy's `asdict(x)` boxes each field directly to
 `object` (`wrap_box`, the same helper every implicit value-into-`object`
-conversion already uses) and inserts it under its own field name — a
+conversion already uses) and inserts it under its own field name (the values are `object | None` when a
+field is nullable) — a
 nested dataclass field is boxed as an opaque `object`, not walked into.
 This is an explicit, accepted scoping decision (not an oversight): a
 recursive version would need to know, per field, whether its *static*

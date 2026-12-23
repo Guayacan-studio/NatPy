@@ -1851,7 +1851,7 @@ private:
     // type-parameter-typed values (no static shape to recurse over).
     // `bad_type_name` is filled with a human-readable name for the first
     // unsupported type found, for the diagnostic message.
-    bool deepcopy_supported(const ResolvedType& type, std::string& bad_type_name) {
+    bool deepcopy_supported(const ResolvedType& type, std::string& bad_type_name, std::set<std::string>& seen) {
         if (type.is_none_marker) return true;
         if (type.nullable) {
             bad_type_name = "Optional[" + type.id.name + "]";
@@ -1869,31 +1869,32 @@ private:
         }
         if (is_builtin && id.name == "list" && id.args.size() == 1) {
             std::optional<ResolvedType> elem = type_from_id(id.args[0]);
-            return elem.has_value() && deepcopy_supported(*elem, bad_type_name);
+            return elem.has_value() && deepcopy_supported(*elem, bad_type_name, seen);
         }
         if (is_builtin && (id.name == "set" || id.name == "frozenset") && id.args.size() == 1) {
             std::optional<ResolvedType> elem = type_from_id(id.args[0]);
-            return elem.has_value() && deepcopy_supported(*elem, bad_type_name);
+            return elem.has_value() && deepcopy_supported(*elem, bad_type_name, seen);
         }
         if (is_builtin && id.name == "dict" && id.args.size() == 2) {
             std::optional<ResolvedType> key = type_from_id(id.args[0]);
             std::optional<ResolvedType> val = type_from_id(id.args[1]);
-            return key.has_value() && val.has_value() && deepcopy_supported(*key, bad_type_name) &&
-                   deepcopy_supported(*val, bad_type_name);
+            return key.has_value() && val.has_value() && deepcopy_supported(*key, bad_type_name, seen) &&
+                   deepcopy_supported(*val, bad_type_name, seen);
         }
         if (id.module.empty() && id.name == "tuple" && !id.args.empty()) {
             for (const TypeId& comp_id : id.args) {
                 std::optional<ResolvedType> comp = type_from_id(comp_id);
-                if (!comp.has_value() || !deepcopy_supported(*comp, bad_type_name)) return false;
+                if (!comp.has_value() || !deepcopy_supported(*comp, bad_type_name, seen)) return false;
             }
             return true;
         }
         if (const ClassInterface* ci = find_class_interface(id); ci != nullptr && ci->dataclass.present) {
+            if (!seen.insert(canonical_type_id(id)).second) return true;  // a class that holds itself
             std::vector<ResolvedField> fields;
             std::vector<const ClassInterface*> visited;
             collect_dataclass_fields(*ci, fields, visited);
             for (const ResolvedField& f : fields) {
-                if (!deepcopy_supported(f.type, bad_type_name)) return false;
+                if (!deepcopy_supported(f.type, bad_type_name, seen)) return false;
             }
             return true;
         }
@@ -9446,6 +9447,10 @@ private:
         } else if (a.id.module == b.id.module && a.id.name == b.id.name && a.id.args == b.id.args &&
                    a.is_type_param == b.is_type_param) {
             out = a;
+        } else if (std::optional<ResolvedType> pa = enum_implicit_primitive(a), pb = enum_implicit_primitive(b);
+                   pa.has_value() || pb.has_value()) {
+            // An IntEnum/StrEnum member next to anything else is the `int`/`str` it is (value-vs-reference.md §7).
+            out = join_types(pa.value_or(a), pb.value_or(b));
         } else if (std::optional<NativeNumericJoin> nj = native_numeric_join(a, nullptr, b, nullptr)) {
             out = nj->type;
         } else if (is_class_like_type(a) && is_class_like_type(b)) {
@@ -9718,7 +9723,9 @@ private:
         } else {
             as_seq = generic_base_instantiation(value.id, seq_id);
         }
-        if (!as_seq.has_value() || as_seq->args.size() != 1 || as_seq->args[0].is_type_param) return std::nullopt;
+        if (!as_seq.has_value() || as_seq->args.size() != 1 || contains_out_of_scope_type_param(as_seq->args[0])) {
+            return std::nullopt;
+        }
         return type_from_id(as_seq->args[0]);
     }
 
@@ -12566,8 +12573,8 @@ private:
                 retarget_value_to_target(rn, without_none(*ln.type));
             }
         }
-        std::optional<ResolvedType> lt = ln.type;
-        std::optional<ResolvedType> rt = rn.type;
+        std::optional<ResolvedType> lt = arm_value_type(ln);
+        std::optional<ResolvedType> rt = arm_value_type(rn);
         node.children.push_back(std::move(ln));
         node.children.push_back(std::move(rn));
 
@@ -15988,7 +15995,8 @@ private:
             return result_type;
         }
         if (fname == "asdict") {
-            // asdict(x) -> dict[str, object] (dataclasses.md): shallow/
+            // asdict(x) -> dict[str, object], or `object | None` values when a
+            // field may be None (dataclasses.md): shallow/
             // non-recursive by explicit scoping decision -- a nested
             // dataclass field is boxed to `object` like any other field,
             // not recursed into the way CPython's own asdict() does.
@@ -15996,8 +16004,16 @@ private:
             // astuple() above.
             TypedNode arg = type_expr(*pos_ast[0]);
             bool ok = false;
+            TypeId value_id{"", "object", {}};
             if (arg.type.has_value()) {
-                if (const ClassInterface* ci = find_class_interface(arg.type->id)) ok = ci->dataclass.present;
+                if (const ClassInterface* ci = find_class_interface(arg.type->id); ci != nullptr && ci->dataclass.present) {
+                    ok = true;
+                    std::vector<ResolvedField> fields;
+                    std::vector<const ClassInterface*> visited;
+                    collect_dataclass_fields(*ci, fields, visited);
+                    value_id.nullable = std::any_of(fields.begin(), fields.end(),
+                                                    [](const ResolvedField& f) { return f.type.nullable; });
+                }
             }
             node.children.push_back(std::move(arg));
             if (!ok) {
@@ -16005,7 +16021,7 @@ private:
                                            "asdict() argument must be a @dataclass instance", expr.span());
             }
             ResolvedType result_type = make_container_reference("dict");
-            result_type.id.args = {TypeId{"builtins", "str", {}}, TypeId{"", "object", {}}};
+            result_type.id.args = {TypeId{"builtins", "str", {}}, value_id};
             return result_type;
         }
         if (fname == "array") {
@@ -16074,7 +16090,8 @@ private:
             TypedNode arg = type_expr(*pos_ast[0]);
             ResolvedType result_type = arg.type.value_or(make_reference("object"));
             std::string bad_type_name;
-            bool ok = arg.type.has_value() && deepcopy_supported(*arg.type, bad_type_name);
+            std::set<std::string> seen;
+            bool ok = arg.type.has_value() && deepcopy_supported(*arg.type, bad_type_name, seen);
             node.children.push_back(std::move(arg));
             if (!ok) {
                 diagnostics_.emplace_back(
@@ -16567,11 +16584,18 @@ private:
             // *instance*, so `self(...)` is a different (currently
             // unsupported) shape, `self.__call__(...)`, and must not take
             // this path.
-            if (!shadowed && !receiver_name_stack_.empty() && !receiver_name_stack_.back().empty() &&
-                fname == receiver_name_stack_.back() && receiver_is_classmethod_stack_.back() &&
+            if (is_receiver && !fname.empty() && receiver_is_classmethod_stack_.back() &&
                 !self_type_stack_.empty() && self_type_stack_.back().has_value()) {
-                return type_of_constructor_call_for_tid(self_type_stack_.back()->id, fname, expr, node, pos_ast,
-                                                         kw_args);
+                TypeId own = self_type_stack_.back()->id;
+                // In a generic class, `cls` is the class at its own type parameters.
+                if (const ClassInterface* own_ci = find_class_interface(own); own_ci != nullptr && own.args.empty()) {
+                    for (const ResolvedTypeParam& tp : own_ci->type_params) {
+                        TypeId param{"", tp.name, {}};
+                        param.is_type_param = true;
+                        own.args.push_back(param);
+                    }
+                }
+                return type_of_constructor_call_for_tid(own, fname, expr, node, pos_ast, kw_args);
             }
 
             // `typing.cast(T, o)` -- real Python's argument order (type
@@ -16806,8 +16830,8 @@ private:
                 // check time" precedent for other ill-formed static queries.
                 TypedNode arg = type_expr(*pos_ast[0]);
                 std::optional<bool> result;
-                if (arg.type.has_value()) {
-                    const ResolvedType& t = *arg.type;
+                if (const std::optional<ResolvedType> value = arm_value_type(arg); value.has_value()) {
+                    const ResolvedType& t = *value;
                     if (t.id.module.empty() && t.id.name == "Callable") {
                         result = true;
                     } else if (t.id.module.empty() && t.id.name == "object") {
@@ -18316,8 +18340,12 @@ private:
                     if (const ClassInterface* ci = find_class_interface(cid)) {
                         ChainMethodLookup found = find_method_with_chain_subst(*ci, cid, attr);
                         if (found.method != nullptr && (found.method->is_static || found.method->is_classmethod)) {
-                            // A `type[C]` value may hold a subclass of C.
-                            check_classmethod_cls_binding(*ci, *found.method, /*through_exact_class=*/false, expr);
+                            // A `type[C]` value may hold a subclass of C; `Box[int]` spelled out is that class.
+                            const AstNode* generic = base->kind() == "Subscript" ? base->child("value") : nullptr;
+                            const bool exact = generic != nullptr && generic->kind() == "Name" &&
+                                               !lookup_local(get_id(*generic)).has_value() &&
+                                               class_type_id_by_name(get_id(*generic)).has_value();
+                            check_classmethod_cls_binding(*ci, *found.method, exact, expr);
                             node.annotations.static_call_class = cid;
                             note_callee(node, *ci, found.method, /*static_dispatch=*/true);
                             ResolvedFunction sm =
@@ -20247,7 +20275,7 @@ private:
         push_scope();
         for (size_t i = 0; i < plan.arg_count; ++i) {
             plan.arg_names.push_back(prefix + std::to_string(i));
-            declare_local(plan.arg_names.back(), node.children[i].type);
+            declare_local(plan.arg_names.back(), arm_value_type(node.children[i]));
         }
         plan.pieces = lower_format_pieces(pieces, expr.span(), plan, node);
         pop_scope();

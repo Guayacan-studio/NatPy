@@ -262,7 +262,8 @@ Special cases:
 - **Value types.** A value type's descriptor describes its box (`Boxed<V>`, flagged `NATPY_TI_BOX`), whose chain is
   only `object`, `Boxed<V>`. When both sides are boxes, the test moves to the descriptors themselves, which chain as
   the value types do (`V::type_npy7` derives `B::type_npy7`), the same way `natpy_isinstance_type_value` does.
-- **`bool` is a subclass of `int`**, as in CPython. `int`, `float` and `bool` relate to nothing else but `object`.
+- **`bool` is a subclass of `int`**, as in CPython, for `issubclass` and `isinstance` alike. An `int` holds no trace of
+  the `bool` it came from, so an `object` narrowed to `int` reads a boxed `True` as `1`, which prints as `1`. `int`, `float` and `bool` relate to nothing else but `object`.
 - **`NoneType`** (`type(None)`) describes nothing: it is a subclass of itself and of `object` only.
 - **Generics** compare exact instantiations, as every NTI test does: `type(Box[int]())` is not a subclass of
   `type(Box[str]())`, where CPython (one class `Box`) answers true.
@@ -293,7 +294,8 @@ The builtin classes with no compiled descriptor lower to the runtime's singleton
 | Python | C++ |
 |---|---|
 | `isinstance(x, C)`, `isinstance(x, Iterable[int])` | `NatPy::rt::natpy_isa<C>(x.operator->())` (`this` / `&(e)` for a receiver / caught name) |
-| `isinstance(o, int)` (and `float`, `bool`, a `@value_type`) | `natpy_isa<NatPy::rt::Boxed<int64_t>>(...)` |
+| `isinstance(o, float)` (and `bool`, a `@value_type`) | `natpy_isa<NatPy::rt::Boxed<double>>(...)` |
+| `isinstance(o, int)` | `natpy_is_int(...)`: a boxed `int` or `bool`, either of which then narrows to its `int64_t` |
 | `isinstance(o, (A, B))` | `(natpy_isa<A>(p) \|\| natpy_isa<B>(p))` |
 | `isinstance(x, t)` with `t: type[T]` | `NatPy::rt::natpy_isinstance_type(t.operator->(), p)`; for a value operand, `natpy_isinstance_type_value<V>(t.operator->())` |
 | `issubclass(a, b)` with `a`, `b` class values | `NatPy::rt::natpy_issubclass(a.operator->(), b.operator->())` (§5a); two bare class names fold to `true`/`false` |

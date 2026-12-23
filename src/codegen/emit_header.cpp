@@ -351,6 +351,11 @@ const ResolvedFunction* value_type_custom_init(const ClassInterface& ci) {
     return nullptr;
 }
 
+std::string erased_enum_helper(const ClassInterface& eci, const char* what, const std::string& current_module) {
+    const std::string name = cpp_safe_identifier(eci.name) + "__natpy_" + what;
+    return eci.id.module.empty() || eci.id.module == current_module ? name : module_namespace(eci.id.module) + "::" + name;
+}
+
 namespace {
 const ResolvedFunction* find_method_recursive_impl(const ClassInterface& ci, const std::string& name,
                                                      const AnnotationContext& ctx, std::set<std::string>& visited) {
@@ -2411,13 +2416,19 @@ void emit_value_friend_operator(std::ostringstream& out, const ClassInterface& c
 }  // namespace
 
 // The body of a `@dataclass`'s synthesized `__repr__` over the `repr=True` fields, in field order.
-std::string dataclass_repr_call(const std::vector<ResolvedField>& fields) {
+std::string dataclass_repr_call(const std::vector<ResolvedField>& fields, const AnnotationContext& ctx) {
     std::string names;
     std::string values;
     for (const ResolvedField& f : fields) {
         if (!f.repr) continue;
         names += (names.empty() ? "\"" : ", \"") + f.name + "\"";
-        values += ", this->" + cpp_safe_identifier(f.name);
+        const std::string value = "this->" + cpp_safe_identifier(f.name);
+        const ClassInterface* eci = find_class_interface(f.type.id, ctx);
+        if (eci != nullptr && natpy::sema::is_erased_enum_kind(eci->enum_kind)) {
+            values += ", NatPy::rt::NatpyEnumMember(" + value + ", " + erased_enum_helper(*eci, "repr", ctx.own_interface->dotted_name) + "_of)";
+        } else {
+            values += ", " + value;
+        }
     }
     return "NatPy::rt::natpy_dataclass_repr(this, {" + names + "}" + values + ")";
 }
@@ -2769,7 +2780,7 @@ void emit_value_struct(std::ostringstream& out, const ClassInterface& ci, const 
     }
 
     if (ci.dataclass.present && ci.dataclass.repr && !has_own_method(ci, "__repr__")) {
-        out << "    NatPy::rt::Ref<NatPy::builtins::str> __repr__() { return " << dataclass_repr_call(all_fields)
+        out << "    NatPy::rt::Ref<NatPy::builtins::str> __repr__() { return " << dataclass_repr_call(all_fields, ctx)
             << "; }\n";
     }
 
@@ -3476,7 +3487,7 @@ void emit_ref_dataclass_dunders(std::ostringstream& out, const ClassInterface& c
     if (ci.dataclass.repr && !has_own_method(ci, "__repr__")) {
         out << "    virtual NatPy::rt::Ref<NatPy::builtins::str> __repr__()"
             << (ancestor_has_dunder(ci, "__repr__", ctx) ? " override" : "") << " { return "
-            << dataclass_repr_call(collect_value_type_fields(ci, ctx)) << "; }\n";
+            << dataclass_repr_call(collect_value_type_fields(ci, ctx), ctx) << "; }\n";
     }
     if (ci.dataclass.eq && !has_own_method(ci, "__eq__")) {
         out << "    virtual bool operator==(" << dataclass_dunder_param_type(ci, "__eq__", ctx) << " other)"

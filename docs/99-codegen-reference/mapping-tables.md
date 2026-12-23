@@ -448,7 +448,7 @@ or `typeid`, and it compiles with `-fno-rtti` / `/GR-`.
 | Python | C++ |
 |---|---|
 | `isinstance(x, C)`, `isinstance(x, Iterable[int])` | `NatPy::rt::natpy_isa<C>(x.operator->())` (`this` for `self`, `&(e)` for a caught `e`) |
-| `isinstance(o, int)` / `float` / `bool` / a `@value_type` `V` | `natpy_isa<NatPy::rt::Boxed<int64_t>>(...)` / `Boxed<double>` / `Boxed<bool>` / `Boxed<V>` |
+| `isinstance(o, int)` / `float` / `bool` / a `@value_type` `V` | `natpy_is_int(...)` (a `bool` too) / `Boxed<double>` / `Boxed<bool>` / `Boxed<V>` |
 | `isinstance(o, (A, B))` | `(natpy_isa<A>(p) \|\| natpy_isa<B>(p))` |
 | `isinstance(x, t)`, `t: type` / `type[T]` | `NatPy::rt::natpy_isinstance_type(t.operator->(), p)`; a value operand `natpy_isinstance_type_value<V>(t.operator->())` |
 | `issubclass(A, B)`, both bare class names | `true` / `false`, folded (`class_derives_from`) |

@@ -98,6 +98,10 @@ bool has_own_method(const natpy::sema::ClassInterface& ci, const std::string& na
 // of the mechanical field one. Else nullptr.
 const natpy::sema::ResolvedFunction* value_type_custom_init(const natpy::sema::ClassInterface& ci);
 
+// `<Module>::<Enum>__natpy_<what>`, a free helper of an erased enum, qualified by the enum's own module: no `using`
+// alias names it.
+std::string erased_enum_helper(const natpy::sema::ClassInterface& eci, const char* what, const std::string& current_module);
+
 // Searches `ci`'s own methods, then its bases' (recursively, cycle-guarded)
 // -- mirrors checker.cpp's find_method_in_class_or_bases, duplicated here (a
 // handful of lines) since that one is private to sema/checker.cpp.

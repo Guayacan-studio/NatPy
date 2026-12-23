@@ -1,6 +1,7 @@
 #include "definite_init.h"
 
 #include <algorithm>
+#include <functional>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -156,7 +157,14 @@ void collect_self_field_stores(const AstNode& n, const std::string& receiver, st
     if (k == "FunctionDef" || k == "AsyncFunctionDef" || k == "Lambda") {
         return;
     }
-    auto note_target = [&](const AstNode& tgt) {
+    std::function<void(const AstNode&)> note_target = [&](const AstNode& tgt) {
+        if (tgt.kind() == "Tuple" || tgt.kind() == "List") {
+            for (const natpy::frontend::AstValue& e : tgt.list("elts")) {
+                if (e.is_node()) note_target(e.as_node());
+            }
+            return;
+        }
+        if (tgt.kind() == "Starred" && tgt.child("value") != nullptr) return note_target(*tgt.child("value"));
         if (tgt.kind() != "Attribute") {
             return;
         }

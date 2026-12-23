@@ -196,8 +196,14 @@ std::string natpy_repr_utf8(const T& v);
 // for the same `T` (a genuine NatPy value type/enum always prefers the richer
 // overload above, with its `<module.Class object>` fallback).
 template <typename T>
-    requires NatpyValueStruct<T> && (!NatpyCompiledValueType<T>)
+    requires NatpyValueStruct<T> && (!NatpyCompiledValueType<T>) && (!natpy_is_function_v<T>)
 std::string natpy_repr_utf8(const T& v);
+template <typename R, typename... A>
+std::string natpy_repr_utf8(const Function<R(A...)>& f);
+template <typename R, typename... A>
+std::string natpy_repr_utf8(R (*f)(A...));
+template <typename R, typename... A>
+std::string natpy_repr_utf8(R (*f)(A...) noexcept);
 
 template <typename T>
 std::string natpy_str_utf8(const T& v);
@@ -762,6 +768,28 @@ std::string natpy_str_utf8(const T& v) {
     }
 }
 
+// A callable: what it is and where, as CPython writes it, without a name, which a C++ function does not carry.
+inline std::string natpy_callable_repr(const NatpyCallableIdentity& id) {
+    if (id.kind == NatpyCallableIdentity::Kind::None) return "<function <lambda>>";
+    char text[48];
+    std::snprintf(text, sizeof(text), "<%s at 0x%llx>",
+                  id.kind == NatpyCallableIdentity::Kind::Plain ? "function" : "bound method",
+                  static_cast<unsigned long long>(id.a));
+    return text;
+}
+template <typename R, typename... A>
+std::string natpy_repr_utf8(const Function<R(A...)>& f) {
+    return f ? natpy_callable_repr(f.natpy_identity()) : "None";
+}
+template <typename R, typename... A>
+std::string natpy_repr_utf8(R (*f)(A...)) {
+    return natpy_repr_utf8(Function<R(A...)>(f));
+}
+template <typename R, typename... A>
+std::string natpy_repr_utf8(R (*f)(A...) noexcept) {
+    return natpy_repr_utf8(Function<R(A...)>(f));
+}
+
 // A value struct with no `s__class__()` at all -- a raw C++ type reached
 // through cpp-glue.md's primitives, not a genuine NatPy-compiled class --
 // has no class-name text to report, so it gets the same generic "<object>"
@@ -770,7 +798,7 @@ std::string natpy_str_utf8(const T& v) {
 // needed: the generic str() fallback at the bottom of this file already
 // routes any type without its own str/repr split through this repr.
 template <typename T>
-    requires NatpyValueStruct<T> && (!NatpyCompiledValueType<T>)
+    requires NatpyValueStruct<T> && (!NatpyCompiledValueType<T>) && (!natpy_is_function_v<T>)
 std::string natpy_repr_utf8(const T& v) {
     if constexpr (NatpyHasDunderRepr<T>) {
         T copy = v;
@@ -833,6 +861,25 @@ std::string natpy_str_utf8(const T& v) {
 // (and the `natpy_make_ref<str>(...)` wrapping its result) is a dependent
 // expression, deferring `str`'s completeness requirement to this
 // template's instantiation point rather than repr.h's own parse point.
+
+// An IntEnum/StrEnum member, which is a plain `int`/`str` in C++ (value-vs-reference.md §7), beside the function that
+// writes its `repr()`.
+template <typename T, typename R>
+struct NatpyEnumMember {
+    T value;
+    R repr;
+    NatpyEnumMember(T v, R r) : value(std::move(v)), repr(r) {}
+};
+template <typename T, typename R>
+std::string natpy_repr_utf8(const NatpyEnumMember<T, R>& m) {
+    if constexpr (requires { m.value.value(); }) {
+        return m.value.has_value() ? std::string(m.repr(*m.value)->bytes()) : "None";
+    } else if constexpr (is_nullable_ref<T>::value) {
+        return m.value.is_none() ? "None" : std::string(m.repr(m.value.unwrap())->bytes());
+    } else {
+        return std::string(m.repr(m.value)->bytes());
+    }
+}
 
 template <typename T>
 Ref<NatPy::builtins::str> natpy_repr(const T& v) {
