@@ -26,14 +26,10 @@ std::string emit_translate_foreign(const std::string& builtins) {
     out += "    switch (__natpy_f.cls) {\n";
     out += "    case NatpyForeignClass::MemoryError:\n";
     out += "        return " + with_args("MemoryError") + ";\n";
-    for (const char* cls : {"OSError", "FileNotFoundError", "FileExistsError", "PermissionError", "IsADirectoryError",
-                            "NotADirectoryError"}) {
-        out += "    case NatpyForeignClass::" + std::string(cls) + ":\n";
-        out += "        return NatPy::rt::natpy_make_init<" + builtins + "::" + cls +
-               ">(__natpy_f.error_number, " + str + "(__natpy_f.message), __natpy_file);\n";
-    }
-    out += "    case NatpyForeignClass::TimeoutError:\n";
-    out += "        return NatPy::rt::natpy_make_init<" + builtins + "::TimeoutError>(" + str + "(__natpy_f.message));\n";
+    out += "    case NatpyForeignClass::OSError:\n";
+    out += "        if (!__natpy_f.error_number) return NatPy::rt::natpy_make_init<" + builtins + "::OSError>(" + str + "(__natpy_f.message));\n";
+    out += "        return " + builtins + "::_new_os_error(__natpy_f.error_number, " + str +
+           "(__natpy_f.message), __natpy_file);\n";
     out += "    case NatpyForeignClass::IndexError:\n";
     out += "        return NatPy::rt::natpy_make_ref<NatPy::rt::IndexError>(__natpy_f.message);\n";
     out += "    case NatpyForeignClass::NullPointerException:\n";

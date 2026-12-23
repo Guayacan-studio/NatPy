@@ -183,7 +183,7 @@ def _to_struct_time(secs: float | None, local: int) -> struct_time:
     box: _Tm = _Tm()
     _c_fill_tm(s, local, box)
     if not box.ok:
-        raise OSError(None, "time value out of range")
+        raise OSError("time value out of range")
     return struct_time(box.year, box.mon, box.mday, box.hour, box.minute,
                        box.sec, box.wday, box.yday, box.isdst)
 

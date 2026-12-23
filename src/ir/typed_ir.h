@@ -413,6 +413,9 @@ struct TypedAnnotations {
     // flips at emission -- operators-dunders.md §3).
     std::optional<std::string> resolved_dunder;
     bool dunder_reflected = false;
+    // A `super().__str__()` / `__repr__` / `__hash__` / `__eq__` that no class above declares: `object`'s own, or
+    // BaseException's (exceptions.md §5).
+    std::optional<std::string> object_dunder;
     // A Call bound to an `@overload`-declared function/method
     // (functions-and-calls.md §11): the index into ResolvedFunction::overloads
     // of the overload the checker selected (the first, in declaration order,

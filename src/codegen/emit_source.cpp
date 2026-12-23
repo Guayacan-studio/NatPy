@@ -5132,10 +5132,13 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if ((attr == "__cause__" || attr == "__context__") && target_typed.type.has_value() &&
             target_typed.type->id.module.empty() && target_typed.type->id.name == "Exception" &&
             target_typed.type->nullable) {
-            out << ind(indent) << base_text << op << (attr == "__cause__" ? "cause" : "context") << " = "
-                << convert_into_slot(value_text, value, target_typed.type) << ";\n";
+            const std::optional<ResolvedType>& exc_type = target_typed.children[0].type;
+            out << ind(indent) << base_text << op << exception_member(exc_type, attr == "__cause__" ? "cause" : "context")
+                << " = " << convert_into_slot(value_text, value, target_typed.type) << ";\n";
             // Setting `__cause__` also sets CPython's `__suppress_context__`.
-            if (attr == "__cause__") out << ind(indent) << base_text << op << "suppress_context = true;\n";
+            if (attr == "__cause__") {
+                out << ind(indent) << base_text << op << exception_member(exc_type, "suppress_context") << " = true;\n";
+            }
             return;
         }
         if (attr == "__suppress_context__") {
@@ -7346,8 +7349,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             return;
         }
         // Wrapped in its own compound statement, so repeated raises in one function never collide on the name.
-        out << ind(indent) << "{ auto __exc = " << exc_text << "; __exc->cause = " << emit_expr(node.children[1])
-            << "; __exc->suppress_context = true; NatPy::rt::natpy_raise(std::move(__exc)); }\n";
+        out << ind(indent) << "{ auto __exc = " << exc_text << "; __exc->" << exception_member(exc.type, "cause") << " = "
+            << emit_expr(node.children[1]) << "; __exc->" << exception_member(exc.type, "suppress_context")
+            << " = true; NatPy::rt::natpy_raise(std::move(__exc)); }\n";
     }
 
     // `slice_node` is the Slice AST's own already-typed TypedNode
@@ -8766,9 +8770,14 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // runtime-library storage is spelled bare `cause`/`context`
         // (checker.cpp's type_of_attribute resolves the Python-facing
         // name; this is the matching codegen-side translation).
+        const std::string python_attr = attr;
         if (attr == "__cause__") attr = "cause";
         else if (attr == "__context__") attr = "context";
         else if (attr == "__suppress_context__") attr = "suppress_context";
+        if (attr != python_attr) {
+            const std::string member = exception_member(node.children[0].type, attr);
+            if (member != attr) return base + "->" + member;
+        }
 
         // Class-level enum-member read (`Color.RED`) and `Color.__members__`
         // (value-vs-reference.md §7): both are plain, non-static fields of
@@ -10926,6 +10935,16 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return out;
     }
 
+    // The runtime exception's member `name`, qualified where a field of the exception's class hides it.
+    std::string exception_member(const std::optional<ResolvedType>& exc, const std::string& name) {
+        const ClassInterface* ci = exc.has_value() ? find_class_interface(exc->id, ctx_) : nullptr;
+        if (ci == nullptr) return name;
+        const bool hidden = base_holds_field(*ci, name, ctx_) ||
+                            std::any_of(ci->fields.begin(), ci->fields.end(),
+                                        [&](const ResolvedField& f) { return f.name == name; });
+        return hidden ? "NatPy::rt::Exception::" + name : name;
+    }
+
     // `natpy_exception_args(a, b, ...)`: a builtin exception's Python-level `*args`.
     std::string exception_args_expr(const std::vector<TypedNode>& args, size_t first) {
         bool any_spread = false;
@@ -11111,6 +11130,27 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             args = raw;
         }
         if (ci.is_value_type) return qname + "(" + args + ")";
+        // `OSError(errno, strerror, ...)` is the subclass the errno names, as in CPython (exceptions.md §5).
+        if (ci.id.module == "builtins" && ci.name == "OSError" && own_.dotted_name != "builtins" && params.size() > 1 &&
+            params[0].type.id.name == "int" && node.annotations.call_binding.has_value() &&
+            node.annotations.call_binding->emitted_count > 1) {
+            return module_namespace("builtins") + "::_new_os_error(" + args + ")";
+        }
+        // A callable argument has no `object` form for `e.args` to hold: such a class records none.
+        const bool records_args = std::none_of(params.begin(), params.end(), [](const ResolvedParam& p) {
+            return p.type.id.module.empty() && p.type.id.name == "Callable";
+        });
+        if (records_args && is_exception_derived_class(ci, ctx_)) {
+            // `e.args` holds the positional arguments, the ones a `*args` parameter collects included.
+            size_t given = positional_args(node).size();
+            const std::optional<size_t> pack = node.annotations.call_binding.has_value()
+                                                   ? node.annotations.call_binding->vararg_param_index
+                                                   : std::nullopt;
+            const bool packed = pack.has_value() && given > *pack;
+            if (packed) given = *pack + 1;
+            return "NatPy::rt::natpy_make_exception<" + qname + ", " + std::to_string(given) + (packed ? ", true" : "") +
+                   ">(" + args + ")";
+        }
         // Two-phase Python construction (classes-inheritance.md §4a):
         // `natpy_make_init` allocates the object in its empty state and runs the
         // translated `__init__` on it, as one expression. A class whose
@@ -14526,6 +14566,13 @@ private:
             // arguments positionally, unbound, as a best effort.
             // `Base.method(obj, ...)` (functions-and-calls.md §3.2) lowers the same way, through `obj` instead of
             // the implicit `this`: `(obj)->Base::method(...)` runs exactly `Base`'s method.
+            if (node.annotations.object_dunder.has_value()) {
+                const std::string& dunder = *node.annotations.object_dunder;
+                if (dunder == "__hash__") return "static_cast<int64_t>(this->natpy_default_hash())";
+                if (dunder == "__eq__") return "this->natpy_default_eq(&*" + emit_expr(node.children[1]) + ")";
+                return "NatPy::rt::natpy_make_ref<NatPy::builtins::str>(NatPy::rt::natpy_super_" +
+                       std::string(dunder == "__str__" ? "str" : "repr") + "_utf8(this))";
+            }
             const bool unbound_call = node.annotations.unbound_method_class.has_value() && !node.children.empty();
             if (unbound_call || (is_super_zero_arg_call_ast(base) && current_method_owner_class_ != nullptr &&
                                  !current_method_owner_class_->bases.empty())) {

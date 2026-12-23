@@ -198,21 +198,6 @@ NatpyForeignError natpy_foreign_os_error(const std::system_error& e) {
         out.message = "[WinError " + std::to_string(e.code().value()) + "]";
     }
 #endif
-    const std::pair<std::errc, NatpyForeignClass> by_errno[] = {
-        {std::errc::no_such_file_or_directory, NatpyForeignClass::FileNotFoundError},
-        {std::errc::file_exists, NatpyForeignClass::FileExistsError},
-        {std::errc::permission_denied, NatpyForeignClass::PermissionError},
-        {std::errc::operation_not_permitted, NatpyForeignClass::PermissionError},
-        {std::errc::is_a_directory, NatpyForeignClass::IsADirectoryError},
-        {std::errc::not_a_directory, NatpyForeignClass::NotADirectoryError},
-        {std::errc::timed_out, NatpyForeignClass::TimeoutError},
-    };
-    for (const auto& [errc, cls] : by_errno) {
-        if (cond == errc) {
-            out.cls = cls;
-            break;
-        }
-    }
     return out;
 }
 

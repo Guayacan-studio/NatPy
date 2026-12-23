@@ -473,10 +473,8 @@ std::string natpy_str_utf8(const Ref<T>& v) {
     if (!v) return "None";
     if constexpr (NatpyHasDunderStr<T>) {
         return natpy_str_utf8(v->__str__());
-    } else if constexpr (NatpyHasDunderRepr<T>) {
-        return natpy_repr_utf8(v);
     } else {
-        return v->natpy_dynamic_str_utf8();
+        return v->natpy_dynamic_str_utf8();  // a subclass may define `__str__`
     }
 }
 
@@ -506,10 +504,8 @@ std::string natpy_str_utf8(T* v) {
     if (v == nullptr) return "None";
     if constexpr (NatpyHasDunderStr<T>) {
         return natpy_str_utf8(v->__str__());
-    } else if constexpr (NatpyHasDunderRepr<T>) {
-        return natpy_repr_utf8(v);
     } else {
-        return v->natpy_dynamic_str_utf8();
+        return v->natpy_dynamic_str_utf8();  // a subclass may define `__str__`
     }
 }
 
@@ -575,6 +571,32 @@ NatpyExceptionArgs natpy_exception_args(const Args&... args) {
     return b.finish();
 }
 
+// Construction of an exception class with an `__init__` of its own: natpy_make_init, except that the first `N`
+// arguments (the positional ones; the last a `*args` pack when `Pack`) are `e.args` when no `__init__` that ran
+// reached the builtin one -- what BaseException.__new__ stores in CPython (exceptions.md §5).
+template <typename T, size_t N, bool Pack = false, typename... A>
+Ref<T> natpy_make_exception(const A&... a) {
+    Ref<T> r = natpy_make_ref<T>();
+    r->__init__(a...);
+    Exception& base = *r;  // whose members a field of the class may hide
+    if (base.natpy_args().has_value() || !base.message().empty()) return r;
+    NatpyExceptionArgsBuilder b;
+    auto add = [&]<size_t I>(const auto& v) {
+        if constexpr (Pack && I + 1 == N) {
+            b.add_all(v);
+        } else if constexpr (I < N && std::is_same_v<std::remove_cvref_t<decltype(v)>, std::nullopt_t>) {
+            b.add(nullptr);
+        } else if constexpr (I < N) {
+            b.add(v);
+        }
+    };
+    [&]<size_t... I>(std::index_sequence<I...>) {
+        (add.template operator()<I>(a), ...);
+    }(std::index_sequence_for<A...>{});
+    base.__init__(b.finish());
+    return r;
+}
+
 // `raise E(a, b, ...)` of a builtin exception, out of line: one call at the raise site instead of the inlined
 // natpy_make_ref + argument-record construction. The arguments are evaluated by the caller, left to right, as before.
 template <typename E, typename... A>
@@ -602,8 +624,9 @@ template <typename E, typename F>
 template <typename E, typename F, typename C>
 [[noreturn]] NATPY_RT_COLD_NOINLINE void natpy_raise_from(F&& make_args, C&& cause) {
     auto exc = natpy_make_ref<E>(make_args());
-    exc->cause = cause();
-    exc->suppress_context = true;
+    Exception& base = *exc;  // whose members a field of the class may hide
+    base.cause = cause();
+    base.suppress_context = true;
     natpy_raise(std::move(exc));
 }
 
@@ -728,12 +751,32 @@ template <typename T>
 std::string natpy_dynamic_str_utf8_of(T* self) {
     if constexpr (NatpyHasDunderStr<T>) {
         return natpy_str_utf8(self->__str__());
+    } else if constexpr (std::is_base_of_v<Exception, T>) {
+        // BaseException has a `__str__` of its own, which a class's `__repr__` does not replace.
+        return natpy_exception_str_utf8(static_cast<Exception*>(self));
     } else if constexpr (NatpyHasDunderRepr<T>) {
         return natpy_str_utf8(self->__repr__());
-    } else if constexpr (std::is_base_of_v<Exception, T>) {
-        return natpy_exception_str_utf8(static_cast<Exception*>(self));
     } else {
         return self->NatPy::rt::object::natpy_default_str_utf8();
+    }
+}
+
+// `super().__str__()` / `super().__repr__()` where no class above declares one: BaseException's text for an exception,
+// else `object`'s, whose `__str__` is the object's own `repr()`.
+template <typename T>
+std::string natpy_super_str_utf8(T* self) {
+    if constexpr (std::is_base_of_v<Exception, T>) {
+        return natpy_exception_str_utf8(static_cast<Exception*>(self));
+    } else {
+        return self->natpy_dynamic_repr_utf8();
+    }
+}
+template <typename T>
+std::string natpy_super_repr_utf8(T* self) {
+    if constexpr (std::is_base_of_v<Exception, T>) {
+        return natpy_exception_repr_utf8(static_cast<Exception*>(self));
+    } else {
+        return self->NatPy::rt::object::natpy_default_repr_utf8();
     }
 }
 

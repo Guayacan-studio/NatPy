@@ -4213,6 +4213,22 @@ private:
         return kNames.count(name) != 0;
     }
 
+    // What `object`'s own `__str__`, `__repr__`, `__hash__` or `__eq__` gives; nullopt for any other name.
+    std::optional<ResolvedType> object_dunder_result(const std::string& name) {
+        if (name == "__str__" || name == "__repr__") return make_reference_with_module("builtins", "str");
+        if (name == "__hash__") return make_primitive("int");
+        if (name == "__eq__") return make_primitive("bool");
+        return std::nullopt;
+    }
+
+    bool dataclass_synthesizes_dunder_in_chain(const ClassInterface& ci, const std::string& name) {
+        for (const ClassInterface* c = &ci; c != nullptr;
+             c = c->bases.empty() ? nullptr : find_class_interface(c->bases[0].id)) {
+            if (dataclass_synthesizes_dunder(*c, name)) return true;
+        }
+        return false;
+    }
+
     // The dunders a numeric primitive brings natively -- it declares no class
     // of its own for a member lookup to find, but every arithmetic and
     // ordering operator is there (operators-dunders.md).
@@ -4250,10 +4266,7 @@ private:
         // A member of an IntEnum/StrEnum is an int/str.
         if (ci->enum_kind == EnumKind::IntEnum && primitive_provides("int", member)) return true;
         if (ci->enum_kind == EnumKind::StrEnum && type_provides_member(TypeId{"builtins", "str", {}}, member)) return true;
-        for (const ClassInterface* c = ci; c != nullptr;
-             c = c->bases.empty() ? nullptr : find_class_interface(c->bases[0].id)) {
-            if (dataclass_synthesizes_dunder(*c, member)) return true;
-        }
+        if (dataclass_synthesizes_dunder_in_chain(*ci, member)) return true;
         return find_method_in_class_or_bases(*ci, member) != nullptr ||
                find_field_in_class_or_bases(*ci, member) != nullptr ||
                find_property_in_class_or_bases(*ci, member) != nullptr;
@@ -18972,6 +18985,15 @@ private:
                         return type_of_bound_call(substituted_m, expr, node, pos_ast, kw_args, true, base_ci,
                                                   &*base_tid);
                     }
+                }
+                // No class above declares it: `object`'s own, or BaseException's (exceptions.md §5).
+                if (std::optional<ResolvedType> own = object_dunder_result(attr); own.has_value() &&
+                    pos_ast.size() == (attr == "__eq__" ? 1u : 0u) && kw_args.empty() &&
+                    !(base_ci != nullptr && dataclass_synthesizes_dunder_in_chain(*base_ci, attr))) {
+                    node.children.push_back(type_expr(*base));
+                    for (const AstNode* a : pos_ast) node.children.push_back(type_expr(*a));
+                    node.annotations.object_dunder = attr;
+                    return own;
                 }
                 // `super().__init__(...)` whose base has no ClassInterface to
                 // bind against -- a runtime-rooted base such as an RT
