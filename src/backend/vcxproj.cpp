@@ -389,6 +389,7 @@ void render_link(std::ostream& out, const Configuration& config) {
     element(out, 6, "LinkTimeCodeGeneration",
             link.flto && config.toolset != kClangClToolset ? "UseLinkTimeCodeGeneration" : "Default");
     // Spelled both ways, as on the classic link: MSBuild leaves link.exe's own default otherwise (section_gc.h).
+    element(out, 6, "StackReserveSize", std::to_string(kWindowsStackReserve));
     element(out, 6, "OptimizeReferences", link.opt_ref ? "true" : "false");
     element(out, 6, "EnableCOMDATFolding", link.opt_icf ? "true" : "false");
     element(out, 6, "AdditionalDependencies", list_value(deps));

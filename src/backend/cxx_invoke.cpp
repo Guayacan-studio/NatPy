@@ -878,6 +878,7 @@ std::vector<std::string> build_msvc_argv(const CxxInvokeRequest& req,
             link_flags.push_back(std::move(flag));
         }
     }
+    if (req.emit_kind == EmitKind::Binary) link_flags.push_back("/STACK:" + std::to_string(kWindowsStackReserve));
     for (const std::string& f : req.ldflags) {
         if (!f.empty()) link_flags.push_back(f);
     }
@@ -1134,6 +1135,13 @@ std::vector<std::string> build_cxx_argv(const CxxInvokeRequest& req,
                     argv.push_back(std::move(flag));
                 }
             }
+        }
+
+        // A Windows program's stack is 1 MiB unless its link asks for more.
+        if (req.emit_kind == EmitKind::Binary && rt.linker_style == LinkerStyle::LldLink) {
+            argv.push_back("-Wl,/STACK:" + std::to_string(kWindowsStackReserve));
+        } else if (req.emit_kind == EmitKind::Binary && linker_style == LinkerStyle::LldGnu) {
+            argv.push_back("-Wl,--stack," + std::to_string(kWindowsStackReserve));
         }
 
         // --ldflags forwarded verbatim, after sources.

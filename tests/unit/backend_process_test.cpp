@@ -666,7 +666,7 @@ void test_section_gc() {
         return link;
     };
     NATPY_CHECK_EQ(join(build_cxx_argv(link_request(), lld)),
-                   "clang++ | -std=c++20 | -Os | a.o | b.o | -o | app | -Wl,--gc-sections | -Wl,--icf=all | -Wl,--user");
+                   "clang++ | -std=c++20 | -Os | a.o | b.o | -o | app | -Wl,--gc-sections | -Wl,--icf=all | -Wl,--stack,8388608 | -Wl,--user");
     NATPY_CHECK_EQ(join(build_cxx_argv(link_request(), apple)),
                    "clang++ | -std=c++20 | -Os | a.o | b.o | -o | app | -Wl,-dead_strip | -Wl,--user");
     {
@@ -741,7 +741,7 @@ void test_clang_cl_argv() {
     link.ldflags = {"-Wl,/user"};
     NATPY_CHECK_EQ(join(build_cxx_argv(link, clang_cl)),
                    "clang++.exe | --target=x86_64-pc-windows-msvc | -fms-runtime-lib=dll | -fuse-ld=lld | -std=c++20 | "
-                   "-Os | a.obj | b.obj | -o | app.exe | -Wl,/OPT:REF | -Wl,/OPT:ICF | -Wl,/user");
+                   "-Os | a.obj | b.obj | -o | app.exe | -Wl,/OPT:REF | -Wl,/OPT:ICF | -Wl,/STACK:8388608 | -Wl,/user");
     {
         CxxInvokeRequest debug_link = link;
         debug_link.debug = true;

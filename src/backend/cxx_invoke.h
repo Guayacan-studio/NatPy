@@ -20,6 +20,10 @@ enum class EmitKind {
     Pch,       // precompiled-header generation only (internal)
 };
 
+// The main thread's stack of a Windows program, and the default of its threads: what macOS and Linux give a main thread,
+// so a recursion that fits there fits everywhere.
+inline constexpr int kWindowsStackReserve = 8 * 1024 * 1024;
+
 /// Which Windows toolchain family `resolve_toolchain()`'s autodetect branch
 /// should search for. Only meaningful on `_WIN32`; ignored on the other
 /// platforms, whose autodetect branch is single-toolchain. Defaults to

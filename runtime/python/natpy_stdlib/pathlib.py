@@ -92,6 +92,7 @@ import io
 import os
 from builtins import _PathLike as PathLike
 from os.path import (
+    _is_windows,
     abspath,
     basename,
     curdir,
@@ -279,7 +280,7 @@ class PurePath(PathLike):
 
     def _class_name(self) -> str:
         """The class CPython makes for it on this platform, which `repr` names."""
-        return "PureWindowsPath" if os.name == "nt" else "PurePosixPath"
+        return "PureWindowsPath" if _is_windows() else "PurePosixPath"
 
     def __repr__(self) -> str:
         return f"{self._class_name()}({self.as_posix()!r})"
@@ -401,7 +402,7 @@ class Path(PurePosixPath):
     from CPython's `pathlib.Path`."""
 
     def _class_name(self) -> str:
-        return "WindowsPath" if os.name == "nt" else "PosixPath"
+        return "WindowsPath" if _is_windows() else "PosixPath"
 
     @overload
     def __truediv__(self, other: str) -> Path: ...

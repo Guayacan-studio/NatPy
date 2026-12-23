@@ -245,7 +245,7 @@ int main() {
         };
         NATPY_CHECK_EQ(join(build_cxx_argv(link("s", false), msvc_rt)),
                        "cl.exe | /nologo | /EHsc | /permissive- | /bigobj | /std:c++20 | /Zc:__cplusplus | /Zc:inline | /O1 | /Os | "
-                       "/MD | a.obj | /Fea.exe | /link | /OPT:REF | /OPT:ICF | /OPT:NOREF");
+                       "/MD | a.obj | /Fea.exe | /link | /OPT:REF | /OPT:ICF | /STACK:8388608 | /OPT:NOREF");
         // -g: the references stay, the folding goes.
         const std::vector<std::string> debug = build_cxx_argv(link("2", true), msvc_rt);
         NATPY_CHECK(contains(debug, "/OPT:REF") && !contains(debug, "/OPT:ICF"));

@@ -409,6 +409,9 @@ ABI-epoch implications of a second Windows ABI family.
 scons -j8 target_platform=windows-desktop toolchain=mingw backend=clang-cl
 ```
 
+A Windows program is linked with an 8 MiB stack (`-Wl,--stack,8388608`, `/STACK:8388608`), what macOS and Linux give a
+main thread, instead of the PE default of 1 MiB; its threads take it as their default. A `--ldflags` value wins.
+
 `--windows-toolchain clang-cl` is a third backend toolchain for the emitted C++
 (natpy itself is still built by `toolchain=`): the Clang that Visual Studio
 ships with its "C++ Clang Compiler for Windows" component
