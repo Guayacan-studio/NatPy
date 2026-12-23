@@ -5231,6 +5231,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (value->annotations.conversions.has(ConversionKind::Tuple) || value->annotations.conversions.boxes()) {
             return value_text;
         }
+        if (value->annotations.conversions.has(ConversionKind::NullableUpcast)) return upcast_into_marked_slot(value_text, *value);
         return maybe_upcast_arg(value_text, *value->type, *slot, already_at_slot_type(*value));
     }
 

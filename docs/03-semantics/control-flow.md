@@ -401,7 +401,9 @@ copy-capture cannot provide, so the compiler reports a diagnostic (e.g.
 by value") rather than emitting code that only reads the copy.
 
 Note the typing was inferred because of the return type of the make_adder function.
-Targets is what allow the compiler to infer signature of the lambda.
+Targets is what allow the compiler to infer signature of the lambda. Where nothing else is the target, the value the
+lambda is an alternative to is: the other branch of a ternary or `or` (`fn if c else (lambda v: v)`, also inside displays),
+the items `next(it, default)` reads, another argument of the same type parameter (`pick(fn, lambda v: v)`).
 
 A lambda bound to a name without an annotation (`split = lambda s: [c.strip() for c in s.split(",")]`) has no target: its
 C++ parameters are `auto`, and its body is typed with the argument types the calls of that name agree on

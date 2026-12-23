@@ -126,6 +126,7 @@ def test_same_named_parameters() -> None:
     assert augmented(1, 2) == "1[[1], [1, 2]][2, 1]" and augmented("a", "b") == "1[['a'], ['a', 'b']]['b', 'a']"
     assert tuples_of_own_parameter(1, 2) == "12None[1][1, 2][]"
     assert tuples_of_own_parameter("a", "b") == "'a''b'None['a']['a', 'b'][]"
+    assert field_call(3, inc) == 4
     assert callables(1, 2) == "FalseTrue121[2, 2, 2]"
 
 
@@ -166,6 +167,55 @@ def test_tuples_next_to_other_containers() -> None:
     assert [list(g) for _, g in gens] == [[0, 1, 4]]
 
 
+class Circle(Shape):
+    pass
+
+
+def class_values(k: type[Square]) -> type[Shape] | None:
+    return k
+
+
+# `type[Square]` into a `type[Shape] | None`.
+def test_class_values_into_nullable_slots() -> None:
+    b: Box[type[Shape]] = Box(Circle, Square)
+    k: type[Square] = Square
+    b = Box(k, k)
+    b.opt = k
+    assert b.v is Square and b.opt is Square
+    xs: list[type[Shape] | None] = [k, None, Circle]
+    xs.append(k)
+    xs.insert(0, Circle)
+    d: dict[str, type[Shape] | None] = {"a": k}
+    d["b"] = k
+    t: tuple[type[Shape] | None, int] = (k, 1)
+    assert [x is Square for x in xs] == [False, True, False, False, True] and d["b"] is Square
+    assert t[0] is Square and class_values(k) is Square
+
+
+def callback_choice(low: bool) -> Iterator[Callable[[int], bool]]:
+    yield (lambda n: n < 0) if low else (lambda n: n > 0)
+
+
+def test_items_of_next_and_yield() -> None:
+    its: list[Iterable[int]] = []
+    assert list(next(iter(its), range(3))) == [0, 1, 2] and list(next((q for q in its), (4, 5))) == [4, 5]
+    floats: list[float] = [1.5]
+    objects: list[object] = []
+    assert repr(next(iter(floats[1:]), 1)) == "1" and repr(next(iter(floats), 1)) == "1.5"
+    assert next(iter(objects), 3) == 3 and next(iter([3]), "x") == 3
+    assert [f(-1) for f in callback_choice(True)] == [True] and [f(-1) for f in callback_choice(False)] == [False]
+    boxed = Box([ident_text][0])
+    assert boxed.v("a") == "a"
+
+
+def ident_text(s: str) -> str:
+    return s
+
+
+def field_call[T](a: T, f: Callable[[T], T]) -> T:
+    return Box(f).v(a)
+
+
 def test_starred_targets_take_displays() -> None:
     (a, *m, b) = 1, [2], [3], ([4], 5)
     assert a == 1 and m == [[2], [3]] and b == ([4], 5)
@@ -176,4 +226,6 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_none_alone_binds_a_parameter, test_none_alone_binds_a_parameter.__name__)
     registry.add_test_method(test_functions_where_a_callable_is_wanted, test_functions_where_a_callable_is_wanted.__name__)
     registry.add_test_method(test_tuples_next_to_other_containers, test_tuples_next_to_other_containers.__name__)
+    registry.add_test_method(test_class_values_into_nullable_slots, test_class_values_into_nullable_slots.__name__)
+    registry.add_test_method(test_items_of_next_and_yield, test_items_of_next_and_yield.__name__)
     registry.add_test_method(test_starred_targets_take_displays, test_starred_targets_take_displays.__name__)

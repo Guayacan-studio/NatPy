@@ -902,7 +902,8 @@ bind one type parameter join by one rule (`checker.cpp`'s `join_elements`,
   `{"a": [1], "b": []}` is a `dict[str, list[int]]`.
 - Tuples of one length join slot by slot, tuples of different lengths as a
   `tuple[T, ...]` ([tuple.md §6](tuple.md)); a `range` next to another sequence
-  is the `Sequence[int]` it converts into.
+  is the `Sequence[int]` it converts into, and a fixed tuple next to another container the `tuple[T, ...]`:
+  `[[1], (2, 3)]` is a `list[Sequence[int]]`. Where that leaves no generic class both are, the parts are `object`s.
 - A container that is not itself a display keeps its type: `xs if c else [None]`
   with an `xs: list[int]` does not make `xs` a `list[int | None]`.
 - Anything else joins as [tuple.md §4](tuple.md) says.

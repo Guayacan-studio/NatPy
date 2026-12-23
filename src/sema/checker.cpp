@@ -6046,6 +6046,12 @@ private:
                 value_node.annotations.conversions.set(ConversionKind::Tuple, *vt);
             }
         }
+        // `Circ` as a `type[Shape] | None`: mark_upcast_into_nullable, whose classes are the descriptors'.
+        if (target_type.nullable && is_type_value_type(target_type.id) && value_node.type.has_value() &&
+            !value_node.type->nullable && is_type_value_type(value_node.type->id) &&
+            target_type.id.args != value_node.type->id.args && diagnostics_.size() == diagnostics_mark) {
+            value_node.annotations.conversions.set(ConversionKind::NullableUpcast, target_type);
+        }
         // `object` and `object | None` both have id `{"", "object"}` --
         // nullability lives on ResolvedType::nullable / id.nullable, not on
         // the TypeId's module/name, so this single identity check covers the
@@ -7494,7 +7500,10 @@ private:
                         v->span());
                 }
                 if (const AstNode* yv = v->child("value")) {
-                    TypedNode yielded = type_expr(*yv);
+                    const std::optional<ResolvedType> slot =
+                        yield_type_stack_.empty() ? std::nullopt : yield_type_stack_.back();
+                    if (slot.has_value()) expect_lambdas(*yv, *slot);
+                    TypedNode yielded = is_callable_type(slot) ? type_callable_slot_arg(*yv, *slot) : type_expr(*yv);
                     // Route the yielded value through the same funnel a `return` value
                     // uses (maybe_mark_box, which itself calls
                     // maybe_mark_variance_conversion): the enclosing generator's declared
@@ -9165,6 +9174,7 @@ private:
         if (!is_class_like(have) || !is_class_like(target)) return;
         if (is_bare_object_id(have.id) || is_bare_object_id(target.id)) return;
         if (same_type_identity(have, target) && have.id.args == target.id.args) return;
+        if (is_fixed_tuple_type(have) && have.id.args.empty() && tuple_sequence_target(target).has_value()) return;  // `()`
         bool both_callable = have.id.module.empty() && have.id.name == "Callable" && target.id.module.empty() &&
                              target.id.name == "Callable";
         ClassLookup lookup = variance_lookup();
@@ -12456,7 +12466,10 @@ private:
             const AstNode* target = expr.child("target");
             const AstNode* value = expr.child("value");
             TypedNode value_node;
-            if (value != nullptr) value_node = type_expr(*value);
+            if (value != nullptr && target != nullptr && target->kind() == "Name") {
+                if (const std::optional<ResolvedType> slot = lookup_local(get_id(*target))) expect_lambdas(*value, *slot);
+            }
+            if (value != nullptr) value_node = type_display_element(*value);
             // A bare function name is left untyped on its own node (its use site types it), but the walrus
             // target needs a type to be declared ahead of its statement: the function's `Callable[[P...], R]`.
             std::optional<ResolvedType> walrus_type = value_node.type;
@@ -12491,6 +12504,15 @@ private:
                     }
                 } else {
                     declare_local(tname, walrus_type);
+                    if (const AstNode* callable = walrus_type.has_value() ? nullptr : untyped_callable(value_node)) {
+                        diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                                  callable->kind() == "Name"
+                                                      ? unslotted_function_message(get_id(*callable))
+                                                      : "cannot infer the type of the lambda ':=' gives '" + tname +
+                                                            "' -- annotate the variable first, e.g. '" + tname +
+                                                            ": Callable[[int], int]'",
+                                                  callable->span());
+                    }
                 }
                 bind_narrow_key(tname, existing.has_value() ? existing : value_node.type, value_node.type, value_is_none);
             }
@@ -16150,7 +16172,7 @@ private:
                 return a->kind() != "Call" && contains_out_of_scope_type_param(it->second->id) && contains_lambda(*a);
             }
             return a->kind() == "Lambda" || a->kind() == "Name" || a->kind() == "Attribute" ||
-                   a->kind() == "Subscript" || (a->kind() == "Call" && contains_lambda(*a));
+                   a->kind() == "Subscript" || contains_lambda(*a);
         };
 
         // type_call_arg unwraps a `*expr` spread (Starred) argument to type
@@ -17183,6 +17205,7 @@ private:
         }
         ResolvedFunction synthetic;
         synthetic.name = "<callable>";
+        synthetic.receiver_substituted = true;
         size_t n = field_type.id.args.size() - 1;
         for (size_t i = 0; i < n; ++i) {
             ResolvedParam p;
@@ -19291,7 +19314,14 @@ private:
                     // default whose type doesn't match the element type is diagnosed the same
                     // "no common-ancestor unification" way max/min's multi-arg form is, rather
                     // than silently picking one side.
-                    std::optional<ResolvedType> result = merge_ifexp_branch_types(elem, default_node.type);
+                    TypedNode item;
+                    item.type = elem;
+                    std::optional<ResolvedType> result =
+                        merge_ifexp_branch_types(elem, default_node.type, item, default_node);
+                    if (result.has_value() && default_node.type.has_value() && !default_node.type->is_none_marker) {
+                        maybe_mark_box(default_node, *result);
+                        retarget_value_to_target(default_node, *result);
+                    }
                     node.children.push_back(std::move(default_node));
                     return result;
                 }
@@ -21092,13 +21122,9 @@ private:
                 // `fdel`, or any user class storing a callback field and
                 // invoking it as `self.cb(x)`).
                 if (const ResolvedField* f = ci != nullptr ? find_field_in_class_or_bases(*ci, attr) : nullptr) {
-                    // A field of type `T` is whatever the receiver's instantiation makes it.
-                    const ResolvedType field_type =
-                        f->type.is_type_param ? substitute_field_via_chain(*ci, base_type->id, *f) : f->type;
-                    std::optional<ResolvedType> result = type_of_callable_field_call(
-                        field_type, expr, node, pos_ast, kw_args, true, ci, &base_type->id);
-                    if (result.has_value()) {
-                        result = substitute_via_receiver(*result, *ci, base_type->id);
+                    const ResolvedType field_type = substitute_field_via_chain(*ci, base_type->id, *f);
+                    if (std::optional<ResolvedType> result = type_of_callable_field_call(
+                            field_type, expr, node, pos_ast, kw_args, true, ci, &base_type->id)) {
                         return result;
                     }
                 }
@@ -21801,6 +21827,11 @@ private:
     // A lambda with a parameter whose type neither the other arguments of a call of the generic `fn` nor the slot of
     // its result says: C++ cannot find the type argument either.
     void reject_untyped_lambda(const AstNode& lambda, const ResolvedType& slot, const ResolvedFunction& fn) {
+        if (lambda.kind() == "IfExp") {
+            for (const char* branch : {"body", "orelse"}) {
+                if (const AstNode* b = lambda.child(branch)) reject_untyped_lambda(*b, slot, fn);
+            }
+        }
         const AstNode* args = lambda.kind() == "Lambda" ? lambda.child("args") : nullptr;
         if (args == nullptr) return;
         const std::vector<AstValue>& params = args->list("args");

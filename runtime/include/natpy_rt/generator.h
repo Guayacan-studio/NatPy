@@ -313,13 +313,14 @@ Ref<As<T>> natpy_generator_as(GeneratorImpl<T> gen) {
     return natpy_make_ref<Owner<T>>(std::move(gen));
 }
 
-// `next(source)`: the next item of an iterator, or of a generator's raw handle, else what `otherwise` does.
+// `next(source)`: the next item of an iterator, or of a generator's raw handle, as the `Item` it and the default
+// join at, else what `otherwise` does.
 template <typename Item, typename Source, typename Otherwise>
 Item natpy_next_else(Source& source, Otherwise&& otherwise) {
     if constexpr (requires { source.begin(); }) {
-        if (auto it = source.begin(); it != source.end()) return *it;
+        if (auto it = source.begin(); it != source.end()) return natpy_convert_elem<Item>(*it);
     } else {
-        if (auto it = source->__iter__(); it->__next__()) return it->__value__();
+        if (auto it = source->__iter__(); it->__next__()) return natpy_convert_elem<Item>(it->__value__());
     }
     return otherwise();
 }
@@ -331,11 +332,11 @@ Item natpy_next(Source&& source) {
 template <typename Item, typename StopIteration, typename T>
 Item natpy_found(std::optional<T>&& found) {
     if (!found.has_value()) natpy_raise(natpy_make_ref<StopIteration>());
-    return Item(*std::move(found));
+    return natpy_convert_elem<Item>(*std::move(found));
 }
 template <typename Item, typename T>
 Item natpy_found_or(std::optional<T>&& found, std::type_identity_t<Item> otherwise) {
-    return found.has_value() ? Item(*std::move(found)) : otherwise;
+    return found.has_value() ? natpy_convert_elem<Item>(*std::move(found)) : std::move(otherwise);
 }
 template <typename Item, typename Source>
 Item natpy_next_or(Source&& source, std::type_identity_t<Item> otherwise) {
