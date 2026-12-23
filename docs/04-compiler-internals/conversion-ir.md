@@ -77,8 +77,10 @@ A chain holds at most one step of each kind, always in this order:
 `maybe_mark_box(value, slot)` is the one function a flow into a slot goes through. It
 rejects the flow or records the slot and the steps.
 
-A **display** (`[1, "a"]`, `{"k": v}`) has no type of its own until its slot is
-known, and that slot can change while an enclosing call is resolved. So:
+A **display** (`[1, "a"]`, `{"k": v}`) or a comprehension has no type of its own until its slot is
+known, and that slot can change while an enclosing call is resolved. A comprehension is judged as a display of its one
+element (its key and its value): both are new containers, so `f([x for x in xs])` builds the `list[int | None]` that `f`
+takes. A lambda inside either takes its parameters' types from the slot it ends up in (`expect_lambdas`). So:
 
 1. When the display's elements all fit the element types its slot asks for, the
    display is built with those types, and they are its `type`

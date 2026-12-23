@@ -438,7 +438,9 @@ std::vector<const TypedNode*> EvaluationOrder::slots(const TypedNode& node) cons
             return slots;
     }
     const AstNode* func = node.ast->child("func");
-    if (func == nullptr || (func->kind() != "Name" && func->kind() != "Attribute")) return {};
+    const bool value_callee = node.annotations.calls_value || (node.annotations.attr_dunder_call && func != nullptr &&
+                                                               func->kind() != "Name" && func->kind() != "Attribute");
+    if (func == nullptr || (func->kind() != "Name" && func->kind() != "Attribute" && !value_callee)) return {};
     std::map<const AstNode*, const TypedNode*> by_ast;
     for (const TypedNode& c : node.children) by_ast.emplace(c.ast, &c);
     std::set<const TypedNode*> placed;
@@ -451,7 +453,9 @@ std::vector<const TypedNode*> EvaluationOrder::slots(const TypedNode& node) cons
         placed.insert(it->second);
         return true;
     };
-    if (func->kind() == "Attribute") {
+    if (value_callee) {
+        place(func);
+    } else if (func->kind() == "Attribute") {
         const AstNode* recv = func->child("value");
         if (recv != nullptr && is_super_zero_arg_call_ast(recv)) {
             // `super().m(...)` has no receiver value. A walrus among its arguments is evaluated ahead of the

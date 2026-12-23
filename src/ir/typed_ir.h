@@ -584,6 +584,9 @@ struct TypedAnnotations {
     bool is_typing_cast = false;
     // `obj.attr(args)` where `attr` is a property/field whose class defines __call__ (functions-and-calls.md §7).
     bool attr_dunder_call = false;
+    // A Call whose callee is an expression with a `Callable` value (`table["max"](a, b)`, `pick()(3)`): children[0] is
+    // that value, the arguments follow.
+    bool calls_value = false;
     bool next_call_has_default = false;
 
     // A `Call` decided at compile time (an `issubclass(A, B)` on two class names, a statically decided

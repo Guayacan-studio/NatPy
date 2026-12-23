@@ -4482,8 +4482,11 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                         std::string name = resolved_name(t.ast->string_field("id").value_or(""));
                         out << ind(indent) << name << " = std::remove_reference_t<decltype(" << name << ")>{};\n";
                     } else if (t.kind == TypedNodeKind::Name && t.ast != nullptr) {
-                        out << ind(indent) << "/* del " << t.ast->string_field("id").value_or("")
-                            << " (local removed at type-check) */\n";
+                        // The local lets go of its object now, not at the end of the C++ block.
+                        const std::string name = t.ast->string_field("id").value_or("");
+                        if (is_declared(name) && !is_borrowed(name) && !released_quietly(t.type)) {
+                            out << ind(indent) << "NatPy::rt::natpy_release(" << resolved_name(name) << ");\n";
+                        }
                     } else if (t.kind == TypedNodeKind::Subscript && t.ast != nullptr &&
                                t.annotations.resolved_dunder.has_value() &&
                                *t.annotations.resolved_dunder == "__delitem__" && t.children.size() >= 2 &&
@@ -4995,6 +4998,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             value_block = value.prelude.holds;
             if (value_block) out << ind(indent++) << "{\n";
             write_prelude(out, value.prelude, indent);
+            restate_line(out, value.prelude);
             value_text = std::move(value.text);
             if (built_into_target(*value_node, value_text)) {
                 mark_declared(name);
@@ -5784,11 +5788,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             hoisted_expr_text_[read_target] = local;
             hoisted.push_back(read_target);
         }
-        // `x[k] OP= v` / `x.a OP= v` without an in-place dunder reads the current value before evaluating `v`
-        // (control-flow.md §5, "Evaluation order"); the operator's two operands are unsequenced in C++, so when `v`
-        // has effects the read is evaluated first, into a local.
-        if (!(node.annotations.augmented_has_inplace_dunder && node.annotations.resolved_dunder.has_value()) &&
-            hoisted_expr_text_.count(read_target) == 0 &&
+        // `x[k] OP= v` / `x.a OP= v` reads the current value before evaluating `v` (control-flow.md §5, "Evaluation
+        // order"): when `v` has effects, into a local, which also keeps the object an in-place dunder runs on.
+        if (hoisted_expr_text_.count(read_target) == 0 &&
             evaluation_order().effect(node.children[1], rhs_walrus_targets) == EvalEffect::Effectful &&
             evaluation_order().effect(*read_target, rhs_walrus_targets) != EvalEffect::Inert) {
             open_hoist_block();
@@ -5859,6 +5861,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             rhs = render_operand([&] { return emit_binop(node, read_target == &target_node ? nullptr : read_target); });
         }
         write_prelude(out, rhs.prelude, indent);
+        restate_line(out, rhs.prelude);
 
         if (target_ast->kind() == "Name") {
             // The variable itself (or its narrowing shadow), never a deferred local's unwrapped read.
@@ -8085,6 +8088,12 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return out;
     }
 
+    // After a prelude, the statement it belongs to is still on its own Python line.
+    void restate_line(std::ostream& out, const Prelude& prelude) {
+        if (prelude.empty() || !ctx_.emit_line_directives || !last_line_no_.has_value() || last_line_file_.empty()) return;
+        out << "#line " << *last_line_no_ << " \"" << escape_line_directive_path(last_line_file_) << "\"\n";
+    }
+
     void write_prelude(std::ostream& out, const Prelude& prelude, int indent) {
         for (const std::string& s : prelude.statements) {
             for (const std::string& line : indented_lines(s, indent)) out << line;
@@ -8119,6 +8128,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     std::string lead(std::ostream& out, int indent, const TypedNode& value, Lifetime lifetime, Render render) {
         Led l = led(value, lifetime, render);
         write_prelude(out, l.prelude, indent);
+        restate_line(out, l.prelude);
         return l.text;
     }
     // Writes a statement that ends before the next one starts: `statement(indent)` in a block of its own when its
@@ -8127,6 +8137,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     void write_led(std::ostream& out, int indent, const Prelude& prelude, Statement statement) {
         if (prelude.holds) out << ind(indent++) << "{\n";
         write_prelude(out, prelude, indent);
+        restate_line(out, prelude);
         statement(indent);
         if (prelude.holds) out << ind(indent - 1) << "}\n";
     }
@@ -13304,7 +13315,12 @@ private:
             }
         }
 
-        if (func->kind() == "Attribute" && has_receiver && node.annotations.attr_dunder_call) {
+        if (node.annotations.calls_value) {
+            const std::string callee = emit_expr(node.children[0]);
+            return callee + "(" + render_raw_args(call_ast, by_ast) + ")";
+        }
+
+        if (has_receiver && node.annotations.attr_dunder_call) {
             return emit_dunder_call(node, by_ast, receiver_text);
         }
 
@@ -16038,9 +16054,7 @@ private:
                                                         const TypedNode& elt) {
         if (!node.type.has_value() || node.type->id.args.size() != arg_count) return elt.type;
         const TypeId& built = node.type->id.args[arg_idx];
-        const bool tuple_placed = elt.type.has_value() && is_fixed_tuple(*elt.type) &&
-                                  (elt.annotations.conversions.has(ConversionKind::Tuple) || elt.annotations.tuple_built_at_slot);
-        if (built.is_type_param || built.name.empty() || (!built.args.empty() && !tuple_placed)) return elt.type;
+        if (built.is_type_param || built.name.empty()) return elt.type;
         if (elt.type.has_value() && elt.type->id == built) return elt.type;
         return classify_nested_type_id(built, ctx_);
     }
@@ -16091,7 +16105,7 @@ private:
         const bool one_per_iteration =
             generators.size() == 1 && generators[0].is_node() && generators[0].as_node().list("ifs").empty();
         return build_in_loops(node, list_t, [&](std::ostream& o, int at, const std::string& result) {
-            const std::string item = lead(o, at, elt, Lifetime::Block, [&] { return emit_stored_value_expr(elt); });
+            const std::string item = lead(o, at, elt, Lifetime::Block, [&] { return emit_literal_element(elt, elem); });
             o << ind(at) << result << "->append(" << item << ");\n";
         }, one_per_iteration);
     }
@@ -16243,7 +16257,7 @@ private:
         std::string elem = literal_element_type("set", expected_annotation, comprehension_element_type(node));
         std::string set_t = qualified_generic_class_name("set", ctx_) + "<" + elem + ">";
         return build_in_loops(node, set_t, [&](std::ostream& o, int at, const std::string& result) {
-            const std::string item = lead(o, at, elt, Lifetime::Block, [&] { return emit_stored_value_expr(elt); });
+            const std::string item = lead(o, at, elt, Lifetime::Block, [&] { return emit_literal_element(elt, elem); });
             o << ind(at) << result << "->insert_item(" << item << ");\n";
         });
     }
@@ -16275,11 +16289,11 @@ private:
         if (val_t == "NatPy::rt::Ref<NatPy::rt::object>" && value_type.has_value()) val_t = cpp_storage_type(*value_type, own_.dotted_name, &ctx_);
         std::string dict_t = qualified_generic_class_name("dict", ctx_) + "<" + key_t + ", " + val_t + ">";
         return build_in_loops(node, dict_t, [&](std::ostream& o, int at, const std::string& result) {
-            const std::string k = lead(o, at, key, Lifetime::Block, [&] { return emit_stored_value_expr(key); });
+            const std::string k = lead(o, at, key, Lifetime::Block, [&] { return emit_literal_element(key, key_t); });
             // The value's own statements may run before the store when they cannot tell the key from what it was.
             const std::string v = evaluation_order().facts(key, {}).inert()
-                                      ? lead(o, at, value, Lifetime::Block, [&] { return emit_stored_value_expr(value); })
-                                      : emit_stored_value_expr(value);
+                                      ? lead(o, at, value, Lifetime::Block, [&] { return emit_literal_element(value, val_t); })
+                                      : emit_literal_element(value, val_t);
             o << ind(at) << result << "->setitem(" << k << ", " << v << ");\n";
         });
     }

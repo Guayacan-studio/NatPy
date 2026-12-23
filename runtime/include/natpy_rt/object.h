@@ -398,6 +398,12 @@ std::remove_cvref_t<T> natpy_copy(const T& v) {
     return v;
 }
 
+// `del v`: lets go of what the local `v` holds. Nothing reads `v` until it is assigned again.
+template <typename T>
+void natpy_release(T& v) {
+    [[maybe_unused]] T released(std::move(v));
+}
+
 // `natpy_to_object(v)` -- the uniform "unify a Python value into an `object`
 // reference". Four overloads:
 //   - a value type:      call natpy_box(v)            -> Ref<object>

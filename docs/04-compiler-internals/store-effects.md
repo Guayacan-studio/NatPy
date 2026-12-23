@@ -189,6 +189,9 @@ reading.
 The receiver of an augmented field store (`self.ui.revision += v`, §3) is one of those reads: with the flag it is
 always the field's raw pointer.
 
+A subscript store or `del` reads its container before its key: `ITEMS[reload()] = v` holds the list in an owning copy when
+`reload` may replace `ITEMS`.
+
 What stays on, because it is evaluation order and not a retention: `assign_value_first` (the `x[k] = v` /
 `x.p = v` value-first local), which emits no `natpy_copy`. What goes away with the flag besides the copies:
 the `x.f op= v` module-variable copy (`emit_aug_assign`), which is the same pin on the aug-assign receiver.

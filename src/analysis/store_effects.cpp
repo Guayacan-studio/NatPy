@@ -797,7 +797,18 @@ private:
             return;
         }
         case TypedNodeKind::Subscript: {
-            for (TypedNode& c : target.children) e.merge(walk(c));
+            // The container is read before the key runs, and used by the store after it.
+            Eff key;
+            for (size_t i = 1; i < target.children.size(); ++i) key.merge(walk(target.children[i]));
+            if (!target.children.empty()) {
+                e.merge(walk(target.children[0]));
+                PinCandidate c;
+                if (candidate(target.children[0], c)) {
+                    c.effect = key;
+                    pins_.push_back(std::move(c));
+                }
+            }
+            e.merge(key);
             // A number stored into a byte sequence or an array at an int index: it replaces a number.
             if (number_store(target)) return;
             if (target.annotations.callee.has_value() && !target.children.empty() &&
@@ -1235,7 +1246,17 @@ private:
         case TypedNodeKind::ListComp:
         case TypedNodeKind::SetComp:
         case TypedNodeKind::DictComp: {
-            e = walk_children(n);
+            // The targets name the comprehension's own variables, except in its first iterable.
+            if (!n.children.empty()) e = walk(n.children[0]);
+            const std::set<std::string> outer = frame_names_;
+            if (n.ast != nullptr) {
+                for (const natpy::frontend::AstValue& gen : n.ast->list("generators")) {
+                    const AstNode* target = gen.is_node() ? gen.as_node().child("target") : nullptr;
+                    if (target != nullptr) collect_ast_bindings(*target, frame_names_);
+                }
+            }
+            e.merge(walk_children(n, 1));
+            frame_names_ = outer;
             // Each clause's iterable, then its target; a set/dict hashes its keys.
             if (!n.children.empty()) iteration_into(n.children[0], e);
             for (TypedNode& c : n.children) {
@@ -1482,7 +1503,7 @@ private:
                 for (const TypedNode& c : t.children) self(c, self);
             }
         };
-        switch (n.kind) {
+        switch (n.kind) {  // a comprehension's targets are its own (walk_own)
         case TypedNodeKind::Assign:
         case TypedNodeKind::AnnAssign:
         case TypedNodeKind::AugAssign:
@@ -1490,11 +1511,6 @@ private:
             break;
         case TypedNodeKind::For:
             if (n.children.size() > 1) bind(n.children[1], bind);
-            break;
-        case TypedNodeKind::ListComp:
-        case TypedNodeKind::SetComp:
-        case TypedNodeKind::DictComp:
-            for (const TypedNode& c : n.children) bind(c, bind);
             break;
         case TypedNodeKind::NamedExpr:
             if (n.ast != nullptr) {
@@ -1530,7 +1546,7 @@ private:
             names.insert(bound.substr(0, bound.find('.')));
         }
         for (const auto& [field, value] : n.fields()) {
-            (void)field;
+            if (k == "comprehension" && field == "target") continue;  // the comprehension's own name
             if (value.is_node()) {
                 collect_ast_bindings(value.as_node(), names);
             } else if (value.is_list()) {
