@@ -62,6 +62,7 @@ def test_splitting() -> None:
             assert False
         except ValueError as e:
             assert str(e) == "empty separator"
+    assert "aaa".rsplit("aa") == ["a", ""] and "aaa".split("aa") == ["", "a"]
     assert "ab ñu 日本".split()[2][1] == "本"
 
 

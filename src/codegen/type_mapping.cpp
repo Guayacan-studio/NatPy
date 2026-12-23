@@ -400,7 +400,6 @@ namespace {
 // unchanged and emits the enum's own (never-declared) C++ name, which the C++
 // compiler rejects outright. That loud failure is deliberate -- a miss can
 // never silently compile into the wrong type.
-}  // namespace
 std::optional<TypeId> erased_enum_underlying(const TypeId& id, const AnnotationContext* ctx) {
     if (id.is_type_param) return std::nullopt;
     // The bare `IntEnum`/`StrEnum` base used as a type: no class declares it
@@ -419,8 +418,6 @@ std::optional<TypeId> erased_enum_underlying(const TypeId& id, const AnnotationC
     out.nullable = id.nullable;
     return out;
 }
-
-namespace {
 
 // `id` with every erased enum anywhere inside it replaced by its underlying
 // primitive -- the top-level type and, recursively, every generic argument.

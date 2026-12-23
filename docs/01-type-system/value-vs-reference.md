@@ -794,6 +794,10 @@ There are special cases that are optimized on lowering:
      the compiler lowers statically stays legal: `MyInt.A0`, `MyInt(1)`,
      `MyInt.__members__`, `for m in MyInt`, comprehensions over it and
      `list`/`tuple`/`sorted`/`reversed(MyInt)`.
+   - A method declared by the enum itself (`class C(StrEnum): def shout(self)`)
+     — there is no class to hold it; write a function that takes the member.
+     The methods of the underlying `int`/`str` (`MyStr.A0.upper()`) are called
+     as on any other `int`/`str`.
    - `.name` on a *bare* `IntEnum`/`StrEnum`-typed value — which enum a value
      came from is not knowable at runtime. `.name` on a value typed with the
      concrete class is fine: the class is known statically, and a per-enum
@@ -865,8 +869,8 @@ reachable from generated code: nothing emits a descriptor for an erased enum,
 and a boxed `IntEnum`/`StrEnum` is a genuine `Boxed<int64_t>` / `Ref<str>` that
 the ordinary downcast already answers for.
 
-The compile-time `EnumTag` tag and the `IsAnyEnum`/`IsIntEnum`/`IsStrEnum`
-concepts constrain a plain `Enum` bound's implicit type parameter (point 7).
+The compile-time `EnumTag` tag and the `IsAnyEnum`
+concept constrain a plain `Enum` bound's implicit type parameter (point 7).
 They key on a `static constexpr` member of the enum struct rather than on the
 nested descriptor: that descriptor is emitted out-of-line because it holds
 complete-type members, so a concept naming it would be ill-formed where the

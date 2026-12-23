@@ -269,6 +269,21 @@ def area(shape: Shape) -> int:
 **Workaround**: `isinstance`, which narrows, adding the exact test where a subclass must not match:
 `if isinstance(shape, Square) and type(shape) is Square:`.
 
+## 13. Tuple ordering asks `__lt__` where CPython asks `__eq__` first
+
+`<` between fixed tuples compares each element with `<` both ways, where CPython looks for the first pair that is not
+`==` and orders by it. The results differ only for a class whose `__eq__` and `__lt__` disagree (`a == b` and `a < b`
+both true).
+
+**Workaround**: give the class an `__eq__` consistent with its order, or compare a key.
+
+## 14. A stepped `range` that ends within one step of the 64-bit limits
+
+`for i in range(9223372036854775800, 9223372036854775807, 5)` adds the step past the largest `int` and does not stop
+where CPython does. A step of 1 or -1 is not affected.
+
+**Workaround**: count from zero and add the offset in the body.
+
 ## See also
 
 - [`cpp-glue.md`](cpp-glue.md) — the `__emit_cpp__`/`__cpp_include__`

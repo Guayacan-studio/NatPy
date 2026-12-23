@@ -7680,6 +7680,13 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 t->category == TypeCategory::Interface);
     }
 
+    // Whether comparing two values of type `id` may call a user's `__eq__`/`__lt__`, its own or an element's.
+    static bool compares_with_user_code(const TypeId& id) {
+        if (id.is_type_param || id.name == "object") return true;
+        if (!id.module.empty() && !is_builtins_module(id.module)) return true;
+        return std::any_of(id.args.begin(), id.args.end(), compares_with_user_code);
+    }
+
     // A raising expression counts as one with effects.
     EvalEffect eval_effect(const TypedNode& n, const std::set<std::string>& rebound) {
         const EvalFacts f = eval_facts(n, rebound);
@@ -7701,6 +7708,10 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             return false;
         };
         if (n.annotations.conversions.has(ConversionKind::Unbox)) return kEffectful;
+        // A type parameter's value may be a None no `object` slot takes.
+        if (n.annotations.conversions.has(ConversionKind::Box) && n.type.has_value() && n.type->is_type_param) {
+            return kEffectful;
+        }
         switch (n.kind) {
             case TypedNodeKind::Constant:
             case TypedNodeKind::Lambda:
@@ -7741,7 +7752,20 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 if (n.annotations.resolved_dunder.has_value() || any_user_operand()) return kEffectful;
                 return children();
             case TypedNodeKind::Compare: {
-                if (n.annotations.resolved_dunder.has_value() || any_user_operand()) return kEffectful;
+                if (n.ast != nullptr) {
+                    const std::vector<AstValue>& ops = n.ast->list("ops");
+                    if (std::all_of(ops.begin(), ops.end(), [](const AstValue& op) {
+                            return op.is_node() && (op.as_node().kind() == "Is" || op.as_node().kind() == "IsNot");
+                        })) {
+                        return children();
+                    }
+                }
+                if (n.annotations.resolved_dunder.has_value()) return kEffectful;
+                for (const TypedNode& c : n.children) {
+                    if (c.type.has_value() && (type_is_user_class(c.type) || compares_with_user_code(c.type->id))) {
+                        return kEffectful;
+                    }
+                }
                 if (n.ast != nullptr) {
                     for (const AstValue& opv : n.ast->list("ops")) {
                         if (opv.is_node() && (opv.as_node().kind() == "In" || opv.as_node().kind() == "NotIn")) {
@@ -9140,12 +9164,14 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             // the read folds away entirely, and `__members__` calls the
             // header's emitted view helper. `base` is discarded -- it was
             // rendered as a `s__class__()` call that no longer exists.
+            // The class is read off the receiver, a `type[C]`: a member whose method is called is typed as the
+            // int/str it is.
             const TypeId* enum_cid = nullptr;
-            if (node.annotations.enum_member_access && node.type.has_value()) {
+            if (!node.children.empty() && node.children[0].type.has_value() &&
+                node.children[0].type->id.args.size() == 1) {
+                enum_cid = &node.children[0].type->id.args[0];
+            } else if (node.annotations.enum_member_access && node.type.has_value()) {
                 enum_cid = &node.type->id;
-            } else if (!node.children.empty() && node.children[0].type.has_value() &&
-                       node.children[0].type->id.args.size() == 1) {
-                enum_cid = &node.children[0].type->id.args[0];  // `type[C]` receiver
             }
             if (enum_cid != nullptr) {
                 if (const ClassInterface* eci = find_class_interface(*enum_cid, ctx_)) {
@@ -10221,6 +10247,11 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // `-x` of the one int64_t without a negation, -2**63, wraps to itself rather than being undefined.
         if (opkind == "USub" && is_python_int_operand(node.children[0].type) &&
             !(node.children[0].type.has_value() && node.children[0].type->id.name == "bool")) {
+            const AstNode* literal = node.children[0].ast;
+            const AstValue* v = literal != nullptr && literal->kind() == "Constant" ? literal->get("value") : nullptr;
+            if (v != nullptr && v->big_int_digits() == "9223372036854775808") {
+                return "(-INT64_C(9223372036854775807) - 1)";  // the literal alone does not fit
+            }
             const std::string plain = plain_int_literal(operand);
             if (plain != operand && plain[0] != '-') return render_int_literal(-std::stoll(plain));
             return "NatPy::rt::natpy_ineg(" + operand + ")";
@@ -10386,7 +10417,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             membership_needle_hoisted_ = true;
             std::string test = emit_compare_pair(node, opkind, needle, lhs_node, rhs, rhs_node);
             membership_needle_hoisted_ = false;
-            return "[&] { " + hoist_decl(lhs_node) + needle + " = " + lhs + "; return " + test + "; }()";
+            std::set<std::string> rebound;
+            add_walrus_targets(rhs_node, rebound);
+            return "[&] { " + hoist_decl_among(lhs_node, rebound) + needle + " = " + lhs + "; return " + test + "; }()";
         }
         if (opkind == "In" || opkind == "NotIn") {
             // Membership testing lowers differently per container kind
@@ -10711,11 +10744,12 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         std::ostringstream oss;
         oss << "[&]() -> bool {\n";
         std::string local0 = "__natpy_cmp" + std::to_string(temp_name_counter_++);
-        oss << "        " << hoist_decl(node.children[0]) << local0 << " = " << operand_text[0] << ";\n";
+        const std::set<std::string> rebound = walrus_targets_of(node.children);
+        oss << "        " << hoist_decl_among(node.children[0], rebound) << local0 << " = " << operand_text[0] << ";\n";
         std::string prev_local = local0;
         for (size_t i = 0; i < n_pairs; ++i) {
             std::string cur_local = "__natpy_cmp" + std::to_string(temp_name_counter_++);
-            oss << "        " << hoist_decl(node.children[i + 1]) << cur_local << " = " << operand_text[i + 1] << ";\n";
+            oss << "        " << hoist_decl_among(node.children[i + 1], rebound) << cur_local << " = " << operand_text[i + 1] << ";\n";
             std::string text = pair_text(i, prev_local, cur_local);
             if (i + 1 < n_pairs) {
                 oss << "        if (!(" << text << ")) return false;\n";
@@ -10755,6 +10789,20 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // read with the GC).
     static std::string hoist_decl(const TypedNode& n) {
         return n.kind == TypedNodeKind::Name ? "auto&& " : "auto ";
+    }
+
+    // The same for an operand still read after its siblings, which rebind `rebound`, ran: a name one of them may
+    // assign is copied.
+    std::string hoist_decl_among(const TypedNode& n, const std::set<std::string>& rebound) {
+        const bool copied = n.kind == TypedNodeKind::Name && eval_facts(n, rebound).effect != EvalEffect::Inert &&
+                            !(n.type.has_value() && n.type->is_generator);
+        return copied ? "auto " : hoist_decl(n);
+    }
+
+    std::set<std::string> walrus_targets_of(const std::vector<TypedNode>& nodes) {
+        std::set<std::string> out;
+        for (const TypedNode& n : nodes) add_walrus_targets(n, out);
+        return out;
     }
 
     // Whether the elements of a tuple display must be evaluated one by one before it is built: their order shows, or
@@ -10878,9 +10926,10 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         std::ostringstream oss;
         oss << "[&] { ";
         std::string names;
+        const std::set<std::string> rebound = walrus_targets_of(tuple_node.children);
         for (const TypedNode& elt : tuple_node.children) {
             std::string t = fresh_temp_name("__elt");
-            oss << hoist_decl(elt) << t << " = " << element(elt) << "; ";
+            oss << hoist_decl_among(elt, rebound) << t << " = " << element(elt) << "; ";
             names += (names.empty() ? "" : ", ") + t;
         }
         oss << "return " << tuple_type << "{" << names << "}; }()";
@@ -10911,10 +10960,11 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         std::ostringstream oss;
         std::string pieces;
         oss << "[&] { ";
+        const std::set<std::string> rebound = walrus_targets_of(node.children);
         for (const TypedNode& c : node.children) {
             std::string piece = fresh_temp_name("__piece");
             if (c.kind == TypedNodeKind::Unpack) {
-                oss << hoist_decl(c.children[0]) << piece << " = " << emit_expr(c.children[0]) << "; ";
+                oss << hoist_decl_among(c.children[0], rebound) << piece << " = " << emit_expr(c.children[0]) << "; ";
             } else {
                 oss << "auto " << piece << " = std::make_tuple(" << emit_stored_value_expr(c) << "); ";
             }
@@ -14184,7 +14234,12 @@ private:
                 for (const TypedNode& c : node.children) add_walrus_targets(c, rebound);
                 std::vector<EvalFacts> facts;
                 for (const TypedNode& c : node.children) facts.push_back(eval_facts(c, rebound));
-                if (node.type.has_value() && node.type->category == TypeCategory::Value && !order_shows(facts)) {
+                // Nested calls compare the first operands before the last ones are evaluated: only for numbers, whose
+                // comparison nobody sees.
+                const bool compares_unseen =
+                    node.children.size() == 2 || !minmax_native.empty() || float_result || is_int_operand(node.type);
+                if (node.type.has_value() && node.type->category == TypeCategory::Value && compares_unseen &&
+                    !order_shows(facts)) {
                     const std::string open =
                         "NatPy::rt::natpy_" + bname + "<" + cpp_storage_type(*node.type, own_.dotted_name, &ctx_) + ">(";
                     std::string best = render_operand(0);
@@ -15154,12 +15209,6 @@ private:
             if (has_receiver) {
                 const std::optional<ResolvedType>& recv_type = node.children[0].type;
                 const ClassInterface* ci = recv_type.has_value() ? find_class_interface(recv_type->id, ctx_) : nullptr;
-                // A method of the `str` a StrEnum member is (value-vs-reference.md §7).
-                if (recv_type.has_value() && (ci == nullptr || find_method_recursive(*ci, attr, ctx_) == nullptr)) {
-                    if (std::optional<TypeId> held = erased_enum_underlying(recv_type->id, &ctx_)) {
-                        ci = find_class_interface(*held, ctx_);
-                    }
-                }
                 const ResolvedFunction* m =
                     bound_signature(ci != nullptr ? find_method_recursive(*ci, attr, ctx_) : nullptr, node);
                 std::string cpp_name = ci != nullptr ? cpp_method_name(attr, ci->is_value_type) : attr;
@@ -16280,6 +16329,8 @@ private:
         // user-class __bool__ dispatch (natpy_truthy) an `if`/`while` condition gets, or a
         // truthy-only-non-null check on a list/str/... operand would silently misevaluate.
         std::string test = emit_condition(node.children[0]);
+        // C++ gives `x = a ? b : c` to the assignment.
+        if (node.children[0].kind == TypedNodeKind::NamedExpr) test = "(" + test + ")";
         std::string true_expr = emit_stored_value_expr(node.children[1]);
         std::string false_expr = emit_stored_value_expr(node.children[2]);
         // Callable branches (a function, a lambda, an adapter) are distinct C++ types: give `?:` one, the result's
@@ -16412,8 +16463,8 @@ private:
             if (child_idx >= node.children.size()) continue;
             const TypedNode& arg_node = node.children[child_idx];
             bool plain = part.child("format_spec") == nullptr && formatted_value_conversion(part) == 0;
-            bool arg_is_str =
-                arg_node.type.has_value() && is_builtins_module(arg_node.type->id.module) && arg_node.type->id.name == "str";
+            bool arg_is_str = arg_node.type.has_value() && !arg_node.type->nullable &&
+                              is_builtins_module(arg_node.type->id.module) && arg_node.type->id.name == "str";
             if (plain && arg_is_str) {
                 const std::string text = emit_expr(arg_node) + "->bytes()";
                 const AstNode* func = arg_node.ast != nullptr ? arg_node.ast->child("func") : nullptr;
@@ -16474,12 +16525,13 @@ private:
             if (!trivial) inline_args = false;
         }
         std::string decls;
+        const std::set<std::string> rebound = walrus_targets_of(node.children);
         for (size_t i = 0; i < plan.arg_count; ++i) {
             std::string text = emit_value_expr(node.children[i]);
             if (inline_args) {
                 str_format_arg_text_[plan.arg_names[i]] = text;
             } else {
-                decls += hoist_decl(node.children[i]) + plan.arg_names[i] + " = " + text + "; ";
+                decls += hoist_decl_among(node.children[i], rebound) + plan.arg_names[i] + " = " + text + "; ";
                 str_format_arg_text_[plan.arg_names[i]] = plan.arg_names[i];
             }
         }

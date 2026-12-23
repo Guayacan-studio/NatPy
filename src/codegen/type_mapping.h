@@ -286,10 +286,6 @@ struct AnnotationContext {
     HeaderDepsPlan* header_deps = nullptr;
 };
 
-// The builtin an erased enum's members are held as (`int` or `builtins.str`, value-vs-reference.md §7); nullopt for
-// any other type.
-std::optional<natpy::sema::TypeId> erased_enum_underlying(const natpy::sema::TypeId& id, const AnnotationContext* ctx);
-
 // `library_name` reduced to a C identifier, every other character replaced with `_`: the `<lib>` of NATPY_API_<lib>,
 // NATPY_BUILDING_<lib>, NATPY_SHARED_<lib>, natpy_<lib>_init and the library's file names.
 std::string library_identifier(const std::string& library_name);

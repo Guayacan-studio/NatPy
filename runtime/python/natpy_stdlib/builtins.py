@@ -1351,8 +1351,8 @@ class str(_Sequence[str], _PathLike):
         return result
 
     def rsplit(self, sep: str | None = None, maxsplit: int = -1) -> list[str]:
-        if maxsplit < 0:
-            return self.split(sep)
+        if sep is None and maxsplit < 0:
+            return self.split()
         result: list[str] = []
         if sep is None:
             __emit_cpp__("""
@@ -1365,7 +1365,8 @@ class str(_Sequence[str], _PathLike):
         if len(by) == 0:
             raise ValueError("empty separator")
         __emit_cpp__("""
-        NatPy::rt::text::rsplit_on(this->bytes(), by->bytes(), maxsplit, [&](std::string_view piece) {
+        const int64_t limit = maxsplit < 0 ? std::numeric_limits<int64_t>::max() : maxsplit;
+        NatPy::rt::text::rsplit_on(this->bytes(), by->bytes(), limit, [&](std::string_view piece) {
             result->append(this->natpy_piece(piece));
         });
         """)

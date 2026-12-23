@@ -6,7 +6,9 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 
+from natpy import value_type
 from test_registry import ITestRegistry
 
 log: list[str] = []
@@ -242,6 +244,71 @@ def test_value_of_or_and() -> None:
     assert pick("", 5, 0.25) == "none|5|5||0.25"
 
 
+REBOUND: int = 1
+TRACE: list[str] = []
+SMALLEST: int = -9223372036854775808
+
+
+def rebind_module() -> int:
+    global REBOUND
+    REBOUND += 10
+    return REBOUND
+
+
+@value_type
+@dataclass
+class Ranked:
+    a: int
+
+    def __lt__(self, other: Ranked) -> bool:
+        TRACE.append(f"lt {self.a} {other.a}")
+        return self.a < other.a
+
+
+def ranked(n: int) -> Ranked:
+    TRACE.append(f"make {n}")
+    if n > 9:
+        raise ValueError("too big")
+    return Ranked(n)
+
+
+def test_names_rebound_by_a_sibling() -> None:
+    i = 3
+    pair = (i, (i := 9))
+    assert pair == (3, 9)
+    p, q = i, (i := 2)
+    assert (p, q) == (9, 2)
+    assert (REBOUND, rebind_module(), REBOUND) == (1, 11, 11)
+    i = 5
+    assert 9 > i > (i := 2) > 1
+    assert 0 < REBOUND < rebind_module()
+    chosen = i if (i := 0) else i + 1
+    assert (chosen, i) == (1, 0)
+    assert [n if (n := x) else -1 for x in range(3)] == [-1, 1, 2]
+
+
+def test_largest_and_smallest() -> None:
+    a, b = Ranked(1), Ranked(2)
+    assert max(a, b, ranked(3)).a == 3
+    assert TRACE == ["make 3", "lt 1 2", "lt 2 3"]
+    TRACE.clear()
+    try:
+        min(a, b, ranked(30))
+        assert False
+    except ValueError:
+        assert TRACE == ["make 30"]
+    flags = [max(True, False), min(True, False)]
+    assert f"{max(True, False)} {flags} {-True}" == "True [True, False] -1"
+    x: int = -9223372036854775808
+    f: float = -9223372036854775808
+    assert x == SMALLEST and str(x) == "-9223372036854775808" and f == -2.0 ** 63
+
+
+def test_missing_text_in_an_fstring() -> None:
+    names: list[str | None] = [None, "n"]
+    assert [f"<{name}>" for name in names] == ["<None>", "<n>"]
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_errors, test_errors.__name__)
     registry.add_test_method(test_arithmetic, test_arithmetic.__name__)
@@ -254,3 +321,6 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_sort_keys, test_sort_keys.__name__)
     registry.add_test_method(test_value_of_or_and, test_value_of_or_and.__name__)
     registry.add_test_method(test_fixed_tuple_members, test_fixed_tuple_members.__name__)
+    registry.add_test_method(test_names_rebound_by_a_sibling, test_names_rebound_by_a_sibling.__name__)
+    registry.add_test_method(test_largest_and_smallest, test_largest_and_smallest.__name__)
+    registry.add_test_method(test_missing_text_in_an_fstring, test_missing_text_in_an_fstring.__name__)

@@ -12,7 +12,6 @@ casts, and the seconds the C++ compiler takes. Nothing here gates CI.
 from __future__ import annotations
 
 import argparse
-import glob
 import hashlib
 import json
 import os
@@ -107,8 +106,8 @@ def main() -> None:
     parser.add_argument("--baseline", type=Path, help="measurements of an earlier --json to compare with")
     args = parser.parse_args()
 
-    found = [args.natpy] if args.natpy else [Path(p) for p in glob.glob(str(ROOT / "build/scons/*/bin/natpy*"))
-                                             if Path(p).suffix in ("", ".exe")]
+    found = [args.natpy] if args.natpy else [p for p in ROOT.glob("build/scons/*/bin/natpy*")
+                                             if p.name in ("natpy", "natpy.exe")]
     if len(found) != 1:
         sys.exit(f"pass --natpy: found {[str(p) for p in found]}")
     natpy = found[0].resolve()

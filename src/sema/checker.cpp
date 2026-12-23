@@ -5954,6 +5954,16 @@ private:
         }
 
         if (ci != nullptr) check_overloads_not_overriding(*ci);
+        if (ci != nullptr && is_erased_enum_kind(ci->enum_kind)) {
+            for (const AstValue& v : class_def.list("body")) {
+                if (!v.is_node() || v.as_node().kind() != "FunctionDef") continue;
+                diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                          "'" + cls_name + "' cannot declare methods: an IntEnum/StrEnum member is a "
+                                          "plain int/str -- write a function that takes the member",
+                                          v.as_node().span());
+                return;
+            }
+        }
         const std::vector<AstValue>* saved_body = enclosing_body_stmts_;
         enclosing_body_stmts_ = &class_def.list("body");
         for (const AstValue& v : class_def.list("body")) {
@@ -12050,6 +12060,20 @@ private:
         // type_of_call handles that path separately and never routes the
         // Attribute callee through type_of_attribute), and never for fields/
         // properties (checked above this point).
+        // An IntEnum/StrEnum member has the methods of the int/str it is (value-vs-reference.md §7).
+        if (std::optional<ResolvedType> held = enum_implicit_primitive(*base_type);
+            held.has_value() && find_method_in_class_or_bases(*ci, attr) == nullptr) {
+            const ClassInterface* held_ci = find_class_interface(held->id);
+            if (held_ci == nullptr || find_method_in_class_or_bases(*held_ci, attr) == nullptr) {
+                diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                          "'" + type_identity_display(*base_type) + "' object has no attribute '" + attr + "'",
+                                          expr.span());
+                return std::nullopt;
+            }
+            base_type = held;
+            node.children[0].type = held;
+            ci = held_ci;
+        }
         if (const ResolvedFunction* m = find_method_in_class_or_bases(*ci, attr)) {
             if (!m->overloads.empty()) {
                 // A bound-method value is one C++ member, and an overloaded method is several --
@@ -12583,7 +12607,12 @@ private:
 
         if (opkind == "Not") return make_primitive("bool");
         if (!ot.has_value()) return std::nullopt;
-        if (is_numeric_primitive(*ot)) return *ot;
+        if (opkind == "USub") {
+            // -2**63 fits an `int` though its literal alone does not.
+            const AstValue* v = operand->kind() == "Constant" ? operand->get("value") : nullptr;
+            if (v != nullptr && v->big_int_digits() == "9223372036854775808") big_literals_.erase(operand);
+        }
+        if (is_numeric_primitive(*ot)) return ot->id.name == "bool" ? make_primitive("int") : *ot;
         // A native integer is promoted first, as C++ does (`-u8` is an `int32_t`); `cython.bint` is a bool.
         if (native_scalar_cpp(*ot) == "bool") return make_primitive("int");
         if (native_int_shape(*ot).has_value()) return promoted_native_int(*ot);
@@ -17441,7 +17470,9 @@ private:
                 }
                 std::optional<ResolvedType> result_type;
                 if (all_numeric) {
-                    result_type = make_primitive(any_float ? "float" : "int");
+                    const bool all_bool = std::all_of(args.begin(), args.end(),
+                                                      [](const TypedNode& a) { return a.type->id.name == "bool"; });
+                    result_type = make_primitive(any_float ? "float" : all_bool ? "bool" : "int");
                 } else if (all_same && args[0].type.has_value()) {
                     result_type = args[0].type;
                 } else {
@@ -18591,6 +18622,7 @@ private:
             if (base_type.has_value() && (ci == nullptr || find_method_in_class_or_bases(*ci, attr) == nullptr)) {
                 if (std::optional<ResolvedType> held = enum_implicit_primitive(*base_type)) {
                     base_type = held;
+                    node.children[0].type = held;
                     ci = find_class_interface(base_type->id);
                 }
             }

@@ -473,6 +473,10 @@ class enum_erasure__Alias(IntEnum):
     B = 1
 
 
+def enum_erasure__spaced[T: StrEnum](e: T) -> str:
+    return e.replace("a", "a-")
+
+
 def test_enum_erasure() -> None:
     # An erased enum keys and fills ordinary containers, passing as its
     # underlying primitive.
@@ -494,6 +498,7 @@ def test_enum_erasure() -> None:
     assert "-".join([part.upper() for part in r.split("0", maxsplit=1)]) == "A-"
     assert len(enum_erasure__MyStr.A0) == 2
     assert Priority.HIGH.bit_length() == 4
+    assert enum_erasure__spaced(enum_erasure__MyStr.A0) == "a-0"
 
     # `.value` is the identity; `.name` needs the concrete class, which is known
     # statically here.

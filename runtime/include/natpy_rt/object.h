@@ -232,10 +232,6 @@ template <class T>
 concept IsAnyEnum = requires {
     { T::__natpy_enum_tag } -> std::convertible_to<EnumTag>;
 };
-template <class T>
-concept IsIntEnum = IsAnyEnum<T> && T::__natpy_enum_tag == EnumTag::Int;
-template <class T>
-concept IsStrEnum = IsAnyEnum<T> && T::__natpy_enum_tag == EnumTag::Str;
 
 // `module.ClassName` for a class descriptor, dotted the way CPython spells a
 // type inside a default repr. The module qualifier is omitted for `builtins`,

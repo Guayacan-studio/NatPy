@@ -127,12 +127,9 @@ std::string render_requires_clause(const std::vector<natpy::sema::ResolvedTypePa
             // the constraint is a concept over the enum struct's own compile-
             // time tag. NatPy's own conformance check at each call site is the
             // primary diagnostic -- this is the backstop, as for Protocol
-            // bounds above.
-            parts.push_back(std::string("NatPy::rt::") +
-                            (*ek == EnumKind::IntEnum   ? "IsIntEnum"
-                             : *ek == EnumKind::StrEnum ? "IsStrEnum"
-                                                        : "IsAnyEnum") +
-                            "<" + tp.name + ">");
+            // bounds above. An IntEnum/StrEnum argument is erased to a plain
+            // int64_t/Ref<str>, which carries no tag to test.
+            if (*ek == EnumKind::Plain) parts.push_back("NatPy::rt::IsAnyEnum<" + tp.name + ">");
             continue;
         }
         const ClassInterface* bound_ci = find_class_interface(tp.bound->id, ctx);
@@ -2950,7 +2947,7 @@ void emit_enum_struct(std::ostringstream& out, const ClassInterface& ci, const A
         out << (i + 1 == ci.enum_members.size() ? "\n" : ",\n");
     }
     out << "    };\n\n";
-    // The compile-time enum-kind tag the `IsIntEnum`/`IsStrEnum`/`IsAnyEnum`
+    // The compile-time enum-kind tag the `IsAnyEnum`
     // concepts key on (object.h), which constrain the implicit type parameter
     // a bare `Enum`/`IntEnum`/`StrEnum` parameter annotation desugars to. A
     // `static constexpr` member affects neither standard layout nor
