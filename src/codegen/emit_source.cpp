@@ -2889,7 +2889,7 @@ public:
         // `@property` getters included -- take a mutable `this`: a Python
         // getter is an ordinary method that may call other methods on `self`
         // or cache into its own fields (classes-inheritance.md §7).
-        if (ci.is_value_type && !rf.is_static && !rf.is_classmethod) out << " const";
+        if (ci.is_value_type && !rf.is_static && !rf.is_classmethod && rf.name != "__post_init__") out << " const";
         if (emits_noexcept(rf)) out << " noexcept";
         if (add_override) out << " override";
         if (declaration_only) {
@@ -5394,7 +5394,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             out << ind(indent) << emit_attribute(target_typed) << " = " << value_text << ";\n";
             return;
         }
-        std::string base_text = !target_typed.children.empty() ? emit_receiver_expr(target_typed.children[0]) : std::string();
+        std::string base_text = !target_typed.children.empty() ? emit_place(target_typed.children[0]) : std::string();
         // Property setter (`c.age = v`, `self.age = v`, plan-properties.md
         // Phase E): when the base's resolved class declares a property named
         // `attr`, lower the assignment to the setter call
@@ -5723,7 +5723,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             if (!rebound && borrowable_aug_receiver(part)) {
                 out << ind(indent + 1) << "auto* " << local << " = (" << emit_expr(part) << ").operator->();\n";
             } else {
-                out << ind(indent + 1) << (by_reference ? "auto&& " : "auto ") << local << " = " << emit_expr(part)
+                out << ind(indent + 1) << (by_reference ? "auto&& " : "auto ") << local << " = "
+                    << (by_reference ? emit_place(part) : emit_expr(part))
                     << ";\n";
             }
             hoisted_expr_text_[&part] = local;
@@ -11233,6 +11234,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (dataclass_owner != nullptr) {
             if (owning_class != nullptr) *owning_class = dataclass_owner;
             for (const ResolvedField& f : collect_value_type_fields(*dataclass_owner, ctx_)) {
+                if (!f.init) continue;
                 ResolvedParam p;
                 p.name = f.name;
                 p.type = f.type;
@@ -11475,7 +11477,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // translated `__init__` on it, as one expression. A class whose
         // construction is a synthesized dataclass field constructor has no
         // `__init__` method to run and stays a one-step `natpy_make_ref`.
-        if (find_method_recursive(ci, "__init__", ctx_) != nullptr) {
+        if (constructs_through_init(ci, ctx_)) {
             return "NatPy::rt::natpy_make_init<" + qname + ">(" + args + ")";
         }
         return "NatPy::rt::natpy_make_ref<" + qname + ">(" + args + ")";
@@ -11736,6 +11738,26 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
 
     static const char* member_operator(const TypedNode& n) {
         return n.type.has_value() && n.type->category == TypeCategory::Value ? "." : "->";
+    }
+
+    // `n`, the value whose field a statement stores into, where it lives: an element of a list or dict is reached in
+    // its container, which `getitem` would copy out of.
+    std::string emit_place(const TypedNode& n) {
+        const bool value = n.type.has_value() && n.type->category == TypeCategory::Value && !n.type->nullable;
+        if (!value || n.children.empty() || !n.children[0].type.has_value() || hoisted_expr_text_.count(&n) != 0) {
+            return emit_receiver_expr(n);
+        }
+        const TypeId& base = n.children[0].type->id;
+        if (n.kind == TypedNodeKind::Subscript && n.children.size() == 2 && is_builtins_module(base.module) &&
+            (base.name == "list" || base.name == "dict")) {
+            const std::string key = base.name == "list" ? emit_native_index_key(n.children[1]) : render_raw_arg(n.children[1]);
+            return emit_receiver_expr(n.children[0]) + "->natpy_slot(" + key + ")";
+        }
+        if (n.kind == TypedNodeKind::Attribute && n.annotations.field_access && n.ast != nullptr &&
+            n.children[0].type->category == TypeCategory::Value && !is_bare_self_or_cls_name(n.children[0])) {
+            return emit_place(n.children[0]) + "." + cpp_safe_identifier(n.ast->string_field("attr").value_or(""));
+        }
+        return emit_receiver_expr(n);
     }
 
     // `n` as what `.`/`->` follows: a bare `self`/`cls` is the raw `this`, of a value type too.
@@ -12788,18 +12810,30 @@ private:
                 return open->second + "(" + open->second + ", " + expr_text + ")";
             }
             const bool recursive = holds_class(type, key);
-            const bool in_place = !recursive && is_name_path(expr_text);
+            // `__init__` and `__post_init__` do not run for a copy: a class that has one is built empty, or copied, and
+            // its fields assigned.
+            const std::vector<ResolvedField> fields = collect_value_type_fields(*ci, ctx_);
+            const bool assigned = arg_is_value ? find_method_recursive(*ci, "__init__", ctx_) != nullptr ||
+                                                     dataclass_init_is_method(*ci, ctx_)
+                                               : constructs_through_init(*ci, ctx_);
+            const bool in_place = !recursive && !assigned && is_name_path(expr_text);
             const std::string source = in_place ? expr_text : "__dc_x" + suffix;
             if (recursive) deepcopy_open_[key] = "__dc_self" + suffix;
             std::string joined;
-            bool first = true;
-            for (const ResolvedField& f : collect_value_type_fields(*ci, ctx_)) {
-                if (!first) joined += ", ";
-                first = false;
-                joined += emit_deepcopy_value(source + accessor + cpp_safe_identifier(f.name), f.type, depth + 1);
+            for (const ResolvedField& f : fields) {
+                const std::string name = cpp_safe_identifier(f.name);
+                const std::string copy = emit_deepcopy_value(source + accessor + name, f.type, depth + 1);
+                if (assigned) {
+                    joined += "__dc_y" + suffix + accessor + name + " = " + copy + "; ";
+                } else {
+                    joined += (joined.empty() ? "" : ", ") + copy;
+                }
             }
             deepcopy_open_.erase(key);
-            const std::string built = arg_is_value ? class_name + "(" + joined + ")"
+            const std::string built = assigned ? "[&] { auto __dc_y" + suffix + " = " +
+                                                     (arg_is_value ? source : "NatPy::rt::natpy_make_ref<" + class_name + ">()") +
+                                                     "; " + joined + "return __dc_y" + suffix + "; }()"
+                                      : arg_is_value ? class_name + "(" + joined + ")"
                                                    : "NatPy::rt::natpy_make_ref<" + class_name + ">(" + joined + ")";
             if (in_place) return built;
             if (!recursive) return "[&] { auto&& " + source + " = " + expr_text + "; return " + built + "; }()";
@@ -13256,6 +13290,7 @@ private:
             if (ci != nullptr) {
                 bool first = true;
                 for (const ResolvedField& f : fields) {
+                    if (!f.init) continue;
                     if (!first) joined += ", ";
                     first = false;
                     bool overridden = false;
@@ -13269,8 +13304,10 @@ private:
                     if (!overridden) joined += instance_text + accessor + cpp_safe_identifier(f.name);
                 }
             }
+            const bool init = ci != nullptr && constructs_through_init(*ci, ctx_);
             std::string construct = arg_is_value ? class_name + "(" + joined + ")"
-                                                 : "NatPy::rt::natpy_make_ref<" + class_name + ">(" + joined + ")";
+                                                 : std::string("NatPy::rt::") + (init ? "natpy_make_init<" : "natpy_make_ref<") +
+                                                       class_name + ">(" + joined + ")";
             if (inline_form) return construct;
             return "[&]() { " + prologue + "return " + construct + "; }()";
         }

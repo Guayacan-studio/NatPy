@@ -306,6 +306,7 @@ struct Field {
     const AstNode* default_factory = nullptr;
     bool compare = true;
     bool repr = true;
+    bool init = true;
     std::optional<bool> hash;
     natpy::diagnostics::SourceSpan span;
 };

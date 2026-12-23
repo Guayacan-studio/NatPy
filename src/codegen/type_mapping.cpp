@@ -2137,6 +2137,10 @@ natpy::sema::ResolvedType resolved_type_of_type_arg(const natpy::sema::TypeId& i
     return nested_resolved_type(id, ctx);
 }
 
+bool dataclass_init_is_method(const natpy::sema::ClassInterface& ci, const AnnotationContext& ctx) {
+    return natpy::sema::dataclass_init_is_method(ci, [&](const TypeId& id) { return find_class_interface(id, ctx); });
+}
+
 std::vector<natpy::sema::ResolvedField> collect_value_type_fields(const natpy::sema::ClassInterface& ci,
                                                                     const AnnotationContext& ctx) {
     return natpy::sema::dataclass_fields(

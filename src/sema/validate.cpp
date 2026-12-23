@@ -689,9 +689,9 @@ void check_field_call(const ClassDecl& cls, const Field& field, const ResolvedIn
             has_default = true;
         } else if (name == "default_factory") {
             has_factory = true;
-        } else if (name != "compare" && name != "hash" && name != "repr") {
+        } else if (name != "compare" && name != "hash" && name != "repr" && name != "init") {
             error("field() option '" + (name.empty() ? std::string("**") : name) + "' on '" + cls.name + "." +
-                  field.name + "' is not supported (supported: default, default_factory, compare, hash, repr)");
+                  field.name + "' is not supported (supported: default, default_factory, init, compare, hash, repr)");
         }
     }
     if (has_default && has_factory) error("cannot specify both default and default_factory");
@@ -1169,10 +1169,21 @@ void validate_dataclasses(const ModuleOutline& outline, const ResolvedInterface&
                                           field.span);
             }
         }
+        for (const ResolvedFunction& m : ci.methods) {
+            if (m.name != "__post_init__") continue;
+            if (!m.params.empty()) {
+                error("'__post_init__' of dataclass '" + ci.name +
+                      "' takes no parameters besides 'self': InitVar fields are not supported (dataclasses.md §6a)");
+            }
+            if (m.is_static || m.is_classmethod || m.is_generator) {
+                error("'__post_init__' of dataclass '" + ci.name + "' must be an ordinary method");
+            }
+        }
         if (!ci.dataclass.init || has_method(ci, "__init__")) continue;
         auto lookup = [&](const TypeId& id) { return find_any_class(id, own, already_resolved_imports); };
         const ResolvedField* last_default = nullptr;
         for (const ResolvedField& f : dataclass_fields(ci, lookup)) {
+            if (!f.init) continue;
             if (f.has_default) {
                 last_default = &f;
             } else if (last_default != nullptr) {

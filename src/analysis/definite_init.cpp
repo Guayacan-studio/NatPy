@@ -198,6 +198,14 @@ void collect_self_field_stores(const AstNode& n, const std::string& receiver, st
     }
 }
 
+bool calls_super_post_init(const TypedNode& n) {
+    const AstNode* func = n.ast != nullptr && n.ast->kind() == "Call" ? n.ast->child("func") : nullptr;
+    if (func != nullptr && func->kind() == "Attribute" && func->string_field("attr").value_or("") == "__post_init__") {
+        return true;
+    }
+    return std::any_of(n.children.begin(), n.children.end(), calls_super_post_init);
+}
+
 struct Finding {
     std::string field;
     const AstNode* site = nullptr;  // null for the end of the body
@@ -351,11 +359,48 @@ bool check_definite_field_init(const TypedModule& typed,
     }
     bool ok = true;
 
-    for (const auto& [class_name, ci] : own->second.classes) {
-        if (ci.is_value_type || ci.is_interface || ci.is_protocol) {
+    const natpy::sema::ClassLookup lookup = [&](const natpy::sema::TypeId& id) { return find_class(interfaces, id); };
+    // The methods that finish a new object: each class's `__init__`, and a dataclass's `__post_init__` for the fields
+    // its synthesized `__init__` leaves to it (dataclasses.md §6a).
+    struct Finisher {
+        const std::string& class_name;
+        const ClassInterface& ci;
+        std::string method;
+    };
+    std::vector<Finisher> finishers;
+    for (const auto& [name, interface] : own->second.classes) {
+        if (interface.is_interface || interface.is_protocol) {
             continue;
         }
-        auto bit = typed.functions.find(class_name + ".__init__");
+        finishers.push_back({name, interface, "__init__"});
+        if (interface.dataclass.present && typed.functions.count(name + ".__init__") == 0) {
+            finishers.push_back({name, interface, "__post_init__"});
+        }
+    }
+    for (const auto& [class_name, ci, method] : finishers) {
+        const bool post_init = method == "__post_init__";
+        std::vector<ResolvedField> fields = ci.fields;
+        if (post_init) {
+            fields.clear();
+            for (const ResolvedField& f : natpy::sema::dataclass_fields(ci, lookup)) {
+                if (!f.init && !f.has_default) {
+                    fields.push_back(f);
+                }
+            }
+        }
+        auto bit = typed.functions.find(class_name + "." + method);
+        if (post_init && bit == typed.functions.end() && natpy::sema::dataclass_post_init(ci, lookup) == nullptr) {
+            for (const ResolvedField& f : fields) {
+                if (!empty_state_is_unsafe(f.type, interfaces)) {
+                    continue;
+                }
+                ok = false;
+                diagnostics.emplace_back(Severity::Error, Stage::Check,
+                                         "field '" + f.name + "' of dataclass '" + class_name +
+                                             "' has init=False and no default, so a '__post_init__' must assign it",
+                                         f.span);
+            }
+        }
         if (bit == typed.functions.end()) {
             continue;
         }
@@ -367,7 +412,16 @@ bool check_definite_field_init(const TypedModule& typed,
         // The fields whose empty state nothing may observe.
         std::set<std::string> own_field_names;
         std::vector<std::string> required;
-        for (const ResolvedField& f : ci.fields) {
+        // An inherited field is assigned where `super().__post_init__()` is called.
+        if (post_init && calls_super_post_init(body.body)) {
+            fields.erase(std::remove_if(fields.begin(), fields.end(),
+                                        [&](const ResolvedField& f) {
+                                            return std::none_of(ci.fields.begin(), ci.fields.end(),
+                                                                [&](const ResolvedField& g) { return g.name == f.name; });
+                                        }),
+                         fields.end());
+        }
+        for (const ResolvedField& f : fields) {
             own_field_names.insert(f.name);
             // A class-body value initializes the field before `__init__` runs (emit_header.cpp's trivial
             // constructor); a `default_factory` only runs in a synthesized dataclass `__init__`, never here.
@@ -384,7 +438,7 @@ bool check_definite_field_init(const TypedModule& typed,
 
         const ResolvedFunction* rf = nullptr;
         for (const ResolvedFunction& m : ci.methods) {
-            if (m.name == "__init__") {
+            if (m.name == method) {
                 rf = &m;
             }
         }
@@ -497,7 +551,7 @@ bool check_definite_field_init(const TypedModule& typed,
                 return;
             }
             ok = false;
-            std::string message = "field '" + field + "' of class '" + class_name + "' is read before '__init__' assigns it";
+            std::string message = "field '" + field + "' of class '" + class_name + "' is read before '" + method + "' assigns it";
             if (via != nullptr) {
                 message += ": '" + via->method + "' reads it";
             }
@@ -571,7 +625,7 @@ bool check_definite_field_init(const TypedModule& typed,
         for (const auto& [field_name, f] : findings) {
             ok = false;
             std::string message = "field '" + field_name + "' of class '" + class_name +
-                                  "' is not assigned on every path through '__init__' -- it has no default "
+                                  "' is not assigned on every path through '" + method + "' -- it has no default "
                                   "and its empty state is a sentinel no read may observe, so assign it on "
                                   "every path or give it a 'T | None' type";
             // The body Block node carries no AST of its own; fall back to

@@ -98,6 +98,10 @@ bool has_own_method(const natpy::sema::ClassInterface& ci, const std::string& na
 // of the mechanical field one. Else nullptr.
 const natpy::sema::ResolvedFunction* value_type_custom_init(const natpy::sema::ClassInterface& ci);
 
+// Whether a reference `ci` is built empty and its `__init__` run on it (`natpy_make_init`), rather than by the field
+// constructor of a dataclass (`natpy_make_ref`).
+bool constructs_through_init(const natpy::sema::ClassInterface& ci, const AnnotationContext& ctx);
+
 // `<Module>::<Enum>__natpy_<what>`, a free helper of an erased enum, qualified by the enum's own module: no `using`
 // alias names it.
 std::string erased_enum_helper(const natpy::sema::ClassInterface& eci, const char* what, const std::string& current_module);

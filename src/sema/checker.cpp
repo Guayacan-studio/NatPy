@@ -1784,6 +1784,7 @@ private:
         std::vector<ResolvedField> fields;
         collect_dataclass_fields(owner, fields, visited);
         for (const ResolvedField& f : fields) {
+            if (!f.init) continue;
             // collect_dataclass_fields returns each field's type as declared on the class body,
             // un-substituted (still the literal type-param `T` in `a: list[T]`); substituting it through
             // `tid`'s concrete args lets a bare `[]` argument see its element type instead of `list[object]`.
@@ -7230,6 +7231,7 @@ private:
         const std::string aug_use = op != nullptr ? "apply operator '" + python_symbol_for(op->kind()) + "' to" : "";
         if (target != nullptr) {
             TypedNode tn = type_expr(*target);
+            if (target->kind() == "Attribute") reject_unstorable_field(*target, tn);
             if (op != nullptr && target->kind() != "Subscript" && tn.type.has_value()) {
                 require_non_null_receiver(tn, aug_use, target->span());
             }
@@ -10729,6 +10731,7 @@ private:
             if (const AstNode* value = expr.child("value")) enum_class_positions_.insert(value);
             if (is_store) reject_value_type_self_store(expr);
             node.type = type_of_attribute(expr, node, is_store);
+            if (is_store) reject_unstorable_field(expr, node);
             if (!is_store) narrow_read(expr, node);
         } else if (k == "BinOp") {
             node.kind = TypedNodeKind::BinOp;
@@ -11084,7 +11087,8 @@ private:
             return;
         }
         if (self_type_stack_.empty() || !self_type_stack_.back().has_value() || function_stack_.empty() ||
-            function_stack_.back() == nullptr || function_stack_.back()->name == "__init__") {
+            function_stack_.back() == nullptr || function_stack_.back()->name == "__init__" ||
+            function_stack_.back()->name == "__post_init__") {
             return;
         }
         const ClassInterface* ci = find_class_interface(self_type_stack_.back()->id);
@@ -11095,6 +11099,53 @@ private:
                                       "' is a value, and its methods run on it read-only; return a new value "
                                       "instead (e.g. dataclasses.replace(self, ...))",
                                   target.span());
+    }
+
+    // Whether the value type `n` is stored where a field of it can be assigned: a variable, a field, an element of a
+    // `list` or `dict`. Anything else hands out a copy.
+    bool is_value_place(const TypedNode& n) {
+        if (n.kind == TypedNodeKind::Name) return true;
+        if (n.children.empty() || !n.children[0].type.has_value()) return false;
+        const ResolvedType& base = *n.children[0].type;
+        if (n.kind == TypedNodeKind::Attribute) {
+            const ClassInterface* ci = find_class_interface(base.id);
+            if (ci != nullptr && n.ast != nullptr &&
+                find_property_in_class_or_bases(*ci, n.ast->string_field("attr").value_or("")) != nullptr) {
+                return false;
+            }
+            return base.category != TypeCategory::Value || is_value_place(n.children[0]);
+        }
+        if (n.kind != TypedNodeKind::Subscript) return false;
+        if (base.is_native_cpp || is_native_cpp_module(base.id.module)) return true;
+        if (is_fixed_tuple_type(base)) return is_value_place(n.children[0]);
+        return (base.id.module.empty() || base.id.module == "builtins") && (base.id.name == "list" || base.id.name == "dict");
+    }
+
+    // `x.f = v` where nothing may assign `f`: a field of a frozen dataclass outside its own `__init__`
+    // (classes-inheritance.md §5), or of a value type's copy (value-vs-reference.md §2c).
+    void reject_unstorable_field(const AstNode& target, const TypedNode& typed) {
+        if (typed.children.empty() || !typed.children[0].type.has_value()) return;
+        const TypedNode& base = typed.children[0];
+        const ClassInterface* ci = find_class_interface(base.type->id);
+        if (ci == nullptr) return;
+        const std::string attr = target.string_field("attr").value_or("");
+        const auto [field, owner] = find_field_with_owner(*ci, attr);
+        if (field == nullptr) return;
+        const bool own_init = base.kind == TypedNodeKind::Name && !receiver_name_stack_.empty() && base.ast != nullptr &&
+                              get_id(*base.ast) == receiver_name_stack_.back() && !function_stack_.empty() &&
+                              function_stack_.back() != nullptr && function_stack_.back()->name == "__init__";
+        if (owner->dataclass.present && owner->dataclass.frozen && !own_init) {
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "cannot assign to field '" + attr + "': '" + owner->name +
+                                          "' is a frozen dataclass; build a changed copy with dataclasses.replace(...)",
+                                      target.span());
+        } else if (ci->is_value_type && !base.type->is_native_cpp && !is_value_place(base)) {
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "cannot assign to field '" + attr + "' of a copy: '" + ci->name +
+                                          "' is a @value_type, and this expression hands one out by value; assign it to a "
+                                          "variable first, or store a changed value back",
+                                      target.span());
+        }
     }
 
     std::optional<ResolvedType> type_of_constant(const AstNode& expr) {
@@ -15418,7 +15469,12 @@ private:
                                                       : natpy::ir::CalleeRef::Kind::TrivialCtor;
                 ref.key = owner.id.module + "::" + owner.name;
                 ref.exact = true;
-                node.annotations.callee = std::move(ref);
+                // The facts of `owner` cover the `__post_init__` it has, not a subclass's.
+                const ClassLookup lookup = [this](const TypeId& id) { return find_class_interface(id); };
+                if (dataclass_owner == nullptr ||
+                    dataclass_post_init(*ci, lookup) == dataclass_post_init(owner, lookup)) {
+                    node.annotations.callee = std::move(ref);
+                }
             }
             // A bare, un-annotated generic constructor call (`Box(5)`, `list(some_set)`) is a
             // call to a constructor generic in the class's own type parameters -- mypy's
@@ -16130,6 +16186,12 @@ private:
                 bool known = false;
                 for (const ResolvedField& f : fields) {
                     if (f.name == name) known = true;
+                    if (f.name == name && !f.init) {
+                        diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                                  "field '" + name + "' is declared with init=False, it cannot be "
+                                                  "specified with replace()",
+                                                  ka.span);
+                    }
                 }
                 if (ok && !known) {
                     diagnostics_.emplace_back(Severity::Error, Stage::Check,

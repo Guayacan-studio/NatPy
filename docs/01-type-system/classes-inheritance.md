@@ -563,7 +563,8 @@ class Point {
 };
 ```
 
-It is a compile-time error to modify a frozen dataclass's attribute.
+It is a compile-time error to modify a frozen dataclass's attribute, outside an `__init__` it writes itself (which
+CPython rejects at run time).
 
 ### 5a-i. `Final` fields (`x: Final[int]`)
 

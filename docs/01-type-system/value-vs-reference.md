@@ -128,8 +128,8 @@ CPython too:
   becomes `this->field = expr;`. Value-type fields stay **plain, non-`const`
   members** (frozen-ness is enforced by the absence of setters, not by
   `const`), so body assignment in the constructor is well-formed. The body
-  must assign every field that has no in-struct default; a lightweight
-  "field never assigned" check is not performed in v1.
+  must assign every field that has no in-struct default on every path, as a
+  reference class's does (classes-inheritance.md §4a).
 
 ```python
 from dataclasses import dataclass
@@ -202,6 +202,14 @@ value type (the descriptor round-trips the instance through
 subclass) — read the property on an instance. The stdlib `datetime`
 (`d.year`, `td.days`, `dt.microsecond`, ...) and `uuid` (`u.hex`, `u.urn`,
 `u.version`, `u.variant`) types use this.
+
+## 2c. Assigning a field
+
+A `@value_type` that is not `frozen` lets its fields be assigned, where the value lives: a variable (`p.x = 1`), a
+field of an object or of another value (`h.p.x += 1`), an element of a `list` or a value of a `dict` (`ps[0].x = 30`,
+which reaches the element in its container, `natpy_slot`, instead of a copy). Any other expression -- a call, a
+property, a class's own `__getitem__` -- hands out a copy, and assigning a field of it is a compile error. A copy is a
+value of its own: `p = ps[0]` followed by `p.x = 1` leaves `ps` alone, where CPython's `p` is the element.
 
 ## 3. Nullable value types — `std::optional<T>`
 

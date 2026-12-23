@@ -302,6 +302,7 @@ struct ResolvedField {
     bool has_default_factory = false;
     bool compare = true;
     bool repr = true;
+    bool init = true;  // false: the synthesized `__init__` takes no such parameter
     std::optional<bool> hash;
     // `x: Final[T]` (final-constants.md), carried through from
     // frontend::Field::is_final -- only ClassInterface::class_constants
@@ -665,6 +666,14 @@ std::string quoted_class_list(const std::set<std::string>& names);
 // original position and takes the new declaration.
 std::vector<ResolvedField> dataclass_fields(const ClassInterface& ci, const ClassLookup& find_class);
 
+// The `__post_init__` a synthesized dataclass `__init__` calls on an instance of `ci`: its own, else the nearest
+// ancestor's; nullptr when it has none.
+const ResolvedFunction* dataclass_post_init(const ClassInterface& ci, const ClassLookup& find_class);
+
+// Whether the synthesized dataclass `__init__` that constructs `ci` runs on the built object rather than as its C++
+// constructor (dataclasses.md §6a): it ends with a `__post_init__` call, or leaves an `init=False` field to one.
+bool dataclass_init_is_method(const ClassInterface& ci, const ClassLookup& find_class);
+
 // Whether the @value_type `ci`, instantiated with `args` (empty for a non-generic one), is a C++
 // standard-layout type: all of its fields are declared in one class of its @value_type hierarchy,
 // no field stores a fixed tuple of two or more slots inline (a `std::tuple` of several slots never is
@@ -687,7 +696,7 @@ std::optional<ParamPassing> aggregate_param_passing(const ResolvedType& type, bo
 
 // The parameters a call constructing `ci` binds against, found as CPython finds `__init__`:
 // the nearest class of `ci`'s chain declaring one, or the nearest dataclass (its synthesized
-// constructor takes its full dataclass_fields list, each defaulted field's default owned by
+// constructor takes its dataclass_fields list, less the `init=False` ones, each defaulted field's default owned by
 // `ci` -- ResolvedParam::dataclass_default_owner). nullopt when no class in the chain declares
 // either (`object()`'s empty constructor).
 std::optional<std::vector<ResolvedParam>> constructor_params(const ClassInterface& ci, const ClassLookup& find_class);

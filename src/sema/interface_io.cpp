@@ -82,7 +82,8 @@ namespace {
 //  34: no new field -- ResolvedParam::passing of a fixed tuple is `const T&` (value-vs-reference.md §4a), so an
 //      interface written before it describes other C++ signatures.
 //  35: ResolvedFunction::loop_safe (refcount-elision.md Phase 3g): a frozen region keeps a call of it.
-constexpr uint64_t kNtpiFormatVersion = 35;
+//  36: ResolvedField::init (`field(init=False)`): an importer's constructor call passes no such field.
+constexpr uint64_t kNtpiFormatVersion = 36;
 
 // A netstring-token writer: every atomic value is emitted as
 // "<byte-length>:<bytes>", so no delimiter character anywhere in a name,
@@ -584,6 +585,7 @@ void write_field(Writer& w, const ResolvedField& f) {
     w.boolean(f.has_default_factory);
     w.boolean(f.compare);
     w.boolean(f.repr);
+    w.boolean(f.init);
     w.boolean(f.hash.has_value());
     w.boolean(f.hash.value_or(false));
     w.str(f.default_cell);  // format 30+
@@ -602,6 +604,7 @@ ResolvedField read_field(Reader& r) {
     f.has_default_factory = r.boolean();
     f.compare = r.boolean();
     f.repr = r.boolean();
+    f.init = r.boolean();
     bool has_hash = r.boolean();
     bool hash = r.boolean();
     if (has_hash) f.hash = hash;

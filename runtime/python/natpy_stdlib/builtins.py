@@ -1835,6 +1835,11 @@ class list[T](_MutableSequence[T]):
         return _storage[safe_idx];
     }
 
+    // The element itself, for a store into a value type's field (value-vs-reference.md §2c).
+    public: T& natpy_slot(int64_t index) requires(!std::is_same_v<T, bool>) {
+        return _storage[NatPy::rt::natpy_normalize_and_check_index(index, _storage.size(), "list index out of range")];
+    }
+
     public: void setitem(int64_t index, const T& value) {
         size_t safe_idx = NatPy::rt::natpy_normalize_and_check_index(index, _storage.size(), "list assignment index out of range");
         _storage[safe_idx] = value;
@@ -2521,6 +2526,13 @@ class dict[K, V](_MutableMapping[K, V]):
     }
 
     public: V getitem(const K& key) const {
+        auto it = _storage.find(key);
+        if (it == _storage.end()) NatPy::rt::natpy_throw_key_error(key);
+        return it->second;
+    }
+
+    // The value itself, for a store into a value type's field (value-vs-reference.md §2c).
+    public: V& natpy_slot(const K& key) {
         auto it = _storage.find(key);
         if (it == _storage.end()) NatPy::rt::natpy_throw_key_error(key);
         return it->second;
