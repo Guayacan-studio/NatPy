@@ -2197,17 +2197,31 @@ std::string render_static_str_literal(const std::string& value) {
            std::to_string(utf8_codepoint_count(value)) + "}";
 }
 
+std::string render_shared_str_literal(const std::string& value, const std::string& str_type) {
+    // The text is part of the instantiation's mangled name.
+    constexpr size_t kMostNamed = 48;
+    if (value.size() <= kMostNamed) {
+        return "NatPy::rt::natpy_literal<" + str_type + ", " + render_string_literal(value) + ">()";
+    }
+    return "[]() -> const NatPy::rt::Ref<" + str_type + ">& { static const auto* const __s = new NatPy::rt::Ref<" +
+           str_type + ">(NatPy::rt::natpy_make_ref<" + str_type + ">(" + render_static_str_literal(value) +
+           ")); return *__s; }()";
+}
+
 std::string render_bytes_literal_expr(const std::string& raw, const std::string& bytes_type) {
-    std::string out = "[]() -> NatPy::rt::Ref<" + bytes_type + "> { auto __b = NatPy::rt::natpy_make_ref<" + bytes_type + ">(); ";
+    std::string out = "[]() -> const NatPy::rt::Ref<" + bytes_type + ">& { ";
     if (!raw.empty()) {
         out += "static const uint8_t __d[] = {";
         for (size_t i = 0; i < raw.size(); ++i) {
             if (i != 0) out += ", ";
             out += std::to_string(static_cast<unsigned>(static_cast<unsigned char>(raw[i])));
         }
-        out += "}; __b->natpy_assign_bytes(__d, " + std::to_string(raw.size()) + "); ";
+        out += "}; ";
     }
-    return out + "return __b; }()";
+    out += "static const auto* const __b = [] { auto* b = new NatPy::rt::Ref<" + bytes_type +
+           ">(NatPy::rt::natpy_make_ref<" + bytes_type + ">()); ";
+    if (!raw.empty()) out += "(*b)->natpy_assign_bytes(__d, " + std::to_string(raw.size()) + "); ";
+    return out + "return b; }(); return *__b; }()";
 }
 
 std::string render_int_literal(int64_t value) {

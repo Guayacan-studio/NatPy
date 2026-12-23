@@ -378,6 +378,25 @@ allocation failure terminates the process: noexcept inference treats
 allocation as fatal so its output does not depend on the backend
 ([noexcept-inference.md](../04-compiler-internals/noexcept-inference.md) §2).
 
+## 4a. Small blocks on `--no-gc`
+
+A refcounted program allocates and frees all the time: every `str`, box and node is a block of its own. The system's
+allocator takes a lock or a lookup for each, which used to be most of such a program's run time. On `--no-gc`, objects
+(`object`'s own `operator new`/`delete`) and the storage of `list`, `dict` and `set` therefore come from
+`natpy_rt/detail/small_alloc.h` when they are at most 256 bytes:
+
+- Sizes are rounded up to 16-byte classes. Each thread keeps a free list per class, so an allocation or a free is a
+  few instructions with no atomic operation.
+- A thread's list holds at most 512 blocks; past that, half go back to a pool shared under a mutex, where a thread with
+  an empty list finds them. A thread that ends returns all it holds. A block may be freed by any thread.
+- The pool carves its blocks out of 256 KiB chunks it never returns to the system: a program's small blocks cost its
+  peak, not its current use. Larger blocks go to the system's allocator.
+- The pool belongs to the `builtins` owner, so a block may cross images
+  ([shared-libraries.md §3](../04-compiler-internals/shared-libraries.md)); the per-thread lists exist once per image.
+- Under AddressSanitizer, ThreadSanitizer or MemorySanitizer everything goes to the system's allocator, which they watch.
+
+SGCL allocates its managed objects itself, from pages with per-thread pools.
+
 ## 5. Boxing value types to `object`
 
 Value types (`int`, `float`, `bool`, `@value_type` dataclasses) are flat C++
@@ -483,7 +502,7 @@ backend uses `sgcl::vector`/`sgcl::unordered_map` (and a small
 `unordered_set` equivalent) instead of `std::vector`/`std::unordered_map`/
 `std::unordered_set`. `--no-gc` keeps the `std::` containers, except that a
 list of handles is a `RefListStorage<T>` (`detail/ref_list_storage.h`), one
-untyped vector of pointer-sized slots.
+untyped vector of pointer-sized slots. Their memory comes from §4a's allocator.
 
 Note that it is expected only those containers be implemented using 
 backend-specific storage. The rest of the stdlib is based on and will reuse

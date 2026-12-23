@@ -714,7 +714,7 @@ std::string render_default_display_element(const AstNode& e, const ResolvedType&
             boxed_as = "double";
         } else if (v->is_string()) {
             std::string str_type = qualified_class_name(TypeId{"builtins", "str", {}}, current_module, &ctx);
-            return "NatPy::rt::natpy_make_ref<" + str_type + ">(" + render_static_str_literal(v->as_string()) + ")";
+            return render_shared_str_literal(v->as_string(), str_type);
         } else {
             return kUnsupportedDefaultDisplay;
         }
@@ -1256,7 +1256,7 @@ std::string render_default_value_expr(const ResolvedParam& p, const std::string&
     if (d->kind() == "Constant" && (p.passing == ParamPassing::Ref || p.passing == ParamPassing::NullableRef)) {
         const AstValue* v = d->get("value");
         if (v != nullptr && v->is_string()) {
-            return "NatPy::rt::natpy_make_ref<NatPy::builtins::str>(" + render_static_str_literal(v->as_string()) + ")";
+            return render_shared_str_literal(v->as_string(), "NatPy::builtins::str");
         }
     }
     // An enum-member default (`x: SomeEnum = SomeEnum.MEMBER`, or
@@ -1281,8 +1281,7 @@ std::string render_default_value_expr(const ResolvedParam& p, const std::string&
                             return render_int_literal(em.int_value.value_or(0));
                         }
                         std::string str_type = qualified_class_name(TypeId{"builtins", "str", {}}, current_module, ctx);
-                        return "NatPy::rt::natpy_make_ref<" + str_type + ">(" +
-                               render_static_str_literal(em.str_value.value_or("")) + ")";
+                        return render_shared_str_literal(em.str_value.value_or(""), str_type);
                     }
                     return render_int_literal(0);
                 }
@@ -2857,7 +2856,7 @@ void emit_erased_enum_helpers(std::ostringstream& out, const ClassInterface& ci,
     // The literal each member carries, as the erased underlying value.
     auto member_literal = [&](const ResolvedEnumMember& em) {
         if (is_int) return render_int_literal(em.int_value.value_or(0));
-        return "NatPy::rt::natpy_make_ref<" + str_cls + ">(" + render_static_str_literal(em.str_value.value_or("")) + ")";
+        return render_shared_str_literal(em.str_value.value_or(""), str_cls);
     };
 
     // A chain, not a switch: the underlying value is an ordinary int/str, and

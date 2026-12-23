@@ -227,6 +227,7 @@ for k, v in d.items():
 
 ```cpp
 // dict.items() is Iterator[tuple[K, V]] -> §1's general/abstract protocol path.
+// (A body that cannot change the dict reads its entries in place instead: refcount-elision.md, Phase 3h.)
 {
     auto&& __iter_src = d->items();
     auto& __it = __iter_src;
@@ -842,11 +843,49 @@ annotation, it is inferred from the comprehension's own result expression's
 type, the same rule a bare `list()`/`dict()`/`set()` call's element type would
 need were an initializer's type ever ambiguous.
 
-**Generator expressions.** `(expr for ...)` is built eagerly as a list, but the
+**Sources a clause changes.** A comprehension whose condition or element can change the list it iterates reads it live,
+as CPython does (`[ys.append(y) for y in ys if len(ys) < 6]` visits the new items); any other reads its items in place
+([refcount-elision.md](../04-compiler-internals/refcount-elision.md), Phase 3h).
+
+**Generator expressions.** Outside the calls of §4a, `(expr for ...)` is built eagerly as a list, but the
 program may use it only where an `Iterable[T]` is accepted: passing it (or a local
 bound to it) to a `list[T]`/`set[T]`/`dict[K, V]`/`tuple`/`str`/`bytes` slot is a
 compile error ("a generator expression ... is not assignable"), as it would be for
 a real generator.
+
+### 4a. Comprehensions consumed by a call
+
+A comprehension written as the argument of `any`, `all`, `sum`, `min`, `max` or `str.join` builds no list: the loops
+feed each element to the result (`emit_fused_comprehension`).
+
+```python
+# Python (NatPy source)
+total = sum(o.price * o.count for o in orders if o.open)
+```
+
+```cpp
+// C++ (emitted)
+int64_t total = [&] { int64_t __sum = 0;
+    {
+        auto&& __list_src = orders;
+        for (const NatPy::rt::Ref<Order>& o : *__list_src) {
+            if (o->open) {
+                __sum = NatPy::rt::natpy_iadd(__sum, NatPy::rt::natpy_imul(o->price, o->count));
+            }
+        }
+    }
+return __sum; }();
+```
+
+- `any` and `all` over a generator expression return at the deciding element, so the later ones are never evaluated.
+  Over a list display (`any([...])`) CPython evaluates them all first, and so does NatPy.
+- `sum` of `float`s is compensated like CPython's (`FloatSum`, `natpy_rt/fold.h`), fused or not.
+- `min` and `max` keep the first of equal elements and raise CPython's `ValueError` when there is none. With a `key`, a
+  `default` or `start` that is not a constant, or a list display of elements with a user `__lt__`, the call runs over
+  the list as before.
+- `sep.join(...)` appends to one buffer; an f-string element is added piece by piece, never built as a `str`.
+
+The callee must be the builtin itself, not a name that shadows it.
 
 ## 5. Function-scoped locals, the walrus, and `else:` clauses
 

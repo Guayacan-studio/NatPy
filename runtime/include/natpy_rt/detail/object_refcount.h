@@ -16,6 +16,7 @@
 
 #include "exception_fwd.h"
 #include "late_init.h"
+#include "small_alloc.h"
 #include "../type_id.h"
 
 namespace NatPy {
@@ -410,6 +411,14 @@ public:
     // The key function (shared-libraries.md I3): defined by the `builtins` owner, so this class's vtable and typeinfo
     // are strong in that image rather than a weak copy in every image.
     NATPY_RT_API virtual void __natpy_key_function__();
+
+    // Every heap object's memory. The size a `delete` passes is its complete class's (natpy_rt_destroy).
+    static void* operator new(size_t n) { return small_alloc::allocate(n); }
+    static void operator delete(void* p, size_t n) noexcept { small_alloc::deallocate(p, n); }
+    static void* operator new(size_t n, std::align_val_t a) { return ::operator new(n, a); }
+    static void operator delete(void* p, std::align_val_t a) noexcept { ::operator delete(p, a); }
+    static void* operator new(size_t, void* at) noexcept { return at; }
+    static void operator delete(void*, void*) noexcept {}
 
     // Disable copying and moving to enforce strict pointer-based lifecycles.
     object(const object&) = delete;

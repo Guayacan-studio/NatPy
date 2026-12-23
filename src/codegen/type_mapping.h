@@ -419,9 +419,11 @@ size_t utf8_codepoint_count(const std::string& value);
 // comparison overload as well.
 std::string render_static_str_literal(const std::string& value);
 
-// A `b"..."` literal as an expression building a fresh `bytes_type` (a fully qualified class name): the
-// payload is a function-static byte array copied once into the new object (`natpy_assign_bytes`).
-// `raw` holds one original byte (0-255) per char.
+// The `str` object a literal denotes, as a `const Ref<str_type>&` every evaluation shares (strings.md §7).
+std::string render_shared_str_literal(const std::string& value, const std::string& str_type);
+
+// A `b"..."` literal as a `const Ref<bytes_type>&` every evaluation shares: `bytes_type` is a fully qualified class
+// name, and `raw` holds one original byte (0-255) per char, which the first evaluation copies into the object.
 std::string render_bytes_literal_expr(const std::string& raw, const std::string& bytes_type);
 
 // Renders a double as a C++ literal that round-trips (always contains a '.'

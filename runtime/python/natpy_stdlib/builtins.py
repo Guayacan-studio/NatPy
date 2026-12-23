@@ -1344,6 +1344,7 @@ class str(_Sequence[str], _PathLike):
         if len(by) == 0:
             raise ValueError("empty separator")
         __emit_cpp__("""
+        result->natpy_reserve(NatPy::rt::text::pieces_hint(this->bytes(), by->bytes(), maxsplit));
         NatPy::rt::text::split_on(this->bytes(), by->bytes(), maxsplit, [&](std::string_view piece) {
             result->append(this->natpy_piece(piece));
         });
@@ -1946,7 +1947,7 @@ class list[T](_MutableSequence[T]):
 
     @__noexcept__
     def append(self, item: T) -> None:
-        __emit_cpp__("this->_storage.push_back(item);")
+        __emit_cpp__("NatPy::rt::natpy_append_item(this->_storage, std::move(item));")
 
     def __repr__(self) -> str:
         parts: list[str] = ["["]
@@ -2587,12 +2588,10 @@ class dict[K, V](_MutableMapping[K, V]):
             yield key
 
     def values(self) -> _Iterator[V]:
-        for key in self:
-            yield self[key]
+        return __emit_cpp__[_Iterator[V]]("NatPy::rt::natpy_make_ref<_dict_values<K, V>>(NatPy::rt::natpy_self_ref(this))")
 
     def items(self) -> _Iterator[tuple[K, V]]:
-        for key in self:
-            yield key, self[key]
+        return __emit_cpp__[_Iterator[tuple[K, V]]]("NatPy::rt::natpy_make_ref<_dict_items<K, V>>(NatPy::rt::natpy_self_ref(this))")
 
     # --- _Mapping[K, V]/_Collection[K]/_Iterable[K]/_Container[K]/_Sized
     # abstract-method conformance -- same "thin delegate to the hardcoded
@@ -2722,29 +2721,53 @@ class dict[K, V](_MutableMapping[K, V]):
 
 class _dict_iterator[K, V](_Iterator[K]):
 
-    __emit_cpp__("protected: NatPy::rt::Ref<dict<K, V>> _source;")
-    __emit_cpp__("protected: typename NatPy::rt::MapStorage<K, V>::iterator _it;")
-    __emit_cpp__("protected: bool _started = false;")
-
-    __emit_cpp__("public: explicit _dict_iterator(NatPy::rt::Ref<dict<K, V>> source) : _source(std::move(source)), _it(_source->begin()) {}")
+    __emit_cpp__("protected: NatPy::rt::DictCursor<dict<K, V>> _at;")
+    __emit_cpp__("public: explicit _dict_iterator(NatPy::rt::Ref<dict<K, V>> source) : _at(std::move(source)) {}")
 
     def __iter__(self) -> _Iterator[K]:
         return self
 
     def __next__(self) -> bool:
         """This method is a deviation from the standard Python iterator protocol."""
-        __emit_cpp__("""
-        if (this->_started) {
-            if (this->_it != this->_source->end()) ++this->_it;
-        } else {
-            this->_started = true;
-        }
-        return this->_it != this->_source->end();
-        """)
+        return __emit_cpp__[bool]("this->_at.advance()")
 
     def __value__(self) -> K:
         """This method is a deviation from the standard Python iterator protocol."""
-        return __emit_cpp__[K]("this->_it->first")
+        return __emit_cpp__[K]("this->_at.entry().first")
+
+
+class _dict_values[K, V](_Iterator[V]):
+
+    __emit_cpp__("protected: NatPy::rt::DictCursor<dict<K, V>> _at;")
+    __emit_cpp__("public: explicit _dict_values(NatPy::rt::Ref<dict<K, V>> source) : _at(std::move(source)) {}")
+
+    def __iter__(self) -> _Iterator[V]:
+        return self
+
+    def __next__(self) -> bool:
+        """This method is a deviation from the standard Python iterator protocol."""
+        return __emit_cpp__[bool]("this->_at.advance()")
+
+    def __value__(self) -> V:
+        """This method is a deviation from the standard Python iterator protocol."""
+        return __emit_cpp__[V]("this->_at.entry().second")
+
+
+class _dict_items[K, V](_Iterator[tuple[K, V]]):
+
+    __emit_cpp__("protected: NatPy::rt::DictCursor<dict<K, V>> _at;")
+    __emit_cpp__("public: explicit _dict_items(NatPy::rt::Ref<dict<K, V>> source) : _at(std::move(source)) {}")
+
+    def __iter__(self) -> _Iterator[tuple[K, V]]:
+        return self
+
+    def __next__(self) -> bool:
+        """This method is a deviation from the standard Python iterator protocol."""
+        return __emit_cpp__[bool]("this->_at.advance()")
+
+    def __value__(self) -> tuple[K, V]:
+        """This method is a deviation from the standard Python iterator protocol."""
+        return __emit_cpp__[tuple[K, V]]("std::tuple<K, V>(this->_at.entry().first, this->_at.entry().second)")
 
 
 # --- _OrderedDict -------------------------------------------------------
@@ -5156,24 +5179,11 @@ def filter[T](fn: Callable[[T], bool], items: _Iterable[T]) -> _Iterable[T]:
 
 
 def sum[T: (int, float)](items: _Iterable[T], start: T = 0) -> T:
-    # A float sum is compensated like CPython's (Neumaier, bltinmodule.c's cs_add/cs_to_double), so
-    # `sum([0.1] * 10) == 1.0` there and here.
     if __emit_cpp__[bool]("std::is_same_v<T, double>"):
-        hi: float = __emit_cpp__[float]("static_cast<double>(start)")
-        lo: float = 0.0
+        __emit_cpp__("NatPy::rt::FloatSum total(static_cast<double>(start));")
         for x in items:
-            xf: float = __emit_cpp__[float]("static_cast<double>(x)")
-            t: float = hi + xf
-            if abs(hi) >= abs(xf):
-                lo += (hi - t) + xf
-            else:
-                lo += (xf - t) + hi
-            hi = t
-        # Adding a NaN/infinite compensation would turn an overflowed sum into NaN; `lo - lo` is 0 only
-        # when `lo` is finite.
-        if lo != 0.0 and lo - lo == 0.0:
-            hi += lo
-        return __emit_cpp__[T]("static_cast<T>(hi)")
+            __emit_cpp__("total.add(static_cast<double>(x));")
+        return __emit_cpp__[T]("static_cast<T>(total.value())")
     total: T = start
     for x in items:
         total = total + x
@@ -5184,7 +5194,7 @@ def min[T: _SupportsLessThan, U: _SupportsLessThan = int](items: _Iterable[T], k
     it: _Iterator[T] = items.__iter__()
     if not it.__next__():
         if default is None:
-            raise ValueError("min() arg is an empty sequence")
+            raise ValueError("min() iterable argument is empty")
         return default
 
     best: T = it.__value__()
@@ -5218,7 +5228,7 @@ def max[T: _SupportsLessThan, U: _SupportsLessThan = int](items: _Iterable[T], k
     it: _Iterator[T] = items.__iter__()
     if not it.__next__():
         if default is None:
-            raise ValueError("max() arg is an empty sequence")
+            raise ValueError("max() iterable argument is empty")
         return default
 
     best: T = it.__value__()

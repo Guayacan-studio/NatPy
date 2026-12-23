@@ -130,6 +130,9 @@ relocated bytewise, whose growth and gap handling the runtime owner compiles onc
 forwarding and a destroy thunk remain, where `std::vector<Ref<X>>` compiled its whole machinery for every `X` in every
 translation unit that touched a list of `X`. Iterators are `T*`, so the stdlib's `std::` algorithm calls are unchanged.
 
+`append` grows a full list from 4 items by doubling (`natpy_append_item`) on both backends: most lists are short, and
+each growth step costs an allocation and a move of every item. `str.split(sep)` makes room for its pieces first.
+
 Both `list[T]` storages are contiguous, so `list` has a `buffer_info() -> tuple[int, int]` method, following
 `array.array.buffer_info`: `(address of the first element, element count)`. CPython's `list` has no such method;
 it is a deviation, like the one for `bytes`/`bytearray` (§8). Native code (`__emit_cpp__`, an `extern "C"` kernel)

@@ -895,6 +895,14 @@ struct TypedAnnotations {
     // yield): the storage's begin and length are read once before the loop instead of on every
     // iteration, and each element is read without the index normalization and bounds check.
     bool list_loop_frozen = false;
+    // The same for a `for` over a `dict`, its `keys()`, `values()` or `items()`: the entries are read in place, in
+    // the dict's own storage, instead of through an iterator object.
+    bool dict_loop_frozen = false;
+    // On a comprehension: bit `i` says nothing its `i`-th `for` clause runs -- its conditions, the later clauses, the
+    // element -- can change a container (refcount-elision.md Phase 3h), so its items are read in place too.
+    uint32_t frozen_clauses = 0;
+    // Those of `frozen_clauses` that iterate a local or a chain of its plain fields: nothing needs to pin what they read.
+    uint32_t unpinned_clauses = 0;
     // On such an `X = <cursor>` assignment: write the raw shadow instead of `X`.
     bool deferred_borrow_store = false;
     // Refcount elision, frozen region (refcount-elision.md Phase 3c). On a `for` whose body provably

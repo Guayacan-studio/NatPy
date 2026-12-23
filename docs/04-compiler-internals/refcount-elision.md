@@ -215,6 +215,18 @@ module is the stdlib's own (`ResolvedInterface::from_stdlib`, set when the drive
 a project's `math.py` shadows the stdlib's under the same name ([module-resolution.md](../05-stdlib/module-resolution.md)),
 and its `sqrt` may append to the very list the loop reads.
 
+**Filling another container.** This scan answers for the one list the loop reads, so a body may also append to a list
+that is another one, store into a `dict` (an inert key, values whose release runs nothing) or add an inert value to a
+`set`. A list is another one when its element type is a different builtin type, or when it is a local that no other name
+can reach: bound once, to a display, a comprehension or a `list()`/`dict()` call, and used only as the receiver of a method call (no dunder: `__iadd__` returns the list itself), subscripted, iterated,
+compared, returned, or passed to a builtin that only reads it (`FreshBindings::unaliased`). `out.append(f(x))` and
+`counts[k] = counts.get(k, 0) + 1` keep their loops frozen; two names of one list do not. Regions (Phase 3c), whose
+hoists cover several lists, accept none of this.
+
+A frozen loop's target that is no cursor but is bound nowhere else is a `const auto&` to the element, when it holds a
+handle or a tuple of handles and numbers: copying it is left to the uses that keep it. A `@value_type` element is
+copied, since the body may store to the copy's fields.
+
 **Releases are judged strictly**, as in Phase 3c: by `release_safe` of the value a store *drops*, never by
 `has_observable_dtor` of a static type. Under `--no-gc` the drop runs the old value's `__del__` on the spot, and
 that value's dynamic class may be any subclass of the declared one, declared in a module this compilation never
@@ -545,6 +557,23 @@ keeps the hoisted, guarded read.
 This is stricter than an empty `StoreSummary` (store-effects.md): a function that stores no field may still append
 to a module-level list, which would leave the region's hoisted storage dangling.
 
+### Phase 3h — comprehensions and dict loops
+
+The same scan (`LoopBodyScan`) judges two more loops:
+
+- **A comprehension's clauses** (`freeze_comprehensions`, `TypedAnnotations::frozen_clauses`, one bit per `for`
+  clause). Clause `i` is frozen when its conditions, the later clauses and the element cannot change any container. A
+  nested comprehension over builtin containers, and `any`/`all`/`sum`/`min`/`max` over one of inert elements, are
+  scanned too; a set's items and a dict's keys must be inert, and a dict's values safe to release. A frozen clause reads
+  its items in place (`for (const Ref<Box>& b : *__list_src)`), a `dict` or its `keys()`/`values()`/`items()` straight
+  from the entries, and a local or a chain of its plain fields without a pin (`unpinned_clauses`; a property may
+return a temporary, which the loop owns). Any other clause over a list reads it live, by index, as a
+  `for` statement does. A fused consumer (control-flow.md §4a) whose test or comparison may run user code reads every
+  clause live.
+- **A `for` over a `dict`** or one of those views (`freeze_dict_loops`, `TypedAnnotations::dict_loop_frozen`): with a
+  body that can change no container but another one, it iterates the entries themselves, with no iterator object and no
+  `tuple` per item. A target bound nowhere else is a reference to the key or the value.
+
 ### Allocations
 
 Three shapes allocate a list only to consume it at once; S6b builds them without it:
@@ -613,6 +642,9 @@ temporary array per row that a buffer kept between frames would replace.
   `tests/multi/builtin_names_imported_alias/` imports functions as `len`, `range` and `list` and
   `tests/cases/builtin_names_rebound.py` defines its own `len`: the loops and lists they bound keep the checked
   lowering. `tests/multi/project_math_shadows_stdlib/` is a loop over a project `math.sqrt` that grows the list.
+- `tests/cases/comprehension_live_sources.py` and `tests/cases/loops_filling_containers.py` (Phases 3b and 3h):
+  clauses and bodies that change what they iterate, through a field, an alias, a dunder or a walrus, next to the
+  shapes read in place.
 - Behavior fixtures (`tests/cases/`, dual-backend + CPython oracle): a
   `__del__`-ordering fixture under `--no-gc` is the primary soundness
   tripwire; plus aliasing, thread-escape, loops with `break`/`continue`,

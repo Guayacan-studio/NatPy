@@ -419,10 +419,11 @@ NatPy::rt::StaticStr{"caf\303\251", 5, 4}
 - **Where an owning `Ref<str>` is required**, `str(StaticStr)` copies the
   bytes but takes the codepoint count straight from the descriptor,
   skipping the O(n) decode walk `str(std::string)` would otherwise pay.
-  Inside a loop body, this construction is further hoisted into a
-  magic-static IIFE (`render_str_literal`, `loop_depth_ > 0`) so the same
-  source-position literal allocates once, on first reach, rather than once
-  per iteration; outside a loop it's an ordinary one-shot `natpy_make_ref<str>(...)`.
+  Every evaluation of a literal yields the one object built the first time, as
+  in CPython: `natpy_literal<str, "paid">()` returns it from a function-local
+  static that nothing destroys (equal literals of an image share it). A literal
+  longer than 48 bytes is held by a static of its own at the place it is written.
+  `bytes` literals are shared the same way.
 
 **Escaping rule**, normative: every byte `< 0x20`, `0x7f`, or `>= 0x80` (when
 narrow-string escaping applies, which it always does for `str` literals) is

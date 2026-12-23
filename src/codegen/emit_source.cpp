@@ -521,10 +521,6 @@ public:
     }
 
     // Nesting depth of `for`/`while` loop bodies currently being emitted.
-    // emit_constant() consults this to decide whether a `str` literal needs
-    // per-call-site hoisting (see loop_depth_guard / str literal branch
-    // below) -- outside a loop a literal is only ever constructed once at
-    // that source position anyway, so no hoisting is needed there.
     int loop_depth_ = 0;
     // > 0 while emitting a region whose suspended yields must run finally/bare-except code on generator close
     // (runtime generator.h ProtectedYield).
@@ -2320,7 +2316,7 @@ public:
     // render_kwarg_collection emits, so it hashes/equates against the keys
     // the boxed collections actually carry.
     std::string key_literal(const std::string& name) {
-        return "NatPy::rt::natpy_make_ref<" + render_imported_name("builtins", "str") + ">(" + render_static_str_literal(name) + ")";
+        return render_shared_str_literal(name, render_imported_name("builtins", "str"));
     }
 
     // Decodes one `NullableRef<object>` boxed collection element back to the
@@ -2780,8 +2776,7 @@ public:
         } else {  // __name__ / __qualname__
             value = rf.name;
         }
-        return "NatPy::rt::natpy_make_ref<" + render_imported_name("builtins", "str") + ">(" +
-               render_static_str_literal(value) + ")";
+        return render_shared_str_literal(value, render_imported_name("builtins", "str"));
     }
 
     std::string free_function_docstring(const std::string& name) {
@@ -5223,7 +5218,11 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 return;
             }
             std::string cpp_type = t.has_value() ? cpp_storage_type(*t, own_.dotted_name, &ctx_) : "auto";
-            out << ind(indent) << cpp_type << " " << cpp_safe_identifier(name) << " = " << value_text << ";\n";
+            // Nothing assigns a comprehension's own names: a slot of its item is referred to where it is.
+            const bool slot = value_text.starts_with("std::get<") && value_text.find(">(__item") != std::string::npos &&
+                              t.has_value() && cheaper_by_reference(*t);
+            out << ind(indent) << (slot ? "const " : "") << cpp_type << (slot ? "& " : " ") << cpp_safe_identifier(name)
+                << " = " << value_text << ";\n";
             mark_declared(name);
             return;
         }
@@ -6335,19 +6334,98 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return false;
     }
 
+    static bool name_bound_in(const std::vector<AstValue>& stmts, const std::string& id) {
+        return std::any_of(stmts.begin(), stmts.end(),
+                           [&](const AstValue& v) { return v.is_node() && name_rebound_in(v.as_node(), id); });
+    }
+
+    // A handle, or a tuple of handles and numbers: a loop refers to one where it is, `const`, instead of copying it. Never
+    // a `@value_type`, whose fields the loop may store to and whose methods are not `const`.
+    bool cheaper_by_reference(const ResolvedType& t) const {
+        if (t.is_type_param || t.is_generator || t.is_native_cpp) return false;
+        const std::string cpp = cpp_storage_type(t, own_.dotted_name, &ctx_);
+        if (cpp.starts_with("NatPy::rt::Ref<") || cpp.starts_with("NatPy::rt::NullableRef<")) return true;
+        return cpp.starts_with("std::tuple<") && std::all_of(t.id.args.begin(), t.id.args.end(), [&](const TypeId& a) {
+                   if (a.is_type_param) return false;
+                   const ResolvedType slot = classify_nested_type_id(a, ctx_);
+                   const std::string text = cpp_storage_type(slot, own_.dotted_name, &ctx_);
+                   return text == "int64_t" || text == "double" || text == "bool" || cheaper_by_reference(slot);
+               });
+    }
+
+    bool in_place_element(const std::optional<ResolvedType>& list) const {
+        return list.has_value() && list->id.args.size() == 1 && !list->id.args[0].is_type_param &&
+               cheaper_by_reference(classify_nested_type_id(list->id.args[0], ctx_));
+    }
+
     // The declaration prefix that holds an iterated expression for the whole loop. A local the loop
     // never rebinds is referenced in place; anything else (`f()[0]`, `obj.items`, a call) is owned by
     // the loop (`auto` is the prvalue itself, or a copy of the handle): an `auto&&` bound to an xvalue
     // (`std::get<N>(<temporary tuple>)`) or to a member of a temporary dangles once the temporary dies,
     // and one bound to a field would not pin the iterated object against a rebinding in the body.
-    // `loop` is the statement whose body must not rebind the name; nullptr for a comprehension.
+    // `loop` is the statement or comprehension that must not rebind the name.
     std::string loop_source_decl(const TypedNode& iter_node, const AstNode* loop, const char* var) {
         bool in_place = false;
         if (iter_node.kind == TypedNodeKind::Name && iter_node.ast != nullptr) {
             const std::string id = iter_node.ast->string_field("id").value_or("");
-            in_place = is_declared(id) && (loop == nullptr || !name_rebound_in(*loop, id));
+            in_place = is_declared(id) && !name_rebound_in(*loop, id);
         }
         return std::string(in_place ? "auto&& " : "auto ") + var + " = ";
+    }
+
+    // The `dict` a loop over `iter_node` reads the entries of: the iterated expression itself, or the receiver of
+    // its `keys()`, `values()` or `items()`.
+    static const TypedNode& dict_loop_source(const TypedNode& iter_node) {
+        return iter_node.kind == TypedNodeKind::Call && !iter_node.children.empty() ? iter_node.children[0] : iter_node;
+    }
+
+    static bool is_plain_dict(const std::optional<ResolvedType>& t) {
+        return t.has_value() && !t->nullable && !t->is_generator && !t->is_type_param && is_builtins_module(t->id.module) &&
+               t->id.name == "dict" && t->id.args.size() == 2;
+    }
+
+    // Binds the target of a loop that reads a dict's entries in place: `entry` is the current one, in the dict's own
+    // storage, which nothing the loop runs can change. A name nothing else binds refers to the key or value there.
+    void emit_dict_entry_bind(std::ostream& out, int indent, const TypedNode& iter_node, const AstNode& target_ast,
+                              const TypedNode& target_typed, const std::string& entry,
+                              const std::vector<AstValue>* body) {
+        const bool fresh_names = body == nullptr;  // a comprehension's
+        const ResolvedType& d = *dict_loop_source(iter_node).type;
+        const std::string key_t = cpp_storage_type(classify_nested_type_id(d.id.args[0], ctx_), own_.dotted_name, &ctx_);
+        const std::string value_t = cpp_storage_type(classify_nested_type_id(d.id.args[1], ctx_), own_.dotted_name, &ctx_);
+        auto bind = [&](const AstNode& t, const TypedNode& typed, const std::string& text, const std::string& cpp_type) {
+            const std::string name = t.kind() == "Name" ? t.string_field("id").value_or("") : "";
+            const bool same_type = typed.type.has_value() && !typed.annotations.unpacked_from.has_value() &&
+                                   cpp_storage_type(*typed.type, own_.dotted_name, &ctx_) == cpp_type &&
+                                   cheaper_by_reference(*typed.type);
+            if (name.empty() || typed.annotations.discarded_target || !same_type ||
+                (!fresh_names && (is_declared(name) || name_bound_in(*body, name)))) {
+                emit_target_bind(out, indent, t, typed, text, fresh_names);
+                return;
+            }
+            out << ind(indent) << "const " << cpp_type << "& " << cpp_safe_identifier(name) << " = " << text << ";\n";
+            mark_declared(name);
+        };
+        const AstNode* func = iter_node.kind == TypedNodeKind::Call && iter_node.ast != nullptr ? iter_node.ast->child("func")
+                                                                                                : nullptr;
+        const std::string view = func != nullptr ? func->string_field("attr").value_or("") : "keys";
+        if (view != "items") {
+            const bool keys = view == "keys";
+            bind(target_ast, target_typed, entry + (keys ? ".first" : ".second"), keys ? key_t : value_t);
+            return;
+        }
+        const std::vector<AstValue>& elts = target_ast.list("elts");
+        const bool pair = target_ast.kind() == "Tuple" && elts.size() == 2 && target_typed.children.size() == 2 &&
+                          !target_typed.annotations.unpacked_from.has_value() && elts[0].is_node() && elts[1].is_node() &&
+                          elts[0].as_node().kind() != "Starred" && elts[1].as_node().kind() != "Starred";
+        if (!pair) {
+            emit_target_bind(out, indent, target_ast, target_typed,
+                             "std::tuple<" + key_t + ", " + value_t + ">(" + entry + ".first, " + entry + ".second)",
+                             fresh_names);
+            return;
+        }
+        bind(elts[0].as_node(), target_typed.children[0], entry + ".first", key_t);
+        bind(elts[1].as_node(), target_typed.children[1], entry + ".second", value_t);
     }
 
     void emit_for(std::ostream& out, const TypedNode& node, int indent) {
@@ -6620,6 +6698,22 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         const TypedNode& body_block = node.children[2];
         if (emit_for_range(out, node, indent)) return;
         if (emit_for_enum_class(out, node, indent)) return;
+        if (node.annotations.dict_loop_frozen && is_plain_dict(dict_loop_source(iter_node).type)) {
+            const TypedNode& source = dict_loop_source(iter_node);
+            const std::string entry = fresh_temp_name("__entry");
+            out << ind(indent) << "{\n";
+            out << ind(indent + 1) << loop_source_decl(source, node.ast, "__dict_src") << emit_expr(source) << ";\n";
+            out << ind(indent + 1) << "for (const auto& " << entry << " : *__dict_src) {\n";
+            push_scope();
+            if (const AstNode* target = node.ast->child("target")) {
+                emit_dict_entry_bind(out, indent + 2, iter_node, *target, node.children[1], entry, &node.ast->list("body"));
+            }
+            emit_block_stmts(out, body_block, indent + 2);
+            pop_scope();
+            out << ind(indent + 1) << "}\n";
+            out << ind(indent) << "}\n";
+            return;
+        }
         // Generator-method-on-a-temporary-receiver lifetime fix (see
         // forced_call_receiver_text_'s declaration comment): a `for x in
         // <receiver-expr>.some_generator_method():` whose receiver is
@@ -6780,6 +6874,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             if (loop_cursor) {
                 // Only a frozen loop has a cursor (insert_loop_cursors).
                 out << ind(indent + 1) << cursor_pointee << "* " << tname_cpp << " = __lb[__li].operator->();\n";
+            } else if (frozen && fresh_target && in_place_element(iter_node.type) &&
+                       !name_bound_in(node.ast->list("body"), tname)) {
+                out << ind(indent + 1) << "const auto& " << tname_cpp << " = __lb[__li];\n";
             } else {
                 out << ind(indent + 1) << loop_var_binding(tname, tname_cpp, elem_cpp_type) << " = "
                     << (frozen ? std::string("__lb[__li]") : source + "->getitem(static_cast<int64_t>(__li))") << ";\n";
@@ -8686,28 +8783,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return "0";
     }
 
-    // A `str` literal `Constant` used as a first-class value, which needs a
-    // genuine owning `Ref<str>` (assigned to a variable, passed where `str`
-    // is expected, returned, ...) -- as opposed to a literal comparison
-    // operand, which needs no `str` at all (see str_literal_view_text).
-    // `str(StaticStr)` (natpy_stdlib/builtins.py) still heap-allocates the
-    // `str` object itself -- the win from `StaticStr` here is skipping the
-    // O(n) codepoint-count decode walk that `str(std::string)` pays,
-    // not skipping the allocation. Outside a loop body this is just the
-    // ordinary one-shot `natpy_make_ref<str>(...)`; inside one (loop_depth_ > 0,
-    // maintained by emit_for/the While case via LoopDepthGuard) the same
-    // literal would otherwise be reallocated on every iteration, so it's
-    // wrapped in a magic-static IIFE instead -- the C++ standard guarantees
-    // thread-safe, exactly-once initialization of a function-local static,
-    // so this call site allocates its `str` once (on first reach) and every
-    // later evaluation of this exact source position just returns the
-    // already-constructed object.
     std::string render_str_literal(const std::string& value) {
-        std::string str_type = render_imported_name("builtins", "str");
-        std::string ctor = "NatPy::rt::natpy_make_ref<" + str_type + ">(" + render_static_str_literal(value) + ")";
-        if (loop_depth_ <= 0) return ctor;
-        return "[]() -> const NatPy::rt::Ref<" + str_type + ">& { static const NatPy::rt::Ref<" + str_type +
-               "> __lit = " + ctor + "; return __lit; }()";
+        return render_shared_str_literal(value, render_imported_name("builtins", "str"));
     }
 
     // `b"..."` literal (collections.md §8): the raw bytes come through as a latin-1 round-tripped
@@ -9444,8 +9521,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             if (eci.enum_kind == natpy::sema::EnumKind::IntEnum) {
                 return render_int_literal(em.int_value.value_or(0));
             }
-            return "NatPy::rt::natpy_make_ref<" + render_imported_name("builtins", "str") + ">(" +
-                   render_static_str_literal(em.str_value.value_or("")) + ")";
+            return render_shared_str_literal(em.str_value.value_or(""), render_imported_name("builtins", "str"));
         }
         return "0";
     }
@@ -11708,7 +11784,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 value_expr = it->second->ast != nullptr && is_none_literal(*it->second->ast) ? val_type + "{}"
                                                                                                : emit_expr(*it->second);
             }
-            elems += "{NatPy::rt::natpy_make_ref<" + render_imported_name("builtins", "str") + ">(" + render_static_str_literal(kw_name) + "), " + value_expr + "}";
+            elems += "{" + render_str_literal(kw_name) + ", " + value_expr + "}";
         }
         // See render_vararg_collection: explicit std::initializer_list<...>
         // avoids the brace-deduction failure through natpy_make_ref's forwarding
@@ -13408,6 +13484,7 @@ private:
         if (node.annotations.stdlib_intrinsic_call.has_value()) {
             return emit_stdlib_intrinsic_call(node, by_ast, expected_annotation);
         }
+        if (std::optional<std::string> fused = emit_fused_comprehension(node, by_ast)) return *fused;
 
         bool has_receiver = node.annotations.call_binding.has_value() && node.annotations.call_binding->has_receiver;
         std::string receiver_text;
@@ -15878,22 +15955,47 @@ private:
     // `mark_declared` in this emitter's own scope stack.
     // `reserve_into`, when set, names the list the innermost statement appends exactly one item to per iteration of a
     // lone generator: a range or a sized container then makes room for its items first (natpy_reserve_items).
+    // `may_freeze` is false when the innermost statement itself may run user code, which the clauses' own analysis
+    // (TypedAnnotations::frozen_clauses) does not see.
     void emit_comprehension_loops(std::ostream& out, const TypedNode& node, const std::vector<AstValue>& generators,
                                     size_t gen_idx, size_t& child_idx, int indent,
                                     const std::function<void(std::ostream&, int)>& emit_innermost,
-                                    const char* reserve_into = nullptr) {
+                                    const char* reserve_into = nullptr, bool may_freeze = true) {
         if (gen_idx >= generators.size()) {
             emit_innermost(out, indent);
             return;
         }
         if (!generators[gen_idx].is_node()) {
-            emit_comprehension_loops(out, node, generators, gen_idx + 1, child_idx, indent, emit_innermost);
+            emit_comprehension_loops(out, node, generators, gen_idx + 1, child_idx, indent, emit_innermost, nullptr,
+                                     may_freeze);
             return;
         }
         const AstNode& gen = generators[gen_idx].as_node();
         const TypedNode& iter_typed = node.children[child_idx++];
         const TypedNode& target_typed = node.children[child_idx++];
-        std::string iter_text = emit_expr(iter_typed);
+        const bool frozen = may_freeze && gen_idx < 32 && ((node.annotations.frozen_clauses >> gen_idx) & 1) != 0;
+        // Nothing can release what a frozen clause iterates: a field is read where it is.
+        auto source_decl = [&](const TypedNode& source, const char* var) {
+            const bool unpinned = frozen && ((node.annotations.unpinned_clauses >> gen_idx) & 1) != 0;
+            const AstNode* base = unpinned ? source.ast : nullptr;
+            while (base != nullptr && base->kind() == "Attribute") base = base->child("value");
+            const std::string root =
+                base != nullptr && base->kind() == "Name" ? base->string_field("id").value_or("") : "";
+            return !root.empty() && (is_declared(root) || root == receiver_name_)
+                       ? std::string("auto&& ") + var + " = "
+                       : loop_source_decl(source, node.ast, var);
+        };
+        const AstNode* iter_func = iter_typed.kind == TypedNodeKind::Call && iter_typed.ast != nullptr
+                                       ? iter_typed.ast->child("func")
+                                       : nullptr;
+        const std::string iter_attr = iter_func != nullptr && iter_func->kind() == "Attribute"
+                                          ? iter_func->string_field("attr").value_or("")
+                                          : "";
+        const bool dict_view = iter_attr == "items" || iter_attr == "keys" || iter_attr == "values";
+        const bool dict_in_place = frozen && gen.child("target") != nullptr &&
+                                   (dict_view ? is_plain_dict(dict_loop_source(iter_typed).type)
+                                              : iter_typed.kind != TypedNodeKind::Call && is_plain_dict(iter_typed.type));
+        std::string iter_text = dict_in_place ? emit_expr(dict_loop_source(iter_typed)) : emit_expr(iter_typed);
         std::string elem_cpp_type = "auto";
         bool iter_is_list = iter_typed.type.has_value() && is_builtins_module(iter_typed.type->id.module) &&
                              iter_typed.type->id.name == "list" && !iter_typed.type->id.args.empty();
@@ -15947,8 +16049,10 @@ private:
         // generator-ADL, general protocol-dispatch) don't triplicate it.
         auto emit_body = [&](std::ostream& o, int body_indent) {
             push_scope();
-            mark_declared(tname);
-            if (!target_is_name && target_ast != nullptr) {
+            if (!dict_in_place) mark_declared(tname);
+            if (dict_in_place) {
+                emit_dict_entry_bind(o, body_indent, iter_typed, *target_ast, target_typed, "__entry", nullptr);
+            } else if (!target_is_name && target_ast != nullptr) {
                 emit_target_bind(o, body_indent, *target_ast, target_typed, tname, /*fresh_names=*/true);
             }
             size_t num_ifs = gen.list("ifs").size();
@@ -15958,13 +16062,28 @@ private:
                 o << ind(cur_indent) << "if (" << emit_condition(cond) << ") {\n";
                 ++cur_indent;
             }
-            emit_comprehension_loops(o, node, generators, gen_idx + 1, child_idx, cur_indent, emit_innermost);
+            emit_comprehension_loops(o, node, generators, gen_idx + 1, child_idx, cur_indent, emit_innermost, nullptr,
+                                     may_freeze);
             for (size_t i = 0; i < num_ifs; ++i) {
                 --cur_indent;
                 o << ind(cur_indent) << "}\n";
             }
             pop_scope();
         };
+
+        if (dict_in_place) {
+            out << ind(indent) << "{\n";
+            out << ind(indent + 1) << source_decl(dict_loop_source(iter_typed), "__dict_src") << iter_text << ";\n";
+            if (reserve_into != nullptr) {
+                out << ind(indent + 1) << "NatPy::rt::natpy_reserve_items(*" << reserve_into
+                    << ", 0, static_cast<int64_t>(__dict_src->len()));\n";
+            }
+            out << ind(indent + 1) << "for (const auto& __entry : *__dict_src) {\n";
+            emit_body(out, indent + 2);
+            out << ind(indent + 1) << "}\n";
+            out << ind(indent) << "}\n";
+            return;
+        }
 
         // `range(...)` used directly as this generator clause's own iterated expression: same
         // fast path as emit_for_range (known-gaps.md #6 -- a comprehension's own `for` clause
@@ -16025,12 +16144,21 @@ private:
             // temporary `Ref` alive for the whole loop body under `--no-gc`
             // intrusive refcounting.
             out << ind(indent) << "{\n";
-            out << ind(indent + 1) << loop_source_decl(iter_typed, nullptr, "__list_src") << iter_text << ";\n";
+            out << ind(indent + 1) << source_decl(iter_typed, "__list_src") << iter_text << ";\n";
             if (reserve_into != nullptr) {
                 out << ind(indent + 1) << "NatPy::rt::natpy_reserve_items(*" << reserve_into
                     << ", 0, NatPy::rt::natpy_len(__list_src));\n";
             }
-            out << ind(indent + 1) << "for (" << elem_cpp_type << " " << tname_cpp << " : *__list_src) {\n";
+            if (iter_is_list && !frozen) {
+                // The live list, as emit_for_loop reads it: items the body appends are visited too.
+                out << ind(indent + 1) << "for (size_t __li = 0; __li < __list_src->len(); ++__li) {\n";
+                out << ind(indent + 2) << elem_cpp_type << " " << tname_cpp
+                    << " = __list_src->getitem(static_cast<int64_t>(__li));\n";
+            } else {
+                const bool by_ref = frozen && !iter_is_str && in_place_element(iter_typed.type);
+                out << ind(indent + 1) << "for (" << (by_ref ? "const " : "") << elem_cpp_type << (by_ref ? "& " : " ")
+                    << tname_cpp << " : *__list_src) {\n";
+            }
             emit_body(out, indent + 2);
             out << ind(indent + 1) << "}\n";
             out << ind(indent) << "}\n";
@@ -16107,7 +16235,7 @@ private:
         }
         out << ind(indent) << "{\n";
         bool already_iterator = iter_typed.type.has_value() && is_builtin_iterator_type(iter_typed.type->id, ctx_);
-        out << ind(indent + 1) << loop_source_decl(iter_typed, nullptr, already_iterator ? "__it" : "__iter_src")
+        out << ind(indent + 1) << loop_source_decl(iter_typed, node.ast, already_iterator ? "__it" : "__iter_src")
             << iter_text << ";\n";
         if (iter_typed.annotations.iter_dunder_is_generator) {
             // See emit_for's matching branch: a raw generator `__iter__` is itself a C++ range.
@@ -16166,6 +16294,112 @@ private:
                                    one_per_iteration ? "__result" : nullptr);
         oss << ind(0) << "return __result; }()";
         return oss.str();
+    }
+
+    // `any`, `all`, `sum`, `min`, `max` or `str.join` over a comprehension written in the call: one loop that feeds each
+    // element to the result, with no list between them (control-flow.md §4a). `any`/`all` stop at the deciding element,
+    // as CPython's do over a generator expression; over a list display every element is evaluated first there, which
+    // only the others, whose own work cannot be observed, may interleave. nullopt leaves the call to its function.
+    std::optional<std::string> emit_fused_comprehension(const TypedNode& node,
+                                                        const std::map<const AstNode*, const TypedNode*>& by_ast) {
+        const std::optional<natpy::ir::CallBindingPlan>& plan = node.annotations.call_binding;
+        if (!plan.has_value() || plan->args_in_param_order.empty() || plan->vararg_param_index.has_value()) return std::nullopt;
+        auto arg = [&](size_t i) -> const TypedNode* {
+            if (i >= plan->args_in_param_order.size() || plan->args_in_param_order[i] == nullptr) return nullptr;
+            auto it = by_ast.find(plan->args_in_param_order[i]);
+            return it == by_ast.end() ? nullptr : it->second;
+        };
+        const TypedNode* comp = arg(0);
+        if (comp == nullptr || comp->kind != TypedNodeKind::ListComp || comp->ast == nullptr || comp->children.empty()) {
+            return std::nullopt;
+        }
+        const TypedNode& elt = comp->children.back();
+        if (!elt.type.has_value()) return std::nullopt;
+        // Testing, comparing or dropping any other element may run user code.
+        const bool scalar = !elt.type->is_generator && !elt.type->is_type_param &&
+                            (elt.type->id.module.empty() || is_builtins_module(elt.type->id.module)) &&
+                            (elt.type->id.name == "int" || elt.type->id.name == "float" || elt.type->id.name == "bool" ||
+                             elt.type->id.name == "str");
+        auto loops = [&](const std::string& head, const std::function<std::string()>& body, const std::string& tail) {
+            std::ostringstream oss;
+            oss << "[&] {" << (head.empty() ? "" : " ") << head << "\n";
+            size_t child_idx = 0;
+            emit_comprehension_loops(oss, *comp, comp->ast->list("generators"), 0, child_idx, 1,
+                                     [&](std::ostream& o, int at) { o << ind(at) << body() << "\n"; }, nullptr, scalar);
+            oss << ind(0) << tail << " }()";
+            return oss.str();
+        };
+
+        if (plan->has_receiver) {
+            const AstNode* func = node.ast->child("func");
+            const std::optional<ResolvedType>& on = node.children[0].type;
+            if (func == nullptr || func->string_field("attr").value_or("") != "join" || !is_plain_str(on) ||
+                !is_plain_str(elt.type)) {
+                return std::nullopt;
+            }
+            const std::string joiner = "NatPy::rt::StrJoiner<" + render_imported_name("builtins", "str") + "> __joined(" +
+                                       emit_expr(node.children[0]) + ");";
+            return loops(joiner, [&] {
+                const bool pieces = elt.kind == TypedNodeKind::JoinedStr && elt.ast != nullptr;
+                return "__joined.add(" +
+                       (pieces ? string_parts_list(joined_str_parts(elt)) : emit_stored_value_expr(elt)) + ");";
+            }, "return __joined.value();");
+        }
+
+        if (!node.annotations.callee.has_value()) return std::nullopt;
+        const std::string& key = node.annotations.callee->key;
+        if (key == "builtins::any" || key == "builtins::all") {
+            if (comp->ast->kind() != "GeneratorExp") return std::nullopt;
+            const bool any = key == "builtins::any";
+            return loops("", [&] {
+                return "if (" + (any ? emit_condition(elt) : emit_negated_condition(elt)) + ") return " +
+                       (any ? "true;" : "false;");
+            }, any ? "return false;" : "return true;");
+        }
+
+        const bool sum = key == "builtins::sum";
+        const bool max = key == "builtins::max";
+        if ((!sum && !max && key != "builtins::min") || !node.type.has_value() ||
+            !node.annotations.explicit_call_type_args.has_value() ||
+            node.annotations.explicit_call_type_args->empty()) {
+            return std::nullopt;
+        }
+        const ResolvedType& item = node.annotations.explicit_call_type_args->front();
+        const std::string item_t = cpp_storage_type(item, own_.dotted_name, &ctx_);
+        // The other argument is evaluated before the loops start: a constant, whose value nothing they do can change.
+        const TypedNode* other = arg(sum ? 1 : 2);
+        if (other != nullptr && (other->kind != TypedNodeKind::Constant || !other->type.has_value() ||
+                                 other->type->nullable || other->type->is_none_marker || other->type->id != item.id)) {
+            return std::nullopt;
+        }
+        if (sum) {
+            const bool is_float = item.id.module.empty() && item.id.name == "float";
+            const bool is_int = item.id.module.empty() && item.id.name == "int";
+            if ((!is_float && !is_int) || item.nullable) return std::nullopt;
+            const std::string start = other != nullptr ? emit_expr(*other) : is_float ? "0.0" : "0";
+            if (is_float) {
+                return loops("NatPy::rt::FloatSum __sum(" + start + ");",
+                             [&] { return "__sum.add(" + emit_stored_value_expr(elt) + ");"; }, "return __sum.value();");
+            }
+            return loops("int64_t __sum = " + start + ";",
+                         [&] { return "__sum = NatPy::rt::natpy_iadd(__sum, " + emit_stored_value_expr(elt) + ");"; }, "return __sum;");
+        }
+        // An element's `<` may be the user's, whose effects a list would keep after every element's own.
+        if (arg(1) != nullptr || elt.type->id != item.id || elt.type->nullable != item.nullable ||
+            (comp->ast->kind() != "GeneratorExp" && compares_with_user_code(item.id))) {
+            return std::nullopt;
+        }
+        const std::string name = max ? "max" : "min";
+        return loops("std::optional<" + item_t + "> __best;",
+                     [&] { return "NatPy::rt::natpy_keep_" + name + "<" + item_t + ">(__best, " + emit_stored_value_expr(elt) + ");"; },
+                     other != nullptr
+                         ? "return __best.has_value() ? *__best : " + emit_expr(*other) + ";"
+                         : "return NatPy::rt::natpy_kept(std::move(__best), \"" + name + "() iterable argument is empty\");");
+    }
+
+    static bool is_plain_str(const std::optional<ResolvedType>& t) {
+        return t.has_value() && !t->nullable && !t->is_generator && !t->is_type_param && is_builtins_module(t->id.module) &&
+               t->id.name == "str";
     }
 
     std::string emit_set_comp(const TypedNode& node, const AstNode* expected_annotation) {
@@ -16396,7 +16630,12 @@ private:
             else literal += text;
         }
         if (all_literal) return "std::string(" + string_view_literal(literal) + ")";
-        std::string out = "NatPy::rt::natpy_str_concat({";
+        return "NatPy::rt::natpy_str_concat(" + string_parts_list(parts) + ")";
+    }
+
+    // The pieces as the elements of a `std::initializer_list<std::string_view>`.
+    std::string string_parts_list(const std::vector<std::pair<bool, std::string>>& parts) {
+        std::string out = "{";
         bool first = true;
         for (const auto& [is_literal, text] : parts) {
             if (is_literal && text.empty()) continue;
@@ -16404,7 +16643,7 @@ private:
             out += (first ? "" : ", ") + (!is_literal ? text : plain ? render_string_literal(text) : string_view_literal(text));
             first = false;
         }
-        return out + "})";
+        return out + "}";
     }
 
     // A format_spec JoinedStr as a C++ expression; nested fields consume children from child_idx.
@@ -16442,6 +16681,12 @@ private:
     // bodies put f-strings in nearly every TU).
     std::string emit_joined_str(const TypedNode& node) {
         if (node.ast == nullptr) return "NatPy::rt::natpy_make_ref<" + render_imported_name("builtins", "str") + ">(std::string())";
+        return "NatPy::rt::natpy_make_ref<" + render_imported_name("builtins", "str") + ">(" +
+               concat_string_parts(joined_str_parts(node)) + ")";
+    }
+
+    // The f-string's pieces, in order: a literal's text, or a field's as a C++ expression.
+    std::vector<std::pair<bool, std::string>> joined_str_parts(const TypedNode& node) {
         // A `str` field is read through a view of its own bytes, unless a later field may release it: a method's
         // result is held to the end of the expression.
         std::set<std::string> rebound;
@@ -16478,8 +16723,7 @@ private:
                 parts.emplace_back(false, formatted_value_expr(part, node, child_idx));
             }
         }
-        return "NatPy::rt::natpy_make_ref<" + render_imported_name("builtins", "str") + ">(" + concat_string_parts(parts) +
-               ")";
+        return parts;
     }
 
     // Raw int64_t: its decimal `std::to_string` is Python's str().

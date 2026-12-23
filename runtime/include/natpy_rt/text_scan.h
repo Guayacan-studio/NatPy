@@ -3,6 +3,7 @@
 // UTF-8 finds exactly the matches a comparison of codepoints would.
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
@@ -97,6 +98,13 @@ void split_on(std::string_view s, std::string_view sep, int64_t maxsplit, Emit e
         start = hit + sep.size();
     }
     emit(s.substr(start));
+}
+
+// Room for the pieces of `split_on`, counted over the start of `s` alone.
+inline size_t pieces_hint(std::string_view s, std::string_view sep, int64_t maxsplit) noexcept {
+    const std::string_view head = s.substr(0, 256);
+    const auto found = static_cast<int64_t>(std::count(head.begin(), head.end(), sep.front()));
+    return static_cast<size_t>(maxsplit < 0 ? found : std::min(found, maxsplit)) + 1;
 }
 
 template <typename Emit>

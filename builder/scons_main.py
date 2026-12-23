@@ -1303,6 +1303,8 @@ def main() -> None:
             ("natpy_type_info_test", repo_root / "tests" / "unit" / "type_info_test.cpp"),
             # The no-GC storage of a list of handles (runtime/include/natpy_rt/detail/ref_list_storage.h).
             ("natpy_ref_list_storage_test", repo_root / "tests" / "unit" / "ref_list_storage_test.cpp"),
+            # The no-GC small-block allocator (runtime/include/natpy_rt/detail/small_alloc.h).
+            ("natpy_small_alloc_test", repo_root / "tests" / "unit" / "small_alloc_test.cpp"),
         ):
             obj = backend_env.Object(
                 target=str(unit_test_obj_dir / (f"{exe_name}_{backend}" + backend_env["OBJSUFFIX"])),

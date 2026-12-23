@@ -220,6 +220,7 @@ NatPy/
 │   │   │   │                     #   (classes-inheritance.md §4a)
 │   │   │   ├── ref_list_storage.h # --no-gc storage of a list of handles: one untyped
 │   │   │   │                     #   vector (collections.md)
+│   │   │   ├── small_alloc.h    # --no-gc allocator of small blocks (memory-model.md §4a)
 │   │   │   ├── state_impl.h     # the runtime's process-wide state, defined by `builtins`
 │   │   │   │                     #   (shared-libraries.md §3)
 │   │   │   └── gc_set_adapter.h # sgcl::unordered_map-based set/frozenset adapter
@@ -230,6 +231,7 @@ NatPy/
 │   │   ├── collections.h        # ListStorage, MapStorage, SetStorage, Slice,
 │   │   │                         #   hashers -- storage backing is macro-gated per
 │   │   │                         #   memory-model backend, see collections.md
+│   │   ├── fold.h               # what a fused sum/min/max/join accumulates into (control-flow.md §4a)
 │   │   ├── exceptions.h         # Exception hierarchy
 │   │   └── natpy.h              # umbrella header emitted code includes
 │   ├── tests/                   # exists — hand-written assert-based unit tests

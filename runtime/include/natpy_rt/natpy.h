@@ -69,6 +69,7 @@
 #include "exceptions.h"
 #include "numeric.h"
 #include "repr.h"
+#include "fold.h"
 #include "format_spec.h"
 #include "generator.h"
 #include "return_slot.h"

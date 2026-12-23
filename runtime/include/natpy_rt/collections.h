@@ -1435,15 +1435,21 @@ inline constexpr bool natpy_is_ref_handle_v<Ref<X>> = true;
 template <typename X>
 inline constexpr bool natpy_is_ref_handle_v<NullableRef<X>> = true;
 
+// `std::vector<bool>` packs bits whatever its allocator, and only the standard one's reference type is known elsewhere.
+template <typename T>
+using ValueListStorage =
+    std::conditional_t<std::is_same_v<T, bool>, std::vector<T>, std::vector<T, small_alloc::Allocator<T>>>;
+
 // A list of handles shares one untyped vector implementation (detail/ref_list_storage.h).
 template <typename T>
-using ListStorage = std::conditional_t<natpy_is_ref_handle_v<T>, RefListStorage<T>, std::vector<T>>;
+using ListStorage = std::conditional_t<natpy_is_ref_handle_v<T>, RefListStorage<T>, ValueListStorage<T>>;
 
 template <typename K, typename V>
-using MapStorage = std::unordered_map<K, V, PythonHasher, PythonEquator>;
+using MapStorage =
+    std::unordered_map<K, V, PythonHasher, PythonEquator, small_alloc::Allocator<std::pair<const K, V>>>;
 
 template <typename T>
-using SetStorage = std::unordered_set<T, PythonHasher, PythonEquator>;
+using SetStorage = std::unordered_set<T, PythonHasher, PythonEquator, small_alloc::Allocator<T>>;
 
 #else
 
@@ -1458,6 +1464,28 @@ using SetStorage = sgcl::unordered_map<T, natpy_rt_detail::GcSetMarker, PythonHa
 
 #endif
 
+// Where an iterator over a `dict` (`D`), its values or its items stands; it keeps the dict alive.
+template <typename D>
+class DictCursor {
+public:
+    explicit DictCursor(Ref<D> source) : source_(std::move(source)), at_(source_->begin()) {}
+
+    bool advance() {
+        if (!started_) {
+            started_ = true;
+        } else if (at_ != source_->end()) {
+            ++at_;
+        }
+        return at_ != source_->end();
+    }
+    const auto& entry() const { return *at_; }
+
+private:
+    Ref<D> source_;
+    decltype(std::declval<D&>().begin()) at_;
+    bool started_ = false;
+};
+
 // Room for `n` entries in a MapStorage/SetStorage, where the backend's map can reserve (sgcl's cannot).
 template <typename Storage>
 void natpy_hashed_reserve(Storage& storage, size_t n) {
@@ -1471,6 +1499,15 @@ void natpy_reserve_items(List& out, int64_t start, int64_t stop) {
     constexpr uint64_t kMost = 1024;
     if (start >= stop) return;
     out.natpy_reserve(static_cast<size_t>(std::min(static_cast<uint64_t>(stop) - static_cast<uint64_t>(start), kMost)));
+}
+
+// Appends `item`, which is no element of `out` itself. A full list grows from 4 items by doubling: most lists are short,
+// and each step costs an allocation and a move of every item.
+template <typename Storage>
+void natpy_append_item(Storage& out, typename Storage::value_type&& item) {
+    const size_t n = out.size();
+    if (n == out.capacity()) out.reserve(n < 2 ? 4 : n * 2);
+    out.push_back(std::move(item));
 }
 
 // Appends `item` `times` times to `out`, growing it once.

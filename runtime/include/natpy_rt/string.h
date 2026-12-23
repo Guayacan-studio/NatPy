@@ -88,6 +88,27 @@ constexpr size_t utf8_codepoint_count(std::string_view utf8) {
     return count;
 }
 
+// A string literal as a template argument: `natpy_literal<str, "paid">()` names one `str` per spelling.
+template <size_t N>
+struct StrLiteral {
+    char bytes[N];
+    size_t ncodepoints;
+
+    consteval StrLiteral(const char (&text)[N]) : bytes{}, ncodepoints(utf8_codepoint_count({text, N - 1})) {
+        for (size_t i = 0; i < N; ++i) bytes[i] = text[i];
+    }
+    constexpr StaticStr view() const noexcept { return StaticStr{bytes, N - 1, ncodepoints}; }
+};
+
+// The `str` (`S`) a literal denotes: built on first use, then shared by every evaluation, since a `str` never changes.
+// Never destroyed, so it outlives every thread and exit callback that may still read it.
+template <typename S, StrLiteral Text>
+const Ref<S>& natpy_literal() {
+    // natpy-state: an immutable object; CPython promises nothing about a literal's identity
+    static const auto* const value = new Ref<S>(natpy_make_ref<S>(Text.view()));
+    return *value;
+}
+
 inline size_t utf8_codepoint_count(const std::string& utf8) {
     return utf8_codepoint_count(std::string_view(utf8));
 }

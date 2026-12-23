@@ -14,7 +14,7 @@
 // into the global configuration hash below so a change to the pass
 // invalidates every cached artifact -- the stand-in for the not-yet-built
 // per-stage TYPECK_VER/CPPGEN_VER constants (pipeline.md §3).
-#define NATPY_REFCOUNT_OPT_VER 7
+#define NATPY_REFCOUNT_OPT_VER 8
 // Bumped whenever noexcept inference (S5.7, noexcept-inference.md) changes what it proves.
 #define NATPY_NOEXCEPT_INFER_VER 1
 
