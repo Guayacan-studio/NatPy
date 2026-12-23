@@ -219,6 +219,29 @@ def test_sort_keys() -> None:
     assert max([3, 1, 2], key=lambda v: -v) == 1
 
 
+def pick(name: str, count: int, share: float) -> str:
+    label = name or "none"
+    size = count or len(name) + 7
+    both = count and size
+    kept = name and "some"
+    part = share or 0.5
+    return f"{label}|{size}|{both}|{kept}|{part}"
+
+
+def test_fixed_tuple_members() -> None:
+    pairs = [("b", 2), ("a", 2), ("c", 9)]
+    assert sorted(pairs, key=lambda kv: (-kv[1], kv[0])) == [("c", 9), ("a", 2), ("b", 2)]
+    pair = ("x", 1)
+    swapped = (pair[-1], pair[0], (pair := ("y", 5))[1], pair[0])
+    assert swapped == (1, "x", 5, "y")
+
+
+def test_value_of_or_and() -> None:
+    assert pick("", 0, 0.0) == "none|7|0||0.5"
+    assert pick("ab", 3, 1.5) == "ab|3|3|some|1.5"
+    assert pick("", 5, 0.25) == "none|5|5||0.25"
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_errors, test_errors.__name__)
     registry.add_test_method(test_arithmetic, test_arithmetic.__name__)
@@ -229,3 +252,5 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_loops, test_loops.__name__)
     registry.add_test_method(test_comprehensions, test_comprehensions.__name__)
     registry.add_test_method(test_sort_keys, test_sort_keys.__name__)
+    registry.add_test_method(test_value_of_or_and, test_value_of_or_and.__name__)
+    registry.add_test_method(test_fixed_tuple_members, test_fixed_tuple_members.__name__)

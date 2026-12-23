@@ -190,16 +190,19 @@ int64_t n = static_cast<int64_t>(bodies->len());
 {
     const auto __lb_bodies = bodies->natpy_cbegin();
     [[maybe_unused]] const size_t __ln_bodies = bodies->len();
-    { int64_t __rstart = 0; int64_t __rstop = n;
-      for (int64_t __i = __rstart; __i < __rstop; __i += 1) {
-        int64_t i = __i;
+    for (int64_t i = 0, __rstop = n; i < __rstop; ++i) {
         Body* bi = __lb_bodies[i].operator->();
-        { ...
+        for (int64_t j = NatPy::rt::natpy_iadd(i, 1), __rstop = n; j < __rstop; ++j) {
             Body* bj = __lb_bodies[j].operator->();
             bj->vx = (bj->vx + ((bi->x - bj->x) * bi->mass));
-        } } }
+        }
+    }
 }
 ```
+
+The loop counts with the Python variable itself. When the body or the `else:` may rebind it (`i += 1`, a nested
+`for i`, a walrus), or it outlives the loop, the loop counts with a variable of its own and assigns the Python one at
+the top of each iteration.
 
 ## 1b. Unpacking loop targets (`for k, v in <iterable>:`)
 
@@ -1022,12 +1025,16 @@ the operands into locals first, in Python's order
 ```
 
 Each operand is classified as *inert* (a literal, a lambda, `self`, a local
-no other operand rebinds), *observing* (a read another operand's effects could
-change: a field, a module variable, a local rebound by a walrus) or
-*effectful* (a call, a walrus, a property, a subscript, a division or shift
-that may raise, an operator, comparison, hash or format that may run user
-code). The reordering applies only when two operands are effectful, or one is
-effectful and another observing. Every hoisted operand is held by value: a
+no other operand rebinds, arithmetic on those, a member of a fixed tuple),
+*observing* (a read another operand's effects could change: a field, a module
+variable, a list's length or element, a local rebound by a walrus) or
+*effectful* (a call, a walrus, a property, an operator, comparison, hash or
+format that may run user code). An operand may also raise without doing
+anything else (`a // b`, `xs[i]`, `math.sqrt(x)`): which one raised first shows
+only through the exception, so two operands that can raise only the same one
+may run in any order. The reordering applies when two operands are effectful,
+when one is effectful and another observes or may raise, or when two may raise
+different exceptions. Every hoisted operand is held by value: a
 read is copied (so `f(c.n, c.bump())` passes the old `n`, `x + (x := y)`
 adds the old `x`), a computed value is initialized in place, and no reference
 is ever kept to a member of a temporary (`f().field`), which would dangle. The

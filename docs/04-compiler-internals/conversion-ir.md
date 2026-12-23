@@ -137,12 +137,23 @@ fails the battery even where the emitted C++ happens to compile.
 
 ## 6. Simplification
 
-An explicit chain is what makes a later pass over the IR possible: dropping a
-step that undoes another, building a literal at its final type, spelling a
-comparison as a plain `==`, not wrapping an expression in an immediately
-invoked lambda. No such pass exists. It must keep Python's evaluation order
-([control-flow.md §5](../03-semantics/control-flow.md)) and the moment each
-object dies, both of which a removed temporary can change.
+There is no separate pass that rewrites the IR. Codegen reads the chains, the
+effects of each operand and the store and ownership facts of the analyses, and
+picks the plainest C++ that means the same:
+
+| Python | C++ | when |
+|---|---|---|
+| operands Python evaluates in order | the operands in place, no lambda | no order they run in can be told apart ([control-flow.md §5](../03-semantics/control-flow.md)) |
+| `a + b`, `a - b`, `a * b`, `-a` on `int` | `natpy_iadd(a, b)`, ... | always; constants are folded |
+| `0 <= i < n` | `((0 <= i) && (i < n))` | the operands in the middle are names or literals |
+| `x in ("a", "b")` | `natpy_is_one_of(x, ...)` | every element is a literal of `x`'s type |
+| `a or b`, `a and b` | a conditional expression | `a` is a name and both have the result's C++ type |
+| `for i in range(...)` | a `for` over `i` itself | the body never rebinds `i` |
+| `xs = [f(x) for x in ys]`, `return [...]` | a plain loop that appends | the display is the whole value |
+| an f-string | one concatenation of string views | always; a constant spec is not built at run time |
+
+What is left out would change what a program shows: Python's evaluation order,
+and the moment each object dies, both of which a removed temporary can change.
 
 ## Open design questions
 

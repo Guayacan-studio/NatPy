@@ -158,16 +158,16 @@ full dunder-method specification, including the ones this table doesn't
 cover (construction, iteration, context managers, descriptors) and what's
 excluded from the language.
 
-## 4. Division transforms
+## 4. Arithmetic transforms
 
 | User source | Transpiled C++ | Result type |
 |---|---|---|
-| `a / b`  (float division) | `static_cast<double>(a) / static_cast<double>(b)` | `double` |
-| `a // b` (floor division) | `static_cast<int64_t>(std::floor(static_cast<double>(a) / static_cast<double>(b)))` | `int64_t` |
-| `a % b` (both `int`, floor-based modulo) | `[&] { int64_t l = a; int64_t r = b; int64_t m = l % r; if (m != 0 && ((m < 0) != (r < 0))) m += r; return m; }()` | `int64_t` |
-| `a % b` (either `float`, floor-based modulo) | `[&] { double l = static_cast<double>(a); double r = static_cast<double>(b); double m = std::fmod(l, r); if (m != 0.0 && ((m < 0.0) != (r < 0.0))) m += r; return m; }()` | `double` |
-| `a ** b` (both `int`) | `static_cast<int64_t>(std::llround(std::pow(static_cast<double>(a), static_cast<double>(b))))` | `int64_t` |
-| `a ** b` (either `float`) | `std::pow(static_cast<double>(a), static_cast<double>(b))` | `double` |
+| `a / b`  (float division) | `NatPy::rt::natpy_truediv(static_cast<double>(a), static_cast<double>(b))` | `double` |
+| `a // b` (floor division) | `NatPy::rt::natpy_ifloordiv(a, b)` / `natpy_ffloordiv(a, b)` (either `float`) | `int64_t` / `double` |
+| `a % b` (floor-based modulo) | `NatPy::rt::natpy_imod(a, b)` / `natpy_fmod(a, b)` (either `float`) | `int64_t` / `double` |
+| `a ** b` | `NatPy::rt::natpy_int_pow(a, b)` / `natpy_float_pow(a, b)` (either `float`) | `int64_t` / `double` |
+| `a + b`, `a - b`, `a * b`, `-a` (all `int`) | `NatPy::rt::natpy_iadd(a, b)`, `natpy_isub`, `natpy_imul`, `natpy_ineg`: wrap past 64 bits, never undefined behavior | `int64_t` |
+| the same on `float` | `(a + b)`, `(a - b)`, `(a * b)`, `(-a)` | `double` |
 | `divmod(a, b)` (both `int`) | `std::make_tuple(a // b, a % b)` (the two rows above, evaluated once each) | `std::tuple<int64_t, int64_t>` |
 | `divmod(a, b)` (either `float`) | `std::make_tuple(a // b, a % b)` (float forms of the two rows above) | `std::tuple<double, double>` |
 | `divmod(a, b)` (a class operand) | `a.__divmod__(b)` / `b.__rdivmod__(a)` (`->` for a reference type) | the dunder's declared return type |
@@ -196,7 +196,7 @@ See: [operators-dunders.md §5](../03-semantics/operators-dunders.md), [§5a](..
 | `list[T][::-1]` | `getitem(Slice{nullopt, nullopt, -1})` | collections.md §4 |
 | `for x in list` | range-based `for (T x : list)` via global `begin/end` | control-flow.md §1 |
 | `for k, (a, *b) in xs` | §1's own iteration path, per-item var renamed `__item<N>`, unpacked into the (nested/starred) target at the top of the body like `target = __item<N>`: `std::get<i>` for a fixed tuple, runtime-length-checked `getitem` for a sequence, a fresh list for a star | control-flow.md §1b, tuple.md §4a |
-| `for i in range(a, b, k)`, `k` a non-zero integer literal (or omitted) | `for (int64_t i = a; i < b; i += k)` (`>` when `k < 0`); any other step keeps `step > 0 ? i < b : i > b` | control-flow.md §1 |
+| `for i in range(a, b, k)`, `k` a non-zero integer literal (or omitted) | `for (int64_t i = a, __rstop = b; i < __rstop; i += k)` (`>` when `k < 0`; a literal `b` stays in place); any other step keeps `step > 0 ? i < b : i > b` | control-flow.md §1 |
 | `for x in some_tuple` | `for (T x : natpy_tuple_items<T>(t))`, `T` the slots' join | tuple.md §4 |
 | `x in t` / `len(t)` / `t[i]` (runtime `i`) on a fixed tuple | `natpy_tuple_contains(t, x)` / `natpy_tuple_len(t)` / `natpy_tuple_getitem<T>(t, i)`; with `i` proven in `[0, len(t))` by refcount elision, `natpy_tuple_slot<E>(t, i)` (homogeneous, by reference) or `natpy_tuple_getitem_unchecked<T>(t, i)` | tuple.md §4, refcount-elision.md Phase 3d |
 | `dict[k]` | `getitem(k)` → `find`, else throw `KeyError` | collections.md §6 |

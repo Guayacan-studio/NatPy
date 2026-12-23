@@ -246,24 +246,26 @@ inline void title_one(uint32_t cp, std::string& out) {
 }  // namespace detail
 
 inline std::string upper(std::string_view s) {
-    std::string out;
-    out.reserve(s.size());
     if (detail::is_ascii(s)) {
-        for (char c : s) out.push_back((c >= 'a' && c <= 'z') ? static_cast<char>(c - 32) : c);
+        std::string out(s);
+        for (char& c : out) c = (c >= 'a' && c <= 'z') ? static_cast<char>(c - 32) : c;
         return out;
     }
+    std::string out;
+    out.reserve(s.size());
     size_t i = 0;
     while (i < s.size()) detail::upper_one(decode(s, i), out);
     return out;
 }
 
 inline std::string lower(std::string_view s) {
-    std::string out;
-    out.reserve(s.size());
     if (detail::is_ascii(s)) {
-        for (char c : s) out.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c + 32) : c);
+        std::string out(s);
+        for (char& c : out) c = (c >= 'A' && c <= 'Z') ? static_cast<char>(c + 32) : c;
         return out;
     }
+    std::string out;
+    out.reserve(s.size());
     const std::vector<uint32_t> cps = detail::decode_all(s);
     for (size_t k = 0; k < cps.size(); ++k) detail::lower_one(cps, k, out);
     return out;

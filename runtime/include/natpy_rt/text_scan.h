@@ -141,6 +141,7 @@ void rsplit_on(std::string_view s, std::string_view sep, int64_t maxsplit, Emit 
 // The length of the line boundary at `at`, 0 if there is none: `str.splitlines`'s, U+0085, U+2028 and U+2029 included.
 inline size_t line_break_at(std::string_view s, size_t at) noexcept {
     const unsigned char c = static_cast<unsigned char>(s[at]);
+    if (c > 0x1E && c < 0xC2) return 0;
     if (c == '\r') return at + 1 < s.size() && s[at + 1] == '\n' ? 2 : 1;
     if ((c >= '\n' && c <= '\f') || (c >= 0x1C && c <= 0x1E)) return 1;
     if (c == 0xC2) return s.substr(at, 2) == "\xC2\x85" ? 2 : 0;

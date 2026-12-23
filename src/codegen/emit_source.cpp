@@ -6926,7 +6926,6 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // return type instead, exactly like the untyped-iterable fallback
         // just above.
         out << ind(indent) << "{\n";
-        out << ind(indent + 1) << loop_source_decl(iter_node, node.ast, "__iter_src") << iter_text << ";\n";
         // Skip the `.__iter__()` call entirely when the iterated
         // expression is already statically an `Iterator[T]` (e.g. `for x
         // in cd.__iter__():` -- `cd.__iter__()` already returns a real
@@ -6938,9 +6937,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // optimization (skips one redundant virtual call), not a
         // workaround, see type_mapping.cpp's is_builtin_iterator_type.
         bool already_iterator = iter_node.type.has_value() && is_builtin_iterator_type(iter_node.type->id, ctx_);
-        if (already_iterator) {
-            out << ind(indent + 1) << "auto& __it = __iter_src;\n";
-        } else {
+        out << ind(indent + 1) << loop_source_decl(iter_node, node.ast, already_iterator ? "__it" : "__iter_src")
+            << iter_text << ";\n";
+        if (!already_iterator) {
             out << ind(indent + 1) << "auto __it = __iter_src->__iter__();\n";
         }
         out << ind(indent + 1) << "for (; __it->__next__(); ) {\n";
@@ -7771,6 +7770,12 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 if (load && n.children.size() == 2 && n.children[0].type.has_value() && !n.children[0].type->nullable &&
                     is_builtin_list_type(n.children[0].type->id) && is_python_int_operand(n.children[1].type)) {
                     return children({EvalEffect::Observing, "list index"});
+                }
+                // `kv[0]`: a member of a fixed tuple, picked at compile time.
+                if (load && n.children.size() == 2 && n.children[0].type.has_value() && !n.children[0].type->nullable &&
+                    n.children[0].type->id.module.empty() && n.children[0].type->id.name == "tuple" &&
+                    is_side_effect_free_leaf(n.children[1]) && n.children[1].kind != TypedNodeKind::Name) {
+                    return children();
                 }
                 return kEffectful;
             }
@@ -10060,6 +10065,23 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                            natpy::sema::type_after(value.annotations.conversions, *value.type), std::move(text));
     }
 
+    // Whether the C++ type `operand` is emitted with is exactly `type`'s, so that it can be an arm of a conditional
+    // expression as it is.
+    bool stands_as(const TypedNode& operand, const ResolvedType& type) {
+        if (!operand.type.has_value() || operand.type->is_none_marker || operand.type->is_type_param ||
+            is_native_cpp(*operand.type) || operand.type->nullable || type.nullable || operand.type->id != type.id ||
+            !operand.annotations.conversions.empty() ||
+            (operand.annotations.join.has_value() && !operand.annotations.join->conversions.empty())) {
+            return false;
+        }
+        if (operand.kind != TypedNodeKind::Name) {
+            return operand.kind == TypedNodeKind::Constant || type.category == TypeCategory::Value;
+        }
+        const std::string name = operand.ast != nullptr ? operand.ast->string_field("id").value_or("") : "";
+        return is_plain_leaf(operand) && !is_bare_self_or_cls_name(operand) && !is_borrowed(name) &&
+               !deferred_storage(name).has_value();
+    }
+
     // Value-preserving `or`/`and`: real Python `a or b` / `a and b` return whichever
     // *operand* decided the result (checker.cpp's boolop_value_result_type), not a
     // synthetic `bool` -- reached whenever that function found a real common result type.
@@ -10075,6 +10097,16 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         const AstNode* op = node.ast->child("op");
         bool is_or = op != nullptr && op->kind() == "Or";
         const ResolvedType& result_type = *node.type;
+        const TypedNode& first = node.children[0];
+        const TypedNode& last = node.children.back();
+        if (node.children.size() == 2 && first.kind == TypedNodeKind::Name && is_plain_leaf(first) &&
+            stands_as(first, result_type) && stands_as(last, result_type)) {
+            // A name costs nothing to read twice: a conditional over the operands themselves.
+            const std::string name = emit_expr(first);
+            const std::string rest = emit_expr(last);
+            const std::string truthy = boolop_operand_truthy(name, first);
+            return "(" + truthy + " ? " + (is_or ? name + " : " + rest : rest + " : " + name) + ")";
+        }
         std::string storage_type = cpp_storage_type(result_type, own_.dotted_name, &ctx_);
         std::ostringstream oss;
         oss << "[&]() -> " << storage_type << " {\n";
@@ -11724,16 +11756,13 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             auto [prologue, range_expr] = emit_expr_as_rangefor_source(n);
             return prologue + "for (const auto& __e : " + range_expr + ") { " + body + "} ";
         }
-        std::string src = fresh_temp_name("__iter_src");
+        const bool already_iterator = is_builtin_iterator_type(n.type->id, ctx_);
+        std::string src = already_iterator ? "__it" : fresh_temp_name("__iter_src");
         std::ostringstream oss;
         oss << hoist_decl(n) << src << " = " << emit_expr(n) << "; ";
         // Same already-an-`Iterator[T]` fast path as emit_for's general
         // branch: skip the redundant `__iter__()` virtual call.
-        if (is_builtin_iterator_type(n.type->id, ctx_)) {
-            oss << "auto& __it = " << src << "; ";
-        } else {
-            oss << "auto __it = " << src << "->__iter__(); ";
-        }
+        if (!already_iterator) oss << "auto __it = " << src << "->__iter__(); ";
         oss << "for (; __it->__next__(); ) { auto __e = __it->__value__(); " << body << "} ";
         return oss.str();
     }
@@ -16028,7 +16057,9 @@ private:
                                              &ctx_);
         }
         out << ind(indent) << "{\n";
-        out << ind(indent + 1) << loop_source_decl(iter_typed, nullptr, "__iter_src") << iter_text << ";\n";
+        bool already_iterator = iter_typed.type.has_value() && is_builtin_iterator_type(iter_typed.type->id, ctx_);
+        out << ind(indent + 1) << loop_source_decl(iter_typed, nullptr, already_iterator ? "__it" : "__iter_src")
+            << iter_text << ";\n";
         if (iter_typed.annotations.iter_dunder_is_generator) {
             // See emit_for's matching branch: a raw generator `__iter__` is itself a C++ range.
             out << ind(indent + 1) << "for (" << elem_cpp_type << " " << tname_cpp << " : __iter_src->__iter__()) {\n";
@@ -16037,10 +16068,7 @@ private:
             out << ind(indent) << "}\n";
             return;
         }
-        bool already_iterator = iter_typed.type.has_value() && is_builtin_iterator_type(iter_typed.type->id, ctx_);
-        if (already_iterator) {
-            out << ind(indent + 1) << "auto& __it = __iter_src;\n";
-        } else {
+        if (!already_iterator) {
             out << ind(indent + 1) << "auto __it = __iter_src->__iter__();\n";
         }
         out << ind(indent + 1) << "for (; __it->__next__(); ) {\n";
