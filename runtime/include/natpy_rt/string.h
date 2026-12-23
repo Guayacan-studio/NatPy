@@ -109,6 +109,18 @@ const Ref<S>& natpy_literal() {
     return *value;
 }
 
+// The same for a `bytes` literal (`B`).
+template <typename B, StrLiteral Data>
+const Ref<B>& natpy_bytes_literal() {
+    // natpy-state: an immutable object; CPython promises nothing about a literal's identity
+    static const auto* const value = [] {
+        auto* b = new Ref<B>(natpy_make_ref<B>());
+        (*b)->natpy_assign_bytes(reinterpret_cast<const uint8_t*>(Data.bytes), sizeof(Data.bytes) - 1);
+        return b;
+    }();
+    return *value;
+}
+
 inline size_t utf8_codepoint_count(const std::string& utf8) {
     return utf8_codepoint_count(std::string_view(utf8));
 }

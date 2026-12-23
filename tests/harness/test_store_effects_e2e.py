@@ -301,21 +301,20 @@ def main() -> int:
         # The receiver is pinned by a copy: inline (`natpy_copy(recv)->m(...)`) or, when the call's operands are
         # evaluated in Python's order first (control-flow.md §5, "Evaluation order"), as the first hoisted operand.
         return (re.search(r"NatPy::rt::natpy_copy\(" + recv + r"\)->" + method + r"\(", text) is not None or
-                re.search(r"auto (__natpy_ev\d+_0) = NatPy::rt::natpy_copy\(" + recv + r"\);.*\1->" + method +
-                          r"\(", text) is not None)
+                re.search(r"auto (__v\d+) = NatPy::rt::natpy_copy\(" + recv + r"\);.*\1->" + method +
+                          r"\(", text, re.DOTALL) is not None)
 
     hot = body("hot")
     want("natpy_copy" not in hot, f"the hot shapes must stay raw, got:\n{hot}")
     # The evaluation-order hoist (control-flow.md §5) follows the analysis: pinned, the local owns a copy made once;
     # not pinned, it borrows the pointer the inline form uses and retains nothing.
-    want(re.search(r"auto __natpy_ev\d+_0 = NatPy::rt::natpy_copy\(this->hero\); auto __natpy_ev\d+_1 = this->swap_dt\(\);",
+    want(re.search(r"auto (__v\d+) = NatPy::rt::natpy_copy\(this->hero\);\s+(?:return )?\1->advance\(this->swap_dt\(\)\);",
                    body("pin_arg_rebinds")) is not None,
          "a pinned hoisted receiver must be `auto x = natpy_copy(...)`: one retain")
     hu = body("hoist_unpinned")
-    want(re.search(r"auto (__natpy_ev\d+_0) = \(this->hero\)\.operator->\(\); auto __natpy_ev\d+_1 = this->calm_dt\(\);"
-                   r".*\1->advance\(", hu) is not None,
+    want(re.search(r"auto (__v\d+) = \(this->hero\)\.operator->\(\);\s+(?:return )?\1->advance\(this->calm_dt\(\)\)", hu) is not None,
          f"an unpinned hoisted receiver must be a borrowed pointer:\n{hu}")
-    want("natpy_copy" not in hu and re.search(r"auto __natpy_ev\d+_\d+ = this->hero;", hu) is None,
+    want("natpy_copy" not in hu and re.search(r"auto __v\d+ = this->hero;", hu) is None,
          f"an unpinned hoisted receiver must not retain:\n{hu}")
     want("this->items->append(" in hot, f"`self.items.append(...)` should be a raw receiver:\n{hot}")
     want("this->hero->advance(dt)" in hot, f"`self.hero.advance(dt)` should be a raw receiver:\n{hot}")
@@ -327,7 +326,7 @@ def main() -> int:
          "a method that replaces the field it is called through must pin it")
     want(pinned(body("pin_global"), r"(?:NatPy::sfmod::)?_current", "advance"),
          "a module variable an argument rebinds must pin it")
-    want("NatPy::rt::natpy_copy(this->hero).operator->()" in body("pin_borrowed"),
+    want(re.search(r"auto (__v\d+) = this->hero;\s+return [\w:]*borrow_two\(\1\.operator->\(\)", body("pin_borrowed")) is not None,
          "a borrowed argument read out of a field an argument replaces must come from a copy")
     want(pinned(body("pin_other_module"), r"this->slot->payload", "size"),
          "a call into another module that replaces the field must pin it")
@@ -369,10 +368,9 @@ def main() -> int:
              f"{flag}: no natpy_copy in the header")
         # The argument has effects, so control-flow.md §5 hoists the operands into locals, left to right: the receiver
         # local is the borrowed pointer of the inline form, never a retaining `auto` copy of the handle nor a pin.
-        want(re.search(r"auto (__natpy_ev\d+_0) = \(this->hero\)\.operator->\(\); auto __natpy_ev\d+_1 = this->swap_dt\(\);"
-                       r".*\1->advance\(", cpp_off) is not None,
+        want(re.search(r"auto (__v\d+) = \(this->hero\)\.operator->\(\);\s+(?:return )?\1->advance\(this->swap_dt\(\)\)", cpp_off) is not None,
              f"{flag}: the receiver is read into the evaluation-order local without a retain")
-        want(re.search(r"auto __natpy_ev\d+_\d+ = (?:this->hero|this->slot->payload|_current|NatPy::sfmod::_current);",
+        want(re.search(r"auto __v\d+ = (?:this->hero|this->slot->payload|_current|NatPy::sfmod::_current);",
                        cpp_off) is None,
              f"{flag}: no evaluation-order local may copy a handle (a retain)")
         want(re.search(r"auto __chain_value\w* = this->reset_items\(\);", cpp_off) is not None,

@@ -88,7 +88,7 @@ def main() -> int:
          "advance: both pair-loop locals should be raw pointers into storage hoisted once, with no bounds check", adv)
     want(adv.find("__lb_bodies = ") < adv.find("__rstop = steps"),
          "advance: the hoist belongs before the outermost frozen loop (the `steps` loop)", adv)
-    want("Body* b = __lb[__li].operator->();" in adv,
+    want("Body* b = __e.operator->();" in adv,
          "advance: `for b in bodies` (field `+=` of floats) should be a frozen loop with a cursor", adv)
     en = fn(cpp_on, "energy")
     want("Body* bi = __lb_bodies[i].operator->();" in en and "Body* bj = __lb_bodies[j].operator->();" in en and

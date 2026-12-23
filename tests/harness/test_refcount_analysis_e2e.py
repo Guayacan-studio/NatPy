@@ -736,7 +736,7 @@ def main() -> int:
     # or jump can take out of a region is never a last use inside it ----
     def cpp_fn_early(text: str, name: str) -> str:
         best = ""
-        for m in re.finditer(rf"^[^\n{{}};]*\b{re.escape(name)}\(", text, re.M):
+        for m in re.finditer(rf"^[^\n{{}};]*\b{re.escape(name)}\([^\n]*\{{$", text, re.M):
             end = text.find("\n}\n", m.start())
             if end != -1:
                 best = text[m.start():end + 3]
@@ -774,7 +774,7 @@ def main() -> int:
         """The emitted body of the (last) top-level definition of `name`:
         from its signature line to the next `}` at column 0."""
         best = ""
-        for m in re.finditer(rf"^[^\n{{}};]*\b{re.escape(name)}\(", text, re.M):
+        for m in re.finditer(rf"^[^\n{{}};]*\b{re.escape(name)}\([^\n]*\{{$", text, re.M):
             end = text.find("\n}\n", m.start())
             if end != -1:
                 best = text[m.start():end + 3]
@@ -979,22 +979,22 @@ def main() -> int:
 
     ls = fn_body(cpp_on, "loop_sum")
     want("list<NatPy::rt::Ref<Node>>* items" in ls, "loop_sum: iterated param 'items' should be borrowed")
-    want("Node* n = __lb[__li].operator->();" in ls and "const size_t __ln = __list_src->len();" in ls,
+    want("Node* n = __e.operator->();" in ls and "for (const auto& __e : *" in ls,
          "loop_sum: 'n' should be a loop cursor of a frozen loop")
     lf = fn_body(cpp_on, "loop_floats")
-    want("const auto __lb = __list_src->natpy_cbegin();" in lf and " v = __lb[__li];" in lf and
+    want(re.search(r"for \((?:auto|double) v : \*\w+\)", lf) is not None and
          "getitem(" not in lf, f"loop_floats: a body that cannot change the list should be a frozen loop; got:\n{lf}")
     kl = fn_body(cpp_on, "loop_keep_last")
     want("last__natpy_borrow = n;" in kl and
          "if (last__natpy_borrow != nullptr) last = NatPy::rt::natpy_borrow_to_owned(last__natpy_borrow);" in kl,
          "loop_keep_last: 'last' should be a raw shadow re-owned once after the loop")
     lm = fn_body(cpp_on, "loop_mutating")
-    want("__lb[" not in lm and "__li < items->len()" in lm and "getitem(" in lm,
+    want("for (size_t __li = 0;" in lm and "__li < items->len()" in lm and "getitem(" in lm,
          "loop_mutating: a mutating body must keep the live length and getitem")
     lp = fn_body(cpp_on, "loop_reads_prev")
     want("operator->();" not in lp and "prev = std::move(n);" in lp,
          "loop_reads_prev: 'prev' read in the loop -> no cursor, but the loop variable moves at its last use")
-    want("__lb[" not in cpp_off, "-fno-refcount-opt must not emit loop cursors or frozen loops")
+    want("__e.operator->()" not in cpp_off, "-fno-refcount-opt must not emit loop cursors or frozen loops")
 
     # ---- Phase 5: frame-bound NullableRef locals dereference in place (`natpy_deref`), both directions ----
     dl = cpp_fn(cpp_on, "deref_loop")
@@ -1029,7 +1029,7 @@ def main() -> int:
     # copy of the receiver and no walrus helper, exactly as before the fix.
     prc = cpp_fn(cpp_on, "plain_receiver_call")
     want(" = c->merge(b);\n" in prc and "a->merge(b)" in prc and "natpy_walrus_rebind" not in prc and
-         "natpy_copy" not in prc and "__natpy_ev" not in prc,
+         "natpy_copy" not in prc and re.search(r"\b__v\d", prc) is None,
          f"plain_receiver_call (opt on): an ordinary receiver call must be the bare `c->merge(b)`; got:\n{prc}")
     want(re.search(r"\bplain_receiver_call\(Lamp ?\* ?a,", sig(cpp_on, "plain_receiver_call")) is not None,
          f"plain_receiver_call (opt on): `a` stays a borrowed `Lamp*`; got {sig(cpp_on, 'plain_receiver_call')!r}")
@@ -1038,8 +1038,7 @@ def main() -> int:
     wrc = cpp_fn(cpp_on, "walrus_receiver_call")
     # Python evaluates the receiver before the argument's walrus: the receiver is copied first, in order
     # (control-flow.md §5, "Evaluation order"), so the old `c` stays alive for the call.
-    want(re.search(r"auto (__natpy_ev\d+_0) = c; auto (__natpy_ev\d+_1) = NatPy::rt::natpy_walrus_rebind\(c, b\); "
-                   r"return \1->merge\(\2\);", wrc) is not None,
+    want(re.search(r"auto (__v\d+) = c;\s+return \1->merge\(NatPy::rt::natpy_walrus_rebind\(c, b\)\);", wrc) is not None,
          f"walrus_receiver_call (opt on): `c.merge(c := b)` must keep the old `c` alive; got:\n{wrc}")
 
     if failures:

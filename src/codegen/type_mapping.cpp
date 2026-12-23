@@ -2197,9 +2197,10 @@ std::string render_static_str_literal(const std::string& value) {
            std::to_string(utf8_codepoint_count(value)) + "}";
 }
 
+// The longest literal named by its own text: it is part of the instantiation's mangled name.
+constexpr size_t kMostNamed = 48;
+
 std::string render_shared_str_literal(const std::string& value, const std::string& str_type) {
-    // The text is part of the instantiation's mangled name.
-    constexpr size_t kMostNamed = 48;
     if (value.size() <= kMostNamed) {
         return "NatPy::rt::natpy_literal<" + str_type + ", " + render_string_literal(value) + ">()";
     }
@@ -2209,6 +2210,9 @@ std::string render_shared_str_literal(const std::string& value, const std::strin
 }
 
 std::string render_bytes_literal_expr(const std::string& raw, const std::string& bytes_type) {
+    if (raw.size() <= kMostNamed) {
+        return "NatPy::rt::natpy_bytes_literal<" + bytes_type + ", " + render_string_literal(raw) + ">()";
+    }
     std::string out = "[]() -> const NatPy::rt::Ref<" + bytes_type + ">& { ";
     if (!raw.empty()) {
         out += "static const uint8_t __d[] = {";

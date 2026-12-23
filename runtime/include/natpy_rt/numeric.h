@@ -29,6 +29,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -543,6 +544,18 @@ auto natpy_arith_mod(A a, B b) {
 
 template <typename A, typename N>
 auto natpy_arith_pow(A a, N n) { return natpy_native_ipow<decltype(+a)>(a, static_cast<int64_t>(n)); }
+
+// `divmod(a, b)` on two `int`s, on numbers of which one is a `float`, and on native ones.
+inline std::tuple<int64_t, int64_t> natpy_idivmod(int64_t a, int64_t b) { return {natpy_ifloordiv(a, b), natpy_imod(a, b)}; }
+inline std::tuple<double, double> natpy_fdivmod(double a, double b) { return {natpy_ffloordiv(a, b), natpy_fmod(a, b)}; }
+template <typename T>
+std::tuple<T, T> natpy_native_divmod(T a, T b) {
+    return {natpy_native_ffloordiv<T>(a, b), natpy_native_fmod<T>(a, b)};
+}
+template <typename A, typename B>
+auto natpy_arith_divmod(A a, B b) {
+    return std::make_tuple(natpy_arith_floordiv(a, b), natpy_arith_mod(a, b));
+}
 
 // int(s)/float(s)/bool(s) (dunder-methods.md §3: "the language thinks of
 // int/float/bool/str as types constructible from strings"). CPython's real

@@ -1148,6 +1148,19 @@ std::string natpy_percent_format_mapping(std::string_view fmt, const D& d) {
     return natpy_percent_format_impl<void>(fmt, pos, false, &lookup);
 }
 
+// The packed bytes of a `bytes`/`bytearray`, and a new one (`B`) of the bytes in `data`.
+template <typename B>
+std::string_view natpy_bytes_view(const Ref<B>& b) {
+    const auto& packed = b->natpy_storage();
+    return {reinterpret_cast<const char*>(packed.data()), packed.size()};
+}
+template <typename B>
+Ref<B> natpy_bytes_of(const std::string& data) {
+    Ref<B> out = natpy_make_ref<B>();
+    out->natpy_assign_bytes(reinterpret_cast<const uint8_t*>(data.data()), data.size());
+    return out;
+}
+
 // `bytes % args` (strings.md §8): the same engine in bytes mode, without `%(key)` mappings.
 template <typename... Args>
 std::string natpy_percent_format_bytes_tuple(std::string_view fmt, const Args&... args) {

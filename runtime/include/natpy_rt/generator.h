@@ -307,6 +307,11 @@ private:
     handle_type handle_{};
 };
 
+// `gen` in the stdlib's `_Generator[T]` that owns it (`Owner`), as a handle to that class or one it derives from.
+template <template <typename> class As, template <typename> class Owner, typename T>
+Ref<As<T>> natpy_generator_as(GeneratorImpl<T> gen) {
+    return natpy_make_ref<Owner<T>>(std::move(gen));
+}
 
 } // namespace rt
 } // namespace NatPy
