@@ -3889,6 +3889,9 @@ private:
             if (!part->type.has_value() || part->type->is_generator) return true;
             if (part->type->is_none_marker) continue;
             any_tuple = any_tuple || is_fixed_tuple_type(*part->type);
+            // A container that is no display is built already, as one instantiation.
+            const std::optional<TypeId> base = find_base_instantiation(part->type->id, want.id.module, want.id.name);
+            if (base.has_value() && !builds_container(*part) && base->args != want.id.args) return true;
             if (assignability_mismatch(*part->type, want).has_value()) return true;
         }
         if (!any_tuple) return true;
@@ -9016,7 +9019,7 @@ private:
                     value_node.span);
                 return;
             }
-            if (!callable_plan->needs_runtime_work) return;  // identical signature -- nothing to emit
+            if (!callable_plan->needs_runtime_work || have.args == want.args) return;  // one signature -- nothing to emit
             ResolvedType from_type = *value_node.type;
             from_type.id = have;
             value_node.annotations.conversions.set(ConversionKind::Variance, target_type, from_type);
@@ -9185,7 +9188,6 @@ private:
         if (!is_class_like(have) || !is_class_like(target)) return;
         if (is_bare_object_id(have.id) || is_bare_object_id(target.id)) return;
         if (same_type_identity(have, target) && have.id.args == target.id.args) return;
-        if (is_fixed_tuple_type(have) && have.id.args.empty() && tuple_sequence_target(target).has_value()) return;  // `()`
         bool both_callable = have.id.module.empty() && have.id.name == "Callable" && target.id.module.empty() &&
                              target.id.name == "Callable";
         ClassLookup lookup = variance_lookup();
@@ -12179,7 +12181,17 @@ private:
                 return node;
             }
             node.type = boolop_value_type.has_value() ? *boolop_value_type : make_primitive("bool");
-            // An operand with no type of its own (a bare function reference) has no value the chain could
+            const auto callable = [](const TypedNode& c) { return is_callable_type(c.type); };
+            if (is_object_id(node.type->id) && std::all_of(node.children.begin(), node.children.end(), callable)) {
+                diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                          std::string("the operands of '") + (boolop_is_or ? "or" : "and") +
+                                              "' are callables of different signatures ('" +
+                                              type_identity_display(*node.children.front().type) + "' and '" +
+                                              type_identity_display(*node.children.back().type) +
+                                              "') with no common Callable type: wrap one in a lambda",
+                                          expr.span());
+            }
+            // An operand with no type of its own (the name of a generic function) has no value the chain could
             // return; only a truth test (type_truth_test) may combine it.
             for (const TypedNode& child : node.children) {
                 const bool function_value = child.ast != nullptr && (child.ast->kind() == "Lambda" ||
@@ -15593,7 +15605,7 @@ private:
                                             std::map<std::string, TypeParamBinding>& out,
                                             std::vector<std::string>& conflicts) {
         if (declared.is_type_param) {
-            if (declared.nullable && is_none_type_id(concrete)) {
+            if (declared.nullable && (is_none_type_id(concrete) || concrete == none_value_type_id())) {
                 // `None` into a `T | None` is the None of the slot, not a `T`.
                 TypeParamBinding& b = out[declared.name];
                 if (!b.phantom.has_value()) b.phantom = concrete;
@@ -16137,6 +16149,7 @@ private:
         // typed; this pre-pass reports nothing).
         std::map<const AstNode*, const ResolvedType*> slot_of_arg;
         std::vector<const AstNode*> plan_args;
+        std::vector<std::pair<const AstNode*, const ResolvedType*>> item_of_vararg;  // those no `*` spreads
         {
             std::variant<BindingPlan, BindingError> pre =
                 bind_call_arguments(fn, pos_ast, kw_args, call_expr.span());
@@ -16157,6 +16170,7 @@ private:
                     for (size_t i = 0; item.has_value() && i < p.vararg_args.size(); ++i) {
                         if (p.vararg_is_spread[i]) continue;
                         slot_of_arg[p.vararg_args[i]] = &*item;
+                        item_of_vararg.emplace_back(p.vararg_args[i], &*item);
                         expect_lambdas(*p.vararg_args[i], box_target(*item));
                     }
                 }
@@ -16226,7 +16240,7 @@ private:
         // intrinsic adapter's parameter -- a concrete type instead of the
         // opaque declared type param.
         std::map<std::string, TypeId> bindings;
-        if (!deferred.empty() && !fn.type_params.empty() && !plan_args.empty()) {
+        if (!deferred.empty() && !fn.type_params.empty() && !(plan_args.empty() && item_of_vararg.empty())) {
             std::set<const AstNode*> pending;
             for (size_t i : deferred) pending.insert(arg_nodes[i]);
             std::map<const AstNode*, const TypedNode*> typed_by_ast;
@@ -16244,6 +16258,11 @@ private:
                     continue;
                 }
                 bind_type_params_from_arg(fn.params[i].type.id, display_binding_type(*it->second), bindings);
+            }
+            for (const auto& [arg, item] : item_of_vararg) {
+                auto it = typed_by_ast.find(arg);
+                if (it == typed_by_ast.end() || !it->second->type.has_value() || awaits_slot_type(*it->second)) continue;
+                bind_type_params_from_arg(item->id, display_binding_type(*it->second), bindings);
             }
             // As in infer_call_type_param_bindings, an empty display binds only what no other argument did.
             for (const auto& [i, arg] : awaiting) {
@@ -18952,6 +18971,12 @@ private:
                                                   " | None' or remove the cast",
                                               expr.span());
                     return target;
+                }
+                if (target.has_value() && a0.kind == TypedNodeKind::TupleExpr && a0.children.empty()) {
+                    if (const std::optional<ResolvedType> sequence = tuple_sequence_target(*target)) {  // `cast(tuple[int, ...], ())`
+                        a0.annotations.conversions.set(ConversionKind::Tuple, *sequence);
+                        a0.type = sequence;
+                    }
                 }
                 if (target.has_value()) check_cast_relatedness(a0, *target, expr.span());
                 node.children.push_back(std::move(a0));
@@ -22083,6 +22108,10 @@ private:
             const uint64_t since = narrow_effects_;
             if (i > 0 && typed[0].has_value()) expect_lambdas_like(*raw[i], typed[0]->type);
             typed[i] = truth_test ? type_truth_test(*raw[i]) : type_expr(*raw[i]);
+            if (!truth_test && !typed[i]->type.has_value() && referenced_function(raw[i]) != nullptr) {  // `fn or inc`
+                typed[i]->type = displayed_value_type(*typed[i]);
+                if (typed[i]->type.has_value()) typed[i]->annotations.conversions.set(ConversionKind::ExactCast, *typed[i]->type);
+            }
             if (ends_boolop(*typed[i], is_and)) {
                 // The remaining operands never run (a statically decided
                 // isinstance()): they are neither typed nor emitted.

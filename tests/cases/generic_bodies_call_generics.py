@@ -209,6 +209,35 @@ def test_class_values_into_nullable_slots() -> None:
     assert t[0] is Square and class_values(k) is Square
 
 
+def or_inc(c: Callable[[int], int] | None) -> int:
+    v = c or inc
+    w: Callable[[int], object] = c or inc
+    assert (c and inc) is None or c is not None
+    return v(1) + (c or inc)(2) + (3 if w(3) == v(3) else 0)
+
+
+def test_a_function_is_an_operand() -> None:
+    assert or_inc(None) == 8 and or_inc(lambda q: q * 50) == 153
+
+
+def widths[T](*r: Box[T | None]) -> int:
+    return len(r)
+
+
+def any_of[T](v: T, *ps: Callable[[T], bool]) -> bool:
+    return any(p(v) for p in ps)
+
+
+def positive(n: int) -> bool:
+    return n > 0
+
+
+def test_items_of_varargs() -> None:
+    x: Box[int | None] = Box(3)
+    assert widths(x, Box(None)) == 2 and widths(Box(None), x) == 2
+    assert any_of(-4, positive, lambda n: n < -3)
+
+
 def callback_choice(low: bool) -> Iterator[Callable[[int], bool]]:
     yield (lambda n: n < 0) if low else (lambda n: n > 0)
 
@@ -244,5 +273,7 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_functions_where_a_callable_is_wanted, test_functions_where_a_callable_is_wanted.__name__)
     registry.add_test_method(test_tuples_next_to_other_containers, test_tuples_next_to_other_containers.__name__)
     registry.add_test_method(test_class_values_into_nullable_slots, test_class_values_into_nullable_slots.__name__)
+    registry.add_test_method(test_a_function_is_an_operand, test_a_function_is_an_operand.__name__)
+    registry.add_test_method(test_items_of_varargs, test_items_of_varargs.__name__)
     registry.add_test_method(test_items_of_next_and_yield, test_items_of_next_and_yield.__name__)
     registry.add_test_method(test_starred_targets_take_displays, test_starred_targets_take_displays.__name__)
