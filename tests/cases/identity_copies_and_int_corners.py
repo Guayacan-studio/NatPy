@@ -110,6 +110,26 @@ def optional_items() -> Iterator[Node | None]:
     yield None
 
 
+def maybe_numbers() -> Iterator[int | None]:
+    yield 1
+    yield None
+
+
+def seen(text: str, n: int) -> str:
+    return f"{text}:{n}"
+
+
+def test_contents_read_before_later_calls() -> None:
+    xs = [1, 2, 3]
+    assert (xs == [1, 2, 3], xs.pop(), xs.pop()) == (True, 3, 2)
+    ys = [1, 2, 3]
+    assert (2 in ys, ys + [0], ys.pop(), ys.pop()) == (True, [1, 2, 3, 0], 3, 2) and ys == [1]
+    zs = [1, 2, 3]
+    assert seen(f"{zs}", zs.pop() + zs.pop()) == "[1, 2, 3]:5"
+    b = zs.append(9) is None
+    assert b and zs == [1, 9] and list(maybe_numbers()) == [1, None]
+
+
 def test_displays_and_calls() -> None:
     maybe_log(1)
     maybe_log(0)

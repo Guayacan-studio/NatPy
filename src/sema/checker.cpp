@@ -7259,6 +7259,7 @@ private:
                     // return_type_stack_ in walk_free_function_body/walk_method_body. This
                     // is the yielded ELEMENT's own conversion, independent of whatever
                     // Iterator[T]/Generator[T] adapter wraps the generator's return type.
+                    if (!yield_type_stack_.empty()) yielded.annotations.slot = yield_type_stack_.back();
                     if (!yield_type_stack_.empty() && yield_type_stack_.back().has_value() &&
                         !is_none_literal(*yv)) {
                         maybe_mark_box(yielded, *yield_type_stack_.back());
@@ -14158,8 +14159,7 @@ private:
             if (!lt.has_value() || !rt.has_value()) return;
             if (lt->is_none_marker || rt->is_none_marker) return;
             auto numeric_identity_operand = [](const ResolvedType& t) {
-                return t.category == TypeCategory::Value && t.id.module.empty() && !t.nullable &&
-                       (t.id.name == "int" || t.id.name == "float");
+                return t.category == TypeCategory::Value && t.id.module.empty() && (t.id.name == "int" || t.id.name == "float");
             };
             const bool tuples = is_fixed_tuple_type(*lt) || is_fixed_tuple_type(*rt);
             if (tuples || numeric_identity_operand(*lt) || numeric_identity_operand(*rt)) {
@@ -22179,6 +22179,12 @@ private:
                                           "default value -- use a nested 'def' instead",
                                           expr.span());
             }
+        }
+        if (args != nullptr && (args->child("vararg") != nullptr || args->child("kwarg") != nullptr)) {
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "a lambda cannot collect '*args' or '**kwargs' (control-flow.md §2a) -- use a module-level "
+                                      "function",
+                                      expr.span());
         }
         // Consumed by this lambda only: a lambda nested inside this one's
         // body has a context of its own (or none).

@@ -4284,6 +4284,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 if (!node.children.empty()) {
                     Led yielded = led(node.children[0], Lifetime::Block,
                                       [&] { return emit_stored_value_expr(node.children[0]); });
+                    const std::optional<ResolvedType>& slot = node.children[0].annotations.slot;
+                    if (yielded.text == "nullptr" && slot.has_value()) yielded.text = none_literal_for(*slot);
                     if (protected_yield_depth_ > 0) yielded.text = "NatPy::rt::natpy_protected_yield(" + yielded.text + ")";
                     write_led(out, indent, yielded.prelude,
                               [&](int at) { out << ind(at) << "co_yield " << yielded.text << ";\n"; });
