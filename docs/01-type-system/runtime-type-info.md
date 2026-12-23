@@ -175,6 +175,7 @@ struct NatpyDynOps {
     size_t (*hash)(void* self);
     bool (*truthy)(void* self);  // null: every instance is true
     NatpyItems (*items)(void* self, NatpyItemSink& sink);  // null: no builtin container
+    int (*compare)(void* self, object* other, unsigned op);  // null: outside the hierarchies that dispatch comparisons
 };
 ```
 
@@ -191,6 +192,9 @@ which only `D`'s `__natpy_ti__` names, so its entries are compiled where `D`'s v
   `collections.h`): the class's own dunder when it declares one, an exception's repr/str for an `Exception` subclass,
   else `object`'s defaults, `natpy_default_repr_utf8`/`str_utf8`/`format_utf8`/`eq`/`hash` (CPython's `object`
   behavior, called statically).
+- **`compare`** calls the class's own comparison dunder for a `NATPY_BELOW_*` bit, and answers -1 without one that takes
+  `other`. Only a class declaring `__ne__`, or of a hierarchy in which a subclass redefines a comparison, has it
+  ([classes-inheritance.md §5e](classes-inheritance.md)).
 - **`truthy` and `items` are null for most classes**: a class with neither `__bool__` nor `__len__` is always true, and
   only `list`, `tuple[T, ...]`, `dict` and `OrderedDict` hand out their items, whatever their element types, numbers
   unboxed so that no element type gets a box of its own (`natpy_put_items`, `NatpyItemSink`; `json.dumps` reads every container but its own `object | None` ones through it).

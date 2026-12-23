@@ -19,6 +19,7 @@ bool is_tracked_dunder(const std::string& name) {
 bool is_static_like(const ResolvedFunction& m) { return m.is_static || m.is_classmethod; }
 
 bool is_tracked(const ResolvedFunction& m) {
+    if (is_private_method(m)) return false;
     if (is_static_like(m)) return m.name != "__new__" && m.name != "__init_subclass__" && m.name != "__class_getitem__";
     return is_tracked_dunder(m.name);
 }

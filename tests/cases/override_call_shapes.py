@@ -415,6 +415,36 @@ def test_dunders() -> None:
     assert [na(), AnyArgs()(), AnyArgs()(1, 2), AnyArgs()(1, z=2)] == ["NB00", "NB00", "NB20", "NB11"]
 
 
+class Owner:
+    def __secret(self) -> str:
+        return "owner"
+
+    @staticmethod
+    def __mark() -> str:
+        return "o"
+
+    def reveal(self) -> str:
+        return self.__secret() + self.__mark()
+
+
+class Heir(Owner):
+    def __secret(self, n: int) -> int:
+        return n
+
+    @staticmethod
+    def __mark() -> str:
+        return "h"
+
+    def own(self) -> str:
+        return str(self.__secret(4)) + self.__mark()
+
+
+def test_private_methods() -> None:
+    h = Heir()
+    o: Owner = h
+    assert h.reveal() == "ownero" and o.reveal() == "ownero" and h.own() == "4h"
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_through_base, test_through_base.__name__)
     registry.add_test_method(test_through_own_class, test_through_own_class.__name__)
@@ -424,3 +454,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_keyword_only, test_keyword_only.__name__)
     registry.add_test_method(test_generators_and_setters, test_generators_and_setters.__name__)
     registry.add_test_method(test_dunders, test_dunders.__name__)
+    registry.add_test_method(test_private_methods, test_private_methods.__name__)

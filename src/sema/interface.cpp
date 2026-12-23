@@ -541,7 +541,8 @@ const ResolvedFunction* override_find_base_method(const ClassInterface& ci, cons
     std::vector<ResolvedTypeParam> tps;
     std::vector<TypeId> args;
     const ClassInterface* declaring_ci = nullptr;
-    const ResolvedFunction* bm = find_declaring_base_method(ci, m.name, lookup, tps, args, &declaring_ci);
+    const ResolvedFunction* bm =
+        is_private_method(m) ? nullptr : find_declaring_base_method(ci, m.name, lookup, tps, args, &declaring_ci);
     if (bm == nullptr) return nullptr;  // no same-named, override-eligible base method at all
     const OverrideBinding binding = bind_override(bm->params, m.params);
     auto mismatch = [&](OverrideParamMismatch why) {
@@ -3986,8 +3987,12 @@ std::pair<std::string, std::optional<size_t>> split_overload_body_key(const std:
     return {key.substr(0, hash), static_cast<size_t>(std::stoull(key.substr(hash + 1)))};
 }
 
+bool is_private_method(const ResolvedFunction& m) {
+    return m.name.rfind("__", 0) == 0 && m.name.rfind("__natpy_", 0) != 0 && !m.name.ends_with("__") && !m.is_abstract;
+}
+
 bool method_is_overridable(const ClassInterface& ci, const ResolvedFunction& m) {
-    return !ci.is_final && !ci.is_value_type && ci.enum_kind == EnumKind::None && !m.is_final && !m.is_static &&
+    return !is_private_method(m) && !ci.is_final && !ci.is_value_type && ci.enum_kind == EnumKind::None && !m.is_final && !m.is_static &&
            !m.is_classmethod && m.name != "__init__";
 }
 
@@ -3997,7 +4002,7 @@ namespace {
 // value type's member, or a property getter (getters follow their root, noexcept-inference.md §4).
 bool is_virtual_slot_method(const ClassInterface& ci, const ResolvedFunction& m) {
     return !ci.is_value_type && !m.is_static && !m.is_classmethod && m.type_params.empty() && m.name != "__init__" &&
-           m.name.rfind("__natpy_get_", 0) != 0;
+           m.name.rfind("__natpy_get_", 0) != 0 && !is_private_method(m);
 }
 
 void collect_noexcept_slot_owners(const ClassInterface& ci, const std::string& name, std::optional<size_t> arity,
@@ -4170,6 +4175,7 @@ std::vector<InheritedChoice> inherited_choices(const ClassInterface& ci, const C
     std::map<std::string, std::vector<const ClassInterface*>> declared;
     for (const ClassInterface* c : mro_of(ci.id)) {
         for (const ResolvedFunction& m : c->methods) {
+            if (is_private_method(m)) continue;
             std::vector<const ClassInterface*>& by = declared[m.name];
             if (by.empty()) order.push_back(m.name);
             if (by.empty() || by.back() != c) by.push_back(c);

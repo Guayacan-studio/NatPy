@@ -931,7 +931,7 @@ void check_static_instance_mixing(const ClassDecl& cls, const ClassInterface& ci
         return m.is_static ? std::string("static method") : m.is_classmethod ? "class method" : "instance method";
     };
     for (const ResolvedFunction& m : ci.methods) {
-        if (m.name == "__init__" || m.name == "__new__" || m.name.rfind("__natpy_", 0) == 0) continue;
+        if (m.name == "__init__" || m.name == "__new__" || m.name.rfind("__natpy_", 0) == 0 || is_private_method(m)) continue;
         std::set<std::string> visited;
         auto base = nearest_base_method(ci, m.name, lookup, visited);
         if (!base.has_value()) continue;

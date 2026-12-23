@@ -784,6 +784,9 @@ could fill (`'B.f' overrides 'A.f' and takes no parameter for 'y': a call throug
 cannot change the keyword-only parameters of the one it overrides without adding positional ones. Positional parameters
 bind by position: one that is renamed keeps its place.
 
+A private method (`__helper`, not ending in `__`) overrides nothing: CPython mangles its name with its class's. It is no
+C++ virtual, so each class's own methods call their own.
+
 ## 5e. What only a subclass defines
 
 Some of Python's dynamic dispatch would cost every class a virtual call or a test for something few hierarchies do. The

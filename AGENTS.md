@@ -759,6 +759,15 @@ files; this list exists so agents can spot them quickly:
   (classes-inheritance.md §2)
 - **A static or class method cannot replace a base's instance method by name** (nor the reverse) -- a
   compile error, where CPython rebinds the name (classes-inheritance.md §5)
+- **A call through a base that an override could not take is a compile error at the override** (fewer, renamed or newly
+  required parameters), where CPython raises `TypeError` when such a call runs (classes-inheritance.md §5d)
+- **A static or class method that a subclass redefines cannot be called through a `type[C]` value** -- a compile error; an
+  instance of the subclass reaches its own (classes-inheritance.md §5e)
+- **A comparison asks the right operand first only where its class redefines the dunder** -- CPython also swaps for a
+  subclass that merely inherits it, which only an asymmetric `__eq__` or inconsistent `__lt__`/`__gt__` can show
+  (operators-dunders.md §8)
+- **Two unrelated bases cannot both declare an attribute, or methods of the same parameters and different return types** --
+  a compile error (classes-inheritance.md §1b)
 - **A `-> None` callable is not a `Callable[..., object]`** -- its result is None, which only a nullable
   result (`Callable[..., object | None]`) holds; a non-nullable one is a compile error (nullability.md §4)
 - **A `T | None` must be narrowed before it is dereferenced** -- attribute,

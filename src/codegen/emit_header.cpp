@@ -421,7 +421,7 @@ const ResolvedFunction* find_base_method(const ClassInterface& ci, const std::st
 }  // namespace
 
 bool generator_hides_base_method(const ClassInterface& ci, const ResolvedFunction& m, const AnnotationContext& ctx) {
-    if (!m.is_generator || m.is_static || m.is_classmethod) return false;
+    if (!m.is_generator || m.is_static || m.is_classmethod || natpy::sema::is_private_method(m)) return false;
     // A generator over generators overrides a slot of its own C++ type; any other declaration up the chain gives
     // the slot an interface type.
     std::vector<const ClassInterface*> pending{&ci};
@@ -504,7 +504,7 @@ namespace {
 // Whether `m` is reached through a C++ virtual slot of one fixed signature (an overload set or a member template is
 // matched elsewhere).
 bool has_single_slot(const ClassInterface& owner, const ResolvedFunction& m) {
-    return !owner.is_value_type && !m.is_static && !m.is_classmethod && m.type_params.empty() && m.overloads.empty() &&
+    return !natpy::sema::is_private_method(m) && !owner.is_value_type && !m.is_static && !m.is_classmethod && m.type_params.empty() && m.overloads.empty() &&
            !m.is_overload && m.name != "__init__" && m.name != "__post_init__" && m.name != "__del__";
 }
 
@@ -1727,6 +1727,7 @@ bool has_compiled_ancestor_del(const ClassInterface& ci, const AnnotationContext
 // neither participates in C++ override matching.
 bool overrides_base_method(const ClassInterface& ci, const ResolvedFunction& m, const AnnotationContext& ctx,
                             const std::string& current_module) {
+    if (natpy::sema::is_private_method(m)) return false;
     std::vector<ResolvedTypeParam> tps;
     std::vector<TypeId> args;
     const ResolvedFunction* bm = find_base_method_substituted(ci, m.name, ctx, tps, args);
@@ -1780,7 +1781,10 @@ bool base_slot_emits_noexcept(const ClassInterface& ci, const ResolvedFunction& 
 const ResolvedFunction* kwonly_struct_source(const ClassInterface& ci, const ResolvedFunction& m,
                                              const std::string& current_module, const AnnotationContext& ctx,
                                              const ClassInterface*& owner, std::vector<TypeId>& args) {
-    if (m.is_static || m.is_classmethod || !m.type_params.empty() || !has_keyword_only_params(m.params)) return nullptr;
+    if (m.is_static || m.is_classmethod || !m.type_params.empty() || natpy::sema::is_private_method(m) ||
+        !has_keyword_only_params(m.params)) {
+        return nullptr;
+    }
     std::vector<ResolvedTypeParam> tps;
     const ResolvedFunction* bm = find_base_method_substituted(ci, m.name, ctx, tps, args, &owner);
     if (bm == nullptr || owner == nullptr || bm->is_static || bm->is_classmethod || !bm->type_params.empty()) {
@@ -4581,7 +4585,8 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
             // only where it is called (generics.md §2a).
             std::vector<ResolvedTypeParam> base_tps;
             std::vector<TypeId> base_args;
-            const bool final_root = m.is_final && find_base_method_substituted(ci, m.name, ctx, base_tps, base_args) == nullptr;
+            const bool final_root = natpy::sema::is_private_method(m) ||
+                                    (m.is_final && find_base_method_substituted(ci, m.name, ctx, base_tps, base_args) == nullptr);
             // A member function template cannot be virtual (C++ constraint), and a final
             // class adds no vtable slot of its own.
             std::string member_prefix =
@@ -4626,7 +4631,7 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
         bool hides_via_generator = generator_hides_base_method(ci, m, ctx);
         cpp_name = hides_via_generator ? generator_override_cpp_name(cpp_name) : slot_name;
         // A final class adds no vtable slot of its own: a method matching a base virtual still overrides it.
-        std::string method_prefix = is_static_like ? "static " : (hides_via_generator || ci.is_final ? "" : "virtual ");
+        std::string method_prefix = is_static_like ? "static " : (hides_via_generator || ci.is_final || natpy::sema::is_private_method(m) ? "" : "virtual ");
         const std::string api = (is_generic || method_is_generic) ? std::string()
                                 : member_defined_in_header(ci, m) ? std::string("inline ")
                                                                   : ctx.export_api;

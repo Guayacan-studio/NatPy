@@ -621,6 +621,10 @@ std::optional<const natpy::frontend::AstNode*> classvar_annotation_inner(const n
 bool default_is_evaluated_once(const natpy::frontend::AstNode& d, const ResolvedInterface& own,
                                const std::map<std::string, ResolvedInterface>& imports);
 
+// `__helper`: CPython mangles the name with its class's, so a subclass's method of that name is another one
+// (classes-inheritance.md §5d).
+bool is_private_method(const ResolvedFunction& m);
+
 bool method_is_overridable(const ClassInterface& ci, const ResolvedFunction& m);
 
 // Whether `f` takes part in a dataclass's synthesized `__hash__`.

@@ -1477,7 +1477,7 @@ private:
     void check_override_defaults(const ClassInterface& ci) {
         for (const ResolvedFunction& m : ci.methods) {
             const bool is_getter = m.name.rfind("__natpy_get_", 0) == 0;
-            if (m.is_static || m.is_classmethod || m.name == "__init__" ||
+            if (m.is_static || m.is_classmethod || m.name == "__init__" || is_private_method(m) ||
                 (m.name.rfind("__natpy_", 0) == 0 && !is_getter)) {
                 continue;
             }
@@ -6724,7 +6724,7 @@ private:
         for (const ResolvedFunction& m : ci.methods) {
             // `__init__` is an ordinary non-virtual method (two-phase construction): a subclass's own
             // `__init__` never overrides the base's overload set.
-            if (m.name == "__init__") continue;
+            if (m.name == "__init__" || is_private_method(m)) continue;
             for (const ResolvedBase& b : ci.bases) {
                 const ClassInterface* bci = find_class_interface(b.id);
                 if (bci == nullptr) continue;

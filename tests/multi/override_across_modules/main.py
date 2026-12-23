@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import shapes
-from rounds import Counter, Round
-from shapes import Holder, Mark, Shape
+from rounds import Counter, Marked, Metre, Round
+from shapes import Holder, Mark, Shape, Slots, Unit, join
 
 
 class Oval(Round):
@@ -24,4 +24,8 @@ def __main__() -> int:
     h: Holder[str] = Words()
     c: Counter[str] = Words()
     print(h.put("a"), c.put("b", 6), Words().put("c", end="?"))
+    units: list[Unit] = [Unit(), Metre(), Marked()]
+    for u in units:
+        print(u.show(), u.symbol(), u.named(2), bool(u), join(Unit(), u), join(u, Unit()))
+    print(any(units[1:]), Marked().symbol(), Slots(Metre).cls.__name__)
     return 0
