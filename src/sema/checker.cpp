@@ -15581,7 +15581,7 @@ private:
             auto it = slot_of_arg.find(a);
             if (it == slot_of_arg.end() || !is_callable_slot(it->second)) return false;
             return a->kind() == "Lambda" || a->kind() == "Name" || a->kind() == "Attribute" ||
-                   a->kind() == "Subscript";
+                   a->kind() == "Subscript" || (a->kind() == "Call" && contains_lambda(*a));
         };
 
         // type_call_arg unwraps a `*expr` spread (Starred) argument to type
@@ -15647,6 +15647,7 @@ private:
                 if (ref == nullptr || !ref->type_params.empty() || !ref->overloads.empty() || ref->is_generator) continue;
                 collect_callable_bindings(slot_of_arg.at(arg_nodes[i])->id, *ref, bindings);
             }
+            bind_from_call_slot(call_expr, fn, bindings);
         }
 
         for (size_t i : deferred) {
@@ -15667,6 +15668,8 @@ private:
                                           ? *sit->second
                                           : substitute_resolved_type_with_params(*sit->second, bound_params, bound_args);
             TypedNode& typed = node.children[base + i];
+            if (a->kind() == "Call") expect_lambdas(*a, slot);
+            reject_untyped_lambda(*a, slot, fn);
             if (std::optional<TypedNode> adapter = try_type_callable_value_adapter(*a, slot)) {
                 typed = std::move(*adapter);
             } else {
@@ -21154,6 +21157,40 @@ private:
     // inside a value about to be typed for a slot of its own (`expect_lambdas`), and of each construction of a generic
     // class (`Heap(lambda a, b: a < b)`), whose type arguments may only be found there.
     std::map<const AstNode*, ResolvedType> lambda_slots_;
+    // The slot of each other call given such an argument (`p: Callable[[User], bool] = by_field(lambda u: u.age, 30)`):
+    // a type parameter none of its arguments binds may only be found there.
+    std::map<const AstNode*, ResolvedType> call_slots_;
+
+    // A lambda with a parameter whose type neither the other arguments of a call of the generic `fn` nor the slot of
+    // its result says: C++ cannot find the type argument either.
+    void reject_untyped_lambda(const AstNode& lambda, const ResolvedType& slot, const ResolvedFunction& fn) {
+        const AstNode* args = lambda.kind() == "Lambda" ? lambda.child("args") : nullptr;
+        if (args == nullptr) return;
+        const std::vector<AstValue>& params = args->list("args");
+        for (size_t i = 0; i < params.size() && i + 1 < slot.id.args.size(); ++i) {
+            const std::string name = params[i].as_node().string_field("arg").value_or("");
+            if (!contains_out_of_scope_type_param(slot.id.args[i])) continue;
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "cannot infer the type of the lambda parameter '" + name + "': no other argument of '" +
+                                          fn.name + "' says what '" + type_id_display(slot.id.args[i], true) +
+                                          "' is -- annotate the variable the result goes into, or pass a 'def'",
+                                      params[i].as_node().span());
+            return;
+        }
+    }
+
+    // Binds in `bindings` what no argument of `call`, a call of the generic `fn`, does and the slot of its result says.
+    void bind_from_call_slot(const AstNode& call, const ResolvedFunction& fn, std::map<std::string, TypeId>& bindings) {
+        const auto slot = call_slots_.find(&call);
+        if (slot == call_slots_.end() || fn.returns_none) return;
+        TypeId want = slot->second.id;
+        want.nullable = false;
+        std::map<std::string, TypeId> from_slot;
+        const std::optional<TypeId> declared = find_base_instantiation(fn.return_type.id, want.module, want.name);
+        if (declared.has_value() && bind_type_params_to(*declared, want, from_slot)) {
+            bindings.insert(from_slot.begin(), from_slot.end());
+        }
+    }
 
     // `value` flows into a slot of type `slot`: notes the `Callable` slot of every lambda in it, wherever displays,
     // comprehensions and conditional expressions carry it, so that its parameters are typed.
@@ -21166,9 +21203,13 @@ private:
             return;
         }
         if (k == "Call") {
-            if (constructs_generic_class(value) && !slot.id.args.empty() && !slot.is_type_param &&
-                !contains_out_of_scope_type_param(slot.id)) {
+            if (slot.id.args.empty() || slot.is_type_param || contains_out_of_scope_type_param(slot.id)) return;
+            const std::vector<AstValue>& args = value.list("args");
+            if (constructs_generic_class(value)) {
                 lambda_slots_.insert_or_assign(&value, slot);
+            } else if (std::any_of(args.begin(), args.end(), [&](const AstValue& a) { return takes_callable_slot(a.as_node()); }) ||
+                       !value.list("keywords").empty()) {
+                call_slots_.insert_or_assign(&value, slot);
             }
             return;
         }

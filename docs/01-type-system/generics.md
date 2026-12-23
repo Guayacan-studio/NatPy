@@ -130,6 +130,11 @@ the type its arguments give it and is checked against the slot like any other va
 with `make() -> list[object]` is an `invariant` error. `tests/harness/test_assignability_matrix_e2e.py` holds
 every pair of types to that check in every kind of slot.
 
+A type parameter that only a lambda's parameters mention is taken from that slot before the lambda is typed: with
+`by_field[T, V](get: Callable[[T], V], want: V) -> Callable[[T], bool]`, `p: Callable[[User], bool] = by_field(lambda
+u: u.age, 30)` binds `T` to `User`. Without such a slot it is an error (`cannot infer the type of the lambda parameter
+'u'`): annotate the variable, or pass a `def`.
+
 ## 2a. Generics that grow their own type arguments
 
 CPython has one `P` for every `T`; C++ compiles one class per type argument, so a `P[T]` that needs a `P[list[T]]` needs a
