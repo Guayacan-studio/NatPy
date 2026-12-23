@@ -12498,10 +12498,7 @@ private:
                 continue;
             }
             auto it = by_ast.find(a);
-            if (it == by_ast.end()) {
-                args += "{}";
-                continue;
-            }
+            if (it == by_ast.end()) throw std::logic_error("an argument on line " + std::to_string(a->span().line.value_or(0)) + " has no typed node");
             const TypedNode& arg_node = *it->second;
             // Passing bare `self`/`cls` into a NatPy::rt::Ref<T>/NatPy::rt::NullableRef<T>-typed
             // parameter (functions-and-calls.md's argument-passing rules,
