@@ -259,6 +259,30 @@ def positive(n: int) -> bool:
     return n > 0
 
 
+def last[T](f: Callable[[T, T], T], xs: list[T], start: T) -> T:
+    out = start
+    for x in xs:
+        out = f(out, x)
+    return out
+
+
+class Test[T]:
+    f: Callable[[T], bool]
+
+    def __init__(self, f: Callable[[T], bool]) -> None:
+        self.f = f
+
+
+def branch_binds[Q](a: Q, b: Q) -> tuple[Q, bool]:
+    x: Callable[[Q], bool] = lambda s: s == b
+    picked = last(lambda p, q: q, [(lambda: a), (lambda: b) if flag() else (lambda: a)], (lambda: a))
+    return picked(), Test(f=(x if flag(False) else (lambda s: s == a))).f(a)
+
+
+def test_branches_that_type_themselves() -> None:
+    assert branch_binds(1, 2) == (2, True) and branch_binds("a", "b") == ("b", True)
+
+
 def test_items_of_varargs() -> None:
     x: Box[int | None] = Box(3)
     assert widths(x, Box(None)) == 2 and widths(Box(None), x) == 2
@@ -302,6 +326,7 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_class_values_into_nullable_slots, test_class_values_into_nullable_slots.__name__)
     registry.add_test_method(test_isinstance_of_a_type_parameter, test_isinstance_of_a_type_parameter.__name__)
     registry.add_test_method(test_a_function_is_an_operand, test_a_function_is_an_operand.__name__)
+    registry.add_test_method(test_branches_that_type_themselves, test_branches_that_type_themselves.__name__)
     registry.add_test_method(test_items_of_varargs, test_items_of_varargs.__name__)
     registry.add_test_method(test_items_of_next_and_yield, test_items_of_next_and_yield.__name__)
     registry.add_test_method(test_starred_targets_take_displays, test_starred_targets_take_displays.__name__)

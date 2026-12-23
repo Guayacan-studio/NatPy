@@ -16214,7 +16214,8 @@ private:
             if (it == slot_of_arg.end()) return false;
             // A lambda somewhere in the argument of a `T`, which another argument may bind to a `Callable`.
             if (!is_callable_slot(it->second)) {
-                return a->kind() != "Call" && contains_out_of_scope_type_param(it->second->id) && contains_lambda(*a);
+                return a->kind() != "Call" && contains_out_of_scope_type_param(it->second->id) &&
+                       contains_lambda(*a, /*with_params=*/true);
             }
             return a->kind() == "Lambda" || a->kind() == "Name" || a->kind() == "Attribute" ||
                    a->kind() == "Subscript" || contains_lambda(*a);
@@ -16310,11 +16311,15 @@ private:
                                           : substitute_resolved_type_with_params(*sit->second, bound_params, bound_args);
             TypedNode& typed = node.children[base + i];
             if (a->kind() == "Call" || !is_callable_slot(&slot)) expect_lambdas(*a, slot);
-            reject_untyped_lambda(*a, slot, fn);
+            // `fn if c else (lambda s: s)` for a slot nothing bound yet: the other branch types the lambda, and binds the slot.
+            const bool types_itself =
+                a->kind() == "IfExp" && contains_out_of_scope_type_param(slot.id) && !every_branch_is_lambda(*a);
+            if (!types_itself) reject_untyped_lambda(*a, slot, fn);
             if (std::optional<TypedNode> adapter = try_type_callable_value_adapter(*a, slot)) {
                 typed = std::move(*adapter);
             } else {
-                std::map<const AstNode*, const ResolvedType*> hints{{a, &slot}};
+                std::map<const AstNode*, const ResolvedType*> hints;
+                if (!types_itself) hints.emplace(a, &slot);
                 typed = i < positional_count ? type_call_arg(*a, &hints) : type_expr_with_lambda_hint(*a, hints);
                 if (!typed.annotations.is_spread_arg) bind_call_dunder(typed, slot);
             }
@@ -21883,6 +21888,12 @@ private:
 
     // A lambda with a parameter whose type neither the other arguments of a call of the generic `fn` nor the slot of
     // its result says: C++ cannot find the type argument either.
+    static bool every_branch_is_lambda(const AstNode& n) {
+        if (n.kind() != "IfExp") return n.kind() == "Lambda";
+        return n.child("body") != nullptr && n.child("orelse") != nullptr && every_branch_is_lambda(*n.child("body")) &&
+               every_branch_is_lambda(*n.child("orelse"));
+    }
+
     void reject_untyped_lambda(const AstNode& lambda, const ResolvedType& slot, const ResolvedFunction& fn) {
         if (lambda.kind() == "IfExp") {
             for (const char* branch : {"body", "orelse"}) {
@@ -22042,13 +22053,17 @@ private:
         return false;
     }
 
-    static bool contains_lambda(const AstNode& n) {
-        if (n.kind() == "Lambda") return true;
+    // `with_params`: only a lambda that has some, which a slot must type.
+    static bool contains_lambda(const AstNode& n, bool with_params = false) {
+        if (n.kind() == "Lambda") {
+            const AstNode* params = n.child("args");
+            if (!with_params || (params != nullptr && !raw_param_names(*params).empty())) return true;
+        }
         for (const auto& [_, value] : n.fields()) {
-            if (value.is_node() && contains_lambda(value.as_node())) return true;
+            if (value.is_node() && contains_lambda(value.as_node(), with_params)) return true;
             if (!value.is_list()) continue;
             for (const AstValue& item : value.as_list()) {
-                if (item.is_node() && contains_lambda(item.as_node())) return true;
+                if (item.is_node() && contains_lambda(item.as_node(), with_params)) return true;
             }
         }
         return false;
