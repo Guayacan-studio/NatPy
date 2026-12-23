@@ -1,0 +1,179 @@
+# natpy-test: kind=case expect=run
+# summary: a generic body calls generics whose type parameters have the names of its own, and builds displays of its own T
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Iterator, Sequence
+
+from test_registry import ITestRegistry
+
+
+class Shape:
+    pass
+
+
+class Square(Shape):
+    pass
+
+
+class Box[T]:
+    v: T
+    opt: T | None
+    items: list[T]
+
+    def __init__(self, v: T, opt: T | None = None) -> None:
+        self.v = v
+        self.opt = opt
+        self.items = [v]
+
+    def push(self, *vs: T) -> Box[T]:
+        self.items.extend(vs)
+        return self
+
+    def map[U](self, f: Callable[[T], U]) -> Box[U]:
+        return Box(f(self.v))
+
+
+class Holder[T]:
+    f: list[T | None]
+
+    def __init__(self, f: list[T | None]) -> None:
+        self.f = f
+
+
+def flag(b: bool = True) -> bool:
+    return b
+
+
+def ident[T](x: T) -> T:
+    return x
+
+
+def pick[T](x: T | None, d: T) -> T:
+    return d if x is None else x
+
+
+def pair[T](x: T, y: T) -> list[T]:
+    return [x, y]
+
+
+def with_none[T](a: T) -> list[T | None]:
+    return [a, None]
+
+
+def maybe[T](a: T) -> T | None:
+    return a
+
+
+def show(x: object | None) -> str:
+    return repr(x)
+
+
+def inc(i: int) -> int:
+    return i + 1
+
+
+def map_named_alike[U](a: U) -> str:
+    b = Box(a)
+    return show(b.map(lambda x: 1).v) + show(b.map(lambda x: x).v) + show(b.map(lambda x: [x]).v)
+
+
+def arguments_of_own_parameter[T](a: T, b: T) -> str:
+    bb: Box[list[T | None]] = Box(with_none(a), [None])
+    bb.push(with_none(b) or [None], [None], [a, None])
+    x = with_none(a)
+    out = show(bb.items) + show(Holder(f=(x or [None])).f) + show((x and [None]))
+    nested = Box((a, b))
+    pairs: tuple[tuple[T, T], ...] = (nested.v, (b, a))
+    return out + show(pairs)
+
+
+def augmented[T](a: T, b: T) -> str:
+    v: list[Box[T] | None] = []
+    v += [Box(a)]
+    w: list[Iterable[T]] = []
+    w += [[a]]
+    w += [(a, b)]
+    its: list[Iterator[T]] = []
+    its.insert(0, (z for z in [b, a]))
+    return show(len(v)) + show([list(z) for z in w]) + show(list(its[0]))
+
+
+def tuples_of_own_parameter[T](a: T, b: T) -> str:
+    out = ""
+    for z in (a, maybe(b), None):
+        out += show(z)
+    joined = [[a], (a, b), ()]
+    for s in joined:
+        out += show(list(s))
+    return out
+
+
+def callables[T](a: T, b: T) -> str:
+    fs: list[Callable[[T], T]] = [ident, lambda s: s, *[ident]]
+    none: list[Callable[[T], bool]] = []
+    first = next(iter(none), (lambda s: s == b) if flag() else (lambda s: s == a))
+    k = pick(None, fs[0])
+    k2 = pick(fs[0], lambda s: s)
+    ks = pair([fs[2]], [lambda s: s])
+    return show(first(a)) + show(first(b)) + show(k(a)) + show(k2(b)) + show(ks[1][0](a)) + show([f(b) for f in fs])
+
+
+def test_same_named_parameters() -> None:
+    assert map_named_alike(5) == "15[5]" and map_named_alike("a") == "1'a'['a']"
+    out = "[[1, None], [2, None], [None], [1, None]][1, None][None]((1, 2), (2, 1))"
+    assert arguments_of_own_parameter(1, 2) == out
+    assert "['p', None]" in arguments_of_own_parameter("p", "q")
+    assert augmented(1, 2) == "1[[1], [1, 2]][2, 1]" and augmented("a", "b") == "1[['a'], ['a', 'b']]['b', 'a']"
+    assert tuples_of_own_parameter(1, 2) == "12None[1][1, 2][]"
+    assert tuples_of_own_parameter("a", "b") == "'a''b'None['a']['a', 'b'][]"
+    assert callables(1, 2) == "FalseTrue121[2, 2, 2]"
+
+
+# A type parameter that only a None binds is `_NoneType`.
+def test_none_alone_binds_a_parameter() -> None:
+    v = [Box(None)]
+    assert show(v[0].v) == "None" and {"k": Box(None)}["k"].v is None
+    w: list[Box[int | None]] = [Box(3), *[Box(None)]]
+    assert [b.v for b in w] == [3, None]
+
+
+def test_functions_where_a_callable_is_wanted() -> None:
+    none: list[Callable[[int], int]] = []
+    assert next(iter(none), inc)(3) == 4 and next(iter(none), lambda q: q + 7)(3) == 10
+    x: tuple[str, Callable[[int], int]] = ("i", inc)
+    y = x if flag(False) else ("l", lambda z: z - 1)
+    w = ("l", lambda z: z - 1) if flag() else x
+    xs: list[Callable[[int], int]] = [inc, *[lambda q: q * 9]]
+    assert y[1](5) == 4 and w[1](5) == 4 and (xs and [lambda z: z + 3])[0](4) == 7 and xs[1](2) == 18
+    d = {"a": inc} if flag(False) else {"b": lambda z: z * z}
+    assert d["b"](5) == 25
+    assert pair(inc, lambda s: s * 3)[1](4) == 12 and pair(lambda s: s * 3, inc)[0](4) == 12
+
+
+# A tuple next to another container is the `Sequence` of its items, or an object where the parts share no such class.
+def test_tuples_next_to_other_containers() -> None:
+    v = [(1, 2), [3], ()]
+    total = 0
+    for s in v:
+        total += sum(s) + len(s)
+    assert total == 9 and repr(v) == "[(1, 2), [3], ()]"
+    assert repr([(1, 2), [3], "ab"]) == "[(1, 2), [3], 'ab']"
+    d = {"a": (1, "x"), "b": [None]}
+    assert repr(d["a"]) == "(1, 'x')"
+    rows: Sequence[int] = [[4], (5, 6)][1]
+    assert rows[1] == 6
+    gens: list[tuple[str, Iterator[int]]] = [("a", (i * i for i in range(3)))]
+    assert [list(g) for _, g in gens] == [[0, 1, 4]]
+
+
+def test_starred_targets_take_displays() -> None:
+    (a, *m, b) = 1, [2], [3], ([4], 5)
+    assert a == 1 and m == [[2], [3]] and b == ([4], 5)
+
+
+def test_discovery(registry: ITestRegistry) -> None:
+    registry.add_test_method(test_same_named_parameters, test_same_named_parameters.__name__)
+    registry.add_test_method(test_none_alone_binds_a_parameter, test_none_alone_binds_a_parameter.__name__)
+    registry.add_test_method(test_functions_where_a_callable_is_wanted, test_functions_where_a_callable_is_wanted.__name__)
+    registry.add_test_method(test_tuples_next_to_other_containers, test_tuples_next_to_other_containers.__name__)
+    registry.add_test_method(test_starred_targets_take_displays, test_starred_targets_take_displays.__name__)

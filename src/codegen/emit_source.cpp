@@ -6941,7 +6941,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (iter_node.type.has_value() && !iter_node.type->is_generator && !iter_node.type->nullable &&
             iter_node.type->id.module.empty() && iter_node.type->id.name == "tuple") {
             const TypedNode& target_typed = node.children[1];
-            std::string elem_t = target_typed.type.has_value() && !target_typed.type->is_type_param
+            std::string elem_t = target_typed.type.has_value()
                                      ? cpp_storage_type(*target_typed.type, own_.dotted_name, &ctx_)
                                      : std::string("NatPy::rt::Ref<NatPy::rt::object>");
             std::string items = "NatPy::rt::natpy_tuple_items<" + elem_t + ">(" + iter_text + ")";
@@ -16235,7 +16235,7 @@ private:
         // target's element type and iterated as a `std::array`.
         if (iter_typed.type.has_value() && !iter_typed.type->is_generator && !iter_typed.type->nullable &&
             iter_typed.type->id.module.empty() && iter_typed.type->id.name == "tuple") {
-            std::string elem_t = target_typed.type.has_value() && !target_typed.type->is_type_param
+            std::string elem_t = target_typed.type.has_value()
                                      ? cpp_storage_type(*target_typed.type, own_.dotted_name, &ctx_)
                                      : std::string("NatPy::rt::Ref<NatPy::rt::object>");
             out << ind(indent) << "for (" << elem_t << " " << tname_cpp << " : NatPy::rt::natpy_tuple_items<" << elem_t
