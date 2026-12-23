@@ -149,31 +149,7 @@ inline int64_t getpid_() {
 inline int64_t last_errno() { return static_cast<int64_t>(errno); }
 inline void set_errno(int64_t v) { errno = static_cast<int>(v); }
 
-inline int64_t c_enoent() { return static_cast<int64_t>(ENOENT); }
-inline int64_t c_eacces() { return static_cast<int64_t>(EACCES); }
-inline int64_t c_eexist() { return static_cast<int64_t>(EEXIST); }
 inline int64_t c_einval() { return static_cast<int64_t>(EINVAL); }
-inline int64_t c_enotdir() {
-#ifdef ENOTDIR
-    return static_cast<int64_t>(ENOTDIR);
-#else
-    return INT64_C(-1);
-#endif
-}
-inline int64_t c_eisdir() {
-#ifdef EISDIR
-    return static_cast<int64_t>(EISDIR);
-#else
-    return INT64_C(-1);
-#endif
-}
-inline int64_t c_enotempty() {
-#ifdef ENOTEMPTY
-    return static_cast<int64_t>(ENOTEMPTY);
-#else
-    return INT64_C(-1);
-#endif
-}
 inline int64_t c_exdev() {
 #ifdef EXDEV
     return static_cast<int64_t>(EXDEV);

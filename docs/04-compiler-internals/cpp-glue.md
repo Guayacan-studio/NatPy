@@ -264,8 +264,7 @@ The generated accessor (`natpy_captured_SYMBOL`) lives in the requesting
 module's own namespace -- reach it from that module's own `.py` source
 via `__emit_cpp__[int]("natpy_captured_SYMBOL()")` (or `float`/`bool` to
 match the requested type). Two real, motivating uses in `io.py`:
-`errno`/`ENOENT`/`EACCES`/`EEXIST` (from `<cerrno>`, backing `OSError`'s
-real `.errno` classification) and `SEEK_SET`/`SEEK_CUR`/`SEEK_END` (from
+`errno` (from `<cerrno>`, the number `OSError(errno, ...)` is built from) and `SEEK_SET`/`SEEK_CUR`/`SEEK_END` (from
 `<cstdio>`, exposed as real `io.SEEK_SET`/`SEEK_CUR`/`SEEK_END` module
 constants; `<cstdio>` is already ambient in every generated TU via
 `natpy_rt`'s own headers).

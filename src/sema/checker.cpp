@@ -2050,6 +2050,16 @@ private:
         }
     }
 
+    // An empty `{}`/`[]` used where nothing can give it an element type (`{}[k]`, `{}.get(k)`, `k in {}`) holds objects.
+    static void settle_empty_display(TypedNode& node) {
+        if (!node.children.empty() || !node.type.has_value() || !node.type->id.args.empty()) return;
+        if (node.kind == TypedNodeKind::DictExpr) {
+            node.type->id.args = {TypeId{"", "object", {}}, TypeId{"", "object", {}}};
+        } else if (node.kind == TypedNodeKind::ListExpr) {
+            node.type->id.args = {TypeId{"", "object", {}}};
+        }
+    }
+
     // The element TypeId a `[...]`/`{...}`/variable-length `(...)` display
     // infers from its own elements (infer_sequence_literal_arg). A `None`
     // element carries no identity of its own, so the element type comes from
@@ -4227,6 +4237,22 @@ private:
         return kNames.count(name) != 0;
     }
 
+    // What `object`'s own `__str__`, `__repr__`, `__hash__` or `__eq__` gives; nullopt for any other name.
+    std::optional<ResolvedType> object_dunder_result(const std::string& name) {
+        if (name == "__str__" || name == "__repr__") return make_reference_with_module("builtins", "str");
+        if (name == "__hash__") return make_primitive("int");
+        if (name == "__eq__") return make_primitive("bool");
+        return std::nullopt;
+    }
+
+    bool dataclass_synthesizes_dunder_in_chain(const ClassInterface& ci, const std::string& name) {
+        for (const ClassInterface* c = &ci; c != nullptr;
+             c = c->bases.empty() ? nullptr : find_class_interface(c->bases[0].id)) {
+            if (dataclass_synthesizes_dunder(*c, name)) return true;
+        }
+        return false;
+    }
+
     // The dunders a numeric primitive brings natively -- it declares no class
     // of its own for a member lookup to find, but every arithmetic and
     // ordering operator is there (operators-dunders.md).
@@ -4264,10 +4290,7 @@ private:
         // A member of an IntEnum/StrEnum is an int/str.
         if (ci->enum_kind == EnumKind::IntEnum && primitive_provides("int", member)) return true;
         if (ci->enum_kind == EnumKind::StrEnum && type_provides_member(TypeId{"builtins", "str", {}}, member)) return true;
-        for (const ClassInterface* c = ci; c != nullptr;
-             c = c->bases.empty() ? nullptr : find_class_interface(c->bases[0].id)) {
-            if (dataclass_synthesizes_dunder(*c, member)) return true;
-        }
+        if (dataclass_synthesizes_dunder_in_chain(*ci, member)) return true;
         return find_method_in_class_or_bases(*ci, member) != nullptr ||
                find_field_in_class_or_bases(*ci, member) != nullptr ||
                find_property_in_class_or_bases(*ci, member) != nullptr;
@@ -12641,11 +12664,18 @@ private:
         const ResolvedFunction* m = find_method_in_class_or_bases(ci, name);
         if (m == nullptr) return nullptr;
         if (m->overloads.empty()) {
-            return !m->params.empty() && types_compatible_for_dunder(m->params[0].type, other) ? m : nullptr;
+            if (m->params.empty()) return nullptr;
+            // A `T` operand is what the receiver binds it to; a container of `T` takes any instantiation here, since a
+            // display is built at the one the dunder wants (place_operands).
+            const ResolvedType& declared = m->params[0].type;
+            const ResolvedType want =
+                declared.is_type_param ? substitute_via_declaring_class(declared, ci, receiver_id, name) : declared;
+            return types_compatible_for_dunder(want, other) ? m : nullptr;
         }
         for (const ResolvedFunction& ov : m->overloads) {
             if (!ov.params.empty() &&
-                overload_param_accepts(substitute_via_receiver(ov.params[0].type, ci, receiver_id), other, nullptr)) {
+                overload_param_accepts(substitute_via_declaring_class(ov.params[0].type, ci, receiver_id, name), other,
+                                       nullptr)) {
                 return &ov;
             }
         }
@@ -13713,6 +13743,46 @@ private:
         }
     }
 
+    // A comparison whose dunder is declared to return something else than a bool, `Column.__lt__(self, v) -> Expr`
+    // (operators-dunders.md §8): `pair` calls it, the left operand's or else the right one's reflected one, and holds
+    // its type. False for every other comparison.
+    bool resolve_valued_compare(TypedNode& lhs, TypedNode& rhs, const std::string& opkind, ComparePair& pair) {
+        static const std::map<std::string, std::pair<std::string, std::string>> kDunders = {
+            {"Lt", {"__lt__", "__gt__"}}, {"LtE", {"__le__", "__ge__"}}, {"Gt", {"__gt__", "__lt__"}},
+            {"GtE", {"__ge__", "__le__"}}, {"Eq", {"__eq__", "__eq__"}}, {"NotEq", {"__ne__", "__ne__"}}};
+        auto it = kDunders.find(opkind);
+        if (it == kDunders.end() || !lhs.type.has_value() || !rhs.type.has_value()) return false;
+        // Python asks an instance of a subclass first.
+        const bool right_first =
+            !same_type_identity(*lhs.type, *rhs.type) && class_derives_from(rhs.type->id, lhs.type->id);
+        for (int side = 0; side < 2; ++side) {
+            const int reflected = right_first ? 1 - side : side;
+            TypedNode& self = reflected != 0 ? rhs : lhs;
+            TypedNode& other = reflected != 0 ? lhs : rhs;
+            const ResolvedType& t = *self.type;
+            if (t.nullable || t.is_type_param || t.is_none_marker) continue;
+            const ClassInterface* ci = find_class_interface(t.id);
+            if (ci == nullptr) continue;
+            std::string name = reflected != 0 ? it->second.second : it->second.first;
+            const ResolvedFunction* m = find_binary_dunder(*ci, t.id, name, *other.type);
+            if (m == nullptr && opkind == "NotEq") {  // `not (a == b)`
+                name = "__eq__";
+                m = find_binary_dunder(*ci, t.id, name, *other.type);
+            }
+            if (m == nullptr) continue;
+            if (m->returns_none || (is_numeric_primitive(m->return_type) && m->return_type.id.name == "bool")) return false;
+            pair.rule = ComparePair::Rule::Dunder;
+            pair.dunder = name;
+            pair.reflected = reflected != 0;
+            pair.param_type = substitute_via_declaring_class(m->params[0].type, *ci, t.id, name);
+            pair.param_passing = m->params[0].passing;
+            pair.result = substitute_via_declaring_class(m->return_type, *ci, t.id, name);
+            (reflected != 0 ? pair.left : pair.right) = operand_flow(other, pair.param_type);
+            return true;
+        }
+        return false;
+    }
+
     // `x == None`: the class's `__eq__` when its parameter admits None, else the answer `x is None` gives.
     void resolve_none_equality(const TypedNode& lhs, const TypedNode& rhs, const std::string& opkind, ComparePair& pair) {
         if (opkind != "Eq" && opkind != "NotEq") return;
@@ -13755,6 +13825,7 @@ private:
 
         size_t n_pairs = std::min(ops.size(), comps.size());
         size_t next_comparator = 0;
+        std::optional<ResolvedType> valued;  // what the only comparison gives, when it is no bool
         for (size_t i = 0; i < n_pairs; ++i) {
             std::string opkind = ops[i].is_node() ? ops[i].as_node().kind() : std::string();
             std::optional<ResolvedType> rt;
@@ -13903,9 +13974,19 @@ private:
                 }
             } else if ((opkind == "In" || opkind == "NotIn") && i + 1 < node.children.size() &&
                        node.children[i + 1].type.has_value()) {
+                settle_empty_display(node.children[i + 1]);
+                rt = node.children[i + 1].type;
                 require_non_null_receiver(node.children[i + 1], "test membership in", expr.span());
             }
             ComparePair pair;
+            if (i + 1 < node.children.size() &&
+                resolve_valued_compare(node.children[i], node.children[i + 1], opkind, pair)) {
+                const bool negated = opkind == "NotEq" && pair.dunder == "__eq__";
+                if (n_pairs == 1 && !negated) valued = pair.result;
+                node.annotations.compare_pairs.push_back(std::move(pair));
+                cur = rt;
+                continue;
+            }
             check_compare_pair(expr, cur, rt, opkind, pair);
             if ((opkind == "In" || opkind == "NotIn") && i < node.children.size()) {
                 pair.left = contains_operand_flow(node.children[i], rt);
@@ -13923,7 +14004,7 @@ private:
         for (size_t i = n_pairs; i < comps.size(); ++i) {
             if (comps[i].is_node()) node.children.push_back(std::move(comparators[next_comparator++]));
         }
-        return make_primitive("bool");
+        return valued.has_value() ? valued : make_primitive("bool");
     }
 
     // True iff `id` is the stdlib `_Property[I, V, S]` descriptor,
@@ -19030,6 +19111,15 @@ private:
                                                   &*base_tid);
                     }
                 }
+                // No class above declares it: `object`'s own, or BaseException's (exceptions.md §5).
+                if (std::optional<ResolvedType> own = object_dunder_result(attr); own.has_value() &&
+                    pos_ast.size() == (attr == "__eq__" ? 1u : 0u) && kw_args.empty() &&
+                    !(base_ci != nullptr && dataclass_synthesizes_dunder_in_chain(*base_ci, attr))) {
+                    node.children.push_back(type_expr(*base));
+                    for (const AstNode* a : pos_ast) node.children.push_back(type_expr(*a));
+                    node.annotations.object_dunder = attr;
+                    return own;
+                }
                 // `super().__init__(...)` whose base has no ClassInterface to
                 // bind against -- a runtime-rooted base such as an RT
                 // exception. There is no plan to build, so type the arguments
@@ -19258,6 +19348,7 @@ private:
 
         const size_t base_diag_mark = diagnostics_.size();
         TypedNode base_node = type_expr(*base);
+        settle_empty_display(base_node);
         require_non_null_receiver(base_node, "call method '" + attr + "' on", base->span());
         std::optional<ResolvedType> base_type = base_node.type;
         // A fixed tuple's `count`/`index` (05-stdlib/tuple.md §1) are lowered over its slots
@@ -19798,6 +19889,7 @@ private:
             node.annotations.intrinsic_adapter_ast = members;
         }
         TypedNode base_node = type_expr(*base);
+        settle_empty_display(base_node);
         require_non_null_receiver(base_node, "subscript", base->span());
         std::optional<ResolvedType> base_type = base_node.type;
         node.children.push_back(std::move(base_node));

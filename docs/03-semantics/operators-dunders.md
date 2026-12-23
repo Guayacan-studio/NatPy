@@ -710,6 +710,13 @@ address to order by. `!=` is the one derived case, mirroring
 CPython's own default `object.__ne__` (`not __eq__`) — a class with no
 `__ne__` override still gets `!=` from `__eq__`'s negation.
 
+**A comparison dunder that returns no `bool`** (`def __lt__(self, v: object) -> Expr`, the shape of a query builder)
+gives the comparison its declared type, `==` and `!=` included: `(col >= 18) & (col < 65)` is an `Expr`. It is called by
+name (`ComparePair::result`), the right operand's first when its class derives from the left one's, as in CPython. As a
+condition the value's truth decides, as for any other value; `a != b` through such an `__eq__` is `not (a == b)`. In a
+chain (`a < b < c`) each comparison counts by its truth and the chain is a `bool`, where CPython gives the last value
+evaluated. Containers compare their elements by a `bool`-returning `__eq__` only, and by identity without one.
+
 **Ordering against an operand of another type.** A class whose `__lt__`/`__le__`/
 `__gt__`/`__ge__` accepts an operand that is not of its own family (`def __lt__(self,
 other: int)`, `other: Vec` for a `@value_type`) is ordered through that dunder, called

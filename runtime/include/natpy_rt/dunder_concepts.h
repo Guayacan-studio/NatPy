@@ -244,32 +244,32 @@ bool operator>=(const Ref<T>& lhs, const Ref<T>& rhs) {
 // call site instead of silently participating in overload resolution.
 template <typename T>
 concept NatpyHasDunderNeg = requires(T& t) {
-    { t.operator-() } -> std::convertible_to<Ref<T>>;
+    t.operator-();
 };
 template <typename T>
 concept NatpyHasDunderInvert = requires(T& t) {
-    { t.operator~() } -> std::convertible_to<Ref<T>>;
+    t.operator~();
 };
 template <typename T>
 concept NatpyHasDunderPos = requires(T& t) {
-    { t.operator+() } -> std::convertible_to<Ref<T>>;
+    t.operator+();
 };
 
 template <typename T>
     requires NatpyHasDunderNeg<T>
-Ref<T> operator-(const Ref<T>& self) {
+auto operator-(const Ref<T>& self) {
     if (!self) natpy_raise(natpy_make_ref<NullPointerException>("unary op on None"));
     return self->operator-();
 }
 template <typename T>
     requires NatpyHasDunderInvert<T>
-Ref<T> operator~(const Ref<T>& self) {
+auto operator~(const Ref<T>& self) {
     if (!self) natpy_raise(natpy_make_ref<NullPointerException>("unary op on None"));
     return self->operator~();
 }
 template <typename T>
     requires NatpyHasDunderPos<T>
-Ref<T> operator+(const Ref<T>& self) {
+auto operator+(const Ref<T>& self) {
     if (!self) natpy_raise(natpy_make_ref<NullPointerException>("unary op on None"));
     return self->operator+();
 }

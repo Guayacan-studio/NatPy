@@ -1592,6 +1592,7 @@ private:
     std::string copy_unstable_dunder_arg(const std::string& text, const TypedNode& arg, const TypedNode& site,
                                          const std::optional<ResolvedType>& self_type, const std::string& dunder,
                                          size_t index) {
+        if (text == "this") return emit_stored_value_expr(arg);  // a bare `self`: the parameter takes a handle
         if (!self_type.has_value() || !arg.type.has_value() || !natpy::sema::is_aggregate_param_type(*arg.type)) {
             return text;
         }
@@ -5164,10 +5165,13 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if ((attr == "__cause__" || attr == "__context__") && target_typed.type.has_value() &&
             target_typed.type->id.module.empty() && target_typed.type->id.name == "Exception" &&
             target_typed.type->nullable) {
-            out << ind(indent) << base_text << op << (attr == "__cause__" ? "cause" : "context") << " = "
-                << convert_into_slot(value_text, value, target_typed.type) << ";\n";
+            const std::optional<ResolvedType>& exc_type = target_typed.children[0].type;
+            out << ind(indent) << base_text << op << exception_member(exc_type, attr == "__cause__" ? "cause" : "context")
+                << " = " << convert_into_slot(value_text, value, target_typed.type) << ";\n";
             // Setting `__cause__` also sets CPython's `__suppress_context__`.
-            if (attr == "__cause__") out << ind(indent) << base_text << op << "suppress_context = true;\n";
+            if (attr == "__cause__") {
+                out << ind(indent) << base_text << op << exception_member(exc_type, "suppress_context") << " = true;\n";
+            }
             return;
         }
         if (attr == "__suppress_context__") {
@@ -7426,8 +7430,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             return;
         }
         // Wrapped in its own compound statement, so repeated raises in one function never collide on the name.
-        out << ind(indent) << "{ auto __exc = " << exc_text << "; __exc->cause = " << emit_expr(node.children[1])
-            << "; __exc->suppress_context = true; NatPy::rt::natpy_raise(std::move(__exc)); }\n";
+        out << ind(indent) << "{ auto __exc = " << exc_text << "; __exc->" << exception_member(exc.type, "cause") << " = "
+            << emit_expr(node.children[1]) << "; __exc->" << exception_member(exc.type, "suppress_context")
+            << " = true; NatPy::rt::natpy_raise(std::move(__exc)); }\n";
     }
 
     // `slice_node` is the Slice AST's own already-typed TypedNode
@@ -8845,9 +8850,14 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // runtime-library storage is spelled bare `cause`/`context`
         // (checker.cpp's type_of_attribute resolves the Python-facing
         // name; this is the matching codegen-side translation).
+        const std::string python_attr = attr;
         if (attr == "__cause__") attr = "cause";
         else if (attr == "__context__") attr = "context";
         else if (attr == "__suppress_context__") attr = "suppress_context";
+        if (attr != python_attr) {
+            const std::string member = exception_member(node.children[0].type, attr);
+            if (member != attr) return base + "->" + member;
+        }
 
         // Class-level enum-member read (`Color.RED`) and `Color.__members__`
         // (value-vs-reference.md §7): both are plain, non-static fields of
@@ -9357,8 +9367,25 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         const TypedNode& self_node = reflected ? right : left;
         const std::string& self_text = reflected ? rhs : lhs;
         const std::string& other_text = reflected ? lhs : rhs;
+        const std::string other = other_text == "this" ? emit_stored_value_expr(reflected ? left : right) : other_text;
         bool self_is_value = self_node.type.has_value() && self_node.type->category == TypeCategory::Value;
-        return self_text + (self_is_value ? "." : "->") + *ann.resolved_dunder + "(" + other_text + ")";
+        return self_text + (self_is_value ? "." : "->") + *ann.resolved_dunder + "(" + other + ")";
+    }
+
+    // Whether the class of `self` has `dunder` from a generic class above it.
+    bool generic_base_declares(const std::optional<ResolvedType>& self, const std::string& dunder) {
+        const ClassInterface* ci = self.has_value() ? find_class_interface(self->id, ctx_) : nullptr;
+        if (ci == nullptr || ci->is_value_type || has_own_method(*ci, dunder)) return false;
+        std::vector<const ClassInterface*> pending{ci};
+        for (size_t i = 0; i < pending.size(); ++i) {
+            for (const ResolvedBase& b : pending[i]->bases) {
+                const ClassInterface* base = find_class_interface(b.id, ctx_);
+                if (base == nullptr) continue;
+                if (has_own_method(*base, dunder)) return !base->type_params.empty();
+                pending.push_back(base);
+            }
+        }
+        return false;
     }
 
     // Whether the C++ expression of an `int` is an `int64_t`: a literal's, and what is computed from only literals and
@@ -9497,6 +9524,13 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // dispatch instead: a plain by-name method call, unrenamed.
         if (node.annotations.resolved_dunder.has_value() &&
             (opkind == "Div" || opkind == "FloorDiv" || opkind == "Mod" || opkind == "Pow" || opkind == "MatMult")) {
+            return emit_dunder_call(lhs_node, rhs_node, lhs, rhs, node.annotations);
+        }
+        // The free operator of a generic class deduces the class's type arguments from its operand, which a subclass
+        // (`class Ints(Bag[int])`) does not give: the method is called by name.
+        if (node.annotations.resolved_dunder.has_value() &&
+            generic_base_declares((node.annotations.dunder_reflected ? rhs_node : lhs_node).type,
+                                  *node.annotations.resolved_dunder)) {
             return emit_dunder_call(lhs_node, rhs_node, lhs, rhs, node.annotations);
         }
         if (node.annotations.resolved_dunder.has_value()) {
@@ -10414,7 +10448,11 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             lhs = operand(pair.left, l, std::move(lhs));
             rhs = operand(pair.right, r, std::move(rhs));
             if (pair.rule == Rule::Dunder) {
-                return (opkinds[i] == "NotEq" ? "!" : "") + emit_compare_dunder(node, pair, lhs, l, rhs, r);
+                std::string text = emit_compare_dunder(node, pair, lhs, l, rhs, r);
+                const bool negated = opkinds[i] == "NotEq" && pair.dunder == "__eq__";
+                // Another type than bool is the comparison's value where it stands alone, and its truth in a chain.
+                if (pair.result.has_value() && (negated || n_pairs > 1)) text = truthy_expr(text, pair.result);
+                return negated ? "!" + text : text;
             }
             if (pair.rule == Rule::DynamicEq) {
                 std::string eq = "NatPy::rt::natpy_py_eq(" + lhs + ", " + rhs + ")";
@@ -11014,6 +11052,16 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return out;
     }
 
+    // The runtime exception's member `name`, qualified where a field of the exception's class hides it.
+    std::string exception_member(const std::optional<ResolvedType>& exc, const std::string& name) {
+        const ClassInterface* ci = exc.has_value() ? find_class_interface(exc->id, ctx_) : nullptr;
+        if (ci == nullptr) return name;
+        const bool hidden = base_holds_field(*ci, name, ctx_) ||
+                            std::any_of(ci->fields.begin(), ci->fields.end(),
+                                        [&](const ResolvedField& f) { return f.name == name; });
+        return hidden ? "NatPy::rt::Exception::" + name : name;
+    }
+
     // `natpy_exception_args(a, b, ...)`: a builtin exception's Python-level `*args`.
     std::string exception_args_expr(const std::vector<TypedNode>& args, size_t first) {
         bool any_spread = false;
@@ -11199,6 +11247,27 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             args = raw;
         }
         if (ci.is_value_type) return qname + "(" + args + ")";
+        // `OSError(errno, strerror, ...)` is the subclass the errno names, as in CPython (exceptions.md §5).
+        if (ci.id.module == "builtins" && ci.name == "OSError" && own_.dotted_name != "builtins" && params.size() > 1 &&
+            params[0].type.id.name == "int" && node.annotations.call_binding.has_value() &&
+            node.annotations.call_binding->emitted_count > 1) {
+            return module_namespace("builtins") + "::_new_os_error(" + args + ")";
+        }
+        // A callable argument has no `object` form for `e.args` to hold: such a class records none.
+        const bool records_args = std::none_of(params.begin(), params.end(), [](const ResolvedParam& p) {
+            return p.type.id.module.empty() && p.type.id.name == "Callable";
+        });
+        if (records_args && is_exception_derived_class(ci, ctx_)) {
+            // `e.args` holds the positional arguments, the ones a `*args` parameter collects included.
+            size_t given = positional_args(node).size();
+            const std::optional<size_t> pack = node.annotations.call_binding.has_value()
+                                                   ? node.annotations.call_binding->vararg_param_index
+                                                   : std::nullopt;
+            const bool packed = pack.has_value() && given > *pack;
+            if (packed) given = *pack + 1;
+            return "NatPy::rt::natpy_make_exception<" + qname + ", " + std::to_string(given) + (packed ? ", true" : "") +
+                   ">(" + args + ")";
+        }
         // Two-phase Python construction (classes-inheritance.md §4a):
         // `natpy_make_init` allocates the object in its empty state and runs the
         // translated `__init__` on it, as one expression. A class whose
@@ -14571,6 +14640,13 @@ private:
             // arguments positionally, unbound, as a best effort.
             // `Base.method(obj, ...)` (functions-and-calls.md §3.2) lowers the same way, through `obj` instead of
             // the implicit `this`: `(obj)->Base::method(...)` runs exactly `Base`'s method.
+            if (node.annotations.object_dunder.has_value()) {
+                const std::string& dunder = *node.annotations.object_dunder;
+                if (dunder == "__hash__") return "static_cast<int64_t>(this->natpy_default_hash())";
+                if (dunder == "__eq__") return "this->natpy_default_eq(&*" + emit_expr(node.children[1]) + ")";
+                return "NatPy::rt::natpy_make_ref<NatPy::builtins::str>(NatPy::rt::natpy_super_" +
+                       std::string(dunder == "__str__" ? "str" : "repr") + "_utf8(this))";
+            }
             const bool unbound_call = node.annotations.unbound_method_class.has_value() && !node.children.empty();
             if (unbound_call || (is_super_zero_arg_call_ast(base) && current_method_owner_class_ != nullptr &&
                                  !current_method_owner_class_->bases.empty())) {

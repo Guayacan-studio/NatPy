@@ -631,6 +631,10 @@ private:
                 continue;
             }
             if (op == "Is" || op == "IsNot") continue;
+            if (i < n.annotations.compare_pairs.size() && n.annotations.compare_pairs[i].result.has_value()) {
+                e.raise("compare-dunder@" + span_text(n));
+                continue;
+            }
             if (i < n.annotations.compare_pairs.size() && (op == "Eq" || op == "NotEq")) {
                 using Rule = natpy::ir::TypedAnnotations::ComparePair::Rule;
                 const Rule rule = n.annotations.compare_pairs[i].rule;

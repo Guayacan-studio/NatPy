@@ -413,6 +413,9 @@ struct TypedAnnotations {
     // flips at emission -- operators-dunders.md §3).
     std::optional<std::string> resolved_dunder;
     bool dunder_reflected = false;
+    // A `super().__str__()` / `__repr__` / `__hash__` / `__eq__` that no class above declares: `object`'s own, or
+    // BaseException's (exceptions.md §5).
+    std::optional<std::string> object_dunder;
     // A Call bound to an `@overload`-declared function/method
     // (functions-and-calls.md §11): the index into ResolvedFunction::overloads
     // of the overload the checker selected (the first, in declaration order,
@@ -791,8 +794,9 @@ struct TypedAnnotations {
             DynamicEq,
             // `==` or `!=` against None, answered as `is` answers it.
             IsNone,
-            // An ordering decided by a class's own dunder against another type, or `==` against None by an `__eq__`
-            // that takes it: a call by name, since no C++ operator of `Ref<A>` and an `int` exists.
+            // An ordering decided by a class's own dunder against another type, `==` against None by an `__eq__`
+            // that takes it, or any comparison whose dunder returns no bool (`result`): a call by name, since no C++
+            // operator of `Ref<A>` and an `int` exists.
             Dunder,
         };
         enum class Container : uint8_t { Tuple, Sequence, Set, Dict, OrderedDict };
@@ -806,6 +810,8 @@ struct TypedAnnotations {
         bool reflected = false;
         natpy::sema::ResolvedType param_type;
         natpy::sema::ParamPassing param_passing = natpy::sema::ParamPassing::ByValue;
+        // What that dunder returns, when it is not a bool (operators-dunders.md §8).
+        std::optional<natpy::sema::ResolvedType> result;
     };
     std::vector<ComparePair> compare_pairs;
     // On a branch of a conditional expression or an operand of a value-preserving `and`/`or`: from its value, after

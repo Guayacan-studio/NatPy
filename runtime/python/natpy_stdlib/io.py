@@ -67,10 +67,8 @@ wrapper over one of the process's three standard C `FILE*` streams
 
 `OSError` and its lineage are real (`builtins.py`: `FileNotFoundError`,
 `PermissionError`, `FileExistsError`, `IsADirectoryError`,
-`NotADirectoryError`). A failed `fopen` classifies the real `errno`
-(`ENOENT`/`EACCES`/`EEXIST` everywhere; `EISDIR`/`ENOTDIR` POSIX-only,
-falling back to plain `OSError`) into the matching subclass through
-`OSError`'s `(errno, strerror, filename=None)` constructor;
+`NotADirectoryError`). A failed `fopen` raises
+`OSError(errno, strerror, filename)`, which builds the matching subclass;
 `.errno`/`.strerror`/`.filename` are inspectable and `str(e)` renders
 `"[Errno N] strerror: 'path'"`. `strerror` text is platform/locale
 dependent, so differential fixtures must assert `.errno`/the type, never
@@ -142,11 +140,7 @@ from natpy import __cpp_include__, __emit_cpp__, __noexcept__
 # `truncate()` where unsupported) like CPython, while `except ValueError:`
 # does not.
 class UnsupportedOperation(OSError):
-    def __init__(self, msg: str) -> None:
-        # `errno=None` -- OSError's own "plain message" constructor mode
-        # (its class docstring), matching real CPython's `.errno`/
-        # `.filename` staying `None` here and `str(e) == msg` exactly.
-        super().__init__(None, msg)
+    pass
 
 
 # --- Abstract hierarchy ------------------------------------------------
@@ -491,10 +485,8 @@ def _c_remaining_size(fp: int, requested: int) -> int:
     return end - cur
 
 
-# `<cerrno>` (`errno`/`ENOENT`/`EACCES`/`EEXIST`) -- needed to turn a
-# failed `fopen`/`fseek` into the right real-CPython `OSError` subclass
-# (`FileNotFoundError`/`PermissionError`/...) instead of a flat,
-# always-`ValueError` substitution. These are captured via `undef_capture`
+# `<cerrno>`: a failed `fopen`/`fseek` raises `OSError(errno, ...)`, which
+# builds the subclass the number names. Captured via `undef_capture`
 # (docs/04-compiler-internals/cpp-glue.md) so `errno`'s current *value* is
 # reachable as a real accessor function (`natpy_captured_errno()`), from
 # within this module's own TU: `errno` is a libc object-like macro (often
@@ -512,7 +504,7 @@ def _c_remaining_size(fp: int, requested: int) -> int:
 # module variable spelled like a reserved C macro with a `_npy7` suffix, so
 # `SEEK_SET: int = 0` below just works even though `<cstdio>` is ambient in
 # every generated TU.
-__cpp_include__("<cerrno>", undef_capture={"errno": int, "ENOENT": int, "EACCES": int, "EEXIST": int})
+__cpp_include__("<cerrno>", undef_capture={"errno": int, "ENOENT": None, "EACCES": None, "EEXIST": None})
 __cpp_include__("<cstring>")
 __cpp_include__("<natpy_rt/io_native.h>")
 
@@ -534,56 +526,6 @@ def _c_errno() -> int:
 @__noexcept__
 def _c_strerror(err: int) -> str:
     return __emit_cpp__[str]("NatPy::rt::natpy_make_ref<str>(std::string(std::strerror(static_cast<int>(err))))")
-
-
-@__noexcept__
-def _c_errno_enoent() -> int:
-    return __emit_cpp__[int]("natpy_captured_ENOENT()")
-
-
-@__noexcept__
-def _c_errno_eacces() -> int:
-    return __emit_cpp__[int]("natpy_captured_EACCES()")
-
-
-@__noexcept__
-def _c_errno_eexist() -> int:
-    return __emit_cpp__[int]("natpy_captured_EEXIST()")
-
-
-# `EISDIR`/`ENOTDIR` are POSIX-only -- not guaranteed to even exist as
-# macros on every platform this project targets (MSVC's UCRT does not
-# define them) -- so, unlike `ENOENT`/`EACCES`/`EEXIST`/`errno` above,
-# these two stay hand-rolled with an `#ifdef` existence guard rather than
-# an `undef_capture` entry: `undef_capture` has no notion of "this symbol
-# might not exist on every platform" -- referencing an absent macro in a
-# generated accessor body would be a hard compile error there, not a
-# graceful fallback. Each returns the sentinel `-1` (never a real errno
-# value) when the platform has no such code at all.
-@__noexcept__
-def _c_errno_eisdir() -> int:
-    return __emit_cpp__[int]("""
-    [&]() -> int64_t {
-#ifdef EISDIR
-        return static_cast<int64_t>(EISDIR);
-#else
-        return INT64_C(-1);
-#endif
-    }()
-    """)
-
-
-@__noexcept__
-def _c_errno_enotdir() -> int:
-    return __emit_cpp__[int]("""
-    [&]() -> int64_t {
-#ifdef ENOTDIR
-        return static_cast<int64_t>(ENOTDIR);
-#else
-        return INT64_C(-1);
-#endif
-    }()
-    """)
 
 
 # `fileno(FILE*)` (POSIX/glibc/macOS libc, declared in `<cstdio>` itself,
@@ -674,29 +616,10 @@ def _c_std_fp(which: int) -> int:
 
 
 def _raise_for_open_failure(path: str, mode: str) -> None:
-    """Classifies the just-failed `fopen(path, mode)`'s `errno` into the
-    matching real `OSError` subclass, through the same structured
-    `(errno, strerror, filename)` constructor real CPython's own `OSError`
-    family uses -- `.errno`/`.strerror`/`.filename` are real, inspectable
-    attributes now, and `str(e)` renders the real `"[Errno N] strerror:
-    'path'"` shape. `strerror`'s exact text is platform/locale-dependent
-    (`std::strerror` output), so a differential fixture must assert
-    `.errno`/the exception type, never the message verbatim."""
+    """Raises the just-failed `fopen(path, mode)`'s `errno`. `strerror`'s text is platform/locale-dependent, so a
+    differential fixture asserts `.errno`/the exception type, never the message."""
     err: int = _c_errno()
-    reason: str = _c_strerror(err)
-    if err == _c_errno_enoent():
-        raise FileNotFoundError(err, reason, path)
-    if err == _c_errno_eacces():
-        raise PermissionError(err, reason, path)
-    if err == _c_errno_eexist():
-        raise FileExistsError(err, reason, path)
-    eisdir: int = _c_errno_eisdir()
-    if eisdir >= 0 and err == eisdir:
-        raise IsADirectoryError(err, reason, path)
-    enotdir: int = _c_errno_enotdir()
-    if enotdir >= 0 and err == enotdir:
-        raise NotADirectoryError(err, reason, path)
-    raise OSError(err, reason, path)
+    raise OSError(err, _c_strerror(err), path)
 
 
 def _open_or_raise(path: str, mode: str) -> int:
@@ -1610,7 +1533,7 @@ class StringIO(TextIOBase):
             # (inherited from its text-stream base class, never overridden
             # by StringIO).
             if pos != 0:
-                raise OSError(None, "Can't do nonzero cur-relative seeks")
+                raise OSError("Can't do nonzero cur-relative seeks")
             new_pos = self._pos if whence == SEEK_CUR else len(self._buf) + self._tail_len
         else:
             raise ValueError("unsupported whence value")
@@ -1750,7 +1673,7 @@ def _open_stream(path: str, kind: str, plus: bool) -> BufferedIOBase:
         probe: int = _c_fopen(path, "rb")
         if probe != 0:
             _c_fclose(probe)
-            raise FileExistsError(_c_errno_eexist(), "File exists", path)
+            raise FileExistsError(17, "File exists", path)
         base = "w"
     fmode: str = base + ("+" if plus else "") + "b"
     raw: FileIO = FileIO(path, fmode)

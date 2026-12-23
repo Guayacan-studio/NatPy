@@ -3616,15 +3616,6 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
                     : alias);
     }
 
-    if (is_exception_derived_class(ci, ctx) && exception_ctor_is_builtin(ci, ctx) && !ci.bases.empty()) {
-        // Inherits the builtin exception's `*args` constructor (exceptions.md §5).
-        std::optional<size_t> primary = natpy::sema::primary_base_index(ci, lookup);
-        std::string base = base_class_cpp_name(ci.bases[primary.value_or(0)], current_module, ctx);
-        out << "    explicit " << ci.name << "(NatPy::rt::NatpyExceptionArgs args) : NatPy::rt::object(), " << base
-            << "(std::move(args)) {}\n";
-        out << "    " << ci.name << "() : " << ci.name << "(NatPy::rt::NatpyExceptionArgs{}) {}\n";
-    }
-
     // The trivial constructor every compiled reference class gets
     // (classes-inheritance.md §4a): mechanical setup only -- bases default-
     // construct, every field reaches its storage type's empty state
@@ -3635,10 +3626,11 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
     // is what removes the need to forward constructor arguments up an
     // inheritance chain at all.
     //
-    // Skipped where the `exception_ctor_is_builtin` branch above already
-    // emitted a `Foo()` delegating to the inherited `*args` constructor.
+    // A class that inherits a builtin exception's constructor takes the
+    // Python-level arguments there instead (exceptions.md §5), and its `Foo()`
+    // delegates to that constructor.
     //
-    // Also skipped when the class's synthesized dataclass constructor is
+    // Skipped when the class's synthesized dataclass constructor is
     // itself callable with no arguments (every field defaulted): a second
     // zero-argument constructor would make `Base()` ambiguous, and that
     // constructor already produces the class's Python-level empty state.
@@ -3656,9 +3648,16 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
             }
         }
     }
-    if (!has_zero_arg_dataclass_ctor &&
-        !(is_exception_derived_class(ci, ctx) && exception_ctor_is_builtin(ci, ctx) && !ci.bases.empty())) {
+    if (!has_zero_arg_dataclass_ctor) {
         std::vector<std::string> trivial_parts;
+        std::string ctor_params;
+        if (is_exception_derived_class(ci, ctx) && exception_ctor_is_builtin(ci, ctx)) {
+            std::optional<size_t> primary = natpy::sema::primary_base_index(ci, lookup);
+            ctor_params = "NatPy::rt::NatpyExceptionArgs args";
+            trivial_parts.push_back("NatPy::rt::object()");
+            trivial_parts.push_back(base_class_cpp_name(ci.bases[primary.value_or(0)], current_module, ctx) +
+                                    "(std::move(args))");
+        }
         std::string restarted;  // the fields of a base this class gives another starting value
         // A `@value_type` base has no default constructor of its own; its
         // member-wise empty state is the only thing that can reach it here.
@@ -3690,13 +3689,18 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
             // A field is a `Ref` of an imported class this header only forward-declares (header_deps.h): building and
             // destroying that `Ref` needs the class complete, so the constructor and the destructor are defined in
             // the module's .cpp, which includes the class's header.
-            out << "    " << ctx.export_api << ci.name << "();\n";
+            out << "    " << (ctor_params.empty() ? "" : "explicit ") << ctx.export_api << ci.name << "(" << ctor_params
+                << ");\n";
             out << "    " << ctx.export_api << "~" << ci.name << "();\n";
-            *cpp_out << ci.name << "::" << ci.name << "()" << init_list << body;
+            *cpp_out << ci.name << "::" << ci.name << "(" << ctor_params << ")" << init_list << body;
             *cpp_out << ci.name << "::~" << ci.name << "() = default;\n";
             ctx.header_deps->out_of_line_emitted.insert(ci.name);
         } else {
-            out << "    " << ci.name << "()" << init_list << body;
+            out << "    " << (ctor_params.empty() ? "" : "explicit ") << ci.name << "(" << ctor_params << ")" << init_list
+                << body;
+        }
+        if (!ctor_params.empty()) {
+            out << "    " << ci.name << "() : " << ci.name << "(NatPy::rt::NatpyExceptionArgs{}) {}\n";
         }
     }
 
@@ -3999,16 +4003,14 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
     // such hand-written overload, so only __add__/__radd__ are skipped for
     // str, not the whole glue-pair block.
     bool is_str_class = ci.id.module == "builtins" && ci.id.name == "str";
-    if (!ci.is_interface) {
-        if (!is_str_class) emit_glue_pair(out, ci, ctx, "__add__", "__radd__", "+");
-        emit_glue_pair(out, ci, ctx, "__sub__", "__rsub__", "-");
-        emit_glue_pair(out, ci, ctx, "__mul__", "__rmul__", "*");
-        emit_glue_pair(out, ci, ctx, "__and__", "__rand__", "&");
-        emit_glue_pair(out, ci, ctx, "__or__", "__ror__", "|");
-        emit_glue_pair(out, ci, ctx, "__xor__", "__rxor__", "^");
-        emit_glue_pair(out, ci, ctx, "__lshift__", "__rlshift__", "<<");
-        emit_glue_pair(out, ci, ctx, "__rshift__", "__rrshift__", ">>");
-    }
+    if (!is_str_class) emit_glue_pair(out, ci, ctx, "__add__", "__radd__", "+");
+    emit_glue_pair(out, ci, ctx, "__sub__", "__rsub__", "-");
+    emit_glue_pair(out, ci, ctx, "__mul__", "__rmul__", "*");
+    emit_glue_pair(out, ci, ctx, "__and__", "__rand__", "&");
+    emit_glue_pair(out, ci, ctx, "__or__", "__ror__", "|");
+    emit_glue_pair(out, ci, ctx, "__xor__", "__rxor__", "^");
+    emit_glue_pair(out, ci, ctx, "__lshift__", "__rlshift__", "<<");
+    emit_glue_pair(out, ci, ctx, "__rshift__", "__rrshift__", ">>");
 }
 
 namespace {

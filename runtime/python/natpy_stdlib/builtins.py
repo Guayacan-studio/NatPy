@@ -33,7 +33,8 @@ from dataclasses import dataclass
 from natpy import __cpp_include__, __emit_cpp__, __instantiate__, __noexcept__, value_type
 
 
-# <natpy_rt/unicode.h>: the case-mapping and character-property tables behind `str.upper` ... `str.isprintable`.
+# <natpy_rt/os_error.h>: the subclass of `OSError` an errno names; <natpy_rt/unicode.h>: the case-mapping and character-property tables behind `str.upper` ... `str.isprintable`.
+__cpp_include__("<natpy_rt/os_error.h>")
 __cpp_include__("<natpy_rt/text_scan.h>")
 __cpp_include__("<natpy_rt/unicode.h>")
 
@@ -152,136 +153,83 @@ class UnboundLocalError(NameError):
     pass
 
 
-# Formats `OSError`'s real-CPython-shaped message from its structured
-# `(errno, strerror, filename)` triple -- a free function rather than
-# inline branching in `OSError.__init__` itself, since `super().__init__
-# (...)` must stay that constructor's single, unconditional first
-# statement (see `OSError`'s own class docstring below for why).
-def _format_os_error(err: int | None, strerror: str, filename: str | None) -> str:
-    if err is None:
-        return strerror
-    # Rebound into a plain, non-`Optional` local: an f-string's `{...}`
-    # interpolation renders through the *declared* `int | None` type
-    # regardless of the `is None` narrowing above, and the plain-int piece
-    # takes no `std::optional<int64_t>` -- a real, narrow gap in
-    # how narrowing propagates into f-string codegen specifically,
-    # worked around the same way other narrowing-sensitive spots in this
-    # codebase do: an explicit re-declaration forces the concrete type.
-    errno_val: int = err
-    if filename is not None:
-        return f"[Errno {errno_val}] {strerror}: {filename!r}"
-    return f"[Errno {errno_val}] {strerror}"
-
-
-# `OSError` and the direct-lineage subclasses `io.py`'s file-backed
-# `FileIO` needs. Deliberately narrow: only the subclasses a real
-# `fopen`/`fseek` failure in this codebase can actually raise (`ENOENT`/
-# `EACCES`/`EEXIST`/`EISDIR`/`ENOTDIR`) -- the process/socket-related
-# members of CPython's `OSError` subtree (`BlockingIOError`,
-# `ChildProcessError`, the `ConnectionError` family, `InterruptedError`,
-# `ProcessLookupError`) have no caller in this codebase
-# and stay unimplemented (scope-triage.md).
+# `OSError` and the subclasses this stdlib's file and thread calls raise. The others of CPython's subtree
+# (`BlockingIOError`, `ChildProcessError`, the `ConnectionError` family, `InterruptedError`, `ProcessLookupError`)
+# are not provided (scope-triage.md): their error numbers give a plain `OSError`.
 #
-# CPython's `OSError` constructor is polymorphic by *argument
-# count* (`OSError(msg)` for a plain message; `OSError(errno, strerror)`/
-# `OSError(errno, strerror, filename)` for the structured, `.errno`/
-# `.strerror`/`.filename`-populating form) -- a constructor cannot be
-# `@overload`-declared (functions-and-calls.md §11), so this single
-# fixed signature covers both real shapes via the first parameter's
-# nullability instead of argument count: `None` is the "plain message"
-# call (`strerror` carries the whole message verbatim, `str(e) ==
-# strerror`, matching CPython's `.errno`/`.filename` staying `None` there
-# exactly); given, it's the structured call (`str(e)` becomes the real
-# `"[Errno N] strerror"`/`"[Errno N] strerror: 'filename'"` CPython
-# shape). One acknowledged, minor divergence from the plain-message call:
-# real CPython leaves `.strerror` itself `None` too in that case (the
-# message lives only in `BaseException.args`, never mirrored onto
-# `.strerror`) -- here `.strerror` also holds the plain message text,
-# since there is no separate `.args`-only storage path to route it
-# through instead. Every subclass below shares this exact signature,
-# delegating to `OSError`'s own formatting via `super().__init__(...)`.
-#
-# `.errno` is a `@property` over a differently-named backing field
-# (`_errno`, not `errno`) -- deliberately, not stylistically: `errno` is
-# an *object-like macro* on every platform this project targets once
-# `<cerrno>` is included anywhere in the build (`io.py`'s own `_IoGlue`
-# marker needs it for `_raise_for_open_failure`'s real errno
-# classification), and the unified stdlib PCH (docs/04-compiler-
-# internals/cpp-glue.md) makes every stdlib module's includes visible to
-# every other module's generated translation unit -- so a field, or even
-# just a constructor *parameter*, literally spelled `errno` anywhere in
-# the whole program gets silently rewritten by the preprocessor before
-# the C++ compiler ever sees it (`errno` expands to something like
-# `(*__errno_location())` on glibc), producing nonsense constructor
-# signatures. Confirmed the hard way: this exact rewrite broke every
-# `OSError`-family constructor across the whole stdlib PCH the first time
-# this class used a literal `errno` field/parameter name. The synthesized
-# property accessor itself renders as `__natpy_get_errno` (emit_header
-# .cpp's naming convention, "no free accessor functions" doc's own
-# `type[C]` machinery) -- a distinct token the macro can't match, since
-# macro expansion is exact-identifier, not substring -- so the *public*
-# Python-level name stays the real `errno` real CPython code expects;
-# only the private storage and the constructor's own parameter (`err`)
-# had to move off the literal word.
-#
-# The message itself is computed by a free function (`_format_os_error`,
-# below) rather than inline `if`/`elif`/`else` branches ahead of
-# `super().__init__(...)`: NatPy only recognizes `super().__init__(...)`
-# as a base-class-constructor call when it is the constructor's own
-# unconditional *first* statement (emit_source.cpp's
-# `is_super_init_call_stmt`, matching exceptions.md §5's one supported
-# shape) -- anywhere else (including inside an `if`/`else` this
-# constructor would otherwise need to pick the right formatted message)
-# it is just an ordinary, undefined `super` reference, a hard compile
-# error. Routing the branching into a plain function call keeps
-# `super().__init__(...)` a single, unconditional expression while still
-# picking the right message shape.
+# `.errno` is a property over `_errno`: `errno` is an object-like macro once `<cerrno>` is included, so neither a
+# field nor a parameter can carry that name in the generated C++.
 class OSError(Exception):
-    _errno: int | None
-    strerror: str | None
-    filename: str | None
+    _errno: int | None = None
+    strerror: str | None = None
+    filename: str | None = None
 
-    def __init__(self, err: int | None, strerror: str, filename: str | None = None) -> None:
-        super().__init__(_format_os_error(err, strerror, filename))
-        self._errno = err
-        self.strerror = strerror
-        self.filename = filename
+    def __init__(self, err: int | str | None = None, strerror: str | None = None, filename: str | None = None) -> None:
+        if strerror is not None:
+            super().__init__(err, strerror)
+            self.strerror = strerror
+            self.filename = filename
+            if err is not None:
+                if not isinstance(err, str):
+                    self._errno = err
+        elif err is not None:
+            super().__init__(err)
 
     @property
     def errno(self) -> int | None:
         return self._errno
 
+    def __str__(self) -> str:
+        if self.strerror is None:
+            return super().__str__()
+        if self.filename is not None:
+            return f"[Errno {self._errno}] {self.strerror}: {self.filename!r}"
+        return f"[Errno {self._errno}] {self.strerror}"
+
 
 class FileNotFoundError(OSError):
-    def __init__(self, err: int | None, strerror: str, filename: str | None = None) -> None:
-        super().__init__(err, strerror, filename)
+    pass
 
 
 class FileExistsError(OSError):
-    def __init__(self, err: int | None, strerror: str, filename: str | None = None) -> None:
-        super().__init__(err, strerror, filename)
+    pass
 
 
 class PermissionError(OSError):
-    def __init__(self, err: int | None, strerror: str, filename: str | None = None) -> None:
-        super().__init__(err, strerror, filename)
+    pass
 
 
 class IsADirectoryError(OSError):
-    def __init__(self, err: int | None, strerror: str, filename: str | None = None) -> None:
-        super().__init__(err, strerror, filename)
+    pass
 
 
 class NotADirectoryError(OSError):
-    def __init__(self, err: int | None, strerror: str, filename: str | None = None) -> None:
-        super().__init__(err, strerror, filename)
+    pass
 
 
 class TimeoutError(OSError):
-    """A blocking operation timed out (`concurrent.futures`' `result(timeout)`, `as_completed`)."""
+    pass
 
-    def __init__(self, message: str = "") -> None:
-        super().__init__(None, message)
+
+# `OSError(err, strerror, ...)`, which builds the subclass `err` names: the compiler calls this for a construction of
+# `OSError` itself with two or more arguments (exceptions.md §5).
+def _new_os_error(err: int | None, strerror: str | None, filename: str | None = None) -> OSError:
+    if err is None or strerror is None:
+        return OSError(err, strerror, filename)
+    name: str = __emit_cpp__[str]("NatPy::rt::natpy_make_ref<str>(NatPy::rt::natpy_os_error_class_name(*err))")
+    if name == "FileNotFoundError":
+        return FileNotFoundError(err, strerror, filename)
+    if name == "FileExistsError":
+        return FileExistsError(err, strerror, filename)
+    if name == "PermissionError":
+        return PermissionError(err, strerror, filename)
+    if name == "IsADirectoryError":
+        return IsADirectoryError(err, strerror, filename)
+    if name == "NotADirectoryError":
+        return NotADirectoryError(err, strerror, filename)
+    if name == "TimeoutError":
+        return TimeoutError(err, strerror, filename)
+    return OSError(err, strerror, filename)
 
 
 class _Sized:
