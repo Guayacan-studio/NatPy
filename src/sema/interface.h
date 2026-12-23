@@ -670,6 +670,17 @@ std::vector<TypeId> class_mro(const TypeId& id, const ClassLookup& lookup);
 bool check_protocol_tests(const std::map<std::string, ResolvedInterface>& modules,
                           natpy::diagnostics::DiagnosticSink& diagnostics);
 
+// A name that two unrelated bases of a class both declare and the class does not: CPython takes the first in its MRO,
+// also through a reference to the other base (classes-inheritance.md §1b).
+struct InheritedChoice {
+    std::string name;
+    const ClassInterface* owner = nullptr;          // the class whose member it is
+    std::vector<const ClassInterface*> others;      // the other declarations no class in the MRO overrides
+};
+// The methods (static, class and `__init__` included; an accessor under its own name) of `ci` that C++ cannot choose by
+// itself. Not those a direct base has already chosen.
+std::vector<InheritedChoice> inherited_choices(const ClassInterface& ci, const ClassLookup& lookup);
+
 // Where `ci`'s MRO sends a `super().<name>` call made in one of its ancestors somewhere other than the class NatPy's
 // static super() resolution reaches (the cooperative diamond): the diagnostic text, or nullopt.
 std::optional<std::string> super_call_mro_divergence(const ClassInterface& ci, const ClassLookup& lookup);

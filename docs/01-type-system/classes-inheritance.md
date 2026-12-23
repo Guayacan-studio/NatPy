@@ -92,6 +92,26 @@ is spelled through the direct base whose own MRO contains that class
 `super().m()` reaches `B.m` before `Base.m`, as CPython does. The MRO is the
 class's own, not `type(self)`'s ([functions-and-calls.md §3.1](../03-semantics/functions-and-calls.md)).
 
+## 1b. A method two bases have
+
+Where two bases that do not derive from one another both have a method (a property accessor, a dunder), a class that does
+not define it takes the first one's in its MRO, as in CPython, and so does a call through a reference to the other base:
+
+```python
+class X(M1, M2):  # both define who()
+    pass
+
+m: M2 = X()
+m.who()           # M1's
+```
+
+C++ would call the name ambiguous and leave `M2`'s slot to `M2`. `X` gets `who() override { return M1::who(); }`, which
+fills both slots where their signatures agree; a slot of another signature gets a forwarder (§5d) to the first one's, which
+a subclass of `X` overrides once for both. A static or class method, an `__init__` and an overload set are chosen by a C++
+`using`. Rejected, because no object could have both: an instance method beside a static one; two methods with the same
+parameters and different return types, even where `X` defines the name itself; a first method that does not take the
+calls or return the type of the second; and a class attribute (`Final`, `ClassVar`) that both bases declare.
+
 ## 2. How the compiler translates user code
 
 ### Emitting an interface (`IBase`)
@@ -177,9 +197,8 @@ the C++ compiler can inline.
 A class with an `@abstractmethod` (or an abstract property) it neither implements nor inherits an implementation of
 cannot be constructed: `cannot instantiate abstract class 'Q': it does not implement the abstract method 'f'`, where
 CPython raises `TypeError` at run time. Methods are looked up in C3 order, so in `class Button(Named, Drawn)` the
-`draw` of `Drawn` implements the one `Named` leaves abstract. A base that does not derive from the abstract class does
-not implement its methods: `class C(Mixin, Shape)` must define `draw` itself and call `Mixin.draw(self)` (a compile
-error says so), because the two are separate C++ virtual functions. As in CPython, deriving from `ABC` without one
+`draw` of `Drawn` implements the one `Named` leaves abstract. So does the
+`draw` of a `Mixin` unrelated to `Shape` in `class C(Mixin, Shape)` (§1b). As in CPython, deriving from `ABC` without one
 leaves a class constructible.
 
 ## 3. Smart pointer casting (`Ref<T>`)

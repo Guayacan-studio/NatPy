@@ -616,6 +616,9 @@ private:
             return true;
         }
         if (is_exception_derived_class(ci, ctx_) || has_ancestor_dataclass(ci, ctx_)) return true;
+        if (!natpy::sema::inherited_choices(ci, [this](const TypeId& id) { return find_class_interface(id, ctx_); }).empty()) {
+            return true;
+        }
         for (const ResolvedFunction& m : ci.methods) {
             if (m.is_inline || !m.type_params.empty() || m.is_generator || is_glue_dunder(m.name)) return true;
             if (generator_hides_base_method(ci, m, ctx_)) return true;

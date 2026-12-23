@@ -1867,6 +1867,21 @@ void emit_generator_adapter(std::ostream& out, const ClassInterface& ci, const R
         << "    }\n";
 }
 
+// `base`, an ancestor of `ci`, as `ci` instantiates it.
+std::optional<TypeId> base_instantiation(const ClassInterface& ci, const ClassInterface& base, const AnnotationContext& ctx,
+                                         int budget = 64) {
+    for (const ResolvedBase& b : ci.bases) {
+        const ClassInterface* bci = find_class_interface(b.id, ctx);
+        if (bci == nullptr || budget == 0) continue;
+        if (bci->id == base.id) return b.id;
+        if (std::optional<TypeId> found = base_instantiation(*bci, base, ctx, budget - 1)) {
+            for (TypeId& a : found->args) a = subst_type_id(a, bci->type_params, b.id.args);
+            return found;
+        }
+    }
+    return std::nullopt;
+}
+
 // Whether a call of the static method `slot` can run `m` in its place.
 bool static_method_fits(const ResolvedFunction& slot, const ResolvedFunction& m, const natpy::sema::OverrideBinding& binding,
                         const natpy::sema::ClassLookup& lookup) {
@@ -1914,7 +1929,8 @@ std::string redefined_below_mask(const ClassInterface& ci, const natpy::sema::Cl
 // after this one in the header, and converting `Ref<Sub>` to `Ref<Base>` needs both complete.
 void emit_slot_forwarder(std::ostream& out, const ClassInterface& ci, const ResolvedFunction& m, const InheritedSlot& slot,
                          const std::string& own_name, const std::string& own_return, const std::string& current_module,
-                         const AnnotationContext& ctx, std::ostream* cpp_out, bool opens = false) {
+                         const AnnotationContext& ctx, std::ostream* cpp_out, bool opens = false,
+                         std::optional<size_t> defaults_from = std::nullopt) {
     using Source = natpy::sema::OverrideBinding::Source;
     using natpy::frontend::ParamKind;
     const std::vector<ResolvedParam>& base = slot.method.params;
@@ -2070,7 +2086,7 @@ void emit_slot_forwarder(std::ostream& out, const ClassInterface& ci, const Reso
         for (size_t i = 0; i < base.size(); ++i) {
             if (base[i].kind == ParamKind::KeywordOnly) continue;
             params += (params.empty() ? "" : ", ") + slot_param_type(slot.declared_params[i], base[i], ctx, current_module) + " " + names[i];
-            if (with_defaults && base[i].has_default && bound[i] != nullptr) params += " = " + default_of(*bound[i]);
+            if (with_defaults && i >= defaults_from.value_or(0) && base[i].has_default && bound[i] != nullptr) params += " = " + default_of(*bound[i]);
         }
         if (!slot.bundle.empty()) {
             params += (params.empty() ? "" : ", ") + slot.bundle + " " + kwonly_arg_name();
@@ -2083,13 +2099,71 @@ void emit_slot_forwarder(std::ostream& out, const ClassInterface& ci, const Reso
     };
     const std::string& name = slot.cpp_name;
     const std::string suffix = emits_noexcept(slot.method) ? " noexcept" : "";
-    out << "    virtual " << slot.return_type << " " << name << "(" << signature(opens || keeps_cpp_name(m)) << ")" << suffix << (opens ? "" : " override");
+    out << "    virtual " << slot.return_type << " " << name << "(" << signature(opens || defaults_from.has_value() || keeps_cpp_name(m)) << ")" << suffix << (opens ? "" : " override");
     if (cpp_out != nullptr && ci.type_params.empty()) {
         out << ";\n";
         *cpp_out << slot.return_type << " " << ci.name << "::" << name << "(" << signature(false) << ")" << suffix << " { "
                  << body << " }\n";
     } else {
         out << " { " << body << " }\n";
+    }
+}
+
+// Each method `ci` inherits from two unrelated bases (sema's inherited_choices): C++ needs the first one's again in this
+// class, which also fills the slots of the others.
+void emit_inherited_choices(std::ostream& out, const ClassInterface& ci, const std::string& current_module,
+                            const AnnotationContext& ctx, std::ostream* cpp_out) {
+    const natpy::sema::ClassLookup lookup = [&](const TypeId& id) { return find_class_interface(id, ctx); };
+    for (const natpy::sema::InheritedChoice& choice : natpy::sema::inherited_choices(ci, lookup)) {
+        const std::optional<TypeId> owner = base_instantiation(ci, *choice.owner, ctx);
+        if (!owner.has_value()) continue;
+        std::string qualified = bare_reference_inner_type(ResolvedType{*owner}, current_module, &ctx);
+        const std::string cpp_name = cpp_method_name(choice.name, /*is_value_type=*/false);
+        const ResolvedFunction* m = nullptr;
+        for (const ResolvedFunction& f : choice.owner->methods) {
+            if (f.name == choice.name) m = &f;
+        }
+        // The method as this class inherits it.
+        const InheritedSlot own = slot_of(*choice.owner, *m, owner->args, ctx, current_module);
+        if (m->is_static || m->is_classmethod || !has_single_slot(*choice.owner, *m)) {
+            out << "    using " << qualified << "::" << cpp_name << ";\n";
+            if (!m->is_static && !m->is_classmethod) continue;
+            std::vector<InheritedSlot> slots;
+            collect_static_slots(ci, choice.name, {}, {}, ctx, current_module, 64, slots);
+            for (const InheritedSlot& slot : slots) {
+                if (slot.owner == choice.owner) continue;
+                emit_slot_forwarder(out, ci, own.method, slot, qualified + "::" + cpp_name, own.return_type, current_module, ctx,
+                                    cpp_out);
+            }
+            continue;
+        }
+        const std::string own_slot = covariant_cpp_name(cpp_name, covariant_slot(*choice.owner, *m, ctx, current_module).depth);
+        if (has_keyword_only_params(m->params)) {
+            out << "    using " << kwonly_struct_name(m->name) << " = " << own.bundle << ";\n";
+        }
+        std::vector<InheritedSlot> slots;
+        collect_inherited_slots(ci, choice.name, {}, {}, /*all=*/true, ctx, current_module, 64, slots);
+        // A call that omits a default takes the overload without that parameter, when another base has one.
+        size_t defaults_from = 0;
+        for (const InheritedSlot& slot : slots) {
+            if (slot.cpp_name == own_slot && slot.params != own.params) {
+                defaults_from = std::max(defaults_from, slot.method.params.size() -
+                                                            collect_keyword_only_params(slot.method.params).size() + 1);
+            }
+        }
+        const size_t positional = own.method.params.size() - collect_keyword_only_params(own.method.params).size();
+        if (defaults_from > positional) defaults_from = 0;
+        for (const InheritedSlot& slot : slots) {
+            const bool same = slot.cpp_name == own_slot && slot.params == own.params;
+            if (same && m->is_abstract) {
+                out << "    virtual " << slot.return_type << " " << slot.cpp_name << "("
+                    << render_params(own.method.params, current_module, true, &ctx, own.bundle) << ") override = 0;\n";
+                continue;
+            }
+            // The other slots reach the first one's, which a subclass of this class may override.
+            emit_slot_forwarder(out, ci, own.method, slot, same ? qualified + "::" + own_slot : own_slot, own.return_type,
+                                current_module, ctx, cpp_out, /*opens=*/false, same ? std::optional<size_t>(defaults_from) : std::nullopt);
+        }
     }
 }
 
@@ -4567,6 +4641,7 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
         emit_forwarders();
     }
 
+    emit_inherited_choices(out, ci, current_module, ctx, cpp_out);
     emit_ref_dataclass_dunders(out, ci, ctx);
 
     emit_type_descriptor(out, ci, ctx, current_module, /*is_value_type=*/false, "NatPy::rt::type", "",

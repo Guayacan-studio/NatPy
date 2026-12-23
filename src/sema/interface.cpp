@@ -967,6 +967,127 @@ void check_override_params(const std::string& module_dotted_name,
     }
 }
 
+// Rejects two unrelated bases whose methods of one name one object cannot have both: where the class declares none itself,
+// the first one's has to take the calls of the others (classes-inheritance.md §1b); and two C++ virtual functions of the
+// same parameters cannot return different types.
+void check_methods_of_two_bases(const std::string& module_dotted_name, std::map<std::string, ClassInterface>& classes,
+                                const std::map<std::string, ResolvedInterface>& already_resolved_imports,
+                                DiagnosticSink& diagnostics) {
+    ClassLookup lookup = [&](const TypeId& id) -> const ClassInterface* {
+        if (id.module == module_dotted_name) {
+            auto it = classes.find(id.name);
+            return it != classes.end() ? &it->second : nullptr;
+        }
+        auto mod_it = already_resolved_imports.find(id.module);
+        if (mod_it == already_resolved_imports.end()) return nullptr;
+        auto cls_it = mod_it->second.classes.find(id.name);
+        return cls_it != mod_it->second.classes.end() ? &cls_it->second : nullptr;
+    };
+    // `name` as each class of the base chain that declares it does, in the terms of the class at its bottom.
+    using Declared = std::map<const ClassInterface*, ResolvedFunction>;
+    std::function<void(const ClassInterface&, const std::map<std::string, TypeId>&, const std::string&, Declared&)> collect =
+        [&](const ClassInterface& ci, const std::map<std::string, TypeId>& subst, const std::string& name, Declared& out) {
+            for (const ResolvedBase& b : ci.bases) {
+                const ClassInterface* bci = lookup(b.id);
+                if (bci == nullptr) continue;
+                std::map<std::string, TypeId> hop;
+                for (size_t i = 0; i < bci->type_params.size() && i < b.id.args.size(); ++i) {
+                    hop[bci->type_params[i].name] = subst_override_type_id(b.id.args[i], subst);
+                }
+                for (const ResolvedFunction& m : bci->methods) {
+                    if (m.name != name) continue;
+                    ResolvedFunction seen = m;
+                    for (ResolvedParam& p : seen.params) p.type = subst_override_resolved_type(p.type, hop, lookup);
+                    seen.return_type = subst_override_resolved_type(m.return_type, hop, lookup);
+                    out.emplace(bci, std::move(seen));
+                }
+                collect(*bci, hop, name, out);
+            }
+        };
+    auto same_params = [](const ResolvedFunction& a, const ResolvedFunction& b) {
+        if (a.params.size() != b.params.size()) return false;
+        for (size_t i = 0; i < a.params.size(); ++i) {
+            if (a.params[i].type.id != b.params[i].type.id || a.params[i].kind != b.params[i].kind) return false;
+        }
+        return true;
+    };
+    for (auto& [cls_name, ci] : classes) {
+        if (ci.is_value_type || ci.bases.size() < 2) continue;
+        std::map<std::string, const ClassInterface*> constants;
+        for (const TypeId& id : class_mro(ci.id, lookup)) {
+            const ClassInterface* c = lookup(id);
+            if (c == nullptr) continue;
+            for (const std::vector<ResolvedField>* fields : {&c->class_constants, &c->class_vars}) {
+                for (const ResolvedField& f : *fields) {
+                    auto [it, fresh] = constants.emplace(f.name, c);
+                    if (fresh || it->second == c || it->second == &ci) continue;
+                    const std::vector<TypeId> above = class_mro(it->second->id, lookup);
+                    if (std::any_of(above.begin(), above.end(), [&](const TypeId& a) { return a == c->id; })) continue;
+                    diagnostics.emplace_back(Severity::Error, Stage::Resolve,
+                                             "class '" + ci.name + "' has the class attribute '" + f.name + "' from both '" +
+                                                 it->second->name + "' and '" + c->name + "': a read through a '" + c->name +
+                                                 "' would not see the first one's (classes-inheritance.md §1b)",
+                                             ci.span);
+                }
+            }
+        }
+        ClassInterface bases_only;  // its choices are those `ci` would have without its own methods
+        bases_only.id = ci.id;
+        bases_only.bases = ci.bases;
+        const ClassLookup without_own = [&](const TypeId& id) { return id == ci.id ? &bases_only : lookup(id); };
+        for (const InheritedChoice& choice : inherited_choices(bases_only, without_own)) {
+            if (choice.name == "__init__") continue;
+            const ResolvedFunction* own = nullptr;
+            for (const ResolvedFunction& m : ci.methods) {
+                if (m.name == choice.name) own = &m;
+            }
+            Declared declared;
+            collect(ci, {}, choice.name, declared);
+            const ResolvedFunction& first = declared.at(choice.owner);
+            const std::string name = python_method_name(choice.name);
+            for (const ClassInterface* other : choice.others) {
+                const ResolvedFunction& second = declared.at(other);
+                const bool first_static = first.is_static || first.is_classmethod;
+                const bool second_static = second.is_static || second.is_classmethod;
+                std::string why;
+                if (first_static != second_static) {
+                    why = "one is an instance method and the other a static or class method";
+                } else if (first_static || !first.type_params.empty() || !second.type_params.empty() ||
+                           !first.overloads.empty() || !second.overloads.empty()) {
+                    continue;
+                } else if (same_params(first, second) &&
+                           (first.returns_none != second.returns_none || first.is_generator != second.is_generator ||
+                            (!first.returns_none && first.return_type.id != second.return_type.id))) {
+                    why = "they take the same arguments and return different types ('" +
+                          (first.returns_none ? std::string("None") : type_id_display(first.return_type.id, true)) + "' and '" +
+                          (second.returns_none ? std::string("None") : type_id_display(second.return_type.id, true)) + "')";
+                } else if (own == nullptr) {
+                    const OverrideBinding binding = bind_override(second.params, first.params);
+                    why = binding.problem;
+                    for (size_t i = 0; why.empty() && i < first.params.size(); ++i) {
+                        if (binding.params[i].source != OverrideBinding::Source::Argument) continue;
+                        const ResolvedParam& given = second.params[binding.params[i].base_index];
+                        if (!plan_conversion(given.type.id, first.params[i].type.id, lookup).has_value()) {
+                            why = "the first does not take the second's '" + given.name + "'";
+                        }
+                    }
+                    if (why.empty() && first.returns_none != second.returns_none) why = "only one returns a value";
+                    if (why.empty() && !first.returns_none &&
+                        !plan_conversion(first.return_type.id, second.return_type.id, lookup).has_value()) {
+                        why = "the first does not return what the second does";
+                    }
+                    if (!why.empty() && !binding.problem.empty()) why = "the first " + why;
+                }
+                if (why.empty()) continue;
+                diagnostics.emplace_back(Severity::Error, Stage::Resolve,
+                                         "class '" + ci.name + "' has '" + name + "' from both '" + choice.owner->name +
+                                             "' and '" + other->name + "', and " + why + " (classes-inheritance.md §1b)",
+                                         own != nullptr ? own->span : ci.span);
+            }
+        }
+    }
+}
+
 // Resolves each of a class's/function's own PEP 695 bracketed type
 // parameters (generics.md's "Resolved" section: bounded/defaulted type
 // parameters). A bound is resolved exactly like any other outline type
@@ -3450,6 +3571,7 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
     // without waiting on S5 -- see this pass's own header comment).
     resolve_override_covariant_returns(outline.dotted_name, result.classes, already_resolved_imports, diagnostics);
     check_override_params(outline.dotted_name, result.classes, already_resolved_imports, diagnostics);
+    check_methods_of_two_bases(outline.dotted_name, result.classes, already_resolved_imports, diagnostics);
 
     // Validate user-defined decorator templates (function-decorators.md §3)
     // and publish the valid ones for S5/S6. A template that fails validation
@@ -3960,6 +4082,50 @@ std::vector<TypeId> c3_mro(const TypeId& id, const ClassLookup& lookup, int dept
 }  // namespace
 
 std::vector<TypeId> class_mro(const TypeId& id, const ClassLookup& lookup) { return c3_mro(id, lookup, 0); }
+
+std::vector<InheritedChoice> inherited_choices(const ClassInterface& ci, const ClassLookup& lookup) {
+    std::vector<InheritedChoice> out;
+    if (ci.is_value_type || ci.bases.size() < 2) return out;
+    auto mro_of = [&](const TypeId& id) {
+        std::vector<const ClassInterface*> classes;
+        for (const TypeId& t : c3_mro(id, lookup, 0)) {
+            if (const ClassInterface* c = lookup(t)) classes.push_back(c);
+        }
+        return classes;
+    };
+    auto derives = [&](const ClassInterface* c, const ClassInterface* from) {
+        const std::vector<const ClassInterface*> mro = mro_of(c->id);
+        return std::find(mro.begin(), mro.end(), from) != mro.end();
+    };
+    std::vector<std::string> order;
+    std::map<std::string, std::vector<const ClassInterface*>> declared;
+    for (const ClassInterface* c : mro_of(ci.id)) {
+        for (const ResolvedFunction& m : c->methods) {
+            std::vector<const ClassInterface*>& by = declared[m.name];
+            if (by.empty()) order.push_back(m.name);
+            if (by.empty() || by.back() != c) by.push_back(c);
+        }
+    }
+    for (const std::string& name : order) {
+        const std::vector<const ClassInterface*>& by = declared.at(name);
+        if (by.size() < 2 || by.front()->id == ci.id || name == "__del__" || name == "__post_init__") continue;
+        InheritedChoice choice{name, by.front(), {}};
+        for (size_t i = 1; i < by.size(); ++i) {
+            const bool overridden = std::any_of(by.begin(), by.begin() + static_cast<std::ptrdiff_t>(i),
+                                                [&](const ClassInterface* c) { return derives(c, by[i]); });
+            if (!overridden) choice.others.push_back(by[i]);
+        }
+        if (choice.others.empty()) continue;
+        const bool chosen_below = std::any_of(ci.bases.begin(), ci.bases.end(), [&](const ResolvedBase& b) {
+            const ClassInterface* base = lookup(b.id);
+            return base != nullptr && derives(base, choice.owner) &&
+                   std::all_of(choice.others.begin(), choice.others.end(),
+                               [&](const ClassInterface* o) { return derives(base, o); });
+        });
+        if (!chosen_below) out.push_back(std::move(choice));
+    }
+    return out;
+}
 
 std::optional<std::string> super_call_mro_divergence(const ClassInterface& ci, const ClassLookup& lookup) {
     // CPython's `super().<name>` in a method of X reaches the first class after X in the MRO of the *instance's*

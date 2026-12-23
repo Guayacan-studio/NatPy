@@ -12304,8 +12304,20 @@ private:
         // then: an unconditional `typename` is rejected on a manifestly
         // non-dependent qualifier (a concrete `list<int64_t>::` reached
         // from inside some unrelated generic body, say).
+        const ClassLookup lookup = [this](const TypeId& id) { return find_class_interface(id, ctx_); };
+        // Two bases' methods of the name each take a bundle of their own.
+        bool two_bundles = false;
+        if (ci != nullptr) {
+            for (const TypeId& id : natpy::sema::class_mro(ci->id, lookup)) {
+                const ClassInterface* c = lookup(id);
+                if (c == nullptr || c->bases.size() < 2) continue;
+                for (const natpy::sema::InheritedChoice& choice : natpy::sema::inherited_choices(*c, lookup)) {
+                    two_bundles = two_bundles || choice.name == fn->name;
+                }
+            }
+        }
         const bool implied =
-            (fn->type_params.empty() || type_args_spelled) && fn->overloads.empty() && !fn->is_overload;
+            !two_bundles && (fn->type_params.empty() || type_args_spelled) && fn->overloads.empty() && !fn->is_overload;
         return {(dependent ? "typename " : "") + q + kwonly_struct_name(fn->name), implied};
     }
 
