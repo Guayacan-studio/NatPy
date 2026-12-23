@@ -470,6 +470,29 @@ T natpy_cast_object(const NullableRef<object>& src) {
     return natpy_cast_object<T>(Ref<object>(src.unwrap()));
 }
 
+// Which body of a dispatched generic method an object has: the `which`-th of those its root class calls directly, on
+// `self` as that class; 0 for one it reaches through the erased slot (generics.md §4a).
+struct NatpyMethodBody {
+    void* self = nullptr;
+    int which = 0;
+};
+
+// What the virtual slot of a generic method returned, as the caller's instantiation of its result (generics.md §4a).
+template <typename T, typename From>
+T natpy_unerased(const From& value) {
+    if constexpr (std::is_same_v<T, From>) {
+        return value;
+    } else if constexpr (natpy_is_std_tuple_v<T> && natpy_is_std_tuple_v<From>) {
+        return [&]<size_t... I>(std::index_sequence<I...>) {
+            return T{natpy_unerased<std::tuple_element_t<I, T>>(std::get<I>(value))...};
+        }(std::make_index_sequence<std::tuple_size_v<T>>{});
+    } else if constexpr (is_nullable_ref<From>::value) {
+        return natpy_cast_object<T>(NullableRef<object>(value));
+    } else {
+        return natpy_cast_object<T>(Ref<object>(value));
+    }
+}
+
 // `cast(T, value)` from any other static type: a value already of type `T` (or of the `T` a
 // `T | None` target wraps) passes through, a reference upcasts or downcasts through `object`, and
 // any other flat value is boxed first -- so a cast to a different value type raises exactly like

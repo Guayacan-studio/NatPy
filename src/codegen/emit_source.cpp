@@ -2768,6 +2768,7 @@ public:
         // the out-of-line definition below won't match any declared member.
         if (generator_hides_base_method(ci, rf, ctx_)) cpp_name = generator_override_cpp_name(cpp_name);
         cpp_name = covariant_cpp_name(cpp_name, covariant_slot(ci, rf, ctx_, own_.dotted_name).depth);
+        cpp_name = dispatched_body_cpp_name(ci, rf, cpp_name, ctx_);
         std::string ret = render_return_type(rf, own_.dotted_name, &ctx_);
         if (rf.is_lru_cached) {
             emit_lru_wrapper(out, rf, ret, (qualify ? ci.name + "::" : std::string()) + cpp_name,
@@ -13110,10 +13111,35 @@ private:
                                                  &owner->id.module, owner) +
                                ")";
                     }
-                    const std::optional<ResolvedType>& recv_type =
+                    std::optional<ResolvedType> recv_type =
                         !node.children.empty() ? node.children[0].type : std::nullopt;
+                    // `super().m(...)` / `Base.m(obj, ...)`: exactly that class's method, whatever the object is.
+                    std::optional<TypeId> exact_class = node.annotations.unbound_method_class;
+                    if (attr_base != nullptr && is_super_zero_arg_call_ast(attr_base) && current_method_owner_class_ != nullptr &&
+                        !current_method_owner_class_->bases.empty()) {
+                        exact_class = current_method_owner_class_
+                                          ->bases[natpy::sema::super_base_index(
+                                              *current_method_owner_class_, attr,
+                                              [&](const TypeId& id) { return find_class_interface(id, ctx_); })]
+                                          .id;
+                    }
+                    if (exact_class.has_value()) recv_type = ResolvedType{*exact_class};
                     const ClassInterface* ci = recv_type.has_value() ? find_class_interface(recv_type->id, ctx_) : nullptr;
                     const ResolvedFunction* m = ci != nullptr ? find_method_recursive(*ci, attr, ctx_) : nullptr;
+                    if (exact_class.has_value() && ci != nullptr && m != nullptr && !ci->is_value_type) {
+                        const bool dependent = type_id_mentions_type_param(*exact_class);
+                        const std::string object = node.annotations.unbound_method_class.has_value() ? receiver_text : "this";
+                        const std::vector<ResolvedParam> params =
+                            substitute_params_for_explicit_generic_call(m->params, m->type_params, concrete_ids, ctx_);
+                        return object + "->" + bare_reference_inner_type(*recv_type, own_.dotted_name, &ctx_) + "::" +
+                               (dependent ? "template " : "") +
+                               dispatched_body_cpp_name(*ci, *m, cpp_method_name(attr, false), ctx_) + "<" +
+                               render_tmpl_args(&m->params, m->type_params) + ">(" +
+                               render_bound_args(node, by_ast, &params,
+                                                 kwonly_call_struct_type(m, ci, "", &recv_type->id, spelled(*m)),
+                                                 &ci->id.module, ci) +
+                               ")";
+                    }
                     std::string cpp_name = ci != nullptr ? cpp_method_name(attr, ci->is_value_type) : attr;
                     std::string dot_or_arrow =
                         (receiver_text == "this") ? "->" : ((ci != nullptr && ci->is_value_type) ? "." : "->");

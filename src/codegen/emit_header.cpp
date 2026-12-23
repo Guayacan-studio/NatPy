@@ -9,6 +9,7 @@
 
 #include "emit_source.h"
 #include "type_mapping.h"
+#include "../sema/generic_dispatch.h"
 #include "../sema/variance.h"
 
 namespace natpy::codegen {
@@ -451,6 +452,12 @@ bool generator_adapter_applicable(const ClassInterface& ci, const ResolvedFuncti
 }
 
 std::string generator_override_cpp_name(const std::string& cpp_name) { return cpp_name + "_generator_impl"; }
+
+std::string dispatched_body_cpp_name(const ClassInterface& ci, const ResolvedFunction& m, const std::string& cpp_name,
+                                     const AnnotationContext& ctx) {
+    const natpy::sema::ClassLookup lookup = [&](const TypeId& id) { return find_class_interface(id, ctx); };
+    return natpy::sema::is_dispatched_generic(ci, m, lookup) ? cpp_name + "__natpy_impl" : cpp_name;
+}
 
 namespace {
 namespace {  // where both are defined below
@@ -2464,6 +2471,92 @@ static bool defer_member_template(std::ostringstream& out, const TypedModule& ty
     return true;
 }
 
+// The virtual side of a dispatched generic method (generics.md §4a). The root class declares `m` itself as a template that
+// converts its arguments to the erased slot's types, calls the slot and converts the result back; each class with a body
+// implements the slot by instantiating that body at the erased types.
+void emit_generic_dispatch(std::ostringstream& out, const ClassInterface& ci, const ResolvedFunction& m,
+                           const AnnotationContext& ctx, std::ostringstream* cpp_out) {
+    const std::string& module = ctx.own_interface->dotted_name;
+    const std::string cpp_name = cpp_method_name(m.name, /*is_value_type=*/false);
+    const std::string slot = cpp_name + "__natpy_erased";
+    const ResolvedFunction erased = natpy::sema::erased_signature(m);
+    const std::string class_header = render_class_template_params(ci, ctx, module, false);
+    std::string self = ci.name;
+    if (!ci.type_params.empty()) {
+        self += "<";
+        for (size_t i = 0; i < ci.type_params.size(); ++i) self += (i != 0 ? ", " : "") + ci.type_params[i].name;
+        self += ">";
+    }
+    const natpy::sema::ClassLookup lookup = [&](const TypeId& id) { return find_class_interface(id, ctx); };
+    const ClassInterface& root = *natpy::sema::dispatch_root_class(ci, m.name, lookup);
+    const ResolvedInterface* root_module = root.id.module == module ? ctx.own_interface : nullptr;
+    if (root_module == nullptr && ctx.all_interfaces != nullptr) {
+        auto it = ctx.all_interfaces->find(root.id.module);
+        if (it != ctx.all_interfaces->end()) root_module = &it->second;
+    }
+    std::vector<const ClassInterface*> direct;
+    if (root_module != nullptr) direct = natpy::sema::direct_dispatch_classes(root, m.name, root_module->classes, lookup);
+    if (!direct.empty()) {
+        size_t which = 0;
+        for (size_t i = 0; i < direct.size(); ++i) {
+            if (direct[i]->id == ci.id) which = i + 1;
+        }
+        out << "    " << (m.dispatches ? "virtual " : "") << "NatPy::rt::NatpyMethodBody " << cpp_name << "__natpy_body()"
+            << (m.dispatches ? "" : " override") << " { return "
+            << (which != 0 ? "{static_cast<" + self + "*>(this), " + std::to_string(which) + "}" : std::string("{}")) << "; }\n";
+    }
+    if (m.dispatches) {
+        const std::string result = render_return_type(m, module, &ctx);
+        out << "    " << render_template_params(m.type_params, ctx, module, true, &m.params) << "    " << result << " "
+            << cpp_name << "(" << render_params(m.params, module, true, &ctx) << ");\n";
+        std::string args;
+        for (size_t i = 0; i < m.params.size(); ++i) {
+            const std::string from = cpp_storage_type(m.params[i].type, module, &ctx);
+            const std::string to = cpp_storage_type(erased.params[i].type, module, &ctx);
+            const std::string name = cpp_safe_identifier(m.params[i].name);
+            args += (i != 0 ? ", " : "") + (from == to ? name : "NatPy::rt::natpy_variance_convert<" + to + ">(" + name + ")");
+        }
+        const std::string call = "this->" + slot + "(" + args + ")";
+        std::string bodies;
+        if (!direct.empty()) {
+            std::string type_args, names;
+            for (const natpy::sema::ResolvedTypeParam& tp : m.type_params) type_args += (type_args.empty() ? "" : ", ") + tp.name;
+            for (const ResolvedParam& p : m.params) names += (names.empty() ? "" : ", ") + cpp_safe_identifier(p.name);
+            bodies = "    const NatPy::rt::NatpyMethodBody body__ = this->" + cpp_name + "__natpy_body();\n    switch (body__.which) {\n";
+            for (size_t i = 0; i < direct.size(); ++i) {
+                const std::string target = "static_cast<" + direct[i]->name + "*>(body__.self)->template " + cpp_name +
+                                           "__natpy_impl<" + type_args + ">(" + names + ")";
+                bodies += "        case " + std::to_string(i + 1) + ": " +
+                          (m.returns_none ? target + "; return;" : "return " + target + ";") + "\n";
+            }
+            bodies += "        default: break;\n    }\n";
+        }
+        *ctx.deferred_header_definitions
+            << class_header << render_template_params(m.type_params, ctx, module, false, &m.params) << result << " " << self
+            << "::" << cpp_name << "(" << render_params(m.params, module, false, &ctx) << ") {\n" << bodies << "    "
+            << (m.returns_none ? call : "return NatPy::rt::natpy_unerased<" + result + ">(" + call + ")") << ";\n}\n\n";
+    }
+    const std::string result = render_return_type(erased, module, &ctx);
+    const std::string signature = slot + "(" + render_params(erased.params, module, false, &ctx) + ")";
+    out << "    " << (ci.type_params.empty() ? ctx.export_api : "") << (m.dispatches ? "virtual " : "") << result << " "
+        << signature << (m.dispatches ? "" : " override") << (m.is_abstract ? " = 0;\n" : ";\n");
+    if (m.is_abstract) return;
+    std::string type_args;
+    for (const natpy::sema::ResolvedTypeParam& tp : m.type_params) {
+        ResolvedType arg;
+        arg.id = natpy::sema::erased_type_argument(tp);
+        arg.set_nullable(arg.id.nullable);
+        type_args += (type_args.empty() ? "" : ", ") + cpp_storage_type(arg, module, &ctx);
+    }
+    std::string args;
+    for (const ResolvedParam& p : m.params) args += (args.empty() ? "" : ", ") + cpp_safe_identifier(p.name);
+    const std::string def = result + " " + self + "::" + signature + " {\n    " + (m.returns_none ? "" : "return ") + "this->" +
+                            (ci.type_params.empty() ? "" : "template ") + dispatched_body_cpp_name(ci, m, cpp_name, ctx) + "<" +
+                            type_args + ">(" + args + ");\n}\n\n";
+    if (ci.type_params.empty() && cpp_out != nullptr) *cpp_out << def;
+    else *ctx.deferred_header_definitions << class_header << (ci.type_params.empty() ? "inline " : "") << def;
+}
+
 void emit_value_struct(std::ostringstream& out, const ClassInterface& ci, const AnnotationContext& ctx,
                         const TypedModule& typed, std::ostringstream* cpp_out) {    const ResolvedBase* value_base = nullptr;
     for (const ResolvedBase& b : ci.bases) {
@@ -3868,6 +3961,11 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
     for (const ResolvedFunction& m : ci.methods) {
         if (m.name == "__init__") continue;
         std::string cpp_name = cpp_method_name(m.name, /*is_value_type=*/false);
+        if (natpy::sema::is_dispatched_generic(ci, m, lookup)) {
+            if (!m.is_abstract) defer_member_template(out, typed, ci, m, ctx, "");
+            if (!m.is_abstract || m.dispatches) emit_generic_dispatch(out, ci, m, ctx, cpp_out);
+            continue;
+        }
         if (m.is_abstract) {
             std::string kw_struct_type = has_keyword_only_params(m.params)
                                               ? kwonly_struct_usage_name(m.name, m.type_params, m.params, is_generic)

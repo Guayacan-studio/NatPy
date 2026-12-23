@@ -2,9 +2,12 @@
 # summary: generics that reach themselves at ever larger type arguments, which no finite set of C++ instantiations covers
 # expect-error: 'P[list[T]]' here is instantiated from 'P' at an ever larger type argument for 'T', without end
 # expect-error: 'Tree[tuple[T, T]]' here is instantiated from 'Tree' at an ever larger type argument for 'T', without end
+# expect-error: 'Shape.accept' here is instantiated from 'Leaf.accept' at an ever larger type argument for 'R', without end
 # expect-error: 'grow' here is instantiated from 'grow' at an ever larger type argument for 'T', without end
 # expect-error: '@final' on 'boxed_size' compiles it only for the types it is called on
 from __future__ import annotations
+
+from abc import ABC, abstractmethod
 
 
 class P[T]:
@@ -34,3 +37,17 @@ class Q[T]:
 
 def grow[T](x: T, n: int) -> int:
     return n if n > 3 else grow([x], n + 1)
+
+
+class Shape(ABC):
+    @abstractmethod
+    def accept[R](self, v: R, n: int) -> R: ...
+
+
+class Leaf(Shape):
+    other: Shape | None = None
+
+    def accept[R](self, v: R, n: int) -> R:
+        if self.other is not None:
+            self.other.accept([v], n)
+        return v

@@ -8,6 +8,7 @@
 
 #include "checker.h"
 #include "validate.h"
+#include "generic_dispatch.h"
 #include "instantiation_growth.h"
 #include "variance.h"
 
@@ -2257,7 +2258,7 @@ std::string canonical_function(const ResolvedFunction& fn) {
             << ":kind=" << static_cast<int>(p.kind) << ",";
     }
     out << ")->" << canonical_type_ref(fn.return_type) << ":none=" << fn.returns_none
-        << ":static=" << fn.is_static << ":cls=" << fn.is_classmethod << ":clsval=" << fn.uses_cls_value << ":ovl=" << fn.is_overload
+        << ":static=" << fn.is_static << ":cls=" << fn.is_classmethod << ":clsval=" << fn.uses_cls_value << ":dispatch=" << fn.dispatches << ":ovl=" << fn.is_overload
         << ":abs=" << fn.is_abstract << ":inline=" << fn.is_inline << ":noexcept=" << static_cast<int>(fn.noexcept_spec) << ":nothrow=" << fn.nothrow
         << ":gnothrow=" << fn.gen_body_nothrow << ":dnothrow=" << fn.defaults_nothrow
         << ":nxinf=" << fn.noexcept_inferred << ":stores=" << canonical_store_summary(fn.store_effects)
@@ -3341,7 +3342,7 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
     // Turns a class's own structural `__iter__` into a real nominal `_Iterable[T]` base (see
     // this pass's own header comment) before anything below relies on nominal relationships.
     synthesize_structural_iterable_bases(outline.dotted_name, result.classes, already_resolved_imports);
-    finalize_growing_methods(result.classes, [&](const TypeId& id) -> const ClassInterface* {
+    const ClassLookup any_class = [&](const TypeId& id) -> const ClassInterface* {
         const std::map<std::string, ClassInterface>* classes = &result.classes;
         if (id.module != outline.dotted_name) {
             auto mod = already_resolved_imports.find(id.module);
@@ -3350,10 +3351,12 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
         }
         auto it = classes->find(id.name);
         return it != classes->end() ? &it->second : nullptr;
-    });
+    };
+    finalize_growing_methods(result.classes, any_class);
     // generic-variance.md: every class's method/field list is fully resolved
     // at this point, which is what the usage-based variance inference needs.
     infer_module_type_param_variance(outline.dotted_name, result.classes, already_resolved_imports);
+    resolve_generic_dispatch(outline.dotted_name, result.classes, any_class, diagnostics);
     // Must run right after variance inference above (reads the just-inferred
     // per-class Variance table) and before this function returns (S6a's
     // header emission reads this module's ResolvedInterface directly,

@@ -68,6 +68,7 @@ NATPY_SOURCES = [
     "src/sema/checker.cpp",
     "src/sema/settle_conversions.cpp",
     "src/sema/instantiation_growth.cpp",
+    "src/sema/generic_dispatch.cpp",
     "src/ir/conversion.cpp",
     "src/analysis/conversion_verify.cpp",
     "src/analysis/cfg.cpp",

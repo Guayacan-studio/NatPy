@@ -170,6 +170,7 @@ NatPy/
 │   │   ├── binding.{h,cpp}      #   call-site argument binding (functions-and-calls.md)
 │   │   ├── decorators.{h,cpp}   #   the shape of a user decorator definition (function-decorators.md)
 │   │   ├── settle_conversions.{h,cpp} # the slots of a display's elements (conversion-ir.md §3)
+│   │   ├── generic_dispatch.{h,cpp} # generic methods that subclasses override (generics.md §4a)
 │   │   ├── instantiation_growth.{h,cpp} # generics reaching themselves at ever larger type arguments (generics.md §2a)
 │   │   └── variance.{h,cpp}     #   the variance lattice, type walker and conversion planner
 │   │                            #   (generic-variance.md)

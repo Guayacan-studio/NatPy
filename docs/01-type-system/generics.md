@@ -54,7 +54,7 @@ class Box[T = int]:
 with its own `[U]` generates a *separate* `template<typename U>` prefix in
 addition to the class's own `template<typename T>`. C++ forbids member
 function templates from being `virtual`, so `emit_header.cpp` suppresses the
-`virtual` keyword for methods with their own type params.
+`virtual` keyword for methods with their own type params (§4a: one that subclasses override).
 
 **Bare reference to a fully-defaulted generic** (`b: Box = Box(5)` where every
 type param has a default) auto-fills all defaults to produce a complete
@@ -274,7 +274,48 @@ Two things stay unchecked, deliberately:
 - **`@dataclass` equality/hashing** follows ordinary value-type/reference-type
   rules per concrete instantiation.
 - **Method-level generics** cannot be `virtual` (C++ constraint). Emit skips
-  `virtual` for methods with type params.
+  `virtual` for methods with type params; an abstract or overridden one is dispatched as §4a describes.
+
+### 4a. Generic methods that subclasses override
+
+The visitor pattern needs a method with a type parameter of its own to be dispatched on the object's class:
+
+```python
+class Shape(ABC):
+    @abstractmethod
+    def accept[R](self, v: Visitor[R]) -> R: ...
+
+class Circle(Shape):
+    def accept[R](self, v: Visitor[R]) -> R:
+        return v.circle(self)
+```
+
+The class that declares the method first is its *root*. A root is dispatched when it is abstract, or when a class of its own
+module overrides it (`ResolvedFunction::dispatches`, `src/sema/generic_dispatch.h`). `Shape::accept<R>` is then an ordinary
+member template that finds the body to run, and each class's body is the template `accept__natpy_impl<R>`:
+
+- **A class of the root's module** answers the virtual `accept__natpy_body()` with its number, and `accept<R>` calls that
+  body directly at the caller's `R`: one virtual call and a `switch`, no conversion and no allocation.
+- **Any other class** -- one of an importing module, which the root cannot know, or a class template -- is reached through
+  the virtual `accept__natpy_erased`, where `R` is `object | None` (or the class bounding it). The arguments are converted
+  with the views of [generic-variance.md](../03-semantics/generic-variance.md) and the result is unboxed back to `R`.
+
+So the erased slot must be able to carry the signature, wherever the classes are; anything else is rejected at the
+definition:
+
+- a type parameter is unbounded or bounded by a plain class (no Protocol, constraint set, enum or value type);
+- a parameter uses it covariantly: `R`, `R | None`, `Visitor[R]` with `R` only returned, `Callable[[int], R]` -- not
+  `list[R]` or `Callable[[R], int]`;
+- the result is `R`, `R | None`, a fixed tuple of them, or a type without `R` -- not `list[R]`;
+- the method has no keyword-only, `*args` or `**kwargs` parameter, no `@overload` and no `yield`;
+- an override has the root's signature, up to the names of its type parameters.
+
+A concrete generic method of another module that nothing overrides there has no slot, so overriding it is an error too:
+a call through the base class would not reach the override. The builtin abstract collections are
+the exception: their `Sequence.index`/`count`, `MutableSequence.remove` and `MutableMapping.update` are templates only to
+accept any comparable argument, a redeclaration is allowed and runs where the static type is the class declaring it, and a
+call through the abstract base runs the base's own version, which is written over the methods the class does implement. `super().accept(v)` and `Shape.accept(s, v)` call that class's
+body directly.
 
 ### `type[T]` parameters
 

@@ -173,6 +173,10 @@ bool generator_adapter_applicable(const natpy::sema::ClassInterface& ci, const n
 // left unemitted and call sites must resolve to this renamed method instead
 // (emit_source.cpp's call-site resolution branch).
 std::string generator_override_cpp_name(const std::string& cpp_name);
+// The member template holding the body of `ci`'s own dispatched generic method `m` (generics.md §4a), `cpp_name` itself
+// being the one the root class dispatches from; `cpp_name` unchanged for any other method.
+std::string dispatched_body_cpp_name(const natpy::sema::ClassInterface& ci, const natpy::sema::ResolvedFunction& m, const std::string& cpp_name,
+                                     const AnnotationContext& ctx);
 
 // An override whose declared return class is narrower than the base method's (`def make(self) -> Sub`
 // over `def make(self) -> Base`) cannot be a C++ override: `Ref<Sub>` is not covariant with `Ref<Base>`

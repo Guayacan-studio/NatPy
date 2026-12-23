@@ -399,6 +399,11 @@ by value") rather than emitting code that only reads the copy.
 Note the typing was inferred because of the return type of the make_adder function.
 Targets is what allow the compiler to infer signature of the lambda.
 
+A lambda bound to a name without an annotation (`split = lambda s: [c.strip() for c in s.split(",")]`) has no target: its
+C++ parameters are `auto`, and its body is typed with the argument types the calls of that name agree on
+(`called_lambda_params_`, `checker.cpp`), so that the list it builds is a `list[str]`. A parameter that gets several types
+(`twice(2)`, `twice("a")`) stays untyped.
+
 ### 2a. Nested function definitions (`def` inside `def`)
 
 A `def` nested inside another `def` (as opposed to a `lambda`) lowers the same
