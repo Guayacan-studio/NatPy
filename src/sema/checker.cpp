@@ -10207,7 +10207,7 @@ private:
 
     // The `Name` leaves of the `Tuple`/`List` target being bound (bind_target) that bind nothing: every
     // `_` -- the wildcard -- when the function never reads `_`, and any name the same target binds again
-    // further right, since only a name's last binding takes effect. They are neither typed against their
+    // further right, unless a target in between reads it. They are neither typed against their
     // slot nor declared. Filled for one outermost target and cleared when the next one starts, so it never
     // outlives the AST it points into.
     std::set<const AstNode*> discarded_target_leaves_;
@@ -10224,11 +10224,19 @@ private:
                 }
             } else if (n.kind() == "Starred") {
                 if (const AstNode* inner = n.child("value")) collect(*inner);
+            } else {
+                leaves.push_back(&n);
             }
         };
         collect(target);
         std::set<std::string> later;
         for (auto it = leaves.rbegin(); it != leaves.rend(); ++it) {
+            if ((*it)->kind() != "Name") {  // `i, a[i], i = ...`: `a[i]` reads what the first `i` took
+                std::set<std::string> read;
+                collect_referenced_names(**it, read);
+                for (const std::string& name : read) later.erase(name);
+                continue;
+            }
             const std::string& name = get_id(**it);
             if ((name == "_" && !function_reads_underscore_) || !later.insert(name).second) {
                 discarded_target_leaves_.insert(*it);
@@ -13228,6 +13236,21 @@ private:
         return std::any_of(id.args.begin(), id.args.end(), [](const TypeId& a) {
             return a.nullable || (is_fixed_tuple_id(a) && tuple_holds_nullable(a));
         });
+    }
+
+    // The nearest class the values of `args` share, when it orders them, which each is then converted to.
+    std::optional<ResolvedType> common_ordered_class(std::vector<TypedNode>& args) {
+        std::optional<ResolvedType> common;
+        for (const TypedNode& a : args) {
+            if (!a.type.has_value() || a.type->nullable || !is_identity_comparable_ref(*a.type)) return std::nullopt;
+            common = common.has_value() ? common_comparable_type(*common, *a.type) : a.type;
+            if (!common.has_value()) return std::nullopt;
+        }
+        if (!common.has_value() || is_object_id(common->id) || !type_orders_by(common->id, "__lt__")) return std::nullopt;
+        for (TypedNode& a : args) {
+            if (!same_slots(a.type->id, common->id)) a.annotations.conversions.set(ConversionKind::Upcast, *common);
+        }
+        return common;
     }
 
     // The kind of container both operands are when their elements must be compared one by one: two instantiations of
@@ -18238,6 +18261,7 @@ private:
                         result_type = acc;
                     }
                 }
+                if (!result_type.has_value()) result_type = common_ordered_class(args);
                 if (!result_type.has_value()) {
                     diagnostics_.emplace_back(
                         Severity::Error, Stage::Check,
@@ -19565,7 +19589,7 @@ private:
                     // passing a `str | None`-typed variable as the default must NOT narrow away the
                     // real possibility of a None result.
                     if (default_node != nullptr && default_node->type.has_value() && !default_node->type->nullable) {
-                        bound_result->nullable = false;
+                        bound_result->set_nullable(false);
                         node.annotations.is_narrowed_dict_get_pop_call = true;
                     }
                 }

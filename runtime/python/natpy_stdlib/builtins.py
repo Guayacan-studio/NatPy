@@ -2204,17 +2204,7 @@ class list[T](_MutableSequence[T]):
         return __emit_cpp__[_Iterator[T]]("NatPy::rt::natpy_make_ref<_list_iterator<T>>(NatPy::rt::natpy_self_ref(this))")
 
     def __reversed__(self) -> _Iterator[T]:
-        # TODO: It must be fixed, it should return a real lazy iterator
-        # (yield-based generator). Blocked on the compiler properly overriding
-        # virtual base methods with generator-shaped methods
-        # (generator_hides_base_method in emit_header.cpp).
-        result: list[T] = list()
-        n: int = len(self)
-        i: int = n - 1
-        while i >= 0:
-            result.append(self[i])
-            i = i - 1
-        return result.__iter__()
+        return __emit_cpp__[_Iterator[T]]("NatPy::rt::natpy_make_ref<_list_reverse_iterator<T>>(NatPy::rt::natpy_self_ref(this))")
 
     # --- _MutableSequence[T] (formerly known-gaps.md's gap -- `list[T]`
     # declared this protocol's methods as @abstractmethod for structural
@@ -2334,6 +2324,27 @@ class _list_iterator[T](_Iterator[T]):
     def __next__(self) -> bool:
         self._index = self._index + 1
         return __emit_cpp__[bool]("this->_index < static_cast<int64_t>(this->_source->len())")
+
+    def __value__(self) -> T:
+        return __emit_cpp__[T]("this->_source->getitem(this->_index)")
+
+
+class _list_reverse_iterator[T](_Iterator[T]):
+    """`reversed(xs)`: reads the list as it goes, and is exhausted once its index is past a list that shrank."""
+    _index: int
+
+    __emit_cpp__("protected: NatPy::rt::Ref<list<T>> _source = NatPy::rt::natpy_late_init_value<NatPy::rt::Ref<list<T>>>();")
+    __emit_cpp__("public: explicit _list_reverse_iterator(NatPy::rt::Ref<list<T>> source) : _source(std::move(source)), _index(static_cast<int64_t>(_source->len())) {}")
+
+    def __iter__(self) -> _Iterator[T]:
+        return self
+
+    def __next__(self) -> bool:
+        self._index = self._index - 1
+        if self._index < 0 or __emit_cpp__[bool]("this->_index >= static_cast<int64_t>(this->_source->len())"):
+            self._index = 0
+            return False
+        return True
 
     def __value__(self) -> T:
         return __emit_cpp__[T]("this->_source->getitem(this->_index)")

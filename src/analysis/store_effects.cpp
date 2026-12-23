@@ -802,11 +802,7 @@ private:
             for (size_t i = 1; i < target.children.size(); ++i) key.merge(walk(target.children[i]));
             if (!target.children.empty()) {
                 e.merge(walk(target.children[0]));
-                PinCandidate c;
-                if (candidate(target.children[0], c)) {
-                    c.effect = key;
-                    pins_.push_back(std::move(c));
-                }
+                pin(target.children[0], key);
             }
             e.merge(key);
             // A number stored into a byte sequence or an array at an int index: it replaces a number.
@@ -925,6 +921,22 @@ private:
         return true;
     }
 
+    // Notes `held`, in use while `effect` runs; of a conditional value, whichever part it gives. The hold is `at`'s to make
+    // when it is not the read's own.
+    void pin(TypedNode& held, const Eff& effect, TypedNode* at = nullptr) {
+        if (held.kind == TypedNodeKind::IfExp || held.kind == TypedNodeKind::BoolOp) {
+            for (size_t i = held.kind == TypedNodeKind::IfExp && held.children.size() > 2 ? 1 : 0; i < held.children.size(); ++i) {
+                pin(held.children[i], effect, at);
+            }
+            return;
+        }
+        PinCandidate c;
+        if (!candidate(held, c)) return;
+        c.effect = effect;
+        if (at != nullptr) c.node = at;
+        pins_.push_back(std::move(c));
+    }
+
     // A call of a `Callable` read out of a field (`self.on_done()`) or a module variable (`_handler()`): the
     // std::function lives in that storage, and the closure it holds dies with it if the call replaces it.
     void callable_callee(TypedNode& call, const Eff& effect) {
@@ -975,13 +987,11 @@ private:
     // live while the others and the operation run.
     void hold(std::vector<TypedNode*> held, const std::vector<Eff>& effects, const Eff& own) {
         for (size_t i = 0; i < held.size(); ++i) {
-            PinCandidate c;
-            if (!candidate(*held[i], c)) continue;
-            c.effect = own;
+            Eff effect = own;
             for (size_t j = 0; j < effects.size(); ++j) {
-                if (j != i) c.effect.merge(effects[j]);
+                if (j != i) effect.merge(effects[j]);
             }
-            pins_.push_back(std::move(c));
+            pin(*held[i], effect);
         }
     }
 
@@ -1388,12 +1398,7 @@ private:
                                (target.kind == TypedNodeKind::Attribute && !target.annotations.field_access);
             if (call_target && n.kind == TypedNodeKind::Assign && !target.children.empty() &&
                 value_index < n.children.size()) {
-                PinCandidate c;
-                if (candidate(target.children[0], c)) {
-                    c.effect = value;
-                    c.node = &n;  // the decision lands on the statement
-                    pins_.push_back(std::move(c));
-                }
+                pin(target.children[0], value, &n);  // the decision lands on the statement
             }
             store_into(target, e);
         }
@@ -1422,10 +1427,8 @@ private:
         // The target's receiver is read before the value runs and used until the store: a global name there is
         // copied first when the value may rebind it; a field chain (`self.ui.revision += 1`) is held through an owning
         // copy only when the statement may store one of its fields, else through its raw pointer (emit_aug_assign).
-        PinCandidate receiver_pin;
-        const bool has_receiver_pin =
-            (target.kind == TypedNodeKind::Attribute || target.kind == TypedNodeKind::Subscript) &&
-            !target.children.empty() && candidate(target.children[0], receiver_pin);
+        const bool has_receiver =
+            (target.kind == TypedNodeKind::Attribute || target.kind == TypedNodeKind::Subscript) && !target.children.empty();
         if (target.kind == TypedNodeKind::Attribute && target.annotations.callee.has_value() &&
             !target.annotations.field_access) {
             CalleeRef setter = *target.annotations.callee;
@@ -1438,10 +1441,7 @@ private:
                 release_of(target.type, e);
             }
             e.merge(walk(target));
-            if (has_receiver_pin) {
-                receiver_pin.effect = e;
-                pins_.push_back(std::move(receiver_pin));
-            }
+            if (has_receiver) pin(target.children[0], e);
             return e;
         }
         if (target.kind == TypedNodeKind::Subscript || target.kind == TypedNodeKind::Attribute) {
@@ -1457,10 +1457,7 @@ private:
             store_into(target, store);
         }
         e.merge(store);
-        if (has_receiver_pin) {
-            receiver_pin.effect = e;
-            pins_.push_back(std::move(receiver_pin));
-        }
+        if (has_receiver) pin(target.children[0], e);
         return e;
     }
 

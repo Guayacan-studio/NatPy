@@ -246,6 +246,19 @@ where CPython does. A step of 1 or -1 is not affected.
 
 **Workaround**: count from zero and add the offset in the body.
 
+## 15. `a and b or c` may test a value twice
+
+`x and y or z` tests the truth of what `x and y` gave, also when that is `x` and was just tested; CPython goes from a false
+`x` straight to `z`. It shows only in a `__bool__` or `__len__` with effects.
+
+**Workaround**: none needed unless the test has effects; then name the value and use `if`.
+
+## 16. A lambda nothing gives a type compares numbers as C++ does
+
+`g = lambda i: i == 9007199254740992.0`, called with an int next to 2**53, converts the int to a double first.
+
+**Workaround**: annotate the variable (`g: Callable[[int], bool] = ...`) or use a `def`.
+
 ## See also
 
 - [`cpp-glue.md`](cpp-glue.md) — the `__emit_cpp__`/`__cpp_include__`

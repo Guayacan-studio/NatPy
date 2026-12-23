@@ -190,6 +190,21 @@ bool retarget_this(std::string& text, const std::string& handle) {
     return true;
 }
 
+std::string with_this(const std::string& text, const std::string& object) {
+    const std::string code = blank_comments_and_literals(text);
+    std::string out;
+    size_t copied = 0;
+    for (size_t i = code.find("this"); i != std::string::npos; i = code.find("this", i + 4)) {
+        const size_t end = i + 4;
+        if ((i != 0 && is_ident_char(code[i - 1])) || (end < code.size() && is_ident_char(code[end]))) continue;
+        const bool whole = i >= copied + 2 && code.compare(i - 2, 2, "(*") == 0 && code.compare(end, 1, ")") == 0;
+        const bool member = code.compare(end, 2, "->") == 0;
+        out.append(text, copied, i - copied - (whole ? 2 : 0)).append(whole || member ? "" : "&").append(object).append(member ? "." : "");
+        copied = end + (whole ? 1 : member ? 2 : 0);
+    }
+    return out.append(text, copied, std::string::npos);
+}
+
 bool is_name_path(const std::string& text) {
     static const std::string kGet = "std::get<";
     static const std::string kValue = ".value()";
