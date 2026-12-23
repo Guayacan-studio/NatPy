@@ -652,6 +652,9 @@ size_t super_base_index(const ClassInterface& ci, const std::string& name, const
 
 // Where `ci`'s MRO sends a `super().<name>` call made in one of its ancestors somewhere other than the class NatPy's
 // static super() resolution reaches (the cooperative diamond): the diagnostic text, or nullopt.
+// `id`'s C3 linearization, `object` excluded; empty when its bases admit no consistent order.
+std::vector<TypeId> class_mro(const TypeId& id, const ClassLookup& lookup);
+
 std::optional<std::string> super_call_mro_divergence(const ClassInterface& ci, const ClassLookup& lookup);
 
 // `'A', 'B'`, for a diagnostic naming classes.

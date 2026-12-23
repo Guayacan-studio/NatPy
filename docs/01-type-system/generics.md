@@ -110,6 +110,16 @@ display, a bare `list()`, a display of only `None`s) binds a type parameter only
 argument does, as `object` (a constrained one's first constraint: `sum([])` is `0`). Inside a generic body `T` may bind to the enclosing
 class's own type parameter, whatever its name.
 
+**A typed slot decides what the arguments leave open.** The result of a generic call or constructor that flows
+into a declared variable, field, argument, element or `return` of another instantiation is built at the slot's
+type when every argument fits there (`x: list[int] = same([])`, `b: Box[Animal] = Box(Cat())`, `xs: list[object]
+= list(names)`). A constructor takes the slot's type arguments, as if they were written; a function does only
+for what its arguments left open, a number to promote, or a narrower type they also fit, because a wider one
+changes what its body does (`sorted(names)` over `object` would compare addresses). Otherwise the result keeps
+the type its arguments give it and is checked against the slot like any other value, so `a: list[int] = make()`
+with `make() -> list[object]` is an `invariant` error. `tests/harness/test_assignability_matrix_e2e.py` holds
+every pair of types to that check in every kind of slot.
+
 ## 3. Type-checking a generic body
 
 A generic body is checked against what its own type parameters actually
@@ -141,7 +151,8 @@ shape, `__add__(self, other: Self) -> Self`), so `a + (b - a) * t` stays a
 
 ### Structural bounds (`class P(Protocol)`)
 
-A nominal bound (`T: Shape`) admits exactly the classes deriving from `Shape`,
+A nominal bound (`T: Shape`) admits exactly the classes deriving from `Shape` (a call that binds anything else is a
+check error; an empty `[]` for a `list[T]` binds `T` to `Shape`),
 which no primitive and no `@value_type` struct ever can. A **Protocol** bound
 says what a type must *have* instead:
 

@@ -59,6 +59,10 @@
 #include "../frontend/ast.h"
 #include "../sema/types.h"
 
+namespace natpy::sema {
+struct ResolvedFunction;
+}  // namespace natpy::sema
+
 namespace natpy::ir {
 
 // The closed set of shapes a TypedNode can take. Coarser than AstNode's
@@ -461,6 +465,9 @@ struct TypedAnnotations {
     // codegen converts it to exactly this type, so every argument is an
     // exact match for the selected C++ overload and C++ picks that one too.
     std::optional<natpy::sema::ResolvedType> overload_arg_cast;
+    // The `Base | None` type of the parameter or closure result a non-null subclass value flows into: C++ needs
+    // its step to `Base` spelled out.
+    std::optional<natpy::sema::ResolvedType> nullable_slot_upcast;
     // Iterated expression of a `for` statement or comprehension clause whose class is iterated
     // through its own (possibly inherited) `__iter__` rather than as a compiler-known container:
     // the element type the checker resolved through that dunder with every generic base hop
@@ -898,6 +905,13 @@ struct TypedAnnotations {
     // (`fn<ConcreteType1, ...>(args...)`) at the call site instead of
     // relying on C++ template argument deduction.
     std::optional<std::vector<natpy::sema::ResolvedType>> explicit_call_type_args;
+
+    // The generic signature of a `Call` whose type arguments were inferred from its arguments, not written: a free
+    // function's, or a generic class's constructor returning the class. A typed slot the call flows into may choose
+    // them instead (checker.cpp's retarget_inferred_call).
+    std::shared_ptr<const natpy::sema::ResolvedFunction> inferred_signature;
+    // A `Call` that constructs the class it names, as opposed to a function returning one.
+    bool constructs_class = false;
 
     // Refcount elision (docs/04-compiler-internals/refcount-elision.md, S5.5).
     // Set on an expression node (usually a Name) that the ownership/borrow

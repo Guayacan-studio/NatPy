@@ -1384,6 +1384,8 @@ BareType bare_type_of(const AstNode& expr, const AnnotationContext& ctx) {
             return {"NatPy::rt::object", false};
         }
         if (id == "type") return {"NatPy::rt::type", false};
+        // sema's resolve_name: the runtime root stands for it.
+        if (id == "BaseException") return {"NatPy::rt::Exception", false};
         if (natpy::sema::is_builtin_exception_name(id)) {
             // Builtin runtime-library exception types (see sema/types.cpp's
             // matching resolve_name case): not in any module's symbol_table

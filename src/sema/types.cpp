@@ -305,6 +305,29 @@ bool is_native_cpp_module(const std::string& module) {
     return is_virtual_module_name(module);
 }
 
+std::string type_id_display(const TypeId& id, bool with_nullable) {
+    // `cython.float` and Python `float` share a bare name.
+    std::string out = is_native_cpp_module(id.module) ? id.module + "." + id.name : id.name;
+    if (id.module.empty() && id.name == "Callable" && !id.args.empty()) {
+        // Spelled as written: `Callable[[A, B], R]`.
+        out += "[[";
+        for (size_t i = 0; i + 1 < id.args.size(); ++i) {
+            if (i != 0) out += ", ";
+            out += type_id_display(id.args[i], /*with_nullable=*/true);
+        }
+        out += "], " + type_id_display(id.args.back(), /*with_nullable=*/true) + "]";
+    } else if (!id.args.empty()) {
+        out += "[";
+        for (size_t i = 0; i < id.args.size(); ++i) {
+            if (i != 0) out += ", ";
+            out += type_id_display(id.args[i], /*with_nullable=*/true);
+        }
+        out += "]";
+    }
+    if (with_nullable && id.nullable) out += " | None";
+    return out;
+}
+
 bool is_native_cpp(const ResolvedType& type) {
     if (type.is_native_cpp) return true;
     return is_native_cpp_module(type.id.module);

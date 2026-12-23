@@ -642,6 +642,37 @@ void synthesize_structural_iterable_bases(const std::string& module_dotted_name,
         ci.bases.push_back(std::move(synthetic));
     }
 }
+
+// Whether an override returning `have` breaks the promise of a base returning `want`. A type this pass cannot judge
+// (an open type parameter, an enum, a native C++ type, a `type` value) and one with type arguments to vary, which the
+// caller reports slot by slot, never does.
+bool override_return_mismatch(const TypeId& have, const TypeId& want, const ClassLookup& lookup) {
+    auto judged = [&](const TypeId& id) {
+        if (override_contains_type_param(id) || is_native_cpp_module(id.module) || id.name == "type") return false;
+        const ClassInterface* ci = lookup_class_or_builtin(lookup, id);
+        return ci == nullptr || (ci->enum_kind == EnumKind::None && !ci->is_protocol);
+    };
+    if (!judged(have) || !judged(want)) return false;
+    if (have.nullable && !want.nullable) return true;
+    // The runtime's own exception classes have no interface to compare: their hierarchy is by name.
+    if (want.module.empty() && is_builtin_exception_name(want.name)) {
+        std::vector<TypeId> pending{have};
+        while (!pending.empty()) {
+            const TypeId id = pending.back();
+            pending.pop_back();
+            if (id.module.empty() && id.name == want.name) return false;
+            if (const ClassInterface* ci = lookup_class_or_builtin(lookup, id)) {
+                for (const ResolvedBase& b : ci->bases) pending.push_back(b.id);
+            } else if (id.module.empty()) {
+                if (std::string parent = builtin_exception_base_name(id.name); !parent.empty()) {
+                    pending.push_back(TypeId{"", parent, {}});
+                }
+            }
+        }
+        return true;
+    }
+    return want.args.empty() && !plan_conversion(have, want, lookup).has_value();
+}
 }  // namespace
 
 // Run once per module, right after infer_module_type_param_variance -- both
@@ -672,6 +703,15 @@ void resolve_override_covariant_returns(const std::string& module_dotted_name,
             std::map<std::string, TypeId> subst;
             const ResolvedFunction* base_m = override_find_base_method(ci, m, lookup, subst);
             if (base_m == nullptr) continue;                     // not an override at all
+            // A generator's slot holds the coroutine itself, which no other iterator converts to.
+            if (base_m->is_generator && !m.is_generator && !m.is_abstract) {
+                diagnostics.emplace_back(Severity::Error, Stage::Resolve,
+                                         "'" + ci.name + "." + m.name +
+                                             "' overrides a generator method and must be a generator too "
+                                             "(`yield from` the iterator it returns)",
+                                         m.span);
+                continue;
+            }
             // A call through the base's `-> NoReturn` is taken never to complete (definite assignment): an override
             // must keep that promise -- NoReturn is the bottom type, so nothing else is a subtype of it.
             if (base_m->is_noreturn && !m.is_noreturn) {
@@ -686,6 +726,23 @@ void resolve_override_covariant_returns(const std::string& module_dotted_name,
             if (base_return.id == m.return_type.id) continue;  // already identical -- nothing to do
             const TypeId& have = m.return_type.id;
             const TypeId& want = base_return.id;
+            if (override_return_mismatch(have, want, lookup)) {
+                diagnostics.emplace_back(Severity::Error, Stage::Resolve,
+                                         "'" + ci.name + "." + m.name + "' overrides a method that returns '" +
+                                             type_id_display(want, true) + "' and cannot return '" +
+                                             type_id_display(have, true) + "'",
+                                         m.span);
+                continue;
+            }
+            if (!ci.type_params.empty() && want.args.empty()) {
+                diagnostics.emplace_back(Severity::Error, Stage::Resolve,
+                                         "'" + ci.name + "." + m.name + "' cannot narrow the return type '" +
+                                             type_id_display(want, true) + "' of the method it overrides to '" +
+                                             type_id_display(have, true) + "': '" + ci.name +
+                                             "' is generic (classes-inheritance.md §5c); declare the base's type",
+                                         m.span);
+                continue;
+            }
             if (override_contains_type_param(have) || override_contains_type_param(want)) continue;
             if (want.args.empty()) continue;  // nothing to vary -- a genuine mismatch, not this pass's job
             std::optional<TypeId> matching = find_base_instantiation(lookup, have, want.module, want.name);
@@ -3704,6 +3761,8 @@ std::vector<TypeId> c3_mro(const TypeId& id, const ClassLookup& lookup, int dept
     }
 }
 }  // namespace
+
+std::vector<TypeId> class_mro(const TypeId& id, const ClassLookup& lookup) { return c3_mro(id, lookup, 0); }
 
 std::optional<std::string> super_call_mro_divergence(const ClassInterface& ci, const ClassLookup& lookup) {
     // CPython's `super().<name>` in a method of X reaches the first class after X in the MRO of the *instance's*

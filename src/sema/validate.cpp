@@ -941,6 +941,63 @@ void check_static_instance_mixing(const ClassDecl& cls, const ClassInterface& ci
 // Rule: a @final class has no subclass, and a @final method is overridden by no class below it --
 // checked on resolved bases, so a subscripted (`Box[int]`), module-qualified (`m.Base`), aliased
 // or implicitly-imported builtin base is covered exactly like a bare name.
+// `class C(Mix, I)` where the unrelated `Mix` implements `I`'s abstract `f`: the two are separate C++ virtuals, so
+// `C` itself has to say that one is the other.
+static void check_abstract_met_sideways(const ClassDecl& cls, const ClassInterface& ci, const ClassLookup& lookup,
+                                        DiagnosticSink& diagnostics) {
+    if (ci.bases.size() < 2) return;
+    const std::vector<TypeId> mro = class_mro(ci.id, lookup);
+    std::map<std::string, const ClassInterface*> first;
+    for (const TypeId& id : mro) {
+        const ClassInterface* owner = lookup(id);
+        if (owner == nullptr) continue;
+        for (const ResolvedFunction& m : owner->methods) {
+            auto [it, fresh] = first.emplace(m.name, owner);
+            if (fresh || !m.is_abstract || it->second == &ci) continue;
+            const std::vector<TypeId> above = class_mro(it->second->id, lookup);
+            const bool related = std::any_of(above.begin(), above.end(), [&](const TypeId& a) {
+                return a.module == owner->id.module && a.name == owner->id.name;
+            });
+            if (related) continue;
+            const ResolvedFunction* impl = nullptr;
+            for (const ResolvedFunction& c : it->second->methods) {
+                if (c.name == m.name) impl = &c;
+            }
+            if (impl == nullptr || impl->is_abstract) continue;
+            diagnostics.emplace_back(Severity::Error, Stage::Resolve,
+                                     "class '" + cls.name + "' takes the abstract method '" + m.name + "' of '" +
+                                         owner->name + "' from '" + it->second->name +
+                                         "', which does not derive from it: define '" + m.name + "' in '" + cls.name +
+                                         "' and call '" + it->second->name + "." + m.name + "(self, ...)' there",
+                                     cls.span);
+        }
+    }
+}
+
+// `__next__` advances and `__value__` reads (dunder-methods.md §8): CPython's value-returning `__next__` alone is not
+// something a loop can drive.
+static void check_iterator_protocol(const ClassDecl& cls, const ClassInterface& ci, const ClassLookup& lookup,
+                                    DiagnosticSink& diagnostics) {
+    const ResolvedFunction* next = nullptr;
+    for (const ResolvedFunction& m : ci.methods) {
+        if (m.name == "__next__") next = &m;
+    }
+    if (next == nullptr) return;
+    for (const TypeId& id : class_mro(ci.id, lookup)) {
+        const ClassInterface* c = lookup(id);
+        if (c == nullptr) continue;
+        for (const ResolvedFunction& m : c->methods) {
+            if (m.name == "__value__") return;
+        }
+    }
+    diagnostics.emplace_back(Severity::Error, Stage::Resolve,
+                             "class '" + cls.name +
+                                 "' defines '__next__' without '__value__': a NatPy iterator's '__next__(self) -> bool' "
+                                 "advances and '__value__(self) -> T' reads the element; or write '__iter__' as a "
+                                 "generator",
+                             next->span);
+}
+
 void check_final_inheritance(const ModuleOutline& outline, const ResolvedInterface& own,
                              const std::map<std::string, ResolvedInterface>& already_resolved_imports,
                              DiagnosticSink& diagnostics) {
@@ -974,6 +1031,8 @@ void check_final_inheritance(const ModuleOutline& outline, const ResolvedInterfa
         }
         check_noexcept_overrides(cls, ci, lookup, diagnostics);
         check_static_instance_mixing(cls, ci, lookup, diagnostics);
+        check_abstract_met_sideways(cls, ci, lookup, diagnostics);
+        check_iterator_protocol(cls, ci, lookup, diagnostics);
     }
 }
 

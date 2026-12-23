@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import math
+
 from test_registry import ITestRegistry
 
 list: int = 3
@@ -39,5 +41,27 @@ def test_module_names_shadow_builtins() -> None:
     assert _Holder().items == [1] and _G == [9]
 
 
+class _Circle:
+    pi: float
+
+    def __init__(self) -> None:
+        self.pi = 1.0
+
+    def floor(self, x: float) -> int:
+        return 7
+
+
+def _measure(math: _Circle) -> float:
+    math.pi += 2.0
+    return math.pi + math.floor(1.5)
+
+
+def test_local_named_like_a_module() -> None:
+    c = _Circle()
+    assert _measure(c) == 10.0 and c.pi == 3.0
+    assert math.pi > 3.1 and math.floor(1.5) == 1
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_module_names_shadow_builtins, test_module_names_shadow_builtins.__name__)
+    registry.add_test_method(test_local_named_like_a_module, test_local_named_like_a_module.__name__)

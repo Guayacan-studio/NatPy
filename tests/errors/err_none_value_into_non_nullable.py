@@ -1,12 +1,10 @@
 # natpy-test: kind=error expect=error error-stage=check
 # summary: the value of a `-> None` call is None, so it fits only a nullable slot: into an `int`, an `object` (not
 #   nullable in NatPy) or a non-nullable return it is the same check error as the literal `None`, whether it is
-#   assigned, passed, returned, one branch of a ternary, a tuple slot, or a generic class's constructor parameter
-#   `T` (which the literal cannot fill either)
+#   assigned, passed, returned, one branch of a ternary, a tuple slot, or a generic class's constructor argument
 # exercises: 01-type-system/nullability.md
 # expect-error: cannot assign None to a value of type 'int': its type is not nullable here
 # expect-error: cannot assign None to a value of type 'object': its type is not nullable here
-# expect-error: cannot assign None to a value of type 'T': its type is not nullable here
 
 from __future__ import annotations
 
@@ -39,7 +37,7 @@ class Box[T]:
 
 
 def __main__() -> int:
-    b: Box[int | None] = Box[int | None](side())
+    b: Box[int] = Box[int](side())
     t: tuple[int, str] = (side(), "a")
     z: int = side()
     o: object = side()

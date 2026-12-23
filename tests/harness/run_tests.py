@@ -119,6 +119,9 @@ LIBRARY_BUNDLE_E2E_SCRIPTS = [
     # Same shape again: the exact set of static type-check (S5) diagnostics --
     # ill-typed flows/expressions/names rejected, the well-typed ones silent.
     HARNESS_DIR / "test_type_check_e2e.py",
+    # Every source type into every target type through every kind of slot: S5 reports exactly the ill-typed flows,
+    # and the well-typed ones compile.
+    HARNESS_DIR / "test_assignability_matrix_e2e.py",
     # Project mode (pyproject.toml variants, wheels, libraries consumed from a
     # venv tree): one aggregated script, and one that links a stdlib flavor, so
     # it gets the mode flags like the bundle scripts do.

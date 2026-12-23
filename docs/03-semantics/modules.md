@@ -296,6 +296,9 @@ Imports and classes are module-level only: an `import` or a `class` inside a fun
 a name `m` sees only through the implicit `builtins` import (`m.print`) is not one of them. Dunders
 (`m.__name__`) are outside this rule.
 
+`m.x = v` and `m.x += v` are check errors: only the module that declares a variable rebinds it (through
+`global x`), where CPython lets any importer do it.
+
 A module imported with `import m` never reaches C++ as a runtime value, so the checker and codegen
 resolve each reference at compile time. `src/graph/module_refs.cpp` normalizes the spellings those two
 stages do not take directly, per module, right before its interface is resolved (every import is
@@ -310,8 +313,7 @@ in an earlier wave, so the interfaces it consults are already available):
 
 The compiler intrinsics (`copy.deepcopy`, `dataclasses.asdict`, `array.array`, ...) and decorators keep
 their qualified spelling, and so do a class used as a base or an `except`/`isinstance` operand, since
-those already resolve. A local variable that shadows an imported module's name is not detected:
-`m.X` is read as the module's.
+those already resolve. A local variable or parameter named like an imported module is the local, as in Python.
 
 ## 3. Value-type inheritance (data-only appending)
 

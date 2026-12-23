@@ -765,6 +765,16 @@ an `object` against a flat value type still needs an explicit narrowing.
 Ordering (`<` ...) between a number and a non-number, or a `str` and a
 non-`str`, is rejected unless one side's class defines the ordering dunder.
 
+Two containers of one kind but different element types (`list[object] ==
+list[str]`, `dict[str, int] == dict[str, float]`, `set[int] <= set[object]`,
+`OrderedDict` against `dict`, fixed tuples of different slots) are unrelated
+C++ classes, so they compare by value, element by element, with Python's `==`
+(`natpy_seq_equal`, `natpy_dict_equal`, `natpy_set_equal`,
+`natpy_value_equal`). A sequence orders the same way when its paired elements
+can be ordered (numbers, or classes sharing an ancestor that defines
+`__lt__`); any other ordering, and any between two dicts of different types,
+is a compile-time error.
+
 See `dunder_concepts.h`'s `NatpyHasDunderEq`/`NatpyHasDunderLt`/
 `NatpyHasDunderLe`/`NatpyHasDunderGt`/`NatpyHasDunderGe` concepts and the
 generic `Ref<T>` comparison operators built on them for the runtime side;

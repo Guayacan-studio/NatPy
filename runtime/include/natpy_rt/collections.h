@@ -802,6 +802,28 @@ bool natpy_py_eq(const A& a, const B& b) {
 // (unordered: a NaN pair, where every ordering is False).
 template <typename A, typename B>
 int natpy_value_compare(const A& a, const B& b);
+template <typename A, typename B>
+int natpy_seq_compare(const A& a, const B& b);
+template <typename A, typename B>
+bool natpy_seq_equal(const A& a, const B& b);
+template <typename A, typename B>
+bool natpy_dict_equal(const A& a, const B& b);
+
+// What a handle's class is as a container, by its own C++ surface: two instantiations of one compare by value.
+template <typename T>
+concept NatpyDictHandle = natpy_is_handle_v<T> && requires(const T& t) {
+    t->contains_key(t->begin()->first);
+    t->getitem(t->begin()->first);
+};
+template <typename T>
+concept NatpyListHandle = natpy_is_handle_v<T> && requires(const T& t) {
+    t->append(*t->begin());
+    t->getitem(int64_t{0});
+};
+template <typename A, typename B>
+inline constexpr bool natpy_seq_pair_v =
+    !std::is_same_v<A, B> && ((NatpyListHandle<A> && NatpyListHandle<B>) ||
+                              (natpy_is_var_tuple_handle_v<A> && natpy_is_var_tuple_handle_v<B>));
 
 template <size_t I = 0, typename... A, typename... B>
 int natpy_tuple_compare(const std::tuple<A...>& a, const std::tuple<B...>& b) {
@@ -820,6 +842,17 @@ int natpy_value_compare(const A& a, const B& b) {
         return natpy_tuple_compare(a, b);
     } else if constexpr (natpy_both_integral_v<A, B>) {
         return natpy_int_eq(a, b) ? 0 : (natpy_int_lt(a, b) ? -1 : 1);
+    } else if constexpr (natpy_seq_pair_v<A, B>) {
+        if (a.operator->() == nullptr || b.operator->() == nullptr) {
+            return a.operator->() == nullptr && b.operator->() == nullptr ? 0 : 2;
+        }
+        return natpy_seq_compare(a, b);
+    } else if constexpr (!std::is_same_v<A, B> && natpy_is_handle_v<A> && natpy_is_handle_v<B> &&
+                         std::is_convertible_v<const A&, B>) {
+        return natpy_value_compare(static_cast<B>(a), b);
+    } else if constexpr (!std::is_same_v<A, B> && natpy_is_handle_v<A> && natpy_is_handle_v<B> &&
+                         std::is_convertible_v<const B&, A>) {
+        return natpy_value_compare(a, static_cast<A>(b));
     } else {
         if (natpy_py_eq(a, b)) return 0;
         if constexpr (requires { a < b; b < a; }) {
@@ -844,8 +877,36 @@ bool natpy_value_equal(const A& a, const B& b) {
         }
     } else if constexpr (natpy_both_integral_v<A, B>) {
         return natpy_int_eq(a, b);
+    } else if constexpr ((natpy_is_optional_v<A> || natpy_is_optional_v<B>) && !natpy_is_handle_v<A> &&
+                         !natpy_is_handle_v<B>) {
+        auto held = [](const auto& x) {
+            if constexpr (natpy_is_optional_v<std::decay_t<decltype(x)>>) return x;
+            else return std::optional(x);
+        };
+        const auto x = held(a);
+        const auto y = held(b);
+        if (!x.has_value() || !y.has_value()) return x.has_value() == y.has_value();
+        return natpy_value_equal(*x, *y);
+    } else if constexpr (natpy_seq_pair_v<A, B> ||
+                         (!std::is_same_v<A, B> && NatpyDictHandle<A> && NatpyDictHandle<B>)) {
+        if (a.operator->() == nullptr || b.operator->() == nullptr) {
+            return a.operator->() == nullptr && b.operator->() == nullptr;
+        }
+        if constexpr (natpy_seq_pair_v<A, B>) return natpy_seq_equal(a, b);
+        else return natpy_dict_equal(a, b);
     } else {
         return natpy_py_eq(a, b);
+    }
+}
+
+// An element as its own type: a `list[bool]` hands out proxies of its packed bits.
+template <typename X>
+decltype(auto) natpy_element_value(const X& x) {
+    if constexpr (std::is_same_v<X, std::vector<bool>::reference> ||
+                  std::is_same_v<X, std::vector<bool>::const_reference>) {
+        return static_cast<bool>(x);
+    } else {
+        return (x);
     }
 }
 
@@ -855,7 +916,7 @@ int natpy_seq_compare(const A& a, const B& b) {
     auto ai = a->begin();
     auto bi = b->begin();
     for (; ai != a->end() && bi != b->end(); ++ai, ++bi) {
-        int c = natpy_value_compare(*ai, *bi);
+        int c = natpy_value_compare(natpy_element_value(*ai), natpy_element_value(*bi));
         if (c != 0) return c;
     }
     if (ai == a->end()) return bi == b->end() ? 0 : -1;
@@ -867,7 +928,7 @@ bool natpy_seq_equal(const A& a, const B& b) {
     auto ai = a->begin();
     auto bi = b->begin();
     for (; ai != a->end() && bi != b->end(); ++ai, ++bi) {
-        if (!natpy_value_equal(*ai, *bi)) return false;
+        if (!natpy_value_equal(natpy_element_value(*ai), natpy_element_value(*bi))) return false;
     }
     return ai == a->end() && bi == b->end();
 }
@@ -875,21 +936,53 @@ bool natpy_seq_equal(const A& a, const B& b) {
 // Two sets of different element types: equal when they hold the same values.
 template <typename A, typename B>
 bool natpy_set_equal(const A& a, const B& b) {
-    size_t na = 0;
+    if (a->len() != b->len()) return false;
     for (auto&& x : *a) {
-        ++na;
-        bool found = false;
-        for (auto&& y : *b) {
-            if (natpy_value_equal(x, y)) {
-                found = true;
-                break;
-            }
-        }
-        if (!found) return false;
+        if (!b->natpy_contains(x)) return false;
     }
-    size_t nb = 0;
-    for (auto it = b->begin(); it != b->end(); ++it) ++nb;
-    return na == nb;
+    return true;
+}
+
+// `a <= b` (Subset) or `a >= b`, proper when Strict, between sets of different element types.
+template <bool Subset, bool Strict, typename A, typename B>
+bool natpy_set_order(const A& a, const B& b) {
+    if constexpr (!Subset) {
+        return natpy_set_order<true, Strict>(b, a);
+    } else {
+        if (a->len() > b->len() || (Strict && a->len() == b->len())) return false;
+        for (auto&& x : *a) {
+            if (!b->natpy_contains(x)) return false;
+        }
+        return true;
+    }
+}
+
+// An `OrderedDict`'s mapping is its `_data`; a `dict` is its own.
+template <typename D>
+decltype(auto) natpy_dict_of(const D& d) {
+    if constexpr (requires { d->_data; }) return (d->_data);
+    else return (d);
+}
+
+// Two dicts of different key or value types: the same keys, each with an equal value.
+template <typename X, typename Y>
+bool natpy_dict_equal(const X& x, const Y& y) {
+    const auto& a = natpy_dict_of(x);
+    const auto& b = natpy_dict_of(y);
+    using KeyB = std::decay_t<decltype(b->begin()->first)>;
+    if (a->len() != b->len()) return false;
+    for (const auto& entry : *a) {
+        const std::optional<KeyB> key = natpy_lookup_key<KeyB>(entry.first);
+        if (!key.has_value() || !b->contains_key(*key)) return false;
+        if (!natpy_value_equal(entry.second, b->getitem(*key))) return false;
+    }
+    return true;
+}
+
+// Two `OrderedDict`s: their keys in the same order as well.
+template <typename A, typename B>
+bool natpy_ordered_dict_equal(const A& a, const B& b) {
+    return natpy_seq_equal(a->_keys, b->_keys) && natpy_dict_equal(a, b);
 }
 
 // Python `hash(v)`, consistent with an `object` holding `v`.

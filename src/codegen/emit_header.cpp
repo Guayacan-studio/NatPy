@@ -403,7 +403,23 @@ const ResolvedFunction* find_base_method(const ClassInterface& ci, const std::st
 }  // namespace
 
 bool generator_hides_base_method(const ClassInterface& ci, const ResolvedFunction& m, const AnnotationContext& ctx) {
-    return m.is_generator && base_declares_method(ci, m.name, ctx);
+    if (!m.is_generator) return false;
+    // A generator over generators overrides a slot of its own C++ type; any other declaration up the chain gives
+    // the slot an interface type.
+    std::vector<const ClassInterface*> pending{&ci};
+    std::set<const ClassInterface*> seen;
+    while (!pending.empty()) {
+        const ClassInterface* cur = pending.back();
+        pending.pop_back();
+        if (!seen.insert(cur).second) continue;
+        for (const ResolvedFunction& c : cur->methods) {
+            if (cur != &ci && c.name == m.name && !c.is_generator) return true;
+        }
+        for (const ResolvedBase& b : cur->bases) {
+            if (const ClassInterface* bci = find_class_interface(b.id, ctx)) pending.push_back(bci);
+        }
+    }
+    return false;
 }
 
 bool generator_adapter_applicable(const ClassInterface& ci, const ResolvedFunction& m, const AnnotationContext& ctx) {
@@ -420,6 +436,17 @@ bool generator_adapter_applicable(const ClassInterface& ci, const ResolvedFuncti
 }
 
 std::string generator_override_cpp_name(const std::string& cpp_name) { return cpp_name + "_generator_impl"; }
+
+namespace {
+namespace {  // where both are defined below
+ResolvedType subst_resolved_type(const ResolvedType& t, const std::vector<ResolvedTypeParam>& tps,
+                                 const std::vector<TypeId>& args, const AnnotationContext& ctx);
+const ResolvedFunction* find_base_method_substituted(const ClassInterface& ci, const std::string& name,
+                                                     const AnnotationContext& ctx, std::vector<ResolvedTypeParam>& out_tps,
+                                                     std::vector<TypeId>& out_args,
+                                                     const ClassInterface** out_owner = nullptr);
+}  // namespace
+}  // namespace
 
 namespace {
 // The class that declares `name` (the nearest one walking `ci`'s bases depth-first) and the method itself.
@@ -456,11 +483,25 @@ CovariantSlot covariant_slot(const ClassInterface& owner, const ResolvedFunction
     }
     for (const ResolvedBase& b : owner.bases) {
         const ClassInterface* bci = find_class_interface(b.id, ctx);
-        if (bci == nullptr || !bci->type_params.empty()) continue;
+        if (bci == nullptr) continue;
         const ClassInterface* base_owner = nullptr;
-        const ResolvedFunction* bm = find_declaring_class(*bci, m.name, ctx, base_owner);
-        if (bm == nullptr) continue;
-        if (!base_owner->type_params.empty()) return slot;  // a generic base's slot is substituted, not narrowed
+        const ResolvedFunction* declared = find_declaring_class(*bci, m.name, ctx, base_owner);
+        if (declared == nullptr) continue;
+        // A generic base's slot is its declaration as this class instantiates it.
+        ResolvedFunction substituted;
+        const ResolvedFunction* bm = declared;
+        if (!base_owner->type_params.empty()) {
+            if (!declared->overloads.empty() || !declared->type_params.empty() || declared->is_generator) return slot;
+            std::vector<ResolvedTypeParam> tps;
+            std::vector<TypeId> args;
+            ClassInterface via;
+            via.bases = {b};
+            if (find_base_method_substituted(via, m.name, ctx, tps, args) != declared) return slot;
+            substituted = *declared;
+            for (ResolvedParam& p : substituted.params) p.type = subst_resolved_type(p.type, tps, args, ctx);
+            substituted.return_type = subst_resolved_type(substituted.return_type, tps, args, ctx);
+            bm = &substituted;
+        }
         if (bm->params.size() != m.params.size() || (bm->returns_none && !m.returns_none)) return slot;
         for (size_t i = 0; i < bm->params.size(); ++i) {
             if (cpp_param_type(bm->params[i].type, current_module, &ctx) !=
@@ -469,7 +510,7 @@ CovariantSlot covariant_slot(const ClassInterface& owner, const ResolvedFunction
                 return slot;
             }
         }
-        CovariantSlot base_slot = covariant_slot(*base_owner, *bm, ctx, current_module, budget - 1);
+        CovariantSlot base_slot = covariant_slot(*base_owner, *declared, ctx, current_module, budget - 1);
         slot.base_depth = base_slot.depth;
         slot.base_return = render_return_type(*bm, current_module, &ctx);
         slot.depth = base_slot.depth + (slot.base_return != render_return_type(m, current_module, &ctx) ? 1 : 0);
@@ -1487,6 +1528,7 @@ ResolvedType subst_resolved_type(const ResolvedType& t, const std::vector<Resolv
             if (tps[i].name != t.id.name) continue;
             const TypeId& concrete = args[i];
             out.id = concrete;
+            out.set_nullable(t.nullable || concrete.nullable);
             out.is_type_param = concrete.is_type_param;
             if (!out.is_type_param) {
                 const ClassInterface* cci = find_class_interface(concrete, ctx);
@@ -1514,7 +1556,7 @@ const ResolvedFunction* find_base_method_substituted(const ClassInterface& ci, c
                                                       const AnnotationContext& ctx,
                                                       std::vector<ResolvedTypeParam>& out_tps,
                                                       std::vector<TypeId>& out_args,
-                                                      const ClassInterface** out_owner = nullptr) {
+                                                      const ClassInterface** out_owner) {
     for (const ResolvedBase& b : ci.bases) {
         const ClassInterface* bci = find_class_interface(b.id, ctx);
         if (bci == nullptr) continue;
@@ -3851,7 +3893,13 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
             const std::string fwd_name = covariant_cpp_name(original_cpp_name, covariant.base_depth);
             const std::string fwd_noexcept = base_slot_emits_noexcept(ci, m, ctx) ? " noexcept" : "";
             // A `-> None` override returns None through the base's slot.
-            const std::string fwd_call = cpp_name + "(" + call_args + ")";
+            std::string fwd_call = cpp_name + "(" + call_args + ")";
+            if (m.return_type.category == TypeCategory::Value && m.return_type.id.name == "range" &&
+                (m.return_type.id.module.empty() || m.return_type.id.module == "builtins")) {
+                const ResolvedType view{TypeId{"builtins", "_RangeSequence", {}}, TypeCategory::Reference};
+                fwd_call = "NatPy::rt::natpy_make_init<" + bare_reference_inner_type(view, current_module, &ctx) + ">(" +
+                           fwd_call + ")";
+            }
             // `Ref<Sub>` reaches `NullableRef<Base>` through `Ref<Base>`: C++ chains only one conversion.
             static const std::string kNullableRef = "NatPy::rt::NullableRef<";
             const bool narrows_none = !m.returns_none && !m.return_type.nullable && !m.return_type.is_type_param &&
@@ -3862,7 +3910,12 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
                 m.returns_none ? " { " + fwd_call + "; return " + covariant.base_return + "(); }\n"
                 : narrows_none ? " { return NatPy::rt::Ref<" + covariant.base_return.substr(kNullableRef.size()) + "(" +
                                      fwd_call + "); }\n"
-                               : " { return " + fwd_call + "; }\n";
+                // A value or callable is boxed or adapted, as at any other slot of the base's type.
+                : m.return_type.category == TypeCategory::Value ||
+                        (m.return_type.id.module.empty() &&
+                         (m.return_type.id.name == "Callable" || m.return_type.id.name == "tuple"))
+                    ? " { return NatPy::rt::natpy_variance_convert<" + covariant.base_return + ">(" + fwd_call + "); }\n"
+                    : " { return " + fwd_call + "; }\n";
             out << "    virtual " << covariant.base_return << " " << fwd_name << "("
                 << render_params(m.params, current_module, true, &ctx) << ")" << fwd_noexcept << " override";
             if (cpp_out != nullptr) {
