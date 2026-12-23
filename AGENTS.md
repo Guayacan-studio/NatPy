@@ -778,11 +778,10 @@ files; this list exists so agents can spot them quickly:
   with a constant initializer (an `int`/`float`/`bool`, a fixed tuple of them,
   `len` of such a tuple) is the exception: an `inline constexpr` in the header,
   no storage and no init (modules.md §6.4a)
-- **Reference-class ordering (`<`/`<=`/`>`/`>=`) with neither the matching dunder nor the
-  right operand's reflected one falls back to address comparison** instead of raising `TypeError` like
-  CPython — and comparing two operands with no type relation at all (two
+- **Comparing two operands with no type relation at all** (two
   unrelated classes, `int == str`, a value type against a `str`) is a
   compile-time error rather than a permissive runtime `False`/`TypeError`;
+  the ordering dunders that decide `<` are those of the operands' static classes;
   an `object` operand against a `str`/value compares with Python's dynamic
   `==` (operators-dunders.md §8)
 - **`isinstance(x, Sink[Cat])`/`cast(Sink[Cat], x)` reasons about generic

@@ -611,6 +611,7 @@ T natpy_display_elem(U&& v) {
     void C::type_npy7::__natpy_key_function__() {}                                                                   \
     C::type_npy7::type_npy7() : ::NatPy::rt::type(name, module, ::NatPy::rt::natpy_type_info<C>()) {}                \
     ::NatPy::rt::Ref<C::type_npy7> C::s__class__() {                                                                 \
+        /* natpy-state: expanded in the .cpp of the module that owns C, so one per process */                         \
         static auto i = ::NatPy::rt::natpy_make_ref<type_npy7>();                                                    \
         return i;                                                                                                    \
     }

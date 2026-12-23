@@ -500,6 +500,28 @@ inline bool natpy_is_boxed_number(object* o) {
            natpy_try_cast<Boxed<bool>>(o) != nullptr;
 }
 
+inline std::string natpy_type_name(object* p);
+
+// `lhs OP rhs` of two objects whose static classes define no such ordering (dunder_concepts.h).
+inline bool natpy_dynamic_order(object* lhs, object* rhs, const char* op) {
+    std::partial_ordering order = std::partial_ordering::unordered;
+    auto with_number = [](object* o, auto&& use) {
+        if (auto* i = natpy_try_cast<Boxed<int64_t>>(o)) use(i->value);
+        else if (auto* d = natpy_try_cast<Boxed<double>>(o)) use(d->value);
+        else if (auto* b = natpy_try_cast<Boxed<bool>>(o)) use(b->value);
+    };
+    const auto is_str = [](object* o) { return o->__class__()->__name__ == "str"; };
+    if (natpy_is_boxed_number(lhs) && natpy_is_boxed_number(rhs)) {
+        with_number(lhs, [&](auto a) { with_number(rhs, [&](auto b) { order = natpy_number_order(a, b); }); });
+    } else if (lhs != nullptr && rhs != nullptr && is_str(lhs) && is_str(rhs)) {
+        order = lhs->natpy_dynamic_str_utf8() <=> rhs->natpy_dynamic_str_utf8();
+    } else {
+        natpy_throw_type_error(std::string("'") + op + "' not supported between instances of '" + natpy_type_name(lhs) + "' and '" + natpy_type_name(rhs) + "'");
+    }
+    const bool equal = op[1] == '=' && order == 0;
+    return equal || (op[0] == '<' ? order < 0 : order > 0);
+}
+
 // `==` between two tuples held as objects in different shapes (a boxed fixed tuple, a
 // `tuple[T, ...]` of any element type): item by item, each by its own dynamic `==`.
 inline bool natpy_tuple_objects_eq(object* a, object* b) {
@@ -648,14 +670,14 @@ inline bool natpy_is_bool(const NullableRef<object>& x, bool value) noexcept {
 }
 
 // CPython's `type(x).__name__` for an error message.
-inline std::string natpy_type_name(const NullableRef<object>& x) {
-    if (x.is_none()) return "NoneType";
-    object* p = x.operator->();
+inline std::string natpy_type_name(object* p) {
+    if (p == nullptr) return "NoneType";
     if (natpy_try_cast<Boxed<int64_t>>(p) != nullptr) return "int";
     if (natpy_try_cast<Boxed<double>>(p) != nullptr) return "float";
     if (natpy_try_cast<Boxed<bool>>(p) != nullptr) return "bool";
     return std::string(p->__class__()->__name__);
 }
+inline std::string natpy_type_name(const NullableRef<object>& x) { return natpy_type_name(x.get()); }
 
 // CPython's TypeError for `<` (or `>`...) with a None operand.
 template <typename A, typename B>

@@ -1245,6 +1245,13 @@ ResolvedFunction resolve_function(const FunctionSig& fn, bool is_method, TypeRes
                                                                    : std::nullopt;
         std::vector<ResolvedType> param_alternatives = resolver.take_last_alternatives();
         resolver.set_param_union_context(false);
+        if (param_alternatives.size() >= 2 && (p.kind == natpy::frontend::ParamKind::VarArg ||
+                                               p.kind == natpy::frontend::ParamKind::KwArg)) {
+            // `*xs: int | str`: one list holds them all, so each is an `object` (unions.md).
+            const bool nullable = resolved.has_value() && resolved->nullable;
+            resolved = ResolvedType{TypeId{"", "object", {}}, TypeCategory::Reference, false, false};
+            resolved->set_nullable(nullable);
+        }
         if (p.kind == natpy::frontend::ParamKind::VarArg) {
             // `*args: T` -> `list[T]` (functions-and-calls.md §8). The
             // annotation on a vararg parameter names the *element* type, not

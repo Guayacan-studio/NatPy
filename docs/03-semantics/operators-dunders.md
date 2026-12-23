@@ -694,8 +694,8 @@ class's `NatpyDynOps`, [runtime-type-info.md §3a](../01-type-system/runtime-typ
 — the runtime type's own `__eq__`
 (a compiled class's, a `str`'s content, a boxed value's value: `1 == 1.0`
 across `int`/`float`/`bool` as in CPython), else identity — and
-`<`/`<=`/`>`/`>=` fall back to address ordering, rather than failing to
-compile. The runtime hook casts `other` to the class `__eq__` declares as its parameter (a base such as
+`<`/`<=`/`>`/`>=` order two numbers or two strings held as `object` and raise CPython's `TypeError` for anything else
+(`natpy_dynamic_order`). The runtime hook casts `other` to the class `__eq__` declares as its parameter (a base such as
 `bytes`/`bytearray`'s shared `_ByteSeq`, so sibling classes compare through it), and to the
 class itself otherwise. `hash()` of an `object`-typed value dispatches the same way
 (`natpy_dynamic_hash`), so equal boxed values hash equal. `str` and value types are
@@ -706,13 +706,11 @@ cover them.
 An ordering whose left operand's class lacks the dunder asks the right one for the
 **reflected** one, as CPython does: `a > b` is `b.__lt__(a)` when only `__lt__` is
 declared, `a >= b` is `b.__le__(a)`, and the other way round. Nothing else is derived
-(unlike `functools.total_ordering`): with `__lt__` alone, `<=` and `>=` still fall back to
-address ordering, where CPython raises `TypeError`. The generic `Ref<T>` operators decide
+(unlike `functools.total_ordering`): with `__lt__` alone, `<=` and `>=` raise `TypeError`. The generic `Ref<T>` operators decide
 it at compile time; a `@value_type` struct gets the missing member (`bool operator>(const
 M& other) const { return other < *this; }`), and, for a comparison declared on `other:
 object`, one that takes the class itself and boxes it, which is what containers compare
-with. Ordering a `@value_type` that has neither dunder is a compile error: a value has no
-address to order by. `!=` is the one derived case, mirroring
+with. Ordering a `@value_type` that has neither dunder is a compile error. `!=` is the one derived case, mirroring
 CPython's own default `object.__ne__` (`not __eq__`) — a class with no
 `__ne__` override still gets `!=` from `__eq__`'s negation.
 

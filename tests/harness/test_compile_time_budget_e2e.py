@@ -160,7 +160,9 @@ def main() -> int:
         return 1
 
     inline = classes_with_inline_sclass(header.read_text(encoding="utf-8"))
-    out_of_line = {m.group(2) for m in OUT_OF_LINE_SCLASS.finditer(source.read_text(encoding="utf-8"))}
+    text = source.read_text(encoding="utf-8")
+    out_of_line = {m.group(2) for m in OUT_OF_LINE_SCLASS.finditer(text)}
+    out_of_line |= set(re.findall(r"^NATPY_RT_CLASS_DEFINE\((\w+), ", text, re.M))
 
     ok = True
     leaked = inline - EXPECT_INLINE

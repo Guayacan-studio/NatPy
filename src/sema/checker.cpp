@@ -5590,6 +5590,9 @@ private:
             return;
         }
         if (is_plain_object(target_type) && reject_untyped_function(value_node)) return;
+        if (target_type.id.module.empty() && target_type.id.name == "float" && mixes_numbers(value_node)) {
+            retarget_value_to_target(value_node, make_primitive("float"));
+        }
         if (place_none_values(value_node, target_type)) return;
         if (adapt_callable_value(value_node, target_type)) return;
         report_callable_branch_mismatch(value_node);
@@ -13452,9 +13455,15 @@ private:
         }
         for (size_t i = chain ? 0 : 1; i < n.children.size(); ++i) {
             const std::optional<ResolvedType>& t = n.children[i].type;
-            if (!t.has_value() || t->nullable || !is_numeric_primitive(*t)) return false;
+            if (!t.has_value() || !is_numeric_primitive(*t)) return false;
         }
-        return true;
+        return true;  // the whole is no None, so an arm that may be one is not chosen while it is
+    }
+    // An expression whose value is only computed with: a `mixes_numbers` one as a `float`.
+    TypedNode type_number_operand(const AstNode& expr) {
+        TypedNode n = type_expr(expr);
+        if (mixes_numbers(n)) retarget_value_to_target(n, make_primitive("float"));
+        return n;
     }
 
     std::optional<ResolvedType> type_of_binop(const AstNode& expr, TypedNode& node) {
@@ -14242,12 +14251,12 @@ private:
         const std::vector<AstValue>& comps = expr.list("comparators");
         if (left == nullptr) return make_primitive("bool");
 
-        TypedNode ln = type_expr(*left);
+        TypedNode ln = type_number_operand(*left);
         std::optional<ResolvedType> cur = ln.type;
         node.children.push_back(std::move(ln));
         std::vector<TypedNode> comparators;
         for (const AstValue& c : comps) {
-            if (c.is_node()) comparators.push_back(type_expr(c.as_node()));
+            if (c.is_node()) comparators.push_back(type_number_operand(c.as_node()));
         }
 
         size_t n_pairs = std::min(ops.size(), comps.size());
@@ -18655,7 +18664,7 @@ private:
                 return make_reference_with_module("builtins", "str");
             }
             if (!builtin_shadowed && fname == "abs" && pos_ast.size() == 1 && kw_args.empty()) {
-                TypedNode arg = type_expr(*pos_ast[0]);
+                TypedNode arg = type_number_operand(*pos_ast[0]);
                 std::optional<ResolvedType> result_type;
                 if (arg.type.has_value() && is_numeric_primitive(*arg.type)) {
                     bool arg_is_float = arg.type->id.name == "float";
@@ -18810,7 +18819,7 @@ private:
                 // (exact half-even at 10**-n), a float stays a float (correctly rounded to n
                 // decimals), both CPython's. A class declaring __round__ dispatches to it by name
                 // (dunder-methods.md §3), forwarding ndigits.
-                TypedNode arg = type_expr(*pos_ast[0]);
+                TypedNode arg = type_number_operand(*pos_ast[0]);
                 std::optional<ResolvedType> result_type;
                 if (round_ndigits != nullptr) {
                     TypedNode nd = type_expr(*round_ndigits);
@@ -18940,7 +18949,7 @@ private:
                 // a plain `<` chain.
                 std::vector<TypedNode> args;
                 args.reserve(pos_ast.size());
-                for (const AstNode* a : pos_ast) args.push_back(type_expr(*a));
+                for (const AstNode* a : pos_ast) args.push_back(type_number_operand(*a));
                 bool any_float = false;
                 bool all_numeric = true;
                 bool all_same = true;

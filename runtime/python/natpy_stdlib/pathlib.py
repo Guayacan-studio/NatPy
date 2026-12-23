@@ -298,6 +298,19 @@ class PurePath(PathLike):
     def __hash__(self) -> int:
         return self.__text.__hash__()
 
+    # Component by component, as CPython's.
+    def __lt__(self, other: PurePath) -> bool:
+        return self.__text.split("/") < other.__text.split("/")
+
+    def __le__(self, other: PurePath) -> bool:
+        return self.__text.split("/") <= other.__text.split("/")
+
+    def __gt__(self, other: PurePath) -> bool:
+        return self.__text.split("/") > other.__text.split("/")
+
+    def __ge__(self, other: PurePath) -> bool:
+        return self.__text.split("/") >= other.__text.split("/")
+
     @property
     def name(self) -> str:
         """The final path component, or `""` for a root/anchor-only path."""

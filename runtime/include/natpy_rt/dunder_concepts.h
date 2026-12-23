@@ -4,7 +4,7 @@
 // methods -- the sibling mechanism to repr.h's `NatpyHasDunderRepr`/
 // `NatpyHasDunderStr` concepts, used by `PythonHasher`/`PythonEquator`/
 // `PythonLess` (collections.h) to decide whether to dispatch via the dunder
-// or fall back to a sensible default (identity for eq/hash, pointer address
+// or fall back to a sensible default (identity for eq/hash, a TypeError
 // for ordering).
 //
 // Deliberately its own header, not folded into repr.h: repr.h includes
@@ -143,15 +143,14 @@ concept NatpyHashableValue = NatpyHasDunderHash<T> && requires(const T& a, const
     { a == b } -> std::convertible_to<bool>;
 };
 
+// `lhs OP rhs` where neither operand's static class defines the ordering (collections.h).
+bool natpy_dynamic_order(object* lhs, object* rhs, const char* op);
+
 // The generic `Ref<T> == Ref<T>` / `!=` / `<` / `<=` / `>` / `>=` family:
 // each dispatches to `T`'s own matching dunder (see the concepts above)
 // when `T` declares one, an ordering then to the right operand's reflected one
-// (`a > b` is `b.__lt__(a)`), and otherwise falls back to pointer-identity/address
-// comparison (a NatPy-specific default -- CPython's own `object.__lt__`
-// etc. raise `TypeError` instead -- but the same fallback PythonLess
-// already uses for sorting an unordered reference type, see collections.h,
-// so this is not a new divergence, just this operator's own frontend to
-// it). `!=` is the one derived pair (from `==`), matching CPython's own
+// (`a > b` is `b.__lt__(a)`). With none, `==` is what the objects' own classes say, identity by default, and an ordering
+// compares two numbers or two strings held as `object` and raises CPython's `TypeError` for anything else. `!=` is the one derived pair (from `==`), matching CPython's own
 // default `object.__ne__` (`not __eq__`) when a class doesn't declare its
 // own `__ne__`.
 //
@@ -189,7 +188,7 @@ bool operator<(const Ref<T>& lhs, const Ref<T>& rhs) {
     } else if constexpr (NatpyHasDunderGt<T>) {
         return rhs->operator>(lhs);
     } else {
-        return lhs.operator->() < rhs.operator->();
+        return natpy_dynamic_order(lhs.get(), rhs.get(), "<");
     }
 }
 template <typename T>
@@ -199,7 +198,7 @@ bool operator<=(const Ref<T>& lhs, const Ref<T>& rhs) {
     } else if constexpr (NatpyHasDunderGe<T>) {
         return rhs->operator>=(lhs);
     } else {
-        return lhs.operator->() <= rhs.operator->();
+        return natpy_dynamic_order(lhs.get(), rhs.get(), "<=");
     }
 }
 template <typename T>
@@ -209,7 +208,7 @@ bool operator>(const Ref<T>& lhs, const Ref<T>& rhs) {
     } else if constexpr (NatpyHasDunderLt<T>) {
         return rhs->operator<(lhs);
     } else {
-        return lhs.operator->() > rhs.operator->();
+        return natpy_dynamic_order(lhs.get(), rhs.get(), ">");
     }
 }
 template <typename T>
@@ -219,7 +218,7 @@ bool operator>=(const Ref<T>& lhs, const Ref<T>& rhs) {
     } else if constexpr (NatpyHasDunderLe<T>) {
         return rhs->operator<=(lhs);
     } else {
-        return lhs.operator->() >= rhs.operator->();
+        return natpy_dynamic_order(lhs.get(), rhs.get(), ">=");
     }
 }
 

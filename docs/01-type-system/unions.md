@@ -198,6 +198,9 @@ sees the other arm's branch -- a deliberate consequence of compile-time arm
 selection. A class that is no member folds as anywhere else, only where no
 object can be of both ([classes-inheritance.md §1a](classes-inheritance.md)).
 
+**`*xs: int | str` and `**kw: int | str`** expand to nothing: one call may mix the members, so each item is an `object`,
+narrowed with `isinstance` as any other. What a call passes is not checked against the members.
+
 **Rebinding the parameter to one member.** `if isinstance(o, int): o = F(o)` for `o: F | int`, a statement of the body
 itself (`not isinstance`, `elif` and `else` included), makes the parameter an `F` for the rest of the body: in the `int`
 expansion the test is decided, so its branch joins the body and what it assigns is a local of its own
