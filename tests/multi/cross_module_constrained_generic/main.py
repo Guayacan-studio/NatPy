@@ -1,7 +1,7 @@
 # Entry module: instantiates the imported constrained generic with each member of its set,
 # and subclasses one instantiation.
 from __future__ import annotations
-from defs import KeyFrames, Vec2
+from defs import KeyFrames, Pair, Slot, Vec2
 
 
 class FloatKeyFrames(KeyFrames[float]):
@@ -12,7 +12,18 @@ class FloatKeyFrames(KeyFrames[float]):
         return self.at(0.5)
 
 
+def fill(pair: Pair) -> int:
+    pair.first.append(1)
+    pair.second.append("x")
+    return len(pair.first) + len(pair.second)
+
+
 def __main__() -> int:
+    slot = Slot[str]("a")
+    whole: Slot[str, int] = slot
+    whole.keys.append(3)
+    assert (slot.value, slot.keys) == ("a", [3])
+    assert fill(Pair[int]()) + fill(Pair()) == 4
     kf: KeyFrames[float] = KeyFrames(10.0, 20.0)
     assert kf.at(0.25) == 12.5
     kv: KeyFrames[Vec2] = KeyFrames(Vec2(0.0, 0.0), Vec2(4.0, 8.0))

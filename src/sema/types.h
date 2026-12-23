@@ -437,6 +437,8 @@ struct ExternalClassInfo {
     // validate `Box[X]` against an imported constrained class without the
     // defining module's outline (generics.md §6).
     std::vector<std::vector<TypeId>> type_param_constraints;
+    // Parallel to `type_params`: each parameter's PEP 696 default.
+    std::vector<std::optional<TypeId>> type_param_defaults;
 };
 
 // Info for a generic `type Pair[T] = tuple[T, T]` alias stored on
@@ -576,6 +578,10 @@ public:
     // this resolution is silent); an imported class's comes off its
     // ExternalClassInfo.
     std::vector<std::vector<TypeId>> class_type_param_constraints_by_name(const std::string& name);
+    // Parallel to class_type_params_by_name: each parameter's PEP 696 default.
+    std::vector<std::optional<TypeId>> class_type_param_defaults_by_name(const std::string& name);
+    // Appends to `args` the defaults of the parameters of class `name` they leave out; false when one of those has none.
+    bool append_default_type_args(const std::string& name, std::vector<TypeId>& args);
 
     // Every `type X = ...` (PEP 695) alias declared at this module's own top
     // level, as (name, declaration span) pairs -- exposed so interface.cpp
@@ -610,6 +616,8 @@ private:
     std::set<std::string> classifying_;  // cycle guard for classify_class_by_name
     std::set<std::string> resolving_alias_;  // cycle guard for resolve_type_alias
     std::set<std::string> active_type_params_;
+    // The own classes whose defaults are being resolved: a default that needs itself (`B = G[int]`) has no value.
+    std::set<std::string> resolving_defaults_;
     // Own-module lookup indexes, built once by the constructor from
     // ctx_.own_outline (empty when ctx_.own_outline is null) -- see the
     // constructor's own doc comment.
@@ -618,17 +626,9 @@ private:
     std::map<std::string, const natpy::frontend::AstNode*> own_type_alias_ast_by_name_;
 
     std::optional<ResolvedType> resolve_class_reference(const std::string& name);
-    // PEP 696 (`class Box[T = int]:`): when `name` is an own-module generic
-    // class and EVERY one of its bracketed type parameters carries a
-    // default, resolves each default to a TypeId so a BARE reference to the
-    // class (`b: Box = Box(5)`, no `Box[...]` subscript at all) can still be
-    // rendered as a complete, concrete `Box<int64_t>` instantiation instead
-    // of a bare `Box` (invalid as a standalone C++ type, template or not) --
-    // generics.md's "Resolved" section on defaulted type parameters. Returns
-    // an empty vector (not an error) when any type parameter lacks a
-    // default, or when `own` is null, so the caller falls back to today's
-    // pre-existing (already degraded for this case) empty-args behavior.
-    std::vector<TypeId> default_type_args(const natpy::frontend::ClassDecl* own);
+    // The type arguments of a bare reference to class `name` (`b: Box = Box(5)`, generics.md §1): every parameter's
+    // default, or none when some parameter lacks one.
+    std::vector<TypeId> default_type_args(const std::string& name);
     std::optional<ResolvedType> resolve_name(const std::string& id, natpy::diagnostics::DiagnosticSink& diagnostics,
                                               const natpy::diagnostics::SourceSpan& span);
     // A `type X = <value>` (PEP 695) alias -- a pure compile-time

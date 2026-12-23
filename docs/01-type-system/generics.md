@@ -58,7 +58,12 @@ function templates from being `virtual`, so `emit_header.cpp` suppresses the
 
 **Bare reference to a fully-defaulted generic** (`b: Box = Box(5)` where every
 type param has a default) auto-fills all defaults to produce a complete
-concrete instantiation (`Box<int64_t>`).
+concrete instantiation (`Box<int64_t>`). A subscript that leaves the last
+parameters out takes their defaults: with `class Table[D, K = int]`,
+`Table[str]` is the type `Table[str, int]`, whether the class is the module's
+own or imported. A default is a concrete type, never another parameter. Fewer
+arguments than the parameters without a default, or more than the class has,
+is a compile-time error.
 
 ## 2. Mapping to C++ templates
 

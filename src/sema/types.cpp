@@ -1,5 +1,6 @@
 #include "types.h"
 
+#include <functional>
 #include <map>
 #include <set>
 
@@ -729,18 +730,43 @@ std::optional<std::vector<std::string>> TypeResolver::own_class_method_names(con
     return names;
 }
 
-std::vector<TypeId> TypeResolver::default_type_args(const ClassDecl* own) {
-    if (own == nullptr || own->type_params.empty()) return {};
-    std::vector<TypeId> args;
-    args.reserve(own->type_params.size());
-    for (const auto& tp : own->type_params) {
-        if (tp.default_value == nullptr) return {};  // not fully defaulted -- bail out
-        DiagnosticSink throwaway;
-        std::optional<ResolvedType> resolved = resolve(tp.default_value, throwaway);
-        if (!resolved.has_value()) return {};
-        args.push_back(resolved->id);
+std::vector<std::optional<TypeId>> TypeResolver::class_type_param_defaults_by_name(const std::string& name) {
+    if (const ClassDecl* own = find_own_class(name)) {
+        std::vector<std::optional<TypeId>> defaults(own->type_params.size());
+        if (!resolving_defaults_.insert(name).second) return defaults;
+        for (size_t i = 0; i < defaults.size(); ++i) {
+            if (own->type_params[i].default_value == nullptr) continue;
+            DiagnosticSink throwaway;  // the class's own resolution reports it
+            if (std::optional<ResolvedType> resolved = resolve(own->type_params[i].default_value, throwaway)) {
+                defaults[i] = resolved->id;
+            }
+        }
+        resolving_defaults_.erase(name);
+        return defaults;
     }
-    return args;
+    if (auto alias_it = ctx_.from_import_aliases.find(name); alias_it != ctx_.from_import_aliases.end()) {
+        if (auto mod_it = ctx_.imported_modules.find(alias_it->second.first); mod_it != ctx_.imported_modules.end()) {
+            auto cls_it = mod_it->second.classes.find(alias_it->second.second);
+            if (cls_it != mod_it->second.classes.end()) return cls_it->second.type_param_defaults;
+        }
+    }
+    return {};
+}
+
+bool TypeResolver::append_default_type_args(const std::string& name, std::vector<TypeId>& args) {
+    const size_t count = class_type_params_by_name(name).size();
+    if (args.size() >= count) return true;
+    const std::vector<std::optional<TypeId>> defaults = class_type_param_defaults_by_name(name);
+    for (size_t i = args.size(); i < count; ++i) {
+        if (i >= defaults.size() || !defaults[i].has_value()) return false;
+        args.push_back(*defaults[i]);
+    }
+    return true;
+}
+
+std::vector<TypeId> TypeResolver::default_type_args(const std::string& name) {
+    std::vector<TypeId> args;
+    return append_default_type_args(name, args) ? args : std::vector<TypeId>{};
 }
 
 std::optional<ResolvedType> TypeResolver::resolve_class_reference(const std::string& name) {
@@ -750,7 +776,7 @@ std::optional<ResolvedType> TypeResolver::resolve_class_reference(const std::str
     const ClassDecl* own = find_own_class(name);
     if (own != nullptr) {
         ResolvedType rt;
-        rt.id = TypeId{ctx_.own_outline->dotted_name, name, default_type_args(own)};
+        rt.id = TypeId{ctx_.own_outline->dotted_name, name, default_type_args(name)};
         rt.category = *category;
         rt.nullable = false;
         return rt;
@@ -759,7 +785,7 @@ std::optional<ResolvedType> TypeResolver::resolve_class_reference(const std::str
     auto alias_it = ctx_.from_import_aliases.find(name);
     if (alias_it != ctx_.from_import_aliases.end()) {
         ResolvedType rt;
-        rt.id = TypeId{alias_it->second.first, alias_it->second.second, {}};
+        rt.id = TypeId{alias_it->second.first, alias_it->second.second, default_type_args(name)};
         rt.category = *category;
         rt.nullable = false;
         return rt;
@@ -1430,6 +1456,15 @@ std::optional<ResolvedType> TypeResolver::resolve_subscript(const AstNode& node,
             // callee constructor -- resolves through here, so this is the one
             // place a constrained parameter's set is enforced (generics.md §6).
             std::vector<std::string> param_names = class_type_params_by_name(base_name);
+            const size_t written = slice == nullptr ? 0 : slice->kind() == "Tuple" ? slice->list("elts").size() : 1;
+            // An argument that did not resolve has its own diagnostic.
+            if (args.size() == written && (!append_default_type_args(base_name, args) || args.size() > param_names.size())) {
+                diagnostics.emplace_back(Severity::Error, Stage::Resolve,
+                                         "'" + base_name + "[...]' expects " + std::to_string(param_names.size()) +
+                                             " type argument(s), got " + std::to_string(written),
+                                         node.span());
+                args.resize(param_names.size(), TypeId{"", "object", {}});
+            }
             std::vector<std::vector<TypeId>> constraint_sets = class_type_param_constraints_by_name(base_name);
             for (size_t i = 0; i < args.size() && i < constraint_sets.size(); ++i) {
                 std::optional<std::string> violation =

@@ -42,14 +42,18 @@ std::map<std::string, ExternalModuleView> build_external_views(
             tparam_names.reserve(ci.type_params.size());
             std::vector<std::vector<TypeId>> tparam_constraints;
             tparam_constraints.reserve(ci.type_params.size());
+            std::vector<std::optional<TypeId>> tparam_defaults;
+            tparam_defaults.reserve(ci.type_params.size());
             for (const auto& tp : ci.type_params) {
                 tparam_names.push_back(tp.name);
                 std::vector<TypeId> ids;
                 for (const ResolvedType& c : tp.constraints) ids.push_back(c.id);
                 tparam_constraints.push_back(std::move(ids));
+                tparam_defaults.push_back(tp.default_value.has_value() ? std::optional<TypeId>(tp.default_value->id)
+                                                                       : std::nullopt);
             }
             view.classes[class_name] = ExternalClassInfo{ci.id, ci.category, ci.is_value_type, std::move(tparam_names),
-                                                         std::move(tparam_constraints)};
+                                                         std::move(tparam_constraints), std::move(tparam_defaults)};
         }
         view.type_aliases = iface.type_aliases;
         view.generic_type_aliases = iface.generic_type_aliases;

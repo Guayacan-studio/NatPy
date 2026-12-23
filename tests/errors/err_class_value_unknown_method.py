@@ -10,6 +10,7 @@
 # expect-error: type object 'list[int]' has no attribute 'nosuch'
 # expect-error: 'twice' cannot be called through a class value: call it on the instance, or write 'A.twice(...)'
 # expect-error: class variable 'A.hook' cannot be called through the class
+# expect-error: 'A.limit' is a class variable of type 'int', not a method: write it without the '()'
 from __future__ import annotations
 
 from typing import Callable, ClassVar
@@ -21,6 +22,7 @@ def inc(x: int) -> int:
 
 class A:
     size: int = 0
+    limit: ClassVar[int] = 3
     hook: ClassVar[Callable[[int], int]] = inc
 
     @staticmethod
@@ -35,6 +37,7 @@ def __main__() -> int:
     A.nosuch(1)
     A.size()
     A.hook(1)
+    A.limit()
     str.nosuch("a")
     int.nosuch(1)
     list.nosuch([1])

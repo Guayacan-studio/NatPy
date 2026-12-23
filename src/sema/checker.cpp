@@ -4230,8 +4230,13 @@ private:
                           : "'" + shown + "." + attr + "' is an instance method: call it on an instance";
         } else if (ci != nullptr && std::any_of(ci->class_vars.begin(), ci->class_vars.end(),
                                                 [&](const ResolvedField& f) { return f.name == attr; })) {
-            message = "class variable '" + shown + "." + attr + "' cannot be called through the class: read it into a "
-                      "variable first";
+            const auto variable = std::find_if(ci->class_vars.begin(), ci->class_vars.end(),
+                                               [&](const ResolvedField& f) { return f.name == attr; });
+            message = is_callable_type(variable->type)
+                          ? "class variable '" + shown + "." + attr + "' cannot be called through the class: read it into a "
+                            "variable first"
+                          : "'" + shown + "." + attr + "' is a class variable of type '" + type_identity_display(variable->type) +
+                                "', not a method: write it without the '()'";
         } else if (ci != nullptr && (find_field_in_class_or_bases(*ci, attr) != nullptr ||
                                      find_property_in_class_or_bases(*ci, attr) != nullptr)) {
             message = "'" + shown + "." + attr + "' is an instance attribute: read it from an instance";
