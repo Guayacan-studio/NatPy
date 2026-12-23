@@ -253,6 +253,9 @@ struct AnnotationContext {
     // family apart from an ordinary opaque `T`. Absent for every other type
     // parameter.
     std::map<std::string, natpy::sema::EnumKind> active_type_param_enum_bounds;
+    // The declaration (bound, constraint set) of each member of `active_type_params` that has one: how a member of a
+    // `T` value is reached depends on it (emit_source.cpp's reaches_member_by_shape, member_read_through_param).
+    std::map<std::string, natpy::sema::ResolvedTypeParam> active_type_param_decls;
     // This module's typed IR: the source of every compound default value (emit_header.cpp's
     // render_default_value_expr). Null where no typed IR exists.
     const natpy::ir::TypedModule* typed = nullptr;
@@ -357,6 +360,8 @@ std::vector<natpy::sema::ResolvedField> collect_value_type_fields(const natpy::s
 // be maximal-munched into the escape -- everything else passes through
 // verbatim.
 std::string render_string_literal(const std::string& value);
+// The runtime base every instantiation of the generic exception class `id` shares (exceptions.md §2).
+std::string exception_family_cpp_type(const natpy::sema::TypeId& id);
 
 // Number of Unicode codepoints in `value`, which is UTF-8 bytes. Equal to the
 // number of `char32_t` code units the matching `U"..."` literal produces.

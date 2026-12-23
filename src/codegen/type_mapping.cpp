@@ -2142,6 +2142,11 @@ size_t utf8_codepoint_count(const std::string& value) {
     return n;
 }
 
+std::string exception_family_cpp_type(const TypeId& id) {
+    return "NatPy::rt::NatpyExceptionFamily<NatPy::rt::natpy_type_hash(" + render_string_literal(id.module + "." + id.name) +
+           ")>";
+}
+
 std::string render_string_literal(const std::string& value) {
     return render_string_literal_impl(value, /*escape_high=*/true);
 }

@@ -236,6 +236,12 @@ inline Ref<Vector> operator+(int64_t lhs, const Ref<Vector>& rhs) {
 }
 ```
 
+### Dunders with type parameters of their own
+
+`def __rshift__[B](self, nxt: Pipe[B]) -> Pipe[B]` is a member template, so it has no glue operator: `p >> q` is emitted
+as the call `p->__rshift__<B>(q)`, with the type arguments the checker bound from the operand. An operand flowing into a
+`Callable` parameter (`p >> (lambda x: x + 1)`, `p >> parse`) is typed against it, as a call's argument is.
+
 ### Compile-time error enforcement
 
 Because typing is strictly governed by the dunder signatures, the C++ compiler

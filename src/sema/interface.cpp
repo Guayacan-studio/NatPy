@@ -8,6 +8,7 @@
 
 #include "checker.h"
 #include "validate.h"
+#include "instantiation_growth.h"
 #include "variance.h"
 
 namespace natpy::sema {
@@ -395,7 +396,7 @@ TypeId subst_override_type_id(const TypeId& id, const std::map<std::string, Type
     for (TypeId& a : out.args) a = subst_override_type_id(a, subst);
     if (id.is_type_param) {
         auto it = subst.find(id.name);
-        if (it != subst.end()) return it->second;
+        if (it != subst.end()) return bound_type_param(id, it->second);
     }
     return out;
 }
@@ -3339,6 +3340,16 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
     // Turns a class's own structural `__iter__` into a real nominal `_Iterable[T]` base (see
     // this pass's own header comment) before anything below relies on nominal relationships.
     synthesize_structural_iterable_bases(outline.dotted_name, result.classes, already_resolved_imports);
+    finalize_growing_methods(result.classes, [&](const TypeId& id) -> const ClassInterface* {
+        const std::map<std::string, ClassInterface>* classes = &result.classes;
+        if (id.module != outline.dotted_name) {
+            auto mod = already_resolved_imports.find(id.module);
+            if (mod == already_resolved_imports.end()) return nullptr;
+            classes = &mod->second.classes;
+        }
+        auto it = classes->find(id.name);
+        return it != classes->end() ? &it->second : nullptr;
+    });
     // generic-variance.md: every class's method/field list is fully resolved
     // at this point, which is what the usage-based variance inference needs.
     infer_module_type_param_variance(outline.dotted_name, result.classes, already_resolved_imports);

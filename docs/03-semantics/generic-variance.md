@@ -198,9 +198,9 @@ drift out of sync on this question. It excludes:
 
 - **A `@final` method** (`typing.final`, `ResolvedFunction::is_final`) --
   `check_final_inheritance` (`validate.cpp`) rejects any subclass override
-  of it at check time, so its own vtable slot (still emitted `virtual` in
-  C++ -- codegen makes no `is_final`-specific emission choice today) is
-  never actually reached through a *different* override anywhere.
+  of it at check time, so no *different* override is ever reached. In a
+  generic class it is no virtual slot at all when it overrides nothing
+  (generics.md §2a).
 - **A method declaring its own bracketed type parameters** -- generics.md
   §2's own table: a member function template can never reach a C++ vtable
   slot in the first place, so it is unconditionally non-virtual regardless

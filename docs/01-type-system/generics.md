@@ -71,7 +71,7 @@ codegen synthesis (that is `tuple`'s mechanism, not this one):
 | `@value_type class Box[T]` | `template <typename T> struct Box { ... };` |
 | `def first[T](...)` | `template <typename T> T first(...) { ... }` |
 | `def sort[U](...)` (in generic class) | `template <typename U> void sort(...) { ... }` (never `virtual`) |
-| `T: SomeBase` | `template <typename T> requires std::convertible_to<T, Ref<SomeBase>>` (reference), or `template <typename T> requires std::derived_from<T, SomeBase>` (value) |
+| `T: SomeBase` | `template <typename T> requires std::convertible_to<T, Ref<SomeBase>>` (reference), or `template <typename T> requires std::derived_from<T, SomeBase>` (value); a function's or method's own parameter only, never a class's (below) |
 | `T: (float, Vec2)` | `template <typename T> requires (std::same_as<T, double> \|\| std::same_as<T, Vec2>)` (§6) |
 | `T = int` | `template <typename T = int64_t>` |
 | `T \| None` (in a generic body) | `NatPy::rt::Nullable<T>` (§7) |
@@ -88,6 +88,12 @@ the module. The header orders class definitions only by their bases, so a body
 written inside the class could use another class of the same module (construct
 it, call its methods) while that class is still incomplete -- C++ checks a
 template's non-dependent expressions where the template is defined.
+
+A class template states a constraint set (§6) but no bound: a field, a signature or the class's own body names
+`Store<Ref<Body>>` where `Body` may still be incomplete, and C++ would find `Body` not derived from anything there. The
+checker holds every instantiation to its bounds instead, wherever it is named -- a field, a signature, a base class, a
+local annotation, a constructor call: `type argument 'Plain' does not satisfy the bound 'Component' of type parameter 'C'
+of 'Store'`. An enclosing generic's own `U` satisfies a bound only by declaring one that does (`[U: Component]`).
 
 Within the body, type parameter `T` is rendered bare (no `Ref<T>`/`optional<T>`
 wrapping) — the caller's concrete substitution already carries whatever
@@ -110,6 +116,10 @@ display, a bare `list()`, a display of only `None`s) binds a type parameter only
 argument does, as `object` (a constrained one's first constraint: `sum([])` is `0`). Inside a generic body `T` may bind to the enclosing
 class's own type parameter, whatever its name.
 
+When neither the arguments nor a slot say what a type parameter is, a fresh variable is an error (`cannot infer the type
+arguments of 'Box()' -- write them, e.g. 'Box[object]()', or annotate the variable`), as `x = []` is; anywhere else
+(`Box().size()`, `raise Failed("x")`) the parameter takes its default, its first constraint, its bound or `object`.
+
 **A typed slot decides what the arguments leave open.** The result of a generic call or constructor that flows
 into a declared variable, field, argument, element or `return` of another instantiation is built at the slot's
 type when every argument fits there (`x: list[int] = same([])`, `b: Box[Animal] = Box(Cat())`, `xs: list[object]
@@ -119,6 +129,29 @@ changes what its body does (`sorted(names)` over `object` would compare addresse
 the type its arguments give it and is checked against the slot like any other value, so `a: list[int] = make()`
 with `make() -> list[object]` is an `invariant` error. `tests/harness/test_assignability_matrix_e2e.py` holds
 every pair of types to that check in every kind of slot.
+
+## 2a. Generics that grow their own type arguments
+
+CPython has one `P` for every `T`; C++ compiles one class per type argument, so a `P[T]` that needs a `P[list[T]]` needs a
+`P[list[list[T]]]` next, without end. What makes such a class possible is a step that is compiled only where it is used:
+
+- A method whose signature names its own class at a larger instantiation (`def many(self) -> P[list[T]]`) is implicitly
+  `@final`, unless it overrides or implements a base's method. A `@final` method that overrides nothing is an ordinary
+  C++ member, not a virtual one, and C++ compiles a member of a class template only for the instantiations that call it.
+  A subclass cannot override it.
+- Any other method that builds the larger instantiation in its body needs `@final` written on it.
+- A method with type parameters of its own is a member template, compiled on use as well.
+
+What still never ends is a compile error naming the instantiation: a method or function that calls *itself* at a larger
+type (`def depth(self, n): return P([self.v]).depth(n + 1)`, polymorphic recursion), and a field of the class at a larger
+instantiation (`rest: Tree[tuple[T, T]] | None`). CPython runs both; NatPy cannot, since the number of types would depend
+on run-time values (`src/sema/instantiation_growth.h` has the criterion).
+
+```
+error: 'P[list[T]]' here is instantiated from 'P' at an ever larger type argument for 'T', without end: every type NatPy
+       compiles is known at compile time (generics.md §2a) -- '@final' on 'boxed_size' compiles it only for the types it
+       is called on
+```
 
 ## 3. Type-checking a generic body
 
@@ -184,8 +217,13 @@ error: type argument 'Plain' does not satisfy the bound 'Sortable' of type
 
 Conformance is checked at every site that binds a type argument from a call —
 an explicit `f[T](...)`, an inferred call, and a generic constructor
-`Bag[Plain](...)`. A bound written in an *annotation* position
-(`b: Bag[Plain]`) is caught by the emitted C++ constraint instead.
+`Bag[Plain](...)` -- and at every annotation that names one (`b: Bag[Plain]`, §2).
+
+A Protocol's `@property` is satisfied by a property or by a plain attribute, as in mypy: the body reads it through the
+protocol's `natpy_read_<name>` helper, which each instantiation resolves. A Protocol's plain attribute needs a plain
+attribute; a class that declares a property of that name is rejected (`its 'size' is a property, where the Protocol
+declares a plain attribute`). A `T` that also admits value types reaches its members through `natpy_member_access`, since
+a struct takes `.` where a handle takes `->`.
 
 A protocol is a contract, not a class: it emits no instances (`Sortable()` is
 a compile error) and nothing derives from it. Codegen turns an operator-shaped
@@ -244,7 +282,9 @@ A parameter annotated `type[T]` (`def find[T: Node](nodes: list[Node], node_type
 as its argument, and `T` is that class's *instances* everywhere else in the signature and body: `list[T]`, `T | None`
 and `cast(T, x)` are the instance types, while `isinstance(x, node_type)` tests against the class value. The C++
 parameter is the class's nested descriptor, deduced as an extra template parameter `T__desc`, and `T` defaults to the
-instance storage type the descriptor names (`natpy_rt/object.h`'s `type_instance_t`). A method may declare its own
+instance storage type the descriptor names (`natpy_rt/object.h`'s `type_instance_t`). When `T` appears in another
+parameter too (`make[E](kind: type[E], fn: Callable[[E], str])`), the call spells both arguments, as C++ could not deduce
+`T` from a lambda or a subclass. A method may declare its own
 `type[T]` parameter the same way; `isinstance(x, node_type)` does not narrow `x` to `T`, so an instance is recovered
 with `cast(T, x)`.
 

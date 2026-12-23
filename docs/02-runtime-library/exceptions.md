@@ -198,6 +198,11 @@ C++ exception matching or RTTI, and a `try` costs one catch and one rethrow per 
   tests that a NatPy exception is handled instead of matching unconditionally: the dispatch then has no NatPy
   exception, and a bare `raise` there rethrows the signal.
 
+**A generic exception class.** `except CycleError [as e]:` with `class CycleError[N](Exception)` catches every
+instantiation, as in CPython: each `CycleError<N>` also derives from the empty `NatpyExceptionFamily<...>` of its class
+(`exceptions.h`), which is what the clause tests for. Which `N` was raised is only known at run time, so `e` has the
+nearest base class without type parameters (`Exception` here); `isinstance(e, CycleError[str])` narrows it to one.
+
 **A tuple of classes.** `except (A, B) [as e]:` catches an exception that is an instance of any
 member: its test is `natpy_isa<A>(...) || natpy_isa<B>(...)`, and its body is emitted once. Each member must name a
 class that derives from an exception (a bare name or a qualified one); a class that is not an exception, a non-class,
