@@ -531,6 +531,7 @@ InheritedSlot slot_of(const ClassInterface& ci, const ResolvedFunction& m, const
     InheritedSlot slot;
     slot.owner = &ci;
     slot.method = m;
+    slot.declared_params = m.params;
     for (ResolvedParam& p : slot.method.params) {
         p.type = subst_resolved_type(p.type, ci.type_params, args, ctx);
         if (p.variadic_element_type.has_value()) {
@@ -650,6 +651,8 @@ CovariantSlot covariant_slot(const ClassInterface& owner, const ResolvedFunction
     }
     return out;
 }
+
+std::string operator_entry_cpp_name(const std::string& op) { return op + "__natpy_op"; }
 
 std::string static_slot_cpp_name(const ClassInterface& declaring, const ResolvedFunction& m) {
     return cpp_method_name(m.name, /*is_value_type=*/false) + "__natpy_dyn_" + declaring.name;
@@ -2062,16 +2065,11 @@ void emit_slot_forwarder(std::ostream& out, const ClassInterface& ci, const Reso
                "() does not take the arguments or return the type of " + slot.owner->name + "." + m.name + "()\"));";
     }
 
-    const ClassInterface* declaring = slot.owner;
-    const ResolvedFunction* declared = nullptr;
-    for (const ResolvedFunction& f : declaring->methods) {
-        if (f.name == m.name) declared = &f;
-    }
     auto signature = [&](bool with_defaults) {
         std::string params;
         for (size_t i = 0; i < base.size(); ++i) {
             if (base[i].kind == ParamKind::KeywordOnly) continue;
-            params += (params.empty() ? "" : ", ") + slot_param_type(declared->params[i], base[i], ctx, current_module) + " " + names[i];
+            params += (params.empty() ? "" : ", ") + slot_param_type(slot.declared_params[i], base[i], ctx, current_module) + " " + names[i];
             if (with_defaults && base[i].has_default && bound[i] != nullptr) params += " = " + default_of(*bound[i]);
         }
         if (!slot.bundle.empty()) {
@@ -2093,6 +2091,108 @@ void emit_slot_forwarder(std::ostream& out, const ClassInterface& ci, const Reso
     } else {
         out << " { " << body << " }\n";
     }
+}
+
+// Where Python asks the right operand first (classes-inheritance.md §5e). The class `L` that declares a forward dunder with
+// has_reflected_slot opens two virtual functions: which class declares the reflected one for an object, 0 if none that
+// takes an `L`, and that dunder called with a left operand of class `L`. Each class below that declares the reflected one
+// overrides both. Its operator entry, non-virtual, asks the right operand when its class derives from the left one's and
+// declares another reflected dunder, else runs the forward one.
+void emit_reflected_slots(std::ostream& out, const ClassInterface& ci, const ResolvedFunction& m, const std::string& current_module,
+                          const AnnotationContext& ctx, std::ostream* cpp_out) {
+    const natpy::sema::ClassLookup lookup = [&](const TypeId& id) { return find_class_interface(id, ctx); };
+    auto decl_name = [](const std::string& rop, const ClassInterface& l) { return rop + "__natpy_decl_" + l.name; };
+    // The slot in which `l`, instantiated as `id`, takes the reflected dunder of its `forward`.
+    auto slot_for = [&](const ClassInterface& l, const TypeId& id, const ResolvedFunction& forward) {
+        ResolvedFunction shape = forward;
+        shape.name = natpy::sema::reflected_dunder(forward.name);
+        shape.noexcept_inferred = false;
+        shape.noexcept_spec = natpy::frontend::NoexceptSpec::Default;
+        ResolvedParam lhs;
+        lhs.name = "lhs";
+        lhs.type = ResolvedType{l.id, TypeCategory::Reference};
+        lhs.type.id.args.clear();
+        for (const ResolvedTypeParam& tp : l.type_params) lhs.type.id.args.push_back(TypeId{"", tp.name, {}, true});
+        lhs.passing = lhs.type.passing();
+        shape.params = {lhs};
+        InheritedSlot slot = slot_of(l, shape, id.args, ctx, current_module);
+        slot.cpp_name = shape.name + "__natpy_from_" + l.name;
+        return slot;
+    };
+    auto fits = [&](const InheritedSlot& slot, const ResolvedFunction& rop) {
+        return rop.params.size() == 1 && rop.type_params.empty() && rop.overloads.empty() && !rop.is_overload &&
+               static_method_fits(slot.method, rop, natpy::sema::bind_override(slot.method.params, rop.params), lookup);
+    };
+    auto decl_id = [](const ClassInterface& c) {
+        return "NatPy::rt::natpy_type_hash(" + render_string_literal(c.id.module + "." + c.name) + ")";
+    };
+    TypeId own_id = ci.id;
+    own_id.args.clear();
+    for (const ResolvedTypeParam& tp : ci.type_params) own_id.args.push_back(TypeId{"", tp.name, {}, true});
+    const std::string own_return = render_return_type(m, current_module, &ctx);
+
+    if (m.has_reflected_slot) {
+        const std::string rop = natpy::sema::reflected_dunder(m.name);
+        const InheritedSlot slot = slot_for(ci, own_id, m);
+        // The nearest reflected dunder up the chain that takes an instance of this class.
+        const ClassInterface* declaring = nullptr;
+        const ResolvedFunction* reflected = nullptr;
+        for (const TypeId& id : natpy::sema::class_mro(ci.id, lookup)) {
+            const ClassInterface* c = lookup(id);
+            if (c == nullptr || declaring != nullptr) continue;
+            for (const ResolvedFunction& f : c->methods) {
+                if (f.name == rop && c->type_params.empty() == ci.type_params.empty()) {
+                    declaring = c;
+                    reflected = fits(slot, f) ? &f : nullptr;
+                }
+            }
+        }
+        out << "    virtual uint64_t " << decl_name(rop, ci) << "() const noexcept { return "
+            << (reflected != nullptr ? decl_id(*declaring) : std::string("0")) << "; }\n";
+        if (reflected != nullptr) {
+            emit_slot_forwarder(out, ci, *reflected, slot, rop, render_return_type(*reflected, current_module, &ctx), current_module,
+                                ctx, cpp_out, /*opens=*/true);
+        } else {
+            out << "    virtual " << slot.return_type << " " << slot.cpp_name << "(" << slot.params.substr(0, slot.params.find(';'))
+                << ") { NatPy::rt::natpy_throw_type_error(\"no " << rop << "\"); }\n";
+        }
+        const std::string param = param_signature_cpp_type(m.params[0], current_module, &ctx);
+        const std::string self = cpp_storage_type(slot.method.params[0].type, current_module, &ctx);
+        const std::string bare = bare_reference_inner_type(slot.method.params[0].type, current_module, &ctx);
+        const bool takes_refs = m.params[0].type.category == TypeCategory::Reference || m.params[0].type.category == TypeCategory::Interface;
+        out << "    " << own_return << " " << operator_entry_cpp_name(m.name) << "(" << param << " rhs) {\n";
+        if (takes_refs) {
+            out << "        auto* const right = NatPy::rt::natpy_try_cast<" << bare << ">(rhs.get());\n"
+                << "        if (right != nullptr && NatPy::rt::natpy_right_class_derives(this, right) &&\n"
+                << "            right->" << decl_name(rop, ci) << "() != 0 && right->" << decl_name(rop, ci) << "() != this->"
+                << decl_name(rop, ci) << "()) {\n"
+                << "            return right->" << slot.cpp_name << "(" << self << "(NatPy::rt::natpy_self_ref(this)));\n"
+                << "        }\n";
+        }
+        out << "        return this->" << m.name << "(std::move(rhs));\n    }\n";
+    }
+
+    if (m.name.rfind("__r", 0) != 0 || m.is_overload) return;
+    std::set<std::string> filled;
+    std::function<void(const ClassInterface&, const TypeId&)> visit = [&](const ClassInterface& c, const TypeId& id) {
+        for (const ResolvedBase& b : c.bases) {
+            const ClassInterface* bci = lookup(b.id);
+            if (bci == nullptr) continue;
+            TypeId base_id = b.id;
+            for (TypeId& a : base_id.args) a = subst_type_id(a, c.type_params, id.args);
+            for (const ResolvedFunction& forward : bci->methods) {
+                if (!forward.has_reflected_slot || natpy::sema::reflected_dunder(forward.name) != m.name) continue;
+                if (!filled.insert(bci->id.module + "." + bci->name).second) continue;
+                const InheritedSlot slot = slot_for(*bci, base_id, forward);
+                if (!fits(slot, m)) continue;
+                out << "    virtual uint64_t " << decl_name(m.name, *bci) << "() const noexcept override { return " << decl_id(ci)
+                    << "; }\n";
+                emit_slot_forwarder(out, ci, m, slot, m.name, own_return, current_module, ctx, cpp_out);
+            }
+            visit(*bci, base_id);
+        }
+    };
+    visit(ci, own_id);
 }
 
 // Field list in constructor-argument order (base value-type fields first,
@@ -3720,7 +3820,8 @@ void emit_glue_pair(std::ostringstream& out, const ClassInterface& ci, const Ann
         out << type_params_prefix << "inline " << ret << " operator" << op_symbol << "(const " << self_type << "& lhs, " << other_t
             << " rhs) {\n"
             << "    if (!lhs) NatPy::rt::natpy_throw_null_pointer_exception(\"binary op on None\");\n"
-            << "    return lhs->" << cpp_method_name(python_op, false) << "(rhs);\n"
+            << "    return lhs->" << (fwd->has_reflected_slot ? operator_entry_cpp_name(python_op) : cpp_method_name(python_op, false))
+            << "(rhs);\n"
             << "}\n\n";
     }
     // A reflected dunder whose operand is this same class (`set[T].__rand__(
@@ -3729,13 +3830,17 @@ void emit_glue_pair(std::ostringstream& out, const ClassInterface& ci, const Ann
     // two equally-viable candidates -- an ambiguous-overload error at every
     // use site. Python never consults `__rand__` for a same-type pair
     // anyway: the left operand's forward `__and__` wins outright, so the
-    // reflected operator is dropped whenever the forward one exists. With
-    // no forward dunder declared the reflected one is the only lowering
-    // there is, and it stays.
+    // reflected operator is dropped whenever the forward one exists -- as is one
+    // taking a base class, which the forward operator of the left operand's class
+    // asks where it comes first (emit_reflected_slots). With no
+    // forward dunder declared the reflected one is the only lowering there is.
     for (const ResolvedFunction* rev : revs) {
-        bool rev_operand_is_self =
-            rev->params[0].type.id.name == ci.id.name && rev->params[0].type.id.module == ci.id.module;
-        if (!fwds.empty() && rev_operand_is_self) continue;
+        const std::vector<TypeId> mro =
+            natpy::sema::class_mro(ci.id, [&](const TypeId& id) { return find_class_interface(id, ctx); });
+        const bool takes_own_kind = std::any_of(mro.begin(), mro.end(), [&](const TypeId& id) {
+            return rev->params[0].type.id.name == id.name && rev->params[0].type.id.module == id.module;
+        });
+        if (takes_own_kind && find_method_recursive(ci, python_op, ctx) != nullptr) continue;
         std::string ret = render_return_type(*rev, current_module, &ctx);
         std::string other_t = "std::type_identity_t<" + cpp_param_type(rev->params[0].type, current_module, &ctx) + ">";
         out << type_params_prefix << "inline " << ret << " operator" << op_symbol << "(" << other_t << " lhs, const " << self_type
@@ -4317,6 +4422,7 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
             if (!m.is_abstract || m.dispatches) emit_generic_dispatch(out, ci, m, ctx, cpp_out);
             continue;
         }
+        emit_reflected_slots(out, ci, m, current_module, ctx, cpp_out);
         const CovariantSlot covariant = covariant_slot(ci, m, ctx, current_module);
         const size_t first_default = first_unshared_default(covariant, m);
         const std::string slot_name = covariant_cpp_name(cpp_name, covariant.depth);

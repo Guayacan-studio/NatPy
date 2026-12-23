@@ -88,7 +88,7 @@ namespace {
 //  39: ClassInterface::is_runtime_checkable and ResolvedInterface::protocol_tests (runtime-type-info.md §5b): an importer's
 //      class that has the members of such a Protocol derives from it, and a test that would miss a class is an error.
 //  40: dropped ResolvedParam::override_vtable_type (S6 reads the inherited slots themselves, classes-inheritance.md §5d);
-//      added ResolvedFunction::has_static_slot (§5e).
+//      added ResolvedFunction::has_static_slot and has_reflected_slot (§5e).
 constexpr uint64_t kNtpiFormatVersion = 40;
 
 // A netstring-token writer: every atomic value is emitted as
@@ -521,6 +521,7 @@ void write_function(Writer& w, const ResolvedFunction& f) {
     w.boolean(f.uses_cls_value);  // format 30+
     w.boolean(f.dispatches);      // format 38+
     w.boolean(f.has_static_slot);  // format 40+
+    w.boolean(f.has_reflected_slot);  // format 40+
     w.boolean(f.is_overload);
     w.boolean(f.is_abstract);
     w.boolean(f.is_inline);
@@ -557,6 +558,7 @@ ResolvedFunction read_function(Reader& r) {
     f.uses_cls_value = r.boolean();  // format 30+
     f.dispatches = r.boolean();      // format 38+
     f.has_static_slot = r.boolean();  // format 40+
+    f.has_reflected_slot = r.boolean();  // format 40+
     f.is_overload = r.boolean();
     f.is_abstract = r.boolean();
     f.is_inline = r.boolean();

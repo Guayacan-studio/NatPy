@@ -1528,6 +1528,48 @@ private:
         }
     }
 
+    // `a += b` where only a subclass of a's class has `__iadd__`: `a + b` would run in its place.
+    void check_inplace_added_below(const std::optional<ResolvedType>& target, const std::string& opkind, const SourceSpan& span) {
+        const ClassInterface* ci = target.has_value() ? find_class_interface(target->id) : nullptr;
+        const std::optional<std::string> dunder = inplace_dunder_for(opkind);
+        if (ci == nullptr || !dunder.has_value() || ci->redefined_below.count(*dunder) == 0 ||
+            find_method_in_class_or_bases(*ci, *dunder) != nullptr) {
+            return;
+        }
+        diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                  "'" + python_symbol_for(opkind) + "=' on a '" + ci->name + "': a subclass declares '" +
+                                      *dunder + "', which Python would run for an instance of it -- declare '" + *dunder +
+                                      "' in '" + ci->name + "' too, or write 'x = x " + python_symbol_for(opkind) + " y'",
+                                  span);
+    }
+
+    // A reflected dunder that Python asks before a base's forward one gives the operator's result there too.
+    void check_reflected_result(const ClassInterface& ci) {
+        const natpy::sema::ClassLookup lookup = [this](const TypeId& id) { return find_class_interface(id); };
+        for (const ResolvedFunction& m : ci.methods) {
+            if (m.name.rfind("__r", 0) != 0 || m.params.size() != 1 || !m.overloads.empty() || !m.type_params.empty()) continue;
+            for (const TypeId& id : natpy::sema::class_mro(ci.id, lookup)) {
+                const ClassInterface* base = lookup(id);
+                if (base == nullptr || base == &ci || !base->type_params.empty()) continue;
+                for (const ResolvedFunction& forward : base->methods) {
+                    if (!forward.has_reflected_slot || natpy::sema::reflected_dunder(forward.name) != m.name) continue;
+                    if (!plan_conversion(id, m.params[0].type.id, lookup).has_value()) continue;
+                    if (forward.returns_none == m.returns_none &&
+                        (m.returns_none || plan_conversion(m.return_type.id, forward.return_type.id, lookup).has_value())) {
+                        continue;
+                    }
+                    diagnostics_.emplace_back(
+                        Severity::Error, Stage::Check,
+                        "'" + ci.name + "." + m.name + "' returns '" + (m.returns_none ? "None" : type_identity_display(m.return_type)) +
+                            "' where '" + base->name + "." + forward.name + "' returns '" +
+                            (forward.returns_none ? "None" : type_identity_display(forward.return_type)) +
+                            "': Python asks it first when the left operand is a '" + base->name + "'",
+                        m.span);
+                }
+            }
+        }
+    }
+
     // A `-> None` override of a value-returning method or property (classes-inheritance.md §5c): the base's callers
     // read a value, which None is only where the base returns `T | None`. The reverse gives the base's callers a value
     // where they were promised None. The lowering through the base's slot covers what a covariant return does.
@@ -6563,6 +6605,7 @@ private:
             for (const ResolvedFunction& m : ci.methods) check_function_defaults(m, mod);
             check_class_vars(ci);
             check_override_defaults(ci);
+            check_reflected_result(ci);
             // A class-body value is typed like a default: CPython evaluates it once, when the class body runs, and
             // every instance starts from it (ResolvedField::default_cell).
             for (const ResolvedField& cv : ci.class_vars) {
@@ -8085,6 +8128,7 @@ private:
                     }
                 }
             }
+            check_inplace_added_below(ttype, opkind, stmt.span());
             if (!node.annotations.augmented_has_inplace_dunder) {
                 // No in-place dunder on the target's class (or the target
                 // isn't a class at all, e.g. a plain int/float/str local):

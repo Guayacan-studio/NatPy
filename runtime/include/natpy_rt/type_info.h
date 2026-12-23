@@ -822,12 +822,16 @@ inline int natpy_own_compare(object* o, object* other, unsigned op) {
     o->__natpy_ti__(NATPY_TI_OP_NONE, &t);
     return t.ops->compare != nullptr ? t.ops->compare(t.self, other, op) : -1;
 }
+// Whether `rhs`'s class properly derives from `lhs`'s: Python then asks it first.
+inline bool natpy_right_class_derives(object* lhs, object* rhs) {
+    const TypeInfo* const l = lhs->__natpy_ti__();
+    const TypeInfo* const r = rhs->__natpy_ti__();
+    return l != r && l->id != r->id && natpy_type_derives(r, l);
+}
 // `rhs`'s dunder `op` where Python asks the right operand first: its class derives from the left one's.
 inline int natpy_right_first_compare(object* lhs, object* rhs, unsigned op) {
     if (lhs == nullptr || rhs == nullptr) return -1;
-    const TypeInfo* const l = lhs->__natpy_ti__();
-    const TypeInfo* const r = rhs->__natpy_ti__();
-    return l == r || !natpy_type_derives(r, l) ? -1 : natpy_own_compare(rhs, lhs, op);
+    return natpy_right_class_derives(lhs, rhs) ? natpy_own_compare(rhs, lhs, op) : -1;
 }
 
 inline bool object::natpy_dynamic_truthy() {

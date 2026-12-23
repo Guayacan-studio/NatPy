@@ -9601,24 +9601,25 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             }
             type_args += ">";
         }
+        const ClassInterface* self_ci = self_node.type.has_value() ? find_class_interface(self_node.type->id, ctx_) : nullptr;
+        const ResolvedFunction* declared = self_ci != nullptr ? find_method_recursive(*self_ci, *ann.resolved_dunder, ctx_) : nullptr;
+        const bool entry = !reflected && declared != nullptr && declared->has_reflected_slot;
         const bool dependent = !type_args.empty() && (auto_param_depth_ > 0 || (self_node.type.has_value() &&
                                                                                type_id_mentions_type_param(self_node.type->id)));
         return self_text + (self_text != "this" && self_is_value ? "." : "->") + (dependent ? "template " : "") +
-               *ann.resolved_dunder + type_args + "(" + other + ")";
+               (entry ? operator_entry_cpp_name(*ann.resolved_dunder) : *ann.resolved_dunder) + type_args + "(" + other + ")";
     }
 
-    // Whether the class of `self` has `dunder` from a generic class above it.
-    bool generic_base_declares(const std::optional<ResolvedType>& self, const std::string& dunder) {
+    // Whether the class of `self` has `dunder` from a generic class above it, or from one of several that declare it: C++
+    // does not prefer the nearer class's free operator.
+    bool called_by_name(const std::optional<ResolvedType>& self, const std::string& dunder) {
         const ClassInterface* ci = self.has_value() ? find_class_interface(self->id, ctx_) : nullptr;
         if (ci == nullptr || ci->is_value_type || has_own_method(*ci, dunder)) return false;
-        std::vector<const ClassInterface*> pending{ci};
-        for (size_t i = 0; i < pending.size(); ++i) {
-            for (const ResolvedBase& b : pending[i]->bases) {
-                const ClassInterface* base = find_class_interface(b.id, ctx_);
-                if (base == nullptr) continue;
-                if (has_own_method(*base, dunder)) return !base->type_params.empty();
-                pending.push_back(base);
-            }
+        size_t declaring = 0;
+        for (const TypeId& id : natpy::sema::class_mro(ci->id, [this](const TypeId& c) { return find_class_interface(c, ctx_); })) {
+            const ClassInterface* base = find_class_interface(id, ctx_);
+            if (base == nullptr || !has_own_method(*base, dunder)) continue;
+            if (++declaring > 1 || !base->type_params.empty()) return true;
         }
         return false;
     }
@@ -9762,9 +9763,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             return emit_dunder_call(lhs_node, rhs_node, lhs, rhs, node.annotations);
         }
         // The free operator of a generic class deduces the class's type arguments from its operand, which a subclass
-        // (`class Ints(Bag[int])`) does not give: the method is called by name.
+        // (`class Ints(Bag[int])`) does not give.
         if (node.annotations.resolved_dunder.has_value() &&
-            generic_base_declares((node.annotations.dunder_reflected ? rhs_node : lhs_node).type,
+            called_by_name((node.annotations.dunder_reflected ? rhs_node : lhs_node).type,
                                   *node.annotations.resolved_dunder)) {
             return emit_dunder_call(lhs_node, rhs_node, lhs, rhs, node.annotations);
         }

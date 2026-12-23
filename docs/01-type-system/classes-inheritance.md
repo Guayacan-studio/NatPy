@@ -790,6 +790,14 @@ answers only for its own class). The `Ref<T>` comparison operators then test whe
 from the left one's and ask it first, through its class's `NatpyDynOps::compare`
 ([operators-dunders.md §8](../03-semantics/operators-dunders.md)).
 
+**Arithmetic.** `a + b` asks `b.__radd__` first when `b`'s class derives from `a`'s and redefines `__radd__`. Where some
+subclass of the class `L` that declares `__add__` declares `__radd__`, `L` gets an operator entry (`__add____natpy_op`)
+that makes the test, and two virtual functions the subclass overrides: which class declares the dunder
+(`__radd____natpy_decl_L`), and the dunder called with an `L` on the left (`__radd____natpy_from_L`). Every other `+` calls
+`__add__` directly. The reflected dunder must return what `L.__add__` does, or a subclass of it (a compile error
+otherwise); one whose parameter does not take an `L` is not asked. A class of another library keeps the operators it was
+compiled with. `a += b` where only a subclass declares `__iadd__` is a compile error at the assignment.
+
 ## 5b. Compiler-native interfaces: `Iterable[T]`/`Sequence[T]`/`Mapping[K,V]`
 
 There exist a taxonomy of classes around collections and iterables. However, those classes are not part of the

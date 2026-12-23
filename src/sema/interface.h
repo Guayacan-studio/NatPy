@@ -240,6 +240,9 @@ struct ResolvedFunction {
     // A static or class method some subclass redefines: a call through an instance goes to a virtual function beside it
     // (redefinitions.h, classes-inheritance.md §5e).
     bool has_static_slot = false;
+    // An arithmetic dunder (`__add__`) whose reflected one a subclass redefines: the operator asks the right operand first
+    // when its class derives from the left one's (redefinitions.h, classes-inheritance.md §5e).
+    bool has_reflected_slot = false;
     // Checker-local, never serialized: this copy's types already carry the receiver's type arguments, so
     // substituting them again would capture a type parameter those arguments mention.
     bool receiver_substituted = false;

@@ -79,6 +79,9 @@ void record_redefinitions(ResolvedInterface& iface, const std::set<std::string>&
         for (ResolvedFunction& m : ci.methods) {
             m.has_static_slot = is_static_like(m) && is_tracked(m) && m.type_params.empty() && m.overloads.empty() &&
                                 may_be_redefined_below(ci, m.name);
+            // Only for a subclass this program has: every `+` of the class would pay for it.
+            m.has_reflected_slot = m.params.size() == 1 && m.type_params.empty() && m.overloads.empty() &&
+                                   !ci.is_value_type && ci.redefined_below.count(reflected_dunder(m.name)) != 0;
         }
     }
 }
@@ -96,6 +99,13 @@ bool truth_is_dynamic(const ClassInterface& ci, const ClassLookup& lookup) {
         }
     }
     return below_bool || !has_len;
+}
+
+std::string reflected_dunder(const std::string& name) {
+    static const std::set<std::string> arithmetic = {
+        "__add__", "__sub__", "__mul__", "__truediv__", "__floordiv__", "__mod__", "__pow__",
+        "__matmul__", "__and__", "__or__", "__xor__", "__lshift__", "__rshift__", "__divmod__"};
+    return arithmetic.count(name) != 0 ? "__r" + name.substr(2) : std::string();
 }
 
 bool may_be_redefined_below(const ClassInterface& ci, const std::string& name) {

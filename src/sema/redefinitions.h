@@ -15,9 +15,12 @@ namespace natpy::sema {
 std::set<std::string> redefined_methods(const std::map<std::string, ResolvedInterface>& modules);
 
 // Records `redefined` on the classes of `iface` (ClassInterface::redefined_below), and which static and class methods get
-// a virtual slot (ResolvedFunction::has_static_slot) when `own`: another library's classes keep the slots they were
-// compiled with. In a library (`open`) any class that may be subclassed counts as redefined below: its consumers may.
+// a virtual slot (ResolvedFunction::has_static_slot, has_reflected_slot) when `own`: another library's classes keep the
+// slots they were compiled with. In a library (`open`) any class that may be subclassed counts as redefined below: its consumers may.
 void record_redefinitions(ResolvedInterface& iface, const std::set<std::string>& redefined, bool own, bool open);
+
+// The reflected form of an arithmetic dunder (`__radd__` of `__add__`), or "" for any other name.
+std::string reflected_dunder(const std::string& name);
 
 // Whether a proper subclass of `ci` may declare `name`.
 bool may_be_redefined_below(const ClassInterface& ci, const std::string& name);

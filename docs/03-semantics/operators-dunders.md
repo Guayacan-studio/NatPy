@@ -135,6 +135,9 @@ struct Coordinate {
 
 ## 3. Reflected operators (`__radd__`, `__rmul__`)
 
+The left operand's dunder is asked first, except when the right operand's class derives from the left one's and redefines
+the reflected one, as in CPython ([classes-inheritance.md §5e](../01-type-system/classes-inheritance.md)).
+
 In C++ you cannot add a member function to an existing type like `int64_t` to
 handle `5 + custom_obj`. NatPy therefore emits **global non-member operators**
 with flipped parameter order, so external types may appear on the left-hand
