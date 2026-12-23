@@ -320,11 +320,7 @@ struct DataclassInfo {
     bool order = false;  // dataclass's own default
     bool unsafe_hash = false;  // dataclass's own default
     // `init` -- dataclass's own default is True (synthesize a constructor
-    // over the field list). `@dataclass(init=False)` on a `@value_type`
-    // class suppresses that mechanical field constructor and instead
-    // lowers the class's own `def __init__(self, ...)` into the C++
-    // struct's constructor (value-vs-reference.md §2a). Cython could not
-    // give a value type an arbitrary CPython-shaped constructor; NatPy can.
+    // over the field list). A class's own `def __init__` wins over it either way.
     bool init = true;
     bool repr = true;
 };

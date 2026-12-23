@@ -441,7 +441,7 @@ public:
         const natpy::ir::TypedAnnotations& a = n.annotations;
         for (const std::optional<ResolvedType>* t :
              {&a.narrowed_from, &a.callee_narrowed_from,
-              &a.iteration_element_type, &a.literal_native_type, &a.aug_native_result_type,
+              &a.iteration_element_type, &a.literal_native_type,
               &a.tuple_display_target, &a.unpacked_from, &a.cython_type_arg}) {
             if (t->has_value()) resolved(**t);
         }

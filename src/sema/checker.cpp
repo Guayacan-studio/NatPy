@@ -7320,16 +7320,14 @@ private:
                     TypedNode& read = node.children.size() > *value_index + 1 ? node.children.back() : node.children[0];
                     place_operands(plan, &read, &node.children[*value_index]);
                 }
-                if (result_type.has_value() && is_native_scalar(*result_type)) {
-                    node.annotations.aug_native_result_type = result_type;
-                }
-                // `x OP= y` stores its result back into `x`: the same slot rule as `x = x OP y`.
-                if (result_type.has_value() && target_declared.has_value() && value_index.has_value()) {
-                    TypedNode result_value;
-                    result_value.type = result_type;
-                    result_value.span = stmt.span();
-                    check_native_slot(result_value, *target_declared);
-                }
+                node.type = result_type;
+            }
+            // `x OP= y` stores its result back into `x`: the same slot rules as `x = x OP y`.
+            if (result_type.has_value() && target_declared.has_value()) {
+                TypedNode result_value;
+                result_value.type = result_type;
+                result_value.span = stmt.span();
+                maybe_mark_box(result_value, *target_declared);
             }
         }
         // `obj.p OP= v` on a property reads through the getter (`ttype` above)
@@ -8113,7 +8111,7 @@ private:
     // own content-equality/dataclass-equality `operator==` families handle
     // them and are unaffected by this path.
     bool is_identity_comparable_ref(const ResolvedType& t) {
-        if (t.category != TypeCategory::Reference || t.nullable) return false;
+        if (t.category == TypeCategory::Value || t.nullable) return false;
         if (t.id.name.empty()) return false;
         if (t.id.module.empty() && t.id.name == "object") return true;
         if (t.id.module == "builtins" && t.id.name == "str") return false;
@@ -12373,13 +12371,17 @@ private:
         // falls all the way down to the dunder-dispatch "no matching
         // operator overload" diagnostic below instead of being silently
         // accepted as if it were some other op.
-        if (is_numeric_primitive(*lt) && is_numeric_primitive(*rt) && opkind != "MatMult") {
+        // The bitwise operators have none on a `float` either.
+        const bool either_float = lt->id.name == "float" || rt->id.name == "float";
+        if (is_numeric_primitive(*lt) && is_numeric_primitive(*rt) && opkind != "MatMult" &&
+            !(either_float && is_bitwise_opkind(opkind))) {
             if (opkind == "Div") return make_primitive("float");
             if (opkind == "FloorDiv") {
                 return (lt->id.name != "float" && rt->id.name != "float") ? make_primitive("int")
                                                                             : make_primitive("float");
             }
-            bool either_float = lt->id.name == "float" || rt->id.name == "float";
+            const bool logic = opkind == "BitAnd" || opkind == "BitOr" || opkind == "BitXor";
+            if (logic && lt->id.name == "bool" && rt->id.name == "bool") return make_primitive("bool");
             // `int ** <negative int literal>` is a float in CPython (and to mypy); a runtime negative
             // exponent of an int-typed `**` raises instead (numeric.h's natpy_int_pow).
             if (opkind == "Pow" && !either_float && is_negative_int_literal(r_expr)) return make_primitive("float");
@@ -12434,8 +12436,13 @@ private:
         const bool arith = opkind == "Add" || opkind == "Sub" || opkind == "Mult" || opkind == "Div" ||
                            opkind == "FloorDiv" || opkind == "Mod" || opkind == "Pow" || is_bitwise_opkind(opkind);
         if (lt_native && rt_native) {
-            if (arith && is_native_scalar(*lt) && is_native_scalar(*rt)) return native_pair_result(opkind, *lt, *rt);
-            return *lt;
+            if (arith && is_native_scalar(*lt) && is_native_scalar(*rt)) {
+                if (!is_bitwise_opkind(opkind) || (!is_native_floating(*lt) && !is_native_floating(*rt))) {
+                    return native_pair_result(opkind, *lt, *rt);
+                }
+            } else {
+                return *lt;
+            }
         }
         if (arith && is_native_scalar(*lt) && is_numeric_primitive(*rt)) {
             if (std::optional<ResolvedType> r = native_mixed_result(opkind, *lt, *rt, r_expr, plan, 1)) return r;
@@ -13044,6 +13051,11 @@ private:
             if ((is_equality || !nullable) && !lt->is_none_marker && !rt->is_none_marker &&
                 is_identity_comparable_ref(l0) && is_identity_comparable_ref(r0)) {
                 std::optional<ResolvedType> common = common_comparable_type(l0, r0);
+                if (!common.has_value() && is_equality &&
+                    (l0.category == TypeCategory::Interface || r0.category == TypeCategory::Interface)) {
+                    // One object may implement both.
+                    common = make_reference("object");
+                }
                 if (!common.has_value()) {
                     diagnostics_.emplace_back(
                         Severity::Error, Stage::Check,

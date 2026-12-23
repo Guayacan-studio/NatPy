@@ -478,7 +478,7 @@ Compile rules:
   field. `init=False` is supported **on a `@value_type` class**: it
   suppresses that mechanical field constructor so the class can supply its
   own CPython-shaped `def __init__(self, ...)`, which is lowered as the C++
-  struct's constructor (see
+  struct's constructor, as it is without `init=False` (see
   [value-vs-reference.md §2a](value-vs-reference.md)). `init=False` on a
   `@value_type` with no `__init__` is a compile error. On a non-`@value_type`
   dataclass `init=False` is a no-op (a reference `@dataclass` already honors

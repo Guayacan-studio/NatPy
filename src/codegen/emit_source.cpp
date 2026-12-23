@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <limits>
 #include <functional>
 #include <map>
@@ -2141,8 +2142,7 @@ private:
             // method (classes-inheritance.md §4a), emitted out-of-line like
             // any other. A value type's `__init__` is still a real C++
             // constructor -- a flat struct has no base chain to defer and no
-            // two-phase construction -- and has an out-of-line body only
-            // under `@dataclass(init=False)` (value-vs-reference.md §2a).
+            // two-phase construction (value-vs-reference.md §2a).
             if (ci.is_value_type) {
                 if (value_type_custom_init(ci) != nullptr) emit_constructor(out, ci, body);
                 return;
@@ -4471,7 +4471,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                                                        : nullptr;
                         std::vector<std::string> visited;
                         if (ci != nullptr && find_property_in_class_or_bases(*ci, attr, visited)) {
-                            std::string base = emit_expr(t.children[0]);
+                            std::string base = emit_receiver_expr(t.children[0]);
                             out << ind(indent) << base << "->__natpy_del_" << attr << "();\n";
                         }
                     } else if (t.kind == TypedNodeKind::Name && t.ast != nullptr && t.type.has_value() &&
@@ -4493,7 +4493,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                         // `delitem(Slice)` overloads, mirroring emit_subscript_assign's native
                         // `setitem` fast path -- list's own `__delitem__` dunder is itself
                         // implemented in terms of this statement.
-                        std::string base = emit_expr(t.children[0]);
+                        std::string base = emit_receiver_expr(t.children[0]);
                         std::string key = t.children[1].kind == TypedNodeKind::SliceExpr
                                               ? emit_slice_literal(t.children[1])
                                               : emit_native_index_key(t.children[1]);
@@ -4510,7 +4510,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                         // `del` on it stays the no-op default below.
                         bool base_is_value = t.children[0].type.has_value() &&
                                              t.children[0].type->category == TypeCategory::Value;
-                        std::string base = emit_expr(t.children[0]);
+                        std::string base = emit_receiver_expr(t.children[0]);
                         std::string key = copy_unstable_dunder_arg(emit_expr(t.children[1]), t.children[1], t,
                                                                    t.children[0].type, "__delitem__", 0);
                         out << ind(indent) << base << (base_is_value ? "." : "->") << "__delitem__(" << key << ");\n";
@@ -5388,7 +5388,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             out << ind(indent) << emit_attribute(target_typed) << " = " << value_text << ";\n";
             return;
         }
-        std::string base_text = !target_typed.children.empty() ? emit_expr(target_typed.children[0]) : std::string();
+        std::string base_text = !target_typed.children.empty() ? emit_receiver_expr(target_typed.children[0]) : std::string();
         // Property setter (`c.age = v`, `self.age = v`, plan-properties.md
         // Phase E): when the base's resolved class declares a property named
         // `attr`, lower the assignment to the setter call
@@ -5483,7 +5483,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             out << ind(indent) << "/* unsupported subscript assignment */\n";
             return;
         }
-        std::string base_text = emit_expr(target_typed.children[0]);
+        std::string base_text = emit_receiver_expr(target_typed.children[0]);
         std::optional<ResolvedType> base_type = target_typed.children[0].type;
         // `list`/`dict` are final builtins: a receiver of that static type is exactly the container,
         // so its subscript store is the native `setitem`.
@@ -5573,8 +5573,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             // same rationale/precedent as emit_compare_pair's In/NotIn membership dispatch.
             std::string key;
             if (target_typed.children.size() > 1) {
-                key = is_bare_self_or_cls_name(target_typed.children[1]) ? "NatPy::rt::natpy_self_ref(this)"
-                                                                          : emit_expr(target_typed.children[1]);
+                key = render_raw_arg(target_typed.children[1]);
             }
             out << ind(indent) << base_text << "->setitem(" << key << ", " << value_text << ");\n";
             return;
@@ -7193,7 +7192,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             // coroutine range, driven by a range-based `for` while the receiver stays alive.
             out << ind(indent) << "{\n";
             out << ind(indent + 1) << loop_source_decl(iter_node, node.ast, "__iter_src") << iter_text << ";\n";
-            out << ind(indent + 1) << "for (" << elem_cpp_type << " __e : __iter_src->__iter__()) {\n";
+            out << ind(indent + 1) << "for (" << elem_cpp_type << " __e : __iter_src" << member_operator(iter_node) << "__iter__()) {\n";
             out << ind(indent + 2) << loop_var_binding(tname, tname_cpp, elem_cpp_type) << " = __e;\n";
             push_scope();
             if (fresh_target) mark_declared(tname);
@@ -7231,7 +7230,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         out << ind(indent + 1) << loop_source_decl(iter_node, node.ast, already_iterator ? "__it" : "__iter_src")
             << iter_text << ";\n";
         if (!already_iterator) {
-            out << ind(indent + 1) << "auto __it = __iter_src->__iter__();\n";
+            out << ind(indent + 1) << "auto __it = __iter_src" << member_operator(iter_node) << "__iter__();\n";
         }
         out << ind(indent + 1) << "for (; __it->__next__(); ) {\n";
         out << ind(indent + 2) << loop_var_binding(tname, tname_cpp, elem_cpp_type) << " = __it->__value__();\n";
@@ -8724,18 +8723,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             }
         }
         if (!receiver_name_.empty() && id == receiver_name_ && expected_annotation != nullptr &&
-            !is_value_type_annotation(expected_annotation, ctx_)) {
+            !is_value_type_annotation(expected_annotation, ctx_) &&
+            !(node.type.has_value() && node.type->category == TypeCategory::Value)) {
             return "NatPy::rt::natpy_self_ref(this)";
-        }
-        // The `@value_type` counterpart of the branch above: `self`/`cls` on
-        // a value-type class also lowers to a raw `this` (a `const V*`), but
-        // here the target is itself value-typed (`return self` with a `-> V`
-        // annotation, `x: V = self`), so the fix is a plain dereference
-        // rather than natpy_self_ref's Ref<T> adoption -- self is always a
-        // live object for the duration of the method, so `*this` is safe.
-        if (!receiver_name_.empty() && id == receiver_name_ && expected_annotation != nullptr &&
-            is_value_type_annotation(expected_annotation, ctx_)) {
-            return "(*this)";
         }
         // A bare class name used as a value (`x = MyClass`, `MyClass ==
         // MyClass`): checker.cpp typed it as the builtin `type`, so emit the
@@ -8791,7 +8781,10 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             }
         }
         // A local held as deferred storage (Scope::deferred) reads through its unwrap.
-        return local_value_text(id);
+        std::string text = local_value_text(id);
+        // A value type's `self` is the object itself; emit_receiver_expr takes the pointer.
+        if (text == "this" && node.type.has_value() && node.type->category == TypeCategory::Value) return "(*this)";
+        return text;
     }
 
     // True when `annotation` is a `Callable[[...], ...]` annotation AST node
@@ -9100,7 +9093,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             return reads_void_result(node) ? void_result_value(read) : read;
         }
 
-        std::string base = emit_expr(node.children[0]);
+        std::string base = emit_receiver_expr(node.children[0]);
         if (node.annotations.exception_args_access && node.type.has_value()) {
             return bare_reference_inner_type(*node.type, own_.dotted_name, &ctx_) +
                    "::natpy_from_vector(NatPy::rt::natpy_exception_arg_values<" +
@@ -9529,14 +9522,14 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // result is built as the left operand's own kind.
     std::string emit_bytes_percent_format(const TypedNode& fmt_node, const TypedNode& args_node) {
         std::string inner = bare_reference_inner_type(*fmt_node.type, own_.dotted_name, &ctx_);
-        const std::string fmt = "NatPy::rt::natpy_bytes_view(" + emit_value_expr(fmt_node) + ")";
+        const std::string fmt = "NatPy::rt::natpy_bytes_view(" + emit_expr(fmt_node) + ")";
         std::string call;
         if (args_node.kind == TypedNodeKind::TupleExpr && !display_has_unpack(args_node)) {
             call = "NatPy::rt::natpy_percent_format_bytes_tuple(" + fmt;
-            for (const TypedNode& e : args_node.children) call += ", " + emit_value_expr(e);
+            for (const TypedNode& e : args_node.children) call += ", " + emit_expr(e);
             call += ")";
         } else {
-            call = "NatPy::rt::natpy_percent_format_bytes(" + fmt + ", " + emit_value_expr(args_node) + ")";
+            call = "NatPy::rt::natpy_percent_format_bytes(" + fmt + ", " + emit_expr(args_node) + ")";
         }
         return "NatPy::rt::natpy_bytes_of<" + inner + ">(" + call + ")";
     }
@@ -9546,17 +9539,17 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     std::string emit_percent_format(const TypedNode& fmt_node, const TypedNode& args_node, bool bytes_mode = false) {
         if (bytes_mode) return emit_bytes_percent_format(fmt_node, args_node);
         std::string str_type = render_imported_name("builtins", "str");
-        std::string fmt = "(" + emit_value_expr(fmt_node) + ")->bytes()";
+        std::string fmt = "(" + emit_expr(fmt_node) + ")->bytes()";
         const std::optional<ResolvedType>& at = args_node.type;
         std::string call;
         if (args_node.kind == TypedNodeKind::TupleExpr && !display_has_unpack(args_node)) {
             call = "NatPy::rt::natpy_percent_format_tuple(" + fmt;
-            for (const TypedNode& e : args_node.children) call += ", " + emit_value_expr(e);
+            for (const TypedNode& e : args_node.children) call += ", " + emit_expr(e);
             call += ")";
         } else if (at.has_value() && !at->nullable && is_builtins_module(at->id.module) && at->id.name == "dict") {
-            call = "NatPy::rt::natpy_percent_format_mapping(" + fmt + ", " + emit_value_expr(args_node) + ")";
+            call = "NatPy::rt::natpy_percent_format_mapping(" + fmt + ", " + emit_expr(args_node) + ")";
         } else {
-            call = "NatPy::rt::natpy_percent_format(" + fmt + ", " + emit_value_expr(args_node) + ")";
+            call = "NatPy::rt::natpy_percent_format(" + fmt + ", " + emit_expr(args_node) + ")";
         }
         return "NatPy::rt::natpy_make_ref<" + str_type + ">(" + call + ")";
     }
@@ -9704,8 +9697,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                        ">(NatPy::rt::natpy_str_concat({" + views + "}))";
             }
         }
-        std::string lhs = emit_value_expr(lhs_node);
-        std::string rhs = emit_value_expr(rhs_node);
+        std::string lhs = emit_expr(lhs_node);
+        std::string rhs = emit_expr(rhs_node);
         drop_operand_parens(node, lhs_node, lhs, rhs_node, rhs);
         if (node.annotations.resolved_dunder.has_value()) {
             const bool reflected = node.annotations.dunder_reflected;
@@ -9747,8 +9740,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
 
         // A native (`cython.*`) result computes in its own C++ type, as C++ arithmetic does
         // (primitives.md §2.1): IEEE `/`, Python-signed `//`/`%` on floating types.
-        const std::optional<ResolvedType>& native_type =
-            node.type.has_value() ? node.type : node.annotations.aug_native_result_type;
+        const std::optional<ResolvedType>& native_type = node.type;
         const std::string native_cpp = native_scalar_cpp_type(native_type);
         // A signed native integer wraps on overflow and a shift never shifts past its width
         // (primitives.md §2.6); unsigned `+`/`-`/`*` already wrap in C++.
@@ -9838,6 +9830,13 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             return "NatPy::rt::natpy_imod(" + plain_int_literal(lhs) + ", " + plain_int_literal(rhs) + ")";
         }
 
+        const auto is_bool = [](const TypedNode& n) { return is_python_int_operand(n.type) && n.type->id.name == "bool"; };
+        if (is_bool(lhs_node) && is_bool(rhs_node) && (opkind == "BitAnd" || opkind == "BitOr" || opkind == "BitXor")) {
+            // `bool & bool` is a `bool` in Python and an `int` in C++.
+            if (opkind == "BitXor") return "(" + lhs + " != " + rhs + ")";
+            return "static_cast<bool>(" + lhs + " " + binop_symbol(opkind) + " " + rhs + ")";
+        }
+
         return "(" + lhs + " " + binop_symbol(opkind) + " " + rhs + ")";
     }
 
@@ -9880,13 +9879,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             return t.has_value() && t->category == TypeCategory::Value && !t->nullable && t->id.module.empty() &&
                    t->id.name == "int";
         };
-        // An augmented `x **= n` carries no result type of its own: its int operands decide it (it was computed
-        // as a float and truncated back into `x`, wrong past 2**53).
-        bool int_result = node.type.has_value()
-                              ? is_plain_int(node.type)
-                              : lhs_node != nullptr && rhs_node != nullptr && is_plain_int(lhs_node->type) &&
-                                    is_plain_int(rhs_node->type);
-        if (int_result) {
+        if (is_plain_int(node.type)) {
             return "NatPy::rt::natpy_int_pow(static_cast<int64_t>(" + lhs + "), static_cast<int64_t>(" + rhs + "))";
         }
         auto operand = [](const TypedNode* n, const std::string& text) {
@@ -10149,7 +10142,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 return std::string(neg ? "(-" : "(") + render_native_numeric_literal(*v, cpp) + ")";
             }
         }
-        std::string operand = emit_value_expr(node.children[0]);
+        std::string operand = emit_expr(node.children[0]);
         const AstNode* op = node.ast->child("op");
         std::string opkind = op != nullptr ? op->kind() : "";
         if (opkind == "Not") {
@@ -10496,8 +10489,28 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         auto operand = [](const TypedNode& n, const std::string& text) {
             return number_precedence(n) > 0 ? strip_one_paren_if_full(text) : plain_int_literal(text);
         };
+        if (numbers && is_python_int_operand(lhs_node.type) != is_python_int_operand(rhs_node.type) && !typed_.native_numbers) {
+            const bool int_left = is_python_int_operand(lhs_node.type);
+            const TypedNode& i_node = int_left ? lhs_node : rhs_node;
+            const TypedNode& f_node = int_left ? rhs_node : lhs_node;
+            if (!converts_exactly(i_node, f_node)) {
+                const std::string order = "NatPy::rt::natpy_int_float_order(" + operand(i_node, int_left ? lhs : rhs) +
+                                          ", " + operand(f_node, int_left ? rhs : lhs) + ")";
+                return int_left ? "(" + order + " " + sym + " 0)" : "(0 " + sym + " " + order + ")";
+            }
+        }
         if (numbers) return "(" + operand(lhs_node, lhs) + " " + sym + " " + operand(rhs_node, rhs) + ")";
         return "(" + lhs + " " + sym + " " + rhs + ")";
+    }
+
+    // Whether comparing the `int` `i` with the `float` `f` as doubles decides as Python does: a double holds every
+    // integer up to 2**53, and past that `i` cannot round down to a smaller `f`.
+    bool converts_exactly(const TypedNode& i, const TypedNode& f) {
+        constexpr int64_t kExact = int64_t{1} << 53;
+        const IntRange range = int_range(i, known_ints_);
+        if (range.lo >= -kExact && range.hi <= kExact) return true;
+        const AstValue* v = f.kind == TypedNodeKind::Constant && f.ast != nullptr ? f.ast->get("value") : nullptr;
+        return v != nullptr && v->is_double() && std::fabs(v->as_double()) < static_cast<double>(kExact);
     }
 
     // A pair of containers compared by value (ComparePair::Rule::ByValue).
@@ -10892,7 +10905,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             return module_namespace(mod) + "::" + cid.name + render_generic_args(cid, own_.dotted_name, &ctx_) +
                    "::s__class__()";
         }
-        std::string base_text = emit_expr(node.children[0]);
+        std::string base_text = emit_receiver_expr(node.children[0]);
         std::optional<ResolvedType> base_type = node.children[0].type;
         // Only the `->` spellings below take the dereferencing form (deref_read); a value / tuple / native base keeps `base_text`.
         const std::string dbase_text = deref_read(node.children[0], base_text);
@@ -10954,8 +10967,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             // read side, not just the write side) and emit_compare_pair's In/NotIn.
             std::string key;
             if (node.children.size() > 1) {
-                key = is_bare_self_or_cls_name(node.children[1]) ? "NatPy::rt::natpy_self_ref(this)"
-                                                                  : emit_expr(node.children[1]);
+                key = render_raw_arg(node.children[1]);
             }
             return dbase_text + "->getitem(" + key + ")";
         }
@@ -11228,14 +11240,14 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (any_spread || args.size() - first >= 2) {
             std::string out = "NatPy::rt::NatpyExceptionArgsBuilder{}";
             for (size_t i = first; i < args.size(); ++i) {
-                out += (args[i].annotations.is_spread_arg ? ".add_all(" : ".add(") + emit_value_expr(args[i]) + ")";
+                out += (args[i].annotations.is_spread_arg ? ".add_all(" : ".add(") + emit_expr(args[i]) + ")";
             }
             return out + ".finish()";
         }
         std::string out = "NatPy::rt::natpy_exception_args(";
         for (size_t i = first; i < args.size(); ++i) {
             if (i != first) out += ", ";
-            out += emit_value_expr(args[i]);
+            out += emit_expr(args[i]);
         }
         return out + ")";
     }
@@ -11312,7 +11324,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (!trivial) return "NatPy::rt::natpy_raise_built<" + cls + ">(" + exception_args_lambda(args, first) + ")";
         if (args.size() == first + 1) {
             if (std::optional<std::string> lit = str_literal_view_text(args[first])) {
-                std::string arg = emit_value_expr(args[first]);
+                std::string arg = emit_expr(args[first]);
                 std::string prefix = "NatPy::rt::natpy_make_ref<";
                 std::string suffix = ">(" + *lit + ")";
                 if (arg.size() > prefix.size() + suffix.size() && arg.compare(0, prefix.size(), prefix) == 0 &&
@@ -11326,7 +11338,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         std::string out = "NatPy::rt::natpy_raise_new<" + cls + ">(";
         for (size_t i = first; i < args.size(); ++i) {
             if (i != first) out += ", ";
-            out += emit_value_expr(args[i]);
+            out += emit_expr(args[i]);
         }
         return out + ")";
     }
@@ -11500,7 +11512,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // renders `{}`, which is both `std::nullopt` and an empty NullableRef.
         auto element_text = [&](const TypedNode* n) -> std::string {
             if (n == nullptr) return "{}";
-            if (is_bare_self_or_cls_name(*n)) return "NatPy::rt::natpy_self_ref(this)";
+            if (is_bare_self_or_cls_name(*n)) return render_raw_arg(*n);
             if (n->ast != nullptr && is_none_literal(*n->ast)) return elem_type + "{}";
             return emit_expr(*n);
         };
@@ -11701,23 +11713,20 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return id == receiver_name_;
     }
 
-    // Renders `n` as an actual VALUE rather than emit_expr's receiver-pointer
-    // default -- needed at value-consuming expression positions (a binop/
-    // unary operand, an ordinary by-value/const-ref call argument, a plain
-    // `x = self` assignment's RHS) that have no annotation AST to hand
-    // emit_expr/emit_name the way `return`/`x: T = ...` do. `self`/`cls` on
-    // a `@value_type` class always lowers to a raw `this` (a `const V*`,
-    // the same representation reference-type self uses) -- correct for a
-    // receiver of `.`/`->` but not for a value position, where it needs an
-    // explicit dereference (self is always a live object for the method's
-    // duration, so `*this` is safe). Every other expression already lowers
-    // to a genuine value here, so this only ever changes bare value-type
-    // self/cls; everything else passes through emit_expr unchanged.
-    std::string emit_value_expr(const TypedNode& n) {
-        if (is_bare_self_or_cls_name(n) && n.type.has_value() && n.type->category == TypeCategory::Value) {
-            return n.annotations.conversions.has(ConversionKind::Box) ? wrap_box("(*this)", n.type) : "(*this)";
-        }
-        return emit_expr(n);
+    // `n` and the `.` or `->` a member of it is reached through.
+    std::string emit_member_prefix(const TypedNode& n) {
+        const std::string text = emit_receiver_expr(n);
+        return text + (text == "this" ? "->" : member_operator(n));
+    }
+
+    static const char* member_operator(const TypedNode& n) {
+        return n.type.has_value() && n.type->category == TypeCategory::Value ? "." : "->";
+    }
+
+    // `n` as what `.`/`->` follows: a bare `self`/`cls` is the raw `this`, of a value type too.
+    std::string emit_receiver_expr(const TypedNode& n) {
+        std::string text = emit_expr(n);
+        return text == "(*this)" && is_bare_self_or_cls_name(n) ? "this" : text;
     }
 
     // Renders `n` as a value STORED into a slot of its own -- a container
@@ -11726,7 +11735,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // Bare `self`/`cls` lowers to the raw receiver pointer (emit_name), which
     // only serves as a `->` receiver: a reference-class one is adopted into a
     // real `Ref<T>` handle (natpy_self_ref, object.h -- see emit_name's doc
-    // comment) and a `@value_type` one dereferenced (emit_value_expr), then
+    // comment) and a `@value_type` one dereferenced, then
     // boxed when the checker marked the slot `object`. Everything else is
     // plain emit_expr.
 public:
@@ -12325,6 +12334,7 @@ private:
             // into a Ref<T> here would not even convert. That case falls
             // through to the borrowed_slot branch below.
             if (params != nullptr && i < params->size() && is_bare_self_or_cls_name(arg_node) &&
+                !(arg_node.type.has_value() && arg_node.type->category == TypeCategory::Value) &&
                 (*params)[i].ownership != natpy::sema::ParamOwnership::Borrowed &&
                 ((*params)[i].passing == ParamPassing::Ref || (*params)[i].passing == ParamPassing::NullableRef)) {
                 // A `NullableRef<Base>` slot takes a `Ref<Base>`, not the `Ref<Derived>` self adopts as.
@@ -12426,17 +12436,11 @@ private:
                 (*params)[i].type.id.name == "list") {
                 arg_text = emit_list_literal_for_param(arg_node, (*params)[i].type);
             } else {
-                // A bare `self`/`cls` argument reaches here only when the
-                // target class is itself value-typed (Ref/NullableRef self
-                // is already handled above, and a reference-self couldn't
-                // type-check against a by-value/const-ref param) -- see
-                // emit_value_expr's doc comment for why plain emit_expr
-                // would emit the wrong `this` pointer here.
-                arg_text = emit_value_expr(arg_node);
+                arg_text = emit_expr(arg_node);
             }
             // A bare free-function reference passed directly as an argument
             // into a Callable-typed parameter (`apply_to_elem(describe,
-            // ...)`): `emit_value_expr` above has no expected-annotation AST
+            // ...)`): `emit_expr` above has no expected-annotation AST
             // to consult here (unlike emit_ann_assign's LHS annotation), so
             // it fell straight through emit_name's plain resolved_name(id)
             // fallback -- the exact same raw-function-pointer-into-
@@ -13163,9 +13167,9 @@ private:
             std::string class_name = arg_type.has_value() ? render_class_name(arg_type->id) : "NatPy::rt::object";
             bool inline_form = node.children[0].ast != nullptr && node.children[0].ast->kind() == "Name" &&
                                node.children.size() <= 2 && !node.annotations.replace_override_rebinds;
-            std::string instance_text = inline_form ? emit_value_expr(node.children[0]) : "__natpy_replaced";
+            std::string instance_text = inline_form ? emit_expr(node.children[0]) : "__natpy_replaced";
             std::string prologue;
-            if (!inline_form) prologue = "auto __natpy_replaced = " + emit_value_expr(node.children[0]) + "; ";
+            if (!inline_form) prologue = "auto __natpy_replaced = " + emit_expr(node.children[0]) + "; ";
             std::vector<ResolvedField> fields;
             if (ci != nullptr) fields = collect_value_type_fields(*ci, ctx_);
             std::vector<std::string> override_texts;
@@ -13286,7 +13290,7 @@ private:
             // to a statically base-qualified one on the implicit `this`, so
             // emitting children[0] here would only produce the invalid,
             // unused text `super()`.
-            receiver_text = emit_expr(node.children[0]);
+            receiver_text = emit_receiver_expr(node.children[0]);
             if (receiver_text != "this" && receiver_copy_needed(node)) {
                 receiver_text = "NatPy::rt::natpy_copy(" + receiver_text + ")";
             }
@@ -13868,9 +13872,7 @@ private:
                     // this is literally `arg->__abs__()` (or `arg.__abs__()`
                     // for a @value_type argument, mirroring the __call__
                     // dot-or-arrow precedent above).
-                    const std::optional<ResolvedType>& arg_type = node.children[0].type;
-                    bool arg_is_value = arg_type.has_value() && arg_type->category == TypeCategory::Value;
-                    return emit_expr(node.children[0]) + (arg_is_value ? "." : "->") + "__abs__()";
+                    return emit_member_prefix(node.children[0]) + "__abs__()";
                 }
                 if (!native_scalar_cpp_type(node.children[0].type).empty() && !native_scalar_cpp_type(node.type).empty()) {
                     return std::string("NatPy::rt::natpy_native_abs(") +
@@ -13904,9 +13906,7 @@ private:
                     // __float__ (dunder-methods.md §3): no C++ operator
                     // token, so -- exactly like __abs__ -- this is a plain
                     // by-name method call, unrenamed.
-                    const std::optional<ResolvedType>& arg_type = node.children[0].type;
-                    bool arg_is_value = arg_type.has_value() && arg_type->category == TypeCategory::Value;
-                    return emit_expr(node.children[0]) + (arg_is_value ? "." : "->") +
+                    return emit_member_prefix(node.children[0]) +
                            *node.annotations.resolved_dunder + "()";
                 }
                 // Primitive-to-primitive cast (dunder-methods.md §3:
@@ -13955,10 +13955,8 @@ private:
                     // round(obj) via a user-defined __round__ (dunder-
                     // methods.md §3): plain by-name method call, unrenamed,
                     // mirroring __abs__'s dispatch shape exactly.
-                    const std::optional<ResolvedType>& arg_type = node.children[0].type;
-                    bool arg_is_value = arg_type.has_value() && arg_type->category == TypeCategory::Value;
                     std::string nd = node.annotations.round_ndigits ? emit_expr(node.children[1]) : "";
-                    return emit_expr(node.children[0]) + (arg_is_value ? "." : "->") + "__round__(" + nd + ")";
+                    return emit_member_prefix(node.children[0]) + "__round__(" + nd + ")";
                 }
                 const std::string round_native = native_scalar_cpp_type(node.children[0].type);
                 if (!round_native.empty()) {
@@ -14015,8 +14013,8 @@ private:
                 //    either-operand-is-float rule just above.
                 //  - otherwise the resolved `__divmod__`/`__rdivmod__`, called by name exactly
                 //    like emit_binop's own class-dunder branch calls `__floordiv__`.
-                std::string d_lhs = emit_value_expr(node.children[0]);
-                std::string d_rhs = emit_value_expr(node.children[1]);
+                std::string d_lhs = emit_expr(node.children[0]);
+                std::string d_rhs = emit_expr(node.children[1]);
                 if (node.annotations.resolved_dunder.has_value()) {
                     return emit_dunder_call(node.children[0], node.children[1], d_lhs, d_rhs, node.annotations);
                 }
@@ -14145,7 +14143,7 @@ private:
                 };
                 bool arg_has_raw_len = arg_type.has_value() && is_builtins_module(arg_type->id.module) &&
                                         kBuiltinClassRawLenNames.count(arg_type->id.name) != 0;
-                if (!arg_has_raw_len) return "static_cast<int64_t>(" + emit_expr(node.children[0]) + "->__len__())";
+                if (!arg_has_raw_len) return "static_cast<int64_t>(" + emit_member_prefix(node.children[0]) + "__len__())";
                 return "NatPy::rt::natpy_len(" + emit_expr(node.children[0]) + ")";
             }
             if (bname == "reversed" && !node.children.empty() && node.annotations.resolved_dunder.has_value()) {
@@ -14163,7 +14161,7 @@ private:
                     // A declared __reversed__ (like __abs__/__int__/__round__
                     // above) has no C++ operator token -- a plain by-name
                     // method call, unrenamed.
-                    return emit_expr(node.children[0]) + (arg_is_value ? "." : "->") + "__reversed__()";
+                    return emit_member_prefix(node.children[0]) + "__reversed__()";
                 }
                 // "__reversed_fallback__": the class declares __getitem__ +
                 // __len__ but not __reversed__ -- eager reversal via
@@ -14761,7 +14759,7 @@ private:
                 // so its method is reached directly.
                 std::string receiver_prefix;
                 if (unbound_call) {
-                    std::string recv = emit_expr(node.children[0]);
+                    std::string recv = emit_receiver_expr(node.children[0]);
                     if (base_ci != nullptr && base_ci->is_value_type) {
                         receiver_prefix = "(" + recv + ").";
                     } else if (recv != "this" || closure_depth_ > 0) {
@@ -14880,9 +14878,7 @@ private:
             if (node.annotations.resolved_dunder.has_value() && !node.children.empty() &&
                 (attr == "trunc" || attr == "floor" || attr == "ceil") &&
                 *node.annotations.resolved_dunder == ("__" + attr + "__")) {
-                const std::optional<ResolvedType>& arg_type = node.children[0].type;
-                bool arg_is_value = arg_type.has_value() && arg_type->category == TypeCategory::Value;
-                return emit_expr(node.children[0]) + (arg_is_value ? "." : "->") +
+                return emit_member_prefix(node.children[0]) +
                        *node.annotations.resolved_dunder + "()";
             }
 
@@ -15020,7 +15016,7 @@ private:
                     if (tid.module == "cython.libcpp") {
                         libcpp_type = tid.name;
                     }
-                    std::string native_recv_text = emit_expr(node.children[0]);
+                    std::string native_recv_text = emit_receiver_expr(node.children[0]);
                     // Collect argument expressions from children after the receiver.
                     std::vector<std::string> arg_texts;
                     for (size_t i = 1; i < node.children.size(); ++i) {
@@ -15130,7 +15126,7 @@ private:
             }
 
             // Best-effort fallback: an unmodeled attribute-call shape.
-            std::string base_text = !node.children.empty() ? emit_expr(node.children[0]) : std::string();
+            std::string base_text = !node.children.empty() ? emit_receiver_expr(node.children[0]) : std::string();
             std::string args_raw = render_raw_args(call_ast, by_ast);
             return base_text + "->" + attr + "(" + args_raw + ")";
         }
@@ -15521,7 +15517,7 @@ private:
             std::string items;
             for (const TypedNode& c : node.children) items += (items.empty() ? "" : ", ") + emit_literal_element(c, elem);
             return "typename " + list_t + "::template Repeated<" + std::to_string(node.children.size()) + ">{{" + items +
-                   "}, static_cast<int64_t>(" + emit_value_expr(*repeat) + ")}.make()";
+                   "}, static_cast<int64_t>(" + emit_expr(*repeat) + ")}.make()";
         }
         if (display_has_unpack(node)) return emit_unpacking_display(node, list_t, "append", elem);
         std::ostringstream oss;
@@ -16009,14 +16005,14 @@ private:
             << iter_text << ";\n";
         if (iter_typed.annotations.iter_dunder_is_generator) {
             // See emit_for's matching branch: a raw generator `__iter__` is itself a C++ range.
-            out << ind(indent + 1) << "for (" << elem_cpp_type << " " << tname_cpp << " : __iter_src->__iter__()) {\n";
+            out << ind(indent + 1) << "for (" << elem_cpp_type << " " << tname_cpp << " : __iter_src" << member_operator(iter_typed) << "__iter__()) {\n";
             emit_body(out, indent + 2);
             out << ind(indent + 1) << "}\n";
             out << ind(indent) << "}\n";
             return;
         }
         if (!already_iterator) {
-            out << ind(indent + 1) << "auto __it = __iter_src->__iter__();\n";
+            out << ind(indent + 1) << "auto __it = __iter_src" << member_operator(iter_typed) << "__iter__();\n";
         }
         out << ind(indent + 1) << "for (; __it->__next__(); ) {\n";
         out << ind(indent + 2) << elem_cpp_type << " " << tname_cpp << " = __it->__value__();\n";
@@ -16508,7 +16504,7 @@ private:
     // `{value!conv:spec}` as a `std::string`-valued C++ expression.
     std::string formatted_value_expr(const AstNode& part, const TypedNode& node, size_t& child_idx) {
         if (child_idx >= node.children.size()) return "std::string()";
-        std::string value = emit_value_expr(node.children[child_idx++]);
+        std::string value = emit_expr(node.children[child_idx++]);
         std::string spec = "\"\"";
         if (const AstNode* spec_ast = part.child("format_spec")) spec = joined_str_spec_expr(*spec_ast, node, child_idx);
         return format_helper_for_conversion(formatted_value_conversion(part)) + "(" + value + ", " + spec + ")";
@@ -16584,7 +16580,7 @@ private:
                 continue;
             }
             const StrFormatField& f = *piece.field;
-            std::string value = emit_value_expr(node.children[f.value_child]);
+            std::string value = emit_expr(node.children[f.value_child]);
             std::string spec = f.spec.empty() ? "\"\"" : str_format_pieces_expr(f.spec, node);
             parts.emplace_back(false, format_helper_for_conversion(f.conversion) + "(" + value + ", " + spec + ")");
         }
@@ -16608,7 +16604,7 @@ private:
         }
         const std::set<std::string> rebound = walrus_targets_of(node.children);
         for (size_t i = 0; i < plan.arg_count; ++i) {
-            std::string text = emit_value_expr(node.children[i]);
+            std::string text = emit_expr(node.children[i]);
             if (inline_args) {
                 str_format_arg_text_[plan.arg_names[i]] = text;
             } else {

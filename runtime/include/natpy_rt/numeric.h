@@ -11,7 +11,7 @@
 //     hashable" check (e.g. hashing a `list` succeeds by pointer identity
 //     here, where CPython raises TypeError), matching the same latent gap
 //     PythonHasher already has for dict/set keys today.
-//   - natpy_hash(float) uses std::hash<double>, not CPython's own
+//   - a float with a fraction hashes through std::hash<double>, not CPython's own
 //     modular-arithmetic float hash algorithm -- exact values will not
 //     match CPython's (CPython string hashing is itself randomized per
 //     process by default, so exact cross-run hash values were never a
@@ -41,11 +41,7 @@ namespace rt {
 
 template <typename T>
 int64_t natpy_hash(const T& v) {
-    if constexpr (std::is_floating_point_v<T>) {
-        return static_cast<int64_t>(std::hash<double>{}(static_cast<double>(v)));
-    } else {
-        return static_cast<int64_t>(PythonHasher{}(v));
-    }
+    return static_cast<int64_t>(PythonHasher{}(v));
 }
 
 // id(x): the address of the object `x` refers to, so it is unique among live objects and stable for

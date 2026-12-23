@@ -105,17 +105,19 @@ offers only on a non-const object (`self.items.push_back(x)`, `self.items.data()
 its read-only accessors (`size()`, `self.items[0]`) are fine, and a method that
 needs the rest copies the field into a local first (`v = self.items`).
 
-## 2a. `@dataclass(init=False)` — a user-authored constructor on a value type
+## 2a. A user-authored `__init__` on a value type
 
-By default a `@value_type` gets exactly one constructor: the mechanical one
+A `@value_type` that declares no `__init__` gets exactly one constructor: the mechanical one
 over its declared fields in declaration order (`timedelta(int64_t us)` for a
 one-field `timedelta`). This is why the stdlib value types historically
 exposed `.new(...)` classmethod factories instead of a real
 `timedelta(days=1, hours=2)` call — Cython could not give a flat value type
 an arbitrary CPython-shaped constructor.
 
-NatPy can. A `@value_type` class decorated **`@dataclass(frozen=True,
-init=False)`** that declares its own `def __init__(self, ...) -> None`:
+NatPy can. A `@value_type` class that declares its own
+`def __init__(self, ...) -> None` -- a plain one, or a `@dataclass`, whatever
+its `init=` says, since a class's own `__init__` wins over the generated one in
+CPython too:
 
 - **suppresses** the mechanical field constructor entirely (there is exactly
   one constructor);
@@ -166,8 +168,6 @@ Rules and interactions:
 
 - **`init=False` with no `__init__` is a compile error** — it would leave the
   struct with no constructor at all.
-- `frozen=True` is still required for a `@value_type`; `init=False` only
-  changes constructor synthesis.
 - `order=True` / `eq` / the auto `__hash__` are unchanged — still generated
   from the declared field list.
 - An **internal raw construction path** (needed when the public constructor
@@ -178,9 +178,6 @@ Rules and interactions:
   from stdlib Python through a one-line module-private helper. See
   `runtime/python/natpy_stdlib/datetime.py` for the worked example across
   `timedelta` / `date` / `datetime`.
-- If `init=False` is **not** set and a `@value_type` declares an `__init__`,
-  the compiler's existing behavior is unchanged (that `__init__` is not
-  lowered as the constructor).
 
 ## 2b. `@property` getters on a value type
 

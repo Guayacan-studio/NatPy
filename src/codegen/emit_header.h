@@ -94,9 +94,8 @@ bool member_defined_in_header(const natpy::sema::ClassInterface& ci, const natpy
 bool has_own_method(const natpy::sema::ClassInterface& ci, const std::string& name);
 
 // value-vs-reference.md §2a: returns `ci`'s own `__init__` when `ci` is a
-// `@value_type` class decorated `@dataclass(init=False)` that declares one
-// -- the signal to suppress the mechanical field constructor and lower
-// that `__init__` into the C++ struct's constructor instead. Else nullptr.
+// `@value_type` class that declares one -- the struct's constructor, in place
+// of the mechanical field one. Else nullptr.
 const natpy::sema::ResolvedFunction* value_type_custom_init(const natpy::sema::ClassInterface& ci);
 
 // Searches `ci`'s own methods, then its bases' (recursively, cycle-guarded)

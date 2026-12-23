@@ -339,13 +339,12 @@ bool has_own_method(const ClassInterface& ci, const std::string& name) {
     return false;
 }
 
-// value-vs-reference.md §2a: a `@value_type` class decorated
-// `@dataclass(init=False)` that declares its own `def __init__(self, ...)`
-// suppresses the mechanical field constructor and lowers that `__init__`
-// into the struct's C++ constructor instead. Returns the `__init__`
-// ResolvedFunction when this applies, else nullptr.
+// value-vs-reference.md §2a: a `@value_type` class that declares its own
+// `def __init__(self, ...)` has it as the struct's C++ constructor, in place of
+// the mechanical field one. Returns the `__init__` ResolvedFunction when this
+// applies, else nullptr.
 const ResolvedFunction* value_type_custom_init(const ClassInterface& ci) {
-    if (!ci.is_value_type || ci.dataclass.init) return nullptr;
+    if (!ci.is_value_type) return nullptr;
     for (const ResolvedFunction& m : ci.methods) {
         if (m.name == "__init__") return &m;
     }
@@ -2488,7 +2487,7 @@ void emit_value_struct(std::ostringstream& out, const ClassInterface& ci, const 
     //   1. Default: mechanical, over the field list (base @value_type fields
     //      first, then own), defined inline here -- S6a never sees typed
     //      bodies, but a field-copy ctor needs none.
-    //   2. `@dataclass(init=False)` + a user `def __init__(self, ...)`: that
+    //   2. A user `def __init__(self, ...)`: that
     //      `__init__` becomes the struct's C++ constructor -- an arbitrary
     //      CPython-shaped signature with native C++ defaults. The mechanical
     //      field ctor is suppressed entirely (there is exactly one ctor).
@@ -2739,6 +2738,34 @@ void emit_value_struct(std::ostringstream& out, const ClassInterface& ci, const 
                 << "& other) const { return NatPy::rt::natpy_dataclass_order(NatPy::rt::NatpyOrderOp::" << kind
                 << ", std::tie(" << self_fields << "), std::tie(" << other_fields << ")); }\n";
         }
+    }
+
+    const auto is_own_type = [&](const TypeId& id) { return id.module == ci.id.module && id.name == ci.id.name; };
+    const auto is_object = [](const TypeId& id) { return id.module.empty() && id.name == "object"; };
+    // A comparison declared on `other: object` boxes a value of the class itself, wherever two of them are compared: an
+    // expression, a container's search, a dict key.
+    for (const ResolvedFunction& m : ci.methods) {
+        const std::string name = cpp_method_name(m.name, /*is_value_type=*/true);
+        static const std::set<std::string> kComparisons = {"__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__"};
+        if (kComparisons.count(m.name) == 0 || m.params.empty() || !is_object(m.params[0].type.id)) continue;
+        out << "    bool " << name << "(const " << ci.name << "& other) const { return this->" << name << "("
+            << cpp_storage_type(m.params[0].type, current_module, &ctx) << "(NatPy::rt::natpy_box(other))); }\n";
+    }
+
+    // `a > b` through `__lt__` alone is `b < a`, the reflected operator (operators-dunders.md §8).
+    for (const auto& [dunder, op, reflected, own] :
+         {std::tuple<const char*, const char*, const char*, const char*>{"__lt__", "<", "__gt__", ">"},
+          {"__le__", "<=", "__ge__", ">="},
+          {"__gt__", ">", "__lt__", "<"},
+          {"__ge__", ">=", "__le__", "<="}}) {
+        const ResolvedFunction* m = nullptr;
+        for (const ResolvedFunction& candidate : ci.methods) {
+            if (candidate.name == reflected) m = &candidate;
+        }
+        if (m == nullptr || find_method_recursive(ci, dunder, ctx) != nullptr || m->params.empty()) continue;
+        if (!is_own_type(m->params[0].type.id) && !is_object(m->params[0].type.id)) continue;
+        out << "    bool operator" << op << "(const " << ci.name << "& other) const { return other " << own
+            << " *this; }\n";
     }
 
     if (ci.dataclass.present && ci.dataclass.repr && !has_own_method(ci, "__repr__")) {
