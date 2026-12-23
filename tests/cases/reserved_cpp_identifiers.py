@@ -73,6 +73,9 @@ def popen(CLOCKS_PER_SEC: int, int64_t: int = 5) -> int:
 
 
 def test_names_of_prelude_macros_and_c_types() -> None:
+    _FLOAT_H_ = 1  # Apple Clang and LLVM headers
+    __libcpp_snprintf_l = 2  # libc++, a family renamed whole
+    assert _FLOAT_H_ + __libcpp_snprintf_l == 3
     limits = Limits(4)
     assert limits.howmany(1) == 5 and limits.alloca == 2 and limits.uint8_t == 3
     assert popen(1) == 6 and popen(1, int64_t=2) == 3
