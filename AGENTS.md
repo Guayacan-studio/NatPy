@@ -685,6 +685,10 @@ files; this list exists so agents can spot them quickly:
 
 **Deliberate deviations from Python semantics** (see full details in the docs):
 
+- **An `int` stored in a `float` slot is a `float`** -- a parameter, field, element or variable of type `float` given `12`
+  prints `12.0`, where CPython keeps the int; an expression that is an int here and a float there (`n or 0.5`, an
+  `object` tested with `isinstance(x, (int, float))`) keeps what it is as a value and is a `float` in arithmetic
+  (nullability.md §4.1)
 - **`str.format()` field access (`{0.x}`, `{0[1]}`) needs a literal
   template** — lowered to static accessors at compile time; a non-literal
   template raises `NotImplementedError` for it (strings.md §8)

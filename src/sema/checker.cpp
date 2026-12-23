@@ -17960,6 +17960,9 @@ private:
         }
         PartialHoist hoist = PartialHoist::Nothing;
         std::optional<ResolvedFunction> sig = partial_target_signature(target, hoist);
+        if (!sig.has_value() && target.kind() == "Lambda") {
+            return reject("partial() of a lambda: write the bound value inside the lambda instead (functions-and-calls.md §12)");
+        }
         if (!sig.has_value()) {
             return reject("partial() needs a plain function, a class, a bound method or a 'Callable'-typed value as "
                           "its first argument -- not a generic or overloaded function, a generator, a static or "
