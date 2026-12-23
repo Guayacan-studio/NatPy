@@ -805,7 +805,8 @@ program may use it only where an `Iterable[T]` is accepted: passing it (or a loc
 bound to it) to a `list[T]`/`set[T]`/`dict[K, V]`/`tuple`/`str`/`bytes` slot is a
 compile error ("a generator expression ... is not assignable"), as it would be for
 a real generator. Being a list, one kept in a variable or parameter gives its items again when it is iterated twice, where
-CPython's is exhausted.
+CPython's is exhausted. A variable given to `next()`, or assigned more than once, holds an `Iterator[T]` over that list
+instead, which remembers how far it got.
 
 ### 4a. Comprehensions consumed by a call
 

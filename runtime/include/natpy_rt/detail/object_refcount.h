@@ -409,7 +409,20 @@ private:
     // false when the finalizer resurrected the object (a reference outlived it), leaving it alive.
     bool natpy_finalize_at_zero() const noexcept {
         ref_count_.store(1, std::memory_order_relaxed);
-        const_cast<object*>(this)->natpy_finalize();
+        // What `__del__` itself drops dies there, however deep in a chain its object is: a lock is released when its
+        // holder's call ends.
+        small_alloc::ThreadLists& thread = small_alloc::thread_lists;
+        if (thread.finalizing < small_alloc::kDeepestFinalizer) {
+            const unsigned dying = std::exchange(thread.dying, 0);
+            small_alloc::DeadObject* const dead = std::exchange(thread.dead, nullptr);
+            ++thread.finalizing;
+            const_cast<object*>(this)->natpy_finalize();
+            --thread.finalizing;
+            thread.dying = dying;
+            thread.dead = dead;
+        } else {
+            const_cast<object*>(this)->natpy_finalize();
+        }
         return ref_count_.fetch_sub(1, std::memory_order_acq_rel) == 1;
     }
 

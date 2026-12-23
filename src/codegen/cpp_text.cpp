@@ -93,6 +93,7 @@ enum Precedence { kAssignment, kConditional, kOr, kAnd, kBitwise, kEquality, kRe
 // The loosest operator of `code` (literals blanked) outside brackets, or nullopt for what is no single expression.
 std::optional<Precedence> loosest_operator(std::string_view code) {
     if (code.empty() || code.find("...") != std::string_view::npos) return std::nullopt;
+    static constexpr std::string_view kOperator = "operator";
     static const std::map<std::string_view, Precedence> kBinary = {
         {"=", kAssignment}, {"?", kConditional}, {":", kConditional}, {"||", kOr},         {"&&", kAnd},
         {"|", kBitwise},    {"^", kBitwise},     {"&", kBitwise},     {"==", kEquality},   {"!=", kEquality},
@@ -112,6 +113,13 @@ std::optional<Precedence> loosest_operator(std::string_view code) {
         if (c == '(' || c == '[' || c == '{') ++depth;
         if (c == ')' || c == ']' || c == '}') --depth;
         if (depth != 0) continue;
+        if (code.substr(i).starts_with(kOperator) && i + kOperator.size() < code.size() &&
+            !is_ident_char(code[i + kOperator.size()]) && (i == 0 || !is_ident_char(code[i - 1]))) {
+            i = code.find('(', i);  // the symbol of `a->operator<(b)` is part of a name
+            if (i == std::string_view::npos) return std::nullopt;
+            ++depth;
+            continue;
+        }
         if (c == '<' && i > 0 && is_ident_char(code[i - 1])) ++angles;
         if (c == '>' && angles > 0 && code[i - 1] != '-') --angles;
         if (angles != 0) continue;
@@ -124,16 +132,44 @@ std::optional<Precedence> loosest_operator(std::string_view code) {
         loosest = std::min(loosest, op->second);
         i = end;
     }
+    if (angles != 0) return std::nullopt;
     return loosest;
 }
 
+constexpr std::string_view kGlueOpen = "/*__natpy_glue__*/";
+constexpr std::string_view kGlueClose = "/*__natpy_glue_end__*/";
+
 }  // namespace
 
-std::string drop_redundant_parens(const std::string& text) {
+std::string marked_glue(const std::string& raw) { return std::string(kGlueOpen) + raw + std::string(kGlueClose); }
+
+std::string drop_redundant_parens(const std::string& marked) {
+    std::string text;
+    text.reserve(marked.size());
+    std::vector<std::pair<size_t, size_t>> glue;  // [begin, end) in `text`, in order
+    for (size_t from = 0;;) {
+        const size_t begin = marked.find(kGlueOpen, from);
+        const size_t end = begin == std::string::npos ? begin : marked.find(kGlueClose, begin);
+        text.append(marked, from, begin == std::string::npos || end == std::string::npos ? std::string::npos : begin - from);
+        if (begin == std::string::npos || end == std::string::npos) break;
+        const size_t raw = begin + kGlueOpen.size();
+        glue.emplace_back(text.size(), text.size() + end - raw);
+        text.append(marked, raw, end - raw);
+        from = end + kGlueClose.size();
+    }
+    // The first glue ending after `i`.
+    auto glue_after = [&](size_t i) {
+        return std::upper_bound(glue.begin(), glue.end(), i, [](size_t at, const auto& g) { return at < g.second; });
+    };
+    auto in_glue = [&](size_t i) {
+        const auto g = glue_after(i);
+        return g != glue.end() && g->first <= i;
+    };
     const std::string code = blank_comments_and_literals(text);
     std::vector<size_t> close_of(code.size(), 0);
     std::vector<size_t> open;
     for (size_t i = 0; i < code.size(); ++i) {
+        if ((code[i] == '(' || code[i] == ')') && in_glue(i)) continue;
         if (code[i] == '(') open.push_back(i);
         if (code[i] == ')' && !open.empty()) {
             close_of[open.back()] = i;
@@ -169,6 +205,11 @@ std::string drop_redundant_parens(const std::string& text) {
         const bool logical = left == "&&" || left == "||";
         const bool branch = left == "?" || left == ":";
         if (!opens && !logical && !branch && left != "!") continue;
+        if (const auto g = glue_after(i); g != glue.end() && g->first < end) {
+            // `return (<glue>);` needs no parentheses, whatever the glue is.
+            if (left == "return" && next == ';') dropped[i] = dropped[end] = true;
+            continue;
+        }
         const std::optional<Precedence> binds = loosest_operator(inner);
         if (!binds.has_value() || *binds == kAssignment) continue;
         bool redundant = false;

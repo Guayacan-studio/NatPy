@@ -129,6 +129,9 @@ struct ResolvedType {
     // (checker.cpp's GeneratorExp case), but a program may only use it where an `Iterable[T]` is
     // accepted -- a concrete container slot rejects it, as it would a real generator.
     bool is_genexpr = false;
+    // True on the `object` a read yields where the program has proven it an int or a float
+    // (`isinstance(x, (int, float))`): a value like any other `object`, computed with as a `float`.
+    bool is_number = false;
     // True when this ResolvedType is a native C++ type from the cython.*
     // family (cython.int, cython.pointer[T], cython.libcpp.vector[T], etc.).
     // When true, codegen renders the type directly as its C++ spelling

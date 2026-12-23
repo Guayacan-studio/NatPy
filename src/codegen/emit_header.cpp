@@ -2585,7 +2585,7 @@ void emit_value_struct(std::ostringstream& out, const ClassInterface& ci, const 
     // cpp-glue.md): spliced verbatim, in source order, before any
     // NatPy-declared field -- see this file's emit_ref_class for the fuller
     // rationale (identical placement rule for both class shapes).
-    for (const std::string& raw : ci.emit_cpp) out << raw << "\n";
+    for (const std::string& raw : ci.emit_cpp) out << marked_glue(raw) << "\n";
     for (const ResolvedField& f : ci.fields) {
         if (base_holds_field(ci, f.name, ctx)) continue;
         out << "    " << cpp_storage_type(f.type, current_module, &ctx) << " " << cpp_safe_identifier(f.name) << ";\n";
@@ -3076,7 +3076,7 @@ void emit_enum_struct(std::ostringstream& out, const ClassInterface& ci, const A
     out << "    using natpy_type_self = " << ci.name << ";\n";
     out << nti_id_decl("    ", nti_type_id_expr(ci, current_module));
     out << "public:\n";
-    for (const std::string& raw : ci.emit_cpp) out << raw << "\n";
+    for (const std::string& raw : ci.emit_cpp) out << marked_glue(raw) << "\n";
     out << "    enum class Value : int64_t {\n";
     for (size_t i = 0; i < ci.enum_members.size(); ++i) {
         const ResolvedEnumMember& em = ci.enum_members[i];
@@ -3716,7 +3716,7 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
     // label (if any) carries forward into the NatPy-generated fields/
     // methods that follow, so a block ending in `public:` keeps everything
     // after it public, matching this class's own default.
-    for (const std::string& raw : ci.emit_cpp) out << raw << "\n";
+    for (const std::string& raw : ci.emit_cpp) out << marked_glue(raw) << "\n";
 
     for (const ResolvedField& f : ci.fields) {
         if (base_holds_field(ci, f.name, ctx)) continue;

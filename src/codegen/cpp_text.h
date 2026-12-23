@@ -31,6 +31,10 @@ std::string shorten_module_names(const std::string& text, const std::set<std::st
 // returned value, an operand of `&&` or `||` that binds tighter, or the object of a member access.
 std::string drop_redundant_parens(const std::string& text);
 
+// `raw` between marks that drop_redundant_parens removes: text it must not touch, since it only knows how codegen
+// writes an expression.
+std::string marked_glue(const std::string& raw);
+
 // `text` with every use of `this` written as one of the local `object`.
 std::string with_this(const std::string& text, const std::string& object);
 

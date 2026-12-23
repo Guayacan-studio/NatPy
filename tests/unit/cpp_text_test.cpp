@@ -116,6 +116,7 @@ void test_redundant_parens() {
              "auto s = \"( (a) )\"; // (a) (b)", "return (a = b);", "x = (a & b) == c;", "a && (b || c)", "a || (b && c)",
              "#define M(x) f((x))", "(*p).x", "f((a > b) ? c : d) * (e)", "T (*)(int)", "return ([&] { return 1; }());",
              "((a ? b : c) ? d : e)", "x = (-a).b();", "return (args && ...);", "return a->operator==(b);", "a.operator!(b);",
+             "return !(a->operator<(b) || a->same(b));", "c && (a->operator<<(b) || d)", "x = (a < b;",
          }) {
         if (std::string(kept) == "f((a > b) ? c : d) * (e)") {
             dropped(kept, "f(a > b ? c : d) * (e)");
@@ -123,6 +124,10 @@ void test_redundant_parens() {
         }
         dropped(kept, kept);
     }
+    using natpy::codegen::marked_glue;
+    dropped("x = " + marked_glue("c && (a||b)") + ";", "x = c && (a||b);");
+    dropped("return (" + marked_glue("f((a), (b))") + ");", "return f((a), (b));");
+    dropped("f((" + marked_glue("a, b") + "), (c));", "f((a, b), c);");
 }
 
 void test_line_directives() {

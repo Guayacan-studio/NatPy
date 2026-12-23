@@ -383,7 +383,7 @@ instead; one that defines only `__repr__` keeps `BaseException`'s `__str__`, as 
 A class with an `__init__` of its own (a `@dataclass`'s synthesized one included) is built by
 `natpy_make_exception<E, N>(args...)`: when that `__init__` never reached the builtin one,
 `e.args` is the call's `N` positional arguments, which CPython's `BaseException.__new__` stores before
-`__init__` runs. Two limits: inside such an `__init__` itself `self.args` is not filled in yet, and a class whose
+`__init__` runs. `e.args` cannot be assigned. Two limits: inside such an `__init__` itself `self.args` is not filled in yet, and a class whose
 `__init__` takes a `Callable` records nothing (a callable has no `object` form for `args` to hold).
 
 `OSError(errno, strerror[, filename])` builds the subclass the errno names

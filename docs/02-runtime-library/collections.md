@@ -465,7 +465,8 @@ for it to bypass.
 To specialize a container, use composition (a class holding a `list[T]`
 field), or derive from the abstract collection bases, which stay ordinary
 virtual classes: `Sequence[T]`/`MutableSequence[T]`, `Mapping[K, V]`/
-`MutableMapping[K, V]`, `Set[T]`/`MutableSet[T]` (§9). Future `Counter`,
+`MutableMapping[K, V]`, `Set[T]`/`MutableSet[T]` (§9). As in CPython, `key in m` of a class derived from
+`Mapping` asks its `__getitem__`, and `m.pop(key)` raises `KeyError` for a missing key. Future `Counter`,
 `defaultdict`, `UserList` and `UserDict` follow the same rule
 ([scope-triage.md](../05-stdlib/scope-triage.md)).
 

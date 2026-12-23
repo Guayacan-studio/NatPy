@@ -4398,7 +4398,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                         }
                     }
                 }
-                out << ind(indent) << raw << "\n";
+                out << ind(indent) << marked_glue(raw) << "\n";
                 break;
             }
             case TypedNodeKind::Pass:
@@ -8395,7 +8395,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                         raw = args[0].as_node().string_field("value").value_or("");
                     }
                 }
-                return "(" + raw + ")";
+                return "(" + marked_glue(raw) + ")";
             }
             case TypedNodeKind::Subscript:
                 return emit_subscript_get(node);

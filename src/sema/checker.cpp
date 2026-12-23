@@ -799,6 +799,7 @@ public:
                                           "(or another unsigned 64-bit) slot holds it",
                                       where.first);
         }
+        std::move(made_ast_.begin(), made_ast_.end(), std::back_inserter(mod.arm_definitions));
         return mod;
     }
 
@@ -904,6 +905,35 @@ private:
                 mixed_lambda_params_.insert({&lambda, i});
             }
             if (!partial_none_frames_.empty()) partial_none_frames_.back().changed = true;
+        }
+    }
+    // `mk = lambda n: [n]` called with an int and a str: the list has no one element type.
+    void report_mixed_lambda_display(const AstNode& lambda, const AstNode& node, const std::vector<std::string>& params) {
+        const std::string& kind = node.kind();
+        if (kind == "Lambda") return;
+        auto check = [&](const AstValue& item) {
+            if (!item.is_node() || item.as_node().kind() != "Name") return;
+            const auto param = std::find(params.begin(), params.end(), get_id(item.as_node()));
+            if (param == params.end() || mixed_lambda_params_.count({&lambda, size_t(param - params.begin())}) == 0) return;
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "the calls of this lambda give '" + *param + "' values of different types, so a "
+                                      "display holding it has no element type: use a generic function (`def f[T](" + *param +
+                                          ": T)`) or a lambda per type",
+                                      item.as_node().span());
+        };
+        if (kind == "List" || kind == "Set") {
+            for (const AstValue& e : node.list("elts")) check(e);
+        } else if (kind == "Dict") {
+            for (const char* side : {"keys", "values"}) {
+                for (const AstValue& e : node.list(side)) check(e);
+            }
+        }
+        for (const auto& [_, field] : node.fields()) {
+            if (field.is_node()) report_mixed_lambda_display(lambda, field.as_node(), params);
+            if (!field.is_list()) continue;
+            for (const AstValue& v : field.as_list()) {
+                if (v.is_node()) report_mixed_lambda_display(lambda, v.as_node(), params);
+            }
         }
     }
     std::optional<ResolvedType> untyped_lambda_result(const AstNode& lambda, const std::vector<TypedNode>& args) {
@@ -1071,6 +1101,38 @@ private:
             }
         }
     }
+    // The function's names given to `next()`, and those assigned more than once.
+    std::set<std::string> function_advanced_names_;
+    std::set<std::string> function_rebound_names_;
+    void collect_iterator_names(const AstNode& func_def) {
+        function_advanced_names_.clear();
+        function_rebound_names_.clear();
+        std::set<std::string> bound;
+        auto visit = [&](auto& self, const AstNode& node) -> void {
+            const AstNode* func = node.kind() == "Call" ? node.child("func") : nullptr;
+            if (func != nullptr && func->string_field("id") == "next") {
+                const std::vector<AstValue>& args = node.list("args");
+                if (!args.empty() && args[0].is_node() && args[0].as_node().kind() == "Name") {
+                    function_advanced_names_.insert(get_id(args[0].as_node()));
+                }
+            }
+            if (node.kind() == "Assign") {
+                for (const AstValue& target : node.list("targets")) {
+                    if (!target.is_node() || target.as_node().kind() != "Name") continue;
+                    const std::string name = get_id(target.as_node());
+                    if (!bound.insert(name).second) function_rebound_names_.insert(name);
+                }
+            }
+            for (const auto& [_, field] : node.fields()) {
+                if (field.is_node()) self(self, field.as_node());
+                if (!field.is_list()) continue;
+                for (const AstValue& v : field.as_list()) {
+                    if (v.is_node()) self(self, v.as_node());
+                }
+            }
+        };
+        visit(visit, func_def);
+    }
     // Whether the function being checked reads (or deletes) `_` in its own scope: then a `_` in an
     // unpacking target is an ordinary binding of it, otherwise a wildcard (mark_discarded_target_leaves).
     bool function_reads_underscore_ = false;
@@ -1121,6 +1183,7 @@ private:
         return nullptr;
     }
     void declare_local(const std::string& name, std::optional<ResolvedType> type) {
+        if (type.has_value()) type->is_number = false;  // of the value it is first given only
         if (!scopes_.empty()) scopes_.back()[name] = std::move(type);
     }
     // The signature of the nested def `name` binds in the innermost (current Python) scope, if it binds one there.
@@ -3422,7 +3485,25 @@ private:
     }
     bool own_slot_ = false;
 
+    // A generator expression where an `Iterator` is wanted: `iter()` of the list it is held as.
+    void iterate_genexpr(TypedNode& node, const ResolvedType& want) {
+        if (want.id.module != "builtins" || want.id.name != "_Iterator" || node.ast == nullptr || !node.type.has_value() ||
+            !node.type->is_genexpr || node.ast->kind() != "GeneratorExp" || node.type->id.args.size() != 1) {
+            return;
+        }
+        auto call = std::make_unique<AstNode>("Call", node.span);
+        std::vector<AstValue> args;
+        args.push_back(AstValue(clone_ast_node(*node.ast)));
+        call->set_field("func", AstValue(partial_name_node("iter", node.span)));
+        call->set_field("args", AstValue(std::move(args)));
+        call->set_field("keywords", AstValue(std::vector<AstValue>{}));
+        made_ast_.push_back(std::move(call));
+        node = type_expr(*made_ast_.back());
+    }
+    std::vector<std::shared_ptr<const AstNode>> made_ast_;  // the module's typed nodes point into it
+
     void retarget_value_to_target(TypedNode& node, const ResolvedType& want) {
+        iterate_genexpr(node, want);
         retarget_class_value_to_callable(node, want);
         retarget_none_callable_elements(node, want);
         retarget_container_literal(node, want);
@@ -5618,6 +5699,7 @@ private:
         // annotated declaration, bound argument, container element, yield --
         // routes through here: the one place a value's type is checked
         // against its slot, so no ill-typed flow ever reaches the C++ backend.
+        iterate_genexpr(value_node, target_type);
         value_node.annotations.slot = target_type;
         check_erased_enum_target(target_type, value_node.type, value_node.span);
         // `None` into a `_NoneType` slot is that value (a C++ conversion from `nullptr`).
@@ -5625,9 +5707,7 @@ private:
             return;
         }
         if (is_plain_object(target_type) && reject_untyped_function(value_node)) return;
-        if (target_type.id.module.empty() && target_type.id.name == "float" && mixes_numbers(value_node)) {
-            retarget_value_to_target(value_node, make_primitive("float"));
-        }
+        if (target_type.id.module.empty() && target_type.id.name == "float") compute_as_float(value_node);
         if (place_none_values(value_node, target_type)) return;
         if (adapt_callable_value(value_node, target_type)) return;
         report_callable_branch_mismatch(value_node);
@@ -6186,6 +6266,7 @@ private:
         collect_bound_names(func_def, function_bound_names_);
         function_captured_names_.clear();
         collect_captured_names(func_def, function_captured_names_, /*captured=*/false);
+        collect_iterator_names(func_def);
         UnderscoreReadScope underscore_scope(function_reads_underscore_, function_reads_name(func_def, "_"));
         // Each overload's body is checked independently (called in a loop by walk_free_function
         // when overloaded) -- a fresh flow-sensitive narrowing environment per body, or a fact
@@ -6691,6 +6772,7 @@ private:
         collect_bound_names(func_def, function_bound_names_);
         function_captured_names_.clear();
         collect_captured_names(func_def, function_captured_names_, /*captured=*/false);
+        collect_iterator_names(func_def);
         UnderscoreReadScope underscore_scope(function_reads_underscore_, function_reads_name(func_def, "_"));
         // Same per-overload-body reset as walk_free_function_body's identical comment.
         narrow_env_.clear();
@@ -7371,6 +7453,19 @@ private:
     // to a getter-only property is a compile error, mirroring how `del`
     // requires a deleter (classes-inheritance.md §7).
     void check_property_target_has_setter(const AstNode& target, const TypedNode& target_node) {
+        const std::optional<ResolvedType>& owner =
+            target_node.children.empty() ? std::optional<ResolvedType>() : target_node.children[0].type;
+        if (target.string_field("attr") == "args" && owner.has_value() &&
+            class_derives_from(owner->id, TypeId{"", "Exception", {}})) {
+            const ClassInterface* ci = find_class_interface(owner->id);
+            if (ci == nullptr || find_field_in_class_or_bases(*ci, "args") == nullptr) {
+                diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                          "an exception's 'args' cannot be assigned: they are what "
+                                          "'super().__init__(...)' is given",
+                                          target.span());
+                return;
+            }
+        }
         const PropertyInfo* prop = property_of_attribute_target(target, target_node);
         if (prop != nullptr && !prop->setter.has_value()) {
             diagnostics_.emplace_back(Severity::Error, Stage::Check,
@@ -7477,6 +7572,10 @@ private:
             if (std::optional<ResolvedType> local = lookup_local(get_id(target))) declared = local;
         }
         bind_narrow_target(target, declared, elem_type, value_is_none_literal);
+        if (target.kind() == "Name" && elem_type.has_value() && elem_type->is_number && !elem_type->nullable &&
+            declared.has_value() && is_plain_object(*declared)) {
+            narrow_env_[get_id(target)] = number_type();
+        }
     }
 
     // `a, b = c, d` / `[a, b] = xs` / `(a, b), *rest = ...` (tuple.md §4a): the whole target
@@ -7597,11 +7696,17 @@ private:
                 std::string tname = get_id(target);
                 std::optional<ResolvedType> existing = lookup_local(tname);
                 // A generator a closure reads is shared with it, which its raw handle cannot be.
-                const bool shared_generator = !existing.has_value() && value_node.has_value() && value_node->type.has_value() &&
-                                              value_node->type->is_generator && function_captured_names_.count(tname) != 0;
+                // Nor can the handle hold a generator of another kind, or a list keep where `next()` got to.
+                const bool genexpr = value_node.has_value() && value_node->type.has_value() && value_node->type->is_genexpr &&
+                                     value_node->type->id.args.size() == 1;
+                const bool shared_generator =
+                    !existing.has_value() && value_node.has_value() && value_node->type.has_value() &&
+                    (genexpr ? function_advanced_names_.count(tname) + function_rebound_names_.count(tname) != 0
+                             : value_node->type->is_generator &&
+                                   function_captured_names_.count(tname) + function_rebound_names_.count(tname) != 0);
                 if (shared_generator) {
                     ResolvedType iterator = make_reference_with_module("builtins", "_Iterator");
-                    iterator.id.args = {value_node->type->id};
+                    iterator.id.args = {genexpr ? value_node->type->id.args[0] : value_node->type->id};
                     declare_local(tname, iterator);
                     existing = iterator;
                 }
@@ -7638,8 +7743,9 @@ private:
                                                   check_unbound_construction(*value_node);
                     }
                 }
-                check_single_assign_target(target, target_node, value_node.has_value() ? value_node->type : std::nullopt,
-                                            value_is_none_literal);
+                std::optional<ResolvedType> given = value_node.has_value() ? value_node->type : std::nullopt;
+                if (given.has_value()) given->is_number = mixes_numbers(*value_node);
+                check_single_assign_target(target, target_node, given, value_is_none_literal);
                 if (shared_generator) target_node.type = existing;
             } else {
                 // A Subscript target's own `target_node.type` is already the
@@ -7912,7 +8018,7 @@ private:
         std::optional<size_t> value_index;
         if (value != nullptr) {
             if (ttype.has_value()) expect_lambdas(*value, *ttype);
-            TypedNode vn = type_expr(*value);
+            TypedNode vn = ttype.has_value() && is_numeric_primitive(*ttype) ? type_number_operand(*value) : type_expr(*value);
             if (op != nullptr && vn.type.has_value() && right_operand_is_dereferenced(ttype, op->kind())) {
                 require_non_null_receiver(vn, aug_use, value->span());
             }
@@ -9102,14 +9208,25 @@ private:
     // The least type covering both narrowed types of one key (the value reaching a control-flow
     // merge along either path), or nullopt when it can't be expressed narrower than the key's
     // declared type in this type system.
+    static ResolvedType number_type() {
+        ResolvedType number = make_reference("object");
+        number.is_number = true;
+        return number;
+    }
     std::optional<ResolvedType> join_narrowed(const ResolvedType& a, const ResolvedType& b) {
         if (same_class_identity(a, b)) {
             ResolvedType joined = a;
+            joined.is_number = a.is_number && b.is_number;
             joined.set_nullable(a.nullable || b.nullable);
             return joined;
         }
         if (a.nullable || b.nullable) return std::nullopt;
         if (a.is_type_param || b.is_type_param) return std::nullopt;
+        // An int or a float, whichever it is: turning it into a float would change what it prints.
+        const auto number = [](const ResolvedType& t) { return t.is_number || is_numeric_primitive(t); };
+        if (number(a) && number(b) && (a.is_number || b.is_number || (a.id.name == "float") != (b.id.name == "float"))) {
+            return number_type();
+        }
         std::optional<TypeId> ancestor = common_class_ancestor(a.id, b.id);
         if (!ancestor.has_value()) return std::nullopt;
         std::optional<ResolvedType> joined = type_from_id(*ancestor);
@@ -9158,7 +9275,10 @@ private:
         auto found = narrow_env_.find(*key);
         if (found == narrow_env_.end()) return;
         const ResolvedType& narrowed = found->second;
-        if (same_class_identity(narrowed, *node.type) && narrowed.nullable == node.type->nullable) return;
+        if (same_class_identity(narrowed, *node.type) && narrowed.nullable == node.type->nullable) {
+            node.type->is_number = narrowed.is_number;
+            return;
+        }
         node.annotations.narrowed_from = node.type;
         node.annotations.narrowing = narrowing_steps(
             *node.type, narrowed, [this](const TypeId& id) { return find_class_interface(id); });
@@ -10812,6 +10932,7 @@ private:
         const AstNode* iter = stmt.child("iter");
         std::optional<ResolvedType> elem_type;
         std::optional<ResolvedType> iter_type;
+        bool numbers = false;  // an int here and a float there
         if (iter != nullptr) {
             enum_class_positions_.insert(iter);
             TypedNode iter_node = type_expr(*iter);
@@ -10855,6 +10976,7 @@ private:
                 }
             }
             iter_type = iter_node.type;
+            numbers = displays_numbers(iter_node);
             node.children.push_back(std::move(iter_node));
         }
         // Every iteration rebinds the target and may rebind what the body assigns, so the loop can
@@ -10874,6 +10996,9 @@ private:
             TypedNode target_node = type_expr(*target, /*is_store=*/true);
             bind_target(*target, target_node, item_type, nullptr, TargetKind::For, false);
             bind_narrow_target(*target, declared, item_type, false);
+            if (target->kind() == "Name" && numbers && declared.has_value() && is_plain_object(*declared)) {
+                narrow_env_[get_id(*target)] = number_type();
+            }
             node.children.push_back(std::move(target_node));
         }
         ++narrow_effects_;  // every iteration follows the previous one's body
@@ -13488,7 +13613,15 @@ private:
     }
 
     // Whether `n` is a conditional or an `and`/`or` whose arms are an int here and a float there.
+    // Whether iterating `n` yields ints and floats, as `(1, 2.5)` does.
+    static bool displays_numbers(const TypedNode& n) {
+        if (n.kind != TypedNodeKind::TupleExpr && n.kind != TypedNodeKind::ListExpr) return false;
+        return !n.children.empty() && std::all_of(n.children.begin(), n.children.end(), [](const TypedNode& c) {
+            return c.type.has_value() && is_numeric_primitive(*c.type);
+        });
+    }
     static bool mixes_numbers(const TypedNode& n) {
+        if (n.type.has_value() && n.type->is_number && !n.type->nullable) return true;
         const bool chain = n.kind == TypedNodeKind::BoolOp;
         if ((!chain && n.kind != TypedNodeKind::IfExp) || !n.type.has_value() || n.type->id.name != "object" || n.type->nullable) {
             return false;
@@ -13499,10 +13632,23 @@ private:
         }
         return true;  // the whole is no None, so an arm that may be one is not chosen while it is
     }
-    // An expression whose value is only computed with: a `mixes_numbers` one as a `float`.
+    // Makes a `mixes_numbers` value the `float` it is computed with as.
+    void compute_as_float(TypedNode& n) {
+        if (!mixes_numbers(n)) return;
+        const ResolvedType number = make_primitive("float");
+        if (!n.type->is_number) {
+            retarget_value_to_target(n, number);
+            return;
+        }
+        if (!n.annotations.narrowed_from.has_value()) n.annotations.narrowed_from = n.type;
+        n.annotations.narrowing = narrowing_steps(*n.annotations.narrowed_from, number,
+                                                  [this](const TypeId& id) { return find_class_interface(id); });
+        n.type = number;
+    }
+    // An expression whose value is only computed with.
     TypedNode type_number_operand(const AstNode& expr) {
         TypedNode n = type_expr(expr);
-        if (mixes_numbers(n)) retarget_value_to_target(n, make_primitive("float"));
+        compute_as_float(n);
         return n;
     }
 
@@ -13531,9 +13677,7 @@ private:
             }
         }
         // `(size or 1) * 2`: `float or int` is an `object` as a value, so that a 1 stays a 1, and a `float` in arithmetic.
-        for (TypedNode* operand : {&ln, &rn}) {
-            if (mixes_numbers(*operand)) retarget_value_to_target(*operand, make_primitive("float"));
-        }
+        for (TypedNode* operand : {&ln, &rn}) compute_as_float(*operand);
         std::optional<ResolvedType> lt = arm_value_type(ln);
         std::optional<ResolvedType> rt = arm_value_type(rn);
         node.children.push_back(std::move(ln));
@@ -13618,7 +13762,7 @@ private:
         const AstNode* op = expr.child("op");
         if (operand == nullptr || op == nullptr) return std::nullopt;
         std::string opkind = op->kind();
-        TypedNode on = opkind == "Not" ? type_truth_test(*operand) : type_expr(*operand);
+        TypedNode on = opkind == "Not" ? type_truth_test(*operand) : type_number_operand(*operand);
         if (opkind != "Not" && on.type.has_value()) {
             require_non_null_receiver(on, "apply unary operator to", operand->span());
         }
@@ -15072,6 +15216,16 @@ private:
                 continue;
             }
             if (tp.constraints.empty()) continue;
+            // `sum([1.5, 2])`: an int goes wherever a float does.
+            const auto real = std::find_if(tp.constraints.begin(), tp.constraints.end(), [](const ResolvedType& c) {
+                return is_numeric_primitive(c) && c.id.name == "float";
+            });
+            if (is_object_id(bit->second) && real != tp.constraints.end() &&
+                std::any_of(node.children.begin(), node.children.end(),
+                            [](const TypedNode& c) { return displays_numbers(c) || mixes_numbers(c); })) {
+                bit->second = real->id;
+                continue;
+            }
             // `sum([])`: nothing says which one, so the first.
             if (from_awaiting.count(tp.name) != 0 && is_object_id(bit->second)) {
                 bit->second = tp.constraints.front().id;
@@ -16170,6 +16324,10 @@ private:
             if (a == nullptr || a->kind() == "Starred") return true;
             auto it = arg_types.find(a);
             auto node_it = arg_nodes.find(a);
+            if (node_it != arg_nodes.end() && is_numeric_primitive(want) && want.id.name == "float" &&
+                mixes_numbers(node_it->second)) {
+                return true;
+            }
             return overload_param_accepts(param_type(want), it != arg_types.end() ? it->second : std::nullopt, a,
                                           node_it != arg_nodes.end() ? &node_it->second : nullptr);
         };
@@ -18019,6 +18177,7 @@ private:
             ka.name = kwnode.string_field("arg");
             ka.value = kwnode.child("value");
             ka.span = kwnode.span();
+            if (ka.name == "key" && ka.value != nullptr) note_order_key(*func, *ka.value);
             kw_args.push_back(ka);
         }
 
@@ -18770,7 +18929,7 @@ private:
                 // hard compile error. Mirrors the primitive-vs-user-class
                 // dispatch shape abs()/round() use for __abs__/__round__
                 // just below/above.
-                TypedNode arg = type_expr(*pos_ast[0]);
+                TypedNode arg = type_number_operand(*pos_ast[0]);
                 std::string dunder = fname == "int" ? "__int__" : "__float__";
                 std::optional<ResolvedType> result_type;
                 bool arg_is_str = arg.type.has_value() && !arg.type->nullable &&
@@ -18943,8 +19102,8 @@ private:
                 // pow(x, y) mirrors `x ** y` exactly (operators-dunders.md
                 // §5/§5a) -- both int -> int, else float. 3-arg modular pow
                 // is not supported.
-                TypedNode a0 = type_expr(*pos_ast[0]);
-                TypedNode a1 = type_expr(*pos_ast[1]);
+                TypedNode a0 = type_number_operand(*pos_ast[0]);
+                TypedNode a1 = type_number_operand(*pos_ast[1]);
                 bool both_int = a0.type.has_value() && a1.type.has_value() && is_numeric_primitive(*a0.type) &&
                                  is_numeric_primitive(*a1.type) && a0.type->id.name == "int" &&
                                  a1.type->id.name == "int";
@@ -19108,8 +19267,8 @@ private:
                 // every 2-target unpack of a divmod() call was rejected as
                 // "2 target(s) but 0 value(s)", regardless of operand type
                 // (known-gaps.md's timedelta entry).
-                TypedNode a0 = type_expr(*pos_ast[0]);
-                TypedNode a1 = type_expr(*pos_ast[1]);
+                TypedNode a0 = type_number_operand(*pos_ast[0]);
+                TypedNode a1 = type_number_operand(*pos_ast[1]);
                 // A native scalar operand: both halves take `//`'s result type (primitives.md §2.6).
                 const bool native_operand = (a0.type.has_value() && !native_scalar_cpp(*a0.type).empty()) ||
                                             (a1.type.has_value() && !native_scalar_cpp(*a1.type).empty());
@@ -20238,12 +20397,14 @@ private:
             }
             // `pop(key)` with no default raises `KeyError` on a missing key where `pop(key, default)` returns the
             // default: typeshed's two per-arity overloads, which one `pop` signature cannot express, so a one-
-            // argument call on the builtin mapping classes binds to their `_natpy_pop_required` instead.
+            // argument call to a builtin mapping class's `pop` binds to its `_natpy_pop_required` instead.
             std::string lookup_attr = attr;
-            if (attr == "pop" && pos_ast.size() == 1 && kw_args.empty() && ci != nullptr && base_type.has_value() &&
-                base_type->id.module == "builtins" &&
-                (base_type->id.name == "dict" || base_type->id.name == "_OrderedDict" ||
-                 base_type->id.name == "_MutableMapping")) {
+            const ClassInterface* const pops =
+                attr == "pop" && pos_ast.size() == 1 && kw_args.empty() && ci != nullptr && base_type.has_value()
+                    ? find_method_with_chain_subst(*ci, method_lookup_id, attr).declaring_ci
+                    : nullptr;
+            if (pops != nullptr && pops->id.module == "builtins" &&
+                (pops->id.name == "dict" || pops->id.name == "_OrderedDict" || pops->id.name == "_MutableMapping")) {
                 lookup_attr = "_natpy_pop_required";
                 node.annotations.method_name_override = lookup_attr;
             }
@@ -21269,6 +21430,43 @@ private:
         return std::shared_ptr<const AstNode>(std::move(lambda));
     }
 
+    // `sorted(d, key=d.get)`: a key that may be None orders nothing, so a dict's `get` is its `d[k]` there.
+    void note_order_key(const AstNode& callee, const AstNode& key) {
+        const std::string name = callee.string_field(callee.kind() == "Attribute" ? "attr" : "id").value_or("");
+        const bool orders = callee.kind() == "Attribute" ? name == "sort" : name == "sorted" || name == "min" || name == "max";
+        if (orders && key.kind() == "Attribute" && key.string_field("attr") == "get") order_keys_.insert(&key);
+    }
+    std::set<const AstNode*> order_keys_;
+
+    // What an adapter calls for the method value `a` in a slot of `arity` parameters: the method itself where the slot
+    // has none for its defaulted ones (`f: Callable[[str], int | None] = d.get`). Null where `a` fits as it is.
+    std::shared_ptr<const AstNode> method_value_callee(const AstNode& a, size_t arity) {
+        const AstNode* receiver = a.kind() == "Attribute" ? a.child("value") : nullptr;
+        const AstNode* root = receiver;
+        while (root != nullptr && root->kind() == "Attribute") root = root->child("value");
+        const bool orders = order_keys_.count(&a) != 0;
+        // Evaluated again by each call, so it must be a value nothing rebinds meanwhile.
+        if (root == nullptr || root->kind() != "Name" || (!orders && root != receiver)) return nullptr;
+        const size_t mark = diagnostics_.size();
+        const std::optional<ResolvedType> type = type_expr(*receiver).type;
+        diagnostics_.erase(diagnostics_.begin() + static_cast<std::ptrdiff_t>(mark), diagnostics_.end());
+        if (!type.has_value() || type->nullable || type->is_type_param || type->is_generator) return nullptr;
+        const ClassInterface* ci = find_class_interface(type->id);
+        const ResolvedFunction* m = ci != nullptr ? find_method_in_class_or_bases(*ci, a.string_field("attr").value_or("")) : nullptr;
+        if (m == nullptr || !m->overloads.empty() || !m->type_params.empty() || m->is_static || m->params.size() <= arity) return nullptr;
+        for (size_t i = 0; i < m->params.size(); ++i) {
+            if (m->params[i].kind == natpy::frontend::ParamKind::VarArg || m->params[i].kind == natpy::frontend::ParamKind::KwArg ||
+                (i >= arity && !m->params[i].has_default)) {
+                return nullptr;
+            }
+        }
+        std::unique_ptr<AstNode> callee = clone_ast_node(a);
+        if (orders && type->id.module == "builtins" && (type->id.name == "dict" || type->id.name == "_OrderedDict")) {
+            callee->set_field("attr", AstValue(std::string("__getitem__")));
+        }
+        return callee;
+    }
+
     // Whether `a` statically names a class the program can construct -- a bare class name, a
     // module-qualified one (`mod.C`) or an explicitly instantiated generic (`Box[int]`) -- as opposed
     // to an arbitrary `type[C]`-typed value. Such an expression used as a *value* is `type[C]`.
@@ -21442,9 +21640,14 @@ private:
                                own_.functions.count(id) == 0 && (id != "id" || !user_bound_name(id));
         const ResolvedFunction* generic = a.kind() == "Name" ? referenced_function(&a) : nullptr;
         if (generic != nullptr && (generic->type_params.empty() || generic->is_generator || generic->returns_none)) generic = nullptr;
-        if (intrinsic ? slot.id.args.size() != 2 : generic == nullptr && !names_constructible_class(a)) return std::nullopt;
+        const std::shared_ptr<const AstNode> method = method_value_callee(a, slot.id.args.size() - 1);
+        if (intrinsic ? slot.id.args.size() != 2
+                      : generic == nullptr && method == nullptr && !names_constructible_class(a)) {
+            return std::nullopt;
+        }
         const std::string shown = intrinsic            ? "the builtin '" + id + "'"
                                   : generic != nullptr ? "the generic function '" + id + "'"
+                                  : method != nullptr  ? "the method '" + method->string_field("attr").value_or("") + "'"
                                                        : "the class";
         const size_t arity = slot.id.args.size() - 1;
 
@@ -21470,7 +21673,7 @@ private:
             params.push_back(param);
         }
 
-        std::shared_ptr<const AstNode> owned = make_callable_adapter_ast(a, arity, a.span());
+        std::shared_ptr<const AstNode> owned = make_callable_adapter_ast(method != nullptr ? *method : a, arity, a.span());
         std::vector<std::optional<ResolvedType>> saved;
         saved.swap(pending_lambda_param_types_);
         pending_lambda_param_types_ = std::move(params);
@@ -21716,6 +21919,7 @@ private:
         ++narrow_effects_;  // the body runs later
         narrow_env_ = closure_entry_facts(own_set);
         if (body != nullptr) {
+            if (typed_by_calls) report_mixed_lambda_display(expr, *body, own_names);
             node.children.push_back(type_expr(*body));
             // Same funnel a `def`'s `return` statement already uses (maybe_mark_box,
             // which itself calls maybe_mark_variance_conversion): a lambda's implicit,
@@ -21728,6 +21932,13 @@ private:
             // constraint -- see the `sorted(EnumClass, key=...)` special case above) carries
             // no real widening to check against, so it is skipped rather than routed through
             // the funnel at all.
+            // `lambda x: Opt(str(x))` for a `Callable[[T], Opt[U]]`: the body says what the call's own `U` is.
+            const std::optional<ResolvedType>& given = node.children.back().type;
+            if (target_return_type.has_value() && contains_out_of_scope_type_param(target_return_type->id) &&
+                given.has_value() && !given->is_none_marker && !given->is_generator && !given->is_genexpr &&
+                given->id.name == target_return_type->id.name && !awaits_type_args(given->id)) {
+                target_return_type.reset();
+            }
             if (target_return_type.has_value() && !target_return_type->is_type_param && !is_none_literal(*body)) {
                 if (!known_non_null(node.children.back())) {
                     check_nullable_assignment(*target_return_type, node.children.back().type, body, body->span());

@@ -259,6 +259,19 @@ where CPython does. A step of 1 or -1 is not affected.
 
 **Workaround**: annotate the variable (`g: Callable[[int], bool] = ...`) or use a `def`.
 
+## 17. A class derived from `Mapping` has no `==` of its own
+
+`m == {"a": 1}` compares identity unless the class declares `__eq__`; CPython's `Mapping` compares the items.
+
+**Workaround**: declare `__eq__`, or compare `dict(m.items())`.
+
+## 18. A display of ints and floats kept in a variable holds objects
+
+`x = [1.5, 2]` is a `list[object]`, so that the `2` prints as `2`; `x[0] * 2` is then rejected. `sum([1.5, 2])` and
+`for v in (1.5, 2)` compute.
+
+**Workaround**: annotate it (`x: list[float] = [1.5, 2]`).
+
 ## See also
 
 - [`cpp-glue.md`](cpp-glue.md) — the `__emit_cpp__`/`__cpp_include__`

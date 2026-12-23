@@ -947,13 +947,34 @@ Ref<NatPy::builtins::str> natpy_str(const T& v) {
     return natpy_make_ref<NatPy::builtins::str>(natpy_str_utf8(v));
 }
 
+// The containers this thread is rendering, each inside the one before: one that contains itself prints as `...` there.
+class NatpyReprGuard {
+public:
+    explicit NatpyReprGuard(const void* of) noexcept : of_(of), outer_(innermost_) {
+        for (const NatpyReprGuard* g = outer_; g != nullptr && !inside_itself_; g = g->outer_) inside_itself_ = g->of_ == of;
+        innermost_ = this;
+    }
+    ~NatpyReprGuard() { innermost_ = outer_; }
+    NatpyReprGuard(const NatpyReprGuard&) = delete;
+    NatpyReprGuard& operator=(const NatpyReprGuard&) = delete;
+    bool inside_itself() const noexcept { return inside_itself_; }
+
+private:
+    const void* of_;
+    const NatpyReprGuard* outer_;
+    bool inside_itself_ = false;
+    static inline thread_local const NatpyReprGuard* innermost_ = nullptr;
+};
+
 // `@dataclass`'s synthesized `__repr__` (classes-inheritance.md §5a): `Name(f1=<repr>, ...)`,
 // named after the instance's dynamic class, as CPython's reads `self.__class__`.
 template <typename Self, typename... Ts>
 Ref<NatPy::builtins::str> natpy_dataclass_repr(Self* self, std::initializer_list<const char*> names,
                                                const Ts&... fields) {
     std::string out;
+    const NatpyReprGuard guard(self);
     if constexpr (std::is_base_of_v<object, Self>) {
+        if (guard.inside_itself()) return natpy_make_ref<NatPy::builtins::str>(std::string("..."));
         out = std::string(self->__class__()->__name__);
     } else {
         out = std::string(Self::s__class__()->__name__);

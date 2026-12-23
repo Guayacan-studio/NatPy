@@ -44,6 +44,8 @@ struct DeadObject {
     DeadObject* next;
 };
 inline constexpr unsigned kDeepestDeath = 64;
+// How many `__del__` calls inside each other destroy at once what they drop.
+inline constexpr unsigned kDeepestFinalizer = 16;
 
 struct ThreadLists {
     FreeList classes[kClasses];
@@ -51,6 +53,7 @@ struct ThreadLists {
     bool registered;
     unsigned dying;  // how many objects are being destroyed, each inside the one before
     DeadObject* dead;
+    unsigned finalizing;  // how many `__del__` calls are running, each inside the one before
 };
 
 // The slow paths, in the `builtins` owner: a block of class `c` when the thread has none, and a free into a full list.

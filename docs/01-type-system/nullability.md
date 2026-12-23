@@ -204,7 +204,9 @@ field-less mixin can be combined with the other class by a subclass.
 
 `isinstance(x, (A, B, ...))` is true when `x` is an instance of any member, so the true branch
 narrows `x` to the nearest common class of the members' individual meets: `Animal` for
-`isinstance(a, (Dog, Cat))` when both derive from `Animal`, `object` for `(int, str)`. Only the
+`isinstance(a, (Dog, Cat))` when both derive from `Animal`, `object` for `(int, str)`. An `object`
+tested against `(int, float)` stays the `object` it is, so an int still prints as one, and counts as a
+`float` in arithmetic, a comparison or a `float` slot (`ResolvedType::is_number`). Only the
 members' common members are available inside the branch; to use a member-specific attribute,
 test the classes one at a time. Every member must be a class (a `*` entry is rejected); a member
 with no meet with `x`'s type (for example a bare `list`) leaves `x` un-narrowed. The false

@@ -1477,12 +1477,16 @@ class _Mapping[K, V](_Collection[K]):
         except KeyError:
             return default_value
 
-    # By iterating, as `_Sequence`'s: an `object` is not a `K` to look up.
+    # Asks `__getitem__`, which may know keys iterating does not give (a case-insensitive mapping).
     def __contains__(self, key: object) -> bool:
-        for k in self:
-            if k == key:
-                return True
-        return False
+        __emit_cpp__("const std::optional<K> own_key = NatPy::rt::natpy_lookup_key<K>(key);")
+        if not __emit_cpp__[bool]("own_key.has_value()"):
+            return False
+        try:
+            __emit_cpp__("(void)this->__getitem__(*own_key);")
+            return True
+        except KeyError:
+            return False
 
     # False where `self[key]` is known to raise `KeyError`: a missing key then costs `get` no exception.
     def _natpy_has(self, key: K) -> bool:
@@ -1971,6 +1975,9 @@ class list[T](_MutableSequence[T]):
         __emit_cpp__("NatPy::rt::natpy_append_item(this->_storage, std::move(item));")
 
     def __repr__(self) -> str:
+        __emit_cpp__("const NatPy::rt::NatpyReprGuard guard(this);")
+        if __emit_cpp__[bool]("guard.inside_itself()"):
+            return "[...]"
         parts: list[str] = ["["]
         n: int = len(self)
         i: int = 0
@@ -2623,6 +2630,9 @@ class dict[K, V](_MutableMapping[K, V]):
                 self[key] = value
 
     def __repr__(self) -> str:
+        __emit_cpp__("const NatPy::rt::NatpyReprGuard guard(this);")
+        if __emit_cpp__[bool]("guard.inside_itself()"):
+            return "{...}"
         parts: list[str] = ["{"]
         first: bool = True
         for key in self:
@@ -2959,6 +2969,9 @@ class _OrderedDict[K, V](_MutableMapping[K, V]):
             yield (k, self._data[k])
 
     def __repr__(self) -> str:
+        __emit_cpp__("const NatPy::rt::NatpyReprGuard guard(this);")
+        if __emit_cpp__[bool]("guard.inside_itself()"):
+            return "..."
         parts: list[str] = ["OrderedDict({"]
         first: bool = True
         for k in self._keys:

@@ -797,6 +797,10 @@ in for them.
 
 ### 10a. A class as a callable value
 
+A method value whose last parameters have defaults the slot does not pass (`f: Callable[[str], int | None] = d.get`) is
+lowered to such an adapter too. As the `key=` of `sorted`, `min`, `max` or `list.sort`, a dict's `get` is its `d[k]`: a key
+must not be `None` there, so a missing one raises `KeyError`, where CPython raises `TypeError` once it compares it.
+
 As in mypy, a class is a callable taking its constructor's parameters and
 returning an instance: an expression that statically names a class — `C`,
 `mod.C`, `Box[int]` — flowing into a `Callable[[P...], R]` slot is lowered to
