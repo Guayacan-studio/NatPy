@@ -72,6 +72,13 @@ struct TypeId {
     bool operator<(const TypeId& other) const;  // defined in types.cpp; canonical-string order
 };
 
+// What a type parameter occurrence (`T` or `T | None`) becomes when `T` is bound to `arg`: the occurrence's own
+// nullability unions with the argument's (generics.md §7).
+inline TypeId bound_type_param(const TypeId& occurrence, TypeId arg) {
+    arg.nullable = arg.nullable || occurrence.nullable;
+    return arg;
+}
+
 // The per-parameter C++-facing passing convention chosen from
 // value-vs-reference.md §4's table, purely as a function of (category,
 // nullable, "is this a primitive or a value-type dataclass").

@@ -1037,7 +1037,9 @@ void check_final_inheritance(const ModuleOutline& outline, const ResolvedInterfa
             if (it == final_methods.end()) continue;
             diagnostics.emplace_back(Severity::Error, Stage::Resolve,
                                      "class '" + cls.name + "' overrides method '" + method.name +
-                                         "', which is marked @final on base class '" + it->second + "'",
+                                         "', which is marked @final on base class '" + it->second +
+                                         "' (as is any method returning its class at a larger instantiation, "
+                                         "generics.md §2a)",
                                      method.span);
         }
         check_noexcept_overrides(cls, ci, lookup, diagnostics);

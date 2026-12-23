@@ -54,6 +54,17 @@ std::string natpy_exception_str_utf8(E* e);
 // Root class for all language-level exceptions: an ordinary `Ref<T>`-managed reference class (it inherits `object`
 // virtually, docs/02-runtime-library/exceptions.md §1). It is never thrown itself -- a `raise` throws the
 // NatpyThrown carrier below -- so it needs no copy constructor and no `std::exception` base.
+// What every instantiation of one generic exception class derives from: `except CycleError` names the class without its
+// type arguments, so it tests for this. `Origin` hashes the generic class's qualified name.
+template <uint64_t Origin>
+class NatpyExceptionFamily : virtual public object {
+public:
+    NATPY_RT_TYPE_SELF(NatpyExceptionFamily)
+    static constexpr uint64_t natpy_type_id() noexcept { return natpy_type_mix(natpy_type_hash("natpy.exception_family"), Origin); }
+    static constexpr bool natpy_primary = false;
+    static constexpr const char* natpy_qualname = "NatpyExceptionFamily";
+};
+
 class Exception : virtual public object {
 public:
     NATPY_RT_EXCEPTION_TYPE_INFO(Exception)

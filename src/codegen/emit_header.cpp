@@ -201,6 +201,16 @@ std::string render_template_params(const std::vector<natpy::sema::ResolvedTypePa
     return out;
 }
 
+// A class template's own header. It constrains a type parameter by its constraint set only, never by its bound: a field
+// or signature names `Store<Ref<Body>>` where `Body` may still be incomplete (in its own definition, for one), and C++
+// would find the bound unsatisfied there. The checker holds every named instantiation to its bounds.
+std::string render_class_template_params(const ClassInterface& ci, const AnnotationContext& ctx,
+                                         const std::string& current_module, bool include_defaults) {
+    std::vector<natpy::sema::ResolvedTypeParam> type_params = ci.type_params;
+    for (natpy::sema::ResolvedTypeParam& tp : type_params) tp.bound.reset();
+    return render_template_params(type_params, ctx, current_module, include_defaults);
+}
+
 // The C++ spelling of a base class reference (`class Derived : public
 // <this>`, or the exception-copy-ctor's `, <this>(other)` init) -- plain
 // `qualified_class_name(b.id, ...)` is only correct for a NON-generic base;
@@ -1476,7 +1486,7 @@ TypeId subst_type_id(const TypeId& id, const std::vector<ResolvedTypeParam>& tps
     for (TypeId& a : out.args) a = subst_type_id(a, tps, args);
     if (id.is_type_param) {
         for (size_t i = 0; i < tps.size() && i < args.size(); ++i) {
-            if (tps[i].name == id.name) return args[i];
+            if (tps[i].name == id.name) return natpy::sema::bound_type_param(id, args[i]);
         }
     }
     return out;
@@ -1884,7 +1894,7 @@ void emit_dataclass_default_helpers(std::ostringstream& out, const ClassInterfac
             std::string self = ci.name + "<";
             for (size_t i = 0; i < ci.type_params.size(); ++i) self += (i != 0 ? ", " : "") + ci.type_params[i].name;
             *ctx.deferred_header_definitions
-                << render_template_params(ci.type_params, ctx, current_module, /*include_defaults=*/false) << type
+                << render_class_template_params(ci, ctx, current_module, /*include_defaults=*/false) << type
                 << " " << self << ">::" << name << "() { " << body << " }\n";
             out << "    static " << type << " " << name << "();\n";
         } else {
@@ -2448,7 +2458,7 @@ static bool defer_member_template(std::ostringstream& out, const TypedModule& ty
                                                 GenericSplice::OutOfClass);
     out << "    " << render_template_params(m.type_params, ctx, current_module, true, &m.params);
     out << "    " << prefix << decl;
-    *ctx.deferred_header_definitions << render_template_params(ci.type_params, ctx, current_module, false)
+    *ctx.deferred_header_definitions << render_class_template_params(ci, ctx, current_module, false)
                                      << render_template_params(m.type_params, ctx, current_module, false, &m.params)
                                      << def;
     return true;
@@ -2468,7 +2478,7 @@ void emit_value_struct(std::ostringstream& out, const ClassInterface& ci, const 
     // A @value_type struct never gets a separate forward declaration (the
     // forward-declare loop below only covers reference/interface classes),
     // so this is its one and only declaration -- defaults belong here.
-    out << render_template_params(ci.type_params, ctx, current_module, /*include_defaults=*/true);
+    out << render_class_template_params(ci, ctx, current_module, /*include_defaults=*/true);
     out << "struct " << ci.name;
     // Same generic-base-needs-template-args fix as base_class_cpp_name
     // above (a @value_type base can be a specific generic instantiation
@@ -3246,8 +3256,10 @@ void emit_glue_pair(std::ostringstream& out, const ClassInterface& ci, const Ann
     std::vector<const ResolvedFunction*> fwds;
     std::vector<const ResolvedFunction*> revs;
     for (const ResolvedFunction& m : ci.methods) {
-        if (m.name == python_op && !m.params.empty()) fwds.push_back(&m);
-        if (m.name == python_rop && !m.params.empty()) revs.push_back(&m);
+        // One with type parameters of its own is called by name, with its type arguments (emit_dunder_call).
+        if (m.params.empty() || !m.type_params.empty()) continue;
+        if (m.name == python_op) fwds.push_back(&m);
+        if (m.name == python_rop) revs.push_back(&m);
     }
     std::string type_params_prefix;
     std::string generic_suffix;
@@ -3337,7 +3349,7 @@ TypeId substitute_type_id_via_base_edge(const TypeId& id, const ClassInterface& 
         for (size_t i = 0; i < base_ci.type_params.size() && i < edge_args.size(); ++i) {
             if (base_ci.type_params[i].name == id.name) {
                 changed = true;
-                return edge_args[i];
+                return natpy::sema::bound_type_param(id, edge_args[i]);
             }
         }
     }
@@ -3555,7 +3567,7 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
     // default template argument, if any -- this definition must not repeat
     // it (C++ only allows one), but the `requires` clause must be repeated
     // identically.
-    out << render_template_params(ci.type_params, ctx, current_module, /*include_defaults=*/false);
+    out << render_class_template_params(ci, ctx, current_module, /*include_defaults=*/false);
     out << "class " << ci.name << (ci.is_final ? " final" : "") << " : ";
     std::vector<std::string> parts;
     // classes-inheritance.md §1a: the one stateful base is the primary base, inherited non-virtually; every
@@ -3566,6 +3578,11 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
         if (b.category == TypeCategory::Value) continue;  // shouldn't happen; defensive skip
         parts.push_back(std::string(natpy::sema::base_is_stateful(b, lookup) ? "public " : "virtual public ") +
                          base_class_cpp_name(b, current_module, ctx));
+    }
+    std::string family;
+    if (is_generic && is_exception_derived_class(ci, ctx)) {
+        family = exception_family_cpp_type(ci.id);
+        parts.push_back("virtual public " + family);
     }
     if (parts.empty()) {
         out << "virtual public NatPy::rt::object";
@@ -3581,6 +3598,7 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
         for (const ResolvedBase& b : ci.bases) {
             if (b.category != TypeCategory::Value) nti_bases.push_back(base_class_cpp_name(b, current_module, ctx));
         }
+        if (!family.empty()) nti_bases.push_back(family);
         out << nti_members("    ", ci.name, nti_type_id_expr(ci, current_module),
                            natpy::sema::class_is_stateful(ci, lookup), nti_bases, ci.name,
                            // Every class but a Protocol or a C++-abstract one: "interface" is a shape heuristic,
@@ -3609,6 +3627,15 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
     }
     for (const ResolvedField& f : ci.class_constants) out << render_class_constant_decl(f, current_module, ctx);
     emit_dataclass_default_helpers(out, ci, ctx, cpp_out);
+    if (ci.is_protocol) {
+        // A property of a Protocol, read from whatever satisfies it: a property or a plain attribute (generics.md §3).
+        for (const natpy::sema::PropertyInfo& p : ci.properties) {
+            const std::string getter = "x->__natpy_get_" + p.name + "()";
+            out << "    template <typename NatpyMember>\n    static auto natpy_read_" << p.name << "(const NatpyMember& x) {\n"
+                << "        if constexpr (requires { " << getter << "; }) return " << getter << ";\n"
+                << "        else return x->" << cpp_safe_identifier(p.name) << ";\n    }\n";
+        }
+    }
 
     // Keyword-only-parameter bundle structs (see emit_value_struct's
     // matching block for the fuller rationale) -- declared before any
@@ -3875,10 +3902,15 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
             bool generic_overrides = !method_is_generic && !is_static_like &&
                                       overrides_base_method(ci, m, ctx, current_module) &&
                                       !generator_hides_base_method(ci, m, ctx);
+            // A `@final` method that overrides nothing is no virtual slot either, so a class template instantiates it
+            // only where it is called (generics.md §2a).
+            std::vector<ResolvedTypeParam> base_tps;
+            std::vector<TypeId> base_args;
+            const bool final_root = m.is_final && find_base_method_substituted(ci, m.name, ctx, base_tps, base_args) == nullptr;
             // A member function template cannot be virtual (C++ constraint), and a final
             // class adds no vtable slot of its own.
             std::string member_prefix =
-                is_static_like ? "static " : (method_is_generic || ci.is_final ? "" : "virtual ");
+                is_static_like ? "static " : (method_is_generic || ci.is_final || final_root ? "" : "virtual ");
             if (defer_member_template(out, typed, ci, m, ctx, member_prefix, generic_overrides)) {
                 if (!method_is_generic && !is_static_like && generator_adapter_applicable(ci, m, ctx)) {
                     emit_generator_adapter(out, ci, m, cpp_method_name(m.name, /*is_value_type=*/false),
@@ -3901,7 +3933,7 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
                 }
                 // A member function template cannot be virtual (C++ constraint), and a final
                 // class adds no vtable slot of its own.
-                std::string prefix = is_static_like ? "static " : (method_is_generic || ci.is_final ? "" : "virtual ");
+                std::string prefix = is_static_like ? "static " : (method_is_generic || ci.is_final || final_root ? "" : "virtual ");
                 out << "    " << prefix << def;
                 if (!method_is_generic && !is_static_like && generator_adapter_applicable(ci, m, ctx)) {
                     emit_generator_adapter(out, ci, m, cpp_method_name(m.name, /*is_value_type=*/false),
@@ -4047,8 +4079,8 @@ namespace {
 // GeneratorImpl<T>`) has no view-adapter form. A `@final` method, or one with its own bracketed
 // type parameters, is never forwarded either -- natpy::sema::is_virtual_for_variance (variance.h)
 // is the single shared predicate: neither shape is a real C++ vtable slot a view could override
-// in the first place (a final method's own vtable slot, though still emitted `virtual`, is never
-// reached through any override; a member function template can never be virtual at all), so it
+// in the first place (a final method is never reached through any override; a member function template can never be
+// virtual at all), so it
 // is simply inherited from `G<T...>` -- the view's own base, the target instantiation -- exactly
 // like any other non-overridden base member. Kept in lockstep with variance.cpp's own
 // view_ineligibility_reason, which runs the same residual-unforwardable checks (`**kwargs`, a
@@ -4805,7 +4837,7 @@ std::string emit_header(const ResolvedInterface& iface, const ModuleOutline& out
         // This forward declaration is the FIRST declaration of a reference
         // class template -- carries the default template argument, if any
         // (emit_ref_class's own definition below must not repeat it).
-        out << render_template_params(ci.type_params, ctx, iface.dotted_name, /*include_defaults=*/true) << "class "
+        out << render_class_template_params(ci, ctx, iface.dotted_name, /*include_defaults=*/true) << "class "
             << ci.name << ";\n";
     }
     out << "\n";

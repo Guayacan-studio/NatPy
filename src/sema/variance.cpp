@@ -213,7 +213,7 @@ TypeId subst_type_id(const TypeId& id, const std::map<std::string, TypeId>& subs
     for (TypeId& a : out.args) a = subst_type_id(a, subst);
     if (id.is_type_param) {
         auto it = subst.find(id.name);
-        if (it != subst.end()) return it->second;
+        if (it != subst.end()) return bound_type_param(id, it->second);
     }
     return out;
 }

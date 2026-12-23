@@ -1267,6 +1267,8 @@ private:
     // The lambdas and nested `def`s around the code being emitted, within the current function. Inside one,
     // `super()` spells the `this` it would leave implicit, which own_self_in_closure must see.
     int closure_depth_ = 0;
+    // Enclosing lambdas with parameters: C++ sees those as `auto`, so what is reached through them is dependent.
+    int auto_param_depth_ = 0;
 
     // Generator-body emission state (control-flow.md §3), set for the
     // duration of emit_free_function/emit_method's body: true while emitting a generator
@@ -2110,6 +2112,7 @@ public:
     void set_active_type_params(const std::vector<std::string>& type_params) {
         ctx_.active_type_params = std::set<std::string>(type_params.begin(), type_params.end());
         ctx_.active_type_param_enum_bounds.clear();
+        ctx_.active_type_param_decls.clear();
     }
 
     // Whether the class *itself* (not just the method being rendered) is a
@@ -2132,6 +2135,8 @@ public:
         for (const natpy::sema::ResolvedTypeParam& tp : type_params) {
             if (std::optional<natpy::sema::EnumKind> ek = natpy::sema::enum_bound_of(tp)) {
                 ctx_.active_type_param_enum_bounds[tp.name] = *ek;
+            } else if (tp.bound.has_value() || !tp.constraints.empty()) {
+                ctx_.active_type_param_decls[tp.name] = tp;
             }
         }
     }
@@ -5210,6 +5215,20 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 }
             }
         }
+        if (const ParamMember member = target_typed.children.empty() ? ParamMember::Field
+                                                                     : param_member(target_typed.children[0].type, attr);
+            member != ParamMember::Field) {
+            const std::string setter = "__natpy_set_" + attr + "(";
+            const std::string arg = convert_into_slot(value_text, value, target_typed.type);
+            if (member == ParamMember::Property) {
+                out << ind(indent) << deref_read(target_typed.children[0], base_text) << "->" << setter << arg << ");\n";
+            } else {
+                out << ind(indent) << "[](const auto& __o, const auto& __v) { if constexpr (requires { __o->" << setter
+                    << "__v); }) __o->" << setter << "__v); else __o->" << cpp_safe_identifier(attr) << " = __v; }("
+                    << base_text << ", " << arg << ");\n";
+            }
+            return;
+        }
         bool base_is_value = !target_typed.children.empty() && target_typed.children[0].type.has_value() &&
                               target_typed.children[0].type->category == TypeCategory::Value;
         std::string op = (base_text == "this") ? "->" : (base_is_value ? "." : "->");
@@ -7300,6 +7319,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (cid.name.empty() && etype.kind() == "Attribute") {
             cid = class_id_for_qualified_attr(etype);
         }
+        const ClassInterface* ci = cid.name.empty() ? nullptr : find_class_interface(cid, ctx_);
+        if (ci != nullptr && !ci->type_params.empty()) return exception_family_cpp_type(ci->id);
         std::string cpp = !cid.name.empty() ? render_class_name(cid) : cpp_exception_type(ename);
         // The checker accepts only exception classes here (exceptions.md §2).
         if (cpp.empty()) throw std::logic_error("an 'except' clause names no exception class");
@@ -9221,6 +9242,15 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             }
         }
 
+        if (const ParamMember member = param_member(node.children[0].type, attr); member != ParamMember::Field) {
+            const std::string getter = "__natpy_get_" + attr + "()";
+            if (member == ParamMember::Property) return deref_read(node.children[0], base) + "->" + getter;
+            if (const natpy::sema::ResolvedTypeParam& tp = *type_param_decl(node.children[0].type); tp.bound.has_value()) {
+                return bare_reference_inner_type(*tp.bound, own_.dotted_name, &ctx_) + "::natpy_read_" + attr + "(" + base + ")";
+            }
+            return "[](const auto& __o) { if constexpr (requires { __o->" + getter + "; }) return __o->" + getter +
+                   "; else return __o->" + cpp_safe_identifier(attr) + "; }(" + base + ")";
+        }
         bool base_is_value = node.children[0].type.has_value() && node.children[0].type->category == TypeCategory::Value;
         std::string op = (base == "this") ? "->" : (base_is_value ? "." : "->");
         // Reserved-identifier mangler on the emitted field spelling, in
@@ -9469,7 +9499,17 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         const std::string& other_text = reflected ? lhs : rhs;
         const std::string other = other_text == "this" ? emit_stored_value_expr(reflected ? left : right) : other_text;
         bool self_is_value = self_node.type.has_value() && self_node.type->category == TypeCategory::Value;
-        return self_text + (self_is_value ? "." : "->") + *ann.resolved_dunder + "(" + other + ")";
+        std::string type_args;
+        if (ann.explicit_call_type_args.has_value()) {
+            for (const ResolvedType& t : *ann.explicit_call_type_args) {
+                type_args += (type_args.empty() ? "<" : ", ") + cpp_storage_type(t, own_.dotted_name, &ctx_);
+            }
+            type_args += ">";
+        }
+        const bool dependent = !type_args.empty() && (auto_param_depth_ > 0 || (self_node.type.has_value() &&
+                                                                               type_id_mentions_type_param(self_node.type->id)));
+        return self_text + (self_text != "this" && self_is_value ? "." : "->") + (dependent ? "template " : "") +
+               *ann.resolved_dunder + type_args + "(" + other + ")";
     }
 
     // Whether the class of `self` has `dunder` from a generic class above it.
@@ -9622,7 +9662,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // how abs()/round()/int()/float()/the in-place family already
         // dispatch instead: a plain by-name method call, unrenamed.
         if (node.annotations.resolved_dunder.has_value() &&
-            (opkind == "Div" || opkind == "FloorDiv" || opkind == "Mod" || opkind == "Pow" || opkind == "MatMult")) {
+            (opkind == "Div" || opkind == "FloorDiv" || opkind == "Mod" || opkind == "Pow" || opkind == "MatMult" ||
+             node.annotations.explicit_call_type_args.has_value())) {
             return emit_dunder_call(lhs_node, rhs_node, lhs, rhs, node.annotations);
         }
         // The free operator of a generic class deduces the class's type arguments from its operand, which a subclass
@@ -11307,33 +11348,20 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
 
     std::string emit_constructor_call(const ClassInterface& ci, const TypedNode& node,
                                        const std::map<const AstNode*, const TypedNode*>& by_ast, const TypeId& tid) {
-        if (exception_ctor_is_builtin(ci, ctx_)) {
-            std::string text =
-                "NatPy::rt::natpy_make_ref<" + render_class_name(tid) + ">(" + exception_args_expr(node.children, 0) + ")";
-            return text;
-        }
         // The type arguments are the ones the checker gave the call: bound from its arguments against `__init__`'s
         // parameters, or taken from the slot it flows into.
         std::string qname;
         const bool checker_instantiated = !ci.type_params.empty() && node.type.has_value() &&
-                                          node.type->id.args.size() == ci.type_params.size() &&
-                                          !type_id_mentions_type_param(node.type->id);
+                                          node.type->id.args.size() == ci.type_params.size();
         if (checker_instantiated) {
-            ResolvedType inst = ResolvedType{tid, ci.category};
-            inst.id.args = node.type->id.args;
-            qname = bare_reference_inner_type(inst, own_.dotted_name, &ctx_);
-        } else if (ci.type_params.size() == 1 && node.children.size() == 1 &&
-                   node.children[0].type.has_value() && !node.children[0].type->id.args.empty()) {
-            ResolvedType inst = ResolvedType{tid, ci.category};
-            inst.id.args = {node.children[0].type->id.args[0]};
-            qname = bare_reference_inner_type(inst, own_.dotted_name, &ctx_);
-        } else if (!ci.type_params.empty() && node.type.has_value() &&
-                   node.type->id.args.size() == ci.type_params.size()) {
             ResolvedType inst = ResolvedType{tid, ci.category};
             inst.id.args = node.type->id.args;
             qname = bare_reference_inner_type(inst, own_.dotted_name, &ctx_);
         } else {
             qname = render_class_name(tid);
+        }
+        if (exception_ctor_is_builtin(ci, ctx_)) {
+            return "NatPy::rt::natpy_make_ref<" + qname + ">(" + exception_args_expr(node.children, 0) + ")";
         }
         const ClassInterface* default_owner = nullptr;
         std::vector<ResolvedParam> params = ctor_param_types(ci, &default_owner, node.annotations.selected_overload);
@@ -11358,7 +11386,10 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // empty in practice, so kwonly_struct_usage_name never needs to
         // append anything here).
         std::string kw_struct_type =
-            has_keyword_only_params(params) ? qname + "::" + kwonly_struct_name("__init__") : "";
+            has_keyword_only_params(params)
+                ? (checker_instantiated && type_id_mentions_type_param(node.type->id) ? "typename " : "") + qname +
+                      "::" + kwonly_struct_name("__init__")
+                : "";
         const std::string& default_module = default_owner != nullptr ? default_owner->id.module : ci.id.module;
         // A synthesized dataclass constructor's omitted fields take this very instantiation's
         // `__natpy_default_<field>()` helpers (`qname` carries its generic arguments).
@@ -11689,7 +11720,47 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // `n` as what `.`/`->` follows: a bare `self`/`cls` is the raw `this`, of a value type too.
     std::string emit_receiver_expr(const TypedNode& n) {
         std::string text = emit_expr(n);
+        if (reaches_member_by_shape(n.type)) return "NatPy::rt::natpy_member_access(" + text + ")";
         return text == "(*this)" && is_bare_self_or_cls_name(n) ? "this" : text;
+    }
+
+    const natpy::sema::ResolvedTypeParam* type_param_decl(const std::optional<ResolvedType>& t) const {
+        if (!t.has_value() || !t->is_type_param) return nullptr;
+        auto it = ctx_.active_type_param_decls.find(t->id.name);
+        return it != ctx_.active_type_param_decls.end() ? &it->second : nullptr;
+    }
+
+    // Whether `t` is a type parameter that also admits value types, whose members `.` reaches where a handle takes `->`: a
+    // Protocol or value-type bound, a constraint set naming a value type.
+    bool reaches_member_by_shape(const std::optional<ResolvedType>& t) const {
+        const natpy::sema::ResolvedTypeParam* tp = type_param_decl(t);
+        if (tp == nullptr) return false;
+        if (tp->bound.has_value()) {
+            const ClassInterface* bound = find_class_interface(tp->bound->id, ctx_);
+            return bound != nullptr && (bound->is_protocol || bound->is_value_type);
+        }
+        return std::any_of(tp->constraints.begin(), tp->constraints.end(),
+                           [](const ResolvedType& c) { return c.category == TypeCategory::Value; });
+    }
+
+    // How a type parameter's declaration says its attribute `attr` is stored: a property of every admissible class, a
+    // field of every one, or either.
+    enum class ParamMember { Field, Property, Either };
+    ParamMember param_member(const std::optional<ResolvedType>& t, const std::string& attr) const {
+        const natpy::sema::ResolvedTypeParam* tp = type_param_decl(t);
+        if (tp == nullptr) return ParamMember::Field;
+        std::vector<ResolvedType> declared = tp->constraints;
+        if (tp->bound.has_value()) declared.push_back(*tp->bound);
+        size_t properties = 0;
+        for (const ResolvedType& d : declared) {
+            const ClassInterface* ci = find_class_interface(d.id, ctx_);
+            std::vector<std::string> visited;
+            if (ci == nullptr || !find_property_in_class_or_bases(*ci, attr, visited)) continue;
+            // A class satisfies a Protocol's property with a plain field too.
+            if (ci->is_protocol) return ParamMember::Either;
+            ++properties;
+        }
+        return properties == 0 ? ParamMember::Field : properties == declared.size() ? ParamMember::Property : ParamMember::Either;
     }
 
     // Renders `n` as a value STORED into a slot of its own -- a container
@@ -12529,9 +12600,14 @@ private:
                 // around a `Ref<object>` value fails to compile (no such conversion). Build the
                 // wrapper's element type from what `arg_text` actually IS after boxing, or after its
                 // conversion to a `tuple[T, ...]` (tuple.md §6).
+                ResolvedType have = *type_after_tuple_step(arg_node);
+                if (const ResolvedType* upcast = arg_node.annotations.conversions.target(ConversionKind::NullableUpcast)) {
+                    have = *upcast;
+                    have.set_nullable(false);
+                }
                 std::string elem = arg_node.annotations.conversions.has(ConversionKind::Box)
                                         ? kObjectRefCppType
-                                        : cpp_storage_type(*type_after_tuple_step(arg_node), own_.dotted_name, &ctx_);
+                                        : cpp_storage_type(have, own_.dotted_name, &ctx_);
                 arg_text = "NatPy::rt::Nullable<" + elem + ">(" + arg_text + ")";
             }
             // A `const T&` aggregate slot (value-vs-reference.md §4a) binds the caller's own object: one the
@@ -13057,7 +13133,7 @@ private:
                     // `ObservableList<T>` instantiation and carries no bare
                     // type-param id of its own to detect here.
                     bool dependent_receiver =
-                        (receiver_text == "this" && enclosing_class_is_generic_) ||
+                        (receiver_text == "this" ? enclosing_class_is_generic_ : auto_param_depth_ > 0) ||
                         (recv_type.has_value() &&
                          (recv_type->is_type_param || type_id_mentions_type_param(recv_type->id)));
                     return receiver_text + dot_or_arrow + (dependent_receiver ? "template " : "") + cpp_name + "<" +
@@ -16311,6 +16387,7 @@ private:
             discarded_value_node_ = &node.children[0];  // a `-> None` lambda returns its call's `void`
         }
         ++closure_depth_;
+        if (!param_names.empty()) ++auto_param_depth_;
         std::string body_text = "return 0;";
         {
             const KnownIntScope parameters(known_ints_);
@@ -16325,6 +16402,7 @@ private:
             }
         }
         --closure_depth_;
+        if (!param_names.empty()) --auto_param_depth_;
         discarded_value_node_ = outer_discarded;
         pop_scope();
 
