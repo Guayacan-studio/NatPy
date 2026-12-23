@@ -2,7 +2,7 @@
 # summary: an exception from a key's `__hash__`/`__eq__` inside a dict/set/list operation propagates catchably and
 #   leaves the container unchanged on both backends, and dict/set call `__hash__` once per operation on the argument
 #   key, never again on a stored key when the table grows
-# exercises: known-gaps.md §7, collections.md §6-7, third_party/sgcl/SPEC.md §3.6 §5.3
+# exercises: collections.md §6-7, third_party/sgcl/SPEC.md §3.6 §5.3
 
 from __future__ import annotations
 from dataclasses import dataclass

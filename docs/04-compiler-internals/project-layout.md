@@ -235,7 +235,8 @@ NatPy/
 │   │   ├── collections.h        # ListStorage, MapStorage, SetStorage, Slice,
 │   │   │                         #   hashers -- storage backing is macro-gated per
 │   │   │                         #   memory-model backend, see collections.md
-│   │   ├── keyword.h          # Keyword<T>: a keyword-only argument with a default, given or not
+│   │   ├── os_error.h           # the OSError subclass an errno names (exceptions.md §5)
+│   │   ├── keyword.h            # Keyword<T>: a keyword-only argument with a default, given or not
 │   │   ├── fold.h               # what a fused sum/min/max/join accumulates into (control-flow.md §4a)
 │   │   ├── exceptions.h         # Exception hierarchy
 │   │   └── natpy.h              # umbrella header emitted code includes

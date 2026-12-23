@@ -168,51 +168,6 @@ interface explicitly) instead of silently compiling to an invalid `static_cast` 
 variance.md §7, `tests/cases/iterable_structural_conformance.py`,
 `tests/errors/err_iterable_structural_conformance_wrong_shape.py`).
 
-## 6. ~~A method call from a base `__init__` never reaches a subclass override~~ — **fixed**
-
-In CPython, `self` is fully the subclass from the first line of the base
-class's `__init__`, so a method the base calls during construction dispatches
-to the subclass's override. Under the old lowering it did not: `__init__` was
-the C++ constructor, and while a base subobject is being constructed `this`'s
-dynamic type is still that base, so the same call resolved to the base's own
-implementation.
-
-The two-phase construction this gap called for is now the language's model
-([classes-inheritance.md §4a](../01-type-system/classes-inheritance.md)): the
-compiler-generated trivial constructor builds storage, and `__init__` is a
-separate method called on an object that is already whole, with its vtable
-already pointing at the most-derived type. A method call from a base
-`__init__` dispatches exactly as CPython's does.
-
-```python
-class Base:
-    def __init__(self) -> None:
-        self.label = self.describe()   # "derived" for Derived(), as in CPython
-
-    def describe(self) -> str:
-        return "base"
-
-
-class Derived(Base):
-    def describe(self) -> str:
-        return "derived"
-```
-
-Covered by `tests/cases/super_init_free_position.py`.
-
-
-## 7. ~~An exception from `__hash__`/`__eq__` inside a GC-backend dict/set operation terminates~~ — **fixed**
-
-The default (SGCL) backend's `dict`/`set` storage is `sgcl::unordered_map`
-(collections.md §6-7). Its members that call the hasher or equator are not
-`noexcept` and give the strong guarantee, and a rehash never calls `__hash__`
-again (third_party/sgcl/SPEC.md §3.6, §5.3), so a `TypeError` from an
-unhashable dataclass key or any exception from a user `__hash__`/`__eq__`
-propagates and leaves the container unchanged, as with `--no-gc`.
-
-Covered by `tests/cases/gc_container_exceptions.py`.
-
-
 ## 8. Containers of different element types compare unequal through `object`
 
 ```python
