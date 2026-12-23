@@ -8,6 +8,7 @@
 #include <cctype>
 #include <charconv>
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <iterator>
 #include <set>
@@ -2254,10 +2255,15 @@ std::string render_double_literal(double value) {
     if (std::isnan(value)) return "std::numeric_limits<double>::quiet_NaN()";
     if (std::isinf(value)) return value > 0 ? "std::numeric_limits<double>::infinity()"
                                              : "-std::numeric_limits<double>::infinity()";
-    std::ostringstream out;
-    out.precision(17);
-    out << value;
-    std::string s = out.str();
+    // The fewest digits that read back as `value`.
+    std::string s;
+    for (int digits = 15; digits <= 17; ++digits) {
+        std::ostringstream out;
+        out.precision(digits);
+        out << value;
+        s = out.str();
+        if (std::strtod(s.c_str(), nullptr) == value) break;
+    }
     if (s.find('.') == std::string::npos && s.find('e') == std::string::npos &&
         s.find('E') == std::string::npos && s.find("inf") == std::string::npos &&
         s.find("nan") == std::string::npos) {

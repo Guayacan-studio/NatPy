@@ -4554,7 +4554,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                                  const std::optional<ResolvedType>& value_type, bool is_container_ctor,
                                  const std::string& value_text) {
         if (is_declared(name)) {
-            const std::string text = is_python_float_or_int(target_type) ? plain_int_literal(value_text) : value_text;
+            const std::string text = is_python_float_or_int(target_type) ? into_number("double", value_text) : value_text;
             out << ind(indent) << resolved_name(name) << " = " << text << ";\n";
             return;
         }
@@ -4579,7 +4579,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
 
     // `value_text`, stored where the C++ type is `cpp_type`: a literal needs no width of its own in a number.
     static std::string into_number(const std::string& cpp_type, const std::string& value_text) {
-        return cpp_type == "int64_t" || cpp_type == "double" ? plain_int_literal(value_text) : value_text;
+        return cpp_type == "int64_t" || cpp_type == "double" || cpp_type == "bool"
+                   ? strip_one_paren_if_full(plain_int_literal(value_text))
+                   : value_text;
     }
 
     // Declares `name` with no initializer, ahead of its first assignment (a planned declaration, a walrus target, a
@@ -5434,7 +5436,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // read site (emit_attribute).
         out << ind(indent) << (op == "->" ? deref_read(target_typed.children[0], base_text) : base_text) << op
             << cpp_safe_identifier(attr) << " = "
-            << (is_python_float_or_int(target_typed.type) ? plain_int_literal(value_text)
+            << (is_python_float_or_int(target_typed.type) ? into_number("double", value_text)
                 : value != nullptr                         ? generator_into_slot(value_text, *value, target_typed.type)
                                                            : value_text)
             << ";\n";
@@ -5860,8 +5862,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
 
         if (target_ast->kind() == "Name") {
             // The variable itself (or its narrowing shadow), never a deferred local's unwrapped read.
-            out << ind(indent) << resolved_name(target_ast->string_field("id").value_or("")) << " = " << rhs_expr
-                << ";\n";
+            out << ind(indent) << resolved_name(target_ast->string_field("id").value_or("")) << " = "
+                << (is_python_float_or_int(target_node.type) ? into_number("double", rhs_expr) : rhs_expr) << ";\n";
         } else if (target_ast->kind() == "Attribute") {
             emit_assign_to_attribute(out, *target_ast, node.children[0], rhs_expr, indent);
         } else if (target_ast->kind() == "Subscript") {
@@ -6306,6 +6308,114 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         out << ind(indent) << "}\n";
         if (block) out << ind(indent - 1) << "}\n";
         return true;
+    }
+
+    // `enumerate(xs)` or `zip(xs, ys)` over lists, taken apart by the loop's own targets: the lists are read by index,
+    // with neither a generator nor a tuple per item.
+    struct IndexedLists {
+        std::vector<const TypedNode*> lists;
+        bool counts = false;             // `enumerate`: the first target is the index
+        const TypedNode* start = nullptr;  // ... from here, when not from 0
+    };
+    std::optional<IndexedLists> indexed_lists(const TypedNode& iterable, const TypedNode& target) const {
+        const TypedAnnotations& a = iterable.annotations;
+        if (iterable.kind != TypedNodeKind::Call || !a.callee.has_value() || !a.call_binding.has_value() ||
+            !target.annotations.unpack.has_value() || !target.annotations.unpack->fixed ||
+            target.annotations.unpack->star_index.has_value() || target.children.size() != 2) {
+            return std::nullopt;
+        }
+        IndexedLists out;
+        out.counts = a.callee->key == "builtins::enumerate";
+        if (!out.counts && a.callee->key != "builtins::zip") return std::nullopt;
+        std::vector<const TypedNode*> args;
+        for (const AstNode* arg : a.call_binding->args_in_param_order) {
+            auto it = std::find_if(iterable.children.begin(), iterable.children.end(),
+                                   [&](const TypedNode& c) { return arg != nullptr && c.ast == arg; });
+            args.push_back(it == iterable.children.end() ? nullptr : &*it);
+        }
+        const size_t lists = out.counts ? 1 : 2;
+        if (args.size() < lists || iterable.children.size() != (out.counts && args.size() > 1 && args[1] != nullptr ? 2 : lists)) {
+            return std::nullopt;
+        }
+        for (size_t i = 0; i < lists; ++i) {
+            const TypedNode* list = args[i];
+            const TypedNode& slot = target.children[out.counts ? 1 : i];
+            if (list == nullptr || !list->type.has_value() || list->type->nullable || list->type->is_generator ||
+                !is_builtin_list_type(list->type->id) || list->type->id.args.size() != 1 ||
+                !list->annotations.conversions.empty()) {
+                return std::nullopt;
+            }
+            const TypeId& item = list->type->id.args[0];
+            const std::optional<ResolvedType>& read =
+                slot.annotations.unpacked_from.has_value() ? slot.annotations.unpacked_from : slot.type;
+            if (item.is_type_param || (!slot.annotations.discarded_target && (!read.has_value() || !(read->id == item)))) {
+                return std::nullopt;
+            }
+            out.lists.push_back(list);
+        }
+        if (out.counts && args.size() > 1) out.start = args[1];
+        return out;
+    }
+
+    // The loop over `source`: its header, then `body(indent)`, which `bind` lets take the items apart.
+    void write_indexed_loop(std::ostream& out, int indent, const IndexedLists& source, const AstNode& loop,
+                            const std::function<void(int, const std::vector<std::string>&)>& body) {
+        std::vector<std::string> names;
+        std::ostringstream held;
+        for (const TypedNode* list : source.lists) {
+            const std::string text = emit_expr(*list);
+            const std::string name = list->kind == TypedNodeKind::Name ? list->ast->string_field("id").value_or("") : "";
+            if (!name.empty() && is_declared(name) && is_plain_operand_text(text) && !ast_may_rebind_name(loop, name)) {
+                names.push_back(text);
+                continue;
+            }
+            names.push_back(fresh_temp_name("__list_src"));
+            held << ind(indent + 1) << "auto " << names.back() << " = " << text << ";\n";
+        }
+        std::string start;
+        if (source.start != nullptr) {
+            start = plain_int_literal(emit_expr(*source.start));
+            if (source.start->kind != TypedNodeKind::Constant) {
+                held << ind(indent + 1) << "const int64_t __start = " << start << ";\n";
+                start = "__start";
+            }
+        }
+        const bool block = !held.str().empty();
+        if (block) out << ind(indent++) << "{\n" << held.str();
+        std::string test;
+        std::vector<std::string> items;
+        const std::string at = "static_cast<int64_t>(__li)";
+        if (source.counts) items.push_back(start.empty() || start == "0" ? at : "(" + start + " + " + at + ")");
+        for (const std::string& name : names) {
+            test += (test.empty() ? "" : " && ") + std::string("__li < ") + name + "->len()";
+            items.push_back(name + "->getitem(" + at + ")");
+        }
+        out << ind(indent) << "for (size_t __li = 0; " << test << "; ++__li) {\n";
+        body(indent + 1, items);
+        out << ind(indent) << "}\n";
+        if (block) out << ind(indent - 1) << "}\n";
+    }
+
+    bool emit_for_indexed(std::ostream& out, const TypedNode& node, int indent) {
+        const AstNode* target_ast = node.ast != nullptr ? node.ast->child("target") : nullptr;
+        if (target_ast == nullptr || node.children.size() < 3) return false;
+        const std::optional<IndexedLists> source = indexed_lists(node.children[0], node.children[1]);
+        if (!source.has_value()) return false;
+        write_indexed_loop(out, indent, *source, *node.ast, [&](int at, const std::vector<std::string>& items) {
+            push_scope();
+            bind_items(out, at, *target_ast, node.children[1], items, /*fresh_names=*/false);
+            emit_block_stmts(out, node.children[2], at);
+            pop_scope();
+        });
+        return true;
+    }
+
+    void bind_items(std::ostream& out, int indent, const AstNode& target_ast, const TypedNode& target,
+                    const std::vector<std::string>& items, bool fresh_names) {
+        const std::vector<AstValue>& elts = target_ast.list("elts");
+        for (size_t i = 0; i < items.size() && i < elts.size(); ++i) {
+            if (elts[i].is_node()) emit_target_bind(out, indent, elts[i].as_node(), target.children[i], items[i], fresh_names);
+        }
     }
 
     // `for item in SomeEnum:` (SomeEnum the CLASS itself, a `type[SomeEnum]`-
@@ -6775,6 +6885,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         const TypedNode& iter_node = node.children[0];
         const TypedNode& body_block = node.children[2];
         if (emit_for_range(out, node, indent)) return;
+        if (emit_for_indexed(out, node, indent)) return;
         if (emit_for_enum_class(out, node, indent)) return;
         if (node.annotations.dict_loop_frozen && is_plain_dict(dict_loop_source(iter_node).type)) {
             const TypedNode& source = dict_loop_source(iter_node);
@@ -9572,6 +9683,31 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // left operand through this node instead of `node.children[0]` (the Store-context node,
     // correct for the eventual write but not for this read, whose `__getitem__` key
     // parameter may differ from `__setitem__`'s, functions-and-calls.md §11).
+    // How tightly the C++ operator of `n` binds when it is `+`, `-` or `*` between Python numbers, whose text is then
+    // that operation in parentheses or a call; 0 for anything else.
+    static int number_precedence(const TypedNode& n) {
+        const AstNode* op = n.kind == TypedNodeKind::BinOp && n.ast != nullptr ? n.ast->child("op") : nullptr;
+        if (op == nullptr || n.annotations.resolved_dunder.has_value() || !n.annotations.conversions.empty() ||
+            !is_python_float_or_int(n.type) || n.children.size() != 2 || !is_python_float_or_int(n.children[0].type) ||
+            !is_python_float_or_int(n.children[1].type)) {
+            return 0;
+        }
+        return op->kind() == "Mult" ? 2 : op->kind() == "Add" || op->kind() == "Sub" ? 1 : 0;
+    }
+
+    // Drops the parentheses of an operand that binds as `node` reads it without them: `a * b + c`, `a - b + c`.
+    static void drop_operand_parens(const TypedNode& node, const TypedNode& lhs_node, std::string& lhs,
+                                    const TypedNode& rhs_node, std::string& rhs) {
+        const AstNode* op = node.ast != nullptr ? node.ast->child("op") : nullptr;
+        const int own = op == nullptr || node.annotations.resolved_dunder.has_value() ? 0
+                        : op->kind() == "Mult"                                       ? 2
+                        : op->kind() == "Add" || op->kind() == "Sub"                 ? 1
+                                                                                     : 0;
+        if (own == 0 || !is_python_float_or_int(lhs_node.type) || !is_python_float_or_int(rhs_node.type)) return;
+        if (number_precedence(lhs_node) >= own) lhs = strip_one_paren_if_full(lhs);
+        if (number_precedence(rhs_node) > own) rhs = strip_one_paren_if_full(rhs);
+    }
+
     std::string emit_binop(const TypedNode& node, const TypedNode* lhs_override = nullptr) {
         if (node.children.size() < 2 || node.ast == nullptr) return "0";
         const TypedNode& lhs_node = lhs_override != nullptr ? *lhs_override : node.children[0];
@@ -9582,6 +9718,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         }
         std::string lhs = emit_value_expr(lhs_node);
         std::string rhs = emit_value_expr(rhs_node);
+        drop_operand_parens(node, lhs_node, lhs, rhs_node, rhs);
         if (node.annotations.resolved_dunder.has_value()) {
             const bool reflected = node.annotations.dunder_reflected;
             std::string& other = reflected ? lhs : rhs;
@@ -10408,7 +10545,10 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // A number beside a literal gives the comparison its type.
         const bool numbers = is_python_float_or_int(lhs_node.type) && is_python_float_or_int(rhs_node.type) &&
                              (lhs_node.kind != TypedNodeKind::Constant || rhs_node.kind != TypedNodeKind::Constant);
-        if (numbers) return "(" + plain_int_literal(lhs) + " " + sym + " " + plain_int_literal(rhs) + ")";
+        auto operand = [](const TypedNode& n, const std::string& text) {
+            return number_precedence(n) > 0 ? strip_one_paren_if_full(text) : plain_int_literal(text);
+        };
+        if (numbers) return "(" + operand(lhs_node, lhs) + " " + sym + " " + operand(rhs_node, rhs) + ")";
         return "(" + lhs + " " + sym + " " + rhs + ")";
     }
 
@@ -15643,7 +15783,9 @@ private:
         const bool dict_in_place = frozen && gen.child("target") != nullptr &&
                                    (dict_view ? is_plain_dict(dict_loop_source(iter_typed).type)
                                               : iter_typed.kind != TypedNodeKind::Call && is_plain_dict(iter_typed.type));
-        std::string iter_text = dict_in_place ? emit_expr(dict_loop_source(iter_typed)) : emit_expr(iter_typed);
+        const std::optional<IndexedLists> indexed = indexed_lists(iter_typed, target_typed);
+        std::string iter_text = dict_in_place ? emit_expr(dict_loop_source(iter_typed))
+                                : indexed.has_value() ? std::string() : emit_expr(iter_typed);
         std::string elem_cpp_type = "auto";
         bool iter_is_list = iter_typed.type.has_value() && is_builtins_module(iter_typed.type->id.module) &&
                              iter_typed.type->id.name == "list" && !iter_typed.type->id.args.empty();
@@ -15695,6 +15837,7 @@ private:
         // iteration strategy below, plus the per-target destructuring
         // decls -- factored out so the three loop shapes (direct-member,
         // generator-ADL, general protocol-dispatch) don't triplicate it.
+        std::vector<std::string> items;
         auto emit_body = [&](std::ostream& o, int body_indent) {
             push_scope();
             // The clause's names hide the enclosing ones.
@@ -15707,7 +15850,9 @@ private:
                                                                 ? std::optional(range_variable(iter_typed, *step, outer_ints))
                                                                 : std::nullopt);
             if (!dict_in_place) mark_declared(tname);
-            if (dict_in_place) {
+            if (indexed.has_value()) {
+                bind_items(o, body_indent, *target_ast, target_typed, items, /*fresh_names=*/true);
+            } else if (dict_in_place) {
                 emit_dict_entry_bind(o, body_indent, iter_typed, *target_ast, target_typed, "__entry", nullptr);
             } else if (!target_is_name && target_ast != nullptr) {
                 emit_target_bind(o, body_indent, *target_ast, target_typed, tname, /*fresh_names=*/true);
@@ -15728,6 +15873,14 @@ private:
             }
             pop_scope();
         };
+
+        if (indexed.has_value()) {
+            write_indexed_loop(out, indent, *indexed, *node.ast, [&](int at, const std::vector<std::string>& read) {
+                items = read;
+                emit_body(out, at);
+            });
+            return;
+        }
 
         // Opens the block that holds the source in a local, unless a frozen clause reads it where it is; the text the
         // loop reads it by.
