@@ -279,7 +279,8 @@ auto operator+(const Ref<T>& self) {
 // non-null reference (`object.__bool__`'s default). The choice is made at
 // compile time (`if constexpr`), so a class pays for the one call it needs and
 // nothing else. A plain `object` asks the class it
-// holds (natpy_dynamic_truthy).
+// holds (natpy_dynamic_truthy), and so does a class whose `__bool__` or `__len__` only a subclass declares
+// (`natpy_truth_below`, classes-inheritance.md §5e).
 //
 // Three overloads, mirroring the comparison-operator shape above: `Ref<T>`
 // and `NullableRef<T>` (a null handle -- `None` -- is always `false`,
@@ -296,14 +297,19 @@ constexpr bool natpy_truthy(T v) {
     return v != T{};
 }
 template <typename T>
+consteval bool natpy_truth_is_dynamic() {
+    if constexpr (requires { T::natpy_truth_below; }) return T::natpy_truth_below;
+    else return std::is_same_v<T, object>;
+}
+template <typename T>
 bool natpy_truthy(const Ref<T>& v) {
     if (!v) return false;
-    if constexpr (NatpyHasDunderBool<T>) {
+    if constexpr (natpy_truth_is_dynamic<T>()) {
+        return v->natpy_dynamic_truthy();
+    } else if constexpr (NatpyHasDunderBool<T>) {
         return v->__bool__();
     } else if constexpr (NatpyHasDunderLen<T>) {
         return static_cast<int64_t>(v->__len__()) != 0;
-    } else if constexpr (std::is_same_v<T, object>) {
-        return v->natpy_dynamic_truthy();
     } else {
         return true;
     }

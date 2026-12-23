@@ -85,6 +85,21 @@ void record_redefinitions(ResolvedInterface& iface, const std::set<std::string>&
     }
 }
 
+bool truth_is_dynamic(const ClassInterface& ci, const ClassLookup& lookup) {
+    const bool below_bool = may_be_redefined_below(ci, "__bool__");
+    if (!below_bool && !may_be_redefined_below(ci, "__len__")) return false;
+    bool has_len = false;
+    for (const TypeId& id : class_mro(ci.id, lookup)) {
+        const ClassInterface* c = lookup(id);
+        if (c == nullptr) continue;
+        for (const ResolvedFunction& m : c->methods) {
+            if (m.name == "__bool__") return false;
+            has_len = has_len || m.name == "__len__";
+        }
+    }
+    return below_bool || !has_len;
+}
+
 bool may_be_redefined_below(const ClassInterface& ci, const std::string& name) {
     return ci.open_below || ci.redefined_below.count(name) != 0;
 }

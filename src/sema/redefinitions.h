@@ -22,4 +22,8 @@ void record_redefinitions(ResolvedInterface& iface, const std::set<std::string>&
 // Whether a proper subclass of `ci` may declare `name`.
 bool may_be_redefined_below(const ClassInterface& ci, const std::string& name);
 
+// Whether only the dynamic class of a `ci` knows its truth value: neither `ci` nor a base declares `__bool__`, and a
+// subclass may declare it, or `__len__` where they have none.
+bool truth_is_dynamic(const ClassInterface& ci, const ClassLookup& lookup);
+
 }  // namespace natpy::sema

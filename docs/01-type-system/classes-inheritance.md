@@ -781,6 +781,10 @@ arguments or return the type of its base's: calling it through an instance of th
 `type[A]` value of a method that is redefined below `A` is a compile error, and so is one through an instance when the
 method is overloaded or has type parameters of its own.
 
+**Truth values.** `if a:` on a class with neither `__bool__` nor `__len__` is a non-null test, unless a subclass declares
+one: the class then carries `natpy_truth_below`, and `natpy_truthy` asks the object's own class (`natpy_dynamic_truthy`),
+as do `any`, `all` and every other template over it.
+
 ## 5b. Compiler-native interfaces: `Iterable[T]`/`Sequence[T]`/`Mapping[K,V]`
 
 There exist a taxonomy of classes around collections and iterables. However, those classes are not part of the

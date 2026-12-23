@@ -11,6 +11,7 @@
 #include "type_mapping.h"
 #include "../sema/generic_dispatch.h"
 #include "../sema/override_binding.h"
+#include "../sema/redefinitions.h"
 #include "../sema/variance.h"
 
 namespace natpy::codegen {
@@ -4019,6 +4020,16 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
             if (b.category != TypeCategory::Value) nti_bases.push_back(base_class_cpp_name(b, current_module, ctx));
         }
         if (!family.empty()) nti_bases.push_back(family);
+        // Declared again below a class that has it: it is inherited, and ambiguous from two bases.
+        const bool truth_below = natpy::sema::truth_is_dynamic(ci, lookup);
+        const std::vector<TypeId> mro = natpy::sema::class_mro(ci.id, lookup);
+        const bool inherits_marker = std::any_of(mro.begin(), mro.end(), [&](const TypeId& id) {
+            const ClassInterface* c = lookup(id);
+            return c != nullptr && c != &ci && natpy::sema::truth_is_dynamic(*c, lookup);
+        });
+        if (truth_below || inherits_marker) {
+            out << "    static constexpr bool natpy_truth_below = " << (truth_below ? "true" : "false") << ";\n";
+        }
         out << nti_members("    ", ci.name, nti_type_id_expr(ci, current_module),
                            natpy::sema::class_is_stateful(ci, lookup), nti_bases, ci.name,
                            // Every class but a Protocol or a C++-abstract one: "interface" is a shape heuristic,

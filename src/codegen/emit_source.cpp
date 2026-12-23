@@ -20,6 +20,7 @@
 #include "local_decl_plan.h"
 #include "noexcept_check.h"
 #include "type_mapping.h"
+#include "../sema/redefinitions.h"
 #include "../sema/settle_conversions.h"
 #include "../sema/variance.h"
 
@@ -10039,6 +10040,16 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return true;
     }
 
+    // Whether every object of class `id` is true, so that a truth test is the handle's own non-null test.
+    bool always_true_class(const TypeId& id) const {
+        const ClassInterface* ci = find_class_interface(id, ctx_);
+        if (ci == nullptr || !ci->emit_cpp.empty() || find_method_recursive(*ci, "__bool__", ctx_) != nullptr ||
+            find_method_recursive(*ci, "__len__", ctx_) != nullptr) {
+            return false;
+        }
+        return !natpy::sema::truth_is_dynamic(*ci, [this](const TypeId& c) { return find_class_interface(c, ctx_); });
+    }
+
     std::string truthy_expr(const std::string& text, const std::optional<ResolvedType>& type) {
         if (!type.has_value()) return text;
         // A bare `self` is the raw `this` of a reference class.
@@ -10059,6 +10070,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             return numeric && !t.nullable ? local : ("NatPy::rt::natpy_truthy(" + local + ")");
         }
         const bool is_object = t.id.module.empty() && t.id.name == "object" && !t.is_generator;
+        if (t.category == TypeCategory::Reference && !is_object && always_true_class(t.id)) return local;
         if (is_object || condition_type_is_user_class(type) || condition_type_is_truthy_builtin_str(type)) {
             return "NatPy::rt::natpy_truthy(" + local + ")";
         }
