@@ -412,6 +412,8 @@ struct ClassInterface {
     // type argument satisfies it by *having* its members, whatever it is --
     // a primitive, a @value_type struct or a reference class.
     bool is_protocol = false;
+    // `@runtime_checkable` on it: a class that has its members is given it as a base, so `isinstance` finds it.
+    bool is_runtime_checkable = false;
     bool is_final = false;  // @final (typing.final) -- emit C++ `final`; no subclassing
     // @__cpp_include__("header.h"[, undef_capture={...}]) propagated
     // verbatim from ClassDecl (see frontend/outline.h's CppIncludeSpec) --
@@ -540,6 +542,8 @@ struct ResolvedInterface {
     // constant's real value cross-module, the same way emit_header.cpp
     // already renders it for this module's own declaration.
     std::map<std::string, std::string> constexpr_final_var_text;
+    // Found by S5 and set by the driver, for check_protocol_tests: a class of any module may be what a test misses.
+    std::vector<ProtocolTest> protocol_tests;
     // Module vars whose ModuleVar::literal_final_value is set, by name: what a library-bundle
     // consumer's conditional imports read in place of the absent outline (modules.md §9).
     std::map<std::string, frontend::LiteralConst> literal_final_values;
@@ -663,6 +667,12 @@ size_t super_base_index(const ClassInterface& ci, const std::string& name, const
 
 // `id`'s C3 linearization, `object` excluded; empty when its bases admit no consistent order.
 std::vector<TypeId> class_mro(const TypeId& id, const ClassLookup& lookup);
+
+// Whether every class of the program that has the members of a `@runtime_checkable` Protocol some module tests with
+// `isinstance`, and that the tested value may be, derives from it; a diagnostic at each test where one does not, since NTI
+// would answer False where CPython answers True (runtime-type-info.md §5b). Run once every module is checked.
+bool check_protocol_tests(const std::map<std::string, ResolvedInterface>& modules,
+                          natpy::diagnostics::DiagnosticSink& diagnostics);
 
 // Where `ci`'s MRO sends a `super().<name>` call made in one of its ancestors somewhere other than the class NatPy's
 // static super() resolution reaches (the cooperative diamond): the diagnostic text, or nullopt.

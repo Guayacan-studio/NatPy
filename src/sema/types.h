@@ -710,4 +710,11 @@ inline bool is_external_intrinsic_module(const std::string& module) {
     return module == "dataclasses" || module == "copy";
 }
 
+// An `isinstance(x, P)` of a `@runtime_checkable` Protocol in a module's bodies: what `x` was declared as, and where.
+struct ProtocolTest {
+    TypeId protocol;
+    TypeId operand;
+    natpy::diagnostics::SourceSpan span;
+};
+
 }  // namespace natpy::sema

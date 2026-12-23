@@ -788,6 +788,7 @@ public:
         }
         check_default_values(mod);
         check_explicit_default_fills(mod);
+        mod.protocol_tests = std::move(protocol_tests_);
         complete_displays(mod.top_level);
         for (auto& [name, fn] : mod.functions) complete_displays(fn.body);
         settle_conversions(mod, [this](const TypeId& id) { return type_from_id(id); });
@@ -4624,6 +4625,30 @@ private:
         return "type parameter '" + arg.name + "' does not satisfy the bound '" + bound.name + "' of type parameter '" +
                tp.name + "' of '" + owner + "' -- give it that bound, '[" + arg.name + ": " + bound.name + "]'";
     }
+
+    // `isinstance(x, P)` of a Protocol, which CPython refuses when it is not `@runtime_checkable`. NTI finds the classes
+    // that derive from it; check_protocol_tests looks for a class of the program that only has its members.
+    void note_protocol_isinstance(const std::optional<ResolvedType>& operand, const AstNode& target) {
+        if (target.kind() == "Tuple") {
+            for (const AstValue& e : target.list("elts")) {
+                if (e.is_node()) note_protocol_isinstance(operand, e.as_node());
+            }
+            return;
+        }
+        if (target.kind() != "Name" && target.kind() != "Attribute") return;
+        const std::optional<TypeId> id = isinstance_class_target(target);
+        const ClassInterface* proto = id.has_value() ? find_class_interface(*id) : nullptr;
+        if (proto == nullptr || !proto->is_protocol) return;
+        if (!proto->is_runtime_checkable) {
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "isinstance() against the Protocol '" + proto->name + "' needs '@runtime_checkable' on it",
+                                      target.span());
+            return;
+        }
+        const bool known = operand.has_value() && !operand->is_type_param;
+        protocol_tests_.push_back({proto->id, known ? operand->id : make_reference("object").id, target.span()});
+    }
+    std::vector<ProtocolTest> protocol_tests_;
 
     // Holds every generic class `id` instantiates, at any depth, to the bounds of its type parameters: a class
     // template carries none of them (emit_header.cpp's render_class_template_params).
@@ -18401,6 +18426,7 @@ private:
                     }
                 }
                 if (!name_is_shadowed) {
+                    note_protocol_isinstance(operand_type, *pos_ast[1]);
                     node.annotations.constant_bool =
                         static_isinstance_outcome(*pos_ast[0], operand_type, *pos_ast[1]);
                     if (!node.annotations.constant_bool.has_value()) {

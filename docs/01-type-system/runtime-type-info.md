@@ -295,6 +295,26 @@ The builtin classes with no compiled descriptor lower to the runtime's singleton
 `float`, `bool` (`natpy_int_class()`, ...), `object` (`object::s__class__()`) and the runtime exceptions
 (`ValueError::s__class__()`).
 
+### 5b. `isinstance` against a Protocol
+
+CPython's `isinstance(x, P)` of a `@runtime_checkable` Protocol asks whether `x` has the members of `P`, whatever its
+class derives from. NTI asks what the class derives from, so S4 gives `P` as a base to every class that has its members
+(`derive_from_runtime_checkable_protocols`, interface.cpp), when
+
+- `P` has no type parameters and no base of its own, and declares only methods, without defaults or keyword-only
+  parameters;
+- the class is of the same module as `P`, or of one that imports that module;
+- each method, its own or inherited, has exactly the signature `P` declares.
+
+Such a class is a `P` wherever one is expected, too. A Protocol that is not `@runtime_checkable` changes no class and is
+no `isinstance` target, as in CPython.
+
+For any other class that has the members, by name as CPython looks for them, the test would answer `False` where CPython
+answers `True`. Once every module is checked, `check_protocol_tests` rejects a test that such a class of the program can
+reach, a public class of `builtins` included (``isinstance() against 'Drawable' would be False for 'Boat', which has its
+members but does not derive from it``): derive the class from the protocol, or test for the class itself. The classes of the other
+stdlib modules and `int`, `float` and `bool` are not looked at: only a class that derives from `P` passes the test.
+
 ## 6. Lowering
 
 | Python | C++ |

@@ -1,0 +1,7 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "a class with the members of an imported module's @runtime_checkable Protocol is one, wherever it is tested"
+exercises = ["runtime-type-info.md"]
+expect-stdout = ["ship here boat boat -"]

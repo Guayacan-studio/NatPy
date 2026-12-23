@@ -85,7 +85,9 @@ namespace {
 //  36: ResolvedField::init (`field(init=False)`): an importer's constructor call passes no such field.
 //  37: GenericAliasInfo::resolved (the alias's value resolved where it is defined).
 //  38: ResolvedFunction::dispatches (a generic method with a virtual slot, generics.md §4a).
-constexpr uint64_t kNtpiFormatVersion = 38;
+//  39: ClassInterface::is_runtime_checkable and ResolvedInterface::protocol_tests (runtime-type-info.md §5b): an importer's
+//      class that has the members of such a Protocol derives from it, and a test that would miss a class is an error.
+constexpr uint64_t kNtpiFormatVersion = 39;
 
 // A netstring-token writer: every atomic value is emitted as
 // "<byte-length>:<bytes>", so no delimiter character anywhere in a name,
@@ -712,6 +714,7 @@ void write_class(Writer& w, const ClassInterface& c) {
     w.u64(static_cast<uint64_t>(c.category));
     w.boolean(c.is_value_type);
     w.boolean(c.is_protocol);
+    w.boolean(c.is_runtime_checkable);
     w.u64(static_cast<uint64_t>(c.enum_kind));
     w.u64(static_cast<uint64_t>(c.enum_value_shape));
     w.vec(c.enum_members, [](Writer& w2, const ResolvedEnumMember& m) { write_enum_member(w2, m); });
@@ -749,6 +752,7 @@ ClassInterface read_class(Reader& r) {
     c.category = static_cast<TypeCategory>(r.u64());
     c.is_value_type = r.boolean();
     c.is_protocol = r.boolean();
+    c.is_runtime_checkable = r.boolean();
     c.enum_kind = static_cast<EnumKind>(r.u64());
     c.enum_value_shape = static_cast<EnumValueShape>(r.u64());
     c.enum_members = r.vec<ResolvedEnumMember>([](Reader& r2) { return read_enum_member(r2); });
@@ -973,6 +977,11 @@ std::string serialize_interface_payload(const ResolvedInterface& iface, bool wit
         w2.boolean(lit.is_bool);
     });
     w.map(iface.constexpr_final_var_text, [](Writer& w2, const std::string& text) { w2.str(text); });
+    w.vec(iface.protocol_tests, [](Writer& w2, const ProtocolTest& t) {
+        write_type_id(w2, t.protocol);
+        write_type_id(w2, t.operand);
+        write_span(w2, t.span);
+    });
     w.vec(iface.cpp_includes, [](Writer& w2, const natpy::frontend::CppIncludeSpec& spec) {
         write_cpp_include_spec(w2, spec);
     });  // format 29+
@@ -1028,6 +1037,13 @@ std::optional<ResolvedInterface> deserialize_interface(std::string_view data,
         return lit;
     });
     iface.constexpr_final_var_text = r.map<std::string>([](Reader& r2) { return r2.str(); });
+    iface.protocol_tests = r.vec<ProtocolTest>([](Reader& r2) {
+        ProtocolTest t;
+        t.protocol = read_type_id(r2);
+        t.operand = read_type_id(r2);
+        t.span = read_span(r2);
+        return t;
+    });
     iface.cpp_includes =
         r.vec<natpy::frontend::CppIncludeSpec>([](Reader& r2) { return read_cpp_include_spec(r2); });  // format 29+
     iface.fp_iface = r.u64();

@@ -72,8 +72,8 @@ over, since the reference game cannot ship without them.
 | `abc` | `ABC`, `abstractmethod`, `abstractproperty` | **real compiled module** | `abc.py` declares a real, empty `class ABC` (no fields, no metaclass); `class Foo(ABC)` gets a genuine zero-cost base, and a subclass whose methods are all `@abstractmethod` with no fields still classifies as an interface (generics.md). `@abstractmethod` / `@abstractproperty` are recognized on the decorator name (`outline.cpp`) and lower to pure-virtual C++ methods. |
 
 **Wave 0 status: closed**, except two firm exclusions
-(`enum.IntFlag`/`Flag`, `typing.runtime_checkable`/`NamedTuple`/
-structural typing) and the deferred `dataclasses.field(...)`. Every other
+(`enum.IntFlag`/`Flag`, `typing.NamedTuple`/structural typing beyond
+[`@runtime_checkable`](../01-type-system/runtime-type-info.md)) and the deferred `dataclasses.field(...)`. Every other
 item in this table — `typing`'s `overload`/marker/dedup handling,
 `dataclasses`' four reflection functions, `enum.auto()` — is implemented,
 differential-tested, and specified in its own doc (cross-linked per row

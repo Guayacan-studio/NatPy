@@ -231,7 +231,8 @@ declares a plain attribute`). A `T` that also admits value types reaches its mem
 a struct takes `.` where a handle takes `->`.
 
 A protocol is a contract, not a class: it emits no instances (`Sortable()` is
-a compile error) and nothing derives from it. Codegen turns an operator-shaped
+a compile error). A class may name it as a base, and one that has the members of a `@runtime_checkable` protocol is given
+it ([runtime-type-info.md §5b](runtime-type-info.md)). Codegen turns an operator-shaped
 protocol bound into a C++ requires-expression as a backstop —
 `requires(const T& a, const T& b) { { a < b }; }` — behind NatPy's own check,
 which is the primary diagnostic; a protocol member with no operator form

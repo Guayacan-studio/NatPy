@@ -658,6 +658,98 @@ void synthesize_structural_iterable_bases(const std::string& module_dotted_name,
     }
 }
 
+// Whether `m` can fill the slot `slot` of a Protocol exactly as it is written: anything less than the same signature
+// would need an adapter, or would make an error of a class that never mentions the protocol.
+bool fills_protocol_slot(const ResolvedFunction& m, const ResolvedFunction& slot) {
+    const auto plain = [](const ResolvedFunction& f) {
+        return !f.is_static && !f.is_classmethod && f.overloads.empty() && f.type_params.empty() &&
+               std::none_of(f.params.begin(), f.params.end(), [](const ResolvedParam& p) {
+                   return p.has_default || p.kind != natpy::frontend::ParamKind::PositionalOrKeyword;
+               });
+    };
+    if (!plain(m) || !plain(slot) || (slot.is_generator && !m.is_generator) ||
+        m.params.size() != slot.params.size() || m.returns_none != slot.returns_none ||
+        !(m.return_type.id == slot.return_type.id)) {
+        return false;
+    }
+    for (size_t i = 0; i < m.params.size(); ++i) {
+        if (!(m.params[i].type.id == slot.params[i].type.id) || m.params[i].name != slot.params[i].name) return false;
+    }
+    return true;
+}
+
+// CPython's `isinstance(x, P)` of a `@runtime_checkable` Protocol asks whether `x` has the members of `P`; NTI asks what
+// its class derives from (runtime-type-info.md). A class that has them, its own or inherited, is therefore given `P` as a
+// base, when `P` is this module's or of one it imports, and declares only methods. check_protocol_tests reports a test
+// that would still miss a class.
+void derive_from_runtime_checkable_protocols(const ModuleOutline& outline, std::map<std::string, ClassInterface>& classes,
+                                             const std::map<std::string, ResolvedInterface>& imports) {
+    ClassLookup lookup = [&](const TypeId& id) -> const ClassInterface* {
+        if (id.module == outline.dotted_name) {
+            auto it = classes.find(id.name);
+            return it != classes.end() ? &it->second : nullptr;
+        }
+        auto mod_it = imports.find(id.module);
+        if (mod_it == imports.end()) return nullptr;
+        auto cls_it = mod_it->second.classes.find(id.name);
+        return cls_it != mod_it->second.classes.end() ? &cls_it->second : nullptr;
+    };
+    std::vector<const ClassInterface*> protocols;
+    const auto collect = [&](const std::map<std::string, ClassInterface>& from) {
+        for (const auto& [_, ci] : from) {
+            if (ci.is_protocol && ci.is_runtime_checkable && ci.type_params.empty() && ci.bases.empty() &&
+                ci.fields.empty() && ci.properties.empty() && !ci.methods.empty()) {
+                protocols.push_back(&ci);
+            }
+        }
+    };
+    collect(classes);
+    std::set<std::string> imported;
+    for (const natpy::frontend::ImportDecl& imp : outline.imports) {
+        const auto iface = imports.find(imp.module);
+        if (iface != imports.end() && imported.insert(imp.module).second) collect(iface->second.classes);
+    }
+    for (const ClassInterface* proto : protocols) {
+        std::vector<ClassInterface*> conforming;
+        for (auto& [_, ci] : classes) {
+            if (ci.is_protocol || ci.is_value_type || ci.enum_kind != EnumKind::None ||
+                find_base_instantiation(lookup, ci.id, proto->id.module, proto->id.name).has_value()) {
+                continue;
+            }
+            const bool conforms = std::all_of(proto->methods.begin(), proto->methods.end(), [&](const ResolvedFunction& slot) {
+                const std::vector<TypeId> mro = class_mro(ci.id, lookup);
+                for (const TypeId& id : mro) {
+                    const ClassInterface* owner = lookup(id);
+                    if (owner == nullptr) continue;
+                    for (const ResolvedFunction& m : owner->methods) {
+                        if (m.name == slot.name) return fills_protocol_slot(m, slot);
+                    }
+                }
+                return false;
+            });
+            if (conforms) conforming.push_back(&ci);
+        }
+        // A class whose base conforms has the protocol through it.
+        std::vector<ClassInterface*> roots;
+        for (ClassInterface* ci : conforming) {
+            const std::vector<TypeId> mro = class_mro(ci->id, lookup);
+            if (std::none_of(conforming.begin(), conforming.end(), [&](const ClassInterface* c) {
+                    return c != ci && std::any_of(mro.begin(), mro.end(), [&](const TypeId& id) {
+                        return id.module == c->id.module && id.name == c->id.name;
+                    });
+                })) {
+                roots.push_back(ci);
+            }
+        }
+        for (ClassInterface* ci : roots) {
+            ResolvedBase base;
+            base.id = proto->id;
+            base.category = TypeCategory::Interface;
+            ci->bases.push_back(std::move(base));
+        }
+    }
+}
+
 // Whether an override returning `have` breaks the promise of a base returning `want`. A type this pass cannot judge
 // (an open type parameter, an enum, a native C++ type, a `type` value) and one with type arguments to vary, which the
 // caller reports slot by slot, never does.
@@ -2023,6 +2115,7 @@ ClassInterface resolve_class(const ClassDecl& cls, const std::string& own_module
     }
     ci.is_interface = (ci.category == TypeCategory::Interface);
     ci.is_protocol = class_declares_protocol_base(cls);
+    ci.is_runtime_checkable = cls.is_runtime_checkable;
     ci.type_params = resolve_type_params(cls.type_params, resolver, diagnostics);
     ci.span = cls.span;
 
@@ -3376,6 +3469,7 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
     // Turns a class's own structural `__iter__` into a real nominal `_Iterable[T]` base (see
     // this pass's own header comment) before anything below relies on nominal relationships.
     synthesize_structural_iterable_bases(outline.dotted_name, result.classes, already_resolved_imports);
+    derive_from_runtime_checkable_protocols(outline, result.classes, already_resolved_imports);
     const ClassLookup any_class = [&](const TypeId& id) -> const ClassInterface* {
         const std::map<std::string, ClassInterface>* classes = &result.classes;
         if (id.module != outline.dotted_name) {

@@ -63,6 +63,7 @@ NATPY_SOURCES = [
     "src/sema/decorators.cpp",
     "src/sema/interface.cpp",
     "src/sema/interface_io.cpp",
+    "src/sema/protocol_tests.cpp",
     "src/sema/variance.cpp",
     "src/sema/binding.cpp",
     "src/sema/checker.cpp",

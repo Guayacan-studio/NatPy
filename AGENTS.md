@@ -723,6 +723,9 @@ files; this list exists so agents can spot them quickly:
   `builtins._NoneType`**, a value type that prints and compares as `None` but is not a
   `T | None` (generics.md §7a)
 - **`isinstance(x, Sequence[int])` works** (unlike CPython) (generics.md)
+- **`isinstance(x, P)` of a `@runtime_checkable` Protocol finds the classes that derive from it** -- a class with
+  exactly its methods, in the protocol's module or one that imports it, is made to; a test that any other class with its
+  members would fail is a compile error (runtime-type-info.md §5b)
 - **A union type (`A | B`) is legal only in a parameter annotation** — pure
   compile-time overload sugar (cartesian expansion into one C++ overload per
   arm combination), never a runtime tag/`std::variant`/shared representation;
