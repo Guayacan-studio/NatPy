@@ -333,7 +333,7 @@ def main() -> int:
     want("rt::natpy_copy(this->open)->poke()" in body("pin_virtual"),
          "a virtual call may run any override: its field receiver must be pinned")
     vf = body("value_first")
-    want(re.search(r"auto __chain_value\w* = this->reset_items\(\);\s*\n\s*this->items->setitem\(", vf) is not None,
+    want(re.search(r"auto __store_value\w* = this->reset_items\(\);\s*\n\s*this->items->setitem\(", vf) is not None,
          f"a subscript store whose value replaces the receiver must evaluate the value first:\n{vf}")
 
     def summary(key: str) -> str:
@@ -373,7 +373,7 @@ def main() -> int:
         want(re.search(r"auto __v\d+ = (?:this->hero|this->slot->payload|_current|NatPy::sfmod::_current);",
                        cpp_off) is None,
              f"{flag}: no evaluation-order local may copy a handle (a retain)")
-        want(re.search(r"auto __chain_value\w* = this->reset_items\(\);", cpp_off) is not None,
+        want(re.search(r"auto __store_value\w* = this->reset_items\(\);", cpp_off) is not None,
              f"{flag}: the value-first order of `x[k] = v` is not a pin and must stay")
         want(read_summaries(p_off.stderr) == summaries,
              f"{flag}: the summaries (what a .ntpi carries) must not change")
