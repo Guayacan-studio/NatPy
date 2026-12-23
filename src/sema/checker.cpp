@@ -2060,6 +2060,24 @@ private:
         return joined_element_type_id(node.children.begin(), node.children.end());
     }
 
+    // The join of two elements of a display: that of their types, or for tuples of no common length a `tuple[T, ...]`.
+    std::optional<ResolvedType> join_elements(const ResolvedType& a, const ResolvedType& b) {
+        auto items = [&](const ResolvedType& t) -> std::optional<ResolvedType> {
+            if (t.is_generator || t.is_type_param) return std::nullopt;
+            if (is_fixed_tuple_type(t) && !t.id.args.empty()) return fixed_tuple_element_type(t.id);
+            return is_var_tuple_type(t) ? type_from_id(t.id.args[0]) : std::nullopt;
+        };
+        const bool same_length = is_fixed_tuple_type(a) && is_fixed_tuple_type(b) && a.id.args.size() == b.id.args.size();
+        const std::optional<ResolvedType> of_a = items(a);
+        const std::optional<ResolvedType> of_b = items(b);
+        if (same_length || !of_a.has_value() || !of_b.has_value()) return join_types(a, b);
+        const std::optional<ResolvedType> item = join_types(*of_a, *of_b);
+        if (!item.has_value()) return std::nullopt;
+        std::optional<ResolvedType> out = type_from_id(TypeId{"builtins", "_VarTuple", {item->id}});
+        if (out.has_value()) out->set_nullable(a.nullable || b.nullable);
+        return out;
+    }
+
     // The element type every element of a display can be stored as: the join of their types
     // (join_types -- the same type, their nearest common class, else `object`), made nullable by
     // a `None` element. nullopt when no element has a usable type of its own.
@@ -2078,7 +2096,7 @@ private:
                         awaiting.push_back(t);
                         continue;
                     }
-                    joined = joined.has_value() ? join_types(*joined, t) : t;
+                    joined = joined.has_value() ? join_elements(*joined, t) : t;
                 }
             }
         }
@@ -11988,7 +12006,7 @@ private:
         }
 
         // `int`/`float`/`bool` have no class interface: every member they have is a call typed by type_of_call.
-        if (base->kind() == "Name" && attr.rfind("__", 0) != 0) {
+        if (base->kind() == "Name" && attr != "__name__" && attr != "__qualname__" && attr != "__class__") {
             const std::string name = get_id(*base);
             if ((name == "int" || name == "float" || name == "bool") && !intrinsic_name_shadowed(name)) {
                 diagnostics_.emplace_back(Severity::Error, Stage::Check,
@@ -14679,7 +14697,7 @@ private:
         // bindings in first is what gives a lambda parameter -- and an
         // intrinsic adapter's parameter -- a concrete type instead of the
         // opaque declared type param.
-        std::map<const AstNode*, ResolvedType> substituted_slots;
+        std::map<std::string, TypeId> bindings;
         if (!deferred.empty() && !fn.type_params.empty() && !plan_args.empty()) {
             std::set<const AstNode*> pending;
             for (size_t i : deferred) pending.insert(arg_nodes[i]);
@@ -14687,7 +14705,6 @@ private:
             for (size_t i = 0; i < arg_nodes.size(); ++i) {
                 if (pending.count(arg_nodes[i]) == 0) typed_by_ast[arg_nodes[i]] = &node.children[base + i];
             }
-            std::map<std::string, TypeId> bindings;
             std::vector<std::pair<size_t, const TypedNode*>> awaiting;
             for (size_t i = 0; i < plan_args.size() && i < fn.params.size(); ++i) {
                 const AstNode* arg = plan_args[i];
@@ -14704,9 +14721,20 @@ private:
             for (const auto& [i, arg] : awaiting) {
                 collect_type_param_bindings(fn.params[i].type.id, complete_type_args(arg->type->id), bindings);
             }
-            // Only the parameters actually bound are substituted; an unbound
-            // one must stay the literal type param so the fallbacks that key
-            // off `is_type_param` still recognize it.
+            // A function that names its own types needs nothing of its slot, and binds what the others' slots mention.
+            for (size_t i : deferred) {
+                const ResolvedFunction* ref = referenced_function(arg_nodes[i]);
+                if (ref == nullptr || !ref->type_params.empty() || !ref->overloads.empty() || ref->is_generator) continue;
+                collect_callable_bindings(slot_of_arg.at(arg_nodes[i])->id, *ref, bindings);
+            }
+        }
+
+        for (size_t i : deferred) {
+            const AstNode* a = arg_nodes[i];
+            auto sit = slot_of_arg.find(a);
+            if (sit == slot_of_arg.end() || sit->second == nullptr) continue;  // only reached via is_slot_dependent
+            // Only the parameters actually bound are substituted; an unbound one must stay the literal type param so the
+            // fallbacks that key off `is_type_param` still recognize it.
             std::vector<ResolvedTypeParam> bound_params;
             std::vector<TypeId> bound_args;
             for (const ResolvedTypeParam& tp : fn.type_params) {
@@ -14715,29 +14743,24 @@ private:
                 bound_params.push_back(tp);
                 bound_args.push_back(bit->second);
             }
-            if (!bound_params.empty()) {
-                for (const AstNode* a : pending) {
-                    auto sit = slot_of_arg.find(a);
-                    if (sit == slot_of_arg.end()) continue;
-                    substituted_slots.emplace(
-                        a, substitute_resolved_type_with_params(*sit->second, bound_params, bound_args));
-                }
-                for (auto& [a, t] : substituted_slots) slot_of_arg[a] = &t;
-            }
-        }
-
-        for (size_t i : deferred) {
-            const AstNode* a = arg_nodes[i];
-            auto sit = slot_of_arg.find(a);
-            if (sit == slot_of_arg.end() || sit->second == nullptr) continue;  // only reached via is_slot_dependent
-            const ResolvedType& slot = *sit->second;
+            const ResolvedType slot = bound_params.empty()
+                                          ? *sit->second
+                                          : substitute_resolved_type_with_params(*sit->second, bound_params, bound_args);
+            TypedNode& typed = node.children[base + i];
             if (std::optional<TypedNode> adapter = try_type_callable_value_adapter(*a, slot)) {
-                node.children[base + i] = std::move(*adapter);
-                continue;
+                typed = std::move(*adapter);
+            } else {
+                std::map<const AstNode*, const ResolvedType*> hints{{a, &slot}};
+                typed = i < positional_count ? type_call_arg(*a, &hints) : type_expr_with_lambda_hint(*a, hints);
             }
-            std::map<const AstNode*, const ResolvedType*> hints{{a, &slot}};
-            node.children[base + i] =
-                i < positional_count ? type_call_arg(*a, &hints) : type_expr_with_lambda_hint(*a, hints);
+            // `compose(f, g)`: what this callable gives back may be what the next one takes.
+            if (fn.type_params.empty()) continue;
+            if (typed.type.has_value()) {
+                bind_type_params_from_arg(sit->second->id, *typed.type, bindings);
+            } else if (typed.kind == TypedNodeKind::Lambda && !typed.children.empty() && typed.children[0].type.has_value() &&
+                       !typed.children[0].type->is_none_marker && !typed.children[0].type->is_generator) {
+                collect_type_param_bindings(sit->second->id.args.back(), typed.children[0].type->id, bindings);
+            }
         }
 
         std::variant<BindingPlan, BindingError> result = bind_call_arguments(fn, pos_ast, kw_args, call_expr.span());
@@ -20310,8 +20333,12 @@ private:
         const bool intrinsic = a.kind() == "Name" && unary_intrinsic_names().count(id) != 0 &&
                                !lookup_local(id).has_value() && own_.variables.count(id) == 0 &&
                                own_.functions.count(id) == 0 && (id != "id" || !user_bound_name(id));
-        if (intrinsic ? slot.id.args.size() != 2 : !names_constructible_class(a)) return std::nullopt;
-        const std::string shown = intrinsic ? "the builtin '" + id + "'" : "the class";
+        const ResolvedFunction* generic = a.kind() == "Name" ? referenced_function(&a) : nullptr;
+        if (generic != nullptr && (generic->type_params.empty() || generic->is_generator || generic->returns_none)) generic = nullptr;
+        if (intrinsic ? slot.id.args.size() != 2 : generic == nullptr && !names_constructible_class(a)) return std::nullopt;
+        const std::string shown = intrinsic            ? "the builtin '" + id + "'"
+                                  : generic != nullptr ? "the generic function '" + id + "'"
+                                                       : "the class";
         const size_t arity = slot.id.args.size() - 1;
 
         std::vector<std::optional<ResolvedType>> params;

@@ -796,7 +796,8 @@ as CPython does (`[ys.append(y) for y in ys if len(ys) < 6]` visits the new item
 program may use it only where an `Iterable[T]` is accepted: passing it (or a local
 bound to it) to a `list[T]`/`set[T]`/`dict[K, V]`/`tuple`/`str`/`bytes` slot is a
 compile error ("a generator expression ... is not assignable"), as it would be for
-a real generator.
+a real generator. Being a list, one kept in a variable or parameter gives its items again when it is iterated twice, where
+CPython's is exhausted.
 
 ### 4a. Comprehensions consumed by a call
 
