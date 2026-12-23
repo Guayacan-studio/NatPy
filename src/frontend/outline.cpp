@@ -1482,6 +1482,9 @@ void walk_module_body(const AstNode& module_node, ModuleOutline& outline, Diagno
         } else if (kind == "AnnAssign") {
             maybe_extract_module_var(stmt, outline.variables);
         } else if (kind == "Assign") {
+            // `__all__` only lists what `import *`, which NatPy has not, would take.
+            const std::vector<AstValue>& targets = stmt.list("targets");
+            if (targets.size() == 1 && targets[0].is_node() && targets[0].as_node().string_field("id") == "__all__") continue;
             diagnostics.emplace_back(
                 Severity::Error, Stage::Outline,
                 "module-level variable must have a type annotation (`name: Type = ...`); "

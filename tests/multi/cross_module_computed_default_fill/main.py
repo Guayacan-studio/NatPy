@@ -23,4 +23,5 @@ def __main__() -> int:
     total += subscript(last=1)
     total += ternary(last=1)
     total += concatenation(last=1)
-    return total
+    print(total)
+    return 0

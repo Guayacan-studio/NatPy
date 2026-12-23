@@ -4824,9 +4824,13 @@ std::string emit_header(const ResolvedInterface& iface, const ModuleOutline& out
     // storage buffer and the definition stay after the classes. A `type[C]` variable's type names a class's
     // nested descriptor, and a generic instantiation (`Box[C]`) may carry a `requires` clause the still-incomplete
     // `C` cannot satisfy, so both are left to the later declaration.
+    const std::function<bool(const TypeId&)> names_user_class = [&](const TypeId& id) {
+        return (!id.module.empty() && id.module != "builtins") || std::any_of(id.args.begin(), id.args.end(), names_user_class);
+    };
     if (iface.dotted_name != "builtins") {
         for (const auto& [name, vtype] : iface.variables) {
-            if (constexpr_final_vars.count(name) != 0 || !vtype.id.args.empty()) continue;
+            const bool of_own_class = std::any_of(vtype.id.args.begin(), vtype.id.args.end(), names_user_class);
+            if (constexpr_final_vars.count(name) != 0 || of_own_class) continue;
             std::string t = cpp_storage_type(vtype, iface.dotted_name, &ctx);
             if (t.find("type_npy") != std::string::npos) continue;
             out << "extern " << ctx.export_api << t << "& " << cpp_safe_identifier(name) << ";\n";

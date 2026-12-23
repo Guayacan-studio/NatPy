@@ -1797,6 +1797,11 @@ private:
                                             ? cpp_storage_type(*params[i].variadic_element_type, own_.dotted_name, &ctx_)
                                             : "NatPy::rt::Ref<NatPy::rt::object>";
                     s += " = NatPy::rt::natpy_make_ref<" + render_imported_name("builtins", "dict") + "<NatPy::rt::Ref<" + render_imported_name("builtins", "str") + ">, " + val_t + ">>()";
+                } else if (params[i].kind == natpy::frontend::ParamKind::VarArg) {
+                    const std::string item = params[i].variadic_element_type.has_value()
+                                                 ? cpp_storage_type(*params[i].variadic_element_type, own_.dotted_name, &ctx_)
+                                                 : kObjectRefCppType;
+                    s += " = NatPy::rt::natpy_make_init<" + qualified_class_name(params[i].type.id, own_.dotted_name, &ctx_) + "<" + item + ">>()";
                 }
             }
         }

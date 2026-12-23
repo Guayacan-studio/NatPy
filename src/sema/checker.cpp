@@ -6210,6 +6210,10 @@ private:
         if (ci != nullptr && !is_static) {
             ResolvedType st;
             st.id = ci->id;
+            // `self` in `class Box[T]` is a `Box[T]`.
+            if (st.id.args.empty()) {
+                for (const ResolvedTypeParam& tp : ci->type_params) st.id.args.push_back(TypeId{"", tp.name, {}, /*is_type_param=*/true});
+            }
             st.category = ci->category;
             self_type_stack_.push_back(st);
             // Also a real scopes_ binding (not just self_type_stack_): the receiver is a local
@@ -14414,7 +14418,9 @@ private:
                 if (p.vararg_param_index.has_value() && *p.vararg_param_index < fn.params.size()) {
                     const std::optional<ResolvedType>& item = fn.params[*p.vararg_param_index].variadic_element_type;
                     for (size_t i = 0; item.has_value() && i < p.vararg_args.size(); ++i) {
-                        if (!p.vararg_is_spread[i]) expect_lambdas(*p.vararg_args[i], box_target(*item));
+                        if (p.vararg_is_spread[i]) continue;
+                        slot_of_arg[p.vararg_args[i]] = &*item;
+                        expect_lambdas(*p.vararg_args[i], box_target(*item));
                     }
                 }
             }
