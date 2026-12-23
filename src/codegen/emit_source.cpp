@@ -2788,8 +2788,9 @@ public:
         std::string cpp_name = cpp_method_name(rf.name, ci.is_value_type);
         // Must agree with emit_header.cpp's declaration-side renaming, or
         // the out-of-line definition below won't match any declared member.
-        if (generator_hides_base_method(ci, rf, ctx_)) cpp_name = generator_override_cpp_name(cpp_name);
-        cpp_name = covariant_cpp_name(cpp_name, covariant_slot(ci, rf, ctx_, own_.dotted_name).depth);
+        cpp_name = generator_hides_base_method(ci, rf, ctx_)
+                       ? generator_override_cpp_name(cpp_name)
+                       : covariant_cpp_name(cpp_name, covariant_slot(ci, rf, ctx_, own_.dotted_name).depth);
         cpp_name = dispatched_body_cpp_name(ci, rf, cpp_name, ctx_);
         std::string ret = render_return_type(rf, own_.dotted_name, &ctx_);
         if (rf.is_lru_cached) {
@@ -7163,7 +7164,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // expression is already statically an `Iterator[T]` (e.g. `for x
         // in cd.__iter__():` -- `cd.__iter__()` already returns a real
         // `NatPy::rt::Ref<Iterator[T]>`, see emit_header.cpp's
-        // generator_adapter_applicable). `Iterator[T]` does override
+        // emit_generator_adapter). `Iterator[T]` does override
         // `__iter__` to `return self` (builtins.py, compiled via
         // NatPy::rt::natpy_self_ref(this)/object.h), so calling `.__iter__()` on it
         // would work correctly too -- this is purely a performance
@@ -15292,27 +15293,6 @@ private:
                            render_bound_args(node, by_ast, &m->params, kwonly_call_struct_type(m, ci, "", &ci->id),
                                              &ci->id.module, ci) +
                            ")";
-                }
-                // Mirror the declaration-side rename -- but ONLY in the
-                // fallback case (generator_adapter_applicable false): when
-                // the adapter is applicable, emit_header.cpp synthesizes a
-                // real covariant override under the ORIGINAL name (see
-                // generator_hides_base_method's doc comment), so an
-                // ordinary call resolves correctly without any rename.
-                //
-                // Also only when `ci` (the receiver's static type) actually OWNS `m` itself
-                // (has_own_method), not merely inherits it unchanged: find_method_recursive
-                // walks up to whichever ancestor first declares `attr` and returns THAT
-                // ResolvedFunction regardless of which class owns it, so
-                // generator_hides_base_method(*ci, *m, ctx_) was reading `ci`'s OWN bases
-                // against the found method's name and finding a hit even when `ci` never
-                // redeclares/overrides the generator itself (e.g. `self.filter_dogs(...)`
-                // called from a subclass that doesn't override a base's generator method) --
-                // that produced a call to `<name>_generator_impl` on `ci`, a method emit_header.cpp
-                // never emits on `ci` because `ci` never actually hides the base method.
-                if (ci != nullptr && m != nullptr && has_own_method(*ci, attr) &&
-                    generator_hides_base_method(*ci, *m, ctx_) && !generator_adapter_applicable(*ci, *m, ctx_)) {
-                    cpp_name = generator_override_cpp_name(cpp_name);
                 }
                 // See the super().<item dunder>(slice) branch above (typed_ir.h's native_item_call).
                 if (node.annotations.native_item_call.has_value()) cpp_name = *node.annotations.native_item_call;

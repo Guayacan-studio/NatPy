@@ -699,35 +699,36 @@ namespace {
 // closely enough to answer the same question this file needs: sema's own ClassLookup-keyed
 // counterpart, used only by generator_view_forwardable below.
 const ResolvedFunction* find_method_in_chain(const ClassInterface& ci, const std::string& name,
-                                             const ClassLookup& lookup, std::set<std::string>& visited) {
+                                             const ClassLookup& lookup, std::set<std::string>& visited,
+                                             const ClassInterface*& owner) {
     if (!visited.insert(canonical_type_id(ci.id)).second) return nullptr;
     for (const ResolvedFunction& m : ci.methods) {
-        if (m.name == name) return &m;
+        if (m.name == name) {
+            owner = &ci;
+            return &m;
+        }
     }
     for (const ResolvedBase& b : ci.bases) {
         if (const ClassInterface* bci = lookup_class_or_builtin(lookup, b.id)) {
-            if (const ResolvedFunction* found = find_method_in_chain(*bci, name, lookup, visited)) return found;
+            if (const ResolvedFunction* found = find_method_in_chain(*bci, name, lookup, visited, owner)) return found;
         }
     }
     return nullptr;
 }
 
-// A generator-shaped method `m`, declared on `declaring_ci`, is the one generator shape a
-// variance view can forward: it must itself hide (override) some base's own same-named
-// method whose declared return resolves to the real `_Iterator[T]` interface (builtins.py) --
-// exactly the shape emit_header.cpp's generator_hides_base_method/generator_adapter_
-// applicable license their own real, Ref-returning virtual adapter override for (emit_
-// generator_adapter). A bare generator method with no such base has only the raw coroutine
-// (`NatPy::rt::GeneratorImpl<T>`) as its own virtual slot, which has no view-adapter form.
+// A generator method `m` declared on `declaring_ci` can be forwarded by a variance view when it overrides a method that
+// is no generator: it is then reached through the adapter that fills the base's slot (emit_header.cpp's
+// emit_generator_adapter). Any other has only the raw coroutine as its virtual slot, which has no view-adapter form.
 bool generator_view_forwardable(const ClassInterface& declaring_ci, const ResolvedFunction& m,
                                 const ClassLookup& lookup) {
     for (const ResolvedBase& b : declaring_ci.bases) {
         const ClassInterface* bci = lookup_class_or_builtin(lookup, b.id);
         if (bci == nullptr) continue;
         std::set<std::string> visited;
-        const ResolvedFunction* base_m = find_method_in_chain(*bci, m.name, lookup, visited);
+        const ClassInterface* owner = nullptr;
+        const ResolvedFunction* base_m = find_method_in_chain(*bci, m.name, lookup, visited, owner);
         if (base_m == nullptr) continue;
-        return base_m->return_type.id.module == "builtins" && base_m->return_type.id.name == "_Iterator";
+        if (!base_m->is_generator || generator_view_forwardable(*owner, *base_m, lookup)) return true;
     }
     return false;
 }

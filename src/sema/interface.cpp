@@ -713,7 +713,6 @@ void resolve_override_covariant_returns(const std::string& module_dotted_name,
         (void)cls_name;
         for (ResolvedFunction& m : ci.methods) {
             if (m.name == "__init__" || m.name == "__new__" || m.is_static || m.is_classmethod) continue;
-            if (m.is_generator) continue;  // handled by the separate generator-adapter mechanism
             if (!m.overloads.empty()) continue;  // @overload's own signatures are a separate concern
             std::map<std::string, TypeId> subst;
             const ResolvedFunction* base_m = override_find_base_method(ci, m, lookup, subst);
@@ -749,7 +748,24 @@ void resolve_override_covariant_returns(const std::string& module_dotted_name,
                                          m.span);
                 continue;
             }
-            if (!ci.type_params.empty() && want.args.empty()) {
+            // A generator's body is typed by its element type, so it can take the base's return type where a hidden slot
+            // cannot give it a narrower one (classes-inheritance.md §5c).
+            auto return_as_base = [&] {
+                m.return_type = base_return;
+                if (!m.is_generator || base_return.id.args.size() != 1) return;
+                ResolvedType item{TypeId{"", "T", {}, /*is_type_param=*/true}, TypeCategory::Reference};
+                item.is_type_param = true;
+                m.element_type = subst_override_resolved_type(item, {{"T", base_return.id.args[0]}}, lookup);
+            };
+            const bool slot_differs = want.args.empty() || want.module != have.module || want.name != have.name;
+            const bool has_keyword_only = std::any_of(m.params.begin(), m.params.end(), [](const ResolvedParam& p) {
+                return p.kind == natpy::frontend::ParamKind::KeywordOnly;
+            });
+            if (m.is_generator && slot_differs && (!ci.type_params.empty() || has_keyword_only)) {
+                return_as_base();
+                continue;
+            }
+            if (!ci.type_params.empty() && slot_differs && !want.is_type_param && !have.is_type_param) {
                 diagnostics.emplace_back(Severity::Error, Stage::Resolve,
                                          "'" + ci.name + "." + m.name + "' cannot narrow the return type '" +
                                              type_id_display(want, true) + "' of the method it overrides to '" +
@@ -801,7 +817,7 @@ void resolve_override_covariant_returns(const std::string& module_dotted_name,
                 }
             }
             if (!sound || !any_slot_differs) continue;
-            m.return_type = base_return;  // codegen and every downstream S5 check now agree with the base
+            return_as_base();  // codegen and every downstream S5 check now agree with the base
         }
     }
 }

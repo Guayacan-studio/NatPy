@@ -1505,7 +1505,7 @@ private:
     // where they were promised None. The lowering through the base's slot covers what a covariant return does.
     void check_override_none_return(const ClassInterface& ci, const ResolvedFunction& m, const ClassInterface* base_owner,
                                     const ResolvedFunction& base_m, const std::string& owner_name) {
-        if (m.returns_none == base_m.returns_none || m.is_generator || base_m.is_generator || m.is_overload ||
+        if (m.returns_none == base_m.returns_none || base_m.is_generator || m.is_overload ||
             base_m.is_overload || !m.overloads.empty() || !base_m.overloads.empty()) {
             return;
         }
@@ -1893,47 +1893,19 @@ private:
         return nullptr;
     }
 
-    // True iff `m` (a generator-shaped method, `is_generator`) overrides a
-    // base method of `ci` whose declared return type this compiler
-    // recognizes as the well-known `Iterator[T]` shape (module `builtins`,
-    // name `Iterator`, natpy_stdlib/builtins.py). Mirrors
-    // emit_header.cpp's generator_adapter_applicable exactly (same
-    // module+name identity check, AGENTS.md's "identity, not spelling"
-    // rule) -- duplicated here (checker.cpp cannot depend on codegen/) so
-    // this call's *type* agrees with what codegen actually emits: when
-    // true, emit_header.cpp synthesizes a real covariant override that
-    // returns `Ref<Iterator<T>>` (via natpy_stdlib/builtins.py's
-    // `Generator[T]` wrapper) under the method's original name, instead of
-    // the bare `GeneratorImpl<T>` coroutine handle every other
-    // generator-shaped call types as -- type_of_bound_call below must NOT
-    // mark such a call's type ResolvedType::is_generator, or codegen's
-    // for-loop lowering (emit_source.cpp) would wrongly pick the raw
-    // range-based-for fast path over a value that is actually a
-    // `Ref<Iterator<T>>`, not a `GeneratorImpl<T>`.
-    //
-    // `ci` is the CALL RECEIVER's static type, which is not necessarily the
-    // class that actually declares `m` -- a subclass that inherits `m`
-    // unmodified has no base of its OWN worth checking here (its bases have
-    // nothing to do with whatever `m`'s real declaring class overrides), so
-    // this must evaluate the hiding relationship against `m`'s real owner
-    // (find_declaring_class) rather than against `ci` directly: otherwise
-    // any subclass of a generator method's declaring class, with ANY base
-    // of its own at all, spuriously "hides an Iterator[T]" as long as that
-    // unrelated base happens to declare a same-named method (near-always
-    // true for an inherited, non-overriding call, since the very class that
-    // declares `m` is itself always found again by the same by-name lookup).
+    // Whether a call of the generator method `m` on a `ci` gives the iterator `m` declares and not a bare coroutine: `m`
+    // overrides a method that is no generator, so it is reached through the adapter that fills the base's slot
+    // (emit_header.cpp's generator_hides_base_method, whose answer this must be). Decided for the class that declares
+    // `m`: the bases of a subclass that inherits it say nothing about it.
     bool generator_adapts_to_interface(const ClassInterface& ci, const ResolvedFunction& m) {
-        if (!m.is_generator) return false;
+        if (!m.is_generator || m.is_static || m.is_classmethod) return false;
         const ClassInterface* owner = find_declaring_class(ci, m.name);
-        const ClassInterface& decl_ci = owner != nullptr ? *owner : ci;
-        for (const ResolvedBase& b : decl_ci.bases) {
+        for (const ResolvedBase& b : (owner != nullptr ? *owner : ci).bases) {
             const ClassInterface* bci = find_class_interface(b.id);
-            if (bci == nullptr) continue;
-            const ResolvedFunction* base_m = find_method_in_class_or_bases(*bci, m.name);
-            if (base_m == nullptr) continue;
-            // A generator over generators overrides a slot of its own type (generator_hides_base_method).
-            if (base_m->is_generator && !generator_adapts_to_interface(*bci, *base_m)) return false;
-            return base_m->return_type.id.module == "builtins" && base_m->return_type.id.name == "_Iterator";
+            const ClassInterface* base_owner = bci != nullptr ? find_declaring_class(*bci, m.name) : nullptr;
+            if (base_owner == nullptr) continue;
+            const ResolvedFunction* base_m = find_method_in_class_or_bases(*base_owner, m.name);
+            if (!base_m->is_generator || generator_adapts_to_interface(*base_owner, *base_m)) return true;
         }
         return false;
     }
@@ -16529,15 +16501,7 @@ private:
         type_and_bind_args(fn, expr, node, pos_ast, kw_args, has_receiver, receiver_ci, receiver_id);
         check_enum_kind_bounds_at_call(fn, node);
         check_sort_orderable_at_call(fn, node, has_receiver, receiver_id);
-        // A generator-shaped method that overrides an `Iterator[T]`-shaped
-        // base method (generator_adapts_to_interface above) is NOT typed as
-        // a bare generator call: codegen (emit_header.cpp's
-        // generator_adapter_applicable) emits a real covariant override
-        // under this method's own name that returns `Ref<Iterator<T>>`
-        // (natpy_stdlib/builtins.py's `Generator[T]` wrapping the
-        // coroutine), so this call's type must be that ordinary
-        // `fn.return_type` too, exactly like any non-generator method call
-        // -- falls through to the same handling every other call gets.
+        // A generator method reached through its base's slot returns the iterator it declares, like any other method.
         bool types_as_generator =
             fn.is_generator && !(receiver_ci != nullptr && generator_adapts_to_interface(*receiver_ci, fn));
         if (types_as_generator) {

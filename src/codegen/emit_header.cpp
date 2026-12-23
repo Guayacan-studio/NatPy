@@ -419,7 +419,7 @@ const ResolvedFunction* find_base_method(const ClassInterface& ci, const std::st
 }  // namespace
 
 bool generator_hides_base_method(const ClassInterface& ci, const ResolvedFunction& m, const AnnotationContext& ctx) {
-    if (!m.is_generator) return false;
+    if (!m.is_generator || m.is_static || m.is_classmethod) return false;
     // A generator over generators overrides a slot of its own C++ type; any other declaration up the chain gives
     // the slot an interface type.
     std::vector<const ClassInterface*> pending{&ci};
@@ -438,18 +438,15 @@ bool generator_hides_base_method(const ClassInterface& ci, const ResolvedFunctio
     return false;
 }
 
-bool generator_adapter_applicable(const ClassInterface& ci, const ResolvedFunction& m, const AnnotationContext& ctx) {
-    if (!generator_hides_base_method(ci, m, ctx)) return false;
-    const ResolvedFunction* base_m = find_base_method(ci, m.name, ctx);
-    if (base_m == nullptr) return false;
-    // The only shape a NatPy::rt::GeneratorImpl<T> coroutine can be adapted to: the
-    // well-known `Iterator[T]` interface (natpy_stdlib/builtins.py),
-    // recognized by identity (module + name), not merely by spelling
-    // (AGENTS.md's "identity, not spelling" rule) -- a base method
-    // returning some unrelated user class that merely happens to be named
-    // `Iterator` would fail this module check.
-    return base_m->return_type.id.module == "builtins" && base_m->return_type.id.name == "_Iterator";
+namespace {
+// What the vtable slot of `m`, declared by `owner`, returns: the iterator its adapter gives for a generator over a
+// method that is none, the coroutine or the declared type for any other.
+std::string slot_return_type(const ClassInterface& owner, const ResolvedFunction& m, const std::string& current_module,
+                             const AnnotationContext& ctx) {
+    if (!generator_hides_base_method(owner, m, ctx)) return render_return_type(m, current_module, &ctx);
+    return cpp_storage_type(m.return_type, current_module, &ctx);
 }
+}  // namespace
 
 std::string generator_override_cpp_name(const std::string& cpp_name) { return cpp_name + "_generator_impl"; }
 
@@ -498,7 +495,8 @@ CovariantSlot covariant_slot(const ClassInterface& owner, const ResolvedFunction
                               const std::string& current_module, int budget) {
     CovariantSlot slot;
     if (budget == 0) return slot;
-    if (!owner.type_params.empty() || owner.is_value_type || m.is_static || m.is_classmethod || m.is_generator ||
+    if (!owner.type_params.empty() || owner.is_value_type || m.is_static || m.is_classmethod ||
+        (m.is_generator && !generator_hides_base_method(owner, m, ctx)) ||
         !m.type_params.empty() || !m.overloads.empty() || m.is_overload || m.is_lru_cached ||
         (m.name.rfind("__", 0) == 0 && !is_property_getter(m)) || has_keyword_only_params(m.params)) {
         return slot;
@@ -513,7 +511,8 @@ CovariantSlot covariant_slot(const ClassInterface& owner, const ResolvedFunction
         ResolvedFunction substituted;
         const ResolvedFunction* bm = declared;
         if (!base_owner->type_params.empty()) {
-            if (!declared->overloads.empty() || !declared->type_params.empty() || declared->is_generator) return slot;
+            if (!declared->overloads.empty() || !declared->type_params.empty()) return slot;
+            if (declared->is_generator && !generator_hides_base_method(*base_owner, *declared, ctx)) return slot;
             std::vector<ResolvedTypeParam> tps;
             std::vector<TypeId> args;
             ClassInterface via;
@@ -534,8 +533,10 @@ CovariantSlot covariant_slot(const ClassInterface& owner, const ResolvedFunction
         }
         CovariantSlot base_slot = covariant_slot(*base_owner, *declared, ctx, current_module, budget - 1);
         slot.base_depth = base_slot.depth;
-        slot.base_return = render_return_type(*bm, current_module, &ctx);
-        slot.depth = base_slot.depth + (slot.base_return != render_return_type(m, current_module, &ctx) ? 1 : 0);
+        slot.base_return = generator_hides_base_method(*base_owner, *declared, ctx)
+                               ? cpp_storage_type(bm->return_type, current_module, &ctx)
+                               : render_return_type(*bm, current_module, &ctx);
+        slot.depth = base_slot.depth + (slot.base_return != slot_return_type(owner, m, current_module, ctx) ? 1 : 0);
         return slot;
     }
     return slot;
@@ -1665,35 +1666,28 @@ std::string inherited_kwonly_struct_alias(const ClassInterface& ci, const Resolv
 }
 }  // namespace
 
-// A genuine, covariant override under the original name: a fully inline
-// (compiler-synthesized, no Python source) method that wraps the
-// just-declared coroutine method's result in natpy_stdlib/builtins.py's
-// `Generator[T]` (a real `Iterator[T]`), so ordinary virtual dispatch
-// through an Iterable[T]/Iterator[T]-typed reference to this class now
-// genuinely reaches the generator -- real Liskov substitution, not just a
-// same-concrete-type special case. Shared by both the non-generic and
-// generic (class-template) method-emission paths below, since a class
-// template's generator methods need the identical adapter shape. Built
-// directly from the element type (not the base's own generic-`T`
-// ResolvedFunction::return_type, which would still name the unsubstituted
-// class type parameter) since generator_adapter_applicable already
-// confirmed the base method's return type resolves to exactly the
-// `Iterator[T]` shape.
+// The virtual method a generator is reached through when the method it overrides is none: a fully inline one that wraps
+// the coroutine just declared in natpy_stdlib/builtins.py's `Generator[T]` and returns it as what `m` declares, an
+// `Iterator[T]` or an `Iterable[T]`. It fills the base's slot, or the hidden one of a narrowed return (covariant_slot).
 void emit_generator_adapter(std::ostream& out, const ClassInterface& ci, const ResolvedFunction& m,
                              const std::string& original_cpp_name, const std::string& generator_cpp_name,
-                             const std::string& current_module, const AnnotationContext& ctx) {
+                             const std::string& current_module, const AnnotationContext& ctx, bool fills_base_slot = true) {
     ResolvedType elem = m.element_type.value_or(ResolvedType{TypeId{"", "object", {}}, TypeCategory::Reference});
     std::string elem_cpp_type = cpp_storage_type(elem, current_module, &ctx);
-    std::string iterator_type = qualified_generic_class_name("_Iterator", ctx) + "<" + elem_cpp_type + ">";
     std::string generator_type = qualified_generic_class_name("_Generator", ctx) + "<" + elem_cpp_type + ">";
+    const std::string bundle =
+        has_keyword_only_params(m.params)
+            ? kwonly_struct_usage_name(m.name, m.type_params, m.params, !ci.type_params.empty())
+            : "";
     std::string call_args;
-    for (size_t i = 0; i < m.params.size(); ++i) {
-        if (i != 0) call_args += ", ";
-        call_args += cpp_safe_identifier(m.params[i].name);
+    for (const ResolvedParam& p : m.params) {
+        if (!bundle.empty() && p.kind == natpy::frontend::ParamKind::KeywordOnly) continue;
+        call_args += (call_args.empty() ? "" : ", ") + cpp_safe_identifier(p.name);
     }
-    out << "    virtual NatPy::rt::Ref<" << iterator_type << "> " << original_cpp_name << "("
-        << render_params(m.params, current_module, true, &ctx) << ")"
-        << (base_slot_emits_noexcept(ci, m, ctx) ? " noexcept" : "") << " override {\n"
+    if (!bundle.empty()) call_args += (call_args.empty() ? "" : ", ") + kwonly_arg_name();
+    out << "    virtual " << cpp_storage_type(m.return_type, current_module, &ctx) << " " << original_cpp_name << "("
+        << render_params(m.params, current_module, true, &ctx, bundle) << ")"
+        << (base_slot_emits_noexcept(ci, m, ctx) ? " noexcept" : "") << (fills_base_slot ? " override" : "") << " {\n"
         << "        return NatPy::rt::natpy_make_ref<" << generator_type << ">(" << generator_cpp_name << "(" << call_args
         << "));\n"
         << "    }\n";
@@ -4014,7 +4008,7 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
             std::string member_prefix =
                 is_static_like ? "static " : (method_is_generic || ci.is_final || final_root ? "" : "virtual ");
             if (defer_member_template(out, typed, ci, m, ctx, member_prefix, generic_overrides)) {
-                if (!method_is_generic && !is_static_like && generator_adapter_applicable(ci, m, ctx)) {
+                if (!method_is_generic && generator_hides_base_method(ci, m, ctx)) {
                     emit_generator_adapter(out, ci, m, cpp_method_name(m.name, /*is_value_type=*/false),
                                             generator_override_cpp_name(cpp_method_name(m.name, /*is_value_type=*/false)),
                                             current_module, ctx);
@@ -4037,7 +4031,7 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
                 // class adds no vtable slot of its own.
                 std::string prefix = is_static_like ? "static " : (method_is_generic || ci.is_final || final_root ? "" : "virtual ");
                 out << "    " << prefix << def;
-                if (!method_is_generic && !is_static_like && generator_adapter_applicable(ci, m, ctx)) {
+                if (!method_is_generic && generator_hides_base_method(ci, m, ctx)) {
                     emit_generator_adapter(out, ci, m, cpp_method_name(m.name, /*is_value_type=*/false),
                                             generator_override_cpp_name(cpp_method_name(m.name, /*is_value_type=*/false)),
                                             current_module, ctx);
@@ -4058,12 +4052,11 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
         // distinct, non-virtual C++ name instead of colliding with the
         // inherited vtable slot.
         bool hides_via_generator = generator_hides_base_method(ci, m, ctx);
-        bool has_adapter = hides_via_generator && !is_static_like && generator_adapter_applicable(ci, m, ctx);
         std::string original_cpp_name = cpp_name;
         if (hides_via_generator) cpp_name = generator_override_cpp_name(cpp_name);
         CovariantSlot covariant = covariant_slot(ci, m, ctx, current_module);
         if (covariant.depth > 0) {
-            cpp_name = covariant_cpp_name(cpp_name, covariant.depth);
+            if (!hides_via_generator) cpp_name = covariant_cpp_name(cpp_name, covariant.depth);
             overrides = covariant.depth == covariant.base_depth;
         }
         // A final class adds no vtable slot of its own: a method matching a base virtual still overrides it.
@@ -4083,6 +4076,11 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
             out << "    " << api << render_return_type(m, current_module, &ctx) << " " << cpp_name << "__natpy_lru_impl("
                 << render_params(m.params, current_module, /*with_defaults=*/false, &ctx) << ")"
                 << (emits_noexcept(m) ? " noexcept" : "") << ";\n";
+        }
+        if (hides_via_generator) {
+            cpp_name = covariant_cpp_name(original_cpp_name, covariant.depth);
+            emit_generator_adapter(out, ci, m, cpp_name, generator_override_cpp_name(original_cpp_name), current_module, ctx,
+                                   covariant.depth == covariant.base_depth);
         }
         if (covariant.depth > covariant.base_depth) {
             std::string call_args;
@@ -4128,7 +4126,6 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
                 out << fwd_body;
             }
         }
-        if (has_adapter) emit_generator_adapter(out, ci, m, original_cpp_name, cpp_name, current_module, ctx);
         if (!is_static_like && !hides_via_generator && override_param_widening_applicable(m)) {
             emit_override_param_widening_forwarder(out, ci, m, original_cpp_name, current_module, ctx);
         }
@@ -4176,8 +4173,8 @@ namespace {
 // A keyword-only or `*args` parameter is forwarded too (emit_variance_view rebuilds the F-side
 // kwonly struct / var-tuple below); only `**kwargs` has no view-forwarding shape (its per-item
 // conversion would need a dict-keyed rebuild this compiler doesn't generate for a view). A
-// generator-shaped method is forwardable only through its own real, Ref-returning `_Iterator`
-// adapter override (generator_adapter_applicable) -- the raw coroutine slot (`NatPy::rt::
+// generator-shaped method is forwardable only through its own real, Ref-returning
+// adapter override (emit_generator_adapter) -- the raw coroutine slot (`NatPy::rt::
 // GeneratorImpl<T>`) has no view-adapter form. A `@final` method, or one with its own bracketed
 // type parameters, is never forwarded either -- natpy::sema::is_virtual_for_variance (variance.h)
 // is the single shared predicate: neither shape is a real C++ vtable slot a view could override
@@ -4194,7 +4191,7 @@ bool view_forwardable_method(const ClassInterface& declaring_ci, const ResolvedF
     if (m.name == "__init__" || m.name == "__del__") return false;
     if (m.is_static || m.is_classmethod) return false;
     if (!natpy::sema::is_virtual_for_variance(m)) return false;
-    if (m.is_generator) return generator_adapter_applicable(declaring_ci, m, ctx);
+    if (m.is_generator) return generator_hides_base_method(declaring_ci, m, ctx);
     for (const ResolvedParam& p : m.params) {
         if (p.kind == natpy::frontend::ParamKind::KwArg) return false;
     }
@@ -4394,20 +4391,9 @@ void emit_variance_view(std::ostringstream& out, const ClassInterface& ci, const
                                        ? ("typename " + ci.name + "<" + join(f_names) + ">::" + kwonly_struct_name(m.name))
                                        : "";
 
-        // A generator method is forwardable only via its own `_Iterator`-returning adapter
-        // override (view_forwardable_method requires generator_adapter_applicable) -- that
-        // adapter's declared return, not the raw `NatPy::rt::GeneratorImpl<T>` coroutine
-        // return `render_return_type` would otherwise give a plain (non-generator) method, is
-        // what this override's own signature and inner call actually need.
-        std::string t_ret_type;
-        if (m.is_generator) {
-            ResolvedType t_elem =
-                t_sig.element_type.value_or(ResolvedType{TypeId{"", "object", {}}, TypeCategory::Reference});
-            t_ret_type = "NatPy::rt::Ref<" + qualified_generic_class_name("_Iterator", ctx) + "<" +
-                         cpp_storage_type(t_elem, current_module, &ctx) + ">>";
-        } else {
-            t_ret_type = render_return_type(t_sig, current_module, &ctx);
-        }
+        // A generator method is forwarded through its adapter, which returns what the method declares.
+        const std::string t_ret_type = m.is_generator ? cpp_storage_type(t_sig.return_type, current_module, &ctx)
+                                                      : render_return_type(t_sig, current_module, &ctx);
 
         out << "    " << t_ret_type << " " << cpp_name << "("
             << render_params(t_sig.params, current_module, /*with_defaults=*/false, &ctx, t_kw_struct)
