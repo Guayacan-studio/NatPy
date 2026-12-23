@@ -1115,6 +1115,10 @@ std::string render_default_value_expr(const ResolvedParam& p, const std::string&
         if (d == nullptr || p.type.is_type_param) {
             return cpp_param_type(p.type, current_module, ctx) + "{}";
         }
+        // A type argument may have made a value of it (`T | None` of a `Box[int]`).
+        if (p.type.nullable && cpp_storage_type(p.type, current_module, ctx).starts_with("std::optional<")) {
+            return "std::nullopt";
+        }
         switch (p.passing) {
             case ParamPassing::NullableRef:
                 return "nullptr";

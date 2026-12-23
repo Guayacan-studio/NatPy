@@ -1133,6 +1133,8 @@ void check_class_body_assignments(const ClassDecl& cls, const ClassInterface& ci
         const std::string kind = m.value != nullptr ? m.value->kind() : "";
         const bool names_function = kind == "Name" || kind == "Attribute" || kind == "Lambda";
         if (m.name.rfind("__", 0) == 0 && !names_function) continue;
+        // Another starting value for a field of a base (classes-inheritance.md §4c).
+        if (std::any_of(ci.fields.begin(), ci.fields.end(), [&](const ResolvedField& f) { return f.name == m.name; })) continue;
         diagnostics.emplace_back(Severity::Error, Stage::Resolve,
                                  "'" + m.name + "' in the body of class '" + cls.name +
                                      "' is not supported: only a method defined above it in the class can be given "

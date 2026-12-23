@@ -345,7 +345,9 @@ TypeId substitute_type_id_for_explicit_generic_call(const TypeId& id, const std:
         for (size_t i = 0; i < type_params.size() && i < concrete_args.size(); ++i) {
             if (type_params[i].name == id.name) {
                 changed = true;
-                return concrete_args[i];
+                out = concrete_args[i];
+                out.nullable = out.nullable || id.nullable;
+                return out;
             }
         }
     }
@@ -358,7 +360,10 @@ ResolvedType substitute_resolved_type_for_explicit_generic_call(const ResolvedTy
                                                                   const AnnotationContext& ctx) {
     if (raw.is_type_param) {
         for (size_t i = 0; i < type_params.size() && i < concrete_args.size(); ++i) {
-            if (type_params[i].name == raw.id.name) return classify_nested_type_id(concrete_args[i], ctx);
+            if (type_params[i].name != raw.id.name) continue;
+            ResolvedType out = classify_nested_type_id(concrete_args[i], ctx);
+            if (raw.nullable) out.set_nullable(true);
+            return out;
         }
         return raw;
     }
@@ -5097,7 +5102,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             if (target_typed.annotations.discarded_target) return;
             std::string name = target_ast.string_field("id").value_or("");
             std::optional<ResolvedType> t = target_typed.type;
-            if (t.has_value() && (t->is_type_param || type_id_mentions_type_param(t->id))) t.reset();
+            if (t.has_value() && mentions_inactive_type_param(t->id)) t.reset();
             if (!fresh_names) {
                 declare_or_assign_name(out, indent, name, t, t, false, value_text);
                 return;
@@ -8583,6 +8588,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             if (const ResolvedFunction* fn = find_free_function_for_value(id, call_prefix)) {
                 return emit_function_value_adapter(*fn, call_prefix, false, node.annotations.function_value_arity);
             }
+        }
+        if (node.type.has_value() && node.type->id.name == "Callable") {
+            if (std::optional<std::string> function = stored_function(node)) return *function;
         }
         // A local held as deferred storage (Scope::deferred) reads through its unwrap.
         std::string text = local_value_text(id);
@@ -12123,6 +12131,9 @@ private:
                     args += omitted->should_hoist_default
                                 ? std::string("nullptr")
                                 : render_default_value_expr(*omitted, own_.dotted_name, &ctx_, default_owner_module);
+                } else if (node.annotations.constructs_class && def != nullptr && is_none_literal(*def) &&
+                           omitted->type.nullable) {
+                    args += "NatPy::rt::natpy_none";
                 } else {
                     args += "{}";
                 }
@@ -12825,7 +12836,25 @@ private:
                                                       &imp.module) +
                                    ")";
                         }
-                        return std::nullopt;
+                    }
+                    if (!has_recv && attr_base != nullptr) {
+                        // `Class.m(...)` of a static or class method with type parameters of its own.
+                        const TypeId cid = node.annotations.static_call_class.has_value() ? *node.annotations.static_call_class
+                                                                                          : class_id_for_name(attr_base->string_field("id").value_or(""));
+                        const ClassInterface* owner = cid.name.empty() ? nullptr : find_class_interface(cid, ctx_);
+                        const ResolvedFunction* method = owner != nullptr ? find_method_recursive(*owner, attr, ctx_) : nullptr;
+                        if (method == nullptr || !(method->is_static || method->is_classmethod) ||
+                            method->type_params.size() != concrete_ids.size()) {
+                            return std::nullopt;
+                        }
+                        const std::vector<ResolvedParam> subst_params =
+                            substitute_params_for_explicit_generic_call(method->params, method->type_params, concrete_ids, ctx_);
+                        return render_class_name(cid) + render_generic_args(cid, own_.dotted_name, &ctx_) + "::" +
+                               (type_id_mentions_type_param(cid) ? "template " : "") + cpp_method_name(attr, owner->is_value_type) + "<" +
+                               render_tmpl_args(&method->params, method->type_params) + ">(" +
+                               render_bound_args(node, by_ast, &subst_params, kwonly_call_struct_type(method, owner, "", &cid),
+                                                 &owner->id.module, owner) +
+                               ")";
                     }
                     const std::optional<ResolvedType>& recv_type =
                         !node.children.empty() ? node.children[0].type : std::nullopt;

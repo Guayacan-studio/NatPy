@@ -1496,6 +1496,32 @@ private:
         }
     }
 
+    // The class a static or class method `m` of the generic class `ci` is called on when the call names no type arguments:
+    // every instance has the same one, unless its signature mentions a type parameter of the class.
+    std::optional<TypeId> any_instance_of(const ClassInterface& ci, const ResolvedFunction& m, const AstNode& call) {
+        const std::function<bool(const TypeId&)> mentions = [&](const TypeId& id) {
+            const bool own = id.is_type_param &&
+                             std::any_of(ci.type_params.begin(), ci.type_params.end(),
+                                         [&](const ResolvedTypeParam& tp) { return tp.name == id.name; }) &&
+                             std::none_of(m.type_params.begin(), m.type_params.end(),
+                                          [&](const ResolvedTypeParam& tp) { return tp.name == id.name; });
+            return own || std::any_of(id.args.begin(), id.args.end(), mentions);
+        };
+        if ((!m.returns_none && mentions(m.return_type.id)) ||
+            std::any_of(m.params.begin(), m.params.end(), [&](const ResolvedParam& p) { return mentions(p.type.id); })) {
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "'" + ci.name + "." + m.name + "' depends on the type parameters of '" + ci.name +
+                                          "': name them in the call ('" + ci.name + "[...]." + m.name + "(...)')",
+                                      call.span());
+            return std::nullopt;
+        }
+        TypeId id{ci.id.module, ci.name, {}};
+        for (const ResolvedTypeParam& tp : ci.type_params) {
+            id.args.push_back(tp.bound.has_value() ? tp.bound->id : TypeId{"", "object", {}});
+        }
+        return id;
+    }
+
     // The class among `ci` and its bases whose own `methods` hold `m` (by address, an overload arm's
     // implementation entry included), or null.
     const ClassInterface* declaring_class_of(const ClassInterface& ci, const ResolvedFunction* m) {
@@ -7031,6 +7057,9 @@ private:
         return slot;
     }
 
+    // The value of the assignment whose target is being typed: an overloaded `__setitem__` is picked by it too.
+    const TypedNode* stored_value_ = nullptr;
+
     void check_assign(const AstNode& stmt, TypedNode& node) {
         node.kind = TypedNodeKind::Assign;
         const AstNode* value = stmt.child("value");
@@ -7048,7 +7077,9 @@ private:
         for (const AstValue& tv : stmt.list("targets")) {
             if (!tv.is_node()) continue;
             const AstNode& target = tv.as_node();
+            stored_value_ = value_node.has_value() ? &*value_node : nullptr;
             TypedNode target_node = type_expr(target, /*is_store=*/true);
+            stored_value_ = nullptr;
             if (target.kind() == "Tuple" || target.kind() == "List") {
                 if (value_node.has_value() && stmt.list("targets").size() == 1) {
                     place_unpacked_display(target, target_node, *value_node);
@@ -9011,6 +9042,58 @@ private:
         return env;
     }
 
+    // The facts in force on every iteration of `loop`, which rebinds `assigned`: a local that is not None on entry stays so
+    // when everything the loop binds to it is plainly not None (`total += n`, `last = 0`).
+    NarrowFacts loop_entry_facts(const AstNode& loop, const std::set<std::string>& assigned) {
+        NarrowFacts kept;
+        for (const std::string& key : assigned) {
+            auto fact = narrow_env_.find(key);
+            const std::optional<ResolvedType> declared = lookup_local(key);
+            if (fact == narrow_env_.end() || !declared.has_value() || !declared->nullable ||
+                !(without_none(*declared).id == fact->second.id) || may_bind_none(loop, key)) {
+                continue;
+            }
+            kept.insert(*fact);
+        }
+        return overlay_facts(without_keys(std::move(narrow_env_), assigned), kept);
+    }
+
+    // Whether something in `node` binds the local `name` to what may be None.
+    static bool may_bind_none(const AstNode& node, const std::string& name) {
+        const std::string& k = node.kind();
+        if (k == "Lambda" || k == "FunctionDef" || k == "AsyncFunctionDef") return false;
+        auto is_name = [&](const AstNode* n) { return n != nullptr && n->kind() == "Name" && get_id(*n) == name; };
+        auto never_none = [](const AstNode* value) {
+            static const std::set<std::string> kNeverNone = {"BinOp", "Compare", "List", "Dict", "Set", "Tuple",
+                                                             "ListComp", "SetComp", "DictComp", "JoinedStr"};
+            return value != nullptr && (kNeverNone.count(value->kind()) != 0 ||
+                                        (value->kind() == "Constant" && !is_none_literal(*value)));
+        };
+        if (k == "AugAssign" && is_name(node.child("target"))) return false;
+        if (k == "NamedExpr" && is_name(node.child("target")) && !never_none(node.child("value"))) return true;
+        const std::vector<AstValue>& targets = node.list("targets");
+        const bool simple = k == "Assign" && std::all_of(targets.begin(), targets.end(), [&](const AstValue& t) {
+            return t.is_node() && (is_name(&t.as_node()) || t.as_node().kind() == "Name");
+        });
+        if (simple) {
+            const bool binds = std::any_of(targets.begin(), targets.end(), [&](const AstValue& t) { return is_name(&t.as_node()); });
+            if (binds) return !never_none(node.child("value"));
+        }
+        if (k == "Name") {
+            const AstNode* ctx = node.child("ctx");
+            return ctx != nullptr && ctx->kind() != "Load" && get_id(node) == name;
+        }
+        for (const auto& [field, value] : node.fields()) {
+            if (k == "NamedExpr" && field == "target") continue;
+            if (value.is_node() && may_bind_none(value.as_node(), name)) return true;
+            if (!value.is_list()) continue;
+            for (const AstValue& v : value.as_list()) {
+                if (v.is_node() && may_bind_none(v.as_node(), name)) return true;
+            }
+        }
+        return false;
+    }
+
     // The facts a nested def/lambda body starts from: a closure captures by value (control-flow.md
     // §2), so a plain local narrowed where the closure is created stays narrowed inside it --
     // unless the closure's own parameter or local of the same name shadows it. Attribute chains are
@@ -9418,7 +9501,7 @@ private:
         collect_assigned_keys(stmt.list("body"), assigned);
         const AstNode* test = stmt.child("test");
         if (test != nullptr) collect_walrus_keys(*test, assigned);
-        narrow_env_ = without_keys(std::move(narrow_env_), assigned);
+        narrow_env_ = loop_entry_facts(stmt, assigned);
         ++narrow_effects_;  // the test runs again after the body
         CondFacts facts;
         const uint64_t since = narrow_effects_;
@@ -10228,7 +10311,7 @@ private:
         std::set<std::string> assigned;
         collect_assigned_keys(stmt.list("body"), assigned);
         if (target != nullptr) collect_target_keys(*target, assigned);
-        narrow_env_ = without_keys(std::move(narrow_env_), assigned);
+        narrow_env_ = loop_entry_facts(stmt, assigned);
         const NarrowFacts head = narrow_env_;
         if (target != nullptr) {
             std::optional<ResolvedType> item_type =
@@ -13507,6 +13590,21 @@ private:
                     }
                 }
             }
+            // A function's name next to a `Callable` value is compared as one.
+            if (i + 1 < node.children.size()) {
+                for (auto [name, other] : {std::pair<size_t, size_t>{i, i + 1}, std::pair<size_t, size_t>{i + 1, i}}) {
+                    TypedNode& function = node.children[name];
+                    const std::optional<ResolvedType>& value = node.children[other].type;
+                    const ResolvedFunction* fn = !function.type.has_value() && value.has_value() && is_callable_type(*value)
+                                                     ? referenced_function(function.ast)
+                                                     : nullptr;
+                    const std::optional<ResolvedType> type = fn != nullptr ? function_value_type(*fn) : std::nullopt;
+                    if (!type.has_value()) continue;
+                    function.type = type;
+                    function.annotations.conversions.set(ConversionKind::ExactCast, *type);
+                    (name == i ? cur : rt) = type;
+                }
+            }
             // An empty `[]`/`{}` compared for equality has no element evidence of its own: it takes the
             // other operand's container type, as it would flowing into a slot of that type.
             if ((opkind == "Eq" || opkind == "NotEq") && i + 1 < node.children.size()) {
@@ -16566,11 +16664,28 @@ private:
     // The signature of what `target` (the first argument of `partial`) names: a module function, a class
     // (its constructor), a bound method, or any `Callable`-typed value. nullopt when it names none of these.
     // `hoist` is set to what of the target `partial` must evaluate once (PartialHoist).
+    // What a local callable takes: a nested `def`'s own parameters, any other `Callable`'s by position.
+    std::optional<ResolvedFunction> local_callable_signature(const std::string& name, const ResolvedType& type) {
+        std::optional<ResolvedFunction> out = callable_value_signature(type);
+        const LocalDefSig* sig = nullptr;
+        for (size_t i = scopes_.size(); i-- > 0 && sig == nullptr;) {
+            if (auto it = local_defs_[i].find(name); it != local_defs_[i].end()) sig = &it->second;
+            if (scopes_[i].count(name) != 0) break;
+        }
+        if (!out.has_value() || sig == nullptr || sig->rebound || sig->params.size() != out->params.size()) return out;
+        for (size_t i = 0; i < sig->params.size(); ++i) {
+            out->params[i].name = sig->params[i].name;
+            out->params[i].has_default = sig->params[i].has_default;
+            if (!sig->params[i].positional) out->params[i].kind = natpy::frontend::ParamKind::KeywordOnly;
+        }
+        return out;
+    }
+
     std::optional<ResolvedFunction> partial_target_signature(const AstNode& target, PartialHoist& hoist) {
         hoist = PartialHoist::Nothing;
         if (target.kind() == "Name") {
             const std::string id = get_id(target);
-            if (std::optional<ResolvedType> local = lookup_local(id)) return callable_value_signature(*local);
+            if (std::optional<ResolvedType> local = lookup_local(id)) return local_callable_signature(id, *local);
             if (const ResolvedFunction* fn = referenced_function(&target)) {
                 return plain_partial_target(*fn) ? std::optional<ResolvedFunction>(*fn) : std::nullopt;
             }
@@ -18818,6 +18933,7 @@ private:
                                         node.annotations.callee_qualified_name =
                                             tid->module + "::" + tid->name + "." + m->name;
                                     }
+                                    if (!ci->type_params.empty()) node.annotations.static_call_class = any_instance_of(*ci, *m, expr);
                                     return type_of_bound_call(*m, expr, node, pos_ast, kw_args, false);
                                 }
                                 return type_of_unbound_method_call(*ci, *tid, *m, attr, expr, node, pos_ast, kw_args);
@@ -19731,8 +19847,10 @@ private:
                     const ResolvedFunction* picked = &set;
                     if (!set.overloads.empty() && node.children.size() > 1 && node.children[1].type.has_value()) {
                         for (const ResolvedFunction& ov : set.overloads) {
+                            const bool stores = item_dunder == "__setitem__" && stored_value_ != nullptr && ov.params.size() > 1;
                             if (!ov.params.empty() &&
-                                overload_param_accepts(ov.params[0].type, node.children[1].type, nullptr)) {
+                                overload_param_accepts(ov.params[0].type, node.children[1].type, nullptr) &&
+                                (!stores || overload_param_accepts(ov.params[1].type, stored_value_->type, stored_value_->ast))) {
                                 picked = &ov;
                                 break;
                             }
