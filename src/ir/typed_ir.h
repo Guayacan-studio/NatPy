@@ -579,6 +579,8 @@ struct TypedAnnotations {
     // asdict/astuple/replace/is_dataclass`), resolved by import identity (checker.cpp's name_/
     // attribute_stdlib_intrinsic): the canonical function name. children = the typed value arguments.
     std::optional<std::string> stdlib_intrinsic_call;
+    // A `Call` of the builtin `zip` with another number of iterables than two: the function of that arity it calls.
+    std::optional<std::string> zip_of_arity;
     // A `Call` to `typing.cast(T, value)` (imported from `typing`, or the unbound name `cast`):
     // children = [value]; the node's type is the resolved `T`.
     bool is_typing_cast = false;

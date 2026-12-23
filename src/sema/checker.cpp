@@ -16918,6 +16918,46 @@ private:
 
     // Whether `func` names `functools.partial`: `from functools import partial [as p]` or
     // `functools.partial` through an `import functools [as f]`.
+    // The list display of the operands `max`/`min` compares. An int literal next to a float is a float, as in the chain
+    // of comparisons of two or more arguments.
+    std::shared_ptr<const AstNode> compared_items_display(const std::vector<const AstNode*>& args, const SourceSpan& span) {
+        const size_t mark = diagnostics_.size();
+        bool any_float = false;
+        for (const AstNode* a : args) {
+            const TypedNode typed = type_call_arg(*a);
+            const std::optional<ResolvedType>& item = typed.annotations.is_spread_arg ? typed.annotations.spread_item : typed.type;
+            any_float = any_float || (item.has_value() && !item->nullable && is_numeric_primitive(*item) && item->id.name == "float");
+        }
+        diagnostics_.erase(diagnostics_.begin() + static_cast<std::ptrdiff_t>(mark), diagnostics_.end());
+        std::vector<AstValue> items;
+        for (const AstNode* a : args) {
+            const AstValue* v = a->kind() == "Constant" ? a->get("value") : nullptr;
+            if (any_float && v != nullptr && v->is_int()) {
+                auto literal = std::make_unique<AstNode>("Constant", a->span());
+                literal->set_field("value", AstValue(static_cast<double>(v->as_int())));
+                items.push_back(AstValue(std::move(literal)));
+            } else {
+                items.push_back(AstValue(clone_ast_node(*a)));
+            }
+        }
+        auto display = std::make_unique<AstNode>("List", span);
+        display->set_field("elts", AstValue(std::move(items)));
+        display->set_field("ctx", AstValue(std::make_unique<AstNode>("Load", span)));
+        return std::shared_ptr<const AstNode>(std::move(display));
+    }
+
+    // `zip` has one function per number of iterables, so the number is known and small.
+    bool reject_zip_arguments(const std::vector<const AstNode*>& args, const AstNode& call) {
+        const bool spread = std::any_of(args.begin(), args.end(), [](const AstNode* a) { return a->kind() == "Starred"; });
+        if (!spread && !args.empty() && args.size() <= 5) return false;
+        diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                  spread ? "zip() cannot take a '*' spread of a sequence whose length is not known at compile "
+                                           "time: its result is a tuple of one item per iterable"
+                                         : "zip() takes one to five iterables (" + std::to_string(args.size()) + " given)",
+                                  call.span());
+        return true;
+    }
+
     // The `@lru_cache` function or method `expr` names (`f`, `mod.f`, `C.m`, `obj.m`), and where it is declared; an empty
     // function name for any other expression.
     TypedAnnotations::LruCacheCall names_lru_cached(const AstNode& expr) {
@@ -17485,6 +17525,16 @@ private:
             // resolution instead of re-deciding it by spelling.
             const bool builtin_shadowed = shadowed || builtin_name_rebound_by_module(fname);
             node.annotations.callee_name_rebound = builtin_shadowed;
+            if (fname == "zip" && !builtin_shadowed && own_.functions.count(fname) == 0) {
+                if (reject_zip_arguments(pos_ast, expr)) {
+                    for (const AstNode* a : pos_ast) node.children.push_back(type_call_arg(*a));
+                    return std::nullopt;
+                }
+                if (pos_ast.size() != 2) {
+                    fname = "_zip" + std::to_string(pos_ast.size());
+                    node.annotations.zip_of_arity = fname;
+                }
+            }
 
             // A variable holding a value that cannot be called (CPython's "'int' object is not callable").
             std::optional<ResolvedType> var_type = lookup_local(fname);
@@ -18387,6 +18437,25 @@ private:
                 pos_ast[0]->kind() == "Starred") {
                 pos_ast[0] = pos_ast[0]->child("value");
             }
+            // `max(a, *xs)` and `max(a, b, key=f)` are `max([a, *xs])` and `max([a, b], key=f)`: the chain of comparisons
+            // below knows neither a length nor a key.
+            if (!builtin_shadowed && (fname == "max" || fname == "min") && pos_ast.size() >= 2) {
+                const bool defaulted = std::any_of(kw_args.begin(), kw_args.end(),
+                                                   [](const CallKeywordArg& k) { return k.name == "default"; });
+                if (defaulted) {
+                    diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                              "Cannot specify a default for " + fname +
+                                                  "() with multiple positional arguments",
+                                              expr.span());
+                    return std::nullopt;
+                }
+                if (!kw_args.empty() || std::any_of(pos_ast.begin(), pos_ast.end(),
+                                                    [](const AstNode* a) { return a->kind() == "Starred"; })) {
+                    std::shared_ptr<const AstNode> items = compared_items_display(pos_ast, expr.span());
+                    pos_ast = {items.get()};
+                    node.annotations.intrinsic_adapter_ast = std::move(items);
+                }
+            }
             if (!builtin_shadowed && (fname == "max" || fname == "min") && pos_ast.size() >= 2) {
                 // max(a, b, ...) / min(a, b, ...) -- CPython's own C-level
                 // argc dispatch (max/min are one function overloaded on
@@ -18402,18 +18471,6 @@ private:
                 // `max(some_list)`/`max(x for x in ...)` unchanged, since it
                 // is only ever reached here with pos_ast.size() == 1, which
                 // this branch does not intercept.
-                //
-                // `key=`/`default=` are only meaningful against the single-iterable overload
-                // (natpy_stdlib/builtins.py's `def max[T, U = int](items, key=None, default=None)`)
-                // -- this argc-dispatched chain has no callable slot to route a `key=` through,
-                // so reject it here rather than silently ignoring it (this compiler's call
-                // binding never even looks at kw_args for this branch otherwise).
-                if (!kw_args.empty()) {
-                    diagnostics_.emplace_back(
-                        Severity::Error, Stage::Check,
-                        "'" + fname + "()' with 2+ positional arguments does not support keyword arguments",
-                        expr.span());
-                }
 
                 // Every argument must share one comparable type: numeric
                 // primitives may mix (any float promotes the whole result to

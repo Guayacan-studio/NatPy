@@ -12864,6 +12864,7 @@ private:
                 }
                 if (sub_base != nullptr && sub_base->kind() == "Name") {
                     std::string fname = sub_base->string_field("id").value_or("");
+                    if (node.annotations.zip_of_arity.has_value()) fname = *node.annotations.zip_of_arity;
                     auto fit = own_.functions.find(fname);
                     if (fit != own_.functions.end()) {
                         std::vector<ResolvedParam> subst_params = substitute_params_for_explicit_generic_call(

@@ -195,13 +195,18 @@ Behavioral notes:
 - **`any`/`all` take any iterable** and test each element's Python
   truthiness (`natpy_truthy`, which a type-parameter operand of `if`/`not`
   always routes through): `all(["a", ""])` is `False`.
-- **`zip` is two-`Iterable` only**, stopping at the shorter length (matches
-  CPython for two iterables) unless `strict=True`, which instead raises
-  `ValueError` on a length mismatch (matching CPython 3.10+'s
-  `zip(..., strict=True)`). CPython's `*iterables` N-way form needs the
-  same variadic/tuple-shape synthesis at a call site (`functools.lru_cache`
-  sidesteps it by keying on its own decorated function's parameters) — not
-  attempted here.
+- **`zip` takes one to five iterables**, stopping at the shortest
+  unless `strict=True`, which raises CPython's `ValueError` on a length
+  mismatch. Its result is a fixed tuple with one slot per iterable, so there
+  is one function per arity: `zip` itself for two, and `_zip1`, `_zip3`,
+  `_zip4`, `_zip5`, which the checker names by the number of arguments
+  (`TypedAnnotations::zip_of_arity`). `zip(*rows)`, whose arity only exists
+  at run time, is a compile error. An iterator is asked, and gives its item,
+  before the following one is asked, so `zip(it, it)` pairs the items of one
+  iterator.
+- **`max(a, *xs)` and `max(a, b, key=f)`** (and `min`) are the one-iterable
+  form over the display `[a, *xs]`; two or more plain arguments are a chain of
+  comparisons that builds no list.
 - **`iter(x)`** is a one-line `return x.__iter__()` forward — the single-
   argument form only; CPython's two-argument `iter(callable, sentinel)`
   form is unimplemented.
