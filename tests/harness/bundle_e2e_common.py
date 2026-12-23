@@ -26,6 +26,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 # natpy styles a pipe only when a variable forces it (cli.md --color); a script run on its own reads plain output too.
 for _name in ("CLICOLOR_FORCE", "FORCE_COLOR"):
     os.environ.pop(_name, None)
+os.environ.setdefault("NATPY_VERIFY_IR", "1")  # checks the typed IR of every run (conversion-ir.md §4)
 
 # Diagnostics are UTF-8; a cp1252 console (Windows CI) would otherwise crash the script when it echoes them.
 for _stream in (sys.stdout, sys.stderr):

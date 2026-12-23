@@ -661,7 +661,7 @@ contravariant alike.
 `runtime/include/natpy_rt/detail/variance.h`'s `natpy_variance_convert<TTo>(value)`
 is the recursive, `if constexpr`-branched dispatcher every conversion site
 (a view's own forwarding methods, and the call-site conversion emitted for a
-`variance_conversion` annotation, `emit_source.cpp:5561`/`5700`) calls into.
+`Variance` conversion step, `emit_source.cpp`) calls into.
 `TFrom`/`TTo` are concrete C++ types by the time any instantiation of it
 compiles, so every branch resolves once, at that one instantiation's own
 compile time -- there is no runtime type test anywhere in this file. It
@@ -707,13 +707,13 @@ Its cases, in the order they're tried:
    a source-level type error -- the checker should never have licensed a
    shape this dispatcher has no case for.
 
-At the call site (`emit_source.cpp`), a value the checker annotated with
-`variance_conversion` (`TypedAnnotations::variance_conversion`, holding both
-the value's own matching base instantiation and the target type) is wrapped
+At the call site (`emit_source.cpp`), a value the checker gave a `Variance`
+step ([conversion-ir.md §2](../04-compiler-internals/conversion-ir.md), holding
+both the value's own matching base instantiation and the target type) is wrapped
 in `NatPy::rt::natpy_variance_convert<CppTo>(expr)`, `CppTo = cpp_storage_type(to)`;
 the pre-existing `maybe_upcast_arg` (the general derived-to-base
 call-argument upcast helper, unrelated to variance) is told to skip a value
-already carrying this annotation, so it doesn't derive its own, wrong,
+already carrying this step, so it doesn't derive its own, wrong,
 un-widened upcast target and wrap the already-correct conversion in a
 second, incompatible `static_cast`.
 

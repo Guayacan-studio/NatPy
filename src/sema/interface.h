@@ -650,11 +650,11 @@ bool class_descriptor_is_erased(const ClassInterface& ci, const ClassLookup& loo
 // `__init__`. A hand-written runtime base is assumed to have it. 0 when no base has it.
 size_t super_base_index(const ClassInterface& ci, const std::string& name, const ClassLookup& lookup);
 
-// Where `ci`'s MRO sends a `super().<name>` call made in one of its ancestors somewhere other than the class NatPy's
-// static super() resolution reaches (the cooperative diamond): the diagnostic text, or nullopt.
 // `id`'s C3 linearization, `object` excluded; empty when its bases admit no consistent order.
 std::vector<TypeId> class_mro(const TypeId& id, const ClassLookup& lookup);
 
+// Where `ci`'s MRO sends a `super().<name>` call made in one of its ancestors somewhere other than the class NatPy's
+// static super() resolution reaches (the cooperative diamond): the diagnostic text, or nullopt.
 std::optional<std::string> super_call_mro_divergence(const ClassInterface& ci, const ClassLookup& lookup);
 
 // `'A', 'B'`, for a diagnostic naming classes.

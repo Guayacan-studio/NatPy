@@ -4,10 +4,12 @@
 #   so `n or 2.5` is `2.5` or the `int` itself, never a `bool`; a `None` operand only makes the result
 #   nullable, in any position. Into a typed slot -- a return, an annotated local, an argument, a field,
 #   a fixed tuple -- every branch converts to the slot's type, as each would on its own.
+#   A display inside a generic body is built with the body's own type parameters.
 # exercises: 02-runtime-library/tuple.md, 03-semantics/operators-dunders.md
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from test_registry import ITestRegistry
@@ -95,7 +97,50 @@ def test_or_and_values() -> None:
     print(nothing)
 
 
+def add_one(x: int) -> int:
+    return x + 1
+
+
+def add_two(x: int) -> int:
+    return x + 2
+
+
+def call_or(cb: Callable[[int], int] | None) -> int:
+    other: Callable[[int], int] = add_two
+    chosen = cb or other
+    return chosen(1)
+
+
+def spread[V](v: V) -> int:
+    optional: dict[str, V | None] = {"a": v}
+    rows: list[Sequence[V]] = [[v], (v, v)]
+    nested: list[list[V | None]] = [[v], [None]]
+    return len(optional) + len(rows[1]) + len(nested)
+
+
+def pick(b: bool, n: int | None) -> float:
+    v: float = (n or 7) if b else 2
+    return v
+
+
+def test_nested_branches_into_a_slot() -> None:
+    assert pick(True, None) == 7.0
+    assert pick(True, 3) == 3.0
+    assert pick(False, 3) == 2.0
+
+
+def test_or_of_callables() -> None:
+    print(call_or(None), call_or(add_one))
+
+
+def test_displays_in_generic_bodies() -> None:
+    print(spread(1), spread("a"))
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_ternaries_into_slots, test_ternaries_into_slots.__name__)
     registry.add_test_method(test_ternary_values, test_ternary_values.__name__)
     registry.add_test_method(test_or_and_values, test_or_and_values.__name__)
+    registry.add_test_method(test_nested_branches_into_a_slot, test_nested_branches_into_a_slot.__name__)
+    registry.add_test_method(test_or_of_callables, test_or_of_callables.__name__)
+    registry.add_test_method(test_displays_in_generic_bodies, test_displays_in_generic_bodies.__name__)

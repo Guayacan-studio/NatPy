@@ -887,7 +887,7 @@ private:
     bool candidate(TypedNode& held, PinCandidate& out) {
         TypedNode* n = &held;
         if (n->kind == TypedNodeKind::Keyword && n->children.size() == 1) n = &n->children[0];
-        if (n->annotations.box_action == natpy::ir::BoxAction::Unbox) return false;
+        if (n->annotations.conversions.has(natpy::ir::ConversionKind::Unbox)) return false;
         // A value struct read out of a handle: the handle below it is what must stay alive.
         while (plain_field_read(*n) && value_struct(n->type)) n = &n->children[0];
         if (std::string key = class_attr_key(*n); !key.empty()) {
@@ -995,7 +995,12 @@ private:
 
     Eff conversions(const TypedNode& n) {
         Eff e;
-        if (n.annotations.box_action == natpy::ir::BoxAction::Box) release_of(n.type, e);
+        if (n.annotations.conversions.has(natpy::ir::ConversionKind::Box)) release_of(n.type, e);
+        for (size_t i = 0; i < n.annotations.compare_pairs.size() && i + 1 < n.children.size(); ++i) {
+            const natpy::ir::TypedAnnotations::ComparePair& pair = n.annotations.compare_pairs[i];
+            if (pair.left.conversions.has(natpy::ir::ConversionKind::Box)) release_of(n.children[i].type, e);
+            if (pair.right.conversions.has(natpy::ir::ConversionKind::Box)) release_of(n.children[i + 1].type, e);
+        }
         return e;
     }
 

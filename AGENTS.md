@@ -256,6 +256,9 @@ The document map:
   the S5.7 pass that proves which functions cannot exit through an exception and emits C++
   `noexcept` on the non-overridable ones, the noexcept-by-default getter contract, the
   per-node facts S5.5's exception edges read, `-f[no-]noexcept-inference`.
+- [`docs/04-compiler-internals/conversion-ir.md`](docs/04-compiler-internals/conversion-ir.md) —
+  the typed IR's explicit conversion chain from a value's type to its slot's, decided by the checker and only
+  spelled by codegen, and the check that every chain ends at its slot (`NATPY_VERIFY_IR`, on in the harness).
 - [`docs/04-compiler-internals/refcount-elision.md`](docs/04-compiler-internals/refcount-elision.md) —
   the S5.5 ownership/borrow analysis: `std::move` at last use, non-owning
   parameters and borrowed local aliases, `-f[no-]refcount-opt`.

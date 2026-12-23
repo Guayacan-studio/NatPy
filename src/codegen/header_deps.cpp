@@ -429,19 +429,29 @@ public:
         }
     }
 
+    void chain(const natpy::ir::ConversionChain& conversions) {
+        for (const natpy::ir::Conversion& c : conversions.steps()) {
+            if (c.to.has_value()) resolved(*c.to);
+            if (c.from.has_value()) resolved(*c.from);
+        }
+    }
+
     void node(const TypedNode& n) {
         if (n.type.has_value()) resolved(*n.type);
         const natpy::ir::TypedAnnotations& a = n.annotations;
         for (const std::optional<ResolvedType>* t :
-             {&a.narrowed_from, &a.callee_narrowed_from, &a.dunder_other_cast, &a.overload_arg_cast, &a.nullable_slot_upcast,
-              &a.iteration_element_type, &a.literal_native_type, &a.aug_native_result_type, &a.none_result_value,
-              &a.literal_target_element_type, &a.literal_target_key_type, &a.literal_target_value_type,
-              &a.to_var_tuple, &a.tuple_display_target, &a.unpacked_from, &a.dunder_other_to_var_tuple, &a.cython_type_arg}) {
+             {&a.narrowed_from, &a.callee_narrowed_from,
+              &a.iteration_element_type, &a.literal_native_type, &a.aug_native_result_type,
+              &a.tuple_display_target, &a.unpacked_from, &a.cython_type_arg}) {
             if (t->has_value()) resolved(**t);
         }
-        if (a.variance_conversion.has_value()) {
-            resolved(a.variance_conversion->from_type);
-            resolved(a.variance_conversion->to_type);
+        chain(a.conversions);
+        if (a.join.has_value()) chain(a.join->conversions);
+        for (const natpy::ir::TypedAnnotations::ComparePair& pair : a.compare_pairs) {
+            for (const natpy::ir::Flow* flow : {&pair.left, &pair.right}) {
+                chain(flow->conversions);
+                if (flow->slot.has_value()) resolved(*flow->slot);
+            }
         }
         for (const std::optional<TypeId>* t : {&a.enum_class_builtin_type, &a.static_call_class, &a.class_type_alias_access}) {
             if (t->has_value()) type(**t);
@@ -453,9 +463,6 @@ public:
             if (a.call_binding->kwarg_concrete_value_type.has_value()) {
                 resolved(*a.call_binding->kwarg_concrete_value_type);
             }
-        }
-        for (const std::optional<ResolvedType>& t : a.compare_common_type) {
-            if (t.has_value()) resolved(*t);
         }
         if (a.explicit_call_type_args.has_value()) {
             for (const ResolvedType& t : *a.explicit_call_type_args) resolved(t);

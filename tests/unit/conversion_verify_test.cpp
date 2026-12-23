@@ -1,0 +1,134 @@
+// conversion_verify_test.cpp -- unit tests of src/analysis/conversion_verify.{h,cpp}: which chains reach their slot
+// and which are reported (conversion-ir.md §4). The harness runs the check over every fixture, where it stays silent.
+#include <initializer_list>
+#include <map>
+#include <string>
+#include <utility>
+
+#include "../../src/analysis/conversion_verify.h"
+#include "../../src/sema/settle_conversions.h"
+#include "test_check.h"
+
+using natpy::ir::ConversionKind;
+using natpy::ir::TypedModule;
+using natpy::ir::TypedNode;
+using natpy::ir::TypedNodeKind;
+using natpy::sema::ClassInterface;
+using natpy::sema::ResolvedInterface;
+using natpy::sema::ResolvedType;
+using natpy::sema::TypeCategory;
+using natpy::sema::TypeId;
+
+namespace {
+
+ResolvedType type(TypeId id, bool nullable = false) {
+    ResolvedType t;
+    t.id = std::move(id);
+    t.category = TypeCategory::Reference;
+    t.set_nullable(nullable);
+    return t;
+}
+
+const TypeId kInt{"", "int", {}};
+const TypeId kFloat{"", "float", {}};
+const TypeId kObject{"", "object", {}};
+const TypeId kBase{"m", "Base", {}};
+const TypeId kSub{"m", "Sub", {}};
+
+TypedNode value(const ResolvedType& have, const ResolvedType& slot) {
+    TypedNode n;
+    n.kind = TypedNodeKind::Name;
+    n.type = have;
+    n.annotations.slot = slot;
+    return n;
+}
+
+std::string verify(TypedNode n) {
+    std::map<std::string, ResolvedInterface> interfaces;
+    ClassInterface base;
+    base.id = kBase;
+    ClassInterface sub;
+    sub.id = kSub;
+    sub.bases = {{kBase}};
+    interfaces["m"].classes.emplace("Base", base);
+    interfaces["m"].classes.emplace("Sub", sub);
+    TypedModule module;
+    module.top_level.kind = TypedNodeKind::Block;
+    module.top_level.children.push_back(std::move(n));
+    natpy::diagnostics::DiagnosticSink sink;
+    const bool ok = natpy::analysis::verify_conversions(module, interfaces, sink);
+    NATPY_CHECK_EQ(ok, sink.empty());
+    return sink.empty() ? "" : sink.front().message;
+}
+
+void test_implicit_flows() {
+    NATPY_CHECK_EQ(verify(value(type(kInt), type(kInt))), std::string());
+    NATPY_CHECK_EQ(verify(value(type(kInt), type(kInt, true))), std::string());
+    NATPY_CHECK_EQ(verify(value(type(kInt), type(kFloat))), std::string());
+    NATPY_CHECK_EQ(verify(value(type(kSub), type(kBase))), std::string());
+    NATPY_CHECK(verify(value(type(kFloat), type(kInt))).find("reaches a 'int' slot as 'float'") != std::string::npos);
+    NATPY_CHECK(!verify(value(type(kBase), type(kSub))).empty());
+    NATPY_CHECK(!verify(value(type(kSub, true), type(kSub))).empty());
+}
+
+void test_steps() {
+    TypedNode unboxed = value(type(kInt), type(kObject));
+    NATPY_CHECK(verify(unboxed).find("conversions: none") != std::string::npos);
+    unboxed.annotations.conversions.set(ConversionKind::Box);
+    NATPY_CHECK_EQ(verify(unboxed), std::string());
+    // A box that is not what the slot holds.
+    TypedNode boxed = value(type(kInt), type(kInt));
+    boxed.annotations.conversions.set(ConversionKind::Box);
+    NATPY_CHECK(verify(boxed).find("conversions: box") != std::string::npos);
+    // A nullable value's box stays nullable.
+    TypedNode nullable = value(type(kInt, true), type(kObject));
+    nullable.annotations.conversions.set(ConversionKind::Box);
+    NATPY_CHECK(!verify(nullable).empty());
+}
+
+natpy::ir::Flow flow(const ResolvedType& slot, std::initializer_list<ConversionKind> steps) {
+    natpy::ir::Flow f;
+    for (ConversionKind k : steps) f.conversions.set(k);
+    f.slot = slot;
+    return f;
+}
+
+void test_branches() {
+    TypedNode cond;
+    cond.kind = TypedNodeKind::IfExp;
+    cond.type = type(kObject);
+    cond.children = {TypedNode{}, value(type(kInt), type(kInt)), value(type(kSub), type(kSub))};
+    cond.children[1].annotations.join = flow(type(kObject), {ConversionKind::Box});
+    cond.children[2].annotations.join = {natpy::sema::conversion_steps(type(kSub), type(kObject)), type(kObject)};
+    NATPY_CHECK_EQ(verify(cond), std::string());
+    cond.children[1].annotations.join = flow(type(kObject), {});
+    NATPY_CHECK(!verify(cond).empty());
+    // Nothing says that this branch is not None.
+    cond.type = type(kBase);
+    cond.children[1] = value(type(kSub, true), type(kSub, true));
+    cond.children[1].annotations.join = flow(type(kBase), {ConversionKind::Unwrap});
+    NATPY_CHECK(verify(cond).find("conversions: unwrap") != std::string::npos);
+}
+
+void test_comparison_operands() {
+    TypedNode compare;
+    compare.kind = TypedNodeKind::Compare;
+    compare.children = {value(type(kInt), type(kInt)), value(type(kInt), type(kInt)), value(type(kObject), type(kObject))};
+    natpy::ir::TypedAnnotations::ComparePair first;
+    natpy::ir::TypedAnnotations::ComparePair second;
+    second.left = flow(type(kObject), {ConversionKind::Box});
+    compare.annotations.compare_pairs = {first, second};
+    NATPY_CHECK_EQ(verify(compare), std::string());
+    compare.annotations.compare_pairs[1].left = flow(type(kObject), {});
+    NATPY_CHECK(!verify(compare).empty());
+}
+
+}  // namespace
+
+int main() {
+    test_implicit_flows();
+    test_steps();
+    test_branches();
+    test_comparison_operands();
+    return natpy::test::finish("conversion_verify_test");
+}

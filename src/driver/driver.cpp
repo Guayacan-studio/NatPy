@@ -39,6 +39,7 @@
 #include "../frontend/parser.h"
 #include "../analysis/definite_assign.h"
 #include "../analysis/definite_init.h"
+#include "../analysis/conversion_verify.h"
 #include "../analysis/noexcept_inference.h"
 #include "../analysis/refcount_elision.h"
 #include "../analysis/store_effects.h"
@@ -598,6 +599,12 @@ std::string build_config_key(const natpy::cli::Config& config, const std::string
         hash.field(value != nullptr ? std::string("=") + value : std::string("unset"));
     }
     return hash.hex();
+}
+
+// `NATPY_VERIFY_IR` (cli.md): the typed IR is checked after S5.4 (conversion-ir.md §4).
+bool verify_ir_requested() {
+    const char* v = std::getenv("NATPY_VERIFY_IR");
+    return v != nullptr && *v != '\0' && std::string(v) != "0";
 }
 
 // --clean: removes every file and directory the last recorded build of `out_dir` wrote, and its build state. Nothing
@@ -3427,6 +3434,19 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
             verbose_log(config, "S5.4b: definite assignment ok");
         }
 
+        // Every value reaches its slot as its slot's type (docs/04-compiler-internals/conversion-ir.md §4).
+        if (verify_ir_requested()) {
+            bool verified = true;
+            for (const auto& [dotted, typed] : typed_modules) {
+                if (!natpy::analysis::verify_conversions(typed, resolved_interfaces, result.diagnostics)) verified = false;
+            }
+            if (!verified) {
+                verbose_log(config, "S5.4c: conversion check FAILED");
+                result.exit_code = 1;
+                return false;
+            }
+        }
+
         // S5.7: noexcept inference (docs/04-compiler-internals/noexcept-inference.md). Before --check returns:
         // the getter contract it enforces is language semantics. Before S5.5, whose exception edges read its
         // per-node facts.
@@ -3617,6 +3637,9 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
                 natpy::diagnostics::DiagnosticSink sink;
                 if (!natpy::analysis::check_definite_field_init(typed, resolved_interfaces, sink) || !sink.empty() ||
                     !natpy::analysis::check_definite_assignment(typed, resolved_interfaces, sink) || !sink.empty()) {
+                    return false;
+                }
+                if (verify_ir_requested() && !natpy::analysis::verify_conversions(typed, resolved_interfaces, sink)) {
                     return false;
                 }
             }

@@ -169,6 +169,7 @@ NatPy/
 │   │   ├── checker.{h,cpp}      #   body type-check, narrowing, overloads (S5)
 │   │   ├── binding.{h,cpp}      #   call-site argument binding (functions-and-calls.md)
 │   │   ├── decorators.{h,cpp}   #   the shape of a user decorator definition (function-decorators.md)
+│   │   ├── settle_conversions.{h,cpp} # the slots of a display's elements (conversion-ir.md §3)
 │   │   └── variance.{h,cpp}     #   the variance lattice, type walker and conversion planner
 │   │                            #   (generic-variance.md)
 │   ├── analysis/                # S5 flow analyses over the typed IR
@@ -177,8 +178,10 @@ NatPy/
 │   │   ├── cfg / ssa / liveness / escape / type_facts.{h,cpp}
 │   │   │                        #   the S5.5 refcount-elision machinery (refcount-elision.md)
 │   │   ├── refcount_elision.{h,cpp} # S5.5
+│   │   ├── conversion_verify.{h,cpp} # every value reaches its slot's type (conversion-ir.md §4)
 │   │   └── noexcept_inference.{h,cpp} # S5.7 (noexcept-inference.md)
 │   ├── ir/                      # typed IR (S5 output, S6 input)
+│   │   ├── conversion.{h,cpp}   #   the conversion chain of a value (conversion-ir.md)
 │   │   └── typed_ir.h
 │   ├── codegen/                 # S6
 │   │   ├── type_mapping.{h,cpp} #   NatPy type → C++ spelling, header paths, reserved-name mangling

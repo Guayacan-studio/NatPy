@@ -442,6 +442,11 @@ typed IR:
   (`src/analysis/definite_assign.{h,cpp}`), independent of
   `-fno-refcount-opt`. A failure stops the run before S6.
 
+With `NATPY_VERIFY_IR` set ([cli.md](cli.md)) a third check follows: every
+value's conversions end at its slot's type
+([conversion-ir.md §4](conversion-ir.md)). It judges natpy, not the program: a
+report is a checker bug. The harness and the stdlib build set it.
+
 ### S5.7 — Noexcept inference (whole-program, after S5.4)
 
 [noexcept-inference.md](noexcept-inference.md): decides which functions
