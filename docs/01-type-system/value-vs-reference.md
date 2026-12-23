@@ -798,6 +798,10 @@ There are special cases that are optimized on lowering:
      — there is no class to hold it; write a function that takes the member.
      The methods of the underlying `int`/`str` (`MyStr.A0.upper()`) are called
      as on any other `int`/`str`.
+
+   And one thing prints differently: inside a container or an `object`, a member is the plain `int`/`str` it
+   holds, so `print([MyInt.A0])` gives `[0]` where CPython gives `[<MyInt.A0: 0>]`. `print(m)` and `repr(m)` of a
+   member itself are CPython's.
    - `.name` on a *bare* `IntEnum`/`StrEnum`-typed value — which enum a value
      came from is not knowable at runtime. `.name` on a value typed with the
      concrete class is fine: the class is known statically, and a per-enum

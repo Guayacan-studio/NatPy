@@ -689,6 +689,8 @@ files; this list exists so agents can spot them quickly:
   prints `12.0`, where CPython keeps the int; an expression that is an int here and a float there (`n or 0.5`, an
   `object` tested with `isinstance(x, (int, float))`) keeps what it is as a value and is a `float` in arithmetic
   (nullability.md §4.1)
+- **An `IntEnum`/`StrEnum` member inside a container or an `object` prints as its plain `int`/`str`** -- `print([Level.LOW])`
+  gives `[1]`, where CPython gives `[<Level.LOW: 1>]`; the member itself prints as in CPython (value-vs-reference.md §7)
 - **`dataclasses.replace`/`asdict`/`astuple` and `copy.deepcopy` follow the static class** -- given an instance of a
   subclass they raise `TypeError`, where CPython follows the dynamic class; `isinstance` narrows it (dataclasses.md §7)
 - **`str.format()` field access (`{0.x}`, `{0[1]}`) needs a literal
