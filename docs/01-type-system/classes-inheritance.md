@@ -454,7 +454,7 @@ not an Enum is a compile error, except a dunder bound to a plain value (`__slots
   [value-vs-reference.md](value-vs-reference.md); the same document explains
   how value types are still reachable from `object`-typed positions via the
   `Boxed<T>` boxing mechanism.
-- `@staticmethod` maps cleanly to a native C++ `static` member function.
+- `@staticmethod` maps cleanly to a native C++ `static` member function (§5e: a call through an instance).
 - `@classmethod` maps cleanly to a native C++ `static` member function, with `cls` bound statically to the
   declaring class. Reading `cls.attr` (a class variable, a class constant) is therefore exact. A classmethod
   that uses `cls` as a class *value* -- `cls(...)`, `cls.m(...)`, `cls` passed, returned or compared --
@@ -764,6 +764,22 @@ not have or lets a call omit, narrows a type, or adds a parameter that an entry 
 could fill (`'B.f' overrides 'A.f' and takes no parameter for 'y': a call through 'A' could not reach it`). A dunder
 cannot change the keyword-only parameters of the one it overrides without adding positional ones. Positional parameters
 bind by position: one that is renamed keeps its place.
+
+## 5e. What only a subclass defines
+
+Some of Python's dynamic dispatch would cost every class a virtual call or a test for something few hierarchies do. The
+compiler emits it only where a class of the program needs it: `sema/redefinitions.h` collects, once every module is
+resolved, which of these methods some proper subclass of each class declares. A library's consumers are unknown when it is
+compiled, so there every class that may be subclassed counts (`@final` opts out).
+
+**Static and class methods.** `a.kind()` and `self.kind()` run the method of the object's own class. Where a subclass
+redefines `kind`, its class gets a virtual function beside the static one, `kind__natpy_dyn_A`, which each redefining class
+overrides with a call of its own `kind` (binding the arguments as §5d does); calls and bound-method values through an
+instance name it. Everywhere else, and for `A.kind()`, the call is the direct static one. A redefinition need not take the
+arguments or return the type of its base's: calling it through an instance of the base raises `TypeError`. An
+`@abstractmethod` that is static or a class method raises `NotImplementedError` when called through its own class. A call through a
+`type[A]` value of a method that is redefined below `A` is a compile error, and so is one through an instance when the
+method is overloaded or has type parameters of its own.
 
 ## 5b. Compiler-native interfaces: `Iterable[T]`/`Sequence[T]`/`Mapping[K,V]`
 

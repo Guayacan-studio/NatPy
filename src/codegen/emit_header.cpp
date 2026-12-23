@@ -524,6 +524,28 @@ std::string slot_params(const ClassInterface& owner, const std::vector<TypeId>& 
     return out;
 }
 
+// The slot `m`, declared by `ci`, opens or fills, as a class that instantiates `ci` with `args` sees it.
+InheritedSlot slot_of(const ClassInterface& ci, const ResolvedFunction& m, const std::vector<TypeId>& args,
+                      const AnnotationContext& ctx, const std::string& current_module) {
+    InheritedSlot slot;
+    slot.owner = &ci;
+    slot.method = m;
+    for (ResolvedParam& p : slot.method.params) {
+        p.type = subst_resolved_type(p.type, ci.type_params, args, ctx);
+        if (p.variadic_element_type.has_value()) {
+            p.variadic_element_type = subst_resolved_type(*p.variadic_element_type, ci.type_params, args, ctx);
+        }
+    }
+    slot.method.return_type = subst_resolved_type(m.return_type, ci.type_params, args, ctx);
+    if (m.element_type.has_value()) slot.method.element_type = subst_resolved_type(*m.element_type, ci.type_params, args, ctx);
+    slot.params = slot_params(ci, args, m, slot.method, ctx, current_module);
+    slot.return_type = generator_hides_base_method(ci, m, ctx)
+                           ? cpp_storage_type(slot.method.return_type, current_module, &ctx)
+                           : render_return_type(slot.method, current_module, &ctx);
+    if (has_keyword_only_params(m.params)) slot.bundle = slot_bundle_type(ci, args, m, ctx, current_module);
+    return slot;
+}
+
 // The slots of `name` that `ci`'s bases open or fill, nearest first: the nearest declaration on each base path, or every
 // one with `all`.
 void collect_inherited_slots(const ClassInterface& ci, const std::string& name, const std::vector<ResolvedTypeParam>& tps,
@@ -540,25 +562,9 @@ void collect_inherited_slots(const ClassInterface& ci, const std::string& name, 
             if (m.name != name) continue;
             declared = true;
             if (!has_single_slot(*bci, m)) continue;
-            InheritedSlot slot;
-            slot.owner = bci;
-            slot.method = m;
-            for (ResolvedParam& p : slot.method.params) {
-                p.type = subst_resolved_type(p.type, bci->type_params, base_args, ctx);
-                if (p.variadic_element_type.has_value()) {
-                    p.variadic_element_type = subst_resolved_type(*p.variadic_element_type, bci->type_params, base_args, ctx);
-                }
-            }
-            slot.method.return_type = subst_resolved_type(m.return_type, bci->type_params, base_args, ctx);
-            if (m.element_type.has_value()) {
-                slot.method.element_type = subst_resolved_type(*m.element_type, bci->type_params, base_args, ctx);
-            }
+            InheritedSlot slot = slot_of(*bci, m, base_args, ctx, current_module);
             slot.depth = covariant_slot(*bci, m, ctx, current_module, budget - 1).depth;
-            slot.params = slot_params(*bci, base_args, m, slot.method, ctx, current_module);
-            slot.return_type = generator_hides_base_method(*bci, m, ctx)
-                                   ? cpp_storage_type(slot.method.return_type, current_module, &ctx)
-                                   : render_return_type(slot.method, current_module, &ctx);
-            if (has_keyword_only_params(m.params)) slot.bundle = slot_bundle_type(*bci, base_args, m, ctx, current_module);
+            slot.cpp_name = covariant_cpp_name(cpp_method_name(m.name, /*is_value_type=*/false), slot.depth);
             const bool known = std::any_of(out.begin(), out.end(), [&](const InheritedSlot& s) {
                 return s.depth == slot.depth && s.params == slot.params && s.return_type == slot.return_type;
             });
@@ -567,6 +573,27 @@ void collect_inherited_slots(const ClassInterface& ci, const std::string& name, 
         if (!declared || all) {
             collect_inherited_slots(*bci, name, bci->type_params, base_args, all, ctx, current_module, budget - 1, out);
         }
+    }
+}
+
+// The slots of static and class methods named `name` among `ci`'s ancestors (ResolvedFunction::has_static_slot).
+void collect_static_slots(const ClassInterface& ci, const std::string& name, const std::vector<ResolvedTypeParam>& tps,
+                          const std::vector<TypeId>& args, const AnnotationContext& ctx, const std::string& current_module,
+                          int budget, std::vector<InheritedSlot>& out) {
+    if (budget == 0) return;
+    for (const ResolvedBase& b : ci.bases) {
+        const ClassInterface* bci = find_class_interface(b.id, ctx);
+        if (bci == nullptr) continue;
+        std::vector<TypeId> base_args;
+        for (const TypeId& a : b.id.args) base_args.push_back(subst_type_id(a, tps, args));
+        for (const ResolvedFunction& m : bci->methods) {
+            if (m.name != name || !m.has_static_slot) continue;
+            const bool known = std::any_of(out.begin(), out.end(), [&](const InheritedSlot& s) { return s.owner == bci; });
+            if (known) continue;
+            out.push_back(slot_of(*bci, static_slot_signature(m), base_args, ctx, current_module));
+            out.back().cpp_name = static_slot_cpp_name(*bci, m);
+        }
+        collect_static_slots(*bci, name, bci->type_params, base_args, ctx, current_module, budget - 1, out);
     }
 }
 
@@ -620,6 +647,18 @@ CovariantSlot covariant_slot(const ClassInterface& owner, const ResolvedFunction
         if (i >= nearest && !natpy::sema::bind_override(s.method.params, m.params).problem.empty()) continue;
         out.forwards.push_back(std::move(s));
     }
+    return out;
+}
+
+std::string static_slot_cpp_name(const ClassInterface& declaring, const ResolvedFunction& m) {
+    return cpp_method_name(m.name, /*is_value_type=*/false) + "__natpy_dyn_" + declaring.name;
+}
+
+ResolvedFunction static_slot_signature(const ResolvedFunction& m) {
+    ResolvedFunction out = m;
+    out.noexcept_spec = natpy::frontend::NoexceptSpec::Default;
+    out.noexcept_inferred = false;
+    for (ResolvedParam& p : out.params) p.ownership = ResolvedParam{}.ownership;
     return out;
 }
 
@@ -1824,6 +1863,31 @@ void emit_generator_adapter(std::ostream& out, const ClassInterface& ci, const R
         << "    }\n";
 }
 
+// Whether a call of the static method `slot` can run `m` in its place.
+bool static_method_fits(const ResolvedFunction& slot, const ResolvedFunction& m, const natpy::sema::OverrideBinding& binding,
+                        const natpy::sema::ClassLookup& lookup) {
+    using Source = natpy::sema::OverrideBinding::Source;
+    if (!binding.problem.empty() || slot.is_generator != m.is_generator) return false;
+    auto converts = [&](const ResolvedParam& from, const ResolvedParam& to) {
+        return natpy::sema::plan_conversion(from.variadic_element_type.value_or(from.type),
+                                            to.variadic_element_type.value_or(to.type), lookup)
+            .has_value();
+    };
+    for (size_t i = 0; i < m.params.size(); ++i) {
+        if (binding.params[i].source == Source::Argument && !converts(slot.params[binding.params[i].base_index], m.params[i])) {
+            return false;
+        }
+        if (binding.params[i].source != Source::Collect) continue;
+        for (size_t c : binding.collected) {
+            if (!converts(slot.params[c], m.params[i])) return false;
+        }
+        if (binding.base_vararg.has_value() && !converts(slot.params[*binding.base_vararg], m.params[i])) return false;
+    }
+    if (slot.is_generator) return slot.element_type->id == m.element_type->id;
+    if (slot.returns_none || m.returns_none) return slot.returns_none == m.returns_none;
+    return natpy::sema::plan_conversion(m.return_type, slot.return_type, lookup).has_value();
+}
+
 // The virtual method that fills the inherited slot `slot` for `m`, whose own C++ name is `own_name` and signature another
 // one (classes-inheritance.md §5c, §5d): it binds the slot's arguments to `m`'s parameters (sema/override_binding.h),
 // calls `m` and gives the result as the slot declares it.
@@ -1831,7 +1895,7 @@ void emit_generator_adapter(std::ostream& out, const ClassInterface& ci, const R
 // after this one in the header, and converting `Ref<Sub>` to `Ref<Base>` needs both complete.
 void emit_slot_forwarder(std::ostream& out, const ClassInterface& ci, const ResolvedFunction& m, const InheritedSlot& slot,
                          const std::string& own_name, const std::string& own_return, const std::string& current_module,
-                         const AnnotationContext& ctx, std::ostream* cpp_out) {
+                         const AnnotationContext& ctx, std::ostream* cpp_out, bool opens = false) {
     using Source = natpy::sema::OverrideBinding::Source;
     using natpy::frontend::ParamKind;
     const std::vector<ResolvedParam>& base = slot.method.params;
@@ -1938,6 +2002,12 @@ void emit_slot_forwarder(std::ostream& out, const ClassInterface& ci, const Reso
         }
     }
     if (!own_bundle.empty()) args.push_back(own_bundle == slot.bundle ? kwonly_arg_name() : own_bundle + "{" + fields + "}");
+    for (size_t j = 0, k = 0; j < m.params.size(); ++j) {
+        if (m.params[j].kind == ParamKind::KeywordOnly) continue;
+        // A static method may borrow an argument that its slot owns.
+        if (param_signature_cpp_type(m.params[j], current_module, &ctx).ends_with("*")) args[k] += ".get()";
+        ++k;
+    }
     std::string call = own_name + "(";
     for (size_t i = 0; i < args.size(); ++i) call += (i != 0 ? ", " : "") + args[i];
     call += ")";
@@ -1969,6 +2039,13 @@ void emit_slot_forwarder(std::ostream& out, const ClassInterface& ci, const Reso
         }
     }
 
+    // A static method need not take what its base's does; only a call through an instance of the base then fails.
+    const natpy::sema::ClassLookup lookup = [&](const TypeId& id) { return find_class_interface(id, ctx); };
+    if ((m.is_static || m.is_classmethod) && !static_method_fits(slot.method, m, binding, lookup)) {
+        body = "NatPy::rt::natpy_raise(NatPy::rt::natpy_make_ref<NatPy::rt::TypeError>(\"" + ci.name + "." + m.name +
+               "() does not take the arguments or return the type of " + slot.owner->name + "." + m.name + "()\"));";
+    }
+
     const ClassInterface* declaring = slot.owner;
     const ResolvedFunction* declared = nullptr;
     for (const ResolvedFunction& f : declaring->methods) {
@@ -1990,9 +2067,9 @@ void emit_slot_forwarder(std::ostream& out, const ClassInterface& ci, const Reso
         }
         return params;
     };
-    const std::string name = covariant_cpp_name(cpp_method_name(m.name, /*is_value_type=*/false), slot.depth);
+    const std::string& name = slot.cpp_name;
     const std::string suffix = emits_noexcept(slot.method) ? " noexcept" : "";
-    out << "    virtual " << slot.return_type << " " << name << "(" << signature(keeps_cpp_name(m)) << ")" << suffix << " override";
+    out << "    virtual " << slot.return_type << " " << name << "(" << signature(opens || keeps_cpp_name(m)) << ")" << suffix << (opens ? "" : " override");
     if (cpp_out != nullptr && ci.type_params.empty()) {
         out << ";\n";
         *cpp_out << slot.return_type << " " << ci.name << "::" << name << "(" << signature(false) << ")" << suffix << " { "
@@ -4225,6 +4302,33 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
                                     ctx, cpp_out);
             }
         };
+        if ((m.is_static || m.is_classmethod) && !m.is_overload && m.type_params.empty()) {
+            std::vector<TypeId> own_args;
+            for (const ResolvedTypeParam& tp : ci.type_params) own_args.push_back(TypeId{"", tp.name, {}, true});
+            std::vector<InheritedSlot> slots;
+            collect_static_slots(ci, m.name, {}, {}, ctx, current_module, 64, slots);
+            if (m.has_static_slot) {
+                slots.push_back(slot_of(ci, static_slot_signature(m), own_args, ctx, current_module));
+                slots.back().cpp_name = static_slot_cpp_name(ci, m);
+            }
+            for (const InheritedSlot& slot : slots) {
+                emit_slot_forwarder(out, ci, m, slot, cpp_name, render_return_type(m, current_module, &ctx), current_module, ctx,
+                                    cpp_out, /*opens=*/slot.owner == &ci);
+            }
+        }
+        if (m.is_abstract && (m.is_static || m.is_classmethod)) {
+            // C++ has no abstract static function; a class that leaves it abstract has no instance.
+            std::string kw_struct_type = has_keyword_only_params(m.params)
+                                              ? kwonly_struct_usage_name(m.name, m.type_params, m.params, is_generic)
+                                              : "";
+            out << "    static " << render_return_type(m, current_module, &ctx) << " " << cpp_name << "("
+                << render_params(m.params, current_module, true, &ctx, kw_struct_type) << ") {"
+                << (m.returns_none ? std::string()
+                                   : " NatPy::rt::natpy_raise(NatPy::rt::natpy_make_ref<NatPy::builtins::NotImplementedError>("
+                                     "NatPy::rt::natpy_exception_args()));")
+                << " }\n";
+            continue;
+        }
         if (m.is_abstract) {
             std::string kw_struct_type = has_keyword_only_params(m.params)
                                               ? kwonly_struct_usage_name(m.name, m.type_params, m.params, is_generic)

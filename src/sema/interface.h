@@ -237,6 +237,9 @@ struct ResolvedFunction {
     // A method with type parameters of its own that subclasses override or implement, on the class that declares it first:
     // it has a virtual slot (generic_dispatch.h).
     bool dispatches = false;
+    // A static or class method some subclass redefines: a call through an instance goes to a virtual function beside it
+    // (redefinitions.h, classes-inheritance.md §5e).
+    bool has_static_slot = false;
     // Checker-local, never serialized: this copy's types already carry the receiver's type arguments, so
     // substituting them again would capture a type parameter those arguments mention.
     bool receiver_substituted = false;
@@ -370,6 +373,10 @@ struct ResolvedEnumMember {
 };
 
 struct ClassInterface {
+    // The tracked methods some proper subclass in the program declares, and whether classes the program does not have may
+    // subclass this one too (redefinitions.h). Set by the driver once every module is resolved; not serialized.
+    std::set<std::string> redefined_below;
+    bool open_below = false;
     std::string name;
     TypeId id;
     TypeCategory category = TypeCategory::Reference;

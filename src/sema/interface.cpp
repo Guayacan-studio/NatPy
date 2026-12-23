@@ -2343,7 +2343,8 @@ std::string canonical_function(const ResolvedFunction& fn) {
             << ":kind=" << static_cast<int>(p.kind) << ",";
     }
     out << ")->" << canonical_type_ref(fn.return_type) << ":none=" << fn.returns_none
-        << ":static=" << fn.is_static << ":cls=" << fn.is_classmethod << ":clsval=" << fn.uses_cls_value << ":dispatch=" << fn.dispatches << ":ovl=" << fn.is_overload
+        << ":static=" << fn.is_static << ":cls=" << fn.is_classmethod << ":clsval=" << fn.uses_cls_value << ":dispatch=" << fn.dispatches
+        << ":slot=" << fn.has_static_slot << ":ovl=" << fn.is_overload
         << ":abs=" << fn.is_abstract << ":inline=" << fn.is_inline << ":noexcept=" << static_cast<int>(fn.noexcept_spec) << ":nothrow=" << fn.nothrow
         << ":gnothrow=" << fn.gen_body_nothrow << ":dnothrow=" << fn.defaults_nothrow
         << ":nxinf=" << fn.noexcept_inferred << ":stores=" << canonical_store_summary(fn.store_effects)

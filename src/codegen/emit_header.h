@@ -154,6 +154,7 @@ std::string dispatched_body_cpp_name(const natpy::sema::ClassInterface& ci, cons
 struct InheritedSlot {
     const natpy::sema::ClassInterface* owner = nullptr;
     natpy::sema::ResolvedFunction method;  // the declaration, as the overriding class instantiates it
+    std::string cpp_name;
     int depth = 0;
     std::string params;       // its C++ parameter types, to compare
     std::string return_type;  // its C++ return type
@@ -166,6 +167,11 @@ struct CovariantSlot {
 };
 CovariantSlot covariant_slot(const natpy::sema::ClassInterface& owner, const natpy::sema::ResolvedFunction& m,
                               const AnnotationContext& ctx, const std::string& current_module, int budget = 64);
+// The virtual function through which an instance reaches the static or class method `m` of its own class
+// (ResolvedFunction::has_static_slot), `declaring` being the class that declares `m`.
+std::string static_slot_cpp_name(const natpy::sema::ClassInterface& declaring, const natpy::sema::ResolvedFunction& m);
+// `m` as that function takes its arguments: a borrowed parameter is a detail of the one body, not of the slot.
+natpy::sema::ResolvedFunction static_slot_signature(const natpy::sema::ResolvedFunction& m);
 // The first of `m`'s parameters whose C++ default argument leaves no call to choose between the method and its own
 // forwarders, for a dunder that has both under one name; 0 for any other method.
 size_t first_unshared_default(const CovariantSlot& slot, const natpy::sema::ResolvedFunction& m);

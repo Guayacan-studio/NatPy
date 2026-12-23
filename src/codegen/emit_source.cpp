@@ -9406,6 +9406,19 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return emit_function_value_adapter(sig, callee, nullable);
     }
 
+    // The class whose declaration of `name` a lookup from `ci` finds (find_method_recursive).
+    const ClassInterface* declaring_class_of_method(const ClassInterface& ci, const std::string& name) const {
+        for (const ResolvedFunction& m : ci.methods) {
+            if (m.name == name) return &ci;
+        }
+        for (const ResolvedBase& b : ci.bases) {
+            const ClassInterface* bci = find_class_interface(b.id, ctx_);
+            if (bci == nullptr) continue;
+            if (const ClassInterface* found = declaring_class_of_method(*bci, name)) return found;
+        }
+        return nullptr;
+    }
+
     std::string emit_bound_method(const TypedNode& node, const std::string& recv, const std::string& attr) {
         if (node.children.empty() || !node.children[0].type.has_value()) return "0";
         const ClassInterface* ci = find_class_interface(node.children[0].type->id, ctx_);
@@ -9426,7 +9439,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // type (mirrors how emit_nested_functiondef / emit_header render a
         // function signature's return).
         // In a generic class's own terms, the types are the receiver's.
-        const ResolvedFunction sig = through_receiver(*ci, node.children[0].type->id.args, declared);
+        const ResolvedFunction sig = through_receiver(*ci, node.children[0].type->id.args,
+                                                      node.annotations.static_slot ? static_slot_signature(declared) : declared);
         std::string ret_type =
             sig.returns_none ? "void" : cpp_storage_type(sig.return_type, own_.dotted_name, &ctx_);
 
@@ -9436,7 +9450,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             type_list += param_signature_cpp_type(sig.params[i], own_.dotted_name, &ctx_);
         }
 
-        std::string cpp_name = covariant_call_name(*ci, attr, cpp_method_name(attr, ci->is_value_type), ctx_, own_.dotted_name);
+        std::string cpp_name = node.annotations.static_slot
+                                   ? static_slot_cpp_name(*declaring_class_of_method(*ci, attr), *m)
+                                   : covariant_call_name(*ci, attr, cpp_method_name(attr, ci->is_value_type), ctx_, own_.dotted_name);
         // The receiver as the callable holds it: a `Ref<Class>` or a `@value_type` copy, owned, since the callable
         // may outlive the read; `self` in a callable proven to stay within the frame is its raw `Class*`.
         // Generic-class args (e.g. a property descriptor's `_Property<Ref<MyClass>, int64_t>`,
@@ -15340,8 +15356,22 @@ private:
                 // form as the `Class.static_or_classmethod(...)` (no-
                 // receiver) call shape above.
                 if (ci != nullptr && m != nullptr && (m->is_static || m->is_classmethod)) {
-                    return render_class_name(ci->id) + "::" + cpp_name + "(" +
-                           render_bound_args(node, by_ast, &m->params, kwonly_call_struct_type(m, ci, "", &ci->id),
+                    const TypeId& rid = recv_type->id;
+                    const std::string member_of = receiver_text + (receiver_text == "this" || !ci->is_value_type ? "->" : ".");
+                    if (node.annotations.static_slot) {
+                        const ResolvedFunction slot = static_slot_signature(*m);
+                        return member_of + static_slot_cpp_name(*declaring_class_of_method(*ci, attr), *m) + "(" +
+                               render_bound_args(node, by_ast, &slot.params, kwonly_call_struct_type(m, ci, "", &rid),
+                                                 &ci->id.module, ci) +
+                               ")";
+                    }
+                    // A receiver that is more than a name is still evaluated.
+                    const bool plain = receiver_text == "this" || node.children[0].kind == TypedNodeKind::Name;
+                    return (plain ? qualified_class_name(rid, own_.dotted_name, &ctx_) +
+                                        render_generic_args(rid, own_.dotted_name, &ctx_) + "::"
+                                  : member_of) +
+                           cpp_name + "(" +
+                           render_bound_args(node, by_ast, &m->params, kwonly_call_struct_type(m, ci, "", &rid),
                                              &ci->id.module, ci) +
                            ")";
                 }

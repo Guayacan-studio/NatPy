@@ -448,6 +448,9 @@ struct TypedAnnotations {
     bool native_integer_index = false;
     // The method a call binds to and emits when it is not the one its source spelling names: a one-argument
     // `dict.pop(key)` is bound to the stdlib's `_natpy_pop_required`, which raises `KeyError` as CPython's does.
+    // A static or class method called on, or read from, an instance whose class may redefine it: the virtual function beside
+    // it is meant (ResolvedFunction::has_static_slot).
+    bool static_slot = false;
     std::optional<std::string> method_name_override;
 
     // Division-kind marker for a BinOp whose op is Div/FloorDiv

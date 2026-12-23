@@ -15,6 +15,7 @@
 #include "binding.h"
 #include "instantiation_growth.h"
 #include "settle_conversions.h"
+#include "redefinitions.h"
 #include "variance.h"
 
 namespace natpy::sema {
@@ -1407,6 +1408,37 @@ private:
                 ", where CPython would bind 'cls' to that class -- call it as '" + declaring->name + "." + m.name +
                 "(...)', or override it in the subclass",
             expr.span());
+    }
+
+    // Whether static or class method `m` called through an instance of `ci` runs the one of the instance's own class
+    // (classes-inheritance.md §5e): only where a class of the program redefines it.
+    bool dispatches_static_method(const ClassInterface& ci, const ResolvedFunction& m, const AstNode& expr) {
+        if ((!m.is_static && !m.is_classmethod) || ci.is_final || ci.is_value_type ||
+            !natpy::sema::may_be_redefined_below(ci, m.name)) {
+            return false;
+        }
+        const ClassInterface* declaring = declaring_class_of(ci, &m);
+        if (declaring == nullptr || declaring->is_value_type) return false;
+        if (m.has_static_slot) return true;
+        if (ci.redefined_below.count(m.name) != 0) {
+            diagnostics_.emplace_back(
+                Severity::Error, Stage::Check,
+                "'" + declaring->name + "." + m.name + "' cannot be called through an instance: a subclass redefines it, and "
+                    "an overloaded or generic static method has no virtual form -- call it as 'Class." + m.name +
+                    "(...)' (classes-inheritance.md §5e)",
+                expr.span());
+        }
+        return false;
+    }
+
+    // `t.m()` with `t: type[C]` runs C's own method, whatever class `t` holds.
+    void check_static_method_of_type_value(const ClassInterface& ci, const ResolvedFunction& m, const AstNode& expr) {
+        if (ci.redefined_below.count(m.name) == 0) return;
+        diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                  "'" + ci.name + "." + m.name + "' cannot be called through a 'type[" + ci.name +
+                                      "]' value: the class it holds may redefine '" + m.name +
+                                      "' -- call it on an instance, or pass it as a Callable (classes-inheritance.md §5e)",
+                                  expr.span());
     }
 
     static bool ast_values_equal(const AstValue& a, const AstValue& b) {
@@ -3976,7 +4008,8 @@ private:
                       "call '" + attr + "' on an instance, or pass it as a Callable";
         } else if (const ResolvedFunction* m = ci != nullptr ? find_method_in_class_or_bases(*ci, attr) : nullptr) {
             message = m->is_static || m->is_classmethod
-                          ? "'" + attr + "' cannot be called through a class value: write '" + shown + "." + attr + "(...)'"
+                          ? "'" + attr + "' cannot be called through a class value: call it on the instance, or write '" + shown + "." +
+                                attr + "(...)' for that class's own"
                           : "'" + shown + "." + attr + "' is an instance method: call it on an instance";
         } else if (ci != nullptr && std::any_of(ci->class_vars.begin(), ci->class_vars.end(),
                                                 [&](const ResolvedField& f) { return f.name == attr; })) {
@@ -13211,6 +13244,7 @@ private:
                 c.id.args.push_back(bound.return_type.id);
             }
             node.annotations.bound_method_value = true;
+            node.annotations.static_slot = dispatches_static_method(*ci, *m, expr);
             if (!base_type->id.name.empty()) {
                 node.annotations.bound_method_qualified_name =
                     base_type->id.module + "::" + base_type->id.name + "." + attr;
@@ -20184,6 +20218,7 @@ private:
                                                !lookup_local(get_id(*generic)).has_value() &&
                                                class_type_id_by_name(get_id(*generic)).has_value();
                             check_classmethod_cls_binding(*ci, *found.method, exact, expr);
+                            if (!exact) check_static_method_of_type_value(*ci, *found.method, expr);
                             node.annotations.static_call_class = cid;
                             note_callee(node, *ci, found.method, /*static_dispatch=*/true);
                             ResolvedFunction sm =
@@ -20702,8 +20737,12 @@ private:
                                          receiver_is_classmethod_stack_.back() &&
                                          get_id(*base) == receiver_name_stack_.back();
                 check_classmethod_cls_binding(*ci, *m, through_cls, expr);
+                if (!through_cls) node.annotations.static_slot = dispatches_static_method(*ci, *m, expr);
             }
-            if (ci != nullptr) note_callee(node, *ci, m, /*static_dispatch=*/false, ci);
+            if (ci != nullptr) {
+                note_callee(node, *ci, m, /*static_dispatch=*/false, ci);
+                if (node.annotations.static_slot && node.annotations.callee.has_value()) node.annotations.callee->exact = false;
+            }
             std::optional<ResolvedType> bound_result = type_of_bound_call(
                 substituted_m, expr, node, pos_ast, kw_args, true, ci, ci != nullptr ? &base_type->id : nullptr);
             // Mapping.get(key, default)/dict.pop(key, default) return-nullability narrowing
