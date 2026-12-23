@@ -35,6 +35,7 @@
 
 #include "collections.h"
 #include "exceptions.h"
+#include "unicode.h"
 
 namespace NatPy {
 namespace rt {
@@ -307,7 +308,7 @@ NATPY_RT_FORCE_INLINE int64_t natpy_len(const Handle& x) {
 
 // Raises the stdlib-layer `builtins.ZeroDivisionError`, which this header can't name: `builtins` defines it
 // (emit_runtime_owner.cpp).
-[[noreturn]] NATPY_RT_API void natpy_throw_zero_division();
+[[noreturn]] NATPY_RT_API void natpy_throw_zero_division(const char* message = "division by zero");
 
 // Python's `a // b` for signed 64-bit integers: exact integer floor
 // division (rounds toward negative infinity). NOT `std::floor(a / b)` on
@@ -383,6 +384,7 @@ inline bool natpy_mul_overflows(int64_t a, int64_t b, int64_t* out) noexcept {
 // instead, and never reaches here).
 inline int64_t natpy_int_pow(int64_t base, int64_t exp) {
     if (exp < 0) {
+        if (base == 0) natpy_throw_zero_division("zero to a negative power");
         natpy_throw_value_error("int ** int with a negative exponent has a float result; write a float base (2.0 ** n)");
     }
     int64_t result = 1;
@@ -458,7 +460,7 @@ inline int64_t natpy_int_pow_mod(int64_t base, int64_t exp, int64_t mod) {
 // which a `float` expression cannot hold).
 inline double natpy_float_pow(double base, double exp) {
     if (base == 0.0 && exp < 0.0 && std::isfinite(exp)) {
-        natpy_throw_zero_division();
+        natpy_throw_zero_division("zero to a negative power");
     }
     if (base < 0.0 && std::isfinite(base) && std::isfinite(exp) && std::floor(exp) != exp) {
         natpy_throw_value_error("negative number cannot be raised to a fractional power");
@@ -573,6 +575,12 @@ inline std::string_view trim_ascii_ws(std::string_view s) {
     return s.substr(b, e - b);
 }
 
+// `s` as the ASCII parsers below read it; `held` keeps the text of one that is not ASCII.
+inline std::string_view number_view(std::string_view s, std::string& held) {
+    if (!unicode::detail::is_ascii(s)) s = held = unicode::number_text(s);
+    return trim_ascii_ws(s);
+}
+
 // PEP 515 digit-group underscores: legal only directly between two ASCII
 // digits (never leading/trailing/doubled/adjacent to a sign, `.`, or `e`).
 // Returns nullopt on any misplaced underscore, else `digits` with every
@@ -593,23 +601,13 @@ inline std::optional<std::string> strip_valid_underscores(std::string_view digit
     return out;
 }
 
-// Minimal single-quoted debug rendering for a ValueError message -- not a
-// full Python repr() (no unicode-category escaping), just enough to echo
-// the offending literal back unambiguously.
-inline std::string quote_for_error(std::string_view s) {
-    std::string out = "'";
-    for (char c : s) {
-        if (c == '\\' || c == '\'') out.push_back('\\');
-        out.push_back(c);
-    }
-    out.push_back('\'');
-    return out;
-}
-
 } // namespace detail
 
+inline std::string natpy_repr_escape_string(std::string_view s);  // repr.h
+
 inline int64_t natpy_parse_int(std::string_view s) {
-    std::string_view trimmed = detail::trim_ascii_ws(s);
+    std::string held;
+    std::string_view trimmed = detail::number_view(s, held);
     std::optional<std::string> cleaned = detail::strip_valid_underscores(trimmed);
     std::string body = cleaned.value_or(std::string());
     // std::from_chars's integer overload -- unlike its floating-point one --
@@ -622,11 +620,11 @@ inline int64_t natpy_parse_int(std::string_view s) {
         auto [ptr, ec] = std::from_chars(body.data(), body.data() + body.size(), result, 10);
         ok = ec == std::errc() && ptr == body.data() + body.size();
         if (ec == std::errc::result_out_of_range && ptr == body.data() + body.size()) {
-            natpy_throw_overflow_error("int() literal too large for a 64-bit int: " + detail::quote_for_error(s));
+            natpy_throw_overflow_error("int() literal too large for a 64-bit int: " + natpy_repr_escape_string(s));
         }
     }
     if (!ok) {
-        natpy_throw_value_error("invalid literal for int() with base 10: " + detail::quote_for_error(s));
+        natpy_throw_value_error("invalid literal for int() with base 10: " + natpy_repr_escape_string(s));
     }
     return result;
 }
@@ -639,9 +637,10 @@ inline int64_t natpy_parse_int_base(std::string_view s, int64_t base) {
     if (base != 0 && (base < 2 || base > 36)) natpy_throw_value_error("int() base must be >= 2 and <= 36, or 0");
     auto fail = [&]() {
         natpy_throw_value_error("invalid literal for int() with base " + std::to_string(base) + ": " +
-                                detail::quote_for_error(s));
+                                natpy_repr_escape_string(s));
     };
-    std::string_view t = detail::trim_ascii_ws(s);
+    std::string held;
+    std::string_view t = detail::number_view(s, held);
     bool negative = false;
     if (!t.empty() && (t[0] == '+' || t[0] == '-')) {
         negative = t[0] == '-';
@@ -695,16 +694,18 @@ inline int64_t natpy_parse_int_base(std::string_view s, int64_t base) {
     if (!any_digit) fail();
     // base 0 without a prefix: a decimal literal, where a leading zero is only valid for zero itself.
     if (base == 0 && !prefixed && t[0] == '0' && !all_zero) fail();
-    if (overflow) natpy_throw_overflow_error("int() literal too large for a 64-bit int: " + detail::quote_for_error(s));
+    if (overflow) natpy_throw_overflow_error("int() literal too large for a 64-bit int: " + natpy_repr_escape_string(s));
     if (negative) return static_cast<int64_t>(~magnitude + 1u);
     return static_cast<int64_t>(magnitude);
 }
 
 inline double natpy_parse_float(std::string_view s) {
-    std::string_view trimmed = detail::trim_ascii_ws(s);
+    std::string held;
+    std::string_view trimmed = detail::number_view(s, held);
     std::optional<std::string> cleaned = detail::strip_valid_underscores(trimmed);
     std::string body = cleaned.value_or(std::string());
-    bool ok = cleaned.has_value() && !body.empty();
+    // strtod also takes hexadecimal floats, `nan(...)` and leading white space.
+    bool ok = !body.empty() && body.find_first_of("xX( \t\n\v\f\r") == std::string::npos;
     double result = 0.0;
     if (ok) {
         // std::from_chars's floating-point overload would be the natural
@@ -722,7 +723,7 @@ inline double natpy_parse_float(std::string_view s) {
         ok = end == begin + body.size();
     }
     if (!ok) {
-        natpy_throw_value_error("could not convert string to float: " + detail::quote_for_error(s));
+        natpy_throw_value_error("could not convert string to float: " + natpy_repr_escape_string(s));
     }
     return result;
 }

@@ -887,11 +887,15 @@ concept NatpyHasArrowBytes = requires(T& t) {
 
 template <NatpyHasArrowBytes T>
 int64_t natpy_ord(const T& s) {
+    if (s->length() != 1) [[unlikely]] {
+        natpy_throw_type_error("ord() expected a character, but string of length " + std::to_string(s->length()) + " found");
+    }
     return static_cast<int64_t>(utf8_decode_codepoint(s->bytes()));
 }
 
 template <typename T = NatPy::builtins::str>
 Ref<NatPy::builtins::str> natpy_chr(int64_t codepoint) {
+    if (codepoint < 0 || codepoint > 0x10FFFF) [[unlikely]] natpy_throw_value_error("chr() arg not in range(0x110000)");
     return natpy_make_ref<NatPy::builtins::str>(utf8_encode_codepoint(static_cast<uint32_t>(codepoint)));
 }
 

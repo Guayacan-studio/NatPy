@@ -9713,6 +9713,13 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         const AstNode* op_ast = node.ast->child("op");
         std::string opkind = op_ast != nullptr ? op_ast->kind() : "";
 
+        // `&`/`|`/`^` of two bools is a bool; C++ computes it as an int.
+        if ((opkind == "BitAnd" || opkind == "BitOr" || opkind == "BitXor") && node.type.has_value() &&
+            node.type->id.module.empty() && node.type->id.name == "bool" && !node.annotations.resolved_dunder.has_value()) {
+            return "static_cast<bool>(" + lhs + " " + (opkind == "BitAnd" ? "&" : opkind == "BitOr" ? "|" : "^") + " " +
+                   rhs + ")";
+        }
+
         // Class-dispatched Div/FloorDiv/Mod/Pow/MatMult (operators-
         // dunders.md §1/§5, checker.cpp's dunder_names_for_binop): checked
         // first, ahead of every primitive/native-cpp special case below --

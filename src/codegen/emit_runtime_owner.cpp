@@ -84,8 +84,8 @@ std::string emit_runtime_owner() {
     std::string out;
     out += "\n#include \"natpy_rt/detail/state_impl.h\"\n";
     out += "#include \"natpy_rt/detail/foreign_impl.h\"\n\n";
-    out += "[[noreturn]] void NatPy::rt::natpy_throw_zero_division() {\n";
-    out += raise("ZeroDivisionError", "std::string(\"division by zero\")");
+    out += "[[noreturn]] void NatPy::rt::natpy_throw_zero_division(const char* __natpy_msg) {\n";
+    out += raise("ZeroDivisionError", "std::string(__natpy_msg)");
     out += "}\n\n";
     out += "[[noreturn]] void NatPy::rt::natpy_throw_overflow_error(const std::string& __natpy_msg) {\n";
     out += raise("OverflowError", "__natpy_msg");

@@ -898,11 +898,14 @@ class str(_Sequence[str], _PathLike):
         return result
 
     @__noexcept__
-    def count(self, value: str) -> int:
+    def count(self, value: str, start: int = 0, stop: int | None = None) -> int:
         __emit_cpp__("""
-        const std::string_view text = this->bytes();
+        const bool whole = start == 0 && !stop.has_value();
+        const Window w = whole ? Window{this->bytes(), 0, true} : this->natpy_window(start, stop);
+        if (!w.valid) return 0;
+        const std::string_view text = w.text;
         const std::string_view sub = value->bytes();
-        if (sub.empty()) return static_cast<int64_t>(this->_storage.length()) + 1;
+        if (sub.empty()) return static_cast<int64_t>(NatPy::rt::utf8_codepoint_count(text)) + 1;
         int64_t total = 0;
         for (size_t at = text.find(sub); at != std::string_view::npos; at = text.find(sub, at + sub.size())) ++total;
         return total;
@@ -912,12 +915,30 @@ class str(_Sequence[str], _PathLike):
         return _encode_str(self, encoding, errors)
 
     @__noexcept__
-    def startswith(self, prefix: str) -> bool:
-        return __emit_cpp__[bool]("this->bytes().starts_with(prefix->bytes())")
+    def _tailmatch(self, affix: str, start: int, stop: int | None, at_end: bool) -> bool:
+        __emit_cpp__("""
+        const bool whole = start == 0 && !stop.has_value();
+        const Window w = whole ? Window{this->bytes(), 0, true} : this->natpy_window(start, stop);
+        return w.valid && (at_end ? w.text.ends_with(affix->bytes()) : w.text.starts_with(affix->bytes()));
+        """)
 
-    @__noexcept__
-    def endswith(self, suffix: str) -> bool:
-        return __emit_cpp__[bool]("this->bytes().ends_with(suffix->bytes())")
+    def startswith(self, prefix: str | tuple[str, ...], start: int = 0, stop: int | None = None) -> bool:
+        if isinstance(prefix, str):
+            return self._tailmatch(prefix, start, stop, False)
+        else:
+            for candidate in prefix:
+                if self._tailmatch(candidate, start, stop, False):
+                    return True
+            return False
+
+    def endswith(self, suffix: str | tuple[str, ...], start: int = 0, stop: int | None = None) -> bool:
+        if isinstance(suffix, str):
+            return self._tailmatch(suffix, start, stop, True)
+        else:
+            for candidate in suffix:
+                if self._tailmatch(candidate, start, stop, True):
+                    return True
+            return False
 
     # --- Case conversion: full Unicode case mapping (CPython's: `ß`.upper() is "SS", the Greek final sigma,
     # titlecase digraphs), natively over the tables of <natpy_rt/unicode.h> ---------------------------------
@@ -993,20 +1014,9 @@ class str(_Sequence[str], _PathLike):
     def isprintable(self) -> bool:
         return __emit_cpp__[bool]("NatPy::rt::unicode::str_isprintable(this->bytes())")
 
+    @__noexcept__
     def isidentifier(self) -> bool:
-        if len(self) == 0:
-            return False
-        first: str = self[0:1]
-        if not ((first >= "a" and first <= "z") or (first >= "A" and first <= "Z") or first == "_"):
-            return False
-        n: int = len(self)
-        i: int = 1
-        while i < n:
-            ch: str = self[i:i + 1]
-            if not ((ch >= "a" and ch <= "z") or (ch >= "A" and ch <= "Z") or (ch >= "0" and ch <= "9") or ch == "_"):
-                return False
-            i += 1
-        return True
+        return __emit_cpp__[bool]("NatPy::rt::unicode::str_isidentifier(this->bytes())")
 
     # --- Prefix/suffix removal, replacement -------------------------------
 
@@ -1192,19 +1202,27 @@ class str(_Sequence[str], _PathLike):
 
     # --- Padding / justification ------------------------------------------
 
+    @staticmethod
+    def _check_fill(fillchar: str) -> None:
+        if len(fillchar) != 1:
+            raise TypeError("The fill character must be exactly one character long")
+
     def ljust(self, width: int, fillchar: str = " ") -> str:
+        str._check_fill(fillchar)
         n: int = len(self)
         if n >= width:
             return self
         return self[:] + fillchar * (width - n)
 
     def rjust(self, width: int, fillchar: str = " ") -> str:
+        str._check_fill(fillchar)
         n: int = len(self)
         if n >= width:
             return self
         return fillchar * (width - n) + self[:]
 
     def center(self, width: int, fillchar: str = " ") -> str:
+        str._check_fill(fillchar)
         n: int = len(self)
         if n >= width:
             return self
@@ -1302,6 +1320,8 @@ class str(_Sequence[str], _PathLike):
     """)
 
     def partition(self, sep: str) -> tuple[str, str, str]:
+        if not sep:
+            raise ValueError("empty separator")
         idx: int = self.find(sep)
         if idx == -1:
             # `self[:]` (a fresh slice), not bare `self` -- `self` used as a
@@ -1313,6 +1333,8 @@ class str(_Sequence[str], _PathLike):
         return self[0:idx], sep, self[idx + m:]
 
     def rpartition(self, sep: str) -> tuple[str, str, str]:
+        if not sep:
+            raise ValueError("empty separator")
         idx: int = self.rfind(sep)
         if idx == -1:
             return "", "", self[:]
@@ -1614,6 +1636,25 @@ class range:
             return "range(" + str(self.start) + ", " + str(self.stop) + ")"
         return "range(" + str(self.start) + ", " + str(self.stop) + ", " + str(self.step) + ")"
 
+    # Two ranges are equal as the sequences they are.
+    def __eq__(self, other: range) -> bool:
+        n: int = self.__len__()
+        if n != other.__len__():
+            return False
+        return n == 0 or (self.start == other.start and (n == 1 or self.step == other.step))
+
+    def __hash__(self) -> int:
+        n: int = self.__len__()
+        return hash((n, self.start if n > 0 else 0, self.step if n > 1 else 0))
+
+    def index(self, value: int) -> int:
+        if not self.__contains__(value):
+            raise ValueError("range.index(x): x not in range")
+        return (value - self.start) // self.step
+
+    def count(self, value: int) -> int:
+        return 1 if self.__contains__(value) else 0
+
     def __getitem__(self, index: int) -> int:
         n: int = self.__len__()
         i: int = index
@@ -1697,6 +1738,12 @@ class _RangeSequence(_Sequence[int]):
 
     def __repr__(self) -> str:
         return self.r.__repr__()
+
+    def __eq__(self, other: _RangeSequence) -> bool:
+        return self.r == other.r
+
+    def __hash__(self) -> int:
+        return self.r.__hash__()
 
     def __contains__(self, x: object) -> bool:
         if isinstance(x, int):
@@ -2809,9 +2856,12 @@ class _OrderedDict[K, V](_MutableMapping[K, V]):
     }
     """)
 
-    def __init__(self) -> None:
+    def __init__(self, iterable: _Iterable[tuple[K, V]] | None = None) -> None:
         self._data = dict()
         self._keys = list()
+        if iterable is not None:
+            for key, value in iterable:
+                self[key] = value
 
     def __setitem__(self, key: K, value: V) -> None:
         if not self._data._natpy_has(key):
@@ -5066,6 +5116,51 @@ def _make_translation_table(frm: _ByteSeq, to: _ByteSeq) -> bytes:
 # value does not fit raises OverflowError where CPython would build a big integer; `signed`
 # may also be passed positionally, unlike CPython's keyword-only parameter.
 
+class _float_ops:
+    @staticmethod
+    @__noexcept__
+    def is_integer(value: float) -> bool:
+        return __emit_cpp__[bool]("std::isfinite(value) && std::trunc(value) == value")
+
+
+# `dict.fromkeys` and `OrderedDict.fromkeys`, with a value and without: the class named there has no type arguments, which
+# these infer.
+class _dict_ops:
+    @staticmethod
+    def fromkeys[K, V](iterable: _Iterable[K], value: V) -> dict[K, V]:
+        result: dict[K, V] = dict()
+        for key in iterable:
+            result[key] = value
+        return result
+
+
+class _dict_none_ops:
+    @staticmethod
+    def fromkeys[K](iterable: _Iterable[K]) -> dict[K, object | None]:
+        result: dict[K, object | None] = dict()
+        for key in iterable:
+            result[key] = None
+        return result
+
+
+class _ordered_dict_ops:
+    @staticmethod
+    def fromkeys[K, V](iterable: _Iterable[K], value: V) -> _OrderedDict[K, V]:
+        result: _OrderedDict[K, V] = _OrderedDict()
+        for key in iterable:
+            result[key] = value
+        return result
+
+
+class _ordered_dict_none_ops:
+    @staticmethod
+    def fromkeys[K](iterable: _Iterable[K]) -> _OrderedDict[K, object | None]:
+        result: _OrderedDict[K, object | None] = _OrderedDict()
+        for key in iterable:
+            result[key] = None
+        return result
+
+
 # <bit>: `std::bit_width` and `std::popcount`, named because no other include of this module promises it.
 @__cpp_include__("<bit>")
 class _int_ops:
@@ -5145,6 +5240,11 @@ class _int_ops:
 
     @staticmethod
     @__noexcept__
+    def is_integer(value: int) -> bool:
+        return True
+
+    @staticmethod
+    @__noexcept__
     def bit_length(value: int) -> int:
         return __emit_cpp__[int]("""[&]() -> int64_t {
             uint64_t magnitude = value < 0 ? static_cast<uint64_t>(0) - static_cast<uint64_t>(value) : static_cast<uint64_t>(value);
@@ -5193,7 +5293,7 @@ def zip[T, U](a: _Iterable[T], b: _Iterable[U], strict: bool = False) -> _Iterab
         b_cont = b_iter.__next__()
         if not a_cont or not b_cont:
             if strict and a_cont != b_cont:
-                raise ValueError("zip() argument lengths differ")
+                raise ValueError("zip() argument 2 is " + ("shorter" if a_cont else "longer") + " than argument 1")
             break
         a_val = a_iter.__value__()
         b_val = b_iter.__value__()

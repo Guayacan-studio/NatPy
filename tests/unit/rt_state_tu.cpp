@@ -5,8 +5,8 @@
 
 #include "natpy_rt/detail/state_impl.h"
 
-[[noreturn]] void NatPy::rt::natpy_throw_zero_division() {
-    NatPy::rt::natpy_throw_value_error("division by zero");
+[[noreturn]] void NatPy::rt::natpy_throw_zero_division(const char* msg) {
+    NatPy::rt::natpy_throw_value_error(msg);
 }
 
 [[noreturn]] void NatPy::rt::natpy_throw_overflow_error(const std::string& msg) {

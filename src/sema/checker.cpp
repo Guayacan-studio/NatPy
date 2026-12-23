@@ -12436,6 +12436,8 @@ private:
             // `int ** <negative int literal>` is a float in CPython (and to mypy); a runtime negative
             // exponent of an int-typed `**` raises instead (numeric.h's natpy_int_pow).
             if (opkind == "Pow" && !either_float && is_negative_int_literal(r_expr)) return make_primitive("float");
+            const bool both_bool = lt->id.name == "bool" && rt->id.name == "bool";
+            if (both_bool && is_bitwise_opkind(opkind) && !is_shift_opkind(opkind)) return make_primitive("bool");
             return make_primitive(either_float ? "float" : "int");
         }
         // Native C++ binary operations (cython.* types): handle arithmetic
@@ -15833,14 +15835,16 @@ private:
     // are the static methods of the stdlib's private `builtins._int_ops`, called with the receiver
     // as the leading argument. Codegen emits them through `static_call_class`.
     static bool is_int_op_name(const std::string& attr) {
-        return attr == "to_bytes" || attr == "from_bytes" || attr == "bit_length" || attr == "bit_count";
+        return attr == "to_bytes" || attr == "from_bytes" || attr == "bit_length" || attr == "bit_count" ||
+               attr == "is_integer";
     }
 
-    std::optional<ResolvedType> type_of_int_ops_call(const std::string& attr, const AstNode* receiver,
+    // `ops`: that private class, or `_float_ops`/`_dict_ops`..., which work alike.
+    std::optional<ResolvedType> type_of_ops_call(const char* ops, const std::string& attr, const AstNode* receiver,
                                                       const AstNode& expr, TypedNode& node,
                                                       const std::vector<const AstNode*>& pos_ast,
                                                       const std::vector<CallKeywordArg>& kw_args) {
-        const TypeId cid{"builtins", "_int_ops", {}};
+        const TypeId cid{"builtins", ops, {}};
         const ClassInterface* ci = find_class_interface(cid);
         if (ci == nullptr) return std::nullopt;
         const ResolvedFunction* m = find_method_in_class_or_bases(*ci, attr);
@@ -18510,8 +18514,20 @@ private:
                     }
                     if (base_name == "int" && is_int_op_name(attr) && !class_type_id_by_name("int").has_value()) {
                         if (std::optional<ResolvedType> r =
-                                type_of_int_ops_call(attr, nullptr, expr, node, pos_ast, kw_args)) {
+                                type_of_ops_call("_int_ops", attr, nullptr, expr, node, pos_ast, kw_args)) {
                             return r;
+                        }
+                    }
+                    if (attr == "fromkeys" && (pos_ast.size() == 1 || pos_ast.size() == 2) && kw_args.empty()) {
+                        const std::optional<TypeId> cls = class_type_id_by_name(base_name);
+                        const bool ordered = cls.has_value() && cls->module == "builtins" && cls->name == "_OrderedDict";
+                        if (ordered || (cls.has_value() && cls->module == "builtins" && cls->name == "dict")) {
+                            const char* ops = pos_ast.size() == 2 ? (ordered ? "_ordered_dict_ops" : "_dict_ops")
+                                                                  : (ordered ? "_ordered_dict_none_ops" : "_dict_none_ops");
+                            if (std::optional<ResolvedType> r =
+                                    type_of_ops_call(ops, attr, nullptr, expr, node, pos_ast, kw_args)) {
+                                return r;
+                            }
                         }
                     }
                     if (std::optional<TypeId> tid = class_type_id_by_name(base_name)) {
@@ -18708,7 +18724,14 @@ private:
             // The receiver is typed again as the first bound argument.
             diagnostics_.erase(diagnostics_.begin() + static_cast<std::ptrdiff_t>(base_diag_mark),
                                diagnostics_.end());
-            if (std::optional<ResolvedType> r = type_of_int_ops_call(attr, base, expr, node, pos_ast, kw_args)) {
+            if (std::optional<ResolvedType> r = type_of_ops_call("_int_ops", attr, base, expr, node, pos_ast, kw_args)) {
+                return r;
+            }
+        }
+        if (attr == "is_integer" && base_type.has_value() && is_numeric_primitive(*base_type) &&
+            base_type->id.name == "float" && !base_type->nullable) {
+            diagnostics_.erase(diagnostics_.begin() + static_cast<std::ptrdiff_t>(base_diag_mark), diagnostics_.end());
+            if (std::optional<ResolvedType> r = type_of_ops_call("_float_ops", attr, base, expr, node, pos_ast, kw_args)) {
                 return r;
             }
         }

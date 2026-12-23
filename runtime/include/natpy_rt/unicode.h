@@ -354,6 +354,37 @@ inline bool str_isalnum(std::string_view s) {
 }
 inline bool str_isspace(std::string_view s) { return all_of_nonempty(s, [](uint32_t c) { return is_space(c); }); }
 
+inline bool str_isidentifier(std::string_view s) {
+    namespace data = unicode_data;
+    size_t i = 0;
+    bool first = true;
+    while (i < s.size()) {
+        const uint32_t c = decode(s, i);
+        const bool start = (is_alpha(c) && !in_ranges(data::kAlphaNotIdStart, c)) || in_ranges(data::kIdStartExtra, c);
+        if (!start && (first || !in_ranges(data::kIdContinueExtra, c))) return false;
+        first = false;
+    }
+    return !s.empty();
+}
+
+// A number's text for the ASCII parsers, as `int()`/`float()` read it: any decimal digit as its ASCII one, any space as
+// a blank, and every other non-ASCII character as one no number has.
+inline std::string number_text(std::string_view s) {
+    std::string out;
+    for (size_t i = 0; i < s.size();) {
+        const uint32_t c = decode(s, i);
+        if (c < 0x80) {
+            out.push_back(static_cast<char>(c));
+            continue;
+        }
+        char ascii = is_space(c) ? ' ' : '?';
+        for (const unicode_data::Range& r : unicode_data::kDecimal) {
+            if (c >= r.first && c <= r.last) ascii = static_cast<char>('0' + (c - r.first) % 10);
+        }
+        out.push_back(ascii);
+    }
+    return out;
+}
 inline bool str_isprintable(std::string_view s) {
     size_t i = 0;
     while (i < s.size()) {
