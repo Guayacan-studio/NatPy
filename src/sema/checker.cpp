@@ -18587,6 +18587,13 @@ private:
             // generic class (the same path `list[T].append`/`.index`/...
             // already use).
             const ClassInterface* ci = base_type.has_value() ? find_class_interface(base_type->id) : nullptr;
+            // An IntEnum/StrEnum member has the methods of the int/str it is (value-vs-reference.md §7).
+            if (base_type.has_value() && (ci == nullptr || find_method_in_class_or_bases(*ci, attr) == nullptr)) {
+                if (std::optional<ResolvedType> held = enum_implicit_primitive(*base_type)) {
+                    base_type = held;
+                    ci = find_class_interface(base_type->id);
+                }
+            }
             // A method called on a `T`-typed receiver resolves through T's
             // bound; an unbounded T has no method to call at all.
             TypeId method_lookup_id = base_type.has_value() ? base_type->id : TypeId{};
@@ -18691,15 +18698,12 @@ private:
                 // A receiver whose class is fully known but declares no member of that
                 // name anywhere along its base chain is CPython's AttributeError, caught
                 // statically instead of reaching the C++ backend as an unknown member.
-                // An erased IntEnum/StrEnum member IS its underlying int/str
-                // (value-vs-reference.md §7), whose methods its own class never lists.
                 bool primitive_receiver = ci == nullptr && base_type.has_value() &&
                                           (is_numeric_primitive(*base_type) ||
                                            ((is_runtime_exception_id(base_type->id) || is_plain_object(*base_type)) &&
                                             !is_object_level_member(attr)));
                 if (primitive_receiver ||
                     (ci != nullptr && base_type.has_value() && !base_type->is_type_param &&
-                     !enum_implicit_primitive(*base_type).has_value() &&
                      find_field_in_class_or_bases(*ci, attr) == nullptr &&
                      find_property_in_class_or_bases(*ci, attr) == nullptr)) {
                     diagnostics_.emplace_back(Severity::Error, Stage::Check,

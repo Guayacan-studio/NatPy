@@ -34,6 +34,7 @@ from natpy import __cpp_include__, __emit_cpp__, __instantiate__, __noexcept__, 
 
 
 # <natpy_rt/unicode.h>: the case-mapping and character-property tables behind `str.upper` ... `str.isprintable`.
+__cpp_include__("<natpy_rt/text_scan.h>")
 __cpp_include__("<natpy_rt/unicode.h>")
 
 
@@ -848,46 +849,53 @@ class str(_Sequence[str], _PathLike):
     }
     """)
 
-    # --- Substring search primitives ---------------------------------
-    # `find`/`rfind`/`index`/`rindex` all support arbitrary-length needles
-    # (not just single codepoints). Each is an ordinary O(n*m)
-    # codepoint-slice scan over the `getitem(Slice)`/`__eq__` primitives
-    # already provided above -- no new C++ per method, per
-    # scope-triage.md's "str methods" row. `start`/`stop` are clamped into
-    # `[0, len(self)]` rather than given CPython's full
-    # negative-offset-from-end slice semantics.
-    def find(self, value: str, start: int = 0, stop: int | None = None) -> int:
-        n: int = len(self)
-        m: int = len(value)
-        real_start: int = start if start >= 0 else 0
-        real_stop: int = n if stop is None else stop
-        if real_stop > n:
-            real_stop = n
-        if m == 0:
-            return real_start if real_start <= real_stop else -1
-        i: int = real_start
-        limit: int = real_stop - m
-        while i <= limit:
-            if self[i:i + m] == value:
-                return i
-            i += 1
-        return -1
+    # --- Substring search: over the UTF-8 bytes, whose matches are the codepoints' own ------------------
 
+    __emit_cpp__("""
+    // The bytes of `[start, stop)`, Python's slice rules applied, and the codepoint index they start at; an empty
+    // optional when `start` is past the end or past `stop`.
+    private: struct Window {
+        std::string_view text;
+        size_t first;
+        bool valid;
+    };
+    private: Window natpy_window(int64_t start, std::optional<int64_t> stop) const {
+        const int64_t n = static_cast<int64_t>(this->_storage.length());
+        auto clamp = [n](int64_t i) { return i < 0 ? (i + n < 0 ? int64_t{0} : i + n) : i; };
+        const int64_t from = clamp(start);
+        const int64_t to = std::min(n, stop.has_value() ? clamp(*stop) : n);
+        if (from > to) return {{}, 0, false};
+        const size_t begin = this->_storage.byte_offset(static_cast<size_t>(from));
+        const size_t end = this->_storage.byte_offset(static_cast<size_t>(to));
+        return {this->_storage.bytes().substr(begin, end - begin), static_cast<size_t>(from), true};
+    }
+    private: int64_t natpy_codepoint_index(const Window& w, size_t hit) const {
+        if (hit == std::string_view::npos) return -1;
+        const size_t skipped = this->_storage.is_ascii() ? hit : NatPy::rt::utf8_codepoint_count(w.text.substr(0, hit));
+        return static_cast<int64_t>(w.first + skipped);
+    }
+
+    // `piece`, a view of this string's bytes, as a string: this one itself when it is all of it, as in CPython.
+    public: NatPy::rt::Ref<str> natpy_piece(std::string_view piece) {
+        if (piece.size() == this->_storage.nbytes()) return NatPy::rt::natpy_self_ref(this);
+        const size_t points = this->_storage.is_ascii() ? piece.size() : NatPy::rt::utf8_codepoint_count(piece);
+        return NatPy::rt::natpy_make_ref<str>(NatPy::rt::StringStorage(std::string(piece), points));
+    }
+    """)
+
+    @__noexcept__
+    def find(self, value: str, start: int = 0, stop: int | None = None) -> int:
+        __emit_cpp__("""
+        const Window w = this->natpy_window(start, stop);
+        return w.valid ? this->natpy_codepoint_index(w, w.text.find(value->bytes())) : -1;
+        """)
+
+    @__noexcept__
     def rfind(self, value: str, start: int = 0, stop: int | None = None) -> int:
-        n: int = len(self)
-        m: int = len(value)
-        real_start: int = start if start >= 0 else 0
-        real_stop: int = n if stop is None else stop
-        if real_stop > n:
-            real_stop = n
-        if m == 0:
-            return real_stop if real_stop >= real_start else -1
-        i: int = real_stop - m
-        while i >= real_start:
-            if self[i:i + m] == value:
-                return i
-            i -= 1
-        return -1
+        __emit_cpp__("""
+        const Window w = this->natpy_window(start, stop);
+        return w.valid ? this->natpy_codepoint_index(w, w.text.rfind(value->bytes())) : -1;
+        """)
 
     def index(self, value: str, start: int = 0, stop: int | None = None) -> int:
         result: int = self.find(value, start, stop)
@@ -901,39 +909,27 @@ class str(_Sequence[str], _PathLike):
             raise ValueError("substring not found")
         return result
 
+    @__noexcept__
     def count(self, value: str) -> int:
-        sub: str = value
-        n: int = len(self)
-        m: int = len(sub)
-        if m == 0:
-            return n + 1
-        total: int = 0
-        i: int = 0
-        limit: int = n - m
-        while i <= limit:
-            if self[i:i + m] == sub:
-                total += 1
-                i += m
-            else:
-                i += 1
-        return total
+        __emit_cpp__("""
+        const std::string_view text = this->bytes();
+        const std::string_view sub = value->bytes();
+        if (sub.empty()) return static_cast<int64_t>(this->_storage.length()) + 1;
+        int64_t total = 0;
+        for (size_t at = text.find(sub); at != std::string_view::npos; at = text.find(sub, at + sub.size())) ++total;
+        return total;
+        """)
 
     def encode(self, encoding: str = "utf-8", errors: str = "strict") -> bytes:
         return _encode_str(self, encoding, errors)
 
+    @__noexcept__
     def startswith(self, prefix: str) -> bool:
-        n: int = len(self)
-        m: int = len(prefix)
-        if m > n:
-            return False
-        return self[0:m] == prefix
+        return __emit_cpp__[bool]("this->bytes().starts_with(prefix->bytes())")
 
+    @__noexcept__
     def endswith(self, suffix: str) -> bool:
-        n: int = len(self)
-        m: int = len(suffix)
-        if m > n:
-            return False
-        return self[n - m:n] == suffix
+        return __emit_cpp__[bool]("this->bytes().ends_with(suffix->bytes())")
 
     # --- Case conversion: full Unicode case mapping (CPython's: `ß`.upper() is "SS", the Greek final sigma,
     # titlecase digraphs), natively over the tables of <natpy_rt/unicode.h> ---------------------------------
@@ -1064,19 +1060,26 @@ class str(_Sequence[str], _PathLike):
                     parts.append(new_value)
                     done += 1
             return "".join(parts)
-        i: int = 0
-        while i < n and (count < 0 or done < count):
-            hit: int = self.find(old, i)
-            if hit < 0:
-                break
-            parts.append(self[i:hit])
-            parts.append(new_value)
-            i = hit + m
-            done += 1
-        if done == 0:
-            return self
-        parts.append(self[i:])
-        return "".join(parts)
+        __emit_cpp__("""
+        const std::string_view text = this->bytes();
+        const std::string_view from = old->bytes();
+        const std::string_view to = new_value->bytes();
+        std::string out;
+        size_t start = 0;
+        size_t hits = 0;
+        while (count < 0 || static_cast<int64_t>(hits) < count) {
+            const size_t hit = text.find(from, start);
+            if (hit == std::string_view::npos) break;
+            if (hits++ == 0) out.reserve(text.size());
+            out.append(text, start, hit - start);
+            out.append(to);
+            start = hit + from.size();
+        }
+        if (hits == 0) return NatPy::rt::natpy_self_ref(this);
+        out.append(text, start, std::string_view::npos);
+        const size_t points = this->_storage.length() - hits * old->_storage.length() + hits * new_value->_storage.length();
+        return NatPy::rt::natpy_make_ref<str>(NatPy::rt::StringStorage(std::move(out), points));
+        """)
 
     def format(self, *args: object, **kwargs: object) -> str:
         # Non-literal templates only; a literal one is lowered at compile time (strings.md §8).
@@ -1253,30 +1256,17 @@ class str(_Sequence[str], _PathLike):
 
     # --- Stripping ----------------------------------------------------------
 
+    @__noexcept__
     def lstrip(self, chars: str | None = None) -> str:
-        n: int = len(self)
-        i: int = 0
-        if chars is not None:
-            while i < n and self[i:i + 1] in chars:
-                i += 1
-            return self[i:]
-        while i < n and self[i:i + 1].isspace():
-            i += 1
-        return self[i:]
+        return __emit_cpp__[str]("this->natpy_piece(NatPy::rt::text::stripped(this->bytes(), chars, true, false))")
 
+    @__noexcept__
     def rstrip(self, chars: str | None = None) -> str:
-        n: int = len(self)
-        i: int = n
-        if chars is not None:
-            while i > 0 and self[i - 1:i] in chars:
-                i -= 1
-            return self[:i]
-        while i > 0 and self[i - 1:i].isspace():
-            i -= 1
-        return self[:i]
+        return __emit_cpp__[str]("this->natpy_piece(NatPy::rt::text::stripped(this->bytes(), chars, false, true))")
 
+    @__noexcept__
     def strip(self, chars: str | None = None) -> str:
-        return self.lstrip(chars).rstrip(chars)
+        return __emit_cpp__[str]("this->natpy_piece(NatPy::rt::text::stripped(this->bytes(), chars, true, true))")
 
     # --- Splitting / joining / partitioning --------------------------------
 
@@ -1343,133 +1333,51 @@ class str(_Sequence[str], _PathLike):
 
     def split(self, sep: str | None = None, maxsplit: int = -1) -> list[str]:
         result: list[str] = []
-        n: int = len(self)
         if sep is None:
-            i: int = 0
-            splits: int = 0
-            while i < n:
-                while i < n and self[i:i + 1].isspace():
-                    i += 1
-                if i >= n:
-                    break
-                if maxsplit >= 0 and splits >= maxsplit:
-                    result.append(self[i:])
-                    return result
-                start: int = i
-                while i < n and not self[i:i + 1].isspace():
-                    i += 1
-                result.append(self[start:i])
-                splits += 1
+            __emit_cpp__("""
+            NatPy::rt::text::split_spaces(this->bytes(), maxsplit, [&](std::string_view piece) {
+                result->append(this->natpy_piece(piece));
+            });
+            """)
             return result
-        sep_len: int = len(sep)
-        if sep_len == 0:
+        by: str = sep
+        if len(by) == 0:
             raise ValueError("empty separator")
-        i = 0
-        splits = 0
-        start = 0
-        while i <= n - sep_len:
-            if maxsplit >= 0 and splits >= maxsplit:
-                break
-            if self[i:i + sep_len] == sep:
-                result.append(self[start:i])
-                i += sep_len
-                start = i
-                splits += 1
-            else:
-                i += 1
-        result.append(self[start:])
+        __emit_cpp__("""
+        NatPy::rt::text::split_on(this->bytes(), by->bytes(), maxsplit, [&](std::string_view piece) {
+            result->append(this->natpy_piece(piece));
+        });
+        """)
         return result
 
     def rsplit(self, sep: str | None = None, maxsplit: int = -1) -> list[str]:
         if maxsplit < 0:
             return self.split(sep)
-        n: int = len(self)
-        words_rev: list[str] = []
-        if sep is None:
-            i: int = n
-            splits: int = 0
-            while i > 0 and splits < maxsplit:
-                while i > 0 and self[i - 1:i].isspace():
-                    i -= 1
-                if i <= 0:
-                    break
-                end: int = i
-                while i > 0 and not self[i - 1:i].isspace():
-                    i -= 1
-                words_rev.append(self[i:end])
-                splits += 1
-            while i > 0 and self[i - 1:i].isspace():
-                i -= 1
-            # Not `.lstrip()`-ed: CPython keeps the leftover chunk's own
-            # interior/leading whitespace intact once `maxsplit` caps the
-            # split count (" a  b  c ".rsplit(None, 1) == [" a  b", "c"]) --
-            # only the whitespace run immediately adjacent to the last split
-            # word (consumed by the loop just above) is ever removed. `i`
-            # reaches 0 on a leading-whitespace-only remainder, which is
-            # what makes the empty-remainder case below drop it correctly.
-            remainder: str = self[0:i]
-            result: list[str] = []
-            if len(remainder) > 0:
-                result.append(remainder)
-            j: int = len(words_rev) - 1
-            while j >= 0:
-                result.append(words_rev[j])
-                j -= 1
-            return result
-        sep_len: int = len(sep)
-        if sep_len == 0:
-            raise ValueError("empty separator")
-        i = n
-        end = n
-        splits = 0
-        while i >= sep_len and splits < maxsplit:
-            if self[i - sep_len:i] == sep:
-                words_rev.append(self[i:end])
-                i -= sep_len
-                end = i
-                splits += 1
-            else:
-                i -= 1
-        words_rev.append(self[0:end])
         result: list[str] = []
-        j = len(words_rev) - 1
-        while j >= 0:
-            result.append(words_rev[j])
-            j -= 1
+        if sep is None:
+            __emit_cpp__("""
+            NatPy::rt::text::rsplit_spaces(this->bytes(), maxsplit, [&](std::string_view piece) {
+                result->append(this->natpy_piece(piece));
+            });
+            """)
+            return result
+        by: str = sep
+        if len(by) == 0:
+            raise ValueError("empty separator")
+        __emit_cpp__("""
+        NatPy::rt::text::rsplit_on(this->bytes(), by->bytes(), maxsplit, [&](std::string_view piece) {
+            result->append(this->natpy_piece(piece));
+        });
+        """)
         return result
 
     def splitlines(self, keepends: bool = False) -> list[str]:
         result: list[str] = []
-        n: int = len(self)
-        i: int = 0
-        start: int = 0
-        while i < n:
-            ch: str = self[i:i + 1]
-            if ch == "\r":
-                newline_len: int = 1
-                if i + 1 < n and self[i + 1:i + 2] == "\n":
-                    newline_len = 2
-                result.append(self[start:i + newline_len] if keepends else self[start:i])
-                i += newline_len
-                start = i
-            elif (
-                ch == "\n"
-                or ch == "\v"
-                or ch == "\f"
-                or ch == "\x1c"
-                or ch == "\x1d"
-                or ch == "\x1e"
-                or ch == "\x85"
-                or ch == " "
-                or ch == " "
-            ):
-                result.append(self[start:i + 1] if keepends else self[start:i])
-                i += 1
-                start = i
-            else:
-                i += 1
-        if start < n:
-            result.append(self[start:n])
+        __emit_cpp__("""
+        NatPy::rt::text::split_lines(this->bytes(), keepends, [&](std::string_view piece) {
+            result->append(this->natpy_piece(piece));
+        });
+        """)
         return result
 
     @__noexcept__

@@ -15125,6 +15125,12 @@ private:
             if (has_receiver) {
                 const std::optional<ResolvedType>& recv_type = node.children[0].type;
                 const ClassInterface* ci = recv_type.has_value() ? find_class_interface(recv_type->id, ctx_) : nullptr;
+                // A method of the `str` a StrEnum member is (value-vs-reference.md §7).
+                if (recv_type.has_value() && (ci == nullptr || find_method_recursive(*ci, attr, ctx_) == nullptr)) {
+                    if (std::optional<TypeId> held = erased_enum_underlying(recv_type->id, &ctx_)) {
+                        ci = find_class_interface(*held, ctx_);
+                    }
+                }
                 const ResolvedFunction* m =
                     bound_signature(ci != nullptr ? find_method_recursive(*ci, attr, ctx_) : nullptr, node);
                 std::string cpp_name = ci != nullptr ? cpp_method_name(attr, ci->is_value_type) : attr;
