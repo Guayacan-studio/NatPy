@@ -11987,10 +11987,27 @@ private:
         return true;
     }
 
+    // `f.attr`, `f` a function: it has CPython's metadata dunders and nothing else (`cache_info()` and `cache_clear()`
+    // of an `@lru_cache` one are calls, type_of_lru_cache_call).
+    bool reject_function_attribute(const AstNode& expr) {
+        const AstNode* base = expr.child("value");
+        const std::string attr = expr.string_field("attr").value_or("");
+        if (attr.rfind("__", 0) == 0) return false;
+        const ResolvedFunction* fn = referenced_function(base);
+        if (fn == nullptr || own_.variables.count(fn->name) != 0) return false;
+        diagnostics_.emplace_back(
+            Severity::Error, Stage::Check,
+            "'function' object has no attribute '" + attr + "'" +
+                (fn->is_lru_cached && (attr == "cache_info" || attr == "cache_clear") ? " as a value: call it" : ""),
+            expr.span());
+        return true;
+    }
+
     std::optional<ResolvedType> type_of_attribute(const AstNode& expr, TypedNode& node, bool is_store = false) {
         const AstNode* base = expr.child("value");
         std::string attr = expr.string_field("attr").value_or("");
         if (base == nullptr) return std::nullopt;
+        if (reject_function_attribute(expr)) return std::nullopt;
 
         // `func.__name__` / `.__qualname__` / `.__module__` / `.__doc__` --
         // the decorator wrapper's metadata reads (function-decorators.md
@@ -16901,6 +16918,76 @@ private:
 
     // Whether `func` names `functools.partial`: `from functools import partial [as p]` or
     // `functools.partial` through an `import functools [as f]`.
+    // The `@lru_cache` function or method `expr` names (`f`, `mod.f`, `C.m`, `obj.m`), and where it is declared; an empty
+    // function name for any other expression.
+    TypedAnnotations::LruCacheCall names_lru_cached(const AstNode& expr) {
+        auto of_module = [&](const std::string& module, const std::string& name) -> TypedAnnotations::LruCacheCall {
+            const auto it = imports_.find(module);
+            if (module != own_.dotted_name && it == imports_.end()) return {};
+            const ResolvedInterface& iface = module == own_.dotted_name ? own_ : it->second;
+            const auto fn = iface.functions.find(name);
+            if (fn == iface.functions.end() || !fn->second.is_lru_cached) return {};
+            return {TypeId{module, "", {}}, name};
+        };
+        if (expr.kind() == "Name") {
+            const std::string id = get_id(expr);
+            if (lookup_local(id).has_value()) return {};
+            if (own_.functions.count(id) != 0) return of_module(own_.dotted_name, id);
+            const auto sym = own_.symbol_table.find(id);
+            return sym != own_.symbol_table.end() ? of_module(sym->second.module, sym->second.name)
+                                                  : TypedAnnotations::LruCacheCall{};
+        }
+        const AstNode* base = expr.kind() == "Attribute" ? expr.child("value") : nullptr;
+        if (base == nullptr || !is_name_path(*base)) return {};
+        const std::string attr = expr.string_field("attr").value_or("");
+        std::optional<TypeId> cls;
+        if (base->kind() == "Name" && !lookup_local(get_id(*base)).has_value() && own_.variables.count(get_id(*base)) == 0) {
+            for (const natpy::frontend::ImportDecl& imp : outline_.imports) {
+                if (imp.kind == natpy::frontend::ImportKind::Import &&
+                    imp.module_alias.value_or(imp.module) == get_id(*base)) {
+                    return of_module(imp.module, attr);
+                }
+            }
+            cls = class_type_id_by_name(get_id(*base));
+        }
+        if (!cls.has_value()) {
+            const size_t mark = diagnostics_.size();
+            const std::optional<ResolvedType> receiver = type_expr(*base).type;
+            diagnostics_.erase(diagnostics_.begin() + static_cast<std::ptrdiff_t>(mark), diagnostics_.end());
+            if (!receiver.has_value()) return {};
+            cls = receiver->id;
+        }
+        const ClassInterface* ci = find_class_interface(*cls);
+        if (ci == nullptr) return {};
+        const ChainMethodLookup found = find_method_with_chain_subst(*ci, *cls, attr);
+        if (found.method == nullptr || !found.method->is_lru_cached || found.declaring_ci == nullptr) return {};
+        return {found.declaring_ci->id, attr};
+    }
+
+    static bool is_name_path(const AstNode& expr) {
+        if (expr.kind() == "Name") return true;
+        const AstNode* base = expr.kind() == "Attribute" ? expr.child("value") : nullptr;
+        return base != nullptr && is_name_path(*base);
+    }
+
+    // `f.cache_info()` and `f.cache_clear()` (05-stdlib/modules.md); nullopt for any other call.
+    std::optional<std::optional<ResolvedType>> type_of_lru_cache_call(const AstNode& func, const AstNode& call,
+                                                                      TypedNode& node) {
+        const std::string attr = func.kind() == "Attribute" ? func.string_field("attr").value_or("") : "";
+        if (attr != "cache_info" && attr != "cache_clear") return std::nullopt;
+        TypedAnnotations::LruCacheCall cached = names_lru_cached(*func.child("value"));
+        if (cached.function.empty()) return std::nullopt;
+        if (!call.list("args").empty() || !call.list("keywords").empty()) {
+            diagnostics_.emplace_back(Severity::Error, Stage::Check, "'" + attr + "' takes no arguments", call.span());
+        }
+        node.annotations.lru_cache_call = std::move(cached);
+        if (attr == "cache_clear") return std::optional<ResolvedType>(make_none_marker());
+        ResolvedType info;
+        info.id = TypeId{"functools", "_CacheInfo", {}};
+        info.category = TypeCategory::Value;
+        return std::optional<ResolvedType>(info);
+    }
+
     bool names_functools_partial(const AstNode& func) {
         if (func.kind() == "Name") {
             std::string id = get_id(func);
@@ -17378,6 +17465,11 @@ private:
             ka.span = kwnode.span();
             kw_args.push_back(ka);
         }
+
+        if (std::optional<std::optional<ResolvedType>> cache_call = type_of_lru_cache_call(*func, expr, node)) {
+            return *cache_call;
+        }
+        if (func->kind() == "Attribute" && reject_function_attribute(*func)) return std::nullopt;
 
         if (names_functools_partial(*func)) {
             std::optional<ResolvedType> partial_result;

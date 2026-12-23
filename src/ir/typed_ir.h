@@ -634,6 +634,13 @@ struct TypedAnnotations {
     // `std::function<R(...)>` wrapping the bound method rather than the
     // plain `base.attr`/`base->attr` field-access fallback.
     bool bound_method_value = false;
+    // `f.cache_info()` / `f.cache_clear()` of an `@lru_cache` function or method (05-stdlib/modules.md): the module, or
+    // the class, that declares it, and its name.
+    struct LruCacheCall {
+        natpy::sema::TypeId owner;
+        std::string function;
+    };
+    std::optional<LruCacheCall> lru_cache_call;
     // With it, on a node wrapped around an object where a `Callable` is expected: the method is the object's `__call__`,
     // and `ast` is the object's own expression.
     bool callable_object = false;

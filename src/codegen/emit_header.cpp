@@ -3933,6 +3933,7 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
         out << ";\n";
         // The body of a memoized method lives under this hidden, non-virtual name (emit_source.cpp's emit_lru_wrapper).
         if (m.is_lru_cached) {
+            out << "    " << ctx.export_api << "static NatPy::rt::LruCacheHandle& " << cpp_name << "__natpy_lru_cache();\n";
             out << "    " << api << render_return_type(m, current_module, &ctx) << " " << cpp_name << "__natpy_lru_impl("
                 << render_params(m.params, current_module, /*with_defaults=*/false, &ctx) << ")"
                 << (emits_noexcept(m) ? " noexcept" : "") << ";\n";
@@ -5043,6 +5044,7 @@ std::string emit_header(const ResolvedInterface& iface, const ModuleOutline& out
             << (emits_noexcept(fn) ? " noexcept" : "") << ";\n";
         // The body of a memoized function lives under this hidden name (emit_source.cpp's emit_lru_wrapper).
         if (fn.is_lru_cached) {
+            out << ctx.export_api << "NatPy::rt::LruCacheHandle& " << cpp_safe_identifier(fn.name) << "__natpy_lru_cache();\n";
             out << ctx.export_api << render_return_type(fn, iface.dotted_name, &ctx) << " " << cpp_safe_identifier(fn.name)
                 << "__natpy_lru_impl(" << render_params(fn.params, iface.dotted_name, false, &ctx) << ")"
                 << (emits_noexcept(fn) ? " noexcept" : "") << ";\n";

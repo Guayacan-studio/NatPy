@@ -2112,6 +2112,9 @@ public:
     void emit_lru_wrapper(std::ostream& out, const ResolvedFunction& rf, const std::string& ret,
                            const std::string& qualified_name, const std::string& impl_name, bool is_method,
                            bool with_defaults, bool add_override) {
+        const std::string handle = qualified_name + "__natpy_lru_cache";
+        out << "NatPy::rt::LruCacheHandle& " << handle << "() {\n    static NatPy::rt::LruCacheHandle handle("
+            << rf.lru_cache_maxsize << ");\n    return handle;\n}\n\n";
         out << ret << " " << qualified_name << "(" << render_params_defs(rf.params, with_defaults) << ")";
         if (emits_noexcept(rf)) out << " noexcept";
         if (add_override) out << " override";
@@ -2133,10 +2136,10 @@ public:
             key_types += (i != 0 ? ", " : "") + std::string("std::decay_t<decltype(") + key_elements[i] + ")>";
         }
         out << "    using __natpy_LruKey = std::tuple<" << key_types << ">;\n";
-        out << "    static auto* __natpy_lru = new NatPy::rt::LruCache<__natpy_LruKey, " << ret << ">("
-            << rf.lru_cache_maxsize << ");\n";
+        out << "    static auto* __natpy_lru = new NatPy::rt::LruCache<__natpy_LruKey, " << ret << ">(" << handle
+            << "());\n";
         out << "    __natpy_LruKey __natpy_key(" << join(key_elements) << ");\n";
-        out << "    if (auto* __natpy_hit = __natpy_lru->find(__natpy_key)) return *__natpy_hit;\n";
+        out << "    if (auto __natpy_hit = __natpy_lru->find(__natpy_key)) return *std::move(__natpy_hit);\n";
         out << "    " << ret << " __natpy_result = " << impl_name << "(" << join(call_args) << ");\n";
         out << "    __natpy_lru->put(std::move(__natpy_key), __natpy_result);\n";
         out << "    return __natpy_result;\n}\n\n";
@@ -14592,6 +14595,15 @@ private:
             std::string attr = func->string_field("attr").value_or("");
             if (node.annotations.method_name_override.has_value()) attr = *node.annotations.method_name_override;
             if (base == nullptr) return "0";
+
+            if (node.annotations.lru_cache_call.has_value()) {
+                const TypedAnnotations::LruCacheCall& call = *node.annotations.lru_cache_call;
+                const std::string scope = call.owner.name.empty() ? (call.owner.module == own_.dotted_name ? "" : module_namespace(call.owner.module) + "::")
+                                                                  : qualified_class_name(call.owner, own_.dotted_name, &ctx_) + "::";
+                const std::string handle = scope + cpp_safe_identifier(call.function) + "__natpy_lru_cache()";
+                if (attr == "cache_clear") return handle + ".clear()";
+                return handle + ".info<" + cpp_storage_type(*node.type, own_.dotted_name, &ctx_) + ">()";
+            }
 
             // `super().<method>(...)` in ANY method body (not just the
             // leading `super().__init__(...)` statement is_super_init_call_

@@ -39,7 +39,10 @@ variable first. This is a narrow gap in generic-call type inference, not a `func
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Callable, Iterable, Iterator
+
+from natpy import value_type
 
 
 def reduce[T](function: Callable[[T, T], T], iterable: Iterable[T], initial: T | None = None) -> T:
@@ -101,6 +104,19 @@ class wraps:
     """`@wraps(func)` on a decorator's innermost wrapper (function-decorators.md §10): a
     compiler-recognized marker, never instantiated -- declared only so `from functools import
     wraps` resolves, like `typing`'s compile-time markers."""
+
+
+@value_type
+@dataclass(frozen=True)
+class _CacheInfo:
+    """What `f.cache_info()` of an `@lru_cache` function gives; `maxsize` is None for an unbounded cache."""
+    hits: int
+    misses: int
+    maxsize: int | None
+    currsize: int
+
+    def __repr__(self) -> str:
+        return f"CacheInfo(hits={self.hits}, misses={self.misses}, maxsize={self.maxsize}, currsize={self.currsize})"
 
 
 class lru_cache:

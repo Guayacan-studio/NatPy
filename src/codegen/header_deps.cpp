@@ -453,6 +453,7 @@ public:
                 chain(flow->conversions);
                 if (flow->slot.has_value()) resolved(*flow->slot);
             }
+            if (pair.result.has_value()) resolved(*pair.result);
         }
         for (const std::optional<TypeId>* t : {&a.enum_class_builtin_type, &a.static_call_class, &a.class_type_alias_access}) {
             if (t->has_value()) type(**t);
