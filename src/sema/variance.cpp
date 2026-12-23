@@ -247,6 +247,15 @@ bool is_callable(const TypeId& id) { return id.module.empty() && id.name == "Cal
 
 }  // namespace
 
+std::optional<TypeId> erased_enum_value(const ClassLookup& lookup, const TypeId& id) {
+    if (id.is_type_param || id.module.empty() || !id.args.empty()) return std::nullopt;
+    const ClassInterface* ci = lookup_class_or_builtin(lookup, id);
+    if (ci == nullptr || !is_erased_enum_kind(ci->enum_kind)) return std::nullopt;
+    TypeId value = ci->enum_kind == EnumKind::IntEnum ? TypeId{"", "int", {}} : TypeId{"builtins", "str", {}};
+    value.nullable = id.nullable;
+    return value;
+}
+
 std::optional<TypeId> find_base_instantiation(const ClassLookup& lookup, const TypeId& derived,
                                               const std::string& base_module, const std::string& base_name) {
     std::set<std::string> visited;
@@ -320,6 +329,9 @@ std::optional<ConversionPlan> plan_conversion(const TypeId& from, const TypeId& 
         }
         return std::nullopt;  // an open (or unbound) type param is only ever sound into bare `object` above
     }
+    if (std::optional<TypeId> value = erased_enum_value(lookup, from_id)) {
+        return plan_conversion(*value, to_id, lookup, bound_lookup, depth + 1);
+    }
     if (is_numeric_primitive_name(from_id) && is_numeric_primitive_name(to_id)) {
         // bool -> int -> float, never the reverse.
         bool ok = to_id.name == "float" || (to_id.name == "int" && from_id.name == "bool");
@@ -384,8 +396,10 @@ std::optional<ConversionPlan> plan_conversion(const TypeId& from, const TypeId& 
     ConversionPlan plan{needs_lift, {}};
     for (size_t i = 0; i < iface->type_params.size(); ++i) {
         if (matching->args[i] == to_id.args[i]) continue;
-        plan.needs_runtime_work = true;  // the two instantiations are different C++ types either way -- a view is needed
         Variance v = iface->type_params[i].variance;
+        // `Iterable[Level]` read as `Iterable[int]` is the same C++ class.
+        if (v == Variance::Covariant && erased_enum_value(lookup, matching->args[i]) == to_id.args[i]) continue;
+        plan.needs_runtime_work = true;  // the two instantiations are different C++ types: a view is needed
         if (v == Variance::Bivariant) continue;  // no observer -- this slot itself needs no recursion/conversion at all
         std::optional<ConversionPlan> slot;
         if (v == Variance::Covariant) {

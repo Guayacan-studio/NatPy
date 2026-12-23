@@ -603,6 +603,13 @@ inline std::string natpy_type_name(const NullableRef<object>& x) {
     return std::string(p->__class__()->__name__);
 }
 
+// CPython's TypeError for `<` (or `>`...) with a None operand.
+template <typename A, typename B>
+[[noreturn]] void natpy_throw_none_order(const A& a, const B& b, const char* op = "<") {
+    natpy_throw_type_error(std::string("'") + op + "' not supported between instances of '" +
+                           natpy_type_name(natpy_as_object(a)) + "' and '" + natpy_type_name(natpy_as_object(b)) + "'");
+}
+
 // Integer comparison by value whatever the two types' signedness, as Python compares ints
 // (primitives.md §2.6): C++20's std::cmp_* family, with `char` (whose signedness is the platform's)
 // promoted to `int` first, since std::cmp_* does not take it.
@@ -856,7 +863,11 @@ int natpy_value_compare(const A& a, const B& b) {
         return natpy_value_compare(a, static_cast<A>(b));
     } else {
         if (natpy_py_eq(a, b)) return 0;
-        if constexpr (requires { a < b; b < a; }) {
+        if constexpr (natpy_is_optional_v<A> || natpy_is_optional_v<B> || is_nullable_ref<A>::value ||
+                      is_nullable_ref<B>::value) {
+            if (natpy_is_none(a) || natpy_is_none(b)) natpy_throw_none_order(a, b);
+            return natpy_value_compare(natpy_unwrap(a), natpy_unwrap(b));
+        } else if constexpr (requires { a < b; b < a; }) {
             if (a < b) return -1;
             if (b < a) return 1;
         }
@@ -1233,21 +1244,16 @@ struct PythonLess {
         return lhs < rhs;
     }
 
-    // Overload F: nullable reference handles -- None is less than any non-None.
+    // Overload F: nullable handles and values: None has no order.
     template <typename T>
     bool operator()(const NullableRef<T>& lhs, const NullableRef<T>& rhs) const {
-        if (lhs.is_none()) return !rhs.is_none();
-        if (rhs.is_none()) return false;
-        return (*this)(lhs.unwrap(), rhs.unwrap());
+        if (lhs.is_none() || rhs.is_none()) natpy_throw_none_order(lhs, rhs);
+        return (*this)(lhs.unwrap_unchecked(), rhs.unwrap_unchecked());
     }
-
-    // Overload F': nullable values (`int | None`, a nullable tuple) -- Overload F's rule for std::optional storage,
-    // so sorting tuples that hold one (`sorted(d.items())` over `dict[str, tuple[int, int | None]]`) compiles.
     template <typename T>
         requires requires(const PythonLess& less, const T& a, const T& b) { less(a, b); }
     bool operator()(const std::optional<T>& lhs, const std::optional<T>& rhs) const {
-        if (!lhs.has_value()) return rhs.has_value();
-        if (!rhs.has_value()) return false;
+        if (!lhs.has_value() || !rhs.has_value()) natpy_throw_none_order(lhs, rhs);
         return (*this)(*lhs, *rhs);
     }
 
@@ -1260,31 +1266,22 @@ struct PythonLess {
         return lhs < rhs;
     }
 
-    // Overload G: tuples -- lexicographic element-wise comparison,
-    // dispatching each element back through (*this).
-    template <typename Tuple, size_t... Is>
-    bool tuple_less_impl(const Tuple& lhs, const Tuple& rhs, std::index_sequence<Is...>) const {
-        bool result = false;
-        bool done = false;
-        auto check = [&](auto idx) {
-            if (done) return;
-            constexpr size_t I = decltype(idx)::value;
-            if ((*this)(std::get<I>(lhs), std::get<I>(rhs))) {
-                result = true;
-                done = true;
-            } else if ((*this)(std::get<I>(rhs), std::get<I>(lhs))) {
-                done = true;
-            }
-        };
-        (check(std::integral_constant<size_t, Is>{}), ...);
-        return result;
+    // Overload G: tuples -- the first pair of unequal elements decides.
+    template <size_t I = 0, typename Tuple>
+    bool tuple_less(const Tuple& lhs, const Tuple& rhs) const {
+        if constexpr (I == std::tuple_size_v<Tuple>) {
+            return false;
+        } else {
+            if (PythonEquator{}(std::get<I>(lhs), std::get<I>(rhs))) return tuple_less<I + 1>(lhs, rhs);
+            return (*this)(std::get<I>(lhs), std::get<I>(rhs));
+        }
     }
 
-    // Constrained like Overload F', so NatpyPythonOrderable sees through a tuple to its elements.
+    // Constrained like the `std::optional` overload, so NatpyPythonOrderable sees through a tuple to its elements.
     template <typename... Ts>
         requires(requires(const PythonLess& less, const Ts& a, const Ts& b) { less(a, b); } && ...)
     bool operator()(const std::tuple<Ts...>& lhs, const std::tuple<Ts...>& rhs) const {
-        return tuple_less_impl(lhs, rhs, std::index_sequence_for<Ts...>{});
+        return tuple_less(lhs, rhs);
     }
 };
 
@@ -1315,6 +1312,13 @@ template <typename T>
     natpy_throw_type_error("'<' not supported between instances of '" + name + "' and '" + name + "'");
 }
 
+// `a < b` for `min`/`max`, by the rule a sort orders by.
+template <typename T>
+bool natpy_less(const T& a, const T& b) {
+    if constexpr (NatpyPythonOrderable<T>) return PythonLess{}(a, b);
+    else natpy_throw_unorderable<T>();
+}
+
 // Keyed comparator: wraps a key-extraction callable and delegates element
 // comparison to PythonLess{} applied to the key values. Used by
 // `list[T].sort[U](key=Callable[[T], U])` when a key function is provided.
@@ -1324,8 +1328,9 @@ struct PythonLessWithKey {
 
     explicit PythonLessWithKey(F fn) : key_fn(std::move(fn)) {}
 
-    template <typename T>
-    bool operator()(const T& lhs, const T& rhs) const {
+    // Two types: a `list[bool]` compares its bits through proxies, and with values.
+    template <typename A, typename B>
+    bool operator()(const A& lhs, const B& rhs) const {
         return PythonLess{}(key_fn(lhs), key_fn(rhs));
     }
 };

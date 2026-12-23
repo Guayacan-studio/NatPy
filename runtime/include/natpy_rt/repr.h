@@ -917,8 +917,8 @@ Ref<NatPy::builtins::str> natpy_chr(int64_t codepoint) {
 // embedded NUL (a Python string legally does), which `fputs` would stop at,
 // while `fwrite` copies exactly `size` bytes regardless of content.
 template <typename T>
-void natpy_print_one(const T& v, bool& first) {
-    if (!first) std::fputc(' ', stdout);
+void natpy_print_one(const T& v, std::string_view sep, bool& first) {
+    if (!first && !sep.empty()) std::fwrite(sep.data(), 1, sep.size(), stdout);
     first = false;
     // `s` is kept alive as a named local for the whole call: `bytes()`
     // returns a view into its storage, which would dangle if the Ref<str>
@@ -928,10 +928,28 @@ void natpy_print_one(const T& v, bool& first) {
     if (!sv.empty()) std::fwrite(sv.data(), 1, sv.size(), stdout);
 }
 
+// `print(*src)`: the items of a fixed tuple, a list or a `tuple[T, ...]`, each printed as an argument of its own.
+template <typename S>
+struct NatpySpread {
+    S src;
+};
+template <typename S>
+NatpySpread<S> natpy_spread(S src) {
+    return {std::move(src)};
+}
+template <typename S>
+void natpy_print_one(const NatpySpread<S>& v, std::string_view sep, bool& first) {
+    if constexpr (natpy_is_std_tuple_v<S>) {
+        std::apply([&](const auto&... item) { (natpy_print_one(item, sep, first), ...); }, v.src);
+    } else {
+        for (const auto& item : *v.src) natpy_print_one(natpy_element_value(item), sep, first);
+    }
+}
+
 template <typename... Args>
 void natpy_print(const Args&... args) {
     bool first = true;
-    (natpy_print_one(args, first), ...);
+    (natpy_print_one(args, " ", first), ...);
     std::fputc('\n', stdout);
 }
 
@@ -951,14 +969,7 @@ void natpy_print_ex(const Sep& sep, const End& end, bool flush, const Args&... a
     const std::string sep_text = natpy_print_text(sep, " ");
     const std::string end_text = natpy_print_text(end, "\n");
     bool first = true;
-    auto one = [&](const auto& v) {
-        if (!first && !sep_text.empty()) std::fwrite(sep_text.data(), 1, sep_text.size(), stdout);
-        first = false;
-        auto s = natpy_str(v);
-        std::string_view sv = s->bytes();
-        if (!sv.empty()) std::fwrite(sv.data(), 1, sv.size(), stdout);
-    };
-    (one(args), ...);
+    (natpy_print_one(args, sep_text, first), ...);
     if (!end_text.empty()) std::fwrite(end_text.data(), 1, end_text.size(), stdout);
     if (flush) std::fflush(stdout);
 }

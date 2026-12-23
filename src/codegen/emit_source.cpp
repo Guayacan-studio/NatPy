@@ -3638,7 +3638,7 @@ public:
             // runs afterward whenever the base declares any, filling every
             // field from its own default.
             size_t n_positional =
-                call.ast != nullptr ? call.ast->list("args").size() : (call.children.size() - 1);
+                call.ast != nullptr ? natpy::ir::positional_args(call).size() : (call.children.size() - 1);
             const std::vector<AstValue>* kw_nodes = call.ast != nullptr ? &call.ast->list("keywords") : nullptr;
             bool have_keywords = kw_nodes != nullptr && !kw_nodes->empty();
             if (base_takes_exception_args && !have_keywords) {
@@ -11502,7 +11502,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             if (n == nullptr) return "{}";
             if (is_bare_self_or_cls_name(*n)) return "NatPy::rt::natpy_self_ref(this)";
             if (n->ast != nullptr && is_none_literal(*n->ast)) return elem_type + "{}";
-            return emit_expr(*n);
+            return generator_into_slot(emit_expr(*n), *n, std::nullopt);
         };
         // A plain element's value is known at this call site, but a spread's
         // isn't -- its element *count* is only known at runtime (it's an
@@ -11528,18 +11528,15 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // At least one spread: build the list imperatively instead, appending
         // each collected entry in call-site order -- a plain entry appends
         // its single value, a spread entry appends every element of its
-        // sequence value at runtime (via write_iterable_loop, the same
-        // helper `set(iterable)`/`bytes(iterable)`/etc.'s own constructor
-        // build-up IIFEs use -- concrete `list`/`set`/etc. containers take
-        // the fast range-for path, any abstract `Sequence[T]`/`Iterable[T]`-
-        // typed spread source dispatches through the `__iter__`/`__next__`
-        // protocol instead). IIFE-with-a-`Ref<T>`-local mirrors the existing
-        // `list(iterable)`/`set(iterable)` constructor codegen precedent.
+        // sequence value at runtime, as a `*src` of a display does (write_unpack_into).
         std::ostringstream oss;
         oss << "[&] {\n" << ind(1) << "auto __va = NatPy::rt::natpy_make_ref<" << inner << ">();\n";
         for (const std::pair<const TypedNode*, bool>& entry : collected) {
             if (entry.second) {
-                if (entry.first != nullptr) write_iterable_loop(oss, 1, *entry.first, "__va->append(__e);");
+                if (entry.first != nullptr) {
+                    write_unpack_into(oss, *entry.first, entry.first->annotations.spread_item, std::nullopt, "__va->append",
+                                      elem_type);
+                }
                 continue;
             }
             oss << ind(1) << "__va->append(" << element_text(entry.first) << ");\n";
@@ -11701,6 +11698,11 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return id == receiver_name_;
     }
 
+    // An argument of `print`, whose `*src` prints its items.
+    std::string emit_printed_arg(const TypedNode& n) {
+        return n.annotations.is_spread_arg ? "NatPy::rt::natpy_spread(" + emit_expr(n) + ")" : emit_expr(n);
+    }
+
     // Renders `n` as an actual VALUE rather than emit_expr's receiver-pointer
     // default -- needed at value-consuming expression positions (a binop/
     // unary operand, an ordinary by-value/const-ref call argument, a plain
@@ -11786,7 +11788,8 @@ private:
     // static_cast to the wrong, unrelated type.
     std::string maybe_upcast_arg(const std::string& expr_text, const ResolvedType& arg_type,
                                   const ResolvedType& param_type, bool already_converted = false) const {
-        if (already_converted) return expr_text;
+        // A generator's type names its element; its wrapper was already built as the slot's class (generator_as).
+        if (already_converted || arg_type.is_generator) return expr_text;
         // Only applicable for Ref<T> → Ref<Base> upcasts where both sides
         // are reference-category types (Reference or Interface).
         auto is_ref_category = [](TypeCategory c) { return c == TypeCategory::Reference || c == TypeCategory::Interface; };
@@ -13805,14 +13808,14 @@ private:
                         (kname == "sep" ? sep : kname == "end" ? end : flush) = text;
                     }
                     std::string call = "NatPy::rt::natpy_print_ex(" + sep + ", " + end + ", " + flush;
-                    for (size_t i = 0; i < npos; ++i) call += ", " + emit_expr(node.children[i]);
+                    for (size_t i = 0; i < npos; ++i) call += ", " + emit_printed_arg(node.children[i]);
                     return call + ")";
                 }
                 std::string prefix = bname == "print" ? "NatPy::rt::natpy_print" : (bname == "str" ? "NatPy::rt::natpy_str" : "NatPy::rt::natpy_repr");
                 std::string args;
                 for (size_t i = 0; i < node.children.size(); ++i) {
                     if (i != 0) args += ", ";
-                    args += emit_expr(node.children[i]);
+                    args += emit_printed_arg(node.children[i]);
                 }
                 // natpy_str/natpy_repr already return `Ref<builtins::str>`
                 // directly (repr.h) -- no extra `natpy_make_ref<str>(...)` wrap
@@ -14611,7 +14614,7 @@ private:
                                     : "*" + nested_def_default_name(node.annotations.nested_def_id.value_or(0), pname);
                 }
             } else {
-                args_raw = render_raw_args(call_ast, by_ast);
+                args_raw = render_raw_args(node, by_ast);
             }
             std::string callee_text = resolved_name(fname);
             if (node.annotations.callee_narrowed_from.has_value()) {
@@ -15099,7 +15102,7 @@ private:
                         ? render_bound_args(node, by_ast, &m->params,
                                              kwonly_call_struct_type(m, ci, "", recv_type.has_value() ? &recv_type->id : nullptr),
                                              false, ci != nullptr ? &ci->id.module : nullptr, ci)
-                        : render_raw_args(call_ast, by_ast);
+                        : render_raw_args(node, by_ast);
                 // `m == nullptr` here means `attr` resolved as a Callable-typed FIELD, not a
                 // method (checker.cpp's type_of_callable_field_call, which builds a real
                 // CallBindingPlan straight off the field's own `Callable[...]` shape regardless
@@ -15131,7 +15134,7 @@ private:
 
             // Best-effort fallback: an unmodeled attribute-call shape.
             std::string base_text = !node.children.empty() ? emit_expr(node.children[0]) : std::string();
-            std::string args_raw = render_raw_args(call_ast, by_ast);
+            std::string args_raw = render_raw_args(node, by_ast);
             return base_text + "->" + attr + "(" + args_raw + ")";
         }
 
@@ -15158,12 +15161,11 @@ private:
     // plain dereference instead. Without this, `self` lowered to bare `this` regardless of
     // where the call sits (functions-and-calls.md's self/cls argument-passing rule was
     // simply never consulted on this fallback path).
-    std::string render_raw_args(const AstNode& call_ast, const std::map<const AstNode*, const TypedNode*>& by_ast) {
+    std::string render_raw_args(const TypedNode& call, const std::map<const AstNode*, const TypedNode*>& by_ast) {
         std::string args;
         bool first = true;
-        for (const AstValue& av : call_ast.list("args")) {
-            if (!av.is_node()) continue;
-            auto it = by_ast.find(&av.as_node());
+        for (const AstNode* a : natpy::ir::positional_args(call)) {
+            auto it = by_ast.find(a);
             if (it == by_ast.end()) continue;
             if (!first) args += ", ";
             first = false;
@@ -15434,15 +15436,20 @@ private:
     // so sibling entries' loop temporaries never collide.
     void write_unpack_into(std::ostream& out, const TypedNode& unpack, const std::string& sink, const std::string& slot_cpp) {
         if (unpack.children.empty()) return;
-        const TypedNode& src = unpack.children[0];
+        write_unpack_into(out, unpack.children[0], unpack.type, tuple_step(unpack), sink, slot_cpp);
+    }
+    // `item`: the type `src` yields.
+    void write_unpack_into(std::ostream& out, const TypedNode& src, const std::optional<ResolvedType>& item,
+                           const std::optional<ResolvedType>& to_var_tuple, const std::string& sink,
+                           const std::string& slot_cpp) {
         out << "{\n";
-        bool fixed_tuple = src.type.has_value() && src.type->id.module.empty() && src.type->id.name == "tuple";
+        bool fixed_tuple = src.type.has_value() && is_fixed_tuple(*src.type);
         bool is_range = src.type.has_value() && src.type->category == TypeCategory::Value &&
                         is_builtins_module(src.type->id.module) && src.type->id.name == "range";
         if (fixed_tuple || is_range) {
-            write_static_length_source(out, 1, src, unpack.type, tuple_step(unpack), sink, slot_cpp, "");
+            write_static_length_source(out, 1, src, item, to_var_tuple, sink, slot_cpp, "");
         } else {
-            write_iterable_loop(out, 1, src, feed_display_slot("__e", unpack.type, tuple_step(unpack), sink, slot_cpp));
+            write_iterable_loop(out, 1, src, feed_display_slot("__e", item, to_var_tuple, sink, slot_cpp));
         }
         out << "}\n";
     }

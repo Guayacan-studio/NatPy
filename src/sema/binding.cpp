@@ -56,7 +56,8 @@ std::variant<BindingPlan, BindingError> bind_call_arguments(const ResolvedFuncti
             err.kind = BindingErrorKind::UnsupportedSpread;
             err.message = "cannot spread '*' argument into '" + fn.name +
                           "': a call-site '*expr' spread can only be collected into a trailing '*args' parameter, "
-                          "not a fixed positional parameter (its length isn't known at compile time)";
+                          "not a fixed positional parameter (its length isn't known at compile time) -- a fixed tuple can be, "
+                          "once it has a name";
             err.span = positional_args[i]->span();
             return err;
         }

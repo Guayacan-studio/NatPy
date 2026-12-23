@@ -98,7 +98,13 @@ private:
         if (fc == nullptr || tc == nullptr) return true;
         natpy::sema::ClassLookup lookup = [this](const TypeId& id) { return find_class(id); };
         std::optional<TypeId> base = natpy::sema::find_base_instantiation(lookup, from, to.module, to.name);
-        return base.has_value() && (same_type(*base, to) || names_type_param(*base));
+        if (!base.has_value()) return false;
+        // `Iterable[Level]` is `Iterable[int]`'s C++ class.
+        for (size_t i = 0; i < base->args.size() && i < to.args.size(); ++i) {
+            const std::optional<TypeId> value = natpy::sema::erased_enum_value(lookup, base->args[i]);
+            if (value.has_value() && same_type(*value, to.args[i])) base->args[i] = *value;
+        }
+        return same_type(*base, to) || names_type_param(*base);
     }
 
     static bool unjudged(const ResolvedType& t) {

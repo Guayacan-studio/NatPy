@@ -284,18 +284,6 @@ class TimeoutError(OSError):
         super().__init__(None, message)
 
 
-class _SupportsLessThan(Protocol):
-    """Anything with a `<` -- the bound `min`/`max`/`sorted`/`list.sort` need.
-
-    A *structural* bound (generics.md §3): `int`, `str` and a user
-    `@value_type` with its own `__lt__` all satisfy it without inheriting
-    anything, which is the whole point -- there is no base class every
-    orderable type could share."""
-
-    @abstractmethod
-    def __lt__(self, other: object) -> bool: ...
-
-
 class _Sized:
     @abstractmethod
     def __len__(self) -> int: ...
@@ -2054,6 +2042,19 @@ class list[T](_MutableSequence[T]):
             i = i + 1
         return True
 
+    # Lexicographic: the first pair of unequal elements decides, by its own `<`.
+    def __lt__(self, other: list[T]) -> bool:
+        return __emit_cpp__[bool]("NatPy::rt::natpy_seq_compare(this, other) == -1")
+
+    def __le__(self, other: list[T]) -> bool:
+        return __emit_cpp__[bool]("NatPy::rt::natpy_seq_compare(this, other) <= 0")
+
+    def __gt__(self, other: list[T]) -> bool:
+        return __emit_cpp__[bool]("NatPy::rt::natpy_seq_compare(this, other) == 1")
+
+    def __ge__(self, other: list[T]) -> bool:
+        return __emit_cpp__[bool]("NatPy::rt::natpy_is_one_of(NatPy::rt::natpy_seq_compare(this, other), 0, 1)")
+
     # CPython's `list * int` / `int * list` repetition (`__mul__`/`__rmul__`):
     # a NEW list holding the same elements repeated `n` times -- reference-
     # category elements are repeated by reference (same object, not deep-
@@ -2116,7 +2117,8 @@ class list[T](_MutableSequence[T]):
                     std::stable_sort(this->_storage.begin(), this->_storage.end(),
                         [&less](const T& x, const T& y) { return less(y, x); });
                 } else {
-                    std::stable_sort(this->_storage.begin(), this->_storage.end(), less);
+                    std::stable_sort(this->_storage.begin(), this->_storage.end(),
+                        [&less](const T& x, const T& y) { return less(x, y); });
                 }
             } else if (this->_storage.size() > 1) {
                 NatPy::rt::natpy_throw_unorderable<U>();
@@ -2127,7 +2129,8 @@ class list[T](_MutableSequence[T]):
                     std::stable_sort(this->_storage.begin(), this->_storage.end(),
                         [](const T& x, const T& y) { return NatPy::rt::PythonLess{}(y, x); });
                 } else {
-                    std::stable_sort(this->_storage.begin(), this->_storage.end(), NatPy::rt::PythonLess{});
+                    std::stable_sort(this->_storage.begin(), this->_storage.end(),
+                        [](const T& x, const T& y) { return NatPy::rt::PythonLess{}(x, y); });
                 }
             } else if (this->_storage.size() > 1) {
                 NatPy::rt::natpy_throw_unorderable<T>();
@@ -2421,30 +2424,18 @@ class _VarTuple[T](_Sequence[T]):
             "this->len() == other->len() && std::equal(this->begin(), this->end(), other->begin(), "
             "[](const T& a, const T& b) { return NatPy::rt::PythonEquator{}(a, b); })")
 
+    # As `list`'s.
     def __lt__(self, other: _VarTuple[T]) -> bool:
-        return self._compare(other) < 0
+        return __emit_cpp__[bool]("NatPy::rt::natpy_seq_compare(this, other) == -1")
 
     def __le__(self, other: _VarTuple[T]) -> bool:
-        return self._compare(other) <= 0
+        return __emit_cpp__[bool]("NatPy::rt::natpy_seq_compare(this, other) <= 0")
 
     def __gt__(self, other: _VarTuple[T]) -> bool:
-        return self._compare(other) > 0
+        return __emit_cpp__[bool]("NatPy::rt::natpy_seq_compare(this, other) == 1")
 
     def __ge__(self, other: _VarTuple[T]) -> bool:
-        return self._compare(other) >= 0
-
-    # Lexicographic, CPython's tuple ordering: -1 / 0 / 1.
-    def _compare(self, other: _VarTuple[T]) -> int:
-        return __emit_cpp__[int]("""[&]() -> int64_t {
-            size_t n = std::min(this->len(), other->len());
-            for (size_t i = 0; i < n; ++i) {
-                const T& a = this->_storage[i];
-                const T& b = other->_storage[i];
-                if (NatPy::rt::PythonEquator{}(a, b)) continue;
-                return NatPy::rt::PythonLess{}(a, b) ? -1 : 1;
-            }
-            return this->len() < other->len() ? -1 : (this->len() > other->len() ? 1 : 0);
-        }()""")
+        return __emit_cpp__[bool]("NatPy::rt::natpy_is_one_of(NatPy::rt::natpy_seq_compare(this, other), 0, 1)")
 
     def __hash__(self) -> int:
         return __emit_cpp__[int]("NatPy::rt::natpy_hash_sequence(this->begin(), this->end())")
@@ -5195,7 +5186,7 @@ def sum[T: (int, float)](items: _Iterable[T], start: T = 0) -> T:
     return total
 
 
-def min[T: _SupportsLessThan, U: _SupportsLessThan = int](items: _Iterable[T], key: Callable[[T], U] | None = None, default: T | None = None) -> T:
+def min[T, U = int](items: _Iterable[T], key: Callable[[T], U] | None = None, default: T | None = None) -> T:
     it: _Iterator[T] = items.__iter__()
     if not it.__next__():
         if default is None:
@@ -5204,32 +5195,26 @@ def min[T: _SupportsLessThan, U: _SupportsLessThan = int](items: _Iterable[T], k
 
     best: T = it.__value__()
 
-    # Two loop bodies (rather than branching on `key is None` inside one loop) since a real
-    # key= call site pays a per-element key() call and an extra `best_key` comparison the
-    # common no-key path shouldn't carry -- mirrors reduce()'s own two-branch guard-clause
-    # shape (functools.py) for the same is-None-narrowing reason.
+    # Two loops, so that the one without a key pays for neither the calls nor the extra comparison state.
     if key is None:
-        while True:
-            if not it.__next__():
-                break
-            if it.__value__() < best:
-                best = it.__value__()
+        while it.__next__():
+            item: T = it.__value__()
+            if __emit_cpp__[bool]("NatPy::rt::natpy_less(item, best)"):
+                best = item
         return best
 
     best_key: U = key(best)
-    while True:
-        if not it.__next__():
-            break
+    while it.__next__():
         candidate: T = it.__value__()
         candidate_key: U = key(candidate)
-        if candidate_key < best_key:
+        if __emit_cpp__[bool]("NatPy::rt::natpy_less(candidate_key, best_key)"):
             best = candidate
             best_key = candidate_key
 
     return best
 
 
-def max[T: _SupportsLessThan, U: _SupportsLessThan = int](items: _Iterable[T], key: Callable[[T], U] | None = None, default: T | None = None) -> T:
+def max[T, U = int](items: _Iterable[T], key: Callable[[T], U] | None = None, default: T | None = None) -> T:
     it: _Iterator[T] = items.__iter__()
     if not it.__next__():
         if default is None:
@@ -5238,21 +5223,19 @@ def max[T: _SupportsLessThan, U: _SupportsLessThan = int](items: _Iterable[T], k
 
     best: T = it.__value__()
 
+    # Two loops, so that the one without a key pays for neither the calls nor the extra comparison state.
     if key is None:
-        while True:
-            if not it.__next__():
-                break
-            if best < it.__value__():
-                best = it.__value__()
+        while it.__next__():
+            item: T = it.__value__()
+            if __emit_cpp__[bool]("NatPy::rt::natpy_less(best, item)"):
+                best = item
         return best
 
     best_key: U = key(best)
-    while True:
-        if not it.__next__():
-            break
+    while it.__next__():
         candidate: T = it.__value__()
         candidate_key: U = key(candidate)
-        if best_key < candidate_key:
+        if __emit_cpp__[bool]("NatPy::rt::natpy_less(best_key, candidate_key)"):
             best = candidate
             best_key = candidate_key
 

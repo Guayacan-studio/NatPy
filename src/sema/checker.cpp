@@ -2093,6 +2093,11 @@ private:
     // `Iterable[T]`, a `tuple[T, ...]`, `dict[K, V]`'s keys, ... all work
     // alike). Empty when `src` is nothing NatPy can iterate here.
     std::vector<ResolvedType> unpack_element_types(const ResolvedType& src) {
+        if (src.is_generator) {
+            ResolvedType item = src;
+            item.is_generator = false;
+            return {item};
+        }
         if (src.nullable || src.is_none_marker) return {};
         if (is_fixed_tuple_type(src)) {
             std::vector<ResolvedType> slots;
@@ -4165,6 +4170,13 @@ private:
     // (own or inherited).
     bool type_provides_member(const TypeId& arg, const std::string& member) {
         if (arg.module.empty() && primitive_provides(arg.name, member)) return true;
+        // Tuples order by their elements, and so do lists.
+        const bool is_tuple = is_fixed_tuple_id(arg);
+        if (member == "__lt__" && (is_tuple || (arg.module == "builtins" && (arg.name == "list" || arg.name == "_VarTuple")))) {
+            return std::all_of(arg.args.begin(), arg.args.end(),
+                               [&](const TypeId& a) { return a.is_type_param || type_provides_member(a, member); });
+        }
+        if (is_tuple) return member == "__len__" || is_object_level_member(member);
         // A native numeric scalar brings the same operators a Python number does.
         if (is_native_cpp_module(arg.module) && arg.args.empty()) {
             ResolvedType native;
@@ -4175,6 +4187,9 @@ private:
         }
         const ClassInterface* ci = find_class_interface(arg);
         if (ci == nullptr) return false;
+        // A member of an IntEnum/StrEnum is an int/str.
+        if (ci->enum_kind == EnumKind::IntEnum && primitive_provides("int", member)) return true;
+        if (ci->enum_kind == EnumKind::StrEnum && type_provides_member(TypeId{"builtins", "str", {}}, member)) return true;
         for (const ClassInterface* c = ci; c != nullptr;
              c = c->bases.empty() ? nullptr : find_class_interface(c->bases[0].id)) {
             if (dataclass_synthesizes_dunder(*c, member)) return true;
@@ -4288,26 +4303,29 @@ private:
     }
 
     // The class a sort cannot order, by the name CPython's TypeError gives it: a `@value_type` with no `__lt__`
-    // (neither its own nor `@dataclass(order=True)`'s), directly or inside a tuple or `T | None`. A reference class
-    // keeps the address-ordering fallback (operators-dunders.md §8) and an enum its own ordering, so neither is one.
-    std::optional<std::string> unorderable_sort_element(const TypeId& t) {
+    // (neither its own nor `@dataclass(order=True)`'s), directly or inside a tuple, a list or `T | None`. A reference
+    // class keeps the address-ordering fallback (operators-dunders.md §8) unless `strict`; a sort takes a plain enum
+    // too.
+    std::optional<std::string> unorderable_sort_element(const TypeId& t, bool strict) {
         if (t.is_type_param) return std::nullopt;
-        if ((t.module.empty() || t.module == "builtins") && t.name == "tuple") {
+        if ((t.module.empty() || t.module == "builtins") &&
+            (t.name == "tuple" || t.name == "list" || t.name == "_VarTuple")) {
             for (const TypeId& a : t.args) {
-                if (std::optional<std::string> inner = unorderable_sort_element(a)) return inner;
+                if (std::optional<std::string> inner = unorderable_sort_element(a, strict)) return inner;
             }
             return std::nullopt;
         }
         const ClassInterface* ci = find_class_interface(t);
+        if (strict) return type_provides_member(t, "__lt__") ? std::nullopt : std::optional<std::string>(t.name);
         if (ci == nullptr || !ci->is_value_type || ci->enum_kind != EnumKind::None) return std::nullopt;
         if (type_provides_member(t, "__lt__")) return std::nullopt;
         return ci->name;
     }
 
-    // `list.sort()` and `sorted()` order their elements with `<`, or the key's results when given a key: an element
-    // (or key result) type with no `<` is CPython's TypeError at the first comparison, and a compile error here, as
-    // `min`/`max`'s `_SupportsLessThan` bound makes it for those. A key that is None only at run time cannot be
-    // seen here; the runtime raises the TypeError for it (collections.h, NatpyPythonOrderable).
+    // `list.sort()`, `sorted()`, `min()` and `max()` compare their elements with `<`, or the key's results when given
+    // a key: an element (or key result) type with no `<` is CPython's TypeError at the first comparison, and a compile
+    // error here. A key that is None only at run time cannot be seen here; the runtime raises the TypeError for it
+    // (collections.h, NatpyPythonOrderable).
     void check_sort_orderable_at_call(const ResolvedFunction& fn, TypedNode& node, bool has_receiver,
                                       const TypeId* receiver_id) {
         const bool is_list_sort = has_receiver && fn.name == "sort" && receiver_id != nullptr &&
@@ -4315,15 +4333,26 @@ private:
                                   receiver_id->args.size() == 1;
         const bool is_sorted = !has_receiver && fn.name == "sorted" &&
                                node.annotations.callee_qualified_name == std::optional<std::string>("builtins::sorted");
-        if ((!is_list_sort && !is_sorted) || !node.annotations.call_binding.has_value()) return;
+        const bool is_min_max = !has_receiver && (fn.name == "min" || fn.name == "max") &&
+                                node.annotations.callee_qualified_name == "builtins::" + fn.name;
+        if ((!is_list_sort && !is_sorted && !is_min_max) || !node.annotations.call_binding.has_value()) return;
         const CallBindingPlan& cbp = *node.annotations.call_binding;
         const AstNode* key_arg = nullptr;
+        const AstNode* default_arg = nullptr;
         for (size_t i = 0; i < cbp.args_in_param_order.size() && i < fn.params.size(); ++i) {
             if (fn.params[i].name == "key") key_arg = cbp.args_in_param_order[i];
+            if (fn.params[i].name == "default") default_arg = cbp.args_in_param_order[i];
+        }
+        if (default_arg != nullptr && natpy::frontend::is_none_literal(*default_arg)) {
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "'default=None' is not supported by " + fn.name + "(): it returns an item, never None -- "
+                                      "test the sequence first ('" + fn.name + "(xs) if xs else None')",
+                                      node.ast->span());
+            return;
         }
         std::map<std::string, TypeId> bindings = infer_call_type_param_bindings(fn, node, cbp);
         const bool has_key = key_arg != nullptr && !natpy::frontend::is_none_literal(*key_arg);
-        const std::string what = is_list_sort ? "list.sort()" : "sorted()";
+        const std::string what = is_list_sort ? "list.sort()" : fn.name + "()";
         std::optional<TypeId> ordered;
         if (has_key) {
             auto u = bindings.find("U");
@@ -4335,7 +4364,7 @@ private:
             if (t != bindings.end()) ordered = t->second;
         }
         if (!ordered.has_value()) return;
-        std::optional<std::string> bad = unorderable_sort_element(*ordered);
+        std::optional<std::string> bad = unorderable_sort_element(*ordered, is_min_max);
         if (!bad.has_value()) return;
         diagnostics_.emplace_back(
             Severity::Error, Stage::Check,
@@ -7856,7 +7885,9 @@ private:
                 return;
             }
         }
-        const TypeId& have = value_node.type->id;
+        // A generator's type is its element's; its slot holds it as the `Iterator[T]` that wraps it.
+        const TypeId have =
+            value_node.type->is_generator ? TypeId{"builtins", "_Iterator", {value_node.type->id}} : value_node.type->id;
         const TypeId& want = target_type.id;
         // The target must always be fully concrete -- neither
         // find_base_instantiation's substitution nor plan_conversion's own
@@ -12757,14 +12788,24 @@ private:
         return false;
     }
 
+    // Whether ordering two such tuples may meet a None, which has no order (C++ sorts an empty optional first).
+    static bool tuple_holds_nullable(const TypeId& id) {
+        return std::any_of(id.args.begin(), id.args.end(), [](const TypeId& a) {
+            return a.nullable || (is_fixed_tuple_id(a) && tuple_holds_nullable(a));
+        });
+    }
+
     // The kind of container both operands are when their elements must be compared one by one: two instantiations of
     // a container are unrelated C++ classes. nullopt when C++'s own comparison is Python's.
-    std::optional<ComparePair::Container> by_value_container(const ResolvedType& a, const ResolvedType& b) {
+    std::optional<ComparePair::Container> by_value_container(const ResolvedType& a, const ResolvedType& b,
+                                                             bool ordering) {
         using Container = ComparePair::Container;
         if (a.nullable || b.nullable) return std::nullopt;
         if (is_fixed_tuple_id(a.id) && is_fixed_tuple_id(b.id)) {
             if (a.id.args.empty() || b.id.args.empty()) return std::nullopt;
-            return a.id != b.id || tuples_mix_signedness(a.id, b.id) ? std::optional(Container::Tuple) : std::nullopt;
+            const bool by_value =
+                a.id != b.id || tuples_mix_signedness(a.id, b.id) || (ordering && tuple_holds_nullable(a.id));
+            return by_value ? std::optional(Container::Tuple) : std::nullopt;
         }
         auto builtin = [](const TypeId& id) { return id.module.empty() || id.module == "builtins"; };
         if (!builtin(a.id) || !builtin(b.id)) return std::nullopt;
@@ -13058,7 +13099,7 @@ private:
                 pair.left = common_class_flow(*lt, *common);
                 pair.right = common_class_flow(*rt, *common);
             }
-            if (std::optional<ComparePair::Container> container = by_value_container(*lt, *rt)) {
+            if (std::optional<ComparePair::Container> container = by_value_container(*lt, *rt, !is_equality)) {
                 pair = ComparePair{};
                 pair.rule = ComparePair::Rule::ByValue;
                 pair.container = *container;
@@ -13796,6 +13837,15 @@ private:
                                            VariancePosition::Covariant, out, conflicts);
     }
 
+    // The bindings one argument determines on its own, added to `out` where nothing bound the name before.
+    void bind_type_params_from_arg(const TypeId& declared, const ResolvedType& arg_type,
+                                   std::map<std::string, TypeId>& out) {
+        std::map<std::string, TypeParamBinding> own;
+        std::vector<std::string> conflicts;
+        collect_arg_type_param_bindings(declared, arg_type, own, conflicts);
+        out.merge(resolve_type_param_bindings(own, conflicts));
+    }
+
     // Every type-parameter binding this call site's arguments determine for `fn`: its
     // ordinary parameters plus each `*args` entry (a `*seq` spread contributes its
     // sequence's element type), combined across arguments by each occurrence's own variance
@@ -13842,17 +13892,10 @@ private:
                 if (it == by_ast.end() || !it->second->type.has_value()) continue;
                 const ResolvedType& arg_type = *it->second->type;
                 bool spread = k < cbp.vararg_is_spread.size() && cbp.vararg_is_spread[k];
-                if (spread && !arg_type.is_generator) {
-                    if (arg_type.id.args.empty()) continue;
-                    ResolvedType elem;
-                    elem.id = arg_type.id.args[0];
-                    collect_arg_type_param_bindings(declared, elem, bindings, conflicts);
-                    continue;
-                }
                 if (spread) {
-                    ResolvedType elem = arg_type;
-                    elem.is_generator = false;
-                    collect_arg_type_param_bindings(declared, elem, bindings, conflicts);
+                    for (const ResolvedType& elem : unpack_element_types(arg_type)) {
+                        collect_arg_type_param_bindings(declared, elem, bindings, conflicts);
+                    }
                     continue;
                 }
                 if (awaits_slot_type(*it->second)) {
@@ -14269,7 +14312,7 @@ private:
                     awaiting.emplace_back(i, it->second);
                     continue;
                 }
-                collect_type_param_bindings(fn.params[i].type.id, it->second->type->id, bindings);
+                bind_type_params_from_arg(fn.params[i].type.id, *it->second->type, bindings);
             }
             // As in infer_call_type_param_bindings, an empty display binds only what no other argument did.
             for (const auto& [i, arg] : awaiting) {
@@ -14556,6 +14599,15 @@ private:
                             arg->span());
                     }
                     auto it = by_ast.find(arg);
+                    if (spread && it != by_ast.end() && it->second->type.has_value() && !it->second->type->nullable) {
+                        for (const ResolvedType& elem : unpack_element_types(*it->second->type)) {
+                            if (std::optional<std::string> why = assignability_mismatch(elem, concrete)) {
+                                diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                                          "incompatible type in '*' argument: " + *why, arg->span());
+                                break;
+                            }
+                        }
+                    }
                     if (spread || it == by_ast.end()) continue;
                     maybe_mark_box(*it->second, concrete);
                     retarget_value_to_target(*it->second, concrete);
@@ -16492,6 +16544,84 @@ private:
         return true;
     }
 
+    // Whether reading `e` again gives the same value and does nothing else: a name, or a field of one.
+    static bool is_rereadable(const AstNode& e) {
+        if (e.kind() == "Attribute") return e.child("value") != nullptr && is_rereadable(*e.child("value"));
+        return e.kind() == "Name";
+    }
+
+    static std::unique_ptr<AstNode> copy_name_path(const AstNode& e) {
+        if (e.kind() == "Name") return partial_name_node(e.string_field("id").value_or(""), e.span());
+        auto out = std::make_unique<AstNode>("Attribute", e.span());
+        out->set_field("value", AstValue(copy_name_path(*e.child("value"))));
+        out->set_field("attr", AstValue(e.string_field("attr").value_or("")));
+        out->set_field("ctx", AstValue(std::make_unique<AstNode>("Load", e.span())));
+        return out;
+    }
+
+    // `f(*t)` of a fixed tuple passes as many arguments as it has items (functions-and-calls.md §8): `*(a, b)` is
+    // `a, b`, and `*t` is `t[0], t[1]`, written as nodes `owned` keeps alive. Any other spread stays.
+    std::vector<const AstNode*> expand_tuple_spreads(const std::vector<const AstNode*>& pos_ast,
+                                                     std::vector<std::shared_ptr<const AstNode>>& owned) {
+        std::vector<const AstNode*> out;
+        for (const AstNode* a : pos_ast) {
+            const AstNode* value = a->kind() == "Starred" ? a->child("value") : nullptr;
+            if (value != nullptr && value->kind() == "Tuple") {
+                std::vector<const AstNode*> items;
+                for (const AstValue& e : value->list("elts")) items.push_back(&e.as_node());
+                for (const AstNode* item : expand_tuple_spreads(items, owned)) out.push_back(item);
+                continue;
+            }
+            std::optional<ResolvedType> t;
+            if (value != nullptr && is_rereadable(*value)) {
+                DiagnosticSink dropped;
+                std::swap(dropped, diagnostics_);
+                t = type_expr(*value).type;
+                std::swap(dropped, diagnostics_);
+            }
+            if (!t.has_value() || t->nullable || t->is_generator || !is_fixed_tuple_type(*t)) {
+                out.push_back(a);
+                continue;
+            }
+            for (size_t i = 0; i < t->id.args.size(); ++i) {
+                auto index = std::make_unique<AstNode>("Constant", a->span());
+                index->set_field("value", AstValue(static_cast<int64_t>(i)));
+                auto item = std::make_shared<AstNode>("Subscript", a->span());
+                item->set_field("value", AstValue(copy_name_path(*value)));
+                item->set_field("slice", AstValue(std::move(index)));
+                item->set_field("ctx", AstValue(std::make_unique<AstNode>("Load", a->span())));
+                out.push_back(item.get());
+                owned.push_back(std::move(item));
+            }
+        }
+        return out;
+    }
+
+    // An argument of `print`. A `*src` is a list or a tuple codegen prints item by item; any other iterable is read
+    // to its end first, as `[*src]`.
+    TypedNode type_printed_arg(const AstNode& a) {
+        if (a.kind() != "Starred") return type_expr(a);
+        TypedNode item = type_display_element(a);
+        if (item.children.empty()) return item;
+        const std::optional<ResolvedType>& src = item.children[0].type;
+        const bool in_place = src.has_value() && !src->is_generator &&
+                              (is_fixed_tuple_type(*src) || is_var_tuple_type(*src) || src->id.name == "list");
+        if (in_place || !item.type.has_value()) {
+            TypedNode spread = std::move(item.children[0]);
+            spread.annotations.is_spread_arg = true;
+            return spread;
+        }
+        TypedNode list;
+        list.kind = TypedNodeKind::ListExpr;
+        list.ast = &a;
+        list.span = a.span();
+        list.type = make_reference_with_module("builtins", "list");
+        list.type->id.args = {item.type->id};
+        list.children.push_back(std::move(item));
+        list.annotations.is_spread_arg = true;
+        return list;
+    }
+
     std::optional<ResolvedType> type_of_call(const AstNode& expr, TypedNode& node) {
         const AstNode* func = expr.child("func");
         if (func == nullptr) return std::nullopt;
@@ -16499,6 +16629,12 @@ private:
         std::vector<const AstNode*> pos_ast;
         for (const AstValue& a : expr.list("args")) {
             if (a.is_node()) pos_ast.push_back(&a.as_node());
+        }
+        if (std::any_of(pos_ast.begin(), pos_ast.end(), [](const AstNode* a) { return a->kind() == "Starred"; })) {
+            auto expanded = std::make_shared<TypedAnnotations::ExpandedArgs>();
+            expanded->args = expand_tuple_spreads(pos_ast, expanded->owned);
+            pos_ast = expanded->args;
+            node.annotations.expanded_args = std::move(expanded);
         }
         std::vector<CallKeywordArg> kw_args;
         for (const AstValue& kv : expr.list("keywords")) {
@@ -17077,7 +17213,7 @@ private:
                 // template, so no per-type branching is needed here.
                 // `sep=`/`end=` (a `str`, or None for the default) and `flush=` (a `bool`) follow
                 // the positional children, named in print_keywords.
-                for (const AstNode* a : pos_ast) node.children.push_back(type_expr(*a));
+                for (const AstNode* a : pos_ast) node.children.push_back(type_printed_arg(*a));
                 for (const CallKeywordArg& kw : kw_args) {
                     const std::string kname = kw.name.value_or("**");
                     if (kname != "sep" && kname != "end" && kname != "flush") {
@@ -17413,6 +17549,11 @@ private:
                 node.children.push_back(std::move(a1));
                 if (native_result.has_value()) return native_result;
                 return make_primitive(both_int && !is_negative_int_literal(pos_ast[1]) ? "int" : "float");
+            }
+            // `max(*xs)` is `max(xs)`.
+            if (!builtin_shadowed && (fname == "max" || fname == "min") && pos_ast.size() == 1 &&
+                pos_ast[0]->kind() == "Starred") {
+                pos_ast[0] = pos_ast[0]->child("value");
             }
             if (!builtin_shadowed && (fname == "max" || fname == "min") && pos_ast.size() >= 2) {
                 // max(a, b, ...) / min(a, b, ...) -- CPython's own C-level
@@ -19773,6 +19914,10 @@ private:
             const AstNode& inner = *a.child("value");
             TypedNode child = lambda_hints != nullptr ? type_expr_with_lambda_hint(inner, *lambda_hints) : type_expr(inner);
             child.annotations.is_spread_arg = true;
+            if (child.type.has_value()) {
+                const std::vector<ResolvedType> items = unpack_element_types(*child.type);
+                if (!items.empty()) child.annotations.spread_item = items.front();
+            }
             return child;
         }
         return lambda_hints != nullptr ? type_expr_with_lambda_hint(a, *lambda_hints) : type_expr(a);
