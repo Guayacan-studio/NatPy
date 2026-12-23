@@ -7728,6 +7728,10 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                     if (text == "this") {
                         text = have->category == TypeCategory::Value ? "(*this)" : "NatPy::rt::natpy_self_ref(this)";
                     }
+                    // A closure is boxed as the `Callable` it is: its own C++ type has no name to be boxed under.
+                    if (value != nullptr && value->kind == TypedNodeKind::Lambda && have.has_value() && have->id.name == "Callable") {
+                        text = cpp_storage_type(*have, own_.dotted_name, &ctx_) + "(" + text + ")";
+                    }
                     text = wrap_box(text, have);
                     break;
                 case ConversionKind::NoneResult:
