@@ -189,6 +189,18 @@ bool folds_comprehension(const TypedNode& call) {
 
 }  // namespace
 
+// Whether a value of type `t` holds what its owner may change: any reference but an immutable builtin, a tuple of one.
+static bool looks_inside(const ResolvedType& t) {
+    static const std::set<std::string> kFixed = {"str", "bytes", "range"};
+    const std::function<bool(const TypeId&)> inside = [&](const TypeId& id) {
+        const bool builtin = id.module.empty() || is_builtins_module(id.module);
+        if (builtin && (id.name == "int" || id.name == "float" || id.name == "bool" || kFixed.count(id.name) != 0)) return false;
+        if (id.module.empty() && id.name == "tuple") return std::any_of(id.args.begin(), id.args.end(), inside);
+        return true;
+    };
+    return !t.is_none_marker && !t.is_native_cpp && inside(t.id);
+}
+
 bool reads_length(const TypedNode& call) {
     const AstNode* func = call.ast != nullptr ? call.ast->child("func") : nullptr;
     if (func == nullptr || func->kind() != "Name" || func->string_field("id").value_or("") != "len" ||
@@ -221,6 +233,13 @@ EvalFacts EvaluationOrder::facts(const TypedNode& n, const std::set<std::string>
             if (object || c.type->is_type_param || type_is_user_class(c.type)) return true;
         }
         return false;
+    };
+    // An operator that looks inside a list, a dict or a set sees what a later operand does to it.
+    auto contents = [&]() {
+        for (const TypedNode& c : n.children) {
+            if (c.type.has_value() && looks_inside(*c.type)) return children(kObserving);
+        }
+        return children();
     };
     if (n.annotations.conversions.has(ConversionKind::Unbox)) return kEffectful;
     // A type parameter's value may be a None no `object` slot takes.
@@ -262,11 +281,11 @@ EvalFacts EvaluationOrder::facts(const TypedNode& n, const std::set<std::string>
                 return children({EvalEffect::Inert, is_python_int_operand(n.children[0].type) ? "int **" : "float **"});
             }
             if (opk == "Pow" || opk == "MatMult") return kEffectful;
-            return children();
+            return contents();
         }
         case TypedNodeKind::UnaryOp:
             if (n.annotations.resolved_dunder.has_value() || any_user_operand()) return kEffectful;
-            return children();
+            return contents();
         case TypedNodeKind::Compare: {
             if (n.ast != nullptr) {
                 const std::vector<AstValue>& ops = n.ast->list("ops");
@@ -289,11 +308,11 @@ EvalFacts EvaluationOrder::facts(const TypedNode& n, const std::set<std::string>
                     }
                 }
             }
-            return children();
+            return contents();
         }
         case TypedNodeKind::BoolOp:
         case TypedNodeKind::IfExp:  // tests an operand's `__bool__`
-            return any_user_operand() ? kEffectful : children();
+            return any_user_operand() ? kEffectful : contents();
         case TypedNodeKind::TupleExpr:
         case TypedNodeKind::ListExpr:
         case TypedNodeKind::SliceExpr:
@@ -302,7 +321,7 @@ EvalFacts EvaluationOrder::facts(const TypedNode& n, const std::set<std::string>
         case TypedNodeKind::DictExpr:
         case TypedNodeKind::JoinedStr:
             // Hashing a key / formatting a value may run user code.
-            return any_user_operand() ? kEffectful : children();
+            return any_user_operand() ? kEffectful : contents();
         case TypedNodeKind::Subscript: {
             // An unchecked read of a region's hoisted storage cannot raise: it only reads memory.
             if (reads_hoisted_storage_(n)) return children(kObserving);

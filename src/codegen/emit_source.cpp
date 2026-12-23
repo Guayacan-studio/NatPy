@@ -316,7 +316,7 @@ bool fully_parenthesized(const std::string& s) {
 // without disturbing the inner parens, which are still load-bearing for the
 // `!`'s precedence over `==`.
 std::string strip_one_paren_if_full(const std::string& s) {
-    if (!fully_parenthesized(s)) return s;
+    if (!fully_parenthesized(s) || s.starts_with("((void)")) return s;  // `(void)f(), true` is two expressions
     return s.substr(1, s.size() - 2);
 }
 
@@ -10339,7 +10339,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                     bool answer = (opkind == "IsNot") != operand_is_none_value;
                     std::string folded = answer ? "true" : "false";
                     bool pure = operand_node.kind == TypedNodeKind::Name || operand_node.kind == TypedNodeKind::Constant;
-                    return pure ? folded : "((void)(" + operand_text + "), " + folded + ")";
+                    return pure ? folded : operand_is_none_value ? after_running(operand_text, folded) : "((void)(" + operand_text + "), " + folded + ")";
                 }
                 bool is_optional_value = is_optional_storage(*operand_type);
                 // `.` binds tighter than unary `!` in C++, so `!x.is_none()`
