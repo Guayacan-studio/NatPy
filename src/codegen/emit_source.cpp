@@ -13785,7 +13785,11 @@ private:
                 // already the raw pointer the NTI test takes, and has no
                 // `.operator->()` of its own to call.
                 std::string operand_raw_ptr_text =
-                    operand_text == "this" ? operand_text : (operand_text + ".get()");
+                    operand_text == "this" ? operand_text
+                    // A `T` may be a number, a tuple or a `@value_type`, tested as the object it boxes to.
+                    : operand_type.has_value() && operand_type->is_type_param
+                        ? "NatPy::rt::natpy_to_nullable_object(" + operand_text + ").get()"
+                        : operand_text + ".get()";
                 // NTI tests (runtime-type-info.md §5) are null-safe and look through a variance view to the object
                 // it shows (generic-variance.md §6), so the raw pointer goes in as is.
                 std::string operand_ptr_text = operand_raw_ptr_text;

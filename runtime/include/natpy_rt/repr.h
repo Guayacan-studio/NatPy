@@ -527,7 +527,9 @@ std::string natpy_str_utf8(const T& v) {
 inline NullableRef<object> natpy_to_nullable_object(std::nullptr_t) { return NullableRef<object>(); }
 template <typename T>
 NullableRef<object> natpy_to_nullable_object(const T& v) {
-    if constexpr (is_nullable_ref<T>::value) {
+    if constexpr (natpy_is_none_value_v<T>) {
+        return NullableRef<object>();  // `builtins._NoneType`
+    } else if constexpr (is_nullable_ref<T>::value) {
         return v.is_none() ? NullableRef<object>() : natpy_to_nullable_object(v.unwrap());
     } else if constexpr (is_ref<T>::value) {
         return NullableRef<object>(Ref<object>(v));

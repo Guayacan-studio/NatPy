@@ -3,6 +3,7 @@
 # expect-error: incompatible type: 'T' is not assignable to 'int'
 # expect-error: incompatible type: 'T' is not assignable to 'U'
 # expect-error: incompatible type: 'T' is not assignable to '_NoneType'
+# expect-error: incompatible type: 'int' is not assignable to 'T'
 from __future__ import annotations
 
 
@@ -18,6 +19,8 @@ def g[T, U](a: T, b: U) -> U:
     h = Holder(None)
     h.f = a
     print(x, h.f is None)
+    y: T = 3
+    print(y is None)
     return a
 
 

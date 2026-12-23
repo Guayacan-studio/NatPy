@@ -202,11 +202,38 @@ def test_class_values_into_nullable_slots() -> None:
     xs: list[type[Shape] | None] = [k, None, Circle]
     xs.append(k)
     xs.insert(0, Circle)
+    makers: list[Callable[[int], object]] = []
+    makers.insert(0, str)
+    makers.insert(0, Box)
+    assert makers[1](3) == "3"
     d: dict[str, type[Shape] | None] = {"a": k}
     d["b"] = k
     t: tuple[type[Shape] | None, int] = (k, 1)
     assert [x is Square for x in xs] == [False, True, False, False, True] and d["b"] is Square
     assert t[0] is Square and class_values(k) is Square
+
+
+def kind[T](x: T) -> str:
+    if isinstance(x, int):
+        return "int"
+    if isinstance(x, (float, Shape)):
+        return "float or shape"
+    return "str" if isinstance(x, str) else "other"
+
+
+def same_if_int[T](x: T, y: T) -> T:
+    if isinstance(x, int):
+        return x
+    return y
+
+
+def test_isinstance_of_a_type_parameter() -> None:
+    n: int | None = None
+    assert [kind(3), kind("a"), kind(2.5), kind(Square()), kind([1]), kind(n)] == [
+        "int", "str", "float or shape", "float or shape", "other", "other"]
+    assert same_if_int(3, 4) == 3 and same_if_int("a", "b") == "b"
+    ob: object | None = Holder([None]).f[0]
+    assert ob is None
 
 
 def or_inc(c: Callable[[int], int] | None) -> int:
@@ -273,6 +300,7 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_functions_where_a_callable_is_wanted, test_functions_where_a_callable_is_wanted.__name__)
     registry.add_test_method(test_tuples_next_to_other_containers, test_tuples_next_to_other_containers.__name__)
     registry.add_test_method(test_class_values_into_nullable_slots, test_class_values_into_nullable_slots.__name__)
+    registry.add_test_method(test_isinstance_of_a_type_parameter, test_isinstance_of_a_type_parameter.__name__)
     registry.add_test_method(test_a_function_is_an_operand, test_a_function_is_an_operand.__name__)
     registry.add_test_method(test_items_of_varargs, test_items_of_varargs.__name__)
     registry.add_test_method(test_items_of_next_and_yield, test_items_of_next_and_yield.__name__)

@@ -880,8 +880,9 @@ scalar ([primitives.md §2.1a](../01-type-system/primitives.md)), a `tuple[T, ..
 different shapes ([tuple.md §6](../02-runtime-library/tuple.md)), else `object`, into
 which each selected branch is boxed as it is -- `n or 2.5` is the `int` itself or `2.5`,
 and prints as CPython does. A `None` branch makes the join nullable (`n or None`); a
-chain of nothing but `None`s is None. An `or`/`and` operand with no type of its own (a
-bare function reference) has no value to return: a compile error outside a condition.
+chain of nothing but `None`s is None. A function's name is the `Callable` of its signature
+(`cb or default`); operands of different signatures have no common one, and the name of a
+generic function has no type of its own: compile errors outside a condition.
 
 Into a typed slot -- a return, an annotated local or field, an argument -- each
 branch must fit the slot on its own (a ternary of an `int` and a `str` into an `int`

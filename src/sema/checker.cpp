@@ -2901,6 +2901,9 @@ private:
                 return DisplayMismatch{*why, child.span};
             }
             // A type parameter this body declares (rather than one a call is still to bind) holds no None.
+            if (std::optional<std::string> why = type_param_mismatch(child, t, want_elem)) {
+                return DisplayMismatch{"incompatible type: " + *why, child.span};
+            }
             const bool own_param = want_elem.is_type_param && !contains_out_of_scope_type_param(want_elem.id);
             if (want_elem.is_type_param && !(own_param && t.is_none_marker && !want_elem.nullable)) continue;
             if (t.is_none_marker && want_elem.id == none_value_type_id()) continue;  // `None` is that value
@@ -5511,6 +5514,15 @@ private:
                info->second->constraints.empty();
     }
 
+    // Why `part`, of type `have`, is no value of the body's own `T` that `want` is; a `T` a test narrowed still is one.
+    std::optional<std::string> type_param_mismatch(const TypedNode& part, const ResolvedType& have, const ResolvedType& want) {
+        if (!is_opaque_type_param(want.id) || want.is_generator || have.is_type_param || have.is_none_marker || have.is_generator ||
+            is_object_id(have.id) || part.annotations.narrowed_from.has_value()) {
+            return std::nullopt;
+        }
+        return "'" + type_identity_display(have) + "' is not assignable to '" + type_identity_display(want) + "'";
+    }
+
     std::optional<std::string> assignability_mismatch(ResolvedType have, ResolvedType want, int depth = 0) {
         if (depth > 8) return std::nullopt;
         if (have.is_none_marker || want.is_none_marker) return std::nullopt;
@@ -6037,7 +6049,9 @@ private:
                     }
                     continue;
                 }
-                if (std::optional<std::string> why = assignability_mismatch(*part->type, target_type)) {
+                std::optional<std::string> why = type_param_mismatch(*part, *part->type, target_type);
+                if (!why.has_value()) why = assignability_mismatch(*part->type, target_type);
+                if (why.has_value()) {
                     diagnostics_.emplace_back(Severity::Error, Stage::Check, "incompatible type: " + *why,
                                               part->span);
                     return;
@@ -16794,6 +16808,7 @@ private:
             have.id.name == want.id.name) {
             return true;
         }
+        if (is_callable_type(want) && have.id.name == "type") return true;  // retarget_class_value_to_callable
         if (is_type_value_type(want.id) && is_type_value_type(have.id)) {
             return class_derives_from(have.id.args[0], want.id.args[0]);
         }

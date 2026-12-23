@@ -182,6 +182,7 @@ error: 'area' is not available on type parameter 'T' -- give it a bound, e.g. '[
 error: '__lt__' is not available on type parameter 'T' -- give it a bound, e.g. '[T: SomeBase]'
 error: '__sub__' is not available on every type in the constraint set of 'T' (int, str)
 error: incompatible type: 'T' is not assignable to 'int'
+error: incompatible type: 'int' is not assignable to 'T'
 ```
 
 An operator resolved through a bound or a constraint set keeps its result a
