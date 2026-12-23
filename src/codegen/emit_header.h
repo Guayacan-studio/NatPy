@@ -145,19 +145,30 @@ std::string generator_override_cpp_name(const std::string& cpp_name);
 std::string dispatched_body_cpp_name(const natpy::sema::ClassInterface& ci, const natpy::sema::ResolvedFunction& m, const std::string& cpp_name,
                                      const AnnotationContext& ctx);
 
-// An override whose declared return class is narrower than the base method's (`def make(self) -> Sub`
-// over `def make(self) -> Base`) cannot be a C++ override: `Ref<Sub>` is not covariant with `Ref<Base>`
-// (docs/01-type-system/classes-inheritance.md §5a). The narrowing method is emitted under the hidden name
-// `<name>_covariant<depth>` (`depth` counts the narrowings along its override chain), plus a forwarding
-// override of the previous slot under the base's return type; a call through a receiver whose method has
-// depth > 0 names the hidden slot, so it keeps the narrow type.
+// An override C++ cannot see as one (docs/01-type-system/classes-inheritance.md §5c, §5d): its return class is narrower
+// than the base method's (`Ref<Sub>` is not covariant with `Ref<Base>`), or its parameters are more or wider. It is
+// emitted under the hidden name `<name>_covariant<depth>` (`depth` counts such steps along its override chain), and each
+// inherited slot it does not fill itself gets a forwarding override; a call through a receiver whose method has
+// depth > 0 names the hidden slot, so it sees the method's own signature. A dunder, which the runtime calls by name,
+// keeps it: its forwarders are overloads beside it.
+struct InheritedSlot {
+    const natpy::sema::ClassInterface* owner = nullptr;
+    natpy::sema::ResolvedFunction method;  // the declaration, as the overriding class instantiates it
+    int depth = 0;
+    std::string params;       // its C++ parameter types, to compare
+    std::string return_type;  // its C++ return type
+    std::string bundle;       // the C++ type of its keyword-only bundle, if any
+};
 struct CovariantSlot {
     int depth = 0;
-    int base_depth = 0;
-    std::string base_return;  // the previous slot's C++ return type (meaningful when depth > base_depth)
+    bool overrides = false;               // the method itself fills an inherited slot
+    std::vector<InheritedSlot> forwards;  // the slots that get a forwarder
 };
 CovariantSlot covariant_slot(const natpy::sema::ClassInterface& owner, const natpy::sema::ResolvedFunction& m,
                               const AnnotationContext& ctx, const std::string& current_module, int budget = 64);
+// The first of `m`'s parameters whose C++ default argument leaves no call to choose between the method and its own
+// forwarders, for a dunder that has both under one name; 0 for any other method.
+size_t first_unshared_default(const CovariantSlot& slot, const natpy::sema::ResolvedFunction& m);
 std::string covariant_cpp_name(const std::string& cpp_name, int depth);
 // The C++ member name a call of `attr` through a receiver of class `recv` uses.
 std::string covariant_call_name(const natpy::sema::ClassInterface& recv, const std::string& attr,

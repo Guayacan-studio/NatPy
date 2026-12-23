@@ -10,6 +10,7 @@
 #include "emit_source.h"
 #include "type_mapping.h"
 #include "../sema/generic_dispatch.h"
+#include "../sema/override_binding.h"
 #include "../sema/variance.h"
 
 namespace natpy::codegen {
@@ -257,7 +258,7 @@ std::string base_class_cpp_name(const ResolvedBase& b, const std::string& curren
 // lowers to a plain member access.
 // A `-> None` getter returns C++ `void` where `fget` returns `V`, so its slot is a lambda yielding None.
 std::string render_property_ctor_args(const std::string& class_cpp_name, const PropertyInfo& p,
-                                      const std::string& getter_name) {
+                                      const std::string& getter_name, const std::string& setter_name) {
     std::ostringstream out;
     if (p.value_type.is_none_marker) {
         out << "[](const auto& __i) { __i->" << getter_name << "(); return NatPy::rt::NullableRef<NatPy::rt::object>(); }, ";
@@ -265,7 +266,7 @@ std::string render_property_ctor_args(const std::string& class_cpp_name, const P
         out << "&" << class_cpp_name << "::" << getter_name << ", ";
     }
     if (p.setter.has_value()) {
-        out << "&" << class_cpp_name << "::__natpy_set_" << p.name;
+        out << "&" << class_cpp_name << "::" << setter_name;
     } else {
         out << "[](auto&&...) {}";
     }
@@ -464,6 +465,13 @@ const ResolvedFunction* find_base_method_substituted(const ClassInterface& ci, c
                                                      const AnnotationContext& ctx, std::vector<ResolvedTypeParam>& out_tps,
                                                      std::vector<TypeId>& out_args,
                                                      const ClassInterface** out_owner = nullptr);
+TypeId subst_type_id(const TypeId& id, const std::vector<ResolvedTypeParam>& tps, const std::vector<TypeId>& args);
+// The C++ type of parameter `p` in the slot its class opens, `substituted` being it as a subclass instantiates the class.
+std::string slot_param_type(const ResolvedParam& p, const ResolvedParam& substituted, const AnnotationContext& ctx,
+                            const std::string& current_module);
+// The C++ type of the keyword-only bundle of `m`, declared by `owner` instantiated with `args`.
+std::string slot_bundle_type(const ClassInterface& owner, const std::vector<TypeId>& args, const ResolvedFunction& m,
+                             const AnnotationContext& ctx, const std::string& current_module);
 }  // namespace
 }  // namespace
 
@@ -491,55 +499,137 @@ const ResolvedFunction* find_declaring_class(const ClassInterface& ci, const std
 bool is_property_getter(const ResolvedFunction& m) { return m.name.rfind("__natpy_get_", 0) == 0; }
 }  // namespace
 
-CovariantSlot covariant_slot(const ClassInterface& owner, const ResolvedFunction& m, const AnnotationContext& ctx,
-                              const std::string& current_module, int budget) {
-    CovariantSlot slot;
-    if (budget == 0) return slot;
-    if (!owner.type_params.empty() || owner.is_value_type || m.is_static || m.is_classmethod ||
-        (m.is_generator && !generator_hides_base_method(owner, m, ctx)) ||
-        !m.type_params.empty() || !m.overloads.empty() || m.is_overload || m.is_lru_cached ||
-        (m.name.rfind("__", 0) == 0 && !is_property_getter(m)) || has_keyword_only_params(m.params)) {
-        return slot;
+namespace {
+// Whether `m` is reached through a C++ virtual slot of one fixed signature (an overload set or a member template is
+// matched elsewhere).
+bool has_single_slot(const ClassInterface& owner, const ResolvedFunction& m) {
+    return !owner.is_value_type && !m.is_static && !m.is_classmethod && m.type_params.empty() && m.overloads.empty() &&
+           !m.is_overload && m.name != "__init__" && m.name != "__post_init__" && m.name != "__del__";
+}
+
+// A dunder keeps its C++ name, by which the runtime and the operators call it.
+bool keeps_cpp_name(const ResolvedFunction& m) {
+    return m.name.rfind("__", 0) == 0 && m.name.rfind("__natpy_", 0) != 0;
+}
+
+std::string slot_params(const ClassInterface& owner, const std::vector<TypeId>& owner_args, const ResolvedFunction& m,
+                        const ResolvedFunction& substituted, const AnnotationContext& ctx,
+                        const std::string& current_module) {
+    std::string out;
+    for (size_t i = 0; i < m.params.size(); ++i) {
+        if (m.params[i].kind == natpy::frontend::ParamKind::KeywordOnly) continue;
+        out += slot_param_type(m.params[i], substituted.params[i], ctx, current_module) + ";";
     }
-    for (const ResolvedBase& b : owner.bases) {
+    if (has_keyword_only_params(m.params)) out += slot_bundle_type(owner, owner_args, m, ctx, current_module);
+    return out;
+}
+
+// The slots of `name` that `ci`'s bases open or fill, nearest first: the nearest declaration on each base path, or every
+// one with `all`.
+void collect_inherited_slots(const ClassInterface& ci, const std::string& name, const std::vector<ResolvedTypeParam>& tps,
+                             const std::vector<TypeId>& args, bool all, const AnnotationContext& ctx,
+                             const std::string& current_module, int budget, std::vector<InheritedSlot>& out) {
+    if (budget == 0) return;  // an ill-formed (cyclic) hierarchy is diagnosed elsewhere
+    for (const ResolvedBase& b : ci.bases) {
         const ClassInterface* bci = find_class_interface(b.id, ctx);
         if (bci == nullptr) continue;
-        const ClassInterface* base_owner = nullptr;
-        const ResolvedFunction* declared = find_declaring_class(*bci, m.name, ctx, base_owner);
-        if (declared == nullptr) continue;
-        // A generic base's slot is its declaration as this class instantiates it.
-        ResolvedFunction substituted;
-        const ResolvedFunction* bm = declared;
-        if (!base_owner->type_params.empty()) {
-            if (!declared->overloads.empty() || !declared->type_params.empty()) return slot;
-            if (declared->is_generator && !generator_hides_base_method(*base_owner, *declared, ctx)) return slot;
-            std::vector<ResolvedTypeParam> tps;
-            std::vector<TypeId> args;
-            ClassInterface via;
-            via.bases = {b};
-            if (find_base_method_substituted(via, m.name, ctx, tps, args) != declared) return slot;
-            substituted = *declared;
-            for (ResolvedParam& p : substituted.params) p.type = subst_resolved_type(p.type, tps, args, ctx);
-            substituted.return_type = subst_resolved_type(substituted.return_type, tps, args, ctx);
-            bm = &substituted;
-        }
-        if (bm->params.size() != m.params.size() || (bm->returns_none && !m.returns_none)) return slot;
-        for (size_t i = 0; i < bm->params.size(); ++i) {
-            if (cpp_param_type(bm->params[i].type, current_module, &ctx) !=
-                    cpp_param_type(m.params[i].type, current_module, &ctx) ||
-                bm->params[i].kind != m.params[i].kind) {
-                return slot;
+        std::vector<TypeId> base_args;
+        for (const TypeId& a : b.id.args) base_args.push_back(subst_type_id(a, tps, args));
+        bool declared = false;
+        for (const ResolvedFunction& m : bci->methods) {
+            if (m.name != name) continue;
+            declared = true;
+            if (!has_single_slot(*bci, m)) continue;
+            InheritedSlot slot;
+            slot.owner = bci;
+            slot.method = m;
+            for (ResolvedParam& p : slot.method.params) {
+                p.type = subst_resolved_type(p.type, bci->type_params, base_args, ctx);
+                if (p.variadic_element_type.has_value()) {
+                    p.variadic_element_type = subst_resolved_type(*p.variadic_element_type, bci->type_params, base_args, ctx);
+                }
             }
+            slot.method.return_type = subst_resolved_type(m.return_type, bci->type_params, base_args, ctx);
+            if (m.element_type.has_value()) {
+                slot.method.element_type = subst_resolved_type(*m.element_type, bci->type_params, base_args, ctx);
+            }
+            slot.depth = covariant_slot(*bci, m, ctx, current_module, budget - 1).depth;
+            slot.params = slot_params(*bci, base_args, m, slot.method, ctx, current_module);
+            slot.return_type = generator_hides_base_method(*bci, m, ctx)
+                                   ? cpp_storage_type(slot.method.return_type, current_module, &ctx)
+                                   : render_return_type(slot.method, current_module, &ctx);
+            if (has_keyword_only_params(m.params)) slot.bundle = slot_bundle_type(*bci, base_args, m, ctx, current_module);
+            const bool known = std::any_of(out.begin(), out.end(), [&](const InheritedSlot& s) {
+                return s.depth == slot.depth && s.params == slot.params && s.return_type == slot.return_type;
+            });
+            if (!known) out.push_back(std::move(slot));
         }
-        CovariantSlot base_slot = covariant_slot(*base_owner, *declared, ctx, current_module, budget - 1);
-        slot.base_depth = base_slot.depth;
-        slot.base_return = generator_hides_base_method(*base_owner, *declared, ctx)
-                               ? cpp_storage_type(bm->return_type, current_module, &ctx)
-                               : render_return_type(*bm, current_module, &ctx);
-        slot.depth = base_slot.depth + (slot.base_return != slot_return_type(owner, m, current_module, ctx) ? 1 : 0);
-        return slot;
+        if (!declared || all) {
+            collect_inherited_slots(*bci, name, bci->type_params, base_args, all, ctx, current_module, budget - 1, out);
+        }
     }
-    return slot;
+}
+
+size_t bases_with_method(const ClassInterface& ci, const std::string& name, const AnnotationContext& ctx) {
+    size_t n = 0;
+    for (const ResolvedBase& b : ci.bases) {
+        const ClassInterface* bci = find_class_interface(b.id, ctx);
+        if (bci != nullptr && find_method_recursive(*bci, name, ctx) != nullptr) ++n;
+    }
+    return n;
+}
+}  // namespace
+
+CovariantSlot covariant_slot(const ClassInterface& owner, const ResolvedFunction& m, const AnnotationContext& ctx,
+                              const std::string& current_module, int budget) {
+    CovariantSlot out;
+    if (budget == 0 || !has_single_slot(owner, m)) return out;
+    const size_t paths = bases_with_method(owner, m.name, ctx);
+    if (paths == 0) return out;
+    std::vector<InheritedSlot> slots;
+    collect_inherited_slots(owner, m.name, {}, {}, /*all=*/false, ctx, current_module, budget, slots);
+    std::vector<TypeId> own_args;
+    for (const ResolvedTypeParam& tp : owner.type_params) own_args.push_back(TypeId{"", tp.name, {}, true});
+    const std::string params = slot_params(owner, own_args, m, m, ctx, current_module);
+    const std::string return_type = slot_return_type(owner, m, current_module, ctx);
+    const bool same_name = keeps_cpp_name(m);
+    int deepest = 0;
+    size_t filled = 0;
+    for (const InheritedSlot& s : slots) {
+        deepest = std::max(deepest, s.depth);
+        if (s.params != params || !(same_name || s.return_type == return_type)) continue;
+        ++filled;
+        if (!out.overrides) out.depth = s.depth;
+        out.overrides = true;
+    }
+    if (slots.empty() || (paths == 1 && filled == slots.size())) return out;
+    // Every slot up the chain is filled here, not only the nearest: a call would else pass through each class's
+    // forwarder, turning an `int` into the `float` of one before it reaches the `object` of the next. And where two bases
+    // have the method, each of their slots needs its final overrider in this class.
+    const size_t nearest = slots.size();
+    collect_inherited_slots(owner, m.name, {}, {}, /*all=*/true, ctx, current_module, budget, slots);
+    for (const InheritedSlot& s : slots) deepest = std::max(deepest, s.depth);
+    if (!same_name) {
+        // A slot of other parameters under the same C++ name would make a call that omits a default ambiguous.
+        for (const InheritedSlot& s : slots) out.overrides = out.overrides && (s.depth != out.depth || s.params == params);
+        if (!out.overrides) out.depth = deepest + 1;
+    }
+    for (size_t i = 0; i < slots.size(); ++i) {
+        InheritedSlot& s = slots[i];
+        if (s.params == params && (same_name || (s.return_type == return_type && s.depth == out.depth))) continue;
+        if (i >= nearest && !natpy::sema::bind_override(s.method.params, m.params).problem.empty()) continue;
+        out.forwards.push_back(std::move(s));
+    }
+    return out;
+}
+
+size_t first_unshared_default(const CovariantSlot& slot, const ResolvedFunction& m) {
+    if (slot.forwards.empty() || !keeps_cpp_name(m)) return 0;
+    size_t given = 0;
+    for (const InheritedSlot& s : slot.forwards) {
+        given = std::max(given, s.method.params.size() - collect_keyword_only_params(s.method.params).size());
+    }
+    return given + 1;
 }
 
 std::string covariant_cpp_name(const std::string& cpp_name, int depth) {
@@ -1418,14 +1508,16 @@ namespace {
 // be a template, not implemented; see functions-and-calls.md's own note).
 std::string render_params(const std::vector<ResolvedParam>& params, const std::string& current_module,
                            bool with_defaults, const AnnotationContext* ctx = nullptr,
-                           const std::string& kwonly_struct_type = "", const std::string* owner_module = nullptr) {
+                           const std::string& kwonly_struct_type = "", const std::string* owner_module = nullptr,
+                           size_t first_default = 0) {
     // C++ requires every parameter after the first defaulted one to have a default too, so the trailing `__kw` bundle needs
     // one: the empty bundle, when every keyword-only parameter has a default. A required one leaves the bundle without a
     // default, and then no earlier parameter may keep its own; a call always spells them all there (render_bound_args).
     bool any_required_kwonly = false;
     if (!kwonly_struct_type.empty()) {
         for (const ResolvedParam& p : params) {
-            if (p.kind == natpy::frontend::ParamKind::KeywordOnly && !p.has_default) {
+            if (p.kind == natpy::frontend::ParamKind::KeywordOnly &&
+                (!p.has_default || static_cast<size_t>(&p - params.data()) < first_default)) {
                 any_required_kwonly = true;
                 break;
             }
@@ -1433,7 +1525,8 @@ std::string render_params(const std::vector<ResolvedParam>& params, const std::s
     }
     // Unbundled, keyword-only parameters are ordinary trailing C++ parameters (type_mapping.h's
     // first_cpp_default_param_index).
-    const size_t default_from = kwonly_struct_type.empty() ? first_cpp_default_param_index(params) : 0;
+    const size_t default_from =
+        std::max(first_default, kwonly_struct_type.empty() ? first_cpp_default_param_index(params) : 0);
     std::ostringstream out;
     bool first = true;
     for (size_t i = 0; i < params.size(); ++i) {
@@ -1631,33 +1724,71 @@ bool base_slot_emits_noexcept(const ClassInterface& ci, const ResolvedFunction& 
 
 // The keyword-only bundle of an override is the overridden method's own struct (functions-and-calls.md §8): both
 // are declared with it as their trailing parameter type, so a distinct struct per class would make the override's
-// signature differ from the virtual slot's. Returns the `using <name>__KwOnly = Base<...>::<name>__KwOnly;` that
-// replaces `m`'s own struct, or "" when `m` declares its own: no base declares a non-static, non-generic
-// same-named method with a bundle, or the keyword-only parameters differ in name, order or C++ type (then `m`
-// hides the base method rather than overriding it).
-std::string inherited_kwonly_struct_alias(const ClassInterface& ci, const ResolvedFunction& m,
-                                          const std::string& current_module, const AnnotationContext& ctx) {
-    if (m.is_static || m.is_classmethod || !m.type_params.empty() || !has_keyword_only_params(m.params)) return "";
+// signature differ from the virtual slot's. kwonly_struct_source finds that method, its class and its class's type
+// arguments; null when `m` declares a struct of its own: no base declares a non-static, non-generic same-named method
+// with a bundle, or the keyword-only parameters differ in name, order, C++ type or having a default (then `m` fills a
+// slot of its own, covariant_slot). inherited_kwonly_struct_alias spells the
+// `using <name>__KwOnly = Base<...>::<name>__KwOnly;` that replaces `m`'s own struct, or "".
+const ResolvedFunction* kwonly_struct_source(const ClassInterface& ci, const ResolvedFunction& m,
+                                             const std::string& current_module, const AnnotationContext& ctx,
+                                             const ClassInterface*& owner, std::vector<TypeId>& args) {
+    if (m.is_static || m.is_classmethod || !m.type_params.empty() || !has_keyword_only_params(m.params)) return nullptr;
     std::vector<ResolvedTypeParam> tps;
-    std::vector<TypeId> args;
-    const ClassInterface* owner = nullptr;
     const ResolvedFunction* bm = find_base_method_substituted(ci, m.name, ctx, tps, args, &owner);
     if (bm == nullptr || owner == nullptr || bm->is_static || bm->is_classmethod || !bm->type_params.empty()) {
-        return "";
+        return nullptr;
     }
     if (kwonly_struct_usage_name(bm->name, bm->type_params, bm->params, !owner->type_params.empty()).empty()) {
-        return "";
+        return nullptr;
     }
     std::vector<const ResolvedParam*> own = collect_keyword_only_params(m.params);
     std::vector<const ResolvedParam*> base = collect_keyword_only_params(bm->params);
-    if (own.size() != base.size()) return "";
+    if (own.size() != base.size()) return nullptr;
     for (size_t i = 0; i < own.size(); ++i) {
-        if (own[i]->name != base[i]->name) return "";
+        if (own[i]->name != base[i]->name || own[i]->has_default != base[i]->has_default) return nullptr;
         ResolvedType base_type = subst_resolved_type(base[i]->type, tps, args, ctx);
         if (cpp_storage_type(base_type, current_module, &ctx) != cpp_storage_type(own[i]->type, current_module, &ctx)) {
-            return "";
+            return nullptr;
         }
     }
+    return bm;
+}
+
+std::string slot_param_type(const ResolvedParam& p, const ResolvedParam& substituted, const AnnotationContext& ctx,
+                            const std::string& current_module) {
+    if (p.type.id == substituted.type.id || p.variadic_element_type.has_value() || p.should_hoist_default) {
+        return param_signature_cpp_type(substituted, current_module, &ctx);
+    }
+    // A template declares a bare `T` parameter by value.
+    if (p.type.is_type_param) return cpp_storage_type(substituted.type, current_module, &ctx);
+    return cpp_param_type_by_rule(substituted.type, current_module, ctx);
+}
+
+std::string slot_bundle_type(const ClassInterface& owner, const std::vector<TypeId>& args, const ResolvedFunction& m,
+                             const AnnotationContext& ctx, const std::string& current_module) {
+    const ClassInterface* home = &owner;
+    std::vector<TypeId> home_args = args;
+    const ResolvedFunction* declared = &m;
+    for (int budget = 64; budget > 0; --budget) {
+        const ClassInterface* next = nullptr;
+        std::vector<TypeId> next_args;
+        const ResolvedFunction* source = kwonly_struct_source(*home, *declared, current_module, ctx, next, next_args);
+        if (source == nullptr) break;
+        for (TypeId& a : next_args) a = subst_type_id(a, home->type_params, home_args);
+        home = next;
+        home_args = next_args;
+        declared = source;
+    }
+    const TypeId id{home->id.module, home->id.name, home_args};
+    return (type_id_references_any_type_param(id) ? "typename " : "") +
+           bare_reference_inner_type(ResolvedType{id}, current_module, &ctx) + "::" + kwonly_struct_name(m.name);
+}
+
+std::string inherited_kwonly_struct_alias(const ClassInterface& ci, const ResolvedFunction& m,
+                                          const std::string& current_module, const AnnotationContext& ctx) {
+    const ClassInterface* owner = nullptr;
+    std::vector<TypeId> args;
+    if (kwonly_struct_source(ci, m, current_module, ctx, owner, args) == nullptr) return "";
     TypeId owner_id{owner->id.module, owner->id.name, args};
     std::string qualifier = bare_reference_inner_type(ResolvedType{owner_id}, current_module, &ctx);
     if (type_id_references_any_type_param(owner_id)) qualifier = "typename " + qualifier;
@@ -1693,62 +1824,182 @@ void emit_generator_adapter(std::ostream& out, const ClassInterface& ci, const R
         << "    }\n";
 }
 
-// True iff `m` needs generic-variance.md §8's "override parameter widening" forwarder below --
-// interface.cpp's resolve_override_param_widening (S4) already decided, per parameter, whether
-// this override's own declared type is a sound widening of the base's; codegen only has to act on
-// that decision, never re-derive it (S4 cannot depend on codegen/, and by the time S6a runs, S4 has
-// already finalized every cross-module answer plan_conversion could give -- see that pass's own
-// header comment).
-bool override_param_widening_applicable(const ResolvedFunction& m) {
-    for (const ResolvedParam& p : m.params) {
-        if (p.override_vtable_type.has_value()) return true;
+// The virtual method that fills the inherited slot `slot` for `m`, whose own C++ name is `own_name` and signature another
+// one (classes-inheritance.md §5c, §5d): it binds the slot's arguments to `m`'s parameters (sema/override_binding.h),
+// calls `m` and gives the result as the slot declares it.
+// `cpp_out`, when the class is no template, receives the definition: the class a return type narrows to may be declared
+// after this one in the header, and converting `Ref<Sub>` to `Ref<Base>` needs both complete.
+void emit_slot_forwarder(std::ostream& out, const ClassInterface& ci, const ResolvedFunction& m, const InheritedSlot& slot,
+                         const std::string& own_name, const std::string& own_return, const std::string& current_module,
+                         const AnnotationContext& ctx, std::ostream* cpp_out) {
+    using Source = natpy::sema::OverrideBinding::Source;
+    using natpy::frontend::ParamKind;
+    const std::vector<ResolvedParam>& base = slot.method.params;
+    const natpy::sema::OverrideBinding binding = natpy::sema::bind_override(base, m.params);
+    auto convert = [](const std::string& value, const std::string& from, const std::string& to) {
+        return from == to ? value : "NatPy::rt::natpy_variance_convert<" + to + ">(" + value + ")";
+    };
+    // Named like the override's own parameters, whose defaults a dunder's forwarder repeats.
+    std::vector<std::string> names(base.size());
+    std::vector<const ResolvedParam*> bound(base.size(), nullptr);
+    for (size_t i = 0; i < base.size(); ++i) names[i] = cpp_safe_identifier(base[i].name);
+    for (size_t j = 0; j < m.params.size(); ++j) {
+        if (binding.params[j].source == Source::Argument) bound[binding.params[j].base_index] = &m.params[j];
     }
-    return false;
-}
+    auto storage = [&](const ResolvedParam& p) { return cpp_storage_type(p.type, current_module, &ctx); };
+    auto item_type = [&](const ResolvedParam& p) {
+        return cpp_storage_type(p.variadic_element_type.value_or(p.type), current_module, &ctx);
+    };
+    auto default_of = [&](const ResolvedParam& p) {
+        return p.should_hoist_default ? std::string("nullptr") : render_default_value_expr(p, current_module, &ctx);
+    };
+    // The base's keyword-only argument `b` as its bundle holds it, for a parameter `p`.
+    auto keyword_field = [&](size_t b) { return kwonly_arg_name() + "." + names[b]; };
 
-// Renders the actual C++ virtual override for a parameter-widened override (generic-variance.md
-// §8): `m`'s own declaration under `cpp_name` (rendered by the ordinary method-emission loop just
-// above/below this call, using `m.params`/`m.return_type` exactly as declared -- its own *wider*
-// static type, unmodified) is an ordinary sibling overload, not a C++ override at all, since its
-// signature doesn't match the base's vtable slot. This function emits the second, genuinely
-// overriding sibling: same name, the base's exact (substituted) parameter types wherever
-// ResolvedParam::override_vtable_type is set (the override's own declared type at every other,
-// non-widened slot), each parameter converted at the call boundary via `NatPy::rt::natpy_variance_convert`
-// into this method's own wider declared type, then forwarded into the sibling by an ordinary
-// unqualified call -- resolved by plain C++ overload resolution among `m.name`'s two sibling
-// declarations in this same class (an exact match at every slot on one side or the other, so this
-// is never ambiguous), not a qualified call to any particular one. Mirrors emit_generator_adapter
-// just above: a small, fully inline forwarding wrapper is enough, so no out-of-line .cpp definition
-// is needed even for a non-template class. Never called for a generator/static/classmethod/
-// keyword-only/`*args` shape -- resolve_override_param_widening (interface.cpp) never sets
-// override_vtable_type on one of those (documented scope limit, generic-variance.md §8).
-void emit_override_param_widening_forwarder(std::ostream& out, const ClassInterface& ci, const ResolvedFunction& m,
-                                             const std::string& cpp_name, const std::string& current_module,
-                                             const AnnotationContext& ctx) {
-    std::string param_list;
-    std::string call_args;
-    for (size_t i = 0; i < m.params.size(); ++i) {
-        const ResolvedParam& p = m.params[i];
-        const ResolvedType& vtable_type = p.override_vtable_type.value_or(p.type);
-        if (i != 0) {
-            param_list += ", ";
-            call_args += ", ";
+    std::vector<std::string> args;
+    std::string fields;
+    const std::string own_bundle =
+        has_keyword_only_params(m.params)
+            ? [&] {
+                  std::vector<TypeId> own_args;
+                  for (const ResolvedTypeParam& tp : ci.type_params) own_args.push_back(TypeId{"", tp.name, {}, true});
+                  return slot_bundle_type(ci, own_args, m, ctx, current_module);
+              }()
+            : "";
+    for (size_t j = 0; j < m.params.size(); ++j) {
+        const ResolvedParam& p = m.params[j];
+        const natpy::sema::OverrideBinding::Param& from = binding.params[j];
+        if (p.kind == ParamKind::KeywordOnly) {
+            const std::string keyword = "NatPy::rt::Keyword<" + storage(p) + ">";
+            std::string field = "{}";
+            if (from.source == Source::Argument) {
+                const ResolvedParam& b = base[from.base_index];
+                const std::string given = keyword_field(from.base_index);
+                if (!b.has_default) {
+                    field = convert(given, storage(b), storage(p));
+                } else {
+                    field = storage(b) == storage(p)
+                                ? given
+                                : given + " ? " + keyword + "(" + convert("*" + given, storage(b), storage(p)) + ") : " +
+                                      keyword + "()";
+                }
+            }
+            fields += (fields.empty() ? "" : ", ") + field;
+            continue;
         }
-        std::string safe_name = cpp_safe_identifier(p.name);
-        param_list += (p.override_vtable_type.has_value() ? cpp_param_type_by_rule(vtable_type, current_module, ctx)
-                                                          : param_signature_cpp_type(p, current_module, &ctx)) +
-                      " " + safe_name;
-        if (p.override_vtable_type.has_value()) {
-            call_args += "NatPy::rt::natpy_variance_convert<" + cpp_param_type(p.type, current_module, &ctx) + ">(" +
-                        safe_name + ")";
-        } else {
-            call_args += safe_name;
+        switch (from.source) {
+            case Source::Default:
+                args.push_back(default_of(p));
+                break;
+            case Source::Empty:
+                args.push_back("NatPy::rt::natpy_make_init<NatPy::builtins::dict<NatPy::rt::Ref<NatPy::builtins::str>, " +
+                               item_type(p) + ">>()");
+                break;
+            case Source::Collect: {
+                const std::string item = item_type(p);
+                const std::string list = qualified_class_name(p.type.id, current_module, &ctx) + "<" + item + ">";
+                std::string items;
+                for (size_t c : binding.collected) {
+                    items += (items.empty() ? "" : ", ") + convert(names[c], storage(base[c]), item);
+                }
+                const std::string display =
+                    items.empty() ? "NatPy::rt::natpy_make_init<" + list + ">()" : "NatPy::rt::natpy_display<" + list + ">({" + items + "})";
+                if (!binding.base_vararg.has_value()) {
+                    args.push_back(display);
+                    break;
+                }
+                const ResolvedParam& rest = base[*binding.base_vararg];
+                const std::string& rest_name = names[*binding.base_vararg];
+                if (items.empty() && item_type(rest) == item) {
+                    args.push_back(rest_name);
+                    break;
+                }
+                args.push_back("[&] { auto __v = " + display + "; for (auto&& __e : *" + rest_name + ") { __v->append(" +
+                               convert("__e", item_type(rest), item) + "); } return __v; }()");
+                break;
+            }
+            case Source::Argument: {
+                const ResolvedParam& b = base[from.base_index];
+                if (b.kind == ParamKind::KeywordOnly) {
+                    const std::string given = keyword_field(from.base_index);
+                    if (!b.has_default) {
+                        args.push_back(convert(given, storage(b), storage(p)));
+                    } else {
+                        const std::string type = p.should_hoist_default ? param_signature_cpp_type(p, current_module, &ctx) : storage(p);
+                        args.push_back("(" + given + " ? " + type + "(" + convert("*" + given, storage(b), storage(p)) + ") : " + type + "(" +
+                                       default_of(p) + "))");
+                    }
+                    break;
+                }
+                const bool same = b.kind == ParamKind::KwArg || storage(b) == storage(p);
+                args.push_back(same ? names[from.base_index] : convert(names[from.base_index], storage(b), storage(p)));
+                break;
+            }
         }
     }
-    out << "    virtual " << render_return_type(m, current_module, &ctx) << " " << cpp_name << "(" << param_list
-        << ")" << (base_slot_emits_noexcept(ci, m, ctx) ? " noexcept" : "") << " override {\n"
-        << "        return " << cpp_name << "(" << call_args << ");\n"
-        << "    }\n";
+    if (!own_bundle.empty()) args.push_back(own_bundle == slot.bundle ? kwonly_arg_name() : own_bundle + "{" + fields + "}");
+    std::string call = own_name + "(";
+    for (size_t i = 0; i < args.size(); ++i) call += (i != 0 ? ", " : "") + args[i];
+    call += ")";
+
+    static const std::string kNullableRef = "NatPy::rt::NullableRef<";
+    std::string body;
+    if (own_return == slot.return_type) {
+        body = m.returns_none ? call + ";" : "return " + call + ";";
+    } else if (m.returns_none) {
+        body = call + "; return " + slot.return_type + "();";  // a `-> None` override returns None through the base's slot
+    } else {
+        if (m.return_type.category == TypeCategory::Value && m.return_type.id.name == "range" &&
+            (m.return_type.id.module.empty() || m.return_type.id.module == "builtins")) {
+            const ResolvedType view{TypeId{"builtins", "_RangeSequence", {}}, TypeCategory::Reference};
+            call = "NatPy::rt::natpy_make_init<" + bare_reference_inner_type(view, current_module, &ctx) + ">(" + call + ")";
+        }
+        if (!m.return_type.nullable && !m.return_type.is_type_param &&
+            (m.return_type.category == TypeCategory::Reference || m.return_type.category == TypeCategory::Interface) &&
+            slot.return_type.rfind(kNullableRef, 0) == 0) {
+            // `Ref<Sub>` reaches `NullableRef<Base>` through `Ref<Base>`: C++ chains only one conversion.
+            body = "return NatPy::rt::Ref<" + slot.return_type.substr(kNullableRef.size()) + "(" + call + ");";
+        } else if (m.return_type.category == TypeCategory::Value ||
+                   (m.return_type.id.module.empty() &&
+                    (m.return_type.id.name == "Callable" || m.return_type.id.name == "tuple"))) {
+            // A value or callable is boxed or adapted, as at any other slot of the base's type.
+            body = "return NatPy::rt::natpy_variance_convert<" + slot.return_type + ">(" + call + ");";
+        } else {
+            body = "return " + call + ";";
+        }
+    }
+
+    const ClassInterface* declaring = slot.owner;
+    const ResolvedFunction* declared = nullptr;
+    for (const ResolvedFunction& f : declaring->methods) {
+        if (f.name == m.name) declared = &f;
+    }
+    auto signature = [&](bool with_defaults) {
+        std::string params;
+        for (size_t i = 0; i < base.size(); ++i) {
+            if (base[i].kind == ParamKind::KeywordOnly) continue;
+            params += (params.empty() ? "" : ", ") + slot_param_type(declared->params[i], base[i], ctx, current_module) + " " + names[i];
+            if (with_defaults && base[i].has_default && bound[i] != nullptr) params += " = " + default_of(*bound[i]);
+        }
+        if (!slot.bundle.empty()) {
+            params += (params.empty() ? "" : ", ") + slot.bundle + " " + kwonly_arg_name();
+            const bool omittable = std::all_of(base.begin(), base.end(), [](const ResolvedParam& p) {
+                return p.kind != ParamKind::KeywordOnly || p.has_default;
+            });
+            if (with_defaults && omittable) params += " = {}";
+        }
+        return params;
+    };
+    const std::string name = covariant_cpp_name(cpp_method_name(m.name, /*is_value_type=*/false), slot.depth);
+    const std::string suffix = emits_noexcept(slot.method) ? " noexcept" : "";
+    out << "    virtual " << slot.return_type << " " << name << "(" << signature(keeps_cpp_name(m)) << ")" << suffix << " override";
+    if (cpp_out != nullptr && ci.type_params.empty()) {
+        out << ";\n";
+        *cpp_out << slot.return_type << " " << ci.name << "::" << name << "(" << signature(false) << ")" << suffix << " { "
+                 << body << " }\n";
+    } else {
+        out << " { " << body << " }\n";
+    }
 }
 
 // Field list in constructor-argument order (base value-type fields first,
@@ -2318,7 +2569,8 @@ void emit_type_descriptor(std::ostringstream& out, const ClassInterface& ci, con
                     << "            return NatPy::rt::natpy_process_static<__natpy_tag, NatPy::rt::Ref<__natpy_P>>([] {\n"
                     << "                return NatPy::rt::natpy_make_init<__natpy_P>(" << render_property_ctor_args(
                            class_cpp_name, p,
-                           covariant_call_name(ci, "__natpy_get_" + p.name, "__natpy_get_" + p.name, ctx, current_module))
+                           covariant_call_name(ci, "__natpy_get_" + p.name, "__natpy_get_" + p.name, ctx, current_module),
+                           covariant_call_name(ci, "__natpy_set_" + p.name, "__natpy_set_" + p.name, ctx, current_module))
                     << ");\n            });\n        }\n";
         }
     }
@@ -3964,13 +4216,23 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
             if (!m.is_abstract || m.dispatches) emit_generic_dispatch(out, ci, m, ctx, cpp_out);
             continue;
         }
+        const CovariantSlot covariant = covariant_slot(ci, m, ctx, current_module);
+        const size_t first_default = first_unshared_default(covariant, m);
+        const std::string slot_name = covariant_cpp_name(cpp_name, covariant.depth);
+        auto emit_forwarders = [&] {
+            for (const InheritedSlot& slot : covariant.forwards) {
+                emit_slot_forwarder(out, ci, m, slot, slot_name, slot_return_type(ci, m, current_module, ctx), current_module,
+                                    ctx, cpp_out);
+            }
+        };
         if (m.is_abstract) {
             std::string kw_struct_type = has_keyword_only_params(m.params)
                                               ? kwonly_struct_usage_name(m.name, m.type_params, m.params, is_generic)
                                               : "";
-            out << "    virtual " << render_return_type(m, current_module, &ctx) << " " << cpp_name << "("
-                << render_params(m.params, current_module, true, &ctx, kw_struct_type) << ")"
+            out << "    virtual " << render_return_type(m, current_module, &ctx) << " " << slot_name << "("
+                << render_params(m.params, current_module, true, &ctx, kw_struct_type, nullptr, first_default) << ")"
                 << (emits_noexcept(m) ? " noexcept" : "") << " = 0;\n";
+            emit_forwarders();
             continue;
         }
         // @classmethod merges with @staticmethod into a native `static`
@@ -3996,7 +4258,7 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
             // virtual either -- the adapter only applies when the genericity
             // is the *class's*.
             bool generic_overrides = !method_is_generic && !is_static_like &&
-                                      overrides_base_method(ci, m, ctx, current_module) &&
+                                      (covariant.overrides || (covariant.depth == 0 && overrides_base_method(ci, m, ctx, current_module))) &&
                                       !generator_hides_base_method(ci, m, ctx);
             // A `@final` method that overrides nothing is no virtual slot either, so a class template instantiates it
             // only where it is called (generics.md §2a).
@@ -4009,14 +4271,10 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
                 is_static_like ? "static " : (method_is_generic || ci.is_final || final_root ? "" : "virtual ");
             if (defer_member_template(out, typed, ci, m, ctx, member_prefix, generic_overrides)) {
                 if (!method_is_generic && generator_hides_base_method(ci, m, ctx)) {
-                    emit_generator_adapter(out, ci, m, cpp_method_name(m.name, /*is_value_type=*/false),
-                                            generator_override_cpp_name(cpp_method_name(m.name, /*is_value_type=*/false)),
-                                            current_module, ctx);
+                    emit_generator_adapter(out, ci, m, slot_name, generator_override_cpp_name(cpp_name), current_module, ctx,
+                                           covariant.depth == 0 || covariant.overrides);
                 }
-                if (!method_is_generic && !is_static_like && override_param_widening_applicable(m)) {
-                    emit_override_param_widening_forwarder(out, ci, m, cpp_method_name(m.name, /*is_value_type=*/false),
-                                                           current_module, ctx);
-                }
+                emit_forwarders();
                 continue;
             }
             std::string def = render_generic_definition(typed, *ctx.own_interface, *ctx.outline, *ctx.all_interfaces,
@@ -4032,19 +4290,16 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
                 std::string prefix = is_static_like ? "static " : (method_is_generic || ci.is_final || final_root ? "" : "virtual ");
                 out << "    " << prefix << def;
                 if (!method_is_generic && generator_hides_base_method(ci, m, ctx)) {
-                    emit_generator_adapter(out, ci, m, cpp_method_name(m.name, /*is_value_type=*/false),
-                                            generator_override_cpp_name(cpp_method_name(m.name, /*is_value_type=*/false)),
-                                            current_module, ctx);
+                    emit_generator_adapter(out, ci, m, slot_name, generator_override_cpp_name(cpp_name), current_module, ctx,
+                                           covariant.depth == 0 || covariant.overrides);
                 }
-                if (!method_is_generic && !is_static_like && override_param_widening_applicable(m)) {
-                    emit_override_param_widening_forwarder(out, ci, m, cpp_method_name(m.name, /*is_value_type=*/false),
-                                                           current_module, ctx);
-                }
+                emit_forwarders();
                 continue;
             }
         }
         std::string kw_struct_type = has_keyword_only_params(m.params) ? kwonly_struct_name(m.name) : "";
-        bool overrides = overrides_base_method(ci, m, ctx, current_module);
+        const bool overrides =
+            covariant.overrides || (covariant.depth == 0 && overrides_base_method(ci, m, ctx, current_module));
         // A generator-shaped method can't actually override a same-named
         // base virtual (NatPy::rt::GeneratorImpl<T> is never a covariant return of
         // whatever the base declares -- see generator_hides_base_method's
@@ -4052,13 +4307,7 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
         // distinct, non-virtual C++ name instead of colliding with the
         // inherited vtable slot.
         bool hides_via_generator = generator_hides_base_method(ci, m, ctx);
-        std::string original_cpp_name = cpp_name;
-        if (hides_via_generator) cpp_name = generator_override_cpp_name(cpp_name);
-        CovariantSlot covariant = covariant_slot(ci, m, ctx, current_module);
-        if (covariant.depth > 0) {
-            if (!hides_via_generator) cpp_name = covariant_cpp_name(cpp_name, covariant.depth);
-            overrides = covariant.depth == covariant.base_depth;
-        }
+        cpp_name = hides_via_generator ? generator_override_cpp_name(cpp_name) : slot_name;
         // A final class adds no vtable slot of its own: a method matching a base virtual still overrides it.
         std::string method_prefix = is_static_like ? "static " : (hides_via_generator || ci.is_final ? "" : "virtual ");
         const std::string api = (is_generic || method_is_generic) ? std::string()
@@ -4066,7 +4315,7 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
                                                                   : ctx.export_api;
         out << "    " << api << method_prefix
             << render_return_type(m, current_module, &ctx) << " " << cpp_name << "("
-            << render_params(m.params, current_module, true, &ctx, kw_struct_type) << ")";
+            << render_params(m.params, current_module, true, &ctx, kw_struct_type, nullptr, first_default) << ")";
         if (emits_noexcept(m)) out << " noexcept";
         if (overrides && !is_static_like && !hides_via_generator) out << " override";
         out << ";\n";
@@ -4078,57 +4327,10 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
                 << (emits_noexcept(m) ? " noexcept" : "") << ";\n";
         }
         if (hides_via_generator) {
-            cpp_name = covariant_cpp_name(original_cpp_name, covariant.depth);
-            emit_generator_adapter(out, ci, m, cpp_name, generator_override_cpp_name(original_cpp_name), current_module, ctx,
-                                   covariant.depth == covariant.base_depth);
+            emit_generator_adapter(out, ci, m, slot_name, cpp_name, current_module, ctx,
+                                   covariant.depth == 0 || covariant.overrides);
         }
-        if (covariant.depth > covariant.base_depth) {
-            std::string call_args;
-            for (size_t i = 0; i < m.params.size(); ++i) {
-                if (i != 0) call_args += ", ";
-                call_args += cpp_safe_identifier(m.params[i].name);
-            }
-            // Defined out of line: the narrower return type may be declared after this class in the header, and
-            // converting `Ref<Sub>` to `Ref<Base>` needs both complete.
-            const std::string fwd_name = covariant_cpp_name(original_cpp_name, covariant.base_depth);
-            const std::string fwd_noexcept = base_slot_emits_noexcept(ci, m, ctx) ? " noexcept" : "";
-            // A `-> None` override returns None through the base's slot.
-            std::string fwd_call = cpp_name + "(" + call_args + ")";
-            if (m.return_type.category == TypeCategory::Value && m.return_type.id.name == "range" &&
-                (m.return_type.id.module.empty() || m.return_type.id.module == "builtins")) {
-                const ResolvedType view{TypeId{"builtins", "_RangeSequence", {}}, TypeCategory::Reference};
-                fwd_call = "NatPy::rt::natpy_make_init<" + bare_reference_inner_type(view, current_module, &ctx) + ">(" +
-                           fwd_call + ")";
-            }
-            // `Ref<Sub>` reaches `NullableRef<Base>` through `Ref<Base>`: C++ chains only one conversion.
-            static const std::string kNullableRef = "NatPy::rt::NullableRef<";
-            const bool narrows_none = !m.returns_none && !m.return_type.nullable && !m.return_type.is_type_param &&
-                                      (m.return_type.category == TypeCategory::Reference ||
-                                       m.return_type.category == TypeCategory::Interface) &&
-                                      covariant.base_return.rfind(kNullableRef, 0) == 0;
-            const std::string fwd_body =
-                m.returns_none ? " { " + fwd_call + "; return " + covariant.base_return + "(); }\n"
-                : narrows_none ? " { return NatPy::rt::Ref<" + covariant.base_return.substr(kNullableRef.size()) + "(" +
-                                     fwd_call + "); }\n"
-                // A value or callable is boxed or adapted, as at any other slot of the base's type.
-                : m.return_type.category == TypeCategory::Value ||
-                        (m.return_type.id.module.empty() &&
-                         (m.return_type.id.name == "Callable" || m.return_type.id.name == "tuple"))
-                    ? " { return NatPy::rt::natpy_variance_convert<" + covariant.base_return + ">(" + fwd_call + "); }\n"
-                    : " { return " + fwd_call + "; }\n";
-            out << "    virtual " << covariant.base_return << " " << fwd_name << "("
-                << render_params(m.params, current_module, true, &ctx) << ")" << fwd_noexcept << " override";
-            if (cpp_out != nullptr) {
-                out << ";\n";
-                *cpp_out << covariant.base_return << " " << ci.name << "::" << fwd_name << "("
-                         << render_params(m.params, current_module, false, &ctx) << ")" << fwd_noexcept << fwd_body;
-            } else {
-                out << fwd_body;
-            }
-        }
-        if (!is_static_like && !hides_via_generator && override_param_widening_applicable(m)) {
-            emit_override_param_widening_forwarder(out, ci, m, original_cpp_name, current_module, ctx);
-        }
+        emit_forwarders();
     }
 
     emit_ref_dataclass_dunders(out, ci, ctx);
@@ -4369,7 +4571,9 @@ void emit_variance_view(std::ostringstream& out, const ClassInterface& ci, const
             f_sig.element_type = subst_resolved_type(*f_sig.element_type, ci.type_params, f_args, ctx);
         }
 
-        std::string cpp_name = cpp_method_name(m.name, /*is_value_type=*/false);
+        const std::string cpp_name =
+            m.is_overload ? cpp_method_name(m.name, /*is_value_type=*/false)
+                          : covariant_call_name(ci, m.name, cpp_method_name(m.name, /*is_value_type=*/false), ctx, current_module);
         // A keyword-only bundle struct is declared inside WHICHEVER class actually declares
         // this method (render_kwonly_struct_decl, above) -- possibly an ancestor of `ci`, not
         // `ci` itself. Naming it qualified through `ci<...>::` still resolves correctly even

@@ -709,7 +709,7 @@ the `Ref<Sub>` to `Ref<Base>` (or `NullableRef`) conversion needs both complete;
 interface or ABC base work the same way. A property getter narrows like a method. A generic
 base's return type is taken as the subclass instantiates it: over `G[int]`, `def p(self) -> int` narrows a
 `-> T | None`. Scope: non-generic classes,
-instance methods with no keyword-only parameters and no `@overload` (generic arguments are covered
+instance methods with no `@overload` (generic arguments are covered
 by [generic-variance.md](../03-semantics/generic-variance.md) §8).
 
 A return type the base's cannot hold (`-> str` over `-> int`, `-> A | None` over `-> A`) is a compile error:
@@ -725,6 +725,45 @@ A `-> None` override of a method or getter returning `T | None` is such a narrow
 a hidden slot, and the forwarder runs it and returns the base slot's None. Outside the scope above, over a base
 returning a non-nullable type, or when a value-returning override replaces a `-> None` method, it is a compile error
 (`override 'C.m' returns None where 'A.m' returns 'int'`), where CPython accepts any result.
+
+## 5d. Overrides with more or wider parameters
+
+An override may take more than the method it overrides: further parameters with a default, `*args`, `**kwargs`,
+keyword-only parameters, a default for a parameter of the base, or a wider type (`x: float` over `x: int`, `x: object`,
+`x: T | None`). C++ would see an unrelated method that hides the base's, so such a method takes a slot of its own under
+the hidden name of §5c, and its class overrides each inherited slot with a forwarder that binds the arguments as CPython
+would and fills the rest from the override's defaults:
+
+```python
+class A:
+    def f(self, x: int) -> str: ...
+
+class B(A):
+    def f(self, x: int, y: int = 2) -> str: ...
+```
+
+```cpp
+class B : public A {
+    virtual Ref<str> f_covariant1(int64_t x, int64_t y = 2);
+    virtual Ref<str> f(int64_t x) override;  // { return f_covariant1(x, 2); }
+};
+```
+
+A call through an `A` costs the forwarder's extra call; one through a `B`, a bound method and `super().f()` name the
+hidden slot. An override whose C++ signature is the base's is emitted as a plain `override`. The same holds for property
+setters, abstract methods, generators, generic classes and several bases (every slot of the name gets its forwarder).
+`sema/override_binding.h` decides the binding for both the check and the forwarder; `covariant_slot` (emit_header.cpp)
+finds the slots.
+
+A dunder keeps its C++ name, by which operators and the runtime call it: the forwarder is an overload beside it, and the
+first parameter the base lacks has no C++ default there, so a call that omits it takes the forwarder.
+
+An override that some call through the base could not reach is a compile error, where CPython raises `TypeError` when
+that call happens: it drops or renames a keyword-only parameter, has fewer positional ones, requires one the base does
+not have or lets a call omit, narrows a type, or adds a parameter that an entry of the base's own `*args` / `**kwargs`
+could fill (`'B.f' overrides 'A.f' and takes no parameter for 'y': a call through 'A' could not reach it`). A dunder
+cannot change the keyword-only parameters of the one it overrides without adding positional ones. Positional parameters
+bind by position: one that is renamed keeps its place.
 
 ## 5b. Compiler-native interfaces: `Iterable[T]`/`Sequence[T]`/`Mapping[K,V]`
 

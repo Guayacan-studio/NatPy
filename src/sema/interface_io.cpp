@@ -87,7 +87,8 @@ namespace {
 //  38: ResolvedFunction::dispatches (a generic method with a virtual slot, generics.md §4a).
 //  39: ClassInterface::is_runtime_checkable and ResolvedInterface::protocol_tests (runtime-type-info.md §5b): an importer's
 //      class that has the members of such a Protocol derives from it, and a test that would miss a class is an error.
-constexpr uint64_t kNtpiFormatVersion = 39;
+//  40: dropped ResolvedParam::override_vtable_type (S6 reads the inherited slots themselves, classes-inheritance.md §5d).
+constexpr uint64_t kNtpiFormatVersion = 40;
 
 // A netstring-token writer: every atomic value is emitted as
 // "<byte-length>:<bytes>", so no delimiter character anywhere in a name,
@@ -430,7 +431,6 @@ void write_param(Writer& w, const ResolvedParam& p) {
     write_opt_resolved_type(w, p.variadic_element_type);
     w.boolean(p.should_hoist_default);
     w.u64(static_cast<uint64_t>(p.ownership));  // format 4+ (S5.5 borrowed params)
-    write_opt_resolved_type(w, p.override_vtable_type);  // format 18+ (override param widening)
     w.boolean(p.default_expr != nullptr);  // format 24+
     if (p.default_expr != nullptr) write_ast_node(w, *p.default_expr);
     w.str(p.default_cell);  // format 30+
@@ -448,7 +448,6 @@ ResolvedParam read_param(Reader& r) {
     p.variadic_element_type = read_opt_resolved_type(r);
     p.should_hoist_default = r.boolean();
     p.ownership = static_cast<natpy::sema::ParamOwnership>(r.u64());  // S5.5 borrowed params
-    p.override_vtable_type = read_opt_resolved_type(r);               // format 18+
     if (r.boolean()) {
         p.default_expr = read_ast_node(r, p.span).release();
     }

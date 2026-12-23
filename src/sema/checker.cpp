@@ -1464,11 +1464,12 @@ private:
             const std::string owner_name = base_owner != nullptr ? base_owner->name : std::string("a base class");
             check_override_none_return(ci, m, base_owner, *base_m, owner_name);
             if (is_getter) continue;
-            check_override_kwonly_order(ci, m, *base_m, owner_name);
             for (size_t i = 0; i < m.params.size() && i < base_m->params.size(); ++i) {
                 const ResolvedParam& p = m.params[i];
                 const ResolvedParam& bp = base_m->params[i];
-                if (p.name != bp.name || !bp.has_default) continue;
+                if (p.kind != bp.kind || !bp.has_default) continue;
+                // The method that runs fills an omitted keyword-only argument itself (functions-and-calls.md §8).
+                if (p.kind == natpy::frontend::ParamKind::KeywordOnly && m.type_params.empty()) continue;
                 if (p.kind == natpy::frontend::ParamKind::VarArg || p.kind == natpy::frontend::ParamKind::KwArg) continue;
                 // Defaults another module declared did not cross the interface: nothing to compare.
                 if (bp.default_expr == nullptr) continue;
@@ -1528,32 +1529,6 @@ private:
         if (why.empty()) return;
         diagnostics_.emplace_back(Severity::Error, Stage::Check, "override '" + ci.name + "." + name + "' " + why,
                                   m.span);
-    }
-
-    // An override shares the overridden method's keyword-only bundle struct, whose bits and fields are positional
-    // (functions-and-calls.md §8): the same keyword-only parameters must keep their names and order.
-    void check_override_kwonly_order(const ClassInterface& ci, const ResolvedFunction& m,
-                                      const ResolvedFunction& base_m, const std::string& owner_name) {
-        std::vector<const ResolvedParam*> own;
-        std::vector<const ResolvedParam*> base;
-        for (const ResolvedParam& p : m.params) {
-            if (p.kind == natpy::frontend::ParamKind::KeywordOnly) own.push_back(&p);
-        }
-        for (const ResolvedParam& p : base_m.params) {
-            if (p.kind == natpy::frontend::ParamKind::KeywordOnly) base.push_back(&p);
-        }
-        if (own.empty() || own.size() != base.size()) return;
-        for (size_t i = 0; i < own.size(); ++i) {
-            if (own[i]->name == base[i]->name) continue;
-            diagnostics_.emplace_back(
-                Severity::Error, Stage::Check,
-                "override '" + ci.name + "." + m.name + "' renames or reorders the keyword-only parameters of '" +
-                    owner_name + "." + m.name + "' ('" + own[i]->name + "' where it declares '" + base[i]->name +
-                    "'): an override shares the overridden method's keyword-only parameters in their declared "
-                    "order -- keep the same names in the same order",
-                own[i]->span);
-            return;
-        }
     }
 
     void check_class_vars(const ClassInterface& ci) {

@@ -1040,80 +1040,16 @@ The reverse (an override parameter *narrower* than the base's) is unsound --
 a caller holding the `Parent`-typed reference could pass some other
 `Animal`, which the narrower override's own body was never checked
 against -- and is rejected with a diagnostic naming the offending parameter
-(`interface.cpp`'s `resolve_override_param_widening`,
+(`interface.cpp`'s `check_override_params`,
 `tests/errors/err_override_param_narrowed.py`).
 
 Unlike §8's covariant-return widening, this is **not** resolved by
-overwriting the override's own declared parameter type in place. A
-parameter, unlike a return value, is read by the override's own body and is
-also the target of a statically-known-derived call site's own argument
-(`child.accept(some_animal)`, `child` typed exactly `Child`) that mypy
-itself types against the override's own *wider* declared signature --
-overwriting `ResolvedParam::type` to the base's narrower type, the return
-pass's own trick, would make both of those wrongly reject an `Animal`
-argument. So `ResolvedParam::type` is left alone (the override's own true
-declared type, driving S5 body-checking and every ordinary call-site lookup
-unchanged), and the base's narrower substituted type is recorded on a new,
-purely-S6a-facing field, `ResolvedParam::override_vtable_type` (`.ntpi`
-format 18), set only at a widened slot.
-
-Codegen (`emit_header.cpp`) then renders **two** C++ methods under the
-override's own name, exactly like `emit_generator_adapter`'s existing
-generator-adapter shape (a small, fully inline forwarding wrapper, needing
-no out-of-line `.cpp` definition even for a non-template class):
-
-- The **primary** declaration: `m`'s own signature exactly as declared (its
-  own wider parameter types, unmodified) -- an ordinary sibling overload,
-  not a C++ override at all (its signature doesn't match the base's vtable
-  slot), holding the actual translated Python body. It is still declared
-  `virtual`, so a still-deeper override (a grandchild widening even
-  further) can genuinely C++-override *this* slot in turn, rather than
-  needing to match all the way back to whichever ancestor first declared
-  the name.
-- The **forwarder**, `emit_override_param_widening_forwarder`: the base's
-  exact (substituted) parameter types wherever `override_vtable_type` is
-  set, `m`'s own declared type at every other slot, marked `override`, whose
-  one-line body converts each widened argument via
-  `NatPy::rt::natpy_variance_convert` and forwards into the primary declaration by
-  an ordinary unqualified call -- resolved by plain C++ overload resolution
-  between the two same-named sibling declarations (always an exact match on
-  one side or the other, never ambiguous).
-
-A direct call through a statically-known-`Child` reference
-(`child.accept(some_animal)`) resolves, via ordinary NatPy method lookup, to
-`Child`'s own `ResolvedFunction` (still typed at its own wide declared
-parameters) and so binds to the **primary** declaration directly -- real
-mypy-matching precision, unlike §8's own covariant-return trade-off, and
-with no static-devirtualization machinery needed: S5's call-site typing
-never has to choose between two C++ names, since the checker only ever sees
-one NatPy-level method per (class, name) to begin with. A call through a
-`Parent`-typed reference resolves to `Parent`'s own (narrower) signature and
-reaches the override via ordinary virtual dispatch into the **forwarder**,
-which converts and forwards into the primary declaration.
-
-**Scope limits:**
-
-- Only a plain positional parameter (`PositionalOnly`/`PositionalOrKeyword`)
-  participates. A keyword-only/`*args`/`**kwargs` parameter changes the
-  emitted C++ signature shape in a way the forwarder doesn't reproduce, so a
-  method with any such parameter among its widened slots is left to the
-  pre-existing byte-identical-only matching (no regression: such a method
-  was never recognized as a widened override before this feature existed
-  either -- it simply keeps hiding the base method, the original bug this
-  feature otherwise fixes).
-- A chain of three or more levels, each widening the *same* parameter
-  further (`Parent` -> `Child` (widens to `Animal`) -> `Grandchild` (widens
-  to `object`)), works correctly for virtual dispatch at every level (each
-  widening step introduces its own new, independently overridable virtual
-  slot, and `Child`'s own forwarder implementing `Parent`'s contract is
-  inherited into `Grandchild` unchanged) but is subject to one ordinary C++
-  name-hiding caveat: `Grandchild`'s own declarations of the name hide
-  `Child`'s from unqualified lookup *at the `Grandchild` level specifically*
-  (a `using Child::accept;` would restore it) -- so
-  `grandchild_ref.accept(some_cat)`, with `grandchild_ref` typed exactly
-  `Grandchild` and `some_cat` narrower than `Grandchild`'s own widened
-  parameter type, does not resolve at that call site today. Every test this
-  feature ships with is a two-level hierarchy, where no hiding is possible.
+overwriting the override's own declared parameter type: its body reads the
+parameter, and a call through a `Child`-typed receiver
+(`child.accept(some_animal)`) is checked against the wider signature, as in
+mypy. The override gets a C++ virtual slot of its own and a forwarder in the
+base's slot that converts each argument
+([classes-inheritance.md §5d](../01-type-system/classes-inheritance.md)).
 
 See `tests/cases/generic_variance_contravariant.py` sections 7-9.
 

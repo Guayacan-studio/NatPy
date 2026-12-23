@@ -303,7 +303,7 @@ def test_contravariant_view_isinstance_and_cast() -> None:
 #   contract can only ever pass a Cat, which the wider override handles too -- exercised both
 #   through that base-typed virtual call and through a direct call on the Child-typed reference
 #   itself, passing the wider type mypy would statically permit there (interface.cpp's
-#   resolve_override_param_widening keeps ResolvedParam::type itself the override's own true wide
+#   check_override_params leaves ResolvedParam::type the override's own true wide
 #   declared type for exactly this second call shape, see that pass's own header comment). ----
 
 
@@ -362,7 +362,7 @@ def test_override_param_widening_generic_contravariant_abstract_dispatch() -> No
 
 # ---- 9. A single override combining a widened parameter with a covariant return (generic-
 #   variance.md §7's own combination note): interface.cpp's resolve_override_covariant_returns and
-#   resolve_override_param_widening must both apply to the same ResolvedFunction, in either order,
+#   the forwarder in the base's slot must both apply to the same ResolvedFunction,
 #   without interfering with each other. ----
 
 

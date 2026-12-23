@@ -114,20 +114,6 @@ struct ResolvedParam {
     // arguments included -- every default rendering for it calls that helper instead of
     // re-rendering the field's own default expression.
     std::optional<TypeId> dataclass_default_owner;
-    // generic-variance.md §8's "override parameter widening": set only when this parameter's
-    // own declared type is a sound but non-identical *widening* of the base method's
-    // (substituted) parameter type at this same slot -- interface.cpp's
-    // resolve_override_param_widening (S4, right after resolve_override_covariant_returns).
-    // Unlike a covariant return (whose ResolvedFunction::return_type is overwritten outright),
-    // ResolvedParam::type itself always stays this override's own declared (wider) type -- S5
-    // body-checking and any call-site typed through a statically-known-derived reference must
-    // see that wider type -- so the base's narrower (substituted) type is recorded here
-    // instead, purely for S6a: emit_header.cpp reads it to render the actual C++ virtual
-    // override under the base's exact signature, forwarding into this method's own true
-    // (wide-typed) sibling overload via `NatPy::rt::natpy_variance_convert` (see that file's
-    // emit_override_param_widening_forwarder). nullopt for an identical or non-overriding
-    // parameter, which is every parameter outside this one narrow shape.
-    std::optional<ResolvedType> override_vtable_type;
     // Only populated during resolve_function, for a plain (non-vararg/kwarg)
     // parameter whose annotation is a real 2+-arm union (unions.md): the
     // arms themselves, `None`-nullability already folded into each one.

@@ -1828,7 +1828,7 @@ private:
     // non-empty, every keyword-only parameter is omitted from its own
     // position and replaced by one trailing parameter of this type.
     std::string render_params_defs(const std::vector<ResolvedParam>& params, bool with_defaults = false,
-                                     const std::string& kwonly_struct_type = "") {
+                                     const std::string& kwonly_struct_type = "", size_t first_default = 0) {
         std::string s;
         bool first = true;
         // The same default rules as emit_header.cpp's render_params: a required keyword-only parameter in the
@@ -1836,10 +1836,14 @@ private:
         // otherwise the bundle defaults to every keyword-only parameter's own default with no presence bit set.
         if (with_defaults && !kwonly_struct_type.empty()) {
             for (const ResolvedParam& p : params) {
-                if (p.kind == natpy::frontend::ParamKind::KeywordOnly && !p.has_default) with_defaults = false;
+                if (p.kind == natpy::frontend::ParamKind::KeywordOnly &&
+                    (!p.has_default || static_cast<size_t>(&p - params.data()) < first_default)) {
+                    with_defaults = false;
+                }
             }
         }
-        const size_t default_from = kwonly_struct_type.empty() ? first_cpp_default_param_index(params) : 0;
+        const size_t default_from =
+            std::max(first_default, kwonly_struct_type.empty() ? first_cpp_default_param_index(params) : 0);
         for (size_t i = 0; i < params.size(); ++i) {
             if (!kwonly_struct_type.empty() && params[i].kind == natpy::frontend::ParamKind::KeywordOnly) continue;
             if (!first) s += ", ";
@@ -2790,9 +2794,9 @@ public:
         std::string cpp_name = cpp_method_name(rf.name, ci.is_value_type);
         // Must agree with emit_header.cpp's declaration-side renaming, or
         // the out-of-line definition below won't match any declared member.
-        cpp_name = generator_hides_base_method(ci, rf, ctx_)
-                       ? generator_override_cpp_name(cpp_name)
-                       : covariant_cpp_name(cpp_name, covariant_slot(ci, rf, ctx_, own_.dotted_name).depth);
+        const CovariantSlot slot = covariant_slot(ci, rf, ctx_, own_.dotted_name);
+        cpp_name = generator_hides_base_method(ci, rf, ctx_) ? generator_override_cpp_name(cpp_name)
+                                                             : covariant_cpp_name(cpp_name, slot.depth);
         cpp_name = dispatched_body_cpp_name(ci, rf, cpp_name, ctx_);
         std::string ret = render_return_type(rf, own_.dotted_name, &ctx_);
         if (rf.is_lru_cached) {
@@ -2825,7 +2829,8 @@ public:
             }
             out << "::";
         }
-        out << cpp_name << "(" << render_params_defs(rf.params, /*with_defaults=*/!qualify, kw_struct_type) << ")";
+        out << cpp_name << "(" << render_params_defs(rf.params, /*with_defaults=*/!qualify, kw_struct_type, first_unshared_default(slot, rf))
+            << ")";
         // Only a value type's instance methods are const-qualified (a frozen
         // struct, value-vs-reference.md §2). A reference class's methods --
         // `@property` getters included -- take a mutable `this`: a Python
@@ -5270,8 +5275,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                         arg = copy_unstable_dunder_arg(arg, *value, *value, target_typed.children[0].type,
                                                        "__natpy_set_" + attr, 0);
                     }
-                    out << ind(indent) << deref_read(target_typed.children[0], base_text) << "->" << "__natpy_set_" << attr
-                        << "(" << arg << ");\n";
+                    const std::string setter = "__natpy_set_" + attr;
+                    out << ind(indent) << deref_read(target_typed.children[0], base_text) << "->"
+                        << covariant_call_name(*ci, setter, setter, ctx_, own_.dotted_name) << "(" << arg << ");\n";
                     return;
                 }
             }

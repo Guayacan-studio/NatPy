@@ -10,6 +10,7 @@
 #include "validate.h"
 #include "generic_dispatch.h"
 #include "instantiation_growth.h"
+#include "override_binding.h"
 #include "variance.h"
 
 namespace natpy::sema {
@@ -463,22 +464,14 @@ bool override_contains_type_param(const TypeId& id) {
     return false;
 }
 
-// Reported by override_find_base_method below when it finds a same-named,
-// same-arity, same-per-parameter-kind base method (so genuinely override-
-// shaped) whose parameter types don't fit -- neither byte-identical nor a
-// sound widening (generic-variance.md §8's "override parameter widening":
-// plan_conversion(base_param, override_param) licensed in the *base-to-
-// override* direction, i.e. the override may accept more than the base
-// promised). A narrower override parameter (the reverse direction, or an
-// otherwise unrelated pair of types) lands here instead of silently being
-// treated as a same-named-but-unrelated method -- resolve_override_param_
-// widening turns this into a real diagnostic rather than letting an unsound
-// override quietly hide the base method with no virtual dispatch at all.
+// Why a method cannot stand in for the base method of its name: its parameters do not take every call that one accepts,
+// or one of them is narrower than the base's (plan_conversion licenses only the base-to-override direction).
 struct OverrideParamMismatch {
-    size_t param_index = 0;
+    std::string param;
     TypeId base_type;
     TypeId override_type;
     std::string base_class_name;
+    std::string problem;  // OverrideBinding::problem, when the parameters themselves do not match up
 };
 
 // Phase 1 of override_find_base_method below: walks the base chain purely to *find* the nearest
@@ -530,62 +523,74 @@ const ResolvedFunction* find_declaring_base_method(const ClassInterface& ci, con
     return nullptr;
 }
 
-// Finds the base method `m` genuinely overrides -- same name, same arity,
-// same per-parameter kind, and (once the declaring base's own type
-// parameters are substituted with what `ci` instantiates it with, composed
-// across the whole base chain by find_declaring_base_method above) each
-// parameter either byte-identical or a sound widening per
-// OverrideParamMismatch's own comment above. `out_widened`, when supplied,
-// is resized to `m.params.size()` and receives the base's substituted type
-// at every slot that needed widening (nullopt at an identical slot) --
-// resolve_override_param_widening (below) is the only real consumer, since
-// codegen's own emit_header.cpp reads the *result* of that pass
-// (ResolvedParam::override_vtable_type) rather than re-deriving it.
-// `out_mismatch`, when supplied and this call returns nullptr, is set when
-// the reason was specifically an unsound parameter mismatch (as opposed to
-// no override-shaped candidate existing at all) -- see OverrideParamMismatch.
-// emit_header.cpp itself does not need the widening leniency this function
-// applies: by the time it runs, a widened override's own ResolvedParam::type
-// is still its own (wider) declared type, so its plain byte-identical
-// comparison against the base's substituted (narrower) type correctly keeps
-// reporting "not a C++ override" for the *primary* declaration -- exactly
-// what's wanted, since the primary declaration is an ordinary sibling
-// overload, not the C++ override; see emit_override_param_widening_
-// forwarder's own comment for which declaration actually carries `override`.
+// The name the source gives a method: a property's accessors are renamed in the outline.
+std::string python_method_name(const std::string& name) {
+    for (const char* prefix : {"__natpy_get_", "__natpy_set_", "__natpy_del_"}) {
+        if (name.rfind(prefix, 0) == 0) return name.substr(std::string(prefix).size());
+    }
+    return name;
+}
+
+// Finds the base method `m` overrides: the nearest one of its name whose every call `m` can take (bind_override), each
+// argument being of the parameter's own type or converting to it. `out_mismatch`, when supplied and this
+// returns nullptr, says why `m` cannot override the method of that name.
 const ResolvedFunction* override_find_base_method(const ClassInterface& ci, const ResolvedFunction& m,
                                                    const ClassLookup& lookup,
                                                    std::map<std::string, TypeId>& out_subst,
-                                                   std::vector<std::optional<ResolvedType>>* out_widened = nullptr,
                                                    std::optional<OverrideParamMismatch>* out_mismatch = nullptr) {
     std::vector<ResolvedTypeParam> tps;
     std::vector<TypeId> args;
     const ClassInterface* declaring_ci = nullptr;
     const ResolvedFunction* bm = find_declaring_base_method(ci, m.name, lookup, tps, args, &declaring_ci);
     if (bm == nullptr) return nullptr;  // no same-named, override-eligible base method at all
-    if (bm->params.size() != m.params.size()) return nullptr;  // not override-shaped -- different arity
-    for (size_t i = 0; i < bm->params.size(); ++i) {
-        if (bm->params[i].kind != m.params[i].kind) return nullptr;  // not override-shaped -- different kind
+    const OverrideBinding binding = bind_override(bm->params, m.params);
+    auto mismatch = [&](OverrideParamMismatch why) {
+        why.base_class_name = declaring_ci != nullptr ? declaring_ci->name : "";
+        if (out_mismatch != nullptr && !out_mismatch->has_value()) *out_mismatch = std::move(why);
+        return nullptr;
+    };
+    if (!binding.problem.empty()) return mismatch({{}, {}, {}, {}, binding.problem});
+    // A dunder and the forwarder in its base's slot share one C++ name (classes-inheritance.md §5d): a call that names a
+    // keyword-only argument has to tell them apart by the arguments before it.
+    if (m.name.rfind("__", 0) == 0 && m.name.rfind("__natpy_", 0) != 0) {
+        auto split = [](const std::vector<ResolvedParam>& params) {
+            std::pair<size_t, std::vector<std::string>> out;
+            for (const ResolvedParam& p : params) {
+                if (p.kind == natpy::frontend::ParamKind::KeywordOnly) out.second.push_back(p.name);
+                else ++out.first;
+            }
+            return out;
+        };
+        const auto base = split(bm->params);
+        const auto own = split(m.params);
+        if (!base.second.empty() && !own.second.empty() && base.first == own.first && base.second != own.second) {
+            return mismatch({{}, {}, {}, {}, "changes its keyword-only parameters, which a dunder method cannot"});
+        }
     }
     std::map<std::string, TypeId> hop_subst;
     for (size_t i = 0; i < tps.size() && i < args.size(); ++i) hop_subst[tps[i].name] = args[i];
-    std::vector<std::optional<ResolvedType>> widened(bm->params.size());
-    for (size_t i = 0; i < bm->params.size(); ++i) {
-        ResolvedType base_param = subst_override_resolved_type(bm->params[i].type, hop_subst, lookup);
-        if (base_param.id == m.params[i].type.id) continue;  // identical -- no widening needed
-        if (plan_conversion(base_param.id, m.params[i].type.id, lookup).has_value()) {
-            widened[i] = base_param;  // sound: the override accepts more than the base did
-            continue;
+    std::optional<OverrideParamMismatch> unsound;
+    auto converts = [&](const ResolvedParam& bp, const ResolvedParam& p) {
+        const ResolvedType from =
+            subst_override_resolved_type(bp.variadic_element_type.value_or(bp.type), hop_subst, lookup);
+        const TypeId& to = p.variadic_element_type.has_value() ? p.variadic_element_type->id : p.type.id;
+        if (from.id == to || unsound.has_value()) return;
+        const bool same_container = bp.kind == natpy::frontend::ParamKind::KwArg;
+        if (same_container || !plan_conversion(from.id, to, lookup).has_value()) {
+            unsound = OverrideParamMismatch{p.name, from.id, to, {}, {}};
         }
-        // Genuinely override-shaped (same name/arity/per-parameter kind) but the parameter types
-        // don't fit any sound direction -- an unsound narrowing, or two unrelated types entirely.
-        if (out_mismatch != nullptr && !out_mismatch->has_value()) {
-            *out_mismatch = OverrideParamMismatch{i, base_param.id, m.params[i].type.id,
-                                                  declaring_ci != nullptr ? declaring_ci->name : ""};
+    };
+    for (size_t i = 0; i < m.params.size(); ++i) {
+        const OverrideBinding::Param& bound = binding.params[i];
+        if (bound.source == OverrideBinding::Source::Argument) {
+            converts(bm->params[bound.base_index], m.params[i]);
+        } else if (bound.source == OverrideBinding::Source::Collect) {
+            for (size_t c : binding.collected) converts(bm->params[c], m.params[i]);
+            if (binding.base_vararg.has_value()) converts(bm->params[*binding.base_vararg], m.params[i]);
         }
-        return nullptr;  // override-shaped but unsound -- reported via out_mismatch, not a match
     }
+    if (unsound.has_value()) return mismatch(*unsound);
     out_subst = hop_subst;
-    if (out_widened != nullptr) *out_widened = std::move(widened);
     return bm;
 }
 
@@ -914,41 +919,8 @@ void resolve_override_covariant_returns(const std::string& module_dotted_name,
     }
 }
 
-// ---- generic-variance.md §8 "Override parameter widening" ----
-//
-// The mirror-image shape to the covariant-return pass above: a subclass
-// overriding a base method with a *wider*-but-sound parameter type
-// (`def accept(self, x: Animal)` overriding `def accept(self, x: Cat)`) is
-// ordinary, mypy-clean Python -- a parameter position is contravariant, so
-// accepting strictly more than the base promised is always safe for every
-// caller that only ever knows the base's own (narrower) contract.
-//
-// Unlike the return case, this is NOT resolved by overwriting the
-// override's own declared type: a parameter, unlike a return value, is read
-// by the override's own body and can be the target of a statically-known-
-// derived call site (`child.accept(some_animal)`, `child` typed exactly
-// `Child`) that mypy itself lets see the wider declared type -- overwriting
-// ResolvedParam::type to the base's narrower type in place, the return
-// pass's own trick, would make that call site (and the override's own body)
-// wrongly reject an `Animal` argument. So `m.params[i].type` is left alone
-// (the override's own true declared type, for S5 body-checking and every
-// ordinary call-site lookup) and the base's narrower substituted type is
-// recorded separately on `override_vtable_type` -- read only by S6a
-// (emit_header.cpp's emit_override_param_widening_forwarder), which renders
-// an actual C++ virtual override under the base's exact signature, plus a
-// tiny forwarding call into this method's own (wide-typed) "primary"
-// declaration -- the same shape emit_generator_adapter (this file's own
-// codegen counterpart) already uses for a generator overriding
-// `Iterator[T]`. See that function's own comment for the mechanism, and
-// generic-variance.md §8's own "Override parameter widening" subsection for
-// the full worked example and its accepted scope limits.
-//
-// Must run in S4, immediately after resolve_override_covariant_returns
-// (same ordering reason: a method can widen its parameters *and* narrow its
-// return in the same override -- resolve_override_covariant_returns must
-// have already settled `m.return_type` so both declarations this pass's own
-// codegen counterpart renders end up agreeing on it).
-void resolve_override_param_widening(const std::string& module_dotted_name,
+// Rejects a method that cannot take every call the base method it overrides accepts (classes-inheritance.md §5d).
+void check_override_params(const std::string& module_dotted_name,
                                      std::map<std::string, ClassInterface>& classes,
                                      const std::map<std::string, ResolvedInterface>& already_resolved_imports,
                                      DiagnosticSink& diagnostics) {
@@ -966,44 +938,30 @@ void resolve_override_param_widening(const std::string& module_dotted_name,
         (void)cls_name;
         for (ResolvedFunction& m : ci.methods) {
             if (m.name == "__init__" || m.name == "__new__" || m.is_static || m.is_classmethod) continue;
-            if (m.is_generator) continue;  // generator methods never reach a same-named base virtual (see above)
+            if (m.name == "__post_init__" || !m.type_params.empty()) continue;
             if (!m.overloads.empty()) continue;  // @overload's own signatures are a separate concern
-            // emit_override_param_widening_forwarder only knows how to render a plain positional
-            // parameter list (generic-variance.md §8's own documented scope limit) -- a keyword-
-            // only/`*args`/`**kwargs` parameter changes the emitted C++ signature shape in a way
-            // that forwarder doesn't reproduce, so a method with any such parameter is left to the
-            // pre-existing byte-identical-only matching entirely (no regression: such a method was
-            // never recognized as an override across a type mismatch before this pass existed
-            // either).
-            bool only_plain_positional = true;
-            for (const ResolvedParam& p : m.params) {
-                if (p.kind != natpy::frontend::ParamKind::PositionalOnly &&
-                    p.kind != natpy::frontend::ParamKind::PositionalOrKeyword) {
-                    only_plain_positional = false;
-                    break;
-                }
-            }
-            if (!only_plain_positional) continue;
-            std::map<std::string, TypeId> subst;
-            std::vector<std::optional<ResolvedType>> widened;
-            std::optional<OverrideParamMismatch> mismatch;
-            const ResolvedFunction* base_m = override_find_base_method(ci, m, lookup, subst, &widened, &mismatch);
-            if (base_m == nullptr) {
+            for (const ResolvedBase& b : ci.bases) {
+                ClassInterface through;
+                through.bases = {b};
+                std::map<std::string, TypeId> subst;
+                std::optional<OverrideParamMismatch> mismatch;
+                override_find_base_method(through, m, lookup, subst, &mismatch);
                 if (mismatch.has_value()) {
+                    const std::string method = "'" + ci.name + "." + python_method_name(m.name) + "' overrides '" +
+                                               mismatch->base_class_name + "." + python_method_name(m.name) + "'";
                     diagnostics.emplace_back(
                         Severity::Error, Stage::Resolve,
-                        "'" + ci.name + "." + m.name + "' overrides '" + mismatch->base_class_name + "." + m.name +
-                            "' with an incompatible parameter '" + m.params[mismatch->param_index].name + "': '" +
-                            mismatch->override_type.name + "' is narrower than '" + mismatch->base_type.name +
-                            "' -- an override's own parameter type may only be identical to or *wider* than the "
-                            "base's (generic-variance.md §8), since a caller reaching this method through the "
-                            "base's own (narrower) contract may pass exactly the base's type",
+                        !mismatch->problem.empty()
+                            ? method + " and " + mismatch->problem + ": a call through '" + mismatch->base_class_name +
+                                  "' could not reach it"
+                            : method + " with an incompatible parameter '" + mismatch->param + "': '" +
+                                  mismatch->override_type.name + "' is narrower than '" + mismatch->base_type.name +
+                                  "' -- an override's own parameter type may only be identical to or *wider* than the "
+                                  "base's (generic-variance.md §8), since a caller reaching this method through the "
+                                  "base's own (narrower) contract may pass exactly the base's type",
                         m.span);
+                    break;
                 }
-                continue;  // not an override at all, or already diagnosed above
-            }
-            for (size_t i = 0; i < widened.size() && i < m.params.size(); ++i) {
-                if (widened[i].has_value()) m.params[i].override_vtable_type = widened[i];
             }
         }
     }
@@ -3490,10 +3448,7 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
     // header emission reads this module's ResolvedInterface directly,
     // without waiting on S5 -- see this pass's own header comment).
     resolve_override_covariant_returns(outline.dotted_name, result.classes, already_resolved_imports, diagnostics);
-    // Must run right after the return-covariance pass above -- see this
-    // pass's own header comment for why the ordering matters when a single
-    // override both widens a parameter and narrows its return type.
-    resolve_override_param_widening(outline.dotted_name, result.classes, already_resolved_imports, diagnostics);
+    check_override_params(outline.dotted_name, result.classes, already_resolved_imports, diagnostics);
 
     // Validate user-defined decorator templates (function-decorators.md §3)
     // and publish the valid ones for S5/S6. A template that fails validation
