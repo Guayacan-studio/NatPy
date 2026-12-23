@@ -235,6 +235,12 @@ struct's constructor, over the empty state, and calls it there. Other dataclasse
 `__post_init__` takes no parameters: `InitVar` is not supported. In a frozen dataclass it may check its fields but not
 assign them, as in CPython, where only `object.__setattr__` could.
 
+## 7. An instance of a subclass
+
+`replace`, `asdict`, `astuple` and `copy.deepcopy` rebuild `x` from the fields of its static class. Where `x` holds an
+instance of a subclass, which may have more, they raise `TypeError` (`natpy_require_exact`, `natpy_rt/copy.h`) instead of
+dropping them; CPython follows the dynamic class. Narrow `x` with `isinstance` first.
+
 ## See also
 
 - [value-vs-reference.md §2](value-vs-reference.md) — `@dataclass`/

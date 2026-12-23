@@ -4188,6 +4188,12 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 // A generator's `return` ends iteration (`co_return;`, no value: generator.h's promise has only
                 // `return_void`); a value it carries was type-checked but is dropped (control-flow.md §3).
                 std::optional<std::string> value;
+                // `return f(x) if c else None` from a `-> None` function: whichever arm, as a statement.
+                if (!current_function_is_generator_ && current_return_cpp_type_.empty() && node.children.size() == 1 &&
+                    (emit_ternary_statement(out, node.children[0], indent) || emit_chain_statement(out, node.children[0], indent))) {
+                    emit_leave(out, indent, LeaveKind::Return, std::nullopt);
+                    break;
+                }
                 // `return None` from a `-> None` function (empty return type: C++ void) carries no value.
                 bool none_from_void = !node.children.empty() && node.children[0].ast != nullptr &&
                                       is_none_literal(*node.children[0].ast) && current_return_cpp_type_.empty();
@@ -4258,31 +4264,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                     // NATPY_MIGRATION.md's (a real game) zip()/genexpr audit:
                     // `self.__children.extend(children) if children else
                     // None` as a bare statement failed to compile.
-                    if (node.children[0].kind == TypedNodeKind::IfExp && node.children[0].children.size() >= 3) {
-                        const TypedNode& test_node = node.children[0].children[0];
-                        const TypedNode& true_node = node.children[0].children[1];
-                        const TypedNode& false_node = node.children[0].children[2];
-                        out << ind(indent) << "if (" << emit_condition(test_node) << ") {\n";
-                        push_scope();
-                        if (!is_pure_literal_expression(true_node)) {
-                            discarded_value_node_ = &true_node;
-                            std::string te = emit_expr(true_node);
-                            discarded_value_node_ = nullptr;
-                            if (!te.empty()) out << ind(indent + 1) << te << ";\n";
-                        }
-                        pop_scope();
-                        out << ind(indent) << "} else {\n";
-                        push_scope();
-                        if (!is_pure_literal_expression(false_node)) {
-                            discarded_value_node_ = &false_node;
-                            std::string fe = emit_expr(false_node);
-                            discarded_value_node_ = nullptr;
-                            if (!fe.empty()) out << ind(indent + 1) << fe << ";\n";
-                        }
-                        pop_scope();
-                        out << ind(indent) << "}\n";
-                        break;
-                    }
+                    if (emit_ternary_statement(out, node.children[0], indent)) break;
                     if (emit_extend_display(out, node.children[0], indent)) break;
                     if (emit_chain_statement(out, node.children[0], indent)) break;
                     discarded_value_node_ = &node.children[0];
@@ -9830,6 +9812,13 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                                   node.type->id.module.empty() && node.type->id.name == "float";
         if (node.annotations.division_marked) {
             if (node.annotations.is_float_div) {
+                const auto python_int = [](const TypedNode& n) {
+                    return n.type.has_value() && n.type->id == TypeId{"", "int", {}} && !n.type->is_native_cpp;
+                };
+                if (python_int(lhs_node) && python_int(rhs_node) &&
+                    (lhs_node.kind != TypedNodeKind::Constant || rhs_node.kind != TypedNodeKind::Constant)) {
+                    return "NatPy::rt::natpy_truediv(" + lhs + ", " + rhs + ")";
+                }
                 return "NatPy::rt::natpy_truediv(" + as_double(lhs_node, lhs) + ", " + as_double(rhs_node, rhs) + ")";
             }
             if (float_result) {
@@ -9995,6 +9984,32 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return "((void)" + text + ", " + value + ")";
     }
 
+    // `text;`, the expression `node` run for its effects.
+    void emit_discarded(std::ostream& out, const TypedNode& node, int indent) {
+        if (is_pure_literal_expression(node) || emit_ternary_statement(out, node, indent) || emit_chain_statement(out, node, indent)) return;
+        discarded_value_node_ = &node;
+        const std::string text = emit_expr(node);
+        discarded_value_node_ = nullptr;
+        if (!text.empty()) out << ind(indent) << text << ";\n";
+    }
+
+    // `f(x) if c else None` as a statement.
+    bool emit_ternary_statement(std::ostream& out, const TypedNode& node, int indent) {
+        if (node.kind != TypedNodeKind::IfExp || node.children.size() < 3) return false;
+        out << ind(indent) << "if (" << emit_condition(node.children[0]) << ") {\n";
+        push_scope();
+        emit_discarded(out, node.children[1], indent + 1);
+        pop_scope();
+        if (!is_pure_literal_expression(node.children[2])) {
+            out << ind(indent) << "} else {\n";
+            push_scope();
+            emit_discarded(out, node.children[2], indent + 1);
+            pop_scope();
+        }
+        out << ind(indent) << "}\n";
+        return true;
+    }
+
     // `verbose and log(x)` as a statement: the last operand runs where the others let it.
     bool emit_chain_statement(std::ostream& out, const TypedNode& chain, int indent) {
         if (chain.kind != TypedNodeKind::BoolOp || chain.children.size() < 2 || is_or_never(chain)) return false;
@@ -10007,12 +10022,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         }
         const TypedNode& last = chain.children.back();
         out << ind(indent) << "if (" << test << ") {\n";
-        if (!is_pure_literal_expression(last) && !emit_chain_statement(out, last, indent + 1)) {
-            discarded_value_node_ = &last;
-            const std::string text = emit_expr(last);
-            discarded_value_node_ = nullptr;
-            out << ind(indent + 1) << text << ";\n";
-        }
+        emit_discarded(out, last, indent + 1);
         out << ind(indent) << "}\n";
         return true;
     }
@@ -10485,6 +10495,20 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 return negate(rhs + (container_is_value ? "." : "->") + "__contains__(" + needle + ")");
             }
             return opkind == "In" ? "false" : "true";
+        }
+        // Slots compare by identity first, as a list's elements do; std::tuple's own `==` is that where no slot can tell.
+        if ((opkind == "Eq" || opkind == "NotEq") && lhs_node.type.has_value() && rhs_node.type.has_value() &&
+            is_fixed_tuple(*lhs_node.type) && lhs_node.type->id == rhs_node.type->id &&
+            !lhs_node.type->nullable && !lhs_node.type->is_generator && !rhs_node.type->is_generator &&
+            lhs_node.annotations.conversions.empty() && rhs_node.annotations.conversions.empty()) {
+            const auto tells = [](const TypeId& slot) {
+                return slot.is_type_param || !(slot.module.empty() && slot.args.empty() && slot.name != "object") &&
+                                                 !(slot.module == "builtins" && slot.name == "str");
+            };
+            const std::vector<TypeId>& slots = lhs_node.type->id.args;
+            if (std::any_of(slots.begin(), slots.end(), tells)) {
+                return std::string(opkind == "Eq" ? "" : "!") + "NatPy::rt::PythonEquator{}(" + lhs + ", " + rhs + ")";
+            }
         }
         // Integers of different signedness compare by value, as Python's do (primitives.md §2.6):
         // C++'s usual conversions would turn `-1 < 1u` into a comparison of two unsigned values.
@@ -12849,6 +12873,11 @@ private:
         return (kwonly_struct_type.implied ? "" : kwonly_struct_type.type) + "{" + field_inits + "}";
     }
 
+    std::string require_exact(const ResolvedType& type, const std::string& instance, const char* fn) {
+        return "NatPy::rt::natpy_require_exact<" + render_class_name(type.id) +
+               render_generic_args(type.id, own_.dotted_name, &ctx_) + ">(" + instance + ", \"" + fn + "\")";
+    }
+
     // copy.deepcopy(x) -> T codegen (docs/05-stdlib/modules.md's `copy`
     // row): recursively rebuilds an expression that deep-copies
     // `expr_text` (an already-emitted C++ expression of static type
@@ -12888,8 +12917,8 @@ private:
             std::string list_t = qualified_generic_class_name("list", ctx_) + "<" + elem_cpp + ">";
             std::string elem_var = "__dc_e" + suffix;
             std::string inner = emit_deepcopy_value(elem_var, elem_type, depth + 1);
-            return "[&] { auto __dc_src" + suffix + " = " + expr_text + "; auto __dc_dst" + suffix +
-                   " = NatPy::rt::natpy_make_ref<" + list_t + ">(); for (auto& " + elem_var + " : *__dc_src" + suffix +
+            return "[&] { auto __dc_src" + suffix + " = " + expr_text + "; " + deepcopy_seen("__dc_src" + suffix) + "auto __dc_dst" + suffix +
+                   " = NatPy::rt::natpy_make_ref<" + list_t + ">(); __dc_memo.add(__dc_src" + suffix + ", __dc_dst" + suffix + "); for (auto& " + elem_var + " : *__dc_src" + suffix +
                    ") { __dc_dst" + suffix + "->append(" + inner + "); } return __dc_dst" + suffix + "; }()";
         }
         if (is_builtin && (id.name == "set" || id.name == "frozenset") && id.args.size() == 1) {
@@ -12898,8 +12927,8 @@ private:
             std::string set_t = qualified_generic_class_name(id.name, ctx_) + "<" + elem_cpp + ">";
             std::string elem_var = "__dc_e" + suffix;
             std::string inner = emit_deepcopy_value(elem_var, elem_type, depth + 1);
-            return "[&] { auto __dc_src" + suffix + " = " + expr_text + "; auto __dc_dst" + suffix +
-                   " = NatPy::rt::natpy_make_ref<" + set_t + ">(); for (auto& " + elem_var + " : *__dc_src" + suffix +
+            return "[&] { auto __dc_src" + suffix + " = " + expr_text + "; " + deepcopy_seen("__dc_src" + suffix) + "auto __dc_dst" + suffix +
+                   " = NatPy::rt::natpy_make_ref<" + set_t + ">(); __dc_memo.add(__dc_src" + suffix + ", __dc_dst" + suffix + "); for (auto& " + elem_var + " : *__dc_src" + suffix +
                    ") { __dc_dst" + suffix + "->insert_item(" + inner + "); } return __dc_dst" + suffix + "; }()";
         }
         if (is_builtin && id.name == "dict" && id.args.size() == 2) {
@@ -12911,8 +12940,8 @@ private:
             std::string kv_var = "__dc_kv" + suffix;
             std::string key_inner = emit_deepcopy_value(kv_var + ".first", key_type, depth + 1);
             std::string val_inner = emit_deepcopy_value(kv_var + ".second", val_type, depth + 1);
-            return "[&] { auto __dc_src" + suffix + " = " + expr_text + "; auto __dc_dst" + suffix +
-                   " = NatPy::rt::natpy_make_ref<" + dict_t + ">(); for (auto& " + kv_var + " : *__dc_src" + suffix +
+            return "[&] { auto __dc_src" + suffix + " = " + expr_text + "; " + deepcopy_seen("__dc_src" + suffix) + "auto __dc_dst" + suffix +
+                   " = NatPy::rt::natpy_make_ref<" + dict_t + ">(); __dc_memo.add(__dc_src" + suffix + ", __dc_dst" + suffix + "); for (auto& " + kv_var + " : *__dc_src" + suffix +
                    ") { __dc_dst" + suffix + "->setitem(" + key_inner + ", " + val_inner + "); } return __dc_dst" +
                    suffix + "; }()";
         }
@@ -12930,7 +12959,7 @@ private:
         if (const ClassInterface* ci = find_class_interface(id, ctx_); ci != nullptr && ci->dataclass.present) {
             bool arg_is_value = type.category == TypeCategory::Value;
             std::string accessor = arg_is_value ? "." : "->";
-            std::string class_name = render_class_name(id);
+            std::string class_name = render_class_name(id) + render_generic_args(id, own_.dotted_name, &ctx_);
             const std::string key = natpy::sema::canonical_type_id(id);
             // Inside the copy of its own class: the lambda below, passed to itself.
             if (auto open = deepcopy_open_.find(key); open != deepcopy_open_.end()) {
@@ -12943,38 +12972,57 @@ private:
             const bool assigned = arg_is_value ? find_method_recursive(*ci, "__init__", ctx_) != nullptr ||
                                                      dataclass_init_is_method(*ci, ctx_)
                                                : constructs_through_init(*ci, ctx_);
-            const bool in_place = !recursive && !assigned && is_name_path(expr_text);
+            const bool in_place = arg_is_value && !recursive && !assigned && is_name_path(expr_text);
             const std::string source = in_place ? expr_text : "__dc_x" + suffix;
+            const std::string built = "__dc_y" + suffix;
             if (recursive) deepcopy_open_[key] = "__dc_self" + suffix;
-            std::string joined;
+            // A reference instance is built over the fields as they are, then given their copies: one that holds itself
+            // finds its copy in the memo.
+            std::string current;
+            std::string copies;
+            std::string assigns;
             for (const ResolvedField& f : fields) {
-                const std::string name = cpp_safe_identifier(f.name);
-                const std::string copy = emit_deepcopy_value(source + accessor + name, f.type, depth + 1);
-                if (assigned) {
-                    joined += "__dc_y" + suffix + accessor + name + " = " + copy + "; ";
-                } else {
-                    joined += (joined.empty() ? "" : ", ") + copy;
-                }
+                const std::string field = source + accessor + cpp_safe_identifier(f.name);
+                const std::string copy = emit_deepcopy_value(field, f.type, depth + 1);
+                current += (current.empty() ? "" : ", ") + field;
+                copies += (copies.empty() ? "" : ", ") + copy;
+                if (assigned || copy != field) assigns += built + accessor + cpp_safe_identifier(f.name) + " = " + copy + "; ";
             }
             deepcopy_open_.erase(key);
-            const std::string built = assigned ? "[&] { auto __dc_y" + suffix + " = " +
-                                                     (arg_is_value ? source : "NatPy::rt::natpy_make_ref<" + class_name + ">()") +
-                                                     "; " + joined + "return __dc_y" + suffix + "; }()"
-                                      : arg_is_value ? class_name + "(" + joined + ")"
-                                                   : "NatPy::rt::natpy_make_ref<" + class_name + ">(" + joined + ")";
-            if (in_place) return built;
-            if (!recursive) return "[&] { auto&& " + source + " = " + expr_text + "; return " + built + "; }()";
+            if (arg_is_value && !assigned) {
+                const std::string value = class_name + "(" + copies + ")";
+                return in_place ? value : "[&] { auto&& " + source + " = " + expr_text + "; return " + value + "; }()";
+            }
+            const std::string body =
+                arg_is_value ? "auto " + built + " = " + source + "; " + assigns + "return " + built + ";"
+                             : "NatPy::rt::natpy_require_exact<" + class_name + ">(" + source + ", \"deepcopy\"); " +
+                                   deepcopy_seen(source) + "auto " + built + " = NatPy::rt::natpy_make_ref<" + class_name + ">(" +
+                                   (assigned ? "" : current) + "); __dc_memo.add(" + source + ", " + built + "); " + assigns +
+                                   "return " + built + ";";
+            const std::string from = expr_text == "this" ? "NatPy::rt::natpy_self_ref(this)" : expr_text;
+            if (!recursive) return "[&] { auto " + source + " = " + from + "; " + body + " }()";
             const std::string storage = cpp_storage_type(type, own_.dotted_name, &ctx_);
             const std::string copy = "__dc_copy" + suffix;
             return "[&] { auto " + copy + " = [&](const auto& __dc_self" + suffix + ", const " + storage + "& " + source +
-                   ") -> " + storage + " { return " + built + "; }; return " + copy + "(" + copy + ", " + expr_text +
-                   "); }()";
+                   ") -> " + storage + " { " + body + " }; return " + copy + "(" + copy + ", " + from + "); }()";
         }
         // Unsupported shape -- checker.cpp's deepcopy_supported already
         // rejected this at compile time, so this is unreachable in
         // practice; fall back to a bare copy defensively rather than
         // emitting malformed C++.
         return expr_text;
+    }
+
+    // The copy `source` already has, returned from the lambda that would make another.
+    static std::string deepcopy_seen(const std::string& source) {
+        return "if (auto __dc_seen = __dc_memo.find(" + source + "); !__dc_seen.is_none()) return __dc_seen.unwrap(); ";
+    }
+
+    // `deepcopy(<expr_text>)`, with the memo its copies share where it makes any that could be reached twice.
+    std::string emit_deepcopy(const std::string& expr_text, const ResolvedType& type) {
+        const std::string copy = emit_deepcopy_value(expr_text, type);
+        if (copy.find("__dc_memo") == std::string::npos) return copy;
+        return "[&] { NatPy::rt::NatpyDeepcopyMemo __dc_memo; return " + copy + "; }()";
     }
 
     // The recursive dataclasses whose copy is being written (canonical id), and the name of its lambda inside itself.
@@ -13376,7 +13424,8 @@ private:
                     joined += instance_text + accessor + cpp_safe_identifier(f.name);
                 }
             }
-            return "std::make_tuple(" + joined + ")";
+            const std::string built = "std::make_tuple(" + joined + ")";
+            return arg_is_value || ci == nullptr ? built : "(" + require_exact(*arg_type, instance_text, "astuple") + ", " + built + ")";
         }
 
         if (fname == "asdict") {
@@ -13395,7 +13444,9 @@ private:
                                   render_imported_name("builtins", "str") + ">, " +
                                   (nullable ? kNullableObjectRefCppType : kObjectRefCppType) + ">";
             std::ostringstream oss;
-            oss << "[&] { " << instance.decl << "auto __d = NatPy::rt::natpy_make_ref<" << dict_t << ">(); ";
+            oss << "[&] { " << instance.decl;
+            if (ci != nullptr && !arg_is_value) oss << require_exact(*arg_type, instance.name, "asdict") << "; ";
+            oss << "auto __d = NatPy::rt::natpy_make_ref<" << dict_t << ">(); ";
             if (ci != nullptr) {
                 for (const ResolvedField& f : collect_value_type_fields(*ci, ctx_)) {
                     std::string field_text = instance.name + accessor + cpp_safe_identifier(f.name);
@@ -13475,8 +13526,10 @@ private:
             std::string construct = arg_is_value ? class_name + "(" + joined + ")"
                                                  : std::string("NatPy::rt::") + (init ? "natpy_make_init<" : "natpy_make_ref<") +
                                                        class_name + ">(" + joined + ")";
-            if (inline_form) return construct;
-            return "[&]() { " + prologue + "return " + construct + "; }()";
+            const std::string check =
+                arg_is_value || ci == nullptr ? std::string() : require_exact(*arg_type, instance_text, "replace");
+            if (inline_form) return check.empty() ? construct : "(" + check + ", " + construct + ")";
+            return "[&]() { " + prologue + (check.empty() ? "" : check + "; ") + "return " + construct + "; }()";
         }
 
 
@@ -13510,7 +13563,7 @@ private:
             const std::optional<ResolvedType>& arg_type = node.children[0].type;
             std::string instance_text = emit_expr(node.children[0]);
             if (!arg_type.has_value()) return instance_text;
-            return emit_deepcopy_value(instance_text, *arg_type);
+            return emit_deepcopy(instance_text, *arg_type);
         }
         return "0";
     }

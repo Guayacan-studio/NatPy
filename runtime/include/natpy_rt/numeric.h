@@ -229,6 +229,7 @@ inline int64_t natpy_round_half_even(double x) {
     return (floor_i % 2 == 0) ? floor_i : floor_i + 1;  // exactly .5 -> round to even
 }
 constexpr int64_t natpy_round_half_even(int64_t x) { return x; }
+constexpr int64_t natpy_round_half_even(bool x) { return x ? 1 : 0; }
 
 // round(int, ndigits): unchanged for ndigits >= 0, else exact half-even rounding to a multiple of
 // 10**-ndigits (CPython's `int.__round__`).
@@ -339,6 +340,35 @@ inline double natpy_ffloordiv(double a, double b) {
 inline double natpy_truediv(double a, double b) {
     if (b == 0.0) natpy_throw_zero_division();
     return a / b;
+}
+
+// The double nearest `a / b` where an operand is no exact double: a quotient of at least 55 bits, the last one set
+// when a remainder is left, rounds as the exact one does.
+inline double natpy_wide_truediv(int64_t a, int64_t b) {
+    const uint64_t divisor = b < 0 ? 0 - static_cast<uint64_t>(b) : static_cast<uint64_t>(b);
+    const uint64_t dividend = a < 0 ? 0 - static_cast<uint64_t>(a) : static_cast<uint64_t>(a);
+    if (dividend == 0) return 0.0;
+    uint64_t quotient = dividend / divisor;
+    uint64_t rest = dividend % divisor;
+    int exponent = 0;
+    while (quotient < (uint64_t{1} << 55)) {
+        const bool carries = rest >= divisor - rest;  // 2 * rest >= divisor, which may not fit
+        quotient = quotient << 1 | (carries ? 1 : 0);
+        rest = carries ? rest - (divisor - rest) : rest << 1;
+        --exponent;
+    }
+    if (rest != 0) quotient |= 1;
+    const double magnitude = std::ldexp(static_cast<double>(quotient), exponent);
+    return (a < 0) != (b < 0) ? -magnitude : magnitude;
+}
+
+// `a / b` of two Python ints.
+inline double natpy_truediv(int64_t a, int64_t b) {
+    if (b == 0) natpy_throw_zero_division();
+    constexpr uint64_t kExact = uint64_t{1} << 53;  // every int from -2**53 to 2**53 is a double
+    const auto exact = [](int64_t x) { return static_cast<uint64_t>(x) + kExact <= 2 * kExact; };
+    if (exact(a) && exact(b)) return static_cast<double>(a) / static_cast<double>(b);
+    return natpy_wide_truediv(a, b);
 }
 
 // Python's `%` takes the divisor's sign (C++'s takes the dividend's): `-7 % 3 == 2`.

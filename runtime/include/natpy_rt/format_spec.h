@@ -233,7 +233,8 @@ inline std::string natpy_format_number(const std::string& sign, const std::strin
                                        const std::string& rest, const NatpyFormatSpec& f, int group) {
     char align = f.align == 0 ? '>' : f.align;
     int64_t fixed = static_cast<int64_t>(sign.size() + prefix.size() + utf8_codepoint_count(rest));
-    int64_t min_width = (f.fill == "0" && align == '=' && f.width > fixed) ? f.width - fixed : 0;
+    const bool number = !digits.empty() && digits[0] >= '0' && digits[0] <= '9';  // no 'inf' or 'nan'
+    int64_t min_width = (number && f.fill == "0" && align == '=' && f.width > fixed) ? f.width - fixed : 0;
     std::string body_digits = natpy_format_group_digits(std::move(digits), group, f.grouping, min_width);
     int64_t len = fixed + static_cast<int64_t>(utf8_codepoint_count(body_digits));
     if (align == '=') {

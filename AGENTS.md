@@ -689,6 +689,8 @@ files; this list exists so agents can spot them quickly:
   prints `12.0`, where CPython keeps the int; an expression that is an int here and a float there (`n or 0.5`, an
   `object` tested with `isinstance(x, (int, float))`) keeps what it is as a value and is a `float` in arithmetic
   (nullability.md §4.1)
+- **`dataclasses.replace`/`asdict`/`astuple` and `copy.deepcopy` follow the static class** -- given an instance of a
+  subclass they raise `TypeError`, where CPython follows the dynamic class; `isinstance` narrows it (dataclasses.md §7)
 - **`str.format()` field access (`{0.x}`, `{0[1]}`) needs a literal
   template** — lowered to static accessors at compile time; a non-literal
   template raises `NotImplementedError` for it (strings.md §8)

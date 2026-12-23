@@ -236,6 +236,7 @@ NatPy/
 │   │   │                         #   hashers -- storage backing is macro-gated per
 │   │   │                         #   memory-model backend, see collections.md
 │   │   ├── os_error.h           # the OSError subclass an errno names (exceptions.md §5)
+│   │   ├── copy.h               # deepcopy's memo, the exact-class check of the dataclass functions
 │   │   ├── keyword.h            # Keyword<T>: a keyword-only argument with a default, given or not
 │   │   ├── fold.h               # what a fused sum/min/max/join accumulates into (control-flow.md §4a)
 │   │   ├── exceptions.h         # Exception hierarchy

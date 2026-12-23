@@ -1104,10 +1104,29 @@ private:
     }
     // The function's names assigned more than once or given another name.
     std::set<std::string> function_rebound_names_;
+    // What takes a bare name as a value may keep it or read it on: two such uses share one generator.
     void collect_rebound_names(const AstNode& func_def) {
         function_rebound_names_.clear();
         std::set<std::string> bound;
-        auto visit = [&](auto& self, const AstNode& node) -> void {
+        std::map<std::string, size_t> reads;
+        std::map<std::string, size_t> given;
+        const auto give = [&](const AstValue& v, size_t times) {
+            if (v.is_node() && v.as_node().kind() == "Name") given[get_id(v.as_node())] += times;
+        };
+        auto visit = [&](auto& self, const AstNode& node, size_t times) -> void {
+            const std::string& kind = node.kind();
+            if (kind == "Name" && node.child("ctx") != nullptr && node.child("ctx")->kind() == "Load") reads[get_id(node)] += times;
+            const AstNode* func = kind == "Call" ? node.child("func") : nullptr;
+            if (func != nullptr && func->string_field("id") != "next") {
+                for (const AstValue& arg : node.list("args")) give(arg, times);
+            }
+            if (kind == "keyword" && node.get("value") != nullptr) give(*node.get("value"), times);
+            if (kind == "List" || kind == "Tuple" || kind == "Set") {
+                for (const AstValue& item : node.list("elts")) give(item, times);
+            }
+            if (kind == "For" || kind == "While" || kind == "ListComp" || kind == "SetComp" || kind == "DictComp" || kind == "GeneratorExp") {
+                times = 2;
+            }
             if (node.kind() == "Assign") {
                 // `h = g` shares what `g` holds.
                 const AstNode* value = node.child("value");
@@ -1119,14 +1138,17 @@ private:
                 }
             }
             for (const auto& [_, field] : node.fields()) {
-                if (field.is_node()) self(self, field.as_node());
+                if (field.is_node()) self(self, field.as_node(), times);
                 if (!field.is_list()) continue;
                 for (const AstValue& v : field.as_list()) {
-                    if (v.is_node()) self(self, v.as_node());
+                    if (v.is_node()) self(self, v.as_node(), times);
                 }
             }
         };
-        visit(visit, func_def);
+        visit(visit, func_def, 1);
+        for (const auto& [name, _] : given) {
+            if (reads[name] >= 2) function_rebound_names_.insert(name);
+        }
     }
     // Whether the function being checked reads (or deletes) `_` in its own scope: then a `_` in an
     // unpacking target is an ordinary binding of it, otherwise a wildcard (mark_discarded_target_leaves).
@@ -5142,7 +5164,7 @@ private:
     // A receiver typed `T | None` must be narrowed before it is dereferenced (nullability.md §4):
     // compiled as-is, a None receiver would crash the program instead of raising.
     void require_non_null_receiver(const TypedNode& receiver, const std::string& use, const SourceSpan& span) {
-        if (known_non_null(receiver) || receiver.type->is_none_marker) return;
+        if (known_non_null(receiver) || receiver.type->is_none_marker || receiver.type->is_generator) return;  // of its items
         diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                   "cannot " + use + " a possibly-None value of type '" +
                                       type_identity_display(*receiver.type) +
@@ -6275,6 +6297,13 @@ private:
         std::set<std::string> globals;
         for (const AstValue& v : func_def.list("body")) {
             if (v.is_node()) collect_global_names(v.as_node(), globals);
+        }
+        for (const std::string& name : globals) {
+            if (own_.variables.count(name) != 0 || builtin_name_rebound_by_module(name)) continue;
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "'global " + name + "' names no variable of the module: declare it at module level ('" +
+                                          name + ": <type> = <value>')",
+                                      func_def.span());
         }
         function_globals_stack_.push_back(std::move(globals));
 
@@ -14727,6 +14756,17 @@ private:
             }
             // Equality and identity accept None on either side; ordering needs both operands, and
             // membership dereferences the container.
+            const bool by_value = opkind != "In" && opkind != "NotIn" && opkind != "Is" && opkind != "IsNot";
+            if (by_value && i + 1 < node.children.size() && node.children[i].type.has_value() &&
+                node.children[i + 1].type.has_value()) {
+                // `[] < xs`, `s == set()`: a display of the other side's type.
+                TypedNode& left_side = node.children[i];
+                TypedNode& right_side = node.children[i + 1];
+                if (awaits_type_args(left_side.type->id)) retarget_value_to_target(left_side, without_none(*right_side.type));
+                if (awaits_type_args(right_side.type->id)) retarget_value_to_target(right_side, without_none(*left_side.type));
+                cur = left_side.type;
+                rt = right_side.type;
+            }
             if (opkind == "Lt" || opkind == "LtE" || opkind == "Gt" || opkind == "GtE") {
                 if (i < node.children.size() && node.children[i].type.has_value()) {
                     require_non_null_receiver(node.children[i], "order", expr.span());
@@ -15803,6 +15843,16 @@ private:
             bind_from_call_slot(call_expr, fn, bindings);
         }
 
+        // `sorted([(1, None), (0, None)])`: only the display itself can give the None a type.
+        for (size_t i = 0; !fn.type_params.empty() && i < arg_nodes.size() && base + i < node.children.size(); ++i) {
+            TypedNode& arg = node.children[base + i];
+            if (arg.kind != TypedNodeKind::ListExpr || arg.children.empty() ||
+                !std::all_of(arg.children.begin(), arg.children.end(), lacks_slot_types)) {
+                continue;
+            }
+            for (TypedNode& item : arg.children) type_none_slots(item);
+            infer_sequence_literal_arg(arg);
+        }
         for (size_t i : deferred) {
             const AstNode* a = arg_nodes[i];
             auto sit = slot_of_arg.find(a);
@@ -17372,6 +17422,7 @@ private:
                 for (const AstValue& a : stmt.list("names")) {
                     if (!a.is_node()) continue;
                     std::string name = a.as_node().string_field("name").value_or("");
+                    if (module == "copy" && name != "deepcopy") report_copy_member(name, a.as_node().span());
                     (*external_from_imports_)[a.as_node().string_field("asname").value_or(name)] = {module, name};
                 }
             } else if (stmt.kind() == "Import") {
@@ -17383,6 +17434,13 @@ private:
                 }
             }
         }
+    }
+
+    void report_copy_member(const std::string& name, const SourceSpan& span) {
+        diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                  "NatPy's 'copy' has no '" + name + "', only 'deepcopy'" +
+                                      (name == "copy" ? ": use the container's own copy() or dataclasses.replace(x)" : ""),
+                                  span);
     }
 
     // `name` is bound at module level to something other than the builtin of that name: an own function,
@@ -20231,6 +20289,13 @@ private:
                             attribute_stdlib_intrinsic(base_name, attr)) {
                         return type_of_stdlib_intrinsic(*intrinsic, expr, node, pos_ast, kw_args);
                     }
+                    if (auto ext = external_module_bindings_.has_value() ? external_module_bindings_->find(base_name)
+                                                                         : std::map<std::string, std::string>::iterator();
+                        external_module_bindings_.has_value() && ext != external_module_bindings_->end() && ext->second == "copy") {
+                        report_copy_member(attr, func->span());
+                        for (const AstNode* a : pos_ast) node.children.push_back(type_expr(*a));
+                        return std::nullopt;
+                    }
                     if (base_name == "int" && is_int_op_name(attr) && !class_type_id_by_name("int").has_value()) {
                         if (std::optional<ResolvedType> r =
                                 type_of_ops_call("_int_ops", attr, nullptr, expr, node, pos_ast, kw_args)) {
@@ -20884,6 +20949,8 @@ private:
             check_callable_value_call(*type, pos_ast, kw_args, node, expr);
             node.annotations.calls_value = true;
             result = type_from_id(type->id.args.back());
+        } else if (callee.ast->kind() == "Lambda") {  // `(lambda p, q: p + q)(1, 2)`
+            result = untyped_lambda_result(*callee.ast, node.children);
         } else if (type.has_value() && (ci != nullptr || is_plain_object(*type)) && !type->is_type_param) {
             diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                       "'" + type_identity_display(*type) + "' object is not callable" +
@@ -20975,6 +21042,7 @@ private:
             (kt.id.name == "int" || kt.id.name == "bool")) {
             return;
         }
+        if (std::optional<ResolvedType> held = enum_implicit_primitive(kt); held.has_value() && held->id.name == "int") return;
         // A native integer indexes as an `int` (natpy_native_index: an unsigned value past int64 raises).
         if (native_int_shape(kt).has_value() || native_scalar_cpp(kt) == "bool") {
             key.annotations.native_integer_index = true;
