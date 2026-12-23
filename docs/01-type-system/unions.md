@@ -199,6 +199,12 @@ sees the other arm's branch -- a deliberate consequence of compile-time arm
 selection. Outside such copies the fold is narrower
 ([classes-inheritance.md §1a](classes-inheritance.md)).
 
+**Rebinding the parameter to one member.** `if isinstance(o, int): o = F(o)` for `o: F | int`, a statement of the body
+itself (`not isinstance`, `elif` and `else` included), makes the parameter an `F` for the rest of the body: in the `int`
+expansion the test is decided, so its branch joins the body and what it assigns is a local of its own
+(`Checker::arm_definition`). Deeper in the body, or with a class only known at run time, an assignment must keep the
+parameter's member type: use another name.
+
 ## 6. Callable capture of an overloaded name
 
 An `@overload`-declared (or union-expanded) function/method can be used as a

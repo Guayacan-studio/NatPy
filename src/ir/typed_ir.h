@@ -1119,6 +1119,9 @@ struct TypedModule {
     // (checker.cpp's check_default_value), keyed by the default's own AST node. Codegen emits a default from this
     // typed tree, never from its source text (emit_source.h's render_typed_default_value).
     std::map<const natpy::frontend::AstNode*, TypedDefault> default_values;
+    // The definitions the checker rewrote for one member of a union parameter (unions.md §5), which their typed bodies
+    // point into.
+    std::vector<std::shared_ptr<const natpy::frontend::AstNode>> arm_definitions;
 };
 
 }  // namespace natpy::ir

@@ -5740,13 +5740,131 @@ private:
             in_overload_copy_ = true;
             for (size_t i = 0; i < rf->overloads.size(); ++i) {
                 const AstNode* own = own_overload_body_def(outline_.ast.list("body"), rf->overloads[i]);
-                walk_free_function_body(own != nullptr ? *own : func_def, &rf->overloads[i], overload_body_key(name, i),
-                                        mod);
+                walk_free_function_body(own != nullptr ? *own : arm_definition(func_def, rf->overloads[i], mod),
+                                        &rf->overloads[i], overload_body_key(name, i), mod);
             }
             in_overload_copy_ = saved;
             return;
         }
         walk_free_function_body(func_def, rf, name, mod);
+    }
+
+    // `def f(p: str | Path): if isinstance(p, str): p = Path(p) ...` in the copy for one member: the test is decided, so
+    // its branch joins the body, and what it assigns to `p` is a local of its own from there on (unions.md §5).
+    // `func_def` itself when the body has no such statement.
+    const AstNode& arm_definition(const AstNode& func_def, const ResolvedFunction& arm, TypedModule& mod) {
+        ArmRewrite rewrite;
+        for (const ResolvedParam& p : arm.params) {
+            if (!p.type.nullable && !p.type.is_type_param) rewrite.params[p.name] = p.type.id;
+        }
+        std::vector<AstValue> body;
+        rewrite_arm_block(func_def.list("body"), rewrite, body);
+        if (!rewrite.changed) return func_def;
+        std::unique_ptr<AstNode> def = clone_ast_node(func_def);
+        *def->get_mutable("body") = AstValue(std::move(body));
+        mod.arm_definitions.push_back(std::move(def));
+        return *mod.arm_definitions.back();
+    }
+
+    struct ArmRewrite {
+        std::map<std::string, TypeId> params;         // the parameters still of their declared member
+        std::map<std::string, std::string> renamed;   // a parameter to the local that replaced it
+        bool changed = false;
+    };
+
+    void rewrite_arm_block(const std::vector<AstValue>& stmts, ArmRewrite& rewrite, std::vector<AstValue>& out) {
+        for (const AstValue& v : stmts) {
+            if (!v.is_node()) continue;
+            const AstNode& stmt = v.as_node();
+            if (std::optional<std::pair<std::string, bool>> test = decided_member_test(stmt, rewrite)) {
+                std::set<std::string> stored;
+                collect_assigned_keys(stmt.list("body"), stored);
+                collect_assigned_keys(stmt.list("orelse"), stored);
+                if (stored.count(test->first) != 0) {
+                    rewrite.changed = true;
+                    rewrite_arm_block(stmt.list(test->second ? "body" : "orelse"), rewrite, out);
+                    continue;
+                }
+            }
+            std::unique_ptr<AstNode> copy = clone_ast_node(stmt);
+            const std::vector<AstValue>& targets = stmt.list("targets");
+            const bool to_name = stmt.kind() == "Assign" && targets.size() == 1 && targets[0].is_node() &&
+                                 targets[0].as_node().kind() == "Name";
+            const std::string target = to_name ? get_id(targets[0].as_node()) : "";
+            if (rewrite.changed && rewrite.params.count(target) != 0) {
+                rename_reads(*copy->get_mutable("value"), rewrite.renamed);
+                rewrite.params.erase(target);
+                rewrite.renamed[target] = target + "_as_member";
+                rename_reads(copy->get_mutable("targets")->as_list_mutable()[0], rewrite.renamed);
+            } else {
+                AstValue whole(std::move(copy));
+                rename_reads(whole, rewrite.renamed);
+                out.push_back(std::move(whole));
+                continue;
+            }
+            out.push_back(AstValue(std::move(copy)));
+        }
+    }
+
+    // For `if isinstance(p, C):` (or `not isinstance`), `p` a parameter still of its declared member: `p`, and whether the
+    // test holds.
+    std::optional<std::pair<std::string, bool>> decided_member_test(const AstNode& stmt, const ArmRewrite& rewrite) {
+        const AstNode* test = stmt.kind() == "If" ? stmt.child("test") : nullptr;
+        bool holds = true;
+        while (test != nullptr && test->kind() == "UnaryOp" && test->child("op")->kind() == "Not") {
+            test = test->child("operand");
+            holds = !holds;
+        }
+        const AstNode* func = test != nullptr && test->kind() == "Call" ? test->child("func") : nullptr;
+        if (func == nullptr || func->kind() != "Name" || get_id(*func) != "isinstance") return std::nullopt;
+        const std::vector<AstValue>& args = test->list("args");
+        if (args.size() != 2 || !args[0].is_node() || args[0].as_node().kind() != "Name" || !args[1].is_node()) return std::nullopt;
+        const std::string name = get_id(args[0].as_node());
+        const auto param = rewrite.params.find(name);
+        if (param == rewrite.params.end()) return std::nullopt;
+        std::vector<const AstNode*> classes;
+        if (args[1].as_node().kind() == "Tuple") {
+            for (const AstValue& e : args[1].as_node().list("elts")) {
+                if (e.is_node()) classes.push_back(&e.as_node());
+            }
+        } else {
+            classes.push_back(&args[1].as_node());
+        }
+        for (const AstNode* cls : classes) {
+            static const std::set<std::string> kContainers = {"list", "dict", "set", "frozenset"};
+            const bool container = cls->kind() == "Name" && kContainers.count(get_id(*cls)) != 0;
+            const std::optional<TypeId> target =
+                container ? TypeId{"builtins", get_id(*cls), {}} : isinstance_class_target(*cls);
+            if (!target.has_value()) return std::nullopt;
+            std::set<std::string> down;
+            std::set<std::string> up;
+            const bool is_int = param->second.module.empty() && param->second.name == "bool" && target->name == "int";
+            if (is_int || class_derives_from(param->second, *target, down)) return std::make_pair(name, holds);
+            if (class_derives_from(*target, param->second, up)) return std::nullopt;  // only known when it runs
+        }
+        return std::make_pair(name, !holds);
+    }
+
+    // Renames the names of `renamed` in `value`, except inside a nested function that has a parameter so named.
+    static void rename_reads(AstValue& value, const std::map<std::string, std::string>& renamed) {
+        if (renamed.empty()) return;
+        if (value.is_list()) {
+            for (AstValue& v : value.as_list_mutable()) rename_reads(v, renamed);
+            return;
+        }
+        if (!value.is_node()) return;
+        AstNode& node = value.as_node_mutable();
+        std::map<std::string, std::string> inner = renamed;
+        if (const AstNode* args = node.child("args"); args != nullptr && args->kind() == "arguments") {
+            for (const std::string& own : raw_param_names(*args)) inner.erase(own);
+        }
+        for (auto& [field, child] : node.fields_mutable()) {
+            if (node.kind() == "Name" && field == "id" && child.is_string()) {
+                if (auto it = inner.find(child.as_string()); it != inner.end()) child = AstValue(it->second);
+            } else {
+                rename_reads(child, inner);
+            }
+        }
     }
 
     void walk_free_function_body(const AstNode& func_def, const ResolvedFunction* rf, const std::string& name,
@@ -6221,8 +6339,8 @@ private:
                 const AstNode* own = enclosing_body_stmts_ != nullptr
                                          ? own_overload_body_def(*enclosing_body_stmts_, rf->overloads[i])
                                          : nullptr;
-                walk_method_body(own != nullptr ? *own : func_def, ci, &rf->overloads[i], overload_body_key(qname, i),
-                                 mod);
+                walk_method_body(own != nullptr ? *own : arm_definition(func_def, rf->overloads[i], mod), ci,
+                                 &rf->overloads[i], overload_body_key(qname, i), mod);
             }
             in_overload_copy_ = saved;
             return;
