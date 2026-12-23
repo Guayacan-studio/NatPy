@@ -3436,6 +3436,13 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
             verbose_log(config, "S5.4b: definite assignment ok");
         }
 
+        for (const auto& [dotted, typed] : typed_modules) resolved_interfaces.at(dotted).protocol_tests = typed.protocol_tests;
+        if (!natpy::sema::check_protocol_tests(resolved_interfaces, result.diagnostics)) {
+            verbose_log(config, "S5: isinstance() against a Protocol FAILED");
+            result.exit_code = 1;
+            return false;
+        }
+
         // Every value reaches its slot as its slot's type (docs/04-compiler-internals/conversion-ir.md §4).
         if (verify_ir_requested()) {
             bool verified = true;
@@ -3636,6 +3643,7 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
                 wave_typed.emplace(dirty[i], std::move(*checked[i]));
             }
             for (auto& [dotted_name, typed] : wave_typed) {
+                resolved_interfaces.at(dotted_name).protocol_tests = typed.protocol_tests;
                 natpy::diagnostics::DiagnosticSink sink;
                 if (!natpy::analysis::check_definite_field_init(typed, resolved_interfaces, sink) || !sink.empty() ||
                     !natpy::analysis::check_definite_assignment(typed, resolved_interfaces, sink) || !sink.empty()) {
@@ -3676,6 +3684,8 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
                 typed_modules.emplace(dotted_name, std::move(typed));
             }
         }
+        natpy::diagnostics::DiagnosticSink missed;
+        if (!natpy::sema::check_protocol_tests(resolved_interfaces, missed)) return false;
         // Refcount elision took the last build's address-taken set; a different one now may change any module's
         // parameter ownership.
         natpy::analysis::AddressTaken now;

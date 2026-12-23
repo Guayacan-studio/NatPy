@@ -2061,7 +2061,7 @@ bool is_builtin_iterator_type_impl(const TypeId& id, const AnnotationContext& ct
 // lowering: when the iterated expression's static type already satisfies
 // this (e.g. `for x in cd.__iter__():` where `cd.__iter__()` -- a
 // generator-shaped override wrapped in `Generator[T]`, see
-// emit_header.cpp's generator_adapter_applicable -- already returns a real
+// emit_header.cpp's emit_generator_adapter -- already returns a real
 // `Ref<Iterator[T]>`), the loop drives `__next__`/`__value__` on that value
 // directly instead of first calling `.__iter__()` on it. `Iterator[T]`
 // does override `__iter__` to `return self` (the standard CPython idiom,

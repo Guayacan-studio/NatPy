@@ -579,8 +579,9 @@ struct TypedAnnotations {
     // asdict/astuple/replace/is_dataclass`), resolved by import identity (checker.cpp's name_/
     // attribute_stdlib_intrinsic): the canonical function name. children = the typed value arguments.
     std::optional<std::string> stdlib_intrinsic_call;
-    // A `Call` of the builtin `zip` with another number of iterables than two: the function of that arity it calls.
-    std::optional<std::string> zip_of_arity;
+    // The stdlib function a `Call` of a builtin calls in its place: `_zip3` for a `zip` of three iterables, `_range_of`
+    // and `_slice_of` for a `range` and a `slice` of a `*src` whose length is not known at compile time.
+    std::optional<std::string> builtin_variant;
     // A `Call` to `typing.cast(T, value)` (imported from `typing`, or the unbound name `cast`):
     // children = [value]; the node's type is the resolved `T`.
     bool is_typing_cast = false;
@@ -1143,6 +1144,7 @@ struct TypedModule {
     // (checker.cpp's check_default_value), keyed by the default's own AST node. Codegen emits a default from this
     // typed tree, never from its source text (emit_source.h's render_typed_default_value).
     std::map<const natpy::frontend::AstNode*, TypedDefault> default_values;
+    std::vector<natpy::sema::ProtocolTest> protocol_tests;  // ResolvedInterface::protocol_tests of this module
     // The definitions the checker rewrote for one member of a union parameter (unions.md §5), which their typed bodies
     // point into.
     std::vector<std::shared_ptr<const natpy::frontend::AstNode>> arm_definitions;

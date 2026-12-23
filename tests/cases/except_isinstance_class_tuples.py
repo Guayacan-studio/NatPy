@@ -207,6 +207,64 @@ def test_isinstance_tuple_narrows_nullable() -> None:
     assert maybe_name(Fish("f")) == "-"
 
 
+class ParseError(ValueError):
+    line: int = 3
+
+
+class Job:
+    err: object
+
+    def __init__(self, err: object) -> None:
+        self.err = err
+
+    def why(self) -> str:
+        if isinstance(self.err, OSError):
+            return f"{self.err.errno} {self.err.args}"
+        if not isinstance(self.err, ValueError) or len(self.err.args) == 0:
+            return "no"
+        return str(self.err.args[0])
+
+
+def of_object(e: object) -> str:
+    if isinstance(e, ParseError):
+        return f"parse {e.args} {e.line}"
+    if isinstance(e, (KeyError, IndexError)):
+        return f"lookup {e.args} {e}"
+    if isinstance(e, Exception):
+        return f"exc {e.args} {type(e).__name__} {e.__cause__ is None}"
+    return "none"
+
+
+def of_exception(e: Exception | None) -> str:
+    if isinstance(e, ValueError):
+        v: ValueError = e
+        return f"value {v.args} {isinstance(e, ParseError)}"
+    if type(e) is TypeError:
+        return f"exact {e.args}"
+    if isinstance(e, BaseException):
+        return f"base {e.args}"
+    return "none"
+
+
+def of_value_error(e: ValueError) -> int:
+    if isinstance(e, ParseError):
+        return e.line
+    return len(e.args) if isinstance(e, Exception) else 0
+
+
+# The runtime's own exception classes narrow like any class, though they have no class body of their own.
+def test_isinstance_runtime_exception_narrows() -> None:
+    assert of_object(ParseError("p", 1)) == "parse ('p', 1) 3" and of_object(KeyError("k")) == "lookup ('k',) 'k'"
+    assert of_object(RuntimeError(2.5, None)) == "exc (2.5, None) RuntimeError True" and of_object(3) == "none"
+    assert of_exception(ParseError("c")) == "value ('c',) True" and of_exception(ValueError(1)) == "value (1,) False"
+    assert of_exception(TypeError("t")) == "exact ('t',)" and of_exception(KeyError("a")) == "base ('a',)"
+    assert of_exception(None) == "none" and of_value_error(ParseError()) == 3 and of_value_error(ValueError(1, 2)) == 2
+    assert Job(ValueError("a")).why() == "a" and Job(ValueError()).why() == "no" and Job(3).why() == "no"
+    assert Job(FileNotFoundError(2, "x")).why() == "2 (2, 'x')"
+    es: list[object] = [ValueError("a"), 3, IndexError("i")]
+    assert [e.args[0] for e in es if isinstance(e, Exception)] == ["a", "i"]
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_tuple_handlers_match_members, test_tuple_handlers_match_members.__name__)
     registry.add_test_method(test_first_match_wins, test_first_match_wins.__name__)
@@ -216,3 +274,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_isinstance_class_tuple, test_isinstance_class_tuple.__name__)
     registry.add_test_method(test_isinstance_tuple_on_object, test_isinstance_tuple_on_object.__name__)
     registry.add_test_method(test_isinstance_tuple_narrows_nullable, test_isinstance_tuple_narrows_nullable.__name__)
+    registry.add_test_method(test_isinstance_runtime_exception_narrows, test_isinstance_runtime_exception_narrows.__name__)

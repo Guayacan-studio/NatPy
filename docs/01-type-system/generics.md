@@ -130,6 +130,11 @@ the type its arguments give it and is checked against the slot like any other va
 with `make() -> list[object]` is an `invariant` error. `tests/harness/test_assignability_matrix_e2e.py` holds
 every pair of types to that check in every kind of slot.
 
+A type parameter that only a lambda's parameters mention is taken from that slot before the lambda is typed: with
+`by_field[T, V](get: Callable[[T], V], want: V) -> Callable[[T], bool]`, `p: Callable[[User], bool] = by_field(lambda
+u: u.age, 30)` binds `T` to `User`. Without such a slot it is an error (`cannot infer the type of the lambda parameter
+'u'`): annotate the variable, or pass a `def`.
+
 ## 2a. Generics that grow their own type arguments
 
 CPython has one `P` for every `T`; C++ compiles one class per type argument, so a `P[T]` that needs a `P[list[T]]` needs a
@@ -226,7 +231,8 @@ declares a plain attribute`). A `T` that also admits value types reaches its mem
 a struct takes `.` where a handle takes `->`.
 
 A protocol is a contract, not a class: it emits no instances (`Sortable()` is
-a compile error) and nothing derives from it. Codegen turns an operator-shaped
+a compile error). A class may name it as a base, and one that has the members of a `@runtime_checkable` protocol is given
+it ([runtime-type-info.md §5b](runtime-type-info.md)). Codegen turns an operator-shaped
 protocol bound into a C++ requires-expression as a backstop —
 `requires(const T& a, const T& b) { { a < b }; }` — behind NatPy's own check,
 which is the primary diagnostic; a protocol member with no operator form

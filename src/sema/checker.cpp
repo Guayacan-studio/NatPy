@@ -788,6 +788,7 @@ public:
         }
         check_default_values(mod);
         check_explicit_default_fills(mod);
+        mod.protocol_tests = std::move(protocol_tests_);
         complete_displays(mod.top_level);
         for (auto& [name, fn] : mod.functions) complete_displays(fn.body);
         settle_conversions(mod, [this](const TypeId& id) { return type_from_id(id); });
@@ -1499,7 +1500,7 @@ private:
     // where they were promised None. The lowering through the base's slot covers what a covariant return does.
     void check_override_none_return(const ClassInterface& ci, const ResolvedFunction& m, const ClassInterface* base_owner,
                                     const ResolvedFunction& base_m, const std::string& owner_name) {
-        if (m.returns_none == base_m.returns_none || m.is_generator || base_m.is_generator || m.is_overload ||
+        if (m.returns_none == base_m.returns_none || base_m.is_generator || m.is_overload ||
             base_m.is_overload || !m.overloads.empty() || !base_m.overloads.empty()) {
             return;
         }
@@ -1887,47 +1888,19 @@ private:
         return nullptr;
     }
 
-    // True iff `m` (a generator-shaped method, `is_generator`) overrides a
-    // base method of `ci` whose declared return type this compiler
-    // recognizes as the well-known `Iterator[T]` shape (module `builtins`,
-    // name `Iterator`, natpy_stdlib/builtins.py). Mirrors
-    // emit_header.cpp's generator_adapter_applicable exactly (same
-    // module+name identity check, AGENTS.md's "identity, not spelling"
-    // rule) -- duplicated here (checker.cpp cannot depend on codegen/) so
-    // this call's *type* agrees with what codegen actually emits: when
-    // true, emit_header.cpp synthesizes a real covariant override that
-    // returns `Ref<Iterator<T>>` (via natpy_stdlib/builtins.py's
-    // `Generator[T]` wrapper) under the method's original name, instead of
-    // the bare `GeneratorImpl<T>` coroutine handle every other
-    // generator-shaped call types as -- type_of_bound_call below must NOT
-    // mark such a call's type ResolvedType::is_generator, or codegen's
-    // for-loop lowering (emit_source.cpp) would wrongly pick the raw
-    // range-based-for fast path over a value that is actually a
-    // `Ref<Iterator<T>>`, not a `GeneratorImpl<T>`.
-    //
-    // `ci` is the CALL RECEIVER's static type, which is not necessarily the
-    // class that actually declares `m` -- a subclass that inherits `m`
-    // unmodified has no base of its OWN worth checking here (its bases have
-    // nothing to do with whatever `m`'s real declaring class overrides), so
-    // this must evaluate the hiding relationship against `m`'s real owner
-    // (find_declaring_class) rather than against `ci` directly: otherwise
-    // any subclass of a generator method's declaring class, with ANY base
-    // of its own at all, spuriously "hides an Iterator[T]" as long as that
-    // unrelated base happens to declare a same-named method (near-always
-    // true for an inherited, non-overriding call, since the very class that
-    // declares `m` is itself always found again by the same by-name lookup).
+    // Whether a call of the generator method `m` on a `ci` gives the iterator `m` declares and not a bare coroutine: `m`
+    // overrides a method that is no generator, so it is reached through the adapter that fills the base's slot
+    // (emit_header.cpp's generator_hides_base_method, whose answer this must be). Decided for the class that declares
+    // `m`: the bases of a subclass that inherits it say nothing about it.
     bool generator_adapts_to_interface(const ClassInterface& ci, const ResolvedFunction& m) {
-        if (!m.is_generator) return false;
+        if (!m.is_generator || m.is_static || m.is_classmethod) return false;
         const ClassInterface* owner = find_declaring_class(ci, m.name);
-        const ClassInterface& decl_ci = owner != nullptr ? *owner : ci;
-        for (const ResolvedBase& b : decl_ci.bases) {
+        for (const ResolvedBase& b : (owner != nullptr ? *owner : ci).bases) {
             const ClassInterface* bci = find_class_interface(b.id);
-            if (bci == nullptr) continue;
-            const ResolvedFunction* base_m = find_method_in_class_or_bases(*bci, m.name);
-            if (base_m == nullptr) continue;
-            // A generator over generators overrides a slot of its own type (generator_hides_base_method).
-            if (base_m->is_generator && !generator_adapts_to_interface(*bci, *base_m)) return false;
-            return base_m->return_type.id.module == "builtins" && base_m->return_type.id.name == "_Iterator";
+            const ClassInterface* base_owner = bci != nullptr ? find_declaring_class(*bci, m.name) : nullptr;
+            if (base_owner == nullptr) continue;
+            const ResolvedFunction* base_m = find_method_in_class_or_bases(*base_owner, m.name);
+            if (!base_m->is_generator || generator_adapts_to_interface(*base_owner, *base_m)) return true;
         }
         return false;
     }
@@ -4050,8 +4023,7 @@ private:
     // Like class_type_id_by_name, but also recognizes the builtin runtime-
     // library exception names (Exception/KeyError/TypeError -- see
     // sema/types.cpp's matching resolve_name case) that aren't own-module
-    // classes or import aliases and so wouldn't otherwise resolve. Used only
-    // for an `except SomeName as e:` handler's declared type.
+    // classes or import aliases and so wouldn't otherwise resolve.
     std::optional<TypeId> exception_type_id_by_name(const std::string& name) {
         // `except BaseException` catches the runtime root (exceptions.md §1).
         if (name == "BaseException") return TypeId{"", "Exception", {}};
@@ -4656,6 +4628,30 @@ private:
         return "type parameter '" + arg.name + "' does not satisfy the bound '" + bound.name + "' of type parameter '" +
                tp.name + "' of '" + owner + "' -- give it that bound, '[" + arg.name + ": " + bound.name + "]'";
     }
+
+    // `isinstance(x, P)` of a Protocol, which CPython refuses when it is not `@runtime_checkable`. NTI finds the classes
+    // that derive from it; check_protocol_tests looks for a class of the program that only has its members.
+    void note_protocol_isinstance(const std::optional<ResolvedType>& operand, const AstNode& target) {
+        if (target.kind() == "Tuple") {
+            for (const AstValue& e : target.list("elts")) {
+                if (e.is_node()) note_protocol_isinstance(operand, e.as_node());
+            }
+            return;
+        }
+        if (target.kind() != "Name" && target.kind() != "Attribute") return;
+        const std::optional<TypeId> id = isinstance_class_target(target);
+        const ClassInterface* proto = id.has_value() ? find_class_interface(*id) : nullptr;
+        if (proto == nullptr || !proto->is_protocol) return;
+        if (!proto->is_runtime_checkable) {
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "isinstance() against the Protocol '" + proto->name + "' needs '@runtime_checkable' on it",
+                                      target.span());
+            return;
+        }
+        const bool known = operand.has_value() && !operand->is_type_param;
+        protocol_tests_.push_back({proto->id, known ? operand->id : make_reference("object").id, target.span()});
+    }
+    std::vector<ProtocolTest> protocol_tests_;
 
     // Holds every generic class `id` instantiates, at any depth, to the bounds of its type parameters: a class
     // template carries none of them (emit_header.cpp's render_class_template_params).
@@ -6359,6 +6355,13 @@ private:
         bool has_cell = false;
     };
     std::vector<ExplicitDefaultFill> explicit_default_fills_;
+    // The `()` defaults of `Iterable[T] | None` parameters of this module: the call cannot spell them, and `nullptr`,
+    // which stands for any other default of a type parameter's items, is the None the parameter also takes.
+    std::set<const AstNode*> unspellable_defaults_;
+
+    bool is_unspellable_default(const AstNode& d, const ResolvedType& slot) {
+        return d.kind() == "Tuple" && slot.nullable && slot.category != TypeCategory::Value && contains_type_param(slot.id);
+    }
 
     static bool is_numeric_constant_node(const AstNode& n) {
         if (n.kind() != "Constant") return false;
@@ -6462,6 +6465,14 @@ private:
                     fill.span);
                 continue;
             }
+            if (unspellable_defaults_.count(p.expr) != 0 || is_unspellable_default(*p.expr, p.type)) {
+                diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                          "unsupported default value expression: parameter '" + p.name +
+                                              "' accepts None and the type of its default depends on a type parameter, so "
+                                              "it cannot be filled in at this call -- pass the argument explicitly",
+                                          fill.span);
+                continue;
+            }
             if (is_none_literal(*p.expr) || mod.default_values.count(p.expr) != 0) continue;
             if (default_renders_from_syntax(p)) continue;
             diagnostics_.emplace_back(
@@ -6492,6 +6503,7 @@ private:
 
     void check_default_value(const AstNode& expr, const ResolvedType& target, const SourceSpan& span, TypedModule& mod) {
         if (is_none_literal(expr) || mod.default_values.count(&expr) != 0) return;
+        if (is_unspellable_default(expr, target)) unspellable_defaults_.insert(&expr);
         if (const AstNode* walrus = find_walrus(expr)) {
             diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                       "unsupported default value expression: an assignment expression (':=') has "
@@ -9246,7 +9258,9 @@ private:
         if (number(a) && number(b) && (a.is_number || b.is_number || (a.id.name == "float") != (b.id.name == "float"))) {
             return number_type();
         }
-        std::optional<TypeId> ancestor = common_class_ancestor(a.id, b.id);
+        std::optional<TypeId> ancestor = inherits_exception(a) && inherits_exception(b)
+                                             ? std::optional<TypeId>(nearest_common_class(a.id, b.id))
+                                             : common_class_ancestor(a.id, b.id);
         if (!ancestor.has_value()) return std::nullopt;
         std::optional<ResolvedType> joined = type_from_id(*ancestor);
         if (joined.has_value()) joined->set_nullable(false);
@@ -9319,6 +9333,34 @@ private:
         return narrowing_key_for_expr(*operand.ast);
     }
 
+    // `isinstance(a, D)` proves that `a: C` is a `D` too when neither class derives from the other (mypy's `<subclass of C
+    // and D>`). `a` stays a `C`; that it is a `D` is a fact of its own, under a key that whatever rebinds `a` drops with it.
+    static std::string tested_class_key(const std::string& key, const TypeId& cls) {
+        return key + ".<is " + canonical_type_id(cls) + ">";
+    }
+
+    // Reads `node`, the receiver `base` of `attr`, as a class it was tested for when its own declares no such member.
+    void read_as_tested_class(const AstNode& base, TypedNode& node, const std::string& attr) {
+        const std::optional<std::string> key = narrow_env_.empty() ? std::nullopt : narrowing_key_for_expr(base);
+        if (!key.has_value() || !node.type.has_value() || is_object_level_member(attr)) return;
+        const auto declares = [&](const TypeId& id) {
+            const ClassInterface* ci = find_class_interface(id);
+            return ci != nullptr && (find_method_in_class_or_bases(*ci, attr) != nullptr ||
+                                     find_property_in_class_or_bases(*ci, attr) != nullptr ||
+                                     find_field_in_class_or_bases(*ci, attr) != nullptr);
+        };
+        const std::string prefix = *key + ".<is ";
+        for (auto it = narrow_env_.lower_bound(prefix); it != narrow_env_.end() && it->first.rfind(prefix, 0) == 0; ++it) {
+            if (!declares(it->second.id) || declares(node.type->id)) continue;
+            const ResolvedType held = node.annotations.narrowed_from.value_or(*node.type);
+            node.annotations.narrowed_from = held;
+            node.annotations.narrowing =
+                narrowing_steps(held, it->second, [this](const TypeId& id) { return find_class_interface(id); });
+            node.type = it->second;
+            return;
+        }
+    }
+
     // The class an isinstance() second argument names, when it is a single class this compiler
     // can narrow to. Bare `list`/`dict`/`set`/`frozenset` carry no element-type arguments to
     // instantiate the narrowed type with, so they only take part in the boolean test.
@@ -9344,7 +9386,12 @@ private:
         }
         static const std::set<std::string> kBareContainerNames = {"list", "dict", "set", "frozenset"};
         if (kBareContainerNames.count(cls_name) != 0) return std::nullopt;
-        return class_type_id_by_name(cls_name);
+        std::optional<TypeId> cls = class_type_id_by_name(cls_name);
+        // The runtime's own exception classes have no ClassInterface either.
+        if (!cls.has_value() && cls_node.kind() == "Name" && !builtin_name_rebound_by_module(cls_name)) {
+            return exception_type_id_by_name(cls_name);
+        }
+        return cls;
     }
 
     // Whether `cur`'s own static type already licenses a sound, statically-checked variance
@@ -9385,6 +9432,12 @@ private:
         // directly useful type for the guarded block -- rather than `meet_types`' own (also
         // sound, but less specific) answer for that same pair.
         if (isinstance_statically_licensed(cur, target)) return target_type;
+        // The runtime's own exception classes have no interface for `meet_types` to read their bases from.
+        if (is_runtime_exception_id(target) || is_runtime_exception_id(cur.id)) {
+            if (class_derives_from(cur.id, target)) return without_none(cur);
+            if (class_derives_from(target, cur.id)) return target_type;
+            return std::nullopt;
+        }
         std::optional<ResolvedType> met = natpy::sema::meet_types(cur, *target_type, variance_lookup());
         if (met.has_value()) return without_none(*met);
         // An erased IntEnum/StrEnum member really is an int/str at runtime (value-vs-reference.md
@@ -9473,7 +9526,15 @@ private:
             std::optional<TypeId> target = isinstance_class_target(*cls);
             if (!target.has_value()) return facts;
             std::optional<ResolvedType> meet = isinstance_meet(cur, *target);
-            if (!meet.has_value()) return facts;
+            if (!meet.has_value()) {
+                const std::optional<ResolvedType> tested = classes.size() == 1 ? type_from_id(*target) : std::nullopt;
+                if (tested.has_value() && is_class_like_type(cur) && is_class_like_type(*tested) &&
+                    find_class_interface(cur.id) != nullptr && find_class_interface(tested->id) != nullptr) {
+                    if (cur.nullable) facts.if_true[*key] = without_none(cur);
+                    facts.if_true[tested_class_key(*key, *target)] = *tested;
+                }
+                return facts;
+            }
             narrowed = narrowed.has_value() ? join_narrowed(*narrowed, *meet) : meet;
             if (!narrowed.has_value()) return facts;
         }
@@ -12013,6 +12074,13 @@ private:
             node.children.push_back(std::move(value_node));
         } else {
             node.kind = TypedNodeKind::Other;
+            // What takes a `*expr` unwraps it, so one typed as a value reached a call that cannot.
+            if (k == "Starred" && !is_store &&
+                std::none_of(diagnostics_.begin(), diagnostics_.end(), [&](const natpy::diagnostics::Diagnostic& d) {
+                    return d.span.has_value() && d.span->line == expr.span().line && d.span->column == expr.span().column;
+                })) {
+                diagnostics_.emplace_back(Severity::Error, Stage::Check, spread_message("this call"), expr.span());
+            }
         }
         return node;
     }
@@ -12281,7 +12349,7 @@ private:
         return it->second;
     }
 
-    bool name_is_bound(const std::string& id) {
+    static bool is_python_builtin(const std::string& id) {
         static const std::set<std::string> kPythonBuiltins = {
             "ArithmeticError", "AssertionError", "AttributeError", "BaseException", "BaseExceptionGroup",
             "BlockingIOError", "BrokenPipeError", "BufferError", "BytesWarning", "ChildProcessError",
@@ -12306,8 +12374,10 @@ private:
             "repr", "reversed", "round", "set", "setattr", "slice", "sorted", "staticmethod", "str", "sum", "super",
             "tuple", "type", "vars", "zip",
         };
-        return kPythonBuiltins.count(id) != 0 || user_bound_name(id);
+        return kPythonBuiltins.count(id) != 0;
     }
+
+    bool name_is_bound(const std::string& id) { return is_python_builtin(id) || user_bound_name(id); }
 
     // Whether the program itself binds `id` (a def/class/variable/import/parameter/type parameter, or a
     // stdlib builtins-module symbol), as opposed to it being only a CPython builtin's name.
@@ -12568,6 +12638,7 @@ private:
         }
 
         TypedNode base_node = type_expr(*base);
+        read_as_tested_class(*base, base_node, attr);
         require_non_null_receiver(base_node, (is_store ? "assign attribute '" : "access attribute '") + attr + "' of",
                                   base->span());
         std::optional<ResolvedType> base_type = base_node.type;
@@ -15643,7 +15714,7 @@ private:
             auto it = slot_of_arg.find(a);
             if (it == slot_of_arg.end() || !is_callable_slot(it->second)) return false;
             return a->kind() == "Lambda" || a->kind() == "Name" || a->kind() == "Attribute" ||
-                   a->kind() == "Subscript";
+                   a->kind() == "Subscript" || (a->kind() == "Call" && contains_lambda(*a));
         };
 
         // type_call_arg unwraps a `*expr` spread (Starred) argument to type
@@ -15709,6 +15780,7 @@ private:
                 if (ref == nullptr || !ref->type_params.empty() || !ref->overloads.empty() || ref->is_generator) continue;
                 collect_callable_bindings(slot_of_arg.at(arg_nodes[i])->id, *ref, bindings);
             }
+            bind_from_call_slot(call_expr, fn, bindings);
         }
 
         for (size_t i : deferred) {
@@ -15729,6 +15801,8 @@ private:
                                           ? *sit->second
                                           : substitute_resolved_type_with_params(*sit->second, bound_params, bound_args);
             TypedNode& typed = node.children[base + i];
+            if (a->kind() == "Call") expect_lambdas(*a, slot);
+            reject_untyped_lambda(*a, slot, fn);
             if (std::optional<TypedNode> adapter = try_type_callable_value_adapter(*a, slot)) {
                 typed = std::move(*adapter);
             } else {
@@ -16564,15 +16638,7 @@ private:
         type_and_bind_args(fn, expr, node, pos_ast, kw_args, has_receiver, receiver_ci, receiver_id);
         check_enum_kind_bounds_at_call(fn, node);
         check_sort_orderable_at_call(fn, node, has_receiver, receiver_id);
-        // A generator-shaped method that overrides an `Iterator[T]`-shaped
-        // base method (generator_adapts_to_interface above) is NOT typed as
-        // a bare generator call: codegen (emit_header.cpp's
-        // generator_adapter_applicable) emits a real covariant override
-        // under this method's own name that returns `Ref<Iterator<T>>`
-        // (natpy_stdlib/builtins.py's `Generator[T]` wrapping the
-        // coroutine), so this call's type must be that ordinary
-        // `fn.return_type` too, exactly like any non-generator method call
-        // -- falls through to the same handling every other call gets.
+        // A generator method reached through its base's slot returns the iterator it declares, like any other method.
         bool types_as_generator =
             fn.is_generator && !(receiver_ci != nullptr && generator_adapts_to_interface(*receiver_ci, fn));
         if (types_as_generator) {
@@ -18270,7 +18336,26 @@ private:
                 }
                 if (pos_ast.size() != 2) {
                     fname = "_zip" + std::to_string(pos_ast.size());
-                    node.annotations.zip_of_arity = fname;
+                    node.annotations.builtin_variant = fname;
+                }
+            }
+            // The class `isinstance` tests is read from the written arguments.
+            if (!builtin_shadowed && node.annotations.expanded_args != nullptr &&
+                (fname == "isinstance" || fname == "issubclass")) {
+                diagnostics_.emplace_back(Severity::Error, Stage::Check, fname + "() cannot take a '*' spread", expr.span());
+                return std::nullopt;
+            }
+            if (!builtin_shadowed) {
+                const auto spread = std::find_if(pos_ast.begin(), pos_ast.end(),
+                                                 [](const AstNode* a) { return a->kind() == "Starred"; });
+                if (spread != pos_ast.end() && (fname == "range" || fname == "slice")) {
+                    fname = "_" + fname + "_of";
+                    node.annotations.builtin_variant = fname;
+                } else if (spread != pos_ast.end() && fname != "print" && fname != "max" && fname != "min" &&
+                           is_python_builtin(fname) && std::islower(static_cast<unsigned char>(fname[0]))) {
+                    diagnostics_.emplace_back(Severity::Error, Stage::Check, spread_message("'" + fname + "()'"),
+                                              (*spread)->span());
+                    return std::nullopt;
                 }
             }
 
@@ -18441,6 +18526,7 @@ private:
                     }
                 }
                 if (!name_is_shadowed) {
+                    note_protocol_isinstance(operand_type, *pos_ast[1]);
                     node.annotations.constant_bool =
                         static_isinstance_outcome(*pos_ast[0], operand_type, *pos_ast[1]);
                     if (!node.annotations.constant_bool.has_value()) {
@@ -20292,6 +20378,7 @@ private:
 
         const size_t base_diag_mark = diagnostics_.size();
         TypedNode base_node = type_expr(*base);
+        read_as_tested_class(*base, base_node, attr);
         // `set().union(*groups)`: a set of what it is given.
         if (attr == "union" && !pos_ast.empty() && constructs_unbound(base_node) && base_node.type->id.name == "set") {
             const size_t mark = diagnostics_.size();
@@ -21216,6 +21303,40 @@ private:
     // inside a value about to be typed for a slot of its own (`expect_lambdas`), and of each construction of a generic
     // class (`Heap(lambda a, b: a < b)`), whose type arguments may only be found there.
     std::map<const AstNode*, ResolvedType> lambda_slots_;
+    // The slot of each other call given such an argument (`p: Callable[[User], bool] = by_field(lambda u: u.age, 30)`):
+    // a type parameter none of its arguments binds may only be found there.
+    std::map<const AstNode*, ResolvedType> call_slots_;
+
+    // A lambda with a parameter whose type neither the other arguments of a call of the generic `fn` nor the slot of
+    // its result says: C++ cannot find the type argument either.
+    void reject_untyped_lambda(const AstNode& lambda, const ResolvedType& slot, const ResolvedFunction& fn) {
+        const AstNode* args = lambda.kind() == "Lambda" ? lambda.child("args") : nullptr;
+        if (args == nullptr) return;
+        const std::vector<AstValue>& params = args->list("args");
+        for (size_t i = 0; i < params.size() && i + 1 < slot.id.args.size(); ++i) {
+            const std::string name = params[i].as_node().string_field("arg").value_or("");
+            if (!contains_out_of_scope_type_param(slot.id.args[i])) continue;
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "cannot infer the type of the lambda parameter '" + name + "': no other argument of '" +
+                                          fn.name + "' says what '" + type_id_display(slot.id.args[i], true) +
+                                          "' is -- annotate the variable the result goes into, or pass a 'def'",
+                                      params[i].as_node().span());
+            return;
+        }
+    }
+
+    // Binds in `bindings` what no argument of `call`, a call of the generic `fn`, does and the slot of its result says.
+    void bind_from_call_slot(const AstNode& call, const ResolvedFunction& fn, std::map<std::string, TypeId>& bindings) {
+        const auto slot = call_slots_.find(&call);
+        if (slot == call_slots_.end() || fn.returns_none) return;
+        TypeId want = slot->second.id;
+        want.nullable = false;
+        std::map<std::string, TypeId> from_slot;
+        const std::optional<TypeId> declared = find_base_instantiation(fn.return_type.id, want.module, want.name);
+        if (declared.has_value() && bind_type_params_to(*declared, want, from_slot)) {
+            bindings.insert(from_slot.begin(), from_slot.end());
+        }
+    }
 
     // `value` flows into a slot of type `slot`: notes the `Callable` slot of every lambda in it, wherever displays,
     // comprehensions and conditional expressions carry it, so that its parameters are typed.
@@ -21228,9 +21349,13 @@ private:
             return;
         }
         if (k == "Call") {
-            if (constructs_generic_class(value) && !slot.id.args.empty() && !slot.is_type_param &&
-                !contains_out_of_scope_type_param(slot.id)) {
+            if (slot.id.args.empty() || slot.is_type_param || contains_out_of_scope_type_param(slot.id)) return;
+            const std::vector<AstValue>& args = value.list("args");
+            if (constructs_generic_class(value)) {
                 lambda_slots_.insert_or_assign(&value, slot);
+            } else if (std::any_of(args.begin(), args.end(), [&](const AstValue& a) { return takes_callable_slot(a.as_node()); }) ||
+                       !value.list("keywords").empty()) {
+                call_slots_.insert_or_assign(&value, slot);
             }
             return;
         }

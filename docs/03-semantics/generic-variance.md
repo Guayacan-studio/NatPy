@@ -623,7 +623,7 @@ rebuild this compiler doesn't generate for a view). Everything else forwards:
   `render_kwonly_struct_decl`) or var-tuple argument at the call site, exactly
   like an ordinary method call would.
 - **A generator method** forwards through its own real, `Ref`-returning
-  `_Iterator` adapter override (`generator_adapter_applicable`) -- the raw
+  adapter override (`emit_generator_adapter`) -- the raw
   coroutine slot (`NatPy::rt::GeneratorImpl<T>`) has no view-adapter form of
   its own, but the adapter it hides behind is an ordinary virtual method the
   view forwards like any other.

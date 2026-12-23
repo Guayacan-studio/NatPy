@@ -716,6 +716,10 @@ A return type the base's cannot hold (`-> str` over `-> int`, `-> A | None` over
 `'C.p' overrides a method that returns 'int' and cannot return 'str'`. So is narrowing one in a generic class. The
 forwarder boxes a value or adapts a callable when the base returns `object`, `Callable[..., object]` or a `Sequence`
 (for a `range`). A generator method is overridden by another generator, never by a method returning an iterator.
+A generator overriding a method that is none is a coroutine of its own (`items_generator_impl`) and a virtual method
+under the slot's name that wraps it in the iterator it declares; a declared return narrower than the base's
+(`-> Iterator[int]` over `-> Iterable[int]`, `-> object` or `-> Iterator[int] | None`) takes a hidden slot like any
+other. In a generic class, or with keyword-only parameters, such a generator is given the base's return type instead.
 
 A `-> None` override of a method or getter returning `T | None` is such a narrowing too: its C++ `void` method takes
 a hidden slot, and the forwarder runs it and returns the base slot's None. Outside the scope above, over a base

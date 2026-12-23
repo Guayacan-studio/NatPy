@@ -81,6 +81,19 @@ bool default_builds_fresh_object(const AstNode* d) {
     return false;
 }
 
+static bool mentions_type_param(const TypeId& id) {
+    if (id.is_type_param) return true;
+    return std::any_of(id.args.begin(), id.args.end(), [](const TypeId& a) { return mentions_type_param(a); });
+}
+
+// Whether `p` takes `nullptr` for its default, which the body's prologue replaces (functions-and-calls.md §6). An empty
+// tuple is made anew without anyone noticing, but one of a type parameter's items has no spelling at the call.
+bool hoists_default(const ResolvedParam& p) {
+    if (!p.has_default || p.default_expr == nullptr || p.type.category == TypeCategory::Value) return false;
+    return default_builds_fresh_object(p.default_expr) ||
+           (p.default_expr->kind() == "Tuple" && !p.type.nullable && mentions_type_param(p.type.id));
+}
+
 // Mirrors checker.cpp's own `class_type_id_by_name` (own-module class wins,
 // else a from-import alias's (module, name) pair) -- needed here too since
 // `*args: T` synthesizes a `list[T]` ResolvedType by hand (below) rather
@@ -645,6 +658,98 @@ void synthesize_structural_iterable_bases(const std::string& module_dotted_name,
     }
 }
 
+// Whether `m` can fill the slot `slot` of a Protocol exactly as it is written: anything less than the same signature
+// would need an adapter, or would make an error of a class that never mentions the protocol.
+bool fills_protocol_slot(const ResolvedFunction& m, const ResolvedFunction& slot) {
+    const auto plain = [](const ResolvedFunction& f) {
+        return !f.is_static && !f.is_classmethod && f.overloads.empty() && f.type_params.empty() &&
+               std::none_of(f.params.begin(), f.params.end(), [](const ResolvedParam& p) {
+                   return p.has_default || p.kind != natpy::frontend::ParamKind::PositionalOrKeyword;
+               });
+    };
+    if (!plain(m) || !plain(slot) || (slot.is_generator && !m.is_generator) ||
+        m.params.size() != slot.params.size() || m.returns_none != slot.returns_none ||
+        !(m.return_type.id == slot.return_type.id)) {
+        return false;
+    }
+    for (size_t i = 0; i < m.params.size(); ++i) {
+        if (!(m.params[i].type.id == slot.params[i].type.id) || m.params[i].name != slot.params[i].name) return false;
+    }
+    return true;
+}
+
+// CPython's `isinstance(x, P)` of a `@runtime_checkable` Protocol asks whether `x` has the members of `P`; NTI asks what
+// its class derives from (runtime-type-info.md). A class that has them, its own or inherited, is therefore given `P` as a
+// base, when `P` is this module's or of one it imports, and declares only methods. check_protocol_tests reports a test
+// that would still miss a class.
+void derive_from_runtime_checkable_protocols(const ModuleOutline& outline, std::map<std::string, ClassInterface>& classes,
+                                             const std::map<std::string, ResolvedInterface>& imports) {
+    ClassLookup lookup = [&](const TypeId& id) -> const ClassInterface* {
+        if (id.module == outline.dotted_name) {
+            auto it = classes.find(id.name);
+            return it != classes.end() ? &it->second : nullptr;
+        }
+        auto mod_it = imports.find(id.module);
+        if (mod_it == imports.end()) return nullptr;
+        auto cls_it = mod_it->second.classes.find(id.name);
+        return cls_it != mod_it->second.classes.end() ? &cls_it->second : nullptr;
+    };
+    std::vector<const ClassInterface*> protocols;
+    const auto collect = [&](const std::map<std::string, ClassInterface>& from) {
+        for (const auto& [_, ci] : from) {
+            if (ci.is_protocol && ci.is_runtime_checkable && ci.type_params.empty() && ci.bases.empty() &&
+                ci.fields.empty() && ci.properties.empty() && !ci.methods.empty()) {
+                protocols.push_back(&ci);
+            }
+        }
+    };
+    collect(classes);
+    std::set<std::string> imported;
+    for (const natpy::frontend::ImportDecl& imp : outline.imports) {
+        const auto iface = imports.find(imp.module);
+        if (iface != imports.end() && imported.insert(imp.module).second) collect(iface->second.classes);
+    }
+    for (const ClassInterface* proto : protocols) {
+        std::vector<ClassInterface*> conforming;
+        for (auto& [_, ci] : classes) {
+            if (ci.is_protocol || ci.is_value_type || ci.enum_kind != EnumKind::None ||
+                find_base_instantiation(lookup, ci.id, proto->id.module, proto->id.name).has_value()) {
+                continue;
+            }
+            const bool conforms = std::all_of(proto->methods.begin(), proto->methods.end(), [&](const ResolvedFunction& slot) {
+                const std::vector<TypeId> mro = class_mro(ci.id, lookup);
+                for (const TypeId& id : mro) {
+                    const ClassInterface* owner = lookup(id);
+                    if (owner == nullptr) continue;
+                    for (const ResolvedFunction& m : owner->methods) {
+                        if (m.name == slot.name) return fills_protocol_slot(m, slot);
+                    }
+                }
+                return false;
+            });
+            if (conforms) conforming.push_back(&ci);
+        }
+        // A class whose base conforms has the protocol through it.
+        std::vector<ClassInterface*> roots;
+        for (ClassInterface* ci : conforming) {
+            const std::vector<TypeId> mro = class_mro(ci->id, lookup);
+            if (std::none_of(conforming.begin(), conforming.end(), [&](const ClassInterface* c) {
+                    return c != ci && std::any_of(mro.begin(), mro.end(), [&](const TypeId& id) {
+                        return id.module == c->id.module && id.name == c->id.name;
+                    });
+                })) {
+                roots.push_back(ci);
+            }
+        }
+        for (ClassInterface* ci : roots) {
+            ResolvedBase base;
+            base.id = proto->id;
+            base.category = TypeCategory::Interface;
+            ci->bases.push_back(std::move(base));
+        }
+    }
+}
+
 // Whether an override returning `have` breaks the promise of a base returning `want`. A type this pass cannot judge
 // (an open type parameter, an enum, a native C++ type, a `type` value) and one with type arguments to vary, which the
 // caller reports slot by slot, never does.
@@ -700,7 +805,6 @@ void resolve_override_covariant_returns(const std::string& module_dotted_name,
         (void)cls_name;
         for (ResolvedFunction& m : ci.methods) {
             if (m.name == "__init__" || m.name == "__new__" || m.is_static || m.is_classmethod) continue;
-            if (m.is_generator) continue;  // handled by the separate generator-adapter mechanism
             if (!m.overloads.empty()) continue;  // @overload's own signatures are a separate concern
             std::map<std::string, TypeId> subst;
             const ResolvedFunction* base_m = override_find_base_method(ci, m, lookup, subst);
@@ -736,7 +840,24 @@ void resolve_override_covariant_returns(const std::string& module_dotted_name,
                                          m.span);
                 continue;
             }
-            if (!ci.type_params.empty() && want.args.empty()) {
+            // A generator's body is typed by its element type, so it can take the base's return type where a hidden slot
+            // cannot give it a narrower one (classes-inheritance.md §5c).
+            auto return_as_base = [&] {
+                m.return_type = base_return;
+                if (!m.is_generator || base_return.id.args.size() != 1) return;
+                ResolvedType item{TypeId{"", "T", {}, /*is_type_param=*/true}, TypeCategory::Reference};
+                item.is_type_param = true;
+                m.element_type = subst_override_resolved_type(item, {{"T", base_return.id.args[0]}}, lookup);
+            };
+            const bool slot_differs = want.args.empty() || want.module != have.module || want.name != have.name;
+            const bool has_keyword_only = std::any_of(m.params.begin(), m.params.end(), [](const ResolvedParam& p) {
+                return p.kind == natpy::frontend::ParamKind::KeywordOnly;
+            });
+            if (m.is_generator && slot_differs && (!ci.type_params.empty() || has_keyword_only)) {
+                return_as_base();
+                continue;
+            }
+            if (!ci.type_params.empty() && slot_differs && !want.is_type_param && !have.is_type_param) {
                 diagnostics.emplace_back(Severity::Error, Stage::Resolve,
                                          "'" + ci.name + "." + m.name + "' cannot narrow the return type '" +
                                              type_id_display(want, true) + "' of the method it overrides to '" +
@@ -788,7 +909,7 @@ void resolve_override_covariant_returns(const std::string& module_dotted_name,
                 }
             }
             if (!sound || !any_slot_differs) continue;
-            m.return_type = base_return;  // codegen and every downstream S5 check now agree with the base
+            return_as_base();  // codegen and every downstream S5 check now agree with the base
         }
     }
 }
@@ -1084,8 +1205,7 @@ std::optional<ResolvedFunction> resolve_overload(const FunctionSig& impl_sig, co
             p.is_reassigned_in_body = ip.is_reassigned_in_body;
             p.is_mutated_in_body = ip.is_mutated_in_body;
         }
-        p.should_hoist_default =
-            p.has_default && default_builds_fresh_object(p.default_expr) && p.type.category != TypeCategory::Value;
+        p.should_hoist_default = hoists_default(p);
     }
     ov.name = impl.name;
     ov.is_overload = true;
@@ -1366,8 +1486,7 @@ ResolvedFunction resolve_function(const FunctionSig& fn, bool is_method, TypeRes
             // Value-category default (a primitive or an always-frozen
             // `@value_type` dataclass) keep ordinary per-call-site
             // re-evaluation, since their identity is never observable.
-            rp.should_hoist_default = rp.has_default && default_builds_fresh_object(rp.default_expr) &&
-                                      rp.type.category != TypeCategory::Value;
+            rp.should_hoist_default = hoists_default(rp);
         }
         rf.params.push_back(std::move(rp));
     }
@@ -1687,10 +1806,6 @@ bool class_constant_initializer_is_pure(const AstNode& expr) {
 // ClassInterface::class_constants for the full contract. `ci` must already
 // carry its dataclass/enum flags (resolve_class sets both before the field
 // loop runs).
-static bool mentions_type_param(const TypeId& id) {
-    if (id.is_type_param) return true;
-    return std::any_of(id.args.begin(), id.args.end(), [](const TypeId& a) { return mentions_type_param(a); });
-}
 
 // `ClassVar[T]` / `typing.ClassVar[T]` as a class-body annotation: nullopt when the annotation is something else,
 // nullptr for a bare `ClassVar`, otherwise `T`.
@@ -2000,6 +2115,7 @@ ClassInterface resolve_class(const ClassDecl& cls, const std::string& own_module
     }
     ci.is_interface = (ci.category == TypeCategory::Interface);
     ci.is_protocol = class_declares_protocol_base(cls);
+    ci.is_runtime_checkable = cls.is_runtime_checkable;
     ci.type_params = resolve_type_params(cls.type_params, resolver, diagnostics);
     ci.span = cls.span;
 
@@ -3353,6 +3469,7 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
     // Turns a class's own structural `__iter__` into a real nominal `_Iterable[T]` base (see
     // this pass's own header comment) before anything below relies on nominal relationships.
     synthesize_structural_iterable_bases(outline.dotted_name, result.classes, already_resolved_imports);
+    derive_from_runtime_checkable_protocols(outline, result.classes, already_resolved_imports);
     const ClassLookup any_class = [&](const TypeId& id) -> const ClassInterface* {
         const std::map<std::string, ClassInterface>* classes = &result.classes;
         if (id.module != outline.dotted_name) {

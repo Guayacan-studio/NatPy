@@ -606,7 +606,10 @@ bool builtin_name_call(const AstNode* call, const char* name,
     const AstNode* f = call->child("func");
     if (f == nullptr || f->kind() != "Name" || f->string_field("id").value_or("") != name) return false;
     auto it = types.find(call);
-    return it != types.end() && it->second != nullptr && !it->second->annotations.callee_name_rebound;
+    if (it == types.end() || it->second == nullptr) return false;
+    // The arguments of a call with a `*spread` are not the ones its AST lists.
+    const natpy::ir::TypedAnnotations& a = it->second->annotations;
+    return !a.callee_name_rebound && a.expanded_args == nullptr;
 }
 
 // A value whose operators, comparisons, formatting, hashing and truth test never run user code.

@@ -900,6 +900,8 @@ ClassDecl extract_class(const AstNode& class_def, const std::set<std::string>& m
             decl.dataclass = interpret_dataclass_decorator(deco, diagnostics);
         } else if (decorator_name_is(deco, "final")) {
             decl.is_final = true;
+        } else if (decorator_name_is(deco, "runtime_checkable")) {
+            decl.is_runtime_checkable = true;
         } else if (decorator_name_is(deco, "unique")) {
             decl.enum_unique = true;
         } else if (decorator_name_is(deco, "__cpp_include__")) {

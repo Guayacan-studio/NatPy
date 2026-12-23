@@ -187,8 +187,8 @@ def overload(func: object) -> object:
 
 
 def runtime_checkable(cls: object) -> object:
-    """`@runtime_checkable` on a `Protocol` -- accepted as a no-op: a protocol is a
-    type-parameter bound, never an `isinstance()` target (generics.md §3)."""
+    """`@runtime_checkable` on a `Protocol` -- a compiler marker: the classes that have
+    its members derive from it, so `isinstance()` finds them (runtime-type-info.md §5b)."""
     return cls
 
 

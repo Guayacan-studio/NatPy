@@ -783,6 +783,8 @@ public:
     }
 
     std::string render_class_name(const TypeId& id) {
+        // Only the runtime's own exception classes have no module of their own.
+        if (id.module.empty() && is_builtin_exception_name(id.name)) return cpp_exception_type(id.name);
         if (id.module.empty() || id.module == own_.dotted_name) return id.name;
         return render_imported_name(id.module, id.name);
     }
@@ -2788,8 +2790,9 @@ public:
         std::string cpp_name = cpp_method_name(rf.name, ci.is_value_type);
         // Must agree with emit_header.cpp's declaration-side renaming, or
         // the out-of-line definition below won't match any declared member.
-        if (generator_hides_base_method(ci, rf, ctx_)) cpp_name = generator_override_cpp_name(cpp_name);
-        cpp_name = covariant_cpp_name(cpp_name, covariant_slot(ci, rf, ctx_, own_.dotted_name).depth);
+        cpp_name = generator_hides_base_method(ci, rf, ctx_)
+                       ? generator_override_cpp_name(cpp_name)
+                       : covariant_cpp_name(cpp_name, covariant_slot(ci, rf, ctx_, own_.dotted_name).depth);
         cpp_name = dispatched_body_cpp_name(ci, rf, cpp_name, ctx_);
         std::string ret = render_return_type(rf, own_.dotted_name, &ctx_);
         if (rf.is_lru_cached) {
@@ -7166,7 +7169,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // expression is already statically an `Iterator[T]` (e.g. `for x
         // in cd.__iter__():` -- `cd.__iter__()` already returns a real
         // `NatPy::rt::Ref<Iterator[T]>`, see emit_header.cpp's
-        // generator_adapter_applicable). `Iterator[T]` does override
+        // emit_generator_adapter). `Iterator[T]` does override
         // `__iter__` to `return self` (builtins.py, compiled via
         // NatPy::rt::natpy_self_ref(this)/object.h), so calling `.__iter__()` on it
         // would work correctly too -- this is purely a performance
@@ -11980,6 +11983,12 @@ private:
             return expr_text;
         }
 
+        // The hierarchy of the runtime's own exception classes is by name: they have no interface, and what derives from
+        // one reaches its bases through it.
+        if (!arg_type.is_none_marker && param_type.id.module.empty() && is_builtin_exception_name(param_type.id.name)) {
+            return "static_cast<NatPy::rt::Ref<" + bare_reference_inner_type(param_type, own_.dotted_name, &ctx_) + ">>(" +
+                   expr_text + ")";
+        }
         const ClassInterface* arg_ci = find_class_interface(arg_type.id, ctx_);
         if (!arg_ci) return expr_text;
 
@@ -12467,6 +12476,8 @@ private:
                 } else if (node.annotations.constructs_class && def != nullptr && is_none_literal(*def) &&
                            omitted->type.nullable) {
                     args += "NatPy::rt::natpy_none";
+                } else if (node.annotations.constructs_class && omitted != nullptr && omitted->should_hoist_default) {
+                    args += "nullptr";
                 } else {
                     args += "{}";
                 }
@@ -12660,7 +12671,7 @@ private:
             if (params != nullptr && i < params->size() && arg_node.type.has_value()) {
                 const ResolvedType effective_arg_type = *type_after_tuple_step(arg_node);
                 arg_text = upcast_into_marked_slot(arg_text, arg_node);
-                if (needs_spelled_upcast(node, (*params)[i].type)) {
+                if (needs_spelled_upcast(node, (*params)[i])) {
                     arg_text = maybe_upcast_arg(arg_text, effective_arg_type, (*params)[i].type,
                                                  already_at_slot_type(arg_node));
                 }
@@ -12750,8 +12761,8 @@ private:
 
     // Whether an argument of a subclass has to be spelled as `slot`'s class: where C++ deduces a type argument from it,
     // picks an overload by it, or would need a second conversion to make it nullable. Elsewhere the handle converts itself.
-    static bool needs_spelled_upcast(const TypedNode& call, const ResolvedType& slot) {
-        return slot.nullable || cpp_deduces_from(call, slot);
+    static bool needs_spelled_upcast(const TypedNode& call, const ResolvedParam& slot) {
+        return slot.type.nullable || slot.should_hoist_default || cpp_deduces_from(call, slot.type);
     }
 
     // Whether the C++ type of `call`'s argument for `slot` decides what is called.
@@ -13281,7 +13292,7 @@ private:
                 }
                 if (sub_base != nullptr && sub_base->kind() == "Name") {
                     std::string fname = sub_base->string_field("id").value_or("");
-                    if (node.annotations.zip_of_arity.has_value()) fname = *node.annotations.zip_of_arity;
+                    if (node.annotations.builtin_variant.has_value()) fname = *node.annotations.builtin_variant;
                     auto fit = own_.functions.find(fname);
                     if (fit != own_.functions.end()) {
                         std::vector<ResolvedParam> subst_params = substitute_params_for_explicit_generic_call(
@@ -13585,7 +13596,7 @@ private:
         }
 
         if (func->kind() == "Name") {
-            std::string fname = func->string_field("id").value_or("");
+            std::string fname = node.annotations.builtin_variant.value_or(func->string_field("id").value_or(""));
 
             // `list(SomeEnum)`/`tuple(SomeEnum)`/`sorted(SomeEnum, ...)`/`reversed(SomeEnum)`
             // (SomeEnum the CLASS itself, known-gaps.md #9): checker.cpp's type_of_call sets
@@ -13948,6 +13959,10 @@ private:
                     // rule for compiler-hardcoded type names).
                     if (is_builtin_exception_name(cls_name)) {
                         return "NatPy::rt::natpy_isa<NatPy::rt::" + cls_name + ">(" + operand_ptr_text + ")";
+                    }
+                    // The runtime's root of the hierarchy (exceptions.md §1).
+                    if (cls_name == "BaseException") {
+                        return "NatPy::rt::natpy_isa<NatPy::rt::Exception>(" + operand_ptr_text + ")";
                     }
                     // `type` is a runtime-library class too (object.h): every class object derives from it.
                     if (cls_name == "type") return "NatPy::rt::natpy_isa<NatPy::rt::type>(" + operand_ptr_text + ")";
@@ -15336,27 +15351,6 @@ private:
                            render_bound_args(node, by_ast, &m->params, kwonly_call_struct_type(m, ci, "", &ci->id),
                                              &ci->id.module, ci) +
                            ")";
-                }
-                // Mirror the declaration-side rename -- but ONLY in the
-                // fallback case (generator_adapter_applicable false): when
-                // the adapter is applicable, emit_header.cpp synthesizes a
-                // real covariant override under the ORIGINAL name (see
-                // generator_hides_base_method's doc comment), so an
-                // ordinary call resolves correctly without any rename.
-                //
-                // Also only when `ci` (the receiver's static type) actually OWNS `m` itself
-                // (has_own_method), not merely inherits it unchanged: find_method_recursive
-                // walks up to whichever ancestor first declares `attr` and returns THAT
-                // ResolvedFunction regardless of which class owns it, so
-                // generator_hides_base_method(*ci, *m, ctx_) was reading `ci`'s OWN bases
-                // against the found method's name and finding a hit even when `ci` never
-                // redeclares/overrides the generator itself (e.g. `self.filter_dogs(...)`
-                // called from a subclass that doesn't override a base's generator method) --
-                // that produced a call to `<name>_generator_impl` on `ci`, a method emit_header.cpp
-                // never emits on `ci` because `ci` never actually hides the base method.
-                if (ci != nullptr && m != nullptr && has_own_method(*ci, attr) &&
-                    generator_hides_base_method(*ci, *m, ctx_) && !generator_adapter_applicable(*ci, *m, ctx_)) {
-                    cpp_name = generator_override_cpp_name(cpp_name);
                 }
                 // See the super().<item dunder>(slice) branch above (typed_ir.h's native_item_call).
                 if (node.annotations.native_item_call.has_value()) cpp_name = *node.annotations.native_item_call;

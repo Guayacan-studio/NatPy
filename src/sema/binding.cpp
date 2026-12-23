@@ -8,6 +8,12 @@ using natpy::diagnostics::SourceSpan;
 using natpy::frontend::AstNode;
 using natpy::frontend::ParamKind;
 
+std::string spread_message(const std::string& callee) {
+    return "cannot spread '*' argument into " + callee +
+           ": only a trailing '*args' parameter collects a '*expr' whose length is not known at compile time -- a fixed "
+           "tuple can be spread once it has a name";
+}
+
 std::variant<BindingPlan, BindingError> bind_call_arguments(const ResolvedFunction& fn,
                                                               const std::vector<const AstNode*>& positional_args,
                                                               const std::vector<CallKeywordArg>& keyword_args,
@@ -54,10 +60,7 @@ std::variant<BindingPlan, BindingError> bind_call_arguments(const ResolvedFuncti
         if (i < positional_fillable_count || !vararg_index.has_value()) {
             BindingError err;
             err.kind = BindingErrorKind::UnsupportedSpread;
-            err.message = "cannot spread '*' argument into '" + fn.name +
-                          "': a call-site '*expr' spread can only be collected into a trailing '*args' parameter, "
-                          "not a fixed positional parameter (its length isn't known at compile time) -- a fixed tuple can be, "
-                          "once it has a name";
+            err.message = spread_message("'" + fn.name + "'");
             err.span = positional_args[i]->span();
             return err;
         }
