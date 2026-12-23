@@ -1400,14 +1400,9 @@ private:
                     f.local.deps.insert({DepKind::Fields, b.id.module + "::" + b.id.name});
                 }
             }
-            for (const ClassInterface* c = &ci; ci.dataclass.present && c != nullptr;) {
-                const bool has = std::any_of(c->methods.begin(), c->methods.end(),
-                                             [](const ResolvedFunction& m) { return m.name == "__post_init__"; });
-                if (has) {
-                    f.local.deps.insert({DepKind::Body, c->id.module + "::" + c->name + ".__post_init__"});
-                    break;
-                }
-                c = c->bases.empty() ? nullptr : find_class(c->bases[0].id);
+            natpy::sema::TypeId owner;
+            if (ci.dataclass.present && natpy::sema::dataclass_post_init(ci, [&](const natpy::sema::TypeId& id) { return find_class(id); }, &owner) != nullptr) {
+                f.local.deps.insert({DepKind::Body, owner.module + "::" + owner.name + ".__post_init__"});
             }
             facts_[{DepKind::Fields, module_ + "::" + cname}] = f;
         }

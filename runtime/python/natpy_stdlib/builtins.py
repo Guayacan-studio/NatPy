@@ -2285,7 +2285,7 @@ class list[T](_MutableSequence[T]):
 
     @__noexcept__
     def clear(self) -> None:
-        __emit_cpp__("this->_storage.clear();")
+        __emit_cpp__("NatPy::rt::natpy_clear(this->_storage);")
 
     # See __setitem__ above: CPython's `key: int` / `SupportsIndex` / `slice` overload set.
     @overload
@@ -2710,7 +2710,7 @@ class dict[K, V](_MutableMapping[K, V]):
 
     @__noexcept__
     def clear(self) -> None:
-        __emit_cpp__("this->_storage.clear();")
+        __emit_cpp__("NatPy::rt::natpy_clear(this->_storage);")
 
     def __len__(self) -> int:
         return len(self)
@@ -3247,7 +3247,7 @@ class set[T](_BaseSet[T], _MutableSet[T]):
 
     @__noexcept__
     def clear(self) -> None:
-        __emit_cpp__("this->_storage.clear();")
+        __emit_cpp__("NatPy::rt::natpy_clear(this->_storage);")
 
     def copy(self) -> set[T]:
         result: set[T] = set()
@@ -3297,13 +3297,13 @@ class set[T](_BaseSet[T], _MutableSet[T]):
     def _natpy_intersection_update(self, others: list[_Iterable[T]]) -> None:
         kept: set[T] = set()
         self._fill_intersection(kept, others)
-        __emit_cpp__("this->_storage.clear(); this->natpy_insert_all(kept);")
+        __emit_cpp__("NatPy::rt::natpy_clear(this->_storage); this->natpy_insert_all(kept);")
 
     @final
     def _natpy_difference_update(self, others: list[_Iterable[T]]) -> None:
         for o in others:
             if o is self:
-                __emit_cpp__("this->_storage.clear();")
+                __emit_cpp__("NatPy::rt::natpy_clear(this->_storage);")
                 return
             for item in o:
                 __emit_cpp__("this->erase_item(item);")
@@ -3312,7 +3312,7 @@ class set[T](_BaseSet[T], _MutableSet[T]):
     def _natpy_symmetric_difference_update(self, other: _Iterable[T]) -> None:
         o: _BaseSet[T] = _as_base_set(other)
         if o is self:
-            __emit_cpp__("this->_storage.clear();")
+            __emit_cpp__("NatPy::rt::natpy_clear(this->_storage);")
             return
         __emit_cpp__("""
         for (auto it = o->begin(); it != o->end(); ++it) {
@@ -4678,7 +4678,7 @@ class bytearray(_ByteSeq, _MutableSequence[int]):
 
     @__noexcept__
     def clear(self) -> None:
-        __emit_cpp__("this->_storage.clear();")
+        __emit_cpp__("NatPy::rt::natpy_clear(this->_storage);")
 
     def copy(self) -> bytearray:
         return bytearray(self)

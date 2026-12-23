@@ -2,6 +2,7 @@
 
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -23,12 +24,37 @@ AstNode name_node(const std::string& id, const AstNode& at) {
     return n;
 }
 
-bool is_literal_form(const AstNode& n) {
+// The names `Literal` goes by in a module: what `from typing import Literal` binds, and the modules it may be read from.
+struct LiteralNames {
+    std::set<std::string> names;
+    std::set<std::string> modules;
+};
+
+LiteralNames literal_names(const AstNode& module_ast) {
+    LiteralNames out;
+    auto is_typing = [](const std::string& m) { return m == "typing" || m == "typing_extensions"; };
+    for (const AstValue& v : module_ast.list("body")) {
+        if (!v.is_node()) continue;
+        const AstNode& stmt = v.as_node();
+        const bool from = stmt.kind() == "ImportFrom" && is_typing(stmt.string_field("module").value_or(""));
+        if (!from && stmt.kind() != "Import") continue;
+        for (const AstValue& a : stmt.list("names")) {
+            if (!a.is_node()) continue;
+            const std::string name = a.as_node().string_field("name").value_or("");
+            const std::string local = a.as_node().string_field("asname").value_or(name);
+            if (from && name == "Literal") out.names.insert(local);
+            if (!from && is_typing(name)) out.modules.insert(local);
+        }
+    }
+    return out;
+}
+
+bool is_literal_form(const AstNode& n, const LiteralNames& literal) {
     const AstNode* base = n.kind() == "Subscript" ? n.child("value") : nullptr;
     if (base == nullptr) return false;
-    if (base->kind() == "Name") return base->string_field("id") == "Literal";
-    return base->kind() == "Attribute" && base->string_field("attr") == "Literal" && base->child("value") != nullptr &&
-           base->child("value")->kind() == "Name";
+    if (base->kind() == "Name") return literal.names.count(base->string_field("id").value_or("")) != 0;
+    const AstNode* module = base->kind() == "Attribute" && base->string_field("attr") == "Literal" ? base->child("value") : nullptr;
+    return module != nullptr && module->kind() == "Name" && literal.modules.count(module->string_field("id").value_or("")) != 0;
 }
 
 bool is_none(const AstNode& n) {
@@ -88,22 +114,27 @@ std::optional<AstNode> type_of_literal(const AstNode& form, DiagnosticSink& diag
     return either;
 }
 
-}  // namespace
-
-void desugar_literal_types(AstNode& node, DiagnosticSink& diagnostics) {
+void rewrite(AstNode& node, const LiteralNames& literal, DiagnosticSink& diagnostics) {
     auto visit = [&](AstValue& value) {
         if (!value.is_node()) return;
-        if (is_literal_form(value.as_node())) {
+        if (is_literal_form(value.as_node(), literal)) {
             if (std::optional<AstNode> type = type_of_literal(value.as_node(), diagnostics)) value = node_value(std::move(*type));
             return;
         }
-        desugar_literal_types(value.as_node_mutable(), diagnostics);
+        rewrite(value.as_node_mutable(), literal, diagnostics);
     };
     for (auto& [_, value] : node.fields_mutable()) {
         visit(value);
         if (!value.is_list()) continue;
         for (AstValue& item : value.as_list_mutable()) visit(item);
     }
+}
+
+}  // namespace
+
+void desugar_literal_types(AstNode& module_ast, DiagnosticSink& diagnostics) {
+    const LiteralNames literal = literal_names(module_ast);
+    if (!literal.names.empty() || !literal.modules.empty()) rewrite(module_ast, literal, diagnostics);
 }
 
 }  // namespace natpy::frontend

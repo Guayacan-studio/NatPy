@@ -397,6 +397,11 @@ allocator takes a lock or a lookup for each, which used to be most of such a pro
 
 SGCL allocates its managed objects itself, from pages with per-thread pools.
 
+An object found dead while 64 others are being destroyed, each inside the one before, waits in a list of its thread until
+they are done (`object::natpy_die`): releasing a linked list of any length takes a bounded stack. An assignment, a
+`clear()` or a deletion releases the old value last, once the variable or the container no longer shows it, so a
+`__del__` that reads them sees the new state, as in CPython.
+
 ## 5. Boxing value types to `object`
 
 Value types (`int`, `float`, `bool`, `@value_type` dataclasses) are flat C++

@@ -675,7 +675,8 @@ std::vector<ResolvedField> dataclass_fields(const ClassInterface& ci, const Clas
 
 // The `__post_init__` a synthesized dataclass `__init__` calls on an instance of `ci`: its own, else the nearest
 // ancestor's; nullptr when it has none.
-const ResolvedFunction* dataclass_post_init(const ClassInterface& ci, const ClassLookup& find_class);
+const ResolvedFunction* dataclass_post_init(const ClassInterface& ci, const ClassLookup& find_class,
+                                            TypeId* owner = nullptr);
 
 // Whether the synthesized dataclass `__init__` that constructs `ci` runs on the built object rather than as its C++
 // constructor (dataclasses.md §6a): it ends with a `__post_init__` call, or leaves an `init=False` field to one.

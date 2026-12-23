@@ -1,5 +1,7 @@
 #include "int_range.h"
 
+#include "evaluation_order.h"
+
 #include <algorithm>
 
 #include "evaluation_order.h"
@@ -79,7 +81,7 @@ IntRange int_range(const TypedNode& n, const KnownInts& known) {
         }
         case TypedNodeKind::Call: {
             // No container has more items than half the address space has bytes.
-            if (calls_builtin(n, "len")) return {0, kMax / 2};
+            if (reads_length(n)) return {0, kMax / 2};
             if (calls_builtin(n, "ord")) return {0, 0x10FFFF};
             return any;
         }
@@ -100,7 +102,7 @@ IntRange int_range(const TypedNode& n, const KnownInts& known) {
             const IntRange r = int_range(n.children[1], known);
             const std::string& kind = op->kind();
             if (kind == "Mod" && r.lo > 0) return {0, r.hi - 1};
-            if (kind == "FloorDiv" && r.lo > 0) return {l.lo < 0 ? l.lo : 0, l.hi < 0 ? l.hi : l.hi / r.lo};
+            if (kind == "FloorDiv" && r.lo > 0) return {l.lo < 0 ? l.lo : 0, l.hi < 0 ? -1 : l.hi / r.lo};
             if (kind == "BitAnd" && (l.lo >= 0 || r.lo >= 0)) {
                 return {0, l.lo < 0 ? r.hi : r.lo < 0 ? l.hi : std::min(l.hi, r.hi)};
             }

@@ -38,10 +38,19 @@ struct FreeList {
     unsigned room;
 };
 
+// An object with no owner left, waiting for the destruction it was found in to unwind (object::natpy_die).
+struct DeadObject {
+    const void* object;
+    DeadObject* next;
+};
+inline constexpr unsigned kDeepestDeath = 64;
+
 struct ThreadLists {
     FreeList classes[kClasses];
     ThreadLists* next;  // the thread's lists of another image
     bool registered;
+    unsigned dying;  // how many objects are being destroyed, each inside the one before
+    DeadObject* dead;
 };
 
 // The slow paths, in the `builtins` owner: a block of class `c` when the thread has none, and a free into a full list.

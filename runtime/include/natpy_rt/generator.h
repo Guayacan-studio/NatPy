@@ -313,6 +313,25 @@ Ref<As<T>> natpy_generator_as(GeneratorImpl<T> gen) {
     return natpy_make_ref<Owner<T>>(std::move(gen));
 }
 
+// `next(source)`: the next item of an iterator, or of a generator's raw handle, else what `otherwise` does.
+template <typename Item, typename Source, typename Otherwise>
+Item natpy_next_else(Source& source, Otherwise&& otherwise) {
+    if constexpr (requires { source.begin(); }) {
+        if (auto it = source.begin(); it != source.end()) return *it;
+    } else {
+        if (auto it = source->__iter__(); it->__next__()) return it->__value__();
+    }
+    return otherwise();
+}
+template <typename Item, typename StopIteration, typename Source>
+Item natpy_next(Source&& source) {
+    return natpy_next_else<Item>(source, []() -> Item { natpy_raise(natpy_make_ref<StopIteration>()); });
+}
+template <typename Item, typename Source>
+Item natpy_next_or(Source&& source, std::type_identity_t<Item> otherwise) {
+    return natpy_next_else<Item>(source, [&]() -> Item { return std::move(otherwise); });
+}
+
 } // namespace rt
 } // namespace NatPy
 

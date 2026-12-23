@@ -7,6 +7,6 @@
 
 namespace natpy::frontend {
 
-void desugar_literal_types(AstNode& node, natpy::diagnostics::DiagnosticSink& diagnostics);
+void desugar_literal_types(AstNode& module_ast, natpy::diagnostics::DiagnosticSink& diagnostics);
 
 }  // namespace natpy::frontend

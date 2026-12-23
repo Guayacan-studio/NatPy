@@ -2473,15 +2473,20 @@ std::vector<ResolvedField> dataclass_fields(const ClassInterface& ci, const Clas
     return out;
 }
 
-const ResolvedFunction* dataclass_post_init(const ClassInterface& ci, const ClassLookup& find_class) {
-    const ClassInterface* cur = &ci;
-    for (int guard = 0; guard < 32 && cur != nullptr; ++guard) {
-        for (const ResolvedFunction& m : cur->methods) {
-            if (m.name == "__post_init__") return &m;
+const ResolvedFunction* dataclass_post_init(const ClassInterface& ci, const ClassLookup& find_class, TypeId* owner) {
+    for (const TypeId& id : class_mro(ci.id, find_class)) {
+        const ClassInterface* cls = id.module == ci.id.module && id.name == ci.id.name ? &ci : find_class(id);
+        if (cls == nullptr) continue;
+        for (const ResolvedFunction& m : cls->methods) {
+            if (m.name != "__post_init__") continue;
+            if (owner != nullptr) *owner = cls->id;
+            return &m;
         }
-        cur = cur->bases.empty() ? nullptr : find_class(cur->bases[0].id);
     }
-    return nullptr;
+    // A value type's base is no part of class_mro.
+    if (!ci.is_value_type || ci.bases.empty()) return nullptr;
+    const ClassInterface* base = find_class(ci.bases[0].id);
+    return base != nullptr ? dataclass_post_init(*base, find_class, owner) : nullptr;
 }
 
 bool dataclass_init_is_method(const ClassInterface& ci, const ClassLookup& find_class) {
@@ -2913,10 +2918,6 @@ std::optional<TypeId> default_display_container(const std::string& display_kind,
     return std::nullopt;
 }
 
-namespace {
-
-}  // namespace
-
 bool default_is_evaluated_once(const AstNode& d, const ResolvedInterface& own,
                         const std::map<std::string, ResolvedInterface>& imports) {
     const std::string& k = d.kind();
@@ -3032,6 +3033,7 @@ std::string default_cell_name(const std::vector<std::string>& path, const std::s
 // (functions-and-calls.md §6); a protocol's methods are never emitted.
 void assign_default_cells(ResolvedInterface& result, const std::map<std::string, ResolvedInterface>& imports,
                           DiagnosticSink& diagnostics) {
+    std::map<std::pair<int, int>, std::string> cells;  // by where the default is written
     auto assign = [&](ResolvedFunction& fn, const std::vector<std::string>& path,
                       const std::vector<ResolvedTypeParam>& class_type_params) {
         std::set<std::string> tps;
@@ -3077,7 +3079,9 @@ void assign_default_cells(ResolvedInterface& result, const std::map<std::string,
                     p.span);
                 continue;
             }
-            std::string cell = default_cell_name(path, p.name);
+            // A method given a second name (desugar_method_alias.h) is one function: both names read one default.
+            const std::pair<int, int> at{p.default_expr->span().line.value_or(0), p.default_expr->span().column.value_or(0)};
+            const std::string cell = cells.emplace(at, default_cell_name(path, p.name)).first->second;
             for (ResolvedFunction* v : variants) {
                 if (i >= v->params.size() || v->params[i].default_expr != p.default_expr) continue;
                 v->params[i].default_cell = cell;
@@ -3295,7 +3299,8 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
         };
         for (const ClassDecl& cls : outline.classes) {
             ClassInterface& ci = result.classes.at(cls.name);
-            if (ci.enum_kind != EnumKind::None) continue;
+            // A dataclass's own fields are the annotated ones, so there it would change nothing an instance starts from.
+            if (ci.enum_kind != EnumKind::None || ci.dataclass.present) continue;
             for (const ClassDecl::EnumMember& assigned : cls.enum_members) {
                 const ResolvedField* field = held(ci, assigned.name, 0);
                 if (field == nullptr || assigned.value == nullptr || field->type.is_type_param ||

@@ -64,13 +64,13 @@ class RefListStorage {
 
     static void destroy_slots(void* first, size_t n) noexcept {
         R* const r = static_cast<R*>(first);
-        for (size_t i = 0; i < n;) {
+        while (n != 0) {  // from the end, as CPython does
             // A run of one object (`[x] * n`) gives up its references in one update, all but the last.
-            size_t next = i + 1;
-            while (next < n && r[next].operator->() == r[i].operator->()) ++next;
-            if (next - i > 1) natpy_release_repeats(r[i], next - i - 1);
-            std::destroy_at(r + i);
-            i = next;
+            size_t run = 1;
+            while (run < n && r[n - run - 1].operator->() == r[n - 1].operator->()) ++run;
+            if (run > 1) natpy_release_repeats(r[n - 1], run - 1);
+            std::destroy_at(r + n - 1);
+            n -= run;
         }
     }
 

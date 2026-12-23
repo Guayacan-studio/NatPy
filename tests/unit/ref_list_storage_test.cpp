@@ -28,8 +28,13 @@ public:
     static constexpr const char* natpy_qualname = "Item";
 
     explicit Item(int v) : value(v) { ++live; }
-    ~Item() { --live; }
+    ~Item() {
+        --live;
+        if (seen_by_dying != nullptr) seen_sizes.push_back(seen_by_dying->size());
+    }
     int value;
+    static inline RefListStorage<Ref<Item>>* seen_by_dying = nullptr;
+    static inline std::vector<size_t> seen_sizes;
 };
 
 using Storage = RefListStorage<Ref<Item>>;
@@ -143,6 +148,46 @@ void test_refused_repetition() {
     NATPY_CHECK_EQ(live, 0);
 }
 
+// An item leaves the list before it is released: what runs then sees the list without it.
+void test_items_leave_before_they_die() {
+    Storage s;
+    for (int i = 0; i < 40; ++i) s.push_back(item(i));
+    Item::seen_by_dying = &s;
+    s.erase(s.begin() + 1);
+    s.erase(s.begin(), s.begin() + 20);
+    s[0] = item(7);
+    s.clear();
+    Item::seen_by_dying = nullptr;
+    std::vector<size_t> expected{39};
+    expected.insert(expected.end(), 20, size_t{19});
+    expected.push_back(19);
+    expected.insert(expected.end(), 19, size_t{0});
+    NATPY_CHECK(Item::seen_sizes == expected);
+    NATPY_CHECK_EQ(live, 0);
+}
+
+class Link : public virtual object {
+public:
+    NATPY_RT_TYPE_INFO(Link)
+    static constexpr uint64_t natpy_type_id = natpy_type_hash("ref_list_storage_test.Link");
+    static constexpr bool natpy_primary = true;
+    static constexpr const char* natpy_qualname = "Link";
+
+    explicit Link(NullableRef<Link> n) : next(std::move(n)) { ++live; }
+    ~Link() { --live; }
+    NullableRef<Link> next;
+};
+
+// A handle assigned from inside the object it owned, and a chain longer than the stack is deep.
+void test_chains_of_owners() {
+    NullableRef<Link> head = nullptr;
+    for (int i = 0; i < 300000; ++i) head = NatPy::rt::natpy_make_ref<Link>(std::move(head));
+    for (int i = 0; i < 100; ++i) head = head.operator->()->next;
+    NATPY_CHECK_EQ(live, 299900);
+    head = nullptr;
+    NATPY_CHECK_EQ(live, 0);
+}
+
 // `list.buffer_info()`'s address deduces from either storage shape (collections.h).
 void test_buffer_address() {
     {
@@ -164,6 +209,8 @@ int main() {
     ref_list_storage_test::test_self_range_insert_and_copies();
     ref_list_storage_test::test_resize_reserve_and_algorithms();
     ref_list_storage_test::test_refused_repetition();
+    ref_list_storage_test::test_items_leave_before_they_die();
+    ref_list_storage_test::test_chains_of_owners();
     ref_list_storage_test::test_buffer_address();
     return natpy::test::finish("ref_list_storage_test");
 }

@@ -560,10 +560,29 @@ void* RefSlotVector::open_gap(size_t pos, size_t n) {
     return slots_ + pos;
 }
 
+// The handles leave the list before they are released: a `__del__` may read the list, or change it.
 void RefSlotVector::close_gap(size_t pos, size_t n) noexcept {
-    if (n != 0) destroy_(slots_ + pos, n);
-    if (pos + n < size_) std::memmove(slots_ + pos, slots_ + pos + n, (size_ - pos - n) * sizeof(void*));
+    if (n == 0) return;
+    if (n == size_) {
+        void** const removed = std::exchange(slots_, nullptr);
+        const size_t capacity = std::exchange(capacity_, 0);
+        size_ = 0;
+        destroy_(removed, n);
+        if (slots_ == nullptr) {
+            slots_ = removed;
+            capacity_ = capacity;
+        } else {
+            free_slots(removed, capacity);
+        }
+        return;
+    }
+    void* few[16];
+    void** const removed = n <= std::size(few) ? few : static_cast<void**>(allocate_slots(n));
+    std::memcpy(removed, slots_ + pos, n * sizeof(void*));
+    std::memmove(slots_ + pos, slots_ + pos + n, (size_ - pos - n) * sizeof(void*));
     size_ -= n;
+    destroy_(removed, n);
+    if (removed != few) free_slots(removed, n);
 }
 
 void RefSlotVector::reserve(size_t n) {

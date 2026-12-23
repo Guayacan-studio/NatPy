@@ -93,6 +93,9 @@ inline bool is_python_float_or_int(const std::optional<natpy::sema::ResolvedType
 // A name, a literal (a signed number included) or a tuple display of them.
 bool is_side_effect_free_leaf(const natpy::ir::TypedNode& n);
 
+// `len(x)` of a builtin container or a str, which only reads its size.
+bool reads_length(const natpy::ir::TypedNode& call);
+
 // The zero-argument `super()` call: never a value of its own, always consumed by the `super().<x>` around it.
 bool is_super_zero_arg_call_ast(const natpy::frontend::AstNode* expr);
 

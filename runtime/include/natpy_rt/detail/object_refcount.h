@@ -106,12 +106,13 @@ public:
         if (ptr_) refcount_detail::obj_retain(ptr_);
     }
 
+    // Every assignment releases the old pointee last: `other` may live inside it (`cur = cur.next`), and its `__del__`
+    // may read this handle.
     NATPY_RT_FORCE_INLINE Ref& operator=(const Ref& other) noexcept {
-        if (this != &other) {
-            if (ptr_) refcount_detail::obj_release(ptr_);
-            ptr_ = other.ptr_;
-            if (ptr_) refcount_detail::obj_retain(ptr_);
-        }
+        T* const next = other.ptr_;
+        if (next) refcount_detail::obj_retain(next);
+        T* const old = std::exchange(ptr_, next);
+        if (old) refcount_detail::obj_release(old);
         return *this;
     }
 
@@ -122,11 +123,9 @@ public:
     // `a = std::move(b);` binds operator=(const Ref&) and pays a full
     // release+retain pair (see docs/04-compiler-internals/refcount-elision.md).
     NATPY_RT_FORCE_INLINE Ref& operator=(Ref&& other) noexcept {
-        if (this != &other) {
-            if (ptr_) refcount_detail::obj_release(ptr_);
-            ptr_ = other.ptr_;
-            other.ptr_ = nullptr;
-        }
+        T* const next = std::exchange(other.ptr_, nullptr);
+        T* const old = std::exchange(ptr_, next);
+        if (old) refcount_detail::obj_release(old);
         return *this;
     }
 
@@ -286,9 +285,8 @@ public:
     // `Ref<T>` companion spells its copy ctor this way verbatim; the
     // nullability.md spec omits these members, but its intrusive-refcount
     // design REQUIRES them (the spec's own worked example `maybe_a = obj_a;`
-    // would otherwise double-free). Copy assignment releases the old pointee
-    // first (in case of self-assign it is a no-op because of the `this !=`
-    // guard).
+    // would otherwise double-free). Every assignment releases the old
+    // pointee last: `other` may live inside it (`cur = cur.next`), and its `__del__` may read this handle.
     NATPY_RT_FORCE_INLINE NullableRef(const NullableRef& other) noexcept : ptr_(other.ptr_) {
         if (ptr_) refcount_detail::obj_retain(ptr_);
     }
@@ -299,33 +297,31 @@ public:
     }
 
     NATPY_RT_FORCE_INLINE NullableRef& operator=(const NullableRef& other) noexcept {
-        if (this != &other) {
-            if (ptr_) refcount_detail::obj_release(ptr_);
-            ptr_ = other.ptr_;
-            if (ptr_) refcount_detail::obj_retain(ptr_);
-        }
+        T* const next = other.ptr_;
+        if (next) refcount_detail::obj_retain(next);
+        T* const old = std::exchange(ptr_, next);
+        if (old) refcount_detail::obj_release(old);
         return *this;
     }
 
     NATPY_RT_FORCE_INLINE NullableRef& operator=(NullableRef&& other) noexcept {
-        if (this != &other) {
-            if (ptr_) refcount_detail::obj_release(ptr_);
-            ptr_ = other.ptr_;
-            other.ptr_ = nullptr;
-        }
+        T* const next = std::exchange(other.ptr_, nullptr);
+        T* const old = std::exchange(ptr_, next);
+        if (old) refcount_detail::obj_release(old);
         return *this;
     }
 
     NATPY_RT_FORCE_INLINE NullableRef& operator=(std::nullptr_t) noexcept {
-        if (ptr_) refcount_detail::obj_release(ptr_);
-        ptr_ = nullptr;
+        T* const old = std::exchange(ptr_, nullptr);
+        if (old) refcount_detail::obj_release(old);
         return *this;
     }
 
     NATPY_RT_FORCE_INLINE NullableRef& operator=(const Ref<T>& non_null) noexcept {
-        if (ptr_) refcount_detail::obj_release(ptr_);
-        ptr_ = non_null.ptr_;
-        if (ptr_) refcount_detail::obj_retain(ptr_);
+        T* const next = non_null.ptr_;
+        if (next) refcount_detail::obj_retain(next);
+        T* const old = std::exchange(ptr_, next);
+        if (old) refcount_detail::obj_release(old);
         return *this;
     }
 
@@ -415,6 +411,11 @@ private:
         return ref_count_.fetch_sub(1, std::memory_order_acq_rel) == 1;
     }
 
+    void natpy_die_now() const noexcept {
+        if (natpy_finalizable_ && !natpy_finalize_at_zero()) return;
+        __natpy_ti__(NATPY_TI_OP_DESTROY);
+    }
+
 public:
     object() = default;
     // Not virtual: an object is destroyed as its complete class, by SGCL's allocation metadata or, under --no-gc,
@@ -463,10 +464,28 @@ public:
 #if defined(NATPY_RT_REFCOUNT_STATS)
         natpy_refcount_stats_releases().fetch_add(1, std::memory_order_relaxed);
 #endif
-        if (ref_count_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-            if (natpy_finalizable_ && !natpy_finalize_at_zero()) return;
-            __natpy_ti__(NATPY_TI_OP_DESTROY);
+        if (ref_count_.fetch_sub(1, std::memory_order_acq_rel) == 1) natpy_die();
+    }
+
+    // Finalizes and destroys the object. A chain of owners (a long linked list) dies kDeepestDeath objects at a time, so
+    // its length is not limited by the stack.
+    void natpy_die() const noexcept {
+        small_alloc::ThreadLists& thread = small_alloc::thread_lists;
+        if (thread.dying == small_alloc::kDeepestDeath) {
+            thread.dead = ::new (small_alloc::allocate(sizeof(small_alloc::DeadObject)))
+                small_alloc::DeadObject{this, thread.dead};
+            return;
         }
+        ++thread.dying;
+        natpy_die_now();
+        while (thread.dying == 1 && thread.dead != nullptr) {
+            small_alloc::DeadObject* const next = thread.dead;
+            thread.dead = next->next;
+            const object* const o = static_cast<const object*>(next->object);
+            small_alloc::deallocate(next, sizeof(small_alloc::DeadObject));
+            o->natpy_die_now();
+        }
+        --thread.dying;
     }
 
     // The topmost `__del__` class's once-only guard initializer (`bool natpy_del_done_ = this->natpy_arm_finalizer()`):

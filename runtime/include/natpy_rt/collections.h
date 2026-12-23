@@ -1627,6 +1627,19 @@ auto natpy_set_storage_end(Storage& storage) {
 #endif
 }
 
+// `clear()` of a container: under --no-gc the items leave it before they are released, since a `__del__` may read it.
+template <typename Storage>
+void natpy_clear(Storage& storage) noexcept {
+#if defined(NATPY_RT_NO_GC)
+    Storage removed;
+    removed.swap(storage);
+    removed.clear();
+    if (storage.empty()) storage.swap(removed);  // keeps the capacity
+#else
+    storage.clear();
+#endif
+}
+
 } // namespace rt
 } // namespace NatPy
 

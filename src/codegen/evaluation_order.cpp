@@ -149,19 +149,6 @@ bool positive_literal(const TypedNode& n) {
            ((v->is_int() && v->as_int() > 0) || (v->is_double() && v->as_double() > 0));
 }
 
-// `len(x)` of a builtin container or a str, which only reads its size.
-bool reads_length(const TypedNode& call) {
-    const AstNode* func = call.ast != nullptr ? call.ast->child("func") : nullptr;
-    if (func == nullptr || func->kind() != "Name" || func->string_field("id").value_or("") != "len" ||
-        call.annotations.callee_name_rebound || call.children.size() != 1 || !call.children[0].type.has_value()) {
-        return false;
-    }
-    const ResolvedType& t = *call.children[0].type;
-    static const std::set<std::string> kSized = {"list", "dict", "set", "frozenset", "str", "bytes", "bytearray",
-                                                 "_VarTuple"};
-    return !t.nullable && !t.is_generator && is_builtins_module(t.id.module) && kSized.count(t.id.name) != 0;
-}
-
 // Whether C++ evaluates the operands `slots` gives in their order by itself: an initializer list. A `std::tuple`'s
 // braces call a constructor, whose arguments MSVC evaluates right to left.
 bool cpp_sequences(const TypedNode& n) {
@@ -202,6 +189,18 @@ bool folds_comprehension(const TypedNode& call) {
 
 }  // namespace
 
+bool reads_length(const TypedNode& call) {
+    const AstNode* func = call.ast != nullptr ? call.ast->child("func") : nullptr;
+    if (func == nullptr || func->kind() != "Name" || func->string_field("id").value_or("") != "len" ||
+        call.annotations.callee_name_rebound || call.children.size() != 1 || !call.children[0].type.has_value()) {
+        return false;
+    }
+    const ResolvedType& t = *call.children[0].type;
+    static const std::set<std::string> kSized = {"list", "dict", "set", "frozenset", "str", "bytes", "bytearray",
+                                                 "_VarTuple"};
+    return !t.nullable && !t.is_generator && is_builtins_module(t.id.module) && kSized.count(t.id.name) != 0;
+}
+
 EvalEffect EvaluationOrder::effect(const TypedNode& n, const std::set<std::string>& rebound) const {
     const EvalFacts f = facts(n, rebound);
     return f.raises.empty() ? f.effect : EvalEffect::Effectful;
@@ -217,7 +216,9 @@ EvalFacts EvaluationOrder::facts(const TypedNode& n, const std::set<std::string>
     };
     auto any_user_operand = [&]() {
         for (const TypedNode& c : n.children) {
-            if (type_is_user_class(c.type) || (c.type.has_value() && c.type->is_type_param)) return true;
+            if (!c.type.has_value()) continue;
+            const bool object = c.type->id.module.empty() && c.type->id.name == "object";  // of whatever class
+            if (object || c.type->is_type_param || type_is_user_class(c.type)) return true;
         }
         return false;
     };

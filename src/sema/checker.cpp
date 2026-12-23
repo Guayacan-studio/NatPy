@@ -1517,7 +1517,9 @@ private:
         }
         TypeId id{ci.id.module, ci.name, {}};
         for (const ResolvedTypeParam& tp : ci.type_params) {
-            id.args.push_back(tp.bound.has_value() ? tp.bound->id : TypeId{"", "object", {}});
+            id.args.push_back(tp.bound.has_value()          ? tp.bound->id
+                              : !tp.constraints.empty() ? tp.constraints[0].id
+                                                        : TypeId{"", "object", {}});
         }
         return id;
     }
@@ -2068,6 +2070,18 @@ private:
             return is_var_tuple_type(t) ? type_from_id(t.id.args[0]) : std::nullopt;
         };
         const bool same_length = is_fixed_tuple_type(a) && is_fixed_tuple_type(b) && a.id.args.size() == b.id.args.size();
+        // `(1, None)` next to `(1, 2)`: slot by slot, a None only makes its slot nullable.
+        if (same_length && !a.is_generator && !b.is_generator) {
+            ResolvedType out = a;
+            for (size_t i = 0; i < a.id.args.size(); ++i) {
+                const bool none_a = is_none_type_id(a.id.args[i]);
+                const bool none_b = is_none_type_id(b.id.args[i]);
+                if (!none_a && !none_b && !(a.id.args[i] == b.id.args[i])) return join_types(a, b);
+                if (none_a) out.id.args[i] = b.id.args[i];
+                if (none_a != none_b) out.id.args[i].nullable = true;
+            }
+            return out;
+        }
         const std::optional<ResolvedType> of_a = items(a);
         const std::optional<ResolvedType> of_b = items(b);
         if (same_length || !of_a.has_value() || !of_b.has_value()) return join_types(a, b);
@@ -5657,28 +5671,12 @@ private:
             bool target_is_value = tci->category == TypeCategory::Value;
             if (is_value != target_is_value || is_prim) return false;
             if (class_derives_from(t.id, *tid)) return true;
-            // `target` could still be a subclass of the operand's own
-            // (base-typed) static type, in which case the *actual* runtime
-            // object might be that subclass -- undecided either way. Once
-            // that possibility is ruled out, an operand of some OTHER, unrelated
-            // static class can never be `target` at runtime when the two cannot
-            // meet in one class: two stateful reference classes (at most one
-            // stateful base, classes-inheritance.md §1a), a final one on either
-            // side, or value types (unions.md's per-expansion isinstance folding,
-            // e.g. `if isinstance(v, Cat): ...` in a `Cat | str` parameter's
-            // `str`-typed expansion, which folds whatever the classes). Elsewhere an
-            // interface or field-less mixin can be combined with any class by a
-            // subclass, so that stays undecided.
+            // Undecided while the object may be of a subclass that is a `target` too.
             if (class_derives_from(*tid, t.id)) return std::nullopt;
-            if (!is_value) {
-                ClassLookup lookup = [this](const TypeId& id) { return find_class_interface(id); };
-                const ClassInterface* oci = find_class_interface(t.id);
-                // A class with no interface here is a hand-written runtime class (`Exception`): stateful.
-                bool operand_stateful = oci == nullptr || class_is_stateful(*oci, lookup);
-                bool disjoint = in_overload_copy_ || (oci != nullptr && oci->is_final) || tci->is_final ||
-                                (operand_stateful && class_is_stateful(*tci, lookup));
-                if (!disjoint) return std::nullopt;
-            }
+            // The call chose between the members of a union: an object passed as one is not taken for another.
+            const bool other_member = std::find(overload_param_types_.begin(), overload_param_types_.end(), *tid) !=
+                                      overload_param_types_.end();
+            if (!is_value && !other_member && may_have_common_subclass(t.id, *tid)) return std::nullopt;
             return false;
         };
         if (target_ast.kind() != "Tuple") return one(target_ast);
@@ -5724,9 +5722,16 @@ private:
     // The module or class body the definitions being walked sit in, for own_overload_body_def.
     const std::vector<AstValue>* enclosing_body_stmts_ = nullptr;
 
-    // True while a body is checked as one copy of an overload set or a union expansion (unions.md): there an
-    // `isinstance` against a class unrelated to the copy's own parameter type is statically false.
-    bool in_overload_copy_ = false;
+    // The parameter types of the overload set (a union's expansion included, unions.md) one body is checked for.
+    std::vector<TypeId> overload_param_types_;
+
+    static std::vector<TypeId> overload_param_types(const ResolvedFunction& fn) {
+        std::vector<TypeId> out;
+        for (const ResolvedFunction& arm : fn.overloads) {
+            for (const ResolvedParam& p : arm.params) out.push_back(without_none(p.type).id);
+        }
+        return out;
+    }
 
     // An overloaded function's body is checked once per overload
     // (functions-and-calls.md §11), each time against that overload's own
@@ -5736,14 +5741,13 @@ private:
         auto it = own_.functions.find(name);
         const ResolvedFunction* rf = it != own_.functions.end() ? &it->second : nullptr;
         if (rf != nullptr && !rf->overloads.empty()) {
-            bool saved = in_overload_copy_;
-            in_overload_copy_ = true;
+            const std::vector<TypeId> outer = std::exchange(overload_param_types_, overload_param_types(*rf));
             for (size_t i = 0; i < rf->overloads.size(); ++i) {
                 const AstNode* own = own_overload_body_def(outline_.ast.list("body"), rf->overloads[i]);
                 walk_free_function_body(own != nullptr ? *own : arm_definition(func_def, rf->overloads[i], mod),
                                         &rf->overloads[i], overload_body_key(name, i), mod);
             }
-            in_overload_copy_ = saved;
+            overload_param_types_ = outer;
             return;
         }
         walk_free_function_body(func_def, rf, name, mod);
@@ -5754,6 +5758,7 @@ private:
     // `func_def` itself when the body has no such statement.
     const AstNode& arm_definition(const AstNode& func_def, const ResolvedFunction& arm, TypedModule& mod) {
         ArmRewrite rewrite;
+        collect_bound_names(func_def, rewrite.taken);
         for (const ResolvedParam& p : arm.params) {
             if (!p.type.nullable && !p.type.is_type_param) rewrite.params[p.name] = p.type.id;
         }
@@ -5769,6 +5774,7 @@ private:
     struct ArmRewrite {
         std::map<std::string, TypeId> params;         // the parameters still of their declared member
         std::map<std::string, std::string> renamed;   // a parameter to the local that replaced it
+        std::set<std::string> taken;                  // the names the function binds
         bool changed = false;
     };
 
@@ -5794,7 +5800,9 @@ private:
             if (rewrite.changed && rewrite.params.count(target) != 0) {
                 rename_reads(*copy->get_mutable("value"), rewrite.renamed);
                 rewrite.params.erase(target);
-                rewrite.renamed[target] = target + "_as_member";
+                std::string local = target + "_as_member";
+                while (!rewrite.taken.insert(local).second) local += "_";
+                rewrite.renamed[target] = local;
                 rename_reads(copy->get_mutable("targets")->as_list_mutable()[0], rewrite.renamed);
             } else {
                 AstValue whole(std::move(copy));
@@ -5804,6 +5812,18 @@ private:
             }
             out.push_back(AstValue(std::move(copy)));
         }
+    }
+
+    // Whether a class may derive from both reference classes: neither is final, and at most one is stateful
+    // (classes-inheritance.md §1a).
+    bool may_have_common_subclass(const TypeId& a, const TypeId& b) {
+        const ClassLookup lookup = [this](const TypeId& id) { return find_class_interface(id); };
+        // A class with no interface here is a hand-written runtime class (`Exception`): stateful.
+        auto stateful = [&](const ClassInterface* ci) { return ci == nullptr || class_is_stateful(*ci, lookup); };
+        auto closed = [](const ClassInterface* ci) { return ci != nullptr && (ci->is_final || ci->is_value_type); };
+        const ClassInterface* ca = find_class_interface(a);
+        const ClassInterface* cb = find_class_interface(b);
+        return (ca != nullptr || cb != nullptr) && !closed(ca) && !closed(cb) && !(stateful(ca) && stateful(cb));
     }
 
     // For `if isinstance(p, C):` (or `not isinstance`), `p` a parameter still of its declared member: `p`, and whether the
@@ -5840,7 +5860,12 @@ private:
             std::set<std::string> up;
             const bool is_int = param->second.module.empty() && param->second.name == "bool" && target->name == "int";
             if (is_int || class_derives_from(param->second, *target, down)) return std::make_pair(name, holds);
-            if (class_derives_from(*target, param->second, up)) return std::nullopt;  // only known when it runs
+            // Only known when it runs: an instance of a class derived from both, too.
+            const bool other_member = std::find(overload_param_types_.begin(), overload_param_types_.end(), *target) !=
+                                      overload_param_types_.end();
+            if (class_derives_from(*target, param->second, up) || (!other_member && may_have_common_subclass(param->second, *target))) {
+                return std::nullopt;
+            }
         }
         return std::make_pair(name, !holds);
     }
@@ -6333,8 +6358,7 @@ private:
         }
         std::string qname = cls_name + "." + method_name;
         if (rf != nullptr && !rf->overloads.empty()) {
-            bool saved = in_overload_copy_;
-            in_overload_copy_ = true;
+            const std::vector<TypeId> outer = std::exchange(overload_param_types_, overload_param_types(*rf));
             for (size_t i = 0; i < rf->overloads.size(); ++i) {
                 const AstNode* own = enclosing_body_stmts_ != nullptr
                                          ? own_overload_body_def(*enclosing_body_stmts_, rf->overloads[i])
@@ -6342,7 +6366,7 @@ private:
                 walk_method_body(own != nullptr ? *own : arm_definition(func_def, rf->overloads[i], mod), ci,
                                  &rf->overloads[i], overload_body_key(qname, i), mod);
             }
-            in_overload_copy_ = saved;
+            overload_param_types_ = outer;
             return;
         }
         walk_method_body(func_def, ci, rf, qname, mod);
@@ -9186,7 +9210,8 @@ private:
             auto fact = narrow_env_.find(key);
             const std::optional<ResolvedType> declared = lookup_local(key);
             if (fact == narrow_env_.end() || !declared.has_value() || !declared->nullable ||
-                !(without_none(*declared).id == fact->second.id) || may_bind_none(loop, key)) {
+                !(without_none(*declared).id == fact->second.id) ||
+                may_bind_none(loop, key, is_numeric_primitive(without_none(*declared)) || is_plain_str_type(without_none(*declared)))) {
                 continue;
             }
             kept.insert(*fact);
@@ -9194,18 +9219,21 @@ private:
         return overlay_facts(without_keys(std::move(narrow_env_), assigned), kept);
     }
 
-    // Whether something in `node` binds the local `name` to what may be None.
-    static bool may_bind_none(const AstNode& node, const std::string& name) {
+    static bool is_plain_str_type(const ResolvedType& t) { return t.id.module == "builtins" && t.id.name == "str"; }
+
+    // Whether something in `node` binds the local `name` to what may be None. An operator gives no None when its result is
+    // of a type whose operators are the language's own (`builtin`); a class's `__add__` may.
+    static bool may_bind_none(const AstNode& node, const std::string& name, bool builtin) {
         const std::string& k = node.kind();
         if (k == "Lambda" || k == "FunctionDef" || k == "AsyncFunctionDef") return false;
         auto is_name = [&](const AstNode* n) { return n != nullptr && n->kind() == "Name" && get_id(*n) == name; };
-        auto never_none = [](const AstNode* value) {
-            static const std::set<std::string> kNeverNone = {"BinOp", "Compare", "List", "Dict", "Set", "Tuple",
+        auto never_none = [&](const AstNode* value) {
+            static const std::set<std::string> kNeverNone = {"Compare", "List", "Dict", "Set", "Tuple",
                                                              "ListComp", "SetComp", "DictComp", "JoinedStr"};
-            return value != nullptr && (kNeverNone.count(value->kind()) != 0 ||
+            return value != nullptr && (kNeverNone.count(value->kind()) != 0 || (builtin && value->kind() == "BinOp") ||
                                         (value->kind() == "Constant" && !is_none_literal(*value)));
         };
-        if (k == "AugAssign" && is_name(node.child("target"))) return false;
+        if (k == "AugAssign" && is_name(node.child("target"))) return !builtin;
         if (k == "NamedExpr" && is_name(node.child("target")) && !never_none(node.child("value"))) return true;
         const std::vector<AstValue>& targets = node.list("targets");
         const bool simple = k == "Assign" && std::all_of(targets.begin(), targets.end(), [&](const AstValue& t) {
@@ -9221,10 +9249,10 @@ private:
         }
         for (const auto& [field, value] : node.fields()) {
             if (k == "NamedExpr" && field == "target") continue;
-            if (value.is_node() && may_bind_none(value.as_node(), name)) return true;
+            if (value.is_node() && may_bind_none(value.as_node(), name, builtin)) return true;
             if (!value.is_list()) continue;
             for (const AstValue& v : value.as_list()) {
-                if (v.is_node() && may_bind_none(v.as_node(), name)) return true;
+                if (v.is_node() && may_bind_none(v.as_node(), name, builtin)) return true;
             }
         }
         return false;
@@ -17135,9 +17163,14 @@ private:
     }
 
     // Whether reading `e` again gives the same value and does nothing else: a name, or a field of one.
-    static bool is_rereadable(const AstNode& e) {
-        if (e.kind() == "Attribute") return e.child("value") != nullptr && is_rereadable(*e.child("value"));
-        return e.kind() == "Name";
+    bool is_rereadable(const AstNode& e) {
+        if (e.kind() != "Attribute") return e.kind() == "Name";
+        if (e.child("value") == nullptr || !is_rereadable(*e.child("value"))) return false;
+        DiagnosticSink dropped;
+        std::swap(dropped, diagnostics_);
+        const TypedNode read = type_expr(e);
+        std::swap(dropped, diagnostics_);
+        return !read.annotations.callee.has_value();  // a property runs its getter each time
     }
 
     static std::unique_ptr<AstNode> copy_name_path(const AstNode& e) {
