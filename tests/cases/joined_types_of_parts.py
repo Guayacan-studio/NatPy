@@ -253,6 +253,58 @@ def test_displays_in_a_generic() -> None:
     assert list(v[0]) == [0, 1, 2] and list(v[1]) == [0, 1] and len(list(d["b"])) == 4
 
 
+def count_shapes(*xs: Shape | None, **named: Shape | None) -> int:
+    return len(xs) + len(named)
+
+
+def test_starred_and_collected_parts() -> None:
+    v = [("b", 2), *[("a", None)]]
+    assert str(v) == "[('b', 2), ('a', None)]"
+    assert str((1, *(None, 2))) == "(1, None, 2)" and str([*(1, None), "a"]) == "[1, None, 'a']"
+    assert [*[None], 1] == [None, 1] and [1] + [None] == [1, None]
+    assert str([("a", None)] + [("b", 1)]) == "[('a', None), ('b', 1)]"
+    assert (1, "a", None)[1:] == ("a", None) and (1, None) * 2 == (1, None, 1, None)
+    x: Shape | None = Circ()
+    assert count_shapes(x or None, Circ()) == 2 and count_shapes(a=None, b=Circ()) == 2
+
+
+def test_equality_with_none_items() -> None:
+    assert shaped()[1] is None and names() == ("a", None) and ("a", None) in [("b", 1), ("a", None)]
+    pair: tuple[str, int | None] = ("a", None)
+    assert pair in [("a", None)] and pair in (("a", None), ("b", 3)) and pair not in {("a", 1)}
+    assert [pair] == [("a", None)] and ("a", None) == pair and pair != ("a", 1) and {pair: 1}[("a", None)] == 1
+
+
+def nullable_pairs[T](a: T, b: T | None) -> list[tuple[T, T | None]]:
+    v = [(a, b), (a, None)]
+    v.append((a, None) if flag() else (a, b))
+    return v
+
+
+def one(i: int) -> str:
+    return "one"
+
+
+def pick(b: bool) -> Callable[[int], object]:
+    g: Callable[[int], int] = lambda i: i + 1
+    return one if b else g
+
+
+def make(b: bool) -> Callable[[int], object]:
+    return str if b else Box
+
+
+def test_functions_and_constructors() -> None:
+    assert nullable_pairs("x", None) == [("x", None)] * 3 and nullable_pairs(1, 2) == [(1, 2), (1, None), (1, None)]
+    fs = [lambda: (1, None), lambda: (2, None)]
+    assert fs[1]() == (2, None) and list(map(lambda s: (s, None), ["a"])) == [("a", None)]
+    assert pick(True)(1) == "one" and pick(False)(1) == 2
+    assert make(True)(3) == "3" and [b.v for b in map(Box, ["a", "b"])] == ["a", "b"]
+    f: Callable[[], Box[str | None]] = lambda: Box(None)
+    g: Callable[[int], Box[int]] = Box
+    assert f().v is None and g(4).v == 4
+
+
 def test_loops_that_reuse_a_name() -> None:
     seen: list[str] = []
     for i in range(2):
@@ -277,4 +329,7 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_type_arguments_from_none, test_type_arguments_from_none.__name__)
     registry.add_test_method(test_module_variables_are_slots, test_module_variables_are_slots.__name__)
     registry.add_test_method(test_displays_in_a_generic, test_displays_in_a_generic.__name__)
+    registry.add_test_method(test_starred_and_collected_parts, test_starred_and_collected_parts.__name__)
+    registry.add_test_method(test_equality_with_none_items, test_equality_with_none_items.__name__)
+    registry.add_test_method(test_functions_and_constructors, test_functions_and_constructors.__name__)
     registry.add_test_method(test_loops_that_reuse_a_name, test_loops_that_reuse_a_name.__name__)

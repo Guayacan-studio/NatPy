@@ -286,6 +286,10 @@ Compile-time errors rather than silent miscompiles:
 - A fixed tuple item whose arity doesn't match the target count (or is
   smaller than the non-starred targets, with a star).
 - More than one starred element at one level.
+- A `for` target that a parameter or an earlier binding of an enclosing block
+  already declared, whose type cannot hold the items (`def f(x: int): for x in
+  ["a"]: ...`). Loops that merely reuse a name (`for x in [1]: ...` then
+  `for x in ["a"]: ...`) each have a variable of their own.
 - An item that is neither a tuple nor a sequence (a `set`, a generator, a
   `str`), or one that may be `None` and isn't narrowed non-null: there is no
   index to read its slots back through.

@@ -4285,6 +4285,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                     Led yielded = led(node.children[0], Lifetime::Block,
                                       [&] { return emit_stored_value_expr(node.children[0]); });
                     const std::optional<ResolvedType>& slot = node.children[0].annotations.slot;
+                    yielded.text = generator_into_slot(yielded.text, node.children[0], slot);
                     if (yielded.text == "nullptr" && slot.has_value()) yielded.text = none_literal_for(*slot);
                     if (protected_yield_depth_ > 0) yielded.text = "NatPy::rt::natpy_protected_yield(" + yielded.text + ")";
                     write_led(out, indent, yielded.prelude,
@@ -11028,7 +11029,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // like emit_name's bare-class-name-as-value case:
         // `<mod>::Box<int>::s__class__()`.
         if (node.type.has_value() && node.type->id.module == "builtins" && node.type->id.name == "type" &&
-            node.type->id.args.size() == 1) {
+            node.type->id.args.size() == 1 && !node.children[0].type.has_value()) {
             const TypeId& cid = node.type->id.args[0];
             std::string mod = cid.module.empty() ? own_.dotted_name : cid.module;
             return module_namespace(mod) + "::" + cid.name + render_generic_args(cid, own_.dotted_name, &ctx_) +
@@ -11621,7 +11622,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             if (n == nullptr) return "{}";
             if (is_bare_self_or_cls_name(*n)) return render_raw_arg(*n);
             if (n->ast != nullptr && is_none_literal(*n->ast)) return elem_type + "{}";
-            return generator_into_slot(emit_expr(*n), *n, std::nullopt);
+            return upcast_into_marked_slot(generator_into_slot(emit_expr(*n), *n, std::nullopt), *n);
         };
         // A plain element's value is known at this call site, but a spread's
         // isn't -- its element *count* is only known at runtime (it's an
@@ -11707,7 +11708,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             std::string value_expr = "{}";
             if (it != by_ast.end()) {
                 value_expr = it->second->ast != nullptr && is_none_literal(*it->second->ast) ? val_type + "{}"
-                                                                                               : emit_expr(*it->second);
+                                                                                               : upcast_into_marked_slot(emit_expr(*it->second), *it->second);
             }
             elems += "{" + render_str_literal(kw_name) + ", " + value_expr + "}";
         }
@@ -16625,9 +16626,24 @@ private:
             const KnownIntScope parameters(known_ints_);
             if (!node.children.empty()) {
                 const TypedNode& result = node.children[0];
+                // A walrus binds a local of the lambda's own, whatever an enclosing name of the same spelling is.
+                std::ostringstream locals;
+                std::vector<const TypedNode*> parts{&result};
+                while (!parts.empty()) {
+                    const TypedNode& part = *parts.back();
+                    parts.pop_back();
+                    if (part.kind == TypedNodeKind::Lambda) continue;
+                    for (const TypedNode& c : part.children) parts.push_back(&c);
+                    const AstNode* target = part.kind == TypedNodeKind::NamedExpr ? part.ast->child("target") : nullptr;
+                    if (target == nullptr || !part.type.has_value()) continue;
+                    const std::string name = target->string_field("id").value_or("");
+                    walrus_assignment_names_.insert(name);
+                    declare_unassigned_local(locals, 1, name, cpp_storage_type(*part.type, own_.dotted_name, &ctx_));
+                }
                 const Led body = led(result, Lifetime::Block,
                                      [&] { return upcast_into_marked_slot(emit_stored_value_expr(result), result); });
                 std::ostringstream statements;
+                statements << locals.str();
                 write_prelude(statements, body.prelude, 1);
                 body_text = statements.str().empty() ? "return " + body.text + ";"
                                                      : "\n" + statements.str() + ind(1) + "return " + body.text + ";\n";

@@ -133,7 +133,8 @@ an empty or unknown shape joins to `object`. Each slot reaches the element
 type through `natpy_convert_elem` (`object.h`): boxed into `object`, upcast
 to a base class, never numerically converted. A `(...)` display with a `None`
 element (`for x in (1, None):`) joins its elements the same way, `int | None`
-there.
+there. Two tuples of one length join slot by slot ([collections.md §10](collections.md)):
+`("a", None) if c else ("b", 1)` is a `tuple[str, int | None]`.
 
 | Operation | Lowering (`natpy_rt/tuple.h`) | Type |
 |---|---|---|

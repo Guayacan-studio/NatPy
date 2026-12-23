@@ -369,12 +369,16 @@ template <typename T> using Nullable = typename nullable_of<T>::type;
 // `x is None` over any storage a type parameter can substitute to. The
 // non-nullable overload is what makes `T | None` and a non-nullable `T`
 // instantiation of the same template both compile; it folds to `false` at -O0.
+template <typename T>
+constexpr bool natpy_is_none(const T&) noexcept {
+    return requires { typename T::natpy_none_value; };  // `builtins._NoneType`, None as a type argument's value
+}
 template <typename U>
-constexpr bool natpy_is_none(const std::optional<U>& v) noexcept { return !v.has_value(); }
+constexpr bool natpy_is_none(const std::optional<U>& v) noexcept {
+    return !v.has_value() || natpy_is_none(*v);
+}
 template <typename U>
 bool natpy_is_none(const NullableRef<U>& v) noexcept { return v.is_none(); }
-template <typename T>
-constexpr bool natpy_is_none(const T&) noexcept { return false; }
 
 // Narrowing natpy_unwrap (nullability.md §4): the checker has already proven the
 // value non-null, so none of these overloads re-check. The non-nullable

@@ -887,10 +887,31 @@ never consults it (§4a).
 A `[...]`/`{...}`/`(...)`/`{k: v}` display builds a fresh container whose
 element type comes, in order of precedence, from its use site (an annotation,
 a parameter it is passed to — `[Circle(), *squares]` into a `list[Shape]`
-builds a `list<Ref<Shape>>` directly), else from its own elements: the first
-element with a type of its own, made nullable by any `None` element. An empty
-nested display takes the element type its siblings agree on (`[[1], []]` is a
-`list[list[int]]`).
+builds a `list<Ref<Shape>>` directly), else from its own elements, joined.
+
+**Joining the parts.** The elements of a display, the arms of a ternary, the
+operands of `or`/`and`, the element of a comprehension and the arguments that
+bind one type parameter join by one rule (`checker.cpp`'s `join_elements`,
+`merge_parts`):
+
+- A `None` makes the type of the others nullable, inside a tuple too: the
+  `None` item of a tuple display leaves its slot *open*, and the slot of
+  another part fills it in. `[("a", None), ("b", 1)]` is a
+  `list[tuple[str, int | None]]`.
+- An empty `[]`/`{}`/`set()` is open the same way and is built as the others:
+  `{"a": [1], "b": []}` is a `dict[str, list[int]]`.
+- Tuples of one length join slot by slot, tuples of different lengths as a
+  `tuple[T, ...]` ([tuple.md §6](tuple.md)); a `range` next to another sequence
+  is the `Sequence[int]` it converts into.
+- A container that is not itself a display keeps its type: `xs if c else [None]`
+  with an `xs: list[int]` does not make `xs` a `list[int | None]`.
+- Anything else joins as [tuple.md §4](tuple.md) says.
+
+What is still open when a value needs its type (`v = ("a", None)`) is
+`object | None` for a tuple's `None` slot and `_NoneType`
+([generics.md §7a](../01-type-system/generics.md)) for a container of nothing
+but `None`s. An empty display in the value of a new variable is an error at
+that display (`x = {"a": []}`, `x = [[] for _ in xs]`): annotate the variable.
 
 **Retargeting to a slot is one rule** (`checker.cpp`'s `display_mismatch` /
 `display_slot_mismatch`, applied by `retarget_container_literal`). Assignment,
