@@ -963,6 +963,7 @@ private:
     const void* of_;
     const NatpyReprGuard* outer_;
     bool inside_itself_ = false;
+    // natpy-state: one per image is enough, since an object's `__repr__` always runs in the image of its vtable.
     static inline thread_local const NatpyReprGuard* innermost_ = nullptr;
 };
 
