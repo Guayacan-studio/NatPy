@@ -308,44 +308,10 @@ std::string library_api_prologue(const std::string& library_name);
 std::string render_type_annotation(const natpy::frontend::AstNode* annotation, const AnnotationContext& ctx,
                                     bool as_param = false);
 
-// Returns the *inner* constructible type name for `annotation` -- the same
-// classification render_type_annotation uses, but with the Ref<...>/
-// NullableRef<...>/std::optional<...> wrapper stripped (a `X | None` union
-// is unwrapped to X first). Used at a construction site whose declared
-// target type is already known, e.g. `x: list[A | None] = list()` renders
-// the RHS as `natpy_make_ref<ListCollection<NullableRef<A>>>()` -- this is the
-// `ListCollection<NullableRef<A>>` part; `x: Point = Point(1, 2)` (a
-// `@value_type`) needs just `Point` (bare, no `Ref<...>` wrapper) to build
-// `Point(1, 2)` rather than `natpy_make_ref<Point>(...)`. Best-effort "object" for
-// an unresolvable shape.
-std::string cpp_constructible_type(const natpy::frontend::AstNode* annotation, const AnnotationContext& ctx);
-
 // True iff `annotation`'s top-level classification is a @value_type class or
-// primitive (i.e. cpp_constructible_type's result is constructed directly,
+// primitive (constructed directly,
 // `T(...)`, rather than through `natpy_make_ref<T>(...)`).
 bool is_value_type_annotation(const natpy::frontend::AstNode* annotation, const AnnotationContext& ctx);
-
-// For emit_source.cpp's list/dict/set-literal codegen (literal_element_type
-// and display_slot_types): resolves `annotation` through the FULL alias chain
-// -- own-module `type` alias chain-walking AND cross-module alias
-// substitution (type-aliases.md) -- and, if what it ultimately names is a
-// `base_name`-shaped container ("list"/"set"/"frozenset"/"dict") with
-// exactly `n_args` generic arguments, returns each argument's C++ storage
-// spelling in declaration order (1 element for list/set/frozenset, 2
-// [key, value] for dict). Returns nullopt when the alias-resolved annotation
-// isn't `base_name`-shaped with that many args (including when `annotation`
-// itself is null, or isn't an alias at all but also isn't already a direct
-// `base_name[...]` Subscript) -- callers keep their existing fallback
-// (first-element-type inference, then Ref<object>) unchanged in that case.
-// This is the one place literal-element-type inference needs to route
-// through alias resolution: unlike an ordinary field/param/return position,
-// a container *literal*'s expected annotation is looked at directly by
-// codegen (raw AST) rather than via an already-resolved ResolvedType, so it
-// otherwise never sees through a `type IntList = list[int]`-style alias.
-std::optional<std::vector<std::string>> resolve_aliased_container_args(const natpy::frontend::AstNode* annotation,
-                                                                          const std::string& base_name,
-                                                                          size_t n_args,
-                                                                          const AnnotationContext& ctx);
 
 // Looks up a class's ClassInterface anywhere in the build: `ctx.own_interface`
 // if `id.module` names the emitting module, else `ctx.all_interfaces`.

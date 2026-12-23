@@ -5865,8 +5865,7 @@ private:
         return nullptr;
     }
 
-    void check_default_value(const AstNode& expr, const ResolvedType& target, const AstNode* annotation,
-                             const SourceSpan& span, TypedModule& mod) {
+    void check_default_value(const AstNode& expr, const ResolvedType& target, const SourceSpan& span, TypedModule& mod) {
         if (is_none_literal(expr) || mod.default_values.count(&expr) != 0) return;
         if (const AstNode* walrus = find_walrus(expr)) {
             diagnostics_.emplace_back(Severity::Error, Stage::Check,
@@ -5880,7 +5879,7 @@ private:
         check_assignment_compatibility(target, false, span, value.type);
         maybe_mark_box(value, target);
         retarget_value_to_target(value, target);
-        mod.default_values.emplace(&expr, TypedDefault{std::move(value), annotation});
+        mod.default_values.emplace(&expr, TypedDefault{std::move(value)});
     }
 
     void check_parameter_defaults(const ResolvedFunction& fn, TypedModule& mod) {
@@ -5890,7 +5889,7 @@ private:
             add_type_param_info(fn.type_params);
         }
         for (const ResolvedParam& p : fn.params) {
-            if (p.default_expr != nullptr) check_default_value(*p.default_expr, p.type, p.annotation, p.span, mod);
+            if (p.default_expr != nullptr) check_default_value(*p.default_expr, p.type, p.span, mod);
         }
         if (owns_active_type_params) {
             resolver_.clear_active_type_params();
@@ -5922,26 +5921,26 @@ private:
             // A class-body value is typed like a default: CPython evaluates it once, when the class body runs, and
             // every instance starts from it (ResolvedField::default_cell).
             for (const ResolvedField& cv : ci.class_vars) {
-                if (cv.default_expr != nullptr) check_default_value(*cv.default_expr, cv.type, cv.annotation, cv.span, mod);
+                if (cv.default_expr != nullptr) check_default_value(*cv.default_expr, cv.type, cv.span, mod);
             }
             if (!ci.dataclass.present && !ci.is_protocol && ci.enum_kind == EnumKind::None) {
                 for (const ResolvedField& f : ci.fields) {
                     if (f.default_expr != nullptr) {
-                        check_default_value(*f.default_expr, f.type, f.annotation, f.span, mod);
+                        check_default_value(*f.default_expr, f.type, f.span, mod);
                     }
                 }
             }
             if (ci.dataclass.present) {
                 for (const ResolvedField& f : ci.fields) {
                     if (f.default_expr != nullptr) {
-                        check_default_value(*f.default_expr, f.type, f.annotation, f.span, mod);
+                        check_default_value(*f.default_expr, f.type, f.span, mod);
                     }
                     const AstNode* factory_body =
                         f.default_factory != nullptr && f.default_factory->kind() == "Lambda"
                             ? f.default_factory->child("body")
                             : nullptr;
                     if (factory_body != nullptr) {
-                        check_default_value(*factory_body, f.type, f.annotation, f.span, mod);
+                        check_default_value(*factory_body, f.type, f.span, mod);
                     }
                 }
             }

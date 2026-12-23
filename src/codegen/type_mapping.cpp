@@ -1982,13 +1982,6 @@ std::optional<BareType> cross_module_alias_bare(const AstNode* annotation, const
 }
 }  // namespace
 
-std::string cpp_constructible_type(const AstNode* annotation, const AnnotationContext& ctx) {
-    if (std::optional<BareType> cross = cross_module_alias_bare(annotation, ctx)) return cross->inner;
-    const AstNode* effective = unwrap_none_union(annotation, ctx);
-    if (effective == nullptr) return "NatPy::rt::object";
-    return bare_type_of(*effective, ctx).inner;
-}
-
 bool is_value_type_annotation(const AstNode* annotation, const AnnotationContext& ctx) {
     if (std::optional<BareType> cross = cross_module_alias_bare(annotation, ctx)) return cross->is_value;
     const AstNode* effective = unwrap_none_union(annotation, ctx);
@@ -2078,57 +2071,6 @@ bool is_builtin_iterator_type(const TypeId& id, const AnnotationContext& ctx) {
 // See type_mapping.h's doc comment.
 bool is_builtin_list_type(const TypeId& id) {
     return (id.module.empty() || id.module == "builtins" || id.module == "natpy_stdlib.builtins") && id.name == "list";
-}
-
-std::optional<std::vector<std::string>> resolve_aliased_container_args(const AstNode* annotation,
-                                                                          const std::string& base_name,
-                                                                          size_t n_args,
-                                                                          const AnnotationContext& ctx) {
-    if (annotation == nullptr) return std::nullopt;
-    // Cross-module alias (`from m import IntList` where `type IntList =
-    // list[int]` is defined in `m`): resolve_cross_module_alias_ast already
-    // gives back the fully-resolved ResolvedType (TypeAlias resolution
-    // happened back in S5's ResolvedInterface construction), so the element
-    // types are right there in TypeId::args -- no AST node to walk.
-    if (std::optional<ResolvedType> cross = resolve_cross_module_alias_ast(annotation, ctx)) {
-        bool name_matches = cross->id.name == base_name || (base_name == "set" && cross->id.name == "frozenset") ||
-                             (base_name == "list" && (cross->id.name == "Sequence" || cross->id.name == "_Sequence"));
-        if (!name_matches || cross->id.args.size() != n_args) return std::nullopt;
-        std::string current_module = ctx.own_interface != nullptr ? ctx.own_interface->dotted_name : "";
-        std::vector<std::string> out;
-        for (const TypeId& arg : cross->id.args) out.push_back(cpp_storage_type(nested_resolved_type(arg, &ctx), current_module, &ctx));
-        return out;
-    }
-    // Own-module `type` alias (possibly a chain of aliases): resolve_alias_ast
-    // substitutes straight through to the underlying annotation AST (a
-    // `list[int]`-shaped Subscript, if that's what the chain bottoms out at).
-    const AstNode* resolved = resolve_alias_ast(annotation, ctx);
-    if (resolved == nullptr || resolved->kind() != "Subscript") return std::nullopt;
-    const AstNode* base = resolved->child("value");
-    std::string bn = base != nullptr && base->kind() == "Name" ? get_id(*base) : "";
-    // A `list` literal also satisfies a `Sequence[T]`-annotated target (the abstract
-    // read-only view `builtins.py`'s `class list[T](_Sequence[T])` implements): a
-    // return/assignment annotated `Sequence[Base]` still builds a concrete `list`
-    // (upcast at the use site), so its element type is inferable from `Sequence[T]`'s
-    // own subscript exactly like a `list[T]` annotation's -- same reasoning as
-    // checker.cpp's retarget_empty_container_literal sequence_compatible case.
-    bool sequence_compatible = base_name == "list" && (bn == "Sequence" || bn == "_Sequence");
-    if (bn != base_name && !(base_name == "set" && bn == "frozenset") && !sequence_compatible) return std::nullopt;
-    const AstNode* slice = resolved->child("slice");
-    if (slice == nullptr) return std::nullopt;
-    std::vector<std::string> out;
-    if (n_args == 1) {
-        out.push_back(render_type_annotation(slice, ctx, false));
-        return out;
-    }
-    if (slice->kind() != "Tuple") return std::nullopt;
-    const std::vector<AstValue>& elts = slice->list("elts");
-    if (elts.size() != n_args) return std::nullopt;
-    for (const AstValue& v : elts) {
-        if (!v.is_node()) return std::nullopt;
-        out.push_back(render_type_annotation(&v.as_node(), ctx, false));
-    }
-    return out;
 }
 
 namespace {

@@ -1079,10 +1079,9 @@ struct TypedFunctionBody {
     std::set<std::string> native_mutable_params;
 };
 
-// One default value's typed tree, with the annotation AST of the slot it was typed against.
+// One default value's typed tree, converted for the slot it was typed against.
 struct TypedDefault {
     TypedNode value;
-    const natpy::frontend::AstNode* annotation = nullptr;
 };
 
 // The per-module artifact S5 produces (pipeline.md's "Typed Module IR").
