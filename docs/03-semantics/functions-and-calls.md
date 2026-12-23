@@ -484,7 +484,9 @@ each share their own default where CPython shares one object across every type
 argument. Because that sentinel is `nullptr`, such a default on a parameter
 that also accepts `None` (`into: list[T] | None = []`) would swallow an
 explicit `None`, and is rejected (`default it to None and build the object in
-the body`).
+the body`). An empty tuple default of such a type (`xs: Iterable[T] = ()`) is hoisted too, so a call that skips it to
+pass a later argument passes the sentinel; where the parameter also accepts `None` it stays an inline C++ default, and
+such a call is rejected (`pass the argument explicitly`).
 
 A class-body value (`x: T = value` in a class body) is evaluated the same way,
 once, where the class body states it -- see

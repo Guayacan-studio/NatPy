@@ -81,6 +81,19 @@ bool default_builds_fresh_object(const AstNode* d) {
     return false;
 }
 
+static bool mentions_type_param(const TypeId& id) {
+    if (id.is_type_param) return true;
+    return std::any_of(id.args.begin(), id.args.end(), [](const TypeId& a) { return mentions_type_param(a); });
+}
+
+// Whether `p` takes `nullptr` for its default, which the body's prologue replaces (functions-and-calls.md §6). An empty
+// tuple is made anew without anyone noticing, but one of a type parameter's items has no spelling at the call.
+bool hoists_default(const ResolvedParam& p) {
+    if (!p.has_default || p.default_expr == nullptr || p.type.category == TypeCategory::Value) return false;
+    return default_builds_fresh_object(p.default_expr) ||
+           (p.default_expr->kind() == "Tuple" && !p.type.nullable && mentions_type_param(p.type.id));
+}
+
 // Mirrors checker.cpp's own `class_type_id_by_name` (own-module class wins,
 // else a from-import alias's (module, name) pair) -- needed here too since
 // `*args: T` synthesizes a `list[T]` ResolvedType by hand (below) rather
@@ -1084,8 +1097,7 @@ std::optional<ResolvedFunction> resolve_overload(const FunctionSig& impl_sig, co
             p.is_reassigned_in_body = ip.is_reassigned_in_body;
             p.is_mutated_in_body = ip.is_mutated_in_body;
         }
-        p.should_hoist_default =
-            p.has_default && default_builds_fresh_object(p.default_expr) && p.type.category != TypeCategory::Value;
+        p.should_hoist_default = hoists_default(p);
     }
     ov.name = impl.name;
     ov.is_overload = true;
@@ -1366,8 +1378,7 @@ ResolvedFunction resolve_function(const FunctionSig& fn, bool is_method, TypeRes
             // Value-category default (a primitive or an always-frozen
             // `@value_type` dataclass) keep ordinary per-call-site
             // re-evaluation, since their identity is never observable.
-            rp.should_hoist_default = rp.has_default && default_builds_fresh_object(rp.default_expr) &&
-                                      rp.type.category != TypeCategory::Value;
+            rp.should_hoist_default = hoists_default(rp);
         }
         rf.params.push_back(std::move(rp));
     }
@@ -1687,10 +1698,6 @@ bool class_constant_initializer_is_pure(const AstNode& expr) {
 // ClassInterface::class_constants for the full contract. `ci` must already
 // carry its dataclass/enum flags (resolve_class sets both before the field
 // loop runs).
-static bool mentions_type_param(const TypeId& id) {
-    if (id.is_type_param) return true;
-    return std::any_of(id.args.begin(), id.args.end(), [](const TypeId& a) { return mentions_type_param(a); });
-}
 
 // `ClassVar[T]` / `typing.ClassVar[T]` as a class-body annotation: nullopt when the annotation is something else,
 // nullptr for a bare `ClassVar`, otherwise `T`.

@@ -6356,6 +6356,13 @@ private:
         bool has_cell = false;
     };
     std::vector<ExplicitDefaultFill> explicit_default_fills_;
+    // The `()` defaults of `Iterable[T] | None` parameters of this module: the call cannot spell them, and `nullptr`,
+    // which stands for any other default of a type parameter's items, is the None the parameter also takes.
+    std::set<const AstNode*> unspellable_defaults_;
+
+    bool is_unspellable_default(const AstNode& d, const ResolvedType& slot) {
+        return d.kind() == "Tuple" && slot.nullable && slot.category != TypeCategory::Value && contains_type_param(slot.id);
+    }
 
     static bool is_numeric_constant_node(const AstNode& n) {
         if (n.kind() != "Constant") return false;
@@ -6459,6 +6466,14 @@ private:
                     fill.span);
                 continue;
             }
+            if (unspellable_defaults_.count(p.expr) != 0 || is_unspellable_default(*p.expr, p.type)) {
+                diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                          "unsupported default value expression: parameter '" + p.name +
+                                              "' accepts None and the type of its default depends on a type parameter, so "
+                                              "it cannot be filled in at this call -- pass the argument explicitly",
+                                          fill.span);
+                continue;
+            }
             if (is_none_literal(*p.expr) || mod.default_values.count(p.expr) != 0) continue;
             if (default_renders_from_syntax(p)) continue;
             diagnostics_.emplace_back(
@@ -6489,6 +6504,7 @@ private:
 
     void check_default_value(const AstNode& expr, const ResolvedType& target, const SourceSpan& span, TypedModule& mod) {
         if (is_none_literal(expr) || mod.default_values.count(&expr) != 0) return;
+        if (is_unspellable_default(expr, target)) unspellable_defaults_.insert(&expr);
         if (const AstNode* walrus = find_walrus(expr)) {
             diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                       "unsupported default value expression: an assignment expression (':=') has "

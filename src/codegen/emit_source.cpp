@@ -12429,6 +12429,8 @@ private:
                 } else if (node.annotations.constructs_class && def != nullptr && is_none_literal(*def) &&
                            omitted->type.nullable) {
                     args += "NatPy::rt::natpy_none";
+                } else if (node.annotations.constructs_class && omitted != nullptr && omitted->should_hoist_default) {
+                    args += "nullptr";
                 } else {
                     args += "{}";
                 }
@@ -12622,7 +12624,7 @@ private:
             if (params != nullptr && i < params->size() && arg_node.type.has_value()) {
                 const ResolvedType effective_arg_type = *type_after_tuple_step(arg_node);
                 arg_text = upcast_into_marked_slot(arg_text, arg_node);
-                if (needs_spelled_upcast(node, (*params)[i].type)) {
+                if (needs_spelled_upcast(node, (*params)[i])) {
                     arg_text = maybe_upcast_arg(arg_text, effective_arg_type, (*params)[i].type,
                                                  already_at_slot_type(arg_node));
                 }
@@ -12712,8 +12714,8 @@ private:
 
     // Whether an argument of a subclass has to be spelled as `slot`'s class: where C++ deduces a type argument from it,
     // picks an overload by it, or would need a second conversion to make it nullable. Elsewhere the handle converts itself.
-    static bool needs_spelled_upcast(const TypedNode& call, const ResolvedType& slot) {
-        return slot.nullable || cpp_deduces_from(call, slot);
+    static bool needs_spelled_upcast(const TypedNode& call, const ResolvedParam& slot) {
+        return slot.type.nullable || slot.should_hoist_default || cpp_deduces_from(call, slot.type);
     }
 
     // Whether the C++ type of `call`'s argument for `slot` decides what is called.
