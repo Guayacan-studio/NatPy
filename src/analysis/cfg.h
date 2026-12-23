@@ -76,6 +76,7 @@ struct Event {
     // iterable's element, ...) -- null when not applicable. For a Read: null.
     const natpy::frontend::AstNode* def_value = nullptr;
     ReadRole role = ReadRole::Plain;  // Read only
+    const natpy::frontend::AstNode* statement = nullptr;  // Read only: the statement being evaluated
 };
 
 struct BasicBlock {

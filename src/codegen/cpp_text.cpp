@@ -105,6 +105,10 @@ std::optional<Precedence> loosest_operator(std::string_view code) {
     size_t angles = 0;  // of template argument lists: a `<` right after a name
     for (size_t i = 0; i < code.size(); ++i) {
         const char c = code[i];
+        if (c == '"') {  // a blanked literal
+            i = std::min(code.find('"', i + 1), code.size() - 1);
+            continue;
+        }
         if (c == '(' || c == '[' || c == '{') ++depth;
         if (c == ')' || c == ']' || c == '}') --depth;
         if (depth != 0) continue;

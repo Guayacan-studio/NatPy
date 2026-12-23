@@ -110,6 +110,7 @@ void test_redundant_parens() {
     dropped("g((m::text(lines)).get())", "g(m::text(lines).get())");
     dropped("while (!(ok(x)) || (a && b))", "while (!ok(x) || (a && b))");
     dropped("int64_t n = ((a + b));", "int64_t n = a + b;");
+    dropped("this->s = (t + \"x, y\"_s);", "this->s = t + \"x, y\"_s;");
     for (const char* kept : {
              "f((a, b))", "(void)(x);", "((void)(f(x)), 3)", "x = (a + b) * c;", "if (!(a == b))", "T v((U(y)));",
              "auto s = \"( (a) )\"; // (a) (b)", "return (a = b);", "x = (a & b) == c;", "a && (b || c)", "a || (b && c)",

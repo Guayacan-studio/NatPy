@@ -1777,13 +1777,27 @@ std::vector<ResolvedParam> dataclass_ctor_params(const std::vector<ResolvedField
 
 // The body of a synthesized `__init__` that runs on the built object: what each field starts as -- its parameter, or
 // an `init=False` field's default; one without a default is `__post_init__`'s to assign -- then `__post_init__`.
+// The constructor parameter of field `f`, read once: a handle passed by value is given to the field.
+std::string ctor_param_read(const ResolvedField& f) {
+    const std::string name = cpp_safe_identifier(f.name);
+    const natpy::sema::ParamPassing passing = f.type.passing();
+    const bool handle = !f.type.is_type_param && (passing == natpy::sema::ParamPassing::Ref || passing == natpy::sema::ParamPassing::NullableRef);
+    return handle ? "std::move(" + name + ")" : name;
+}
+
+// The same for the argument a base's constructor takes; a field `ci` declares again is read once more for itself.
+std::string base_ctor_arg(const ResolvedField& f, const ClassInterface& ci) {
+    const bool again = std::any_of(ci.fields.begin(), ci.fields.end(), [&](const ResolvedField& own) { return own.name == f.name; });
+    return again ? cpp_safe_identifier(f.name) : ctor_param_read(f);
+}
+
 void emit_dataclass_init_stores(std::ostringstream& out, const std::vector<ResolvedField>& fields,
                                 const ClassInterface& ci, const AnnotationContext& ctx) {
     for (const ResolvedField& f : fields) {
         if (!f.init && !f.has_default) continue;
         const std::string name = cpp_safe_identifier(f.name);
         out << "        this->" << name << " = "
-            << (f.init ? name : ci.name + "::" + dataclass_default_helper_name(f.name) + "()") << ";\n";
+            << (f.init ? ctor_param_read(f) : ci.name + "::" + dataclass_default_helper_name(f.name) + "()") << ";\n";
     }
     if (natpy::sema::dataclass_post_init(ci, [&](const TypeId& id) { return find_class_interface(id, ctx); }) != nullptr) {
         out << "        this->__post_init__();\n";
@@ -2537,7 +2551,7 @@ void emit_value_struct(std::ostringstream& out, const ClassInterface& ci, const 
         }
         for (const ResolvedField& f : ci.fields) {
             if (base_holds_field(ci, f.name, ctx)) continue;
-            init_parts.push_back(cpp_safe_identifier(f.name) + "(" + cpp_safe_identifier(f.name) + ")");
+            init_parts.push_back(cpp_safe_identifier(f.name) + "(" + ctor_param_read(f) + ")");
         }
         if (!init_parts.empty()) {
             out << " : ";
@@ -3432,7 +3446,7 @@ std::vector<std::string> dataclass_ancestor_inits(const ClassInterface& ci, cons
     if (takes_fields) {
         std::string args;
         for (const ResolvedField& f : collect_value_type_fields(*bci, ctx)) {
-            args += (args.empty() ? "" : ", ") + cpp_safe_identifier(f.name);
+            args += (args.empty() ? "" : ", ") + base_ctor_arg(f, ci);
         }
         inits.push_back(base_class_cpp_name(edge, current_module, ctx) + "(" + args + ")");
     }
@@ -3755,7 +3769,7 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
             for (const ResolvedField& f : ci.fields) {
                 std::string fn = cpp_safe_identifier(f.name);
                 if (!base_holds_field(ci, f.name, ctx)) {
-                    init_parts.push_back(fn + "(" + fn + ")");
+                    init_parts.push_back(fn + "(" + ctor_param_read(f) + ")");
                 } else if (!base_takes_fields) {
                     restarted += "this->" + fn + " = " + fn + "; ";
                 }
@@ -3778,15 +3792,14 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
              inherited_dataclass_ctor_owner(*direct_base, ctx) != nullptr)) {
             std::string base_args;
             for (const ResolvedField& f : collect_value_type_fields(*direct_base, ctx)) {
-                base_args += (base_args.empty() ? "" : ", ") + cpp_safe_identifier(f.name);
+                base_args += (base_args.empty() ? "" : ", ") + base_ctor_arg(f, ci);
             }
             out << "        " << base_class_cpp_name(ci.bases[0], current_module, ctx) << "::__init__(" << base_args
                 << ");\n";
         }
         for (const ResolvedField& f : ci.fields) {
             if (only_method) break;
-            std::string fn = cpp_safe_identifier(f.name);
-            out << "        this->" << fn << " = " << fn << ";\n";
+            out << "        this->" << cpp_safe_identifier(f.name) << " = " << ctor_param_read(f) << ";\n";
         }
         out << "    }\n";
     } else if (const ClassInterface* dataclass_owner = inherited_dataclass_ctor_owner(ci, ctx);

@@ -124,7 +124,7 @@ const ResolvedFunction* find_resolved_function(const ResolvedInterface& iface, c
 
 bool is_move_sink(ReadRole role) {
     return role == ReadRole::AssignRHS || role == ReadRole::ReturnValue || role == ReadRole::CallArg ||
-           role == ReadRole::ContainerElement;
+           role == ReadRole::ContainerElement || role == ReadRole::StoreRHS;
 }
 
 // A reference type codegen can spell as a plain `T*` -- a concrete
@@ -160,12 +160,20 @@ int insert_moves(const FunctionCfg& cfg, const SsaResult& ssa, const LivenessRes
                  const std::map<std::string, ResolvedInterface>& interfaces,
                  std::unordered_set<std::string>& moved_vars) {
     int marked = 0;
+    // C++ may still be reading what the statement read before by reference, or not have read it yet (`f(p.name, p)`,
+    // `print(p, [p])`): only a statement's one read of a name may move it.
+    std::map<std::pair<const AstNode*, std::string>, int> reads;
+    for (const BasicBlock& b : cfg.blocks) {
+        for (const Event& e : b.events) {
+            if (e.kind == Event::Kind::Read) ++reads[{e.statement, e.var}];
+        }
+    }
     for (const BasicBlock& b : cfg.blocks) {
         for (const Event& e : b.events) {
             if (e.kind != Event::Kind::Read || !live.is_true_last_use(&e)) {
                 continue;
             }
-            if (!is_move_sink(e.role)) {
+            if (!is_move_sink(e.role) || reads[{e.statement, e.var}] != 1) {
                 continue;
             }
             // A reference *parameter* passed as a call argument is left for

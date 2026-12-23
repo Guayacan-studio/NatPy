@@ -1,5 +1,6 @@
 #include "cfg.h"
 
+#include <cctype>
 #include <algorithm>
 #include <cstdint>
 #include <functional>
@@ -682,8 +683,10 @@ private:
         e.site = name;
         e.var = id;
         e.role = role;
+        e.statement = statement_;
         cfg_.blocks[b].events.push_back(std::move(e));
     }
+    const AstNode* statement_ = nullptr;
 
     // S5.7's verdict on this node's own operation (noexcept-inference.md §6) when it classified it, the
     // coarse kind rule otherwise.
@@ -694,6 +697,28 @@ private:
             return *it->second->annotations.may_throw;
         }
         return fallback;
+    }
+
+    // `__emit_cpp__("...")`: its C++ reads the names it mentions, after anything written above it. False for another call.
+    bool reads_in_glue(uint32_t b, const AstNode& call) {
+        const AstNode* func = call.child("func");
+        if (func != nullptr && func->kind() == "Subscript") func = func->child("value");
+        if (func == nullptr || name_id(*func) != "__emit_cpp__") return false;
+        if (node_may_throw(call)) wire_exception_edges(b);
+        for (const AstValue& a : call.list("args")) {
+            const AstValue* text = a.is_node() ? a.as_node().get("value") : nullptr;
+            if (text == nullptr || !text->is_string()) continue;
+            const std::string& code = text->as_string();
+            auto is_name_char = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_'; };
+            for (size_t i = 0; i < code.size();) {
+                size_t end = i;
+                while (end < code.size() && is_name_char(code[end])) ++end;
+                const std::string name = code.substr(i, end - i);
+                if (!name.empty() && is_ref_name(name)) emit_read(b, &call, name, ReadRole::Plain);
+                i = std::max(end, i + 1);
+            }
+        }
+        return true;
     }
 
     // Emit Read events for every reference-typed Name in `expr` (evaluation
@@ -752,6 +777,7 @@ private:
             }
             return;
         }
+        if (k == "Call" && reads_in_glue(b, *expr)) return;
         if (k == "Call") {
             // `functools.partial(...)` lowered to a closure: the target's receiver and the bound values are
             // captured by value and the closure outlives this expression, so they escape like any capture.
@@ -1059,6 +1085,7 @@ private:
     }
 
     uint32_t build_raw_stmt(uint32_t cur, const AstNode& s) {
+        statement_ = &s;
         const std::string& k = s.kind();
 
         if (k == "FunctionDef" || k == "AsyncFunctionDef" || k == "ClassDef") {

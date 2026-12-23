@@ -662,6 +662,7 @@ private:
         Eff e;
         const natpy::ir::TypedAnnotations& a = n.annotations;
         std::string fname = func_name(n);
+        if (dict_read_call(n, e)) return e;
         // The temporary result is released at the end of the statement. A generator made by an exact call runs
         // nothing but its own body when dropped (its `finally` blocks), which the call's dependency covers.
         if (&n != raised_ && !(n.type.has_value() && n.type->is_generator && a.callee.has_value() && a.callee->exact &&
@@ -856,12 +857,27 @@ private:
     }
     // `m[k]` (a load) of an exact `dict` or `OrderedDict` (not a `defaultdict`, whose miss calls its factory).
     bool mapping_read(const TypedNode& n) const {
-        if (n.children.size() < 2 || !n.children[0].type.has_value() || ctx_of(n) != "Load") return false;
-        const ResolvedType& b = *n.children[0].type;
+        return n.children.size() >= 2 && ctx_of(n) == "Load" && exact_dict(n.children[0].type);
+    }
+    static bool exact_dict(const std::optional<ResolvedType>& t) {
+        if (!t.has_value()) return false;
+        const ResolvedType& b = *t;
         if (b.is_type_param || b.is_native_cpp || b.nullable || b.id.args.size() != 2) return false;
         const bool dict = is_builtin_named(b.id, "dict") ||
                           (b.id.name == "OrderedDict" && (b.id.module == "collections" || is_builtin_named(b.id, "OrderedDict")));
         return dict;
+    }
+    // A method of an exact `dict` that only reads it: `get` hashes and compares the key and gives a copy of a value the
+    // dict holds, or the default; `keys()` & co. give an iterator that has read nothing yet.
+    bool dict_read_call(const TypedNode& call, Eff& e) {
+        if (!call.annotations.callee.has_value() || call.children.empty() || !exact_dict(call.children[0].type)) return false;
+        const std::string& key = call.annotations.callee->key;
+        if (key == "builtins::dict.keys" || key == "builtins::dict.values" || key == "builtins::dict.items") return true;
+        if (key != "builtins::dict._natpy_get" && key != "builtins::dict._natpy_get_or") return false;
+        std::set<std::string> seen;
+        type_effect(call.children[0].type->id.args[0], Reach::Dunders, e, seen);
+        for (size_t i = 1; i < call.children.size(); ++i) release_of(call.children[i].type, e);
+        return true;
     }
     // `x[k] = v` of a bytearray or the stdlib's array at an int index: one number replaces another.
     bool number_store(const TypedNode& target) const {
@@ -1200,7 +1216,16 @@ private:
                 callee_into(*a.callee, a.selected_overload, Mode::Full, own, &n);
             } else {
                 // `==`, `in`, ordering of anything but numbers and strings may dispatch to a dunder.
+                const std::vector<natpy::frontend::AstValue>* ops = n.ast != nullptr ? &n.ast->list("ops") : nullptr;
+                const bool lookup = ops != nullptr && ops->size() == 1 && (*ops)[0].is_node() &&
+                                    ((*ops)[0].as_node().kind() == "In" || (*ops)[0].as_node().kind() == "NotIn") &&
+                                    n.children.size() == 2 && exact_dict(n.children[1].type);
+                if (lookup) {  // compares keys, never a value
+                    std::set<std::string> seen;
+                    type_effect(n.children[1].type->id.args[0], Reach::Dunders, own, seen);
+                }
                 for (const TypedNode& c : n.children) {
+                    if (lookup && &c == &n.children[1]) continue;
                     if (c.type.has_value() && !c.type->is_native_cpp && !is_inert_builtin(c.type->id)) {
                         callbacks_of_node(c, own);
                     }
