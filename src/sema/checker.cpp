@@ -10473,13 +10473,31 @@ private:
     // The element type of iterating `iter_node` when it is a `(...)` display whose tuple type
     // has no slot types of its own -- a `None` element (`(1, None)`) leaves it without one --
     // joined from the elements themselves (`int | None` there). nullopt for anything else.
+    static bool is_empty_display(const TypedNode& n) {
+        return n.children.empty() &&
+               (n.kind == TypedNodeKind::ListExpr || n.kind == TypedNodeKind::SetExpr || n.kind == TypedNodeKind::DictExpr);
+    }
+    // `([], [3])`: the empty displays among the items of `iter_node`, built as the `elem` the others are.
+    void settle_empty_items(TypedNode& iter_node, const ResolvedType& elem) {
+        std::vector<TypeId>& slots = iter_node.type->id.args;
+        for (size_t i = 0; i < iter_node.children.size(); ++i) {
+            if (!is_empty_display(iter_node.children[i])) continue;
+            retarget_value_to_target(iter_node.children[i], elem);
+            if (slots.size() == iter_node.children.size()) slots[i] = iter_node.children[i].type->id;
+        }
+    }
     std::optional<ResolvedType> tuple_display_element_type(const TypedNode& iter_node) {
         if (iter_node.kind != TypedNodeKind::TupleExpr || !iter_node.type.has_value() || iter_node.children.empty()) return std::nullopt;
         const std::vector<TypeId>& slots = iter_node.type->id.args;
-        if (!slots.empty() && std::none_of(slots.begin(), slots.end(), lacks_types)) return std::nullopt;
+        if (!slots.empty() && std::none_of(slots.begin(), slots.end(), [&](const TypeId& slot) {
+                return lacks_types(slot) || awaits_type_args(slot);
+            })) {
+            return std::nullopt;
+        }
         std::optional<ResolvedType> acc;
         for (const TypedNode& c : iter_node.children) {
             if (!c.type.has_value() || c.type->is_generator) return std::nullopt;
+            if (is_empty_display(c) && !is_empty_display(iter_node.children.back())) continue;  // built as the others' type
             const ResolvedType item = c.kind == TypedNodeKind::TupleExpr ? display_binding_type(c) : *c.type;
             acc = acc.has_value() ? join_elements(*acc, item) : item;
         }
@@ -11026,6 +11044,7 @@ private:
             check_untyped_lambda_inference(iter_node, std::nullopt);
             annotate_dunder_iteration(iter_node);
             if (std::optional<ResolvedType> display_elem = tuple_display_element_type(iter_node)) {
+                settle_empty_items(iter_node, *display_elem);
                 elem_type = display_elem;
             }
             // `yield from ()` (desugar_yield_from.cpp), which makes a function an empty generator.
@@ -11127,6 +11146,7 @@ private:
                 check_iterable_source(iter_node, elem_type);
                 annotate_dunder_iteration(iter_node);
                 if (std::optional<ResolvedType> display_elem = tuple_display_element_type(iter_node)) {
+                    settle_empty_items(iter_node, *display_elem);
                     elem_type = display_elem;
                 }
                 route_range_iteration_through_view(iter_node);

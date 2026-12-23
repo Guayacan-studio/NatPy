@@ -109,8 +109,48 @@ class Items(Cell[list[int]]):
         return [*self.value]
 
 
+class Animal:
+    def name(self) -> str:
+        return "animal"
+
+
+class Dog(Animal):
+    def name(self) -> str:
+        return "dog"
+
+
+class Source[T]:
+    def one(self) -> T | None:
+        return None
+
+
+class Repeat[T](Source[T]):
+    x: T
+
+    def __init__(self, x: T) -> None:
+        self.x = x
+
+    def one(self) -> T | None:
+        return self.x
+
+
+def named(s: Source[Animal]) -> str:
+    x = s.one()
+    return x.name() if x is not None else "none"
+
+
+def size(xs: list[int]) -> int:
+    return len(xs)
+
+
 def test_types_that_reach_their_slot() -> None:
     out: list[str] = []
+    dogs = Repeat[Dog](Dog())
+    sizes: list[int] = []
+    for xs in ([], [3], [1, 2]):
+        sizes.append(size(xs))
+    assert named(dogs) == "dog" and named(Repeat[Dog](Dog())) == "dog" and sizes == [0, 1, 2]
+    assert [size(xs) for xs in ([1], [], [2, 3])] == [1, 0, 2]
     for name, (lo, hi) in (("a", (1, None)), ("b", (1, 2))):
         out.append(f"{name}{lo}{hi}")
     assert out == ["a1None", "b12"] and Items([1, 2]).copied() == [1, 2]

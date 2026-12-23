@@ -12537,31 +12537,21 @@ private:
                                   (*params)[i].passing == ParamPassing::NullableRef);
             if (borrowed_slot) {
                 std::string arg_text;
-                if (is_bare_self_or_cls_name(arg_node)) {
+                if (arg_node.annotations.conversions.has(ConversionKind::Tuple) ||
+                    arg_node.annotations.conversions.has(ConversionKind::Variance) || arg_node.annotations.iterates_genexpr) {
+                    // The converted object (a sequence, a view) is owned by its temporary until the call returns.
+                    arg_text = "(" + emit_expr(arg_node) + ").get()";
+                } else if (is_bare_self_or_cls_name(arg_node)) {
                     arg_text = self_pointer(arg_node);
                 } else if (arg_node.ast != nullptr && is_none_literal(*arg_node.ast)) {
                     arg_text = "nullptr";
-                } else if (arg_node.annotations.conversions.has(ConversionKind::Tuple)) {
-                    // The converted sequence is a fresh object its temporary owns until the call returns.
-                    arg_text = "(" + emit_expr(arg_node) + ").get()";
                 } else if (arg_node.annotations.conversions.has(ConversionKind::NoneToSlot)) {
                     arg_text = with_prelude(
                         arg_node, [&] { return "((void)(" + emit_expr_inner(arg_node) + "), nullptr)"; });
                 } else if (evaluated_ahead(arg_node)) {
                     arg_text = with_prelude(arg_node, [&] { return emit_expr_inner(arg_node); }) + ".get()";
                 } else if (arg_node.kind == TypedNodeKind::Name && arg_node.ast != nullptr &&
-                           !arg_node.annotations.narrowed_from.has_value() &&
-                           !arg_node.annotations.conversions.has(ConversionKind::Variance) &&
-                           !names_class_value(arg_node)) {
-                    // A bare `Name` argument that ALSO needs a checker-licensed variance
-                    // conversion (ConversionKind::Variance, generic-variance.md §6) must
-                    // fall through to the general `emit_expr_inner` branch below instead of this
-                    // raw-storage-read fast path: that path reads `resolved_name(id)` directly and
-                    // never consults `arg_node.annotations` at all, so a bare Name was the one
-                    // argument shape a borrowed-slot call could pass a differently-parameterized
-                    // (but soundly convertible) generic instantiation through with no view ever
-                    // applied -- silently wrong C++ instead of a compile error, since the
-                    // borrowed slot's own declared type still nominally matched.
+                           !arg_node.annotations.narrowed_from.has_value() && !names_class_value(arg_node)) {
                     std::string id = arg_node.ast->string_field("id").value_or("");
                     if (arg_node.annotations.pin_read) {
                         // A module variable the call may rebind (S5.8): the pointer comes from an owning copy.
