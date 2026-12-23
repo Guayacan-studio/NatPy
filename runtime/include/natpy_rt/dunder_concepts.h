@@ -152,7 +152,8 @@ bool natpy_dynamic_order(object* lhs, object* rhs, const char* op);
 // (`a > b` is `b.__lt__(a)`). With none, `==` is what the objects' own classes say, identity by default, and an ordering
 // compares two numbers or two strings held as `object` and raises CPython's `TypeError` for anything else. `!=` is the one derived pair (from `==`), matching CPython's own
 // default `object.__ne__` (`not __eq__`) when a class doesn't declare its
-// own `__ne__`.
+// own `__ne__`. Where a subclass of `T` declares the dunder the right operand answers with (`natpy_redefined_below`), that
+// operand is asked first when its class derives from the left one's.
 //
 // Used by two call sites: (1) the mixed NullableRef<T>/Ref<T> `==`/`!=`
 // overloads above (object.h), which need *some* generic `Ref<T> == Ref<T>`
@@ -169,55 +170,101 @@ bool natpy_dynamic_order(object* lhs, object* rhs, const char* op);
 // exists.
 template <typename T>
 bool operator==(const Ref<T>& lhs, const Ref<T>& rhs) {
+    constexpr bool below = (natpy_below<T>() & NATPY_BELOW_EQ) != 0;
+    if constexpr (below) {
+        if (const int answer = natpy_right_first_compare(lhs.get(), rhs.get(), NATPY_BELOW_EQ); answer >= 0) return answer != 0;
+    }
     if constexpr (NatpyHasDunderEq<T>) {
         return lhs->operator==(rhs);
     } else {
         if (lhs.operator->() == rhs.operator->()) return true;
         if (!lhs || !rhs) return false;
-        return lhs->natpy_dynamic_eq(rhs.operator->());
+        // The default `__eq__` leaves the answer to the right operand.
+        return lhs->natpy_dynamic_eq(rhs.operator->()) || (below && rhs->natpy_dynamic_eq(lhs.operator->()));
     }
 }
 template <typename T>
 bool operator!=(const Ref<T>& lhs, const Ref<T>& rhs) {
+    if constexpr (std::is_same_v<T, object> || (natpy_below<T>() & NATPY_BELOW_NE) != 0) {
+        object* const l = lhs.get();
+        object* const r = rhs.get();
+        int answer = natpy_right_first_compare(l, r, NATPY_BELOW_NE);
+        if (answer < 0) answer = natpy_own_compare(l, r, NATPY_BELOW_NE);
+        if (answer >= 0) return answer != 0;
+    } else if constexpr (requires { { lhs->operator!=(rhs) } -> std::same_as<bool>; }) {
+        return lhs->operator!=(rhs);
+    }
     return !(lhs == rhs);
 }
 template <typename T>
 bool operator<(const Ref<T>& lhs, const Ref<T>& rhs) {
+    if constexpr ((natpy_below<T>() & NATPY_BELOW_GT) != 0) {
+        if (const int answer = natpy_right_first_compare(lhs.get(), rhs.get(), NATPY_BELOW_GT); answer >= 0) return answer != 0;
+    }
     if constexpr (NatpyHasDunderLt<T>) {
         return lhs->operator<(rhs);
     } else if constexpr (NatpyHasDunderGt<T>) {
         return rhs->operator>(lhs);
     } else {
+        if constexpr ((natpy_below<T>() & (NATPY_BELOW_LT | NATPY_BELOW_GT)) != 0) {
+            int answer = natpy_own_compare(lhs.get(), rhs.get(), NATPY_BELOW_LT);
+            if (answer < 0) answer = natpy_own_compare(rhs.get(), lhs.get(), NATPY_BELOW_GT);
+            if (answer >= 0) return answer != 0;
+        }
         return natpy_dynamic_order(lhs.get(), rhs.get(), "<");
     }
 }
 template <typename T>
 bool operator<=(const Ref<T>& lhs, const Ref<T>& rhs) {
+    if constexpr ((natpy_below<T>() & NATPY_BELOW_GE) != 0) {
+        if (const int answer = natpy_right_first_compare(lhs.get(), rhs.get(), NATPY_BELOW_GE); answer >= 0) return answer != 0;
+    }
     if constexpr (NatpyHasDunderLe<T>) {
         return lhs->operator<=(rhs);
     } else if constexpr (NatpyHasDunderGe<T>) {
         return rhs->operator>=(lhs);
     } else {
+        if constexpr ((natpy_below<T>() & (NATPY_BELOW_LE | NATPY_BELOW_GE)) != 0) {
+            int answer = natpy_own_compare(lhs.get(), rhs.get(), NATPY_BELOW_LE);
+            if (answer < 0) answer = natpy_own_compare(rhs.get(), lhs.get(), NATPY_BELOW_GE);
+            if (answer >= 0) return answer != 0;
+        }
         return natpy_dynamic_order(lhs.get(), rhs.get(), "<=");
     }
 }
 template <typename T>
 bool operator>(const Ref<T>& lhs, const Ref<T>& rhs) {
+    if constexpr ((natpy_below<T>() & NATPY_BELOW_LT) != 0) {
+        if (const int answer = natpy_right_first_compare(lhs.get(), rhs.get(), NATPY_BELOW_LT); answer >= 0) return answer != 0;
+    }
     if constexpr (NatpyHasDunderGt<T>) {
         return lhs->operator>(rhs);
     } else if constexpr (NatpyHasDunderLt<T>) {
         return rhs->operator<(lhs);
     } else {
+        if constexpr ((natpy_below<T>() & (NATPY_BELOW_GT | NATPY_BELOW_LT)) != 0) {
+            int answer = natpy_own_compare(lhs.get(), rhs.get(), NATPY_BELOW_GT);
+            if (answer < 0) answer = natpy_own_compare(rhs.get(), lhs.get(), NATPY_BELOW_LT);
+            if (answer >= 0) return answer != 0;
+        }
         return natpy_dynamic_order(lhs.get(), rhs.get(), ">");
     }
 }
 template <typename T>
 bool operator>=(const Ref<T>& lhs, const Ref<T>& rhs) {
+    if constexpr ((natpy_below<T>() & NATPY_BELOW_LE) != 0) {
+        if (const int answer = natpy_right_first_compare(lhs.get(), rhs.get(), NATPY_BELOW_LE); answer >= 0) return answer != 0;
+    }
     if constexpr (NatpyHasDunderGe<T>) {
         return lhs->operator>=(rhs);
     } else if constexpr (NatpyHasDunderLe<T>) {
         return rhs->operator<=(lhs);
     } else {
+        if constexpr ((natpy_below<T>() & (NATPY_BELOW_GE | NATPY_BELOW_LE)) != 0) {
+            int answer = natpy_own_compare(lhs.get(), rhs.get(), NATPY_BELOW_GE);
+            if (answer < 0) answer = natpy_own_compare(rhs.get(), lhs.get(), NATPY_BELOW_LE);
+            if (answer >= 0) return answer != 0;
+        }
         return natpy_dynamic_order(lhs.get(), rhs.get(), ">=");
     }
 }
@@ -280,7 +327,7 @@ auto operator+(const Ref<T>& self) {
 // compile time (`if constexpr`), so a class pays for the one call it needs and
 // nothing else. A plain `object` asks the class it
 // holds (natpy_dynamic_truthy), and so does a class whose `__bool__` or `__len__` only a subclass declares
-// (`natpy_truth_below`, classes-inheritance.md §5e).
+// (`natpy_redefined_below`, classes-inheritance.md §5e).
 //
 // Three overloads, mirroring the comparison-operator shape above: `Ref<T>`
 // and `NullableRef<T>` (a null handle -- `None` -- is always `false`,
@@ -298,8 +345,7 @@ constexpr bool natpy_truthy(T v) {
 }
 template <typename T>
 consteval bool natpy_truth_is_dynamic() {
-    if constexpr (requires { T::natpy_truth_below; }) return T::natpy_truth_below;
-    else return std::is_same_v<T, object>;
+    return std::is_same_v<T, object> || (natpy_below<T>() & NATPY_BELOW_TRUTH) != 0;
 }
 template <typename T>
 bool natpy_truthy(const Ref<T>& v) {

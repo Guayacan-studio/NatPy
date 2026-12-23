@@ -782,8 +782,13 @@ arguments or return the type of its base's: calling it through an instance of th
 method is overloaded or has type parameters of its own.
 
 **Truth values.** `if a:` on a class with neither `__bool__` nor `__len__` is a non-null test, unless a subclass declares
-one: the class then carries `natpy_truth_below`, and `natpy_truthy` asks the object's own class (`natpy_dynamic_truthy`),
+one: the class then carries `NATPY_BELOW_TRUTH` in its `natpy_redefined_below` mask (`natpy_rt/type_id.h`), and `natpy_truthy` asks the object's own class (`natpy_dynamic_truthy`),
 as do `any`, `all` and every other template over it.
+
+**Comparisons.** The mask also names each comparison dunder a subclass declares (not one a dataclass synthesizes, which
+answers only for its own class). The `Ref<T>` comparison operators then test whether the right operand's class derives
+from the left one's and ask it first, through its class's `NatpyDynOps::compare`
+([operators-dunders.md §8](../03-semantics/operators-dunders.md)).
 
 ## 5b. Compiler-native interfaces: `Iterable[T]`/`Sequence[T]`/`Mapping[K,V]`
 

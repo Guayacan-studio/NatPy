@@ -1889,6 +1889,21 @@ bool static_method_fits(const ResolvedFunction& slot, const ResolvedFunction& m,
     return natpy::sema::plan_conversion(m.return_type, slot.return_type, lookup).has_value();
 }
 
+// `natpy_redefined_below` (natpy_rt/type_id.h) of `ci`: what of its truth value and comparisons a subclass may redefine.
+std::string redefined_below_mask(const ClassInterface& ci, const natpy::sema::ClassLookup& lookup) {
+    static const std::pair<const char*, const char*> kComparisons[] = {
+        {"__eq__", "EQ"}, {"__ne__", "NE"}, {"__lt__", "LT"}, {"__le__", "LE"}, {"__gt__", "GT"}, {"__ge__", "GE"}};
+    const bool truth = natpy::sema::truth_is_dynamic(ci, lookup);
+    if (truth && ci.open_below) return "NatPy::rt::NATPY_BELOW_ANY";
+    std::string out = truth ? "NatPy::rt::NATPY_BELOW_TRUTH" : "";
+    for (const auto& [dunder, bit] : kComparisons) {
+        if (natpy::sema::may_be_redefined_below(ci, dunder)) {
+            out += (out.empty() ? "" : " | ") + std::string("NatPy::rt::NATPY_BELOW_") + bit;
+        }
+    }
+    return out.empty() ? "0" : out;
+}
+
 // The virtual method that fills the inherited slot `slot` for `m`, whose own C++ name is `own_name` and signature another
 // one (classes-inheritance.md §5c, §5d): it binds the slot's arguments to `m`'s parameters (sema/override_binding.h),
 // calls `m` and gives the result as the slot declares it.
@@ -4021,15 +4036,13 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
         }
         if (!family.empty()) nti_bases.push_back(family);
         // Declared again below a class that has it: it is inherited, and ambiguous from two bases.
-        const bool truth_below = natpy::sema::truth_is_dynamic(ci, lookup);
+        const std::string below = redefined_below_mask(ci, lookup);
         const std::vector<TypeId> mro = natpy::sema::class_mro(ci.id, lookup);
-        const bool inherits_marker = std::any_of(mro.begin(), mro.end(), [&](const TypeId& id) {
+        const bool inherited = std::any_of(mro.begin(), mro.end(), [&](const TypeId& id) {
             const ClassInterface* c = lookup(id);
-            return c != nullptr && c != &ci && natpy::sema::truth_is_dynamic(*c, lookup);
+            return c != nullptr && c->id != ci.id && redefined_below_mask(*c, lookup) != "0";
         });
-        if (truth_below || inherits_marker) {
-            out << "    static constexpr bool natpy_truth_below = " << (truth_below ? "true" : "false") << ";\n";
-        }
+        if (below != "0" || inherited) out << "    static constexpr unsigned natpy_redefined_below = " << below << ";\n";
         out << nti_members("    ", ci.name, nti_type_id_expr(ci, current_module),
                            natpy::sema::class_is_stateful(ci, lookup), nti_bases, ci.name,
                            // Every class but a Protocol or a C++-abstract one: "interface" is a shape heuristic,

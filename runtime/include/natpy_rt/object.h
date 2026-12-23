@@ -295,7 +295,7 @@ bool operator==(const NullableRef<T>& lhs, const Ref<T>& rhs) {
 }
 template <typename T>
 bool operator==(const Ref<T>& lhs, const NullableRef<T>& rhs) {
-    return rhs == lhs;
+    return !rhs.is_none() && lhs == rhs.unwrap_unchecked();
 }
 template <typename T>
 bool operator==(const NullableRef<T>& lhs, const NullableRef<T>& rhs) {
@@ -304,15 +304,16 @@ bool operator==(const NullableRef<T>& lhs, const NullableRef<T>& rhs) {
 }
 template <typename T>
 bool operator!=(const NullableRef<T>& lhs, const Ref<T>& rhs) {
-    return !(lhs == rhs);
+    return lhs.is_none() || lhs.unwrap_unchecked() != rhs;
 }
 template <typename T>
 bool operator!=(const Ref<T>& lhs, const NullableRef<T>& rhs) {
-    return !(lhs == rhs);
+    return rhs.is_none() || lhs != rhs.unwrap_unchecked();
 }
 template <typename T>
 bool operator!=(const NullableRef<T>& lhs, const NullableRef<T>& rhs) {
-    return !(lhs == rhs);
+    if (lhs.is_none() || rhs.is_none()) return lhs.is_none() != rhs.is_none();
+    return lhs.unwrap_unchecked() != rhs.unwrap_unchecked();
 }
 
 // Different element types (an `object | None` against a `str`): compared as

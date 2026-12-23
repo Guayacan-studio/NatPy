@@ -712,7 +712,15 @@ M& other) const { return other < *this; }`), and, for a comparison declared on `
 object`, one that takes the class itself and boxes it, which is what containers compare
 with. Ordering a `@value_type` that has neither dunder is a compile error. `!=` is the one derived case, mirroring
 CPython's own default `object.__ne__` (`not __eq__`) — a class with no
-`__ne__` override still gets `!=` from `__eq__`'s negation.
+`__ne__` override still gets `!=` from `__eq__`'s negation, and one that declares `__ne__` is asked for it, also
+through `object`.
+
+**The right operand first.** CPython asks the right operand's reflected dunder before the left one's when its class
+derives from the left one's. A comparison does the same, on the operands' dynamic classes, where a subclass of the common
+class declares that dunder ([classes-inheritance.md §5e](../01-type-system/classes-inheritance.md)): `P() == S()` runs
+`S.__eq__`. A dunder that only such a subclass declares is reached too. Where the subclass merely inherits the dunder the
+left operand's runs first, which only a class whose `__lt__` and `__gt__` (or `a == b` and `b == a`) disagree can show.
+Two operands typed `object`, and the elements a container compares by `==`, are asked left first.
 
 **A comparison dunder that returns no `bool`** (`def __lt__(self, v: object) -> Expr`, the shape of a query builder)
 gives the comparison its declared type, `==` and `!=` included: `(col >= 18) & (col < 65)` is an `Expr`. It is called by

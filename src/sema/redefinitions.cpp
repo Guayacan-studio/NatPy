@@ -45,8 +45,6 @@ std::set<std::string> redefined_methods(const std::map<std::string, ResolvedInte
             for (const ResolvedFunction& m : ci.methods) {
                 if (is_tracked(m)) own.insert(m.name);
             }
-            if (ci.dataclass.present && ci.dataclass.eq) own.insert("__eq__");
-            if (ci.dataclass.present && ci.dataclass.order) own.insert({"__lt__", "__le__", "__gt__", "__ge__"});
             const std::vector<TypeId> mro = class_mro(ci.id, lookup);
             // Of two bases that have a static or class method, the class takes the first one's.
             std::set<std::string> taken;
