@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+from collections.abc import Callable as Action
+from typing import Optional as Maybe
 
 from test_registry import ITestRegistry
 
@@ -166,6 +168,16 @@ class Heard:
         LOG.append(len(s))
 
 
+def run(action: Action[[], None], times: Maybe[int] = None) -> int:
+    action()
+    return times or 1
+
+
+def test_renamed_special_forms() -> None:
+    f: Action[[int], int] = lambda v: v + 1
+    assert run(LOG.clear) == 1 and run(LOG.clear, 3) == 3 and f(1) == 2
+
+
 def test_converted_callables_stay_themselves() -> None:
     h = Heard()
     a: Callable[[str], object | None] = h.on
@@ -181,4 +193,5 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_shared_generators, test_shared_generators.__name__)
     registry.add_test_method(test_builtins_as_callables, test_builtins_as_callables.__name__)
     registry.add_test_method(test_types_that_reach_their_slot, test_types_that_reach_their_slot.__name__)
+    registry.add_test_method(test_renamed_special_forms, test_renamed_special_forms.__name__)
     registry.add_test_method(test_converted_callables_stay_themselves, test_converted_callables_stay_themselves.__name__)

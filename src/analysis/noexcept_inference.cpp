@@ -8,6 +8,7 @@
 #include <set>
 #include <vector>
 
+#include "../sema/redefinitions.h"
 #include "../cli/config.h"
 #include "../codegen/noexcept_check.h"
 
@@ -338,6 +339,7 @@ private:
         const ClassInterface* ci = find_class(t->id);
         if (ci == nullptr) return false;
         if (ci->enum_kind != natpy::sema::EnumKind::None) return true;
+        if (natpy::sema::truth_is_dynamic(*ci, [this](const TypeId& id) { return find_class(id); })) return false;
         if (t->nullable && !ci->is_value_type) return !chain_declares(*ci, "__bool__") && !chain_declares(*ci, "__len__");
         return !ci->is_interface && !chain_declares(*ci, "__bool__") && !chain_declares(*ci, "__len__");
     }

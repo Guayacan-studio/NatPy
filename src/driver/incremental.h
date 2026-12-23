@@ -17,7 +17,7 @@
 
 namespace natpy::driver::incremental {
 
-constexpr int kStateFormatVersion = 1;
+constexpr int kStateFormatVersion = 2;
 
 // A compiled translation unit: the key its compile was keyed by, the content hash of the object it produced and the
 // files the compiler reported reading (its depfile), whose content the next key hashes again.
@@ -53,6 +53,7 @@ struct BuildState {
     std::map<std::string, TuRecord> tus;          // by object path
     std::map<std::string, OutputRecord> outputs;  // by output path
     std::map<std::string, ModuleRecord> modules;  // by dotted module name
+    std::vector<std::string> redefined_methods;   // sema/redefinitions.h: a front-end input that crosses modules both ways
     std::vector<std::string> files;               // every file and directory the build wrote, for --clean
 };
 

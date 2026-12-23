@@ -796,6 +796,13 @@ pool:
 > then exactly a cold build's. No successful front end reports a
 > non-error diagnostic, so nothing needs replaying.
 >
+> **Redefinitions across modules.** What the subclasses of a class redefine
+> (`sema/redefinitions.h`, [classes-inheritance.md §5e](../01-type-system/classes-inheritance.md))
+> is read by S5 and S6 of the class's own module. It is computed once every
+> module's S4 is done, and recorded for the whole program: an incremental
+> build starts from the recorded set and runs the front end cold when the
+> set it ends with differs.
+>
 > **Testing.** `tests/harness/test_incremental_e2e.py` checks after every
 > incremental build that the emitted modules are byte-identical to a cold
 > emission's (`-c --no-incremental`).

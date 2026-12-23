@@ -251,7 +251,7 @@ struct PythonEquator {
     bool operator()(const Ref<T>& lhs, const Ref<T>& rhs) const {
         if constexpr (NatpyHasDunderEq<T>) {
             // An element is found by identity first, whatever its `__eq__` says.
-            return lhs.operator->() == rhs.operator->() || lhs->operator==(rhs);
+            return lhs.operator->() == rhs.operator->() || lhs == rhs;
         } else {
             if (lhs.operator->() == rhs.operator->()) return true;
             if (!lhs || !rhs) return false;

@@ -512,7 +512,8 @@ drops a default the base declares, changes it, or re-evaluates a
 reference-typed one into an object of its own is rejected (`override
 'Derived.scale' changes the default of 'factor' ...`): a call through a base
 reference would silently take the base's default. Default such a parameter to
-`None` and compute the value in the body instead.
+`None` and compute the value in the body instead. A keyword-only parameter is
+free to change its default: the method that runs evaluates it (§8).
 
 ## 7. `__call__` callable objects
 
@@ -652,10 +653,11 @@ arguments (`TypedAnnotations::calls_value`) and called through its own `__call__
     whichever ancestor first declares the method, with that ancestor's type
     arguments as the overriding class reaches it, across modules alike). An
     abstract method declares its struct too, so the slot it opens is the
-    bundled one. An override must therefore keep the overridden method's
-    keyword-only parameters in the same order under the same names; one that renames or reorders them is
-    rejected (`override 'Derived.step' renames or reorders the keyword-only
-    parameters of 'Base.step' ...`), where CPython binds them by name alone.
+    bundled one. An override whose keyword-only parameters differ (more of
+    them, another order, a default where the base has none) declares its own
+    struct, and the forwarder in the base's slot fills it from the base's
+    ([classes-inheritance.md §5d](../01-type-system/classes-inheritance.md));
+    one that drops or renames a keyword-only parameter is rejected.
 
 ```python
 # Python (NatPy source)

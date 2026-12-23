@@ -114,20 +114,6 @@ struct ResolvedParam {
     // arguments included -- every default rendering for it calls that helper instead of
     // re-rendering the field's own default expression.
     std::optional<TypeId> dataclass_default_owner;
-    // generic-variance.md §8's "override parameter widening": set only when this parameter's
-    // own declared type is a sound but non-identical *widening* of the base method's
-    // (substituted) parameter type at this same slot -- interface.cpp's
-    // resolve_override_param_widening (S4, right after resolve_override_covariant_returns).
-    // Unlike a covariant return (whose ResolvedFunction::return_type is overwritten outright),
-    // ResolvedParam::type itself always stays this override's own declared (wider) type -- S5
-    // body-checking and any call-site typed through a statically-known-derived reference must
-    // see that wider type -- so the base's narrower (substituted) type is recorded here
-    // instead, purely for S6a: emit_header.cpp reads it to render the actual C++ virtual
-    // override under the base's exact signature, forwarding into this method's own true
-    // (wide-typed) sibling overload via `NatPy::rt::natpy_variance_convert` (see that file's
-    // emit_override_param_widening_forwarder). nullopt for an identical or non-overriding
-    // parameter, which is every parameter outside this one narrow shape.
-    std::optional<ResolvedType> override_vtable_type;
     // Only populated during resolve_function, for a plain (non-vararg/kwarg)
     // parameter whose annotation is a real 2+-arm union (unions.md): the
     // arms themselves, `None`-nullability already folded into each one.
@@ -251,6 +237,12 @@ struct ResolvedFunction {
     // A method with type parameters of its own that subclasses override or implement, on the class that declares it first:
     // it has a virtual slot (generic_dispatch.h).
     bool dispatches = false;
+    // A static or class method some subclass redefines: a call through an instance goes to a virtual function beside it
+    // (redefinitions.h, classes-inheritance.md §5e).
+    bool has_static_slot = false;
+    // An arithmetic dunder (`__add__`) whose reflected one a subclass redefines: the operator asks the right operand first
+    // when its class derives from the left one's (redefinitions.h, classes-inheritance.md §5e).
+    bool has_reflected_slot = false;
     // Checker-local, never serialized: this copy's types already carry the receiver's type arguments, so
     // substituting them again would capture a type parameter those arguments mention.
     bool receiver_substituted = false;
@@ -384,6 +376,10 @@ struct ResolvedEnumMember {
 };
 
 struct ClassInterface {
+    // The tracked methods some proper subclass in the program declares, and whether classes the program does not have may
+    // subclass this one too (redefinitions.h). Set by the driver once every module is resolved; not serialized.
+    std::set<std::string> redefined_below;
+    bool open_below = false;
     std::string name;
     TypeId id;
     TypeCategory category = TypeCategory::Reference;
@@ -625,6 +621,10 @@ std::optional<const natpy::frontend::AstNode*> classvar_annotation_inner(const n
 bool default_is_evaluated_once(const natpy::frontend::AstNode& d, const ResolvedInterface& own,
                                const std::map<std::string, ResolvedInterface>& imports);
 
+// `__helper`: CPython mangles the name with its class's, so a subclass's method of that name is another one
+// (classes-inheritance.md §5d).
+bool is_private_method(const ResolvedFunction& m);
+
 bool method_is_overridable(const ClassInterface& ci, const ResolvedFunction& m);
 
 // Whether `f` takes part in a dataclass's synthesized `__hash__`.
@@ -673,6 +673,21 @@ std::vector<TypeId> class_mro(const TypeId& id, const ClassLookup& lookup);
 // would answer False where CPython answers True (runtime-type-info.md §5b). Run once every module is checked.
 bool check_protocol_tests(const std::map<std::string, ResolvedInterface>& modules,
                           natpy::diagnostics::DiagnosticSink& diagnostics);
+
+// The classes of `module` that `ci`'s fields and signatures name as `type[C]`: C++ spells that type `C::type_npy7`, which
+// needs `C` defined first.
+std::set<std::string> classes_named_as_type(const ClassInterface& ci, const std::string& module);
+
+// A name that two unrelated bases of a class both declare and the class does not: CPython takes the first in its MRO,
+// also through a reference to the other base (classes-inheritance.md §1b).
+struct InheritedChoice {
+    std::string name;
+    const ClassInterface* owner = nullptr;          // the class whose member it is
+    std::vector<const ClassInterface*> others;      // the other declarations no class in the MRO overrides
+};
+// The methods (static, class and `__init__` included; an accessor under its own name) of `ci` that C++ cannot choose by
+// itself. Not those a direct base has already chosen.
+std::vector<InheritedChoice> inherited_choices(const ClassInterface& ci, const ClassLookup& lookup);
 
 // Where `ci`'s MRO sends a `super().<name>` call made in one of its ancestors somewhere other than the class NatPy's
 // static super() resolution reaches (the cooperative diamond): the diagnostic text, or nullopt.

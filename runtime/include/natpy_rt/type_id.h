@@ -15,6 +15,24 @@ namespace rt {
 struct TypeInfo;
 class object;
 struct NatpyDynOps;
+
+// What a class declares in `natpy_redefined_below`: the dunders that only a subclass may know (classes-inheritance.md
+// §5e), so that a test or comparison of objects typed as the class has to ask the object's own class.
+enum : unsigned {
+    NATPY_BELOW_TRUTH = 1,
+    NATPY_BELOW_EQ = 2,
+    NATPY_BELOW_NE = 4,
+    NATPY_BELOW_LT = 8,
+    NATPY_BELOW_LE = 16,
+    NATPY_BELOW_GT = 32,
+    NATPY_BELOW_GE = 64,
+    NATPY_BELOW_ANY = 127,
+};
+template <class T>
+consteval unsigned natpy_below() {
+    if constexpr (requires { T::natpy_redefined_below; }) return T::natpy_redefined_below;
+    else return 0;
+}
 // What `__natpy_ti__` does besides returning the class's TypeInfo (runtime-type-info.md §3).
 enum NatpyTiOp : unsigned {
     NATPY_TI_OP_NONE = 0,

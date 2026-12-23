@@ -20,6 +20,7 @@
 #include "local_decl_plan.h"
 #include "noexcept_check.h"
 #include "type_mapping.h"
+#include "../sema/redefinitions.h"
 #include "../sema/settle_conversions.h"
 #include "../sema/variance.h"
 
@@ -1828,7 +1829,7 @@ private:
     // non-empty, every keyword-only parameter is omitted from its own
     // position and replaced by one trailing parameter of this type.
     std::string render_params_defs(const std::vector<ResolvedParam>& params, bool with_defaults = false,
-                                     const std::string& kwonly_struct_type = "") {
+                                     const std::string& kwonly_struct_type = "", size_t first_default = 0) {
         std::string s;
         bool first = true;
         // The same default rules as emit_header.cpp's render_params: a required keyword-only parameter in the
@@ -1836,10 +1837,14 @@ private:
         // otherwise the bundle defaults to every keyword-only parameter's own default with no presence bit set.
         if (with_defaults && !kwonly_struct_type.empty()) {
             for (const ResolvedParam& p : params) {
-                if (p.kind == natpy::frontend::ParamKind::KeywordOnly && !p.has_default) with_defaults = false;
+                if (p.kind == natpy::frontend::ParamKind::KeywordOnly &&
+                    (!p.has_default || static_cast<size_t>(&p - params.data()) < first_default)) {
+                    with_defaults = false;
+                }
             }
         }
-        const size_t default_from = kwonly_struct_type.empty() ? first_cpp_default_param_index(params) : 0;
+        const size_t default_from =
+            std::max(first_default, kwonly_struct_type.empty() ? first_cpp_default_param_index(params) : 0);
         for (size_t i = 0; i < params.size(); ++i) {
             if (!kwonly_struct_type.empty() && params[i].kind == natpy::frontend::ParamKind::KeywordOnly) continue;
             if (!first) s += ", ";
@@ -2790,9 +2795,9 @@ public:
         std::string cpp_name = cpp_method_name(rf.name, ci.is_value_type);
         // Must agree with emit_header.cpp's declaration-side renaming, or
         // the out-of-line definition below won't match any declared member.
-        cpp_name = generator_hides_base_method(ci, rf, ctx_)
-                       ? generator_override_cpp_name(cpp_name)
-                       : covariant_cpp_name(cpp_name, covariant_slot(ci, rf, ctx_, own_.dotted_name).depth);
+        const CovariantSlot slot = covariant_slot(ci, rf, ctx_, own_.dotted_name);
+        cpp_name = generator_hides_base_method(ci, rf, ctx_) ? generator_override_cpp_name(cpp_name)
+                                                             : covariant_cpp_name(cpp_name, slot.depth);
         cpp_name = dispatched_body_cpp_name(ci, rf, cpp_name, ctx_);
         std::string ret = render_return_type(rf, own_.dotted_name, &ctx_);
         if (rf.is_lru_cached) {
@@ -2825,7 +2830,8 @@ public:
             }
             out << "::";
         }
-        out << cpp_name << "(" << render_params_defs(rf.params, /*with_defaults=*/!qualify, kw_struct_type) << ")";
+        out << cpp_name << "(" << render_params_defs(rf.params, /*with_defaults=*/!qualify, kw_struct_type, first_unshared_default(slot, rf))
+            << ")";
         // Only a value type's instance methods are const-qualified (a frozen
         // struct, value-vs-reference.md §2). A reference class's methods --
         // `@property` getters included -- take a mutable `this`: a Python
@@ -5255,8 +5261,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                         arg = copy_unstable_dunder_arg(arg, *value, *value, target_typed.children[0].type,
                                                        "__natpy_set_" + attr, 0);
                     }
-                    out << ind(indent) << deref_read(target_typed.children[0], base_text) << "->" << "__natpy_set_" << attr
-                        << "(" << arg << ");\n";
+                    const std::string setter = "__natpy_set_" + attr;
+                    out << ind(indent) << deref_read(target_typed.children[0], base_text) << "->"
+                        << covariant_call_name(*ci, setter, setter, ctx_, own_.dotted_name) << "(" << arg << ");\n";
                     return;
                 }
             }
@@ -9385,6 +9392,19 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return emit_function_value_adapter(sig, callee, nullable);
     }
 
+    // The class whose declaration of `name` a lookup from `ci` finds (find_method_recursive).
+    const ClassInterface* declaring_class_of_method(const ClassInterface& ci, const std::string& name) const {
+        for (const ResolvedFunction& m : ci.methods) {
+            if (m.name == name) return &ci;
+        }
+        for (const ResolvedBase& b : ci.bases) {
+            const ClassInterface* bci = find_class_interface(b.id, ctx_);
+            if (bci == nullptr) continue;
+            if (const ClassInterface* found = declaring_class_of_method(*bci, name)) return found;
+        }
+        return nullptr;
+    }
+
     std::string emit_bound_method(const TypedNode& node, const std::string& recv, const std::string& attr) {
         if (node.children.empty() || !node.children[0].type.has_value()) return "0";
         const ClassInterface* ci = find_class_interface(node.children[0].type->id, ctx_);
@@ -9405,7 +9425,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // type (mirrors how emit_nested_functiondef / emit_header render a
         // function signature's return).
         // In a generic class's own terms, the types are the receiver's.
-        const ResolvedFunction sig = through_receiver(*ci, node.children[0].type->id.args, declared);
+        const ResolvedFunction sig = through_receiver(*ci, node.children[0].type->id.args,
+                                                      node.annotations.static_slot ? static_slot_signature(declared) : declared);
         std::string ret_type =
             sig.returns_none ? "void" : cpp_storage_type(sig.return_type, own_.dotted_name, &ctx_);
 
@@ -9415,7 +9436,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             type_list += param_signature_cpp_type(sig.params[i], own_.dotted_name, &ctx_);
         }
 
-        std::string cpp_name = covariant_call_name(*ci, attr, cpp_method_name(attr, ci->is_value_type), ctx_, own_.dotted_name);
+        std::string cpp_name = node.annotations.static_slot
+                                   ? static_slot_cpp_name(*declaring_class_of_method(*ci, attr), *m)
+                                   : covariant_call_name(*ci, attr, cpp_method_name(attr, ci->is_value_type), ctx_, own_.dotted_name);
         // The receiver as the callable holds it: a `Ref<Class>` or a `@value_type` copy, owned, since the callable
         // may outlive the read; `self` in a callable proven to stay within the frame is its raw `Class*`.
         // Generic-class args (e.g. a property descriptor's `_Property<Ref<MyClass>, int64_t>`,
@@ -9563,24 +9586,25 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             }
             type_args += ">";
         }
+        const ClassInterface* self_ci = self_node.type.has_value() ? find_class_interface(self_node.type->id, ctx_) : nullptr;
+        const ResolvedFunction* declared = self_ci != nullptr ? find_method_recursive(*self_ci, *ann.resolved_dunder, ctx_) : nullptr;
+        const bool entry = !reflected && declared != nullptr && declared->has_reflected_slot;
         const bool dependent = !type_args.empty() && (auto_param_depth_ > 0 || (self_node.type.has_value() &&
                                                                                type_id_mentions_type_param(self_node.type->id)));
         return self_text + (self_text != "this" && self_is_value ? "." : "->") + (dependent ? "template " : "") +
-               *ann.resolved_dunder + type_args + "(" + other + ")";
+               (entry ? operator_entry_cpp_name(*ann.resolved_dunder) : *ann.resolved_dunder) + type_args + "(" + other + ")";
     }
 
-    // Whether the class of `self` has `dunder` from a generic class above it.
-    bool generic_base_declares(const std::optional<ResolvedType>& self, const std::string& dunder) {
+    // Whether the class of `self` has `dunder` from a generic class above it, or from one of several that declare it: C++
+    // does not prefer the nearer class's free operator.
+    bool called_by_name(const std::optional<ResolvedType>& self, const std::string& dunder) {
         const ClassInterface* ci = self.has_value() ? find_class_interface(self->id, ctx_) : nullptr;
         if (ci == nullptr || ci->is_value_type || has_own_method(*ci, dunder)) return false;
-        std::vector<const ClassInterface*> pending{ci};
-        for (size_t i = 0; i < pending.size(); ++i) {
-            for (const ResolvedBase& b : pending[i]->bases) {
-                const ClassInterface* base = find_class_interface(b.id, ctx_);
-                if (base == nullptr) continue;
-                if (has_own_method(*base, dunder)) return !base->type_params.empty();
-                pending.push_back(base);
-            }
+        size_t declaring = 0;
+        for (const TypeId& id : natpy::sema::class_mro(ci->id, [this](const TypeId& c) { return find_class_interface(c, ctx_); })) {
+            const ClassInterface* base = find_class_interface(id, ctx_);
+            if (base == nullptr || !has_own_method(*base, dunder)) continue;
+            if (++declaring > 1 || !base->type_params.empty()) return true;
         }
         return false;
     }
@@ -9724,9 +9748,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             return emit_dunder_call(lhs_node, rhs_node, lhs, rhs, node.annotations);
         }
         // The free operator of a generic class deduces the class's type arguments from its operand, which a subclass
-        // (`class Ints(Bag[int])`) does not give: the method is called by name.
+        // (`class Ints(Bag[int])`) does not give.
         if (node.annotations.resolved_dunder.has_value() &&
-            generic_base_declares((node.annotations.dunder_reflected ? rhs_node : lhs_node).type,
+            called_by_name((node.annotations.dunder_reflected ? rhs_node : lhs_node).type,
                                   *node.annotations.resolved_dunder)) {
             return emit_dunder_call(lhs_node, rhs_node, lhs, rhs, node.annotations);
         }
@@ -10030,6 +10054,16 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return true;
     }
 
+    // Whether every object of class `id` is true, so that a truth test is the handle's own non-null test.
+    bool always_true_class(const TypeId& id) const {
+        const ClassInterface* ci = find_class_interface(id, ctx_);
+        if (ci == nullptr || !ci->emit_cpp.empty() || find_method_recursive(*ci, "__bool__", ctx_) != nullptr ||
+            find_method_recursive(*ci, "__len__", ctx_) != nullptr) {
+            return false;
+        }
+        return !natpy::sema::truth_is_dynamic(*ci, [this](const TypeId& c) { return find_class_interface(c, ctx_); });
+    }
+
     std::string truthy_expr(const std::string& text, const std::optional<ResolvedType>& type) {
         if (!type.has_value()) return text;
         // A bare `self` is the raw `this` of a reference class.
@@ -10050,6 +10084,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             return numeric && !t.nullable ? local : ("NatPy::rt::natpy_truthy(" + local + ")");
         }
         const bool is_object = t.id.module.empty() && t.id.name == "object" && !t.is_generator;
+        if (t.category == TypeCategory::Reference && !is_object && always_true_class(t.id)) return local;
         if (is_object || condition_type_is_user_class(type) || condition_type_is_truthy_builtin_str(type)) {
             return "NatPy::rt::natpy_truthy(" + local + ")";
         }
@@ -12296,8 +12331,20 @@ private:
         // then: an unconditional `typename` is rejected on a manifestly
         // non-dependent qualifier (a concrete `list<int64_t>::` reached
         // from inside some unrelated generic body, say).
+        const ClassLookup lookup = [this](const TypeId& id) { return find_class_interface(id, ctx_); };
+        // Two bases' methods of the name each take a bundle of their own.
+        bool two_bundles = false;
+        if (ci != nullptr) {
+            for (const TypeId& id : natpy::sema::class_mro(ci->id, lookup)) {
+                const ClassInterface* c = lookup(id);
+                if (c == nullptr || c->bases.size() < 2) continue;
+                for (const natpy::sema::InheritedChoice& choice : natpy::sema::inherited_choices(*c, lookup)) {
+                    two_bundles = two_bundles || choice.name == fn->name;
+                }
+            }
+        }
         const bool implied =
-            (fn->type_params.empty() || type_args_spelled) && fn->overloads.empty() && !fn->is_overload;
+            !two_bundles && (fn->type_params.empty() || type_args_spelled) && fn->overloads.empty() && !fn->is_overload;
         return {(dependent ? "typename " : "") + q + kwonly_struct_name(fn->name), implied};
     }
 
@@ -15391,8 +15438,22 @@ private:
                 // form as the `Class.static_or_classmethod(...)` (no-
                 // receiver) call shape above.
                 if (ci != nullptr && m != nullptr && (m->is_static || m->is_classmethod)) {
-                    return render_class_name(ci->id) + "::" + cpp_name + "(" +
-                           render_bound_args(node, by_ast, &m->params, kwonly_call_struct_type(m, ci, "", &ci->id),
+                    const TypeId& rid = recv_type->id;
+                    const std::string member_of = receiver_text + (receiver_text == "this" || !ci->is_value_type ? "->" : ".");
+                    if (node.annotations.static_slot) {
+                        const ResolvedFunction slot = static_slot_signature(*m);
+                        return member_of + static_slot_cpp_name(*declaring_class_of_method(*ci, attr), *m) + "(" +
+                               render_bound_args(node, by_ast, &slot.params, kwonly_call_struct_type(m, ci, "", &rid),
+                                                 &ci->id.module, ci) +
+                               ")";
+                    }
+                    // A receiver that is more than a name is still evaluated.
+                    const bool plain = receiver_text == "this" || node.children[0].kind == TypedNodeKind::Name;
+                    return (plain ? qualified_class_name(rid, own_.dotted_name, &ctx_) +
+                                        render_generic_args(rid, own_.dotted_name, &ctx_) + "::"
+                                  : member_of) +
+                           cpp_name + "(" +
+                           render_bound_args(node, by_ast, &m->params, kwonly_call_struct_type(m, ci, "", &rid),
                                              &ci->id.module, ci) +
                            ")";
                 }
