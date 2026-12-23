@@ -5942,7 +5942,6 @@ private:
                 value_node.annotations.conversions.set(ConversionKind::Tuple, *vt);
             }
         }
-        if (is_object_id(target_type.id)) settle_none_slots(value_node);
         // `object` and `object | None` both have id `{"", "object"}` --
         // nullability lives on ResolvedType::nullable / id.nullable, not on
         // the TypeId's module/name, so this single identity check covers the
@@ -22560,7 +22559,7 @@ private:
                 retarget_value_to_target(node.children.back(), *target_return_type);
                 mark_upcast_into_nullable(node.children.back(), *target_return_type);
             } else {
-                settle_none_slots(node.children.back());
+                complete_displays(node.children.back());
             }
         }
         narrow_env_ = std::move(outer_facts);
@@ -22809,7 +22808,9 @@ private:
         if (!n.type.has_value() || n.type->is_generator || !is_open_type(n.type->id) || awaits_type_args(n.type->id)) return;
         ResolvedType whole = *n.type;
         whole.id = complete_type_args(n.type->id);
+        std::optional<ResolvedType> slot = n.annotations.slot;
         place_part(n, whole);
+        n.annotations.slot = std::move(slot);
     }
 
     // The one type `parts`, but for its `None`s, are once each fills in what the others leave open, all built as it;

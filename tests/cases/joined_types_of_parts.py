@@ -164,6 +164,8 @@ def test_tuples_and_sequences() -> None:
     assert w == ("a", None)
     u = x if flag(False) else ("b", None, "c")
     assert len(u) == 3 and u[2] == "c" and u[1] is None
+    q: list[Sequence[str | None]] = [("x", None), ["a", None]]
+    assert q[0][1] is None and q[1][0] == "a"
     r = range(3) if flag() else [1]
     assert list(r) == [0, 1, 2] and len(r) == 3
     i: Iterable[int] | None = range(3) if flag(False) else [1]
@@ -294,10 +296,15 @@ def make(b: bool) -> Callable[[int], object]:
     return str if b else Box
 
 
+def apply[U](f: Callable[[int], U]) -> U:
+    return f(1)
+
+
 def test_functions_and_constructors() -> None:
     assert nullable_pairs("x", None) == [("x", None)] * 3 and nullable_pairs(1, 2) == [(1, 2), (1, None), (1, None)]
     fs = [lambda: (1, None), lambda: (2, None)]
     assert fs[1]() == (2, None) and list(map(lambda s: (s, None), ["a"])) == [("a", None)]
+    assert apply(lambda _: {"b": []}) == {"b": []} and apply(lambda _: []) == []
     assert pick(True)(1) == "one" and pick(False)(1) == 2
     assert make(True)(3) == "3" and [b.v for b in map(Box, ["a", "b"])] == ["a", "b"]
     f: Callable[[], Box[str | None]] = lambda: Box(None)
