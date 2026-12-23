@@ -15,6 +15,7 @@
 #include "binding.h"
 #include "instantiation_growth.h"
 #include "settle_conversions.h"
+#include "redefinitions.h"
 #include "variance.h"
 
 namespace natpy::sema {
@@ -1431,6 +1432,37 @@ private:
             expr.span());
     }
 
+    // Whether static or class method `m` called through an instance of `ci` runs the one of the instance's own class
+    // (classes-inheritance.md §5e): only where a class of the program redefines it.
+    bool dispatches_static_method(const ClassInterface& ci, const ResolvedFunction& m, const AstNode& expr) {
+        if ((!m.is_static && !m.is_classmethod) || ci.is_final || ci.is_value_type ||
+            !natpy::sema::may_be_redefined_below(ci, m.name)) {
+            return false;
+        }
+        const ClassInterface* declaring = declaring_class_of(ci, &m);
+        if (declaring == nullptr || declaring->is_value_type) return false;
+        if (m.has_static_slot) return true;
+        if (ci.redefined_below.count(m.name) != 0) {
+            diagnostics_.emplace_back(
+                Severity::Error, Stage::Check,
+                "'" + declaring->name + "." + m.name + "' cannot be called through an instance: a subclass redefines it, and "
+                    "an overloaded or generic static method has no virtual form -- call it as 'Class." + m.name +
+                    "(...)' (classes-inheritance.md §5e)",
+                expr.span());
+        }
+        return false;
+    }
+
+    // `t.m()` with `t: type[C]` runs C's own method, whatever class `t` holds.
+    void check_static_method_of_type_value(const ClassInterface& ci, const ResolvedFunction& m, const AstNode& expr) {
+        if (ci.redefined_below.count(m.name) == 0) return;
+        diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                  "'" + ci.name + "." + m.name + "' cannot be called through a 'type[" + ci.name +
+                                      "]' value: the class it holds may redefine '" + m.name +
+                                      "' -- call it on an instance, or pass it as a Callable (classes-inheritance.md §5e)",
+                                  expr.span());
+    }
+
     static bool ast_values_equal(const AstValue& a, const AstValue& b) {
         if (a.is_null() || b.is_null()) return a.is_null() && b.is_null();
         if (a.is_bool() || b.is_bool()) return a.is_bool() && b.is_bool() && a.as_bool() == b.as_bool();
@@ -1467,7 +1499,7 @@ private:
     void check_override_defaults(const ClassInterface& ci) {
         for (const ResolvedFunction& m : ci.methods) {
             const bool is_getter = m.name.rfind("__natpy_get_", 0) == 0;
-            if (m.is_static || m.is_classmethod || m.name == "__init__" ||
+            if (m.is_static || m.is_classmethod || m.name == "__init__" || is_private_method(m) ||
                 (m.name.rfind("__natpy_", 0) == 0 && !is_getter)) {
                 continue;
             }
@@ -1486,11 +1518,12 @@ private:
             const std::string owner_name = base_owner != nullptr ? base_owner->name : std::string("a base class");
             check_override_none_return(ci, m, base_owner, *base_m, owner_name);
             if (is_getter) continue;
-            check_override_kwonly_order(ci, m, *base_m, owner_name);
             for (size_t i = 0; i < m.params.size() && i < base_m->params.size(); ++i) {
                 const ResolvedParam& p = m.params[i];
                 const ResolvedParam& bp = base_m->params[i];
-                if (p.name != bp.name || !bp.has_default) continue;
+                if (p.kind != bp.kind || !bp.has_default) continue;
+                // The method that runs fills an omitted keyword-only argument itself (functions-and-calls.md §8).
+                if (p.kind == natpy::frontend::ParamKind::KeywordOnly && m.type_params.empty()) continue;
                 if (p.kind == natpy::frontend::ParamKind::VarArg || p.kind == natpy::frontend::ParamKind::KwArg) continue;
                 // Defaults another module declared did not cross the interface: nothing to compare.
                 if (bp.default_expr == nullptr) continue;
@@ -1513,6 +1546,48 @@ private:
                         "where CPython uses the overriding method's -- give the override the same literal default, "
                         "or default it to None and compute the value in the body",
                     p.span);
+            }
+        }
+    }
+
+    // `a += b` where only a subclass of a's class has `__iadd__`: `a + b` would run in its place.
+    void check_inplace_added_below(const std::optional<ResolvedType>& target, const std::string& opkind, const SourceSpan& span) {
+        const ClassInterface* ci = target.has_value() ? find_class_interface(target->id) : nullptr;
+        const std::optional<std::string> dunder = inplace_dunder_for(opkind);
+        if (ci == nullptr || !dunder.has_value() || ci->redefined_below.count(*dunder) == 0 ||
+            find_method_in_class_or_bases(*ci, *dunder) != nullptr) {
+            return;
+        }
+        diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                  "'" + python_symbol_for(opkind) + "=' on a '" + ci->name + "': a subclass declares '" +
+                                      *dunder + "', which Python would run for an instance of it -- declare '" + *dunder +
+                                      "' in '" + ci->name + "' too, or write 'x = x " + python_symbol_for(opkind) + " y'",
+                                  span);
+    }
+
+    // A reflected dunder that Python asks before a base's forward one gives the operator's result there too.
+    void check_reflected_result(const ClassInterface& ci) {
+        const natpy::sema::ClassLookup lookup = [this](const TypeId& id) { return find_class_interface(id); };
+        for (const ResolvedFunction& m : ci.methods) {
+            if (m.name.rfind("__r", 0) != 0 || m.params.size() != 1 || !m.overloads.empty() || !m.type_params.empty()) continue;
+            for (const TypeId& id : natpy::sema::class_mro(ci.id, lookup)) {
+                const ClassInterface* base = lookup(id);
+                if (base == nullptr || base == &ci || !base->type_params.empty()) continue;
+                for (const ResolvedFunction& forward : base->methods) {
+                    if (!forward.has_reflected_slot || natpy::sema::reflected_dunder(forward.name) != m.name) continue;
+                    if (!plan_conversion(id, m.params[0].type.id, lookup).has_value()) continue;
+                    if (forward.returns_none == m.returns_none &&
+                        (m.returns_none || plan_conversion(m.return_type.id, forward.return_type.id, lookup).has_value())) {
+                        continue;
+                    }
+                    diagnostics_.emplace_back(
+                        Severity::Error, Stage::Check,
+                        "'" + ci.name + "." + m.name + "' returns '" + (m.returns_none ? "None" : type_identity_display(m.return_type)) +
+                            "' where '" + base->name + "." + forward.name + "' returns '" +
+                            (forward.returns_none ? "None" : type_identity_display(forward.return_type)) +
+                            "': Python asks it first when the left operand is a '" + base->name + "'",
+                        m.span);
+                }
             }
         }
     }
@@ -1550,32 +1625,6 @@ private:
         if (why.empty()) return;
         diagnostics_.emplace_back(Severity::Error, Stage::Check, "override '" + ci.name + "." + name + "' " + why,
                                   m.span);
-    }
-
-    // An override shares the overridden method's keyword-only bundle struct, whose bits and fields are positional
-    // (functions-and-calls.md §8): the same keyword-only parameters must keep their names and order.
-    void check_override_kwonly_order(const ClassInterface& ci, const ResolvedFunction& m,
-                                      const ResolvedFunction& base_m, const std::string& owner_name) {
-        std::vector<const ResolvedParam*> own;
-        std::vector<const ResolvedParam*> base;
-        for (const ResolvedParam& p : m.params) {
-            if (p.kind == natpy::frontend::ParamKind::KeywordOnly) own.push_back(&p);
-        }
-        for (const ResolvedParam& p : base_m.params) {
-            if (p.kind == natpy::frontend::ParamKind::KeywordOnly) base.push_back(&p);
-        }
-        if (own.empty() || own.size() != base.size()) return;
-        for (size_t i = 0; i < own.size(); ++i) {
-            if (own[i]->name == base[i]->name) continue;
-            diagnostics_.emplace_back(
-                Severity::Error, Stage::Check,
-                "override '" + ci.name + "." + m.name + "' renames or reorders the keyword-only parameters of '" +
-                    owner_name + "." + m.name + "' ('" + own[i]->name + "' where it declares '" + base[i]->name +
-                    "'): an override shares the overridden method's keyword-only parameters in their declared "
-                    "order -- keep the same names in the same order",
-                own[i]->span);
-            return;
-        }
     }
 
     void check_class_vars(const ClassInterface& ci) {
@@ -4033,7 +4082,8 @@ private:
                       "call '" + attr + "' on an instance, or pass it as a Callable";
         } else if (const ResolvedFunction* m = ci != nullptr ? find_method_in_class_or_bases(*ci, attr) : nullptr) {
             message = m->is_static || m->is_classmethod
-                          ? "'" + attr + "' cannot be called through a class value: write '" + shown + "." + attr + "(...)'"
+                          ? "'" + attr + "' cannot be called through a class value: call it on the instance, or write '" + shown + "." +
+                                attr + "(...)' for that class's own"
                           : "'" + shown + "." + attr + "' is an instance method: call it on an instance";
         } else if (ci != nullptr && std::any_of(ci->class_vars.begin(), ci->class_vars.end(),
                                                 [&](const ResolvedField& f) { return f.name == attr; })) {
@@ -6594,6 +6644,7 @@ private:
             for (const ResolvedFunction& m : ci.methods) check_function_defaults(m, mod);
             check_class_vars(ci);
             check_override_defaults(ci);
+            check_reflected_result(ci);
             // A class-body value is typed like a default: CPython evaluates it once, when the class body runs, and
             // every instance starts from it (ResolvedField::default_cell).
             for (const ResolvedField& cv : ci.class_vars) {
@@ -6712,7 +6763,7 @@ private:
         for (const ResolvedFunction& m : ci.methods) {
             // `__init__` is an ordinary non-virtual method (two-phase construction): a subclass's own
             // `__init__` never overrides the base's overload set.
-            if (m.name == "__init__") continue;
+            if (m.name == "__init__" || is_private_method(m)) continue;
             for (const ResolvedBase& b : ci.bases) {
                 const ClassInterface* bci = find_class_interface(b.id);
                 if (bci == nullptr) continue;
@@ -8122,6 +8173,7 @@ private:
                     }
                 }
             }
+            check_inplace_added_below(ttype, opkind, stmt.span());
             if (!node.annotations.augmented_has_inplace_dunder) {
                 // No in-place dunder on the target's class (or the target
                 // isn't a class at all, e.g. a plain int/float/str local):
@@ -13298,6 +13350,7 @@ private:
                 c.id.args.push_back(bound.return_type.id);
             }
             node.annotations.bound_method_value = true;
+            node.annotations.static_slot = dispatches_static_method(*ci, *m, expr);
             if (!base_type->id.name.empty()) {
                 node.annotations.bound_method_qualified_name =
                     base_type->id.module + "::" + base_type->id.name + "." + attr;
@@ -20322,6 +20375,7 @@ private:
                                                !lookup_local(get_id(*generic)).has_value() &&
                                                class_type_id_by_name(get_id(*generic)).has_value();
                             check_classmethod_cls_binding(*ci, *found.method, exact, expr);
+                            if (!exact) check_static_method_of_type_value(*ci, *found.method, expr);
                             node.annotations.static_call_class = cid;
                             note_callee(node, *ci, found.method, /*static_dispatch=*/true);
                             ResolvedFunction sm =
@@ -20847,8 +20901,12 @@ private:
                                          receiver_is_classmethod_stack_.back() &&
                                          get_id(*base) == receiver_name_stack_.back();
                 check_classmethod_cls_binding(*ci, *m, through_cls, expr);
+                if (!through_cls) node.annotations.static_slot = dispatches_static_method(*ci, *m, expr);
             }
-            if (ci != nullptr) note_callee(node, *ci, m, /*static_dispatch=*/false, ci);
+            if (ci != nullptr) {
+                note_callee(node, *ci, m, /*static_dispatch=*/false, ci);
+                if (node.annotations.static_slot && node.annotations.callee.has_value()) node.annotations.callee->exact = false;
+            }
             std::optional<ResolvedType> bound_result = type_of_bound_call(
                 substituted_m, expr, node, pos_ast, kw_args, true, ci, ci != nullptr ? &base_type->id : nullptr);
             // Mapping.get(key, default)/dict.pop(key, default) return-nullability narrowing

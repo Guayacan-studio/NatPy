@@ -10,6 +10,7 @@
 #include "validate.h"
 #include "generic_dispatch.h"
 #include "instantiation_growth.h"
+#include "override_binding.h"
 #include "variance.h"
 
 namespace natpy::sema {
@@ -463,22 +464,14 @@ bool override_contains_type_param(const TypeId& id) {
     return false;
 }
 
-// Reported by override_find_base_method below when it finds a same-named,
-// same-arity, same-per-parameter-kind base method (so genuinely override-
-// shaped) whose parameter types don't fit -- neither byte-identical nor a
-// sound widening (generic-variance.md §8's "override parameter widening":
-// plan_conversion(base_param, override_param) licensed in the *base-to-
-// override* direction, i.e. the override may accept more than the base
-// promised). A narrower override parameter (the reverse direction, or an
-// otherwise unrelated pair of types) lands here instead of silently being
-// treated as a same-named-but-unrelated method -- resolve_override_param_
-// widening turns this into a real diagnostic rather than letting an unsound
-// override quietly hide the base method with no virtual dispatch at all.
+// Why a method cannot stand in for the base method of its name: its parameters do not take every call that one accepts,
+// or one of them is narrower than the base's (plan_conversion licenses only the base-to-override direction).
 struct OverrideParamMismatch {
-    size_t param_index = 0;
+    std::string param;
     TypeId base_type;
     TypeId override_type;
     std::string base_class_name;
+    std::string problem;  // OverrideBinding::problem, when the parameters themselves do not match up
 };
 
 // Phase 1 of override_find_base_method below: walks the base chain purely to *find* the nearest
@@ -530,62 +523,75 @@ const ResolvedFunction* find_declaring_base_method(const ClassInterface& ci, con
     return nullptr;
 }
 
-// Finds the base method `m` genuinely overrides -- same name, same arity,
-// same per-parameter kind, and (once the declaring base's own type
-// parameters are substituted with what `ci` instantiates it with, composed
-// across the whole base chain by find_declaring_base_method above) each
-// parameter either byte-identical or a sound widening per
-// OverrideParamMismatch's own comment above. `out_widened`, when supplied,
-// is resized to `m.params.size()` and receives the base's substituted type
-// at every slot that needed widening (nullopt at an identical slot) --
-// resolve_override_param_widening (below) is the only real consumer, since
-// codegen's own emit_header.cpp reads the *result* of that pass
-// (ResolvedParam::override_vtable_type) rather than re-deriving it.
-// `out_mismatch`, when supplied and this call returns nullptr, is set when
-// the reason was specifically an unsound parameter mismatch (as opposed to
-// no override-shaped candidate existing at all) -- see OverrideParamMismatch.
-// emit_header.cpp itself does not need the widening leniency this function
-// applies: by the time it runs, a widened override's own ResolvedParam::type
-// is still its own (wider) declared type, so its plain byte-identical
-// comparison against the base's substituted (narrower) type correctly keeps
-// reporting "not a C++ override" for the *primary* declaration -- exactly
-// what's wanted, since the primary declaration is an ordinary sibling
-// overload, not the C++ override; see emit_override_param_widening_
-// forwarder's own comment for which declaration actually carries `override`.
+// The name the source gives a method: a property's accessors are renamed in the outline.
+std::string python_method_name(const std::string& name) {
+    for (const char* prefix : {"__natpy_get_", "__natpy_set_", "__natpy_del_"}) {
+        if (name.rfind(prefix, 0) == 0) return name.substr(std::string(prefix).size());
+    }
+    return name;
+}
+
+// Finds the base method `m` overrides: the nearest one of its name whose every call `m` can take (bind_override), each
+// argument being of the parameter's own type or converting to it. `out_mismatch`, when supplied and this
+// returns nullptr, says why `m` cannot override the method of that name.
 const ResolvedFunction* override_find_base_method(const ClassInterface& ci, const ResolvedFunction& m,
                                                    const ClassLookup& lookup,
                                                    std::map<std::string, TypeId>& out_subst,
-                                                   std::vector<std::optional<ResolvedType>>* out_widened = nullptr,
                                                    std::optional<OverrideParamMismatch>* out_mismatch = nullptr) {
     std::vector<ResolvedTypeParam> tps;
     std::vector<TypeId> args;
     const ClassInterface* declaring_ci = nullptr;
-    const ResolvedFunction* bm = find_declaring_base_method(ci, m.name, lookup, tps, args, &declaring_ci);
+    const ResolvedFunction* bm =
+        is_private_method(m) ? nullptr : find_declaring_base_method(ci, m.name, lookup, tps, args, &declaring_ci);
     if (bm == nullptr) return nullptr;  // no same-named, override-eligible base method at all
-    if (bm->params.size() != m.params.size()) return nullptr;  // not override-shaped -- different arity
-    for (size_t i = 0; i < bm->params.size(); ++i) {
-        if (bm->params[i].kind != m.params[i].kind) return nullptr;  // not override-shaped -- different kind
+    const OverrideBinding binding = bind_override(bm->params, m.params);
+    auto mismatch = [&](OverrideParamMismatch why) {
+        why.base_class_name = declaring_ci != nullptr ? declaring_ci->name : "";
+        if (out_mismatch != nullptr && !out_mismatch->has_value()) *out_mismatch = std::move(why);
+        return nullptr;
+    };
+    if (!binding.problem.empty()) return mismatch({{}, {}, {}, {}, binding.problem});
+    // A dunder and the forwarder in its base's slot share one C++ name (classes-inheritance.md §5d): a call that names a
+    // keyword-only argument has to tell them apart by the arguments before it.
+    if (m.name.rfind("__", 0) == 0 && m.name.rfind("__natpy_", 0) != 0) {
+        auto split = [](const std::vector<ResolvedParam>& params) {
+            std::pair<size_t, std::vector<std::string>> out;
+            for (const ResolvedParam& p : params) {
+                if (p.kind == natpy::frontend::ParamKind::KeywordOnly) out.second.push_back(p.name);
+                else ++out.first;
+            }
+            return out;
+        };
+        const auto base = split(bm->params);
+        const auto own = split(m.params);
+        if (!base.second.empty() && !own.second.empty() && base.first == own.first && base.second != own.second) {
+            return mismatch({{}, {}, {}, {}, "changes its keyword-only parameters, which a dunder method cannot"});
+        }
     }
     std::map<std::string, TypeId> hop_subst;
     for (size_t i = 0; i < tps.size() && i < args.size(); ++i) hop_subst[tps[i].name] = args[i];
-    std::vector<std::optional<ResolvedType>> widened(bm->params.size());
-    for (size_t i = 0; i < bm->params.size(); ++i) {
-        ResolvedType base_param = subst_override_resolved_type(bm->params[i].type, hop_subst, lookup);
-        if (base_param.id == m.params[i].type.id) continue;  // identical -- no widening needed
-        if (plan_conversion(base_param.id, m.params[i].type.id, lookup).has_value()) {
-            widened[i] = base_param;  // sound: the override accepts more than the base did
-            continue;
+    std::optional<OverrideParamMismatch> unsound;
+    auto converts = [&](const ResolvedParam& bp, const ResolvedParam& p) {
+        const ResolvedType from =
+            subst_override_resolved_type(bp.variadic_element_type.value_or(bp.type), hop_subst, lookup);
+        const TypeId& to = p.variadic_element_type.has_value() ? p.variadic_element_type->id : p.type.id;
+        if (from.id == to || unsound.has_value()) return;
+        const bool same_container = bp.kind == natpy::frontend::ParamKind::KwArg;
+        if (same_container || !plan_conversion(from.id, to, lookup).has_value()) {
+            unsound = OverrideParamMismatch{p.name, from.id, to, {}, {}};
         }
-        // Genuinely override-shaped (same name/arity/per-parameter kind) but the parameter types
-        // don't fit any sound direction -- an unsound narrowing, or two unrelated types entirely.
-        if (out_mismatch != nullptr && !out_mismatch->has_value()) {
-            *out_mismatch = OverrideParamMismatch{i, base_param.id, m.params[i].type.id,
-                                                  declaring_ci != nullptr ? declaring_ci->name : ""};
+    };
+    for (size_t i = 0; i < m.params.size(); ++i) {
+        const OverrideBinding::Param& bound = binding.params[i];
+        if (bound.source == OverrideBinding::Source::Argument) {
+            converts(bm->params[bound.base_index], m.params[i]);
+        } else if (bound.source == OverrideBinding::Source::Collect) {
+            for (size_t c : binding.collected) converts(bm->params[c], m.params[i]);
+            if (binding.base_vararg.has_value()) converts(bm->params[*binding.base_vararg], m.params[i]);
         }
-        return nullptr;  // override-shaped but unsound -- reported via out_mismatch, not a match
     }
+    if (unsound.has_value()) return mismatch(*unsound);
     out_subst = hop_subst;
-    if (out_widened != nullptr) *out_widened = std::move(widened);
     return bm;
 }
 
@@ -914,41 +920,8 @@ void resolve_override_covariant_returns(const std::string& module_dotted_name,
     }
 }
 
-// ---- generic-variance.md §8 "Override parameter widening" ----
-//
-// The mirror-image shape to the covariant-return pass above: a subclass
-// overriding a base method with a *wider*-but-sound parameter type
-// (`def accept(self, x: Animal)` overriding `def accept(self, x: Cat)`) is
-// ordinary, mypy-clean Python -- a parameter position is contravariant, so
-// accepting strictly more than the base promised is always safe for every
-// caller that only ever knows the base's own (narrower) contract.
-//
-// Unlike the return case, this is NOT resolved by overwriting the
-// override's own declared type: a parameter, unlike a return value, is read
-// by the override's own body and can be the target of a statically-known-
-// derived call site (`child.accept(some_animal)`, `child` typed exactly
-// `Child`) that mypy itself lets see the wider declared type -- overwriting
-// ResolvedParam::type to the base's narrower type in place, the return
-// pass's own trick, would make that call site (and the override's own body)
-// wrongly reject an `Animal` argument. So `m.params[i].type` is left alone
-// (the override's own true declared type, for S5 body-checking and every
-// ordinary call-site lookup) and the base's narrower substituted type is
-// recorded separately on `override_vtable_type` -- read only by S6a
-// (emit_header.cpp's emit_override_param_widening_forwarder), which renders
-// an actual C++ virtual override under the base's exact signature, plus a
-// tiny forwarding call into this method's own (wide-typed) "primary"
-// declaration -- the same shape emit_generator_adapter (this file's own
-// codegen counterpart) already uses for a generator overriding
-// `Iterator[T]`. See that function's own comment for the mechanism, and
-// generic-variance.md §8's own "Override parameter widening" subsection for
-// the full worked example and its accepted scope limits.
-//
-// Must run in S4, immediately after resolve_override_covariant_returns
-// (same ordering reason: a method can widen its parameters *and* narrow its
-// return in the same override -- resolve_override_covariant_returns must
-// have already settled `m.return_type` so both declarations this pass's own
-// codegen counterpart renders end up agreeing on it).
-void resolve_override_param_widening(const std::string& module_dotted_name,
+// Rejects a method that cannot take every call the base method it overrides accepts (classes-inheritance.md §5d).
+void check_override_params(const std::string& module_dotted_name,
                                      std::map<std::string, ClassInterface>& classes,
                                      const std::map<std::string, ResolvedInterface>& already_resolved_imports,
                                      DiagnosticSink& diagnostics) {
@@ -966,45 +939,200 @@ void resolve_override_param_widening(const std::string& module_dotted_name,
         (void)cls_name;
         for (ResolvedFunction& m : ci.methods) {
             if (m.name == "__init__" || m.name == "__new__" || m.is_static || m.is_classmethod) continue;
-            if (m.is_generator) continue;  // generator methods never reach a same-named base virtual (see above)
+            if (m.name == "__post_init__" || !m.type_params.empty()) continue;
             if (!m.overloads.empty()) continue;  // @overload's own signatures are a separate concern
-            // emit_override_param_widening_forwarder only knows how to render a plain positional
-            // parameter list (generic-variance.md §8's own documented scope limit) -- a keyword-
-            // only/`*args`/`**kwargs` parameter changes the emitted C++ signature shape in a way
-            // that forwarder doesn't reproduce, so a method with any such parameter is left to the
-            // pre-existing byte-identical-only matching entirely (no regression: such a method was
-            // never recognized as an override across a type mismatch before this pass existed
-            // either).
-            bool only_plain_positional = true;
-            for (const ResolvedParam& p : m.params) {
-                if (p.kind != natpy::frontend::ParamKind::PositionalOnly &&
-                    p.kind != natpy::frontend::ParamKind::PositionalOrKeyword) {
-                    only_plain_positional = false;
+            for (const ResolvedBase& b : ci.bases) {
+                ClassInterface through;
+                through.bases = {b};
+                std::map<std::string, TypeId> subst;
+                std::optional<OverrideParamMismatch> mismatch;
+                override_find_base_method(through, m, lookup, subst, &mismatch);
+                if (mismatch.has_value()) {
+                    const std::string method = "'" + ci.name + "." + python_method_name(m.name) + "' overrides '" +
+                                               mismatch->base_class_name + "." + python_method_name(m.name) + "'";
+                    diagnostics.emplace_back(
+                        Severity::Error, Stage::Resolve,
+                        !mismatch->problem.empty()
+                            ? method + " and " + mismatch->problem + ": a call through '" + mismatch->base_class_name +
+                                  "' could not reach it"
+                            : method + " with an incompatible parameter '" + mismatch->param + "': '" +
+                                  mismatch->override_type.name + "' is narrower than '" + mismatch->base_type.name +
+                                  "' -- an override's own parameter type may only be identical to or *wider* than the "
+                                  "base's (generic-variance.md §8), since a caller reaching this method through the "
+                                  "base's own (narrower) contract may pass exactly the base's type",
+                        m.span);
                     break;
                 }
             }
-            if (!only_plain_positional) continue;
-            std::map<std::string, TypeId> subst;
-            std::vector<std::optional<ResolvedType>> widened;
-            std::optional<OverrideParamMismatch> mismatch;
-            const ResolvedFunction* base_m = override_find_base_method(ci, m, lookup, subst, &widened, &mismatch);
-            if (base_m == nullptr) {
-                if (mismatch.has_value()) {
-                    diagnostics.emplace_back(
-                        Severity::Error, Stage::Resolve,
-                        "'" + ci.name + "." + m.name + "' overrides '" + mismatch->base_class_name + "." + m.name +
-                            "' with an incompatible parameter '" + m.params[mismatch->param_index].name + "': '" +
-                            mismatch->override_type.name + "' is narrower than '" + mismatch->base_type.name +
-                            "' -- an override's own parameter type may only be identical to or *wider* than the "
-                            "base's (generic-variance.md §8), since a caller reaching this method through the "
-                            "base's own (narrower) contract may pass exactly the base's type",
-                        m.span);
+        }
+    }
+}
+
+// Rejects two unrelated bases whose methods of one name one object cannot have both: where the class declares none itself,
+// the first one's has to take the calls of the others (classes-inheritance.md §1b); and two C++ virtual functions of the
+// same parameters cannot return different types.
+void check_methods_of_two_bases(const std::string& module_dotted_name, std::map<std::string, ClassInterface>& classes,
+                                const std::map<std::string, ResolvedInterface>& already_resolved_imports,
+                                DiagnosticSink& diagnostics) {
+    ClassLookup lookup = [&](const TypeId& id) -> const ClassInterface* {
+        if (id.module == module_dotted_name) {
+            auto it = classes.find(id.name);
+            return it != classes.end() ? &it->second : nullptr;
+        }
+        auto mod_it = already_resolved_imports.find(id.module);
+        if (mod_it == already_resolved_imports.end()) return nullptr;
+        auto cls_it = mod_it->second.classes.find(id.name);
+        return cls_it != mod_it->second.classes.end() ? &cls_it->second : nullptr;
+    };
+    // `name` as each class of the base chain that declares it does, in the terms of the class at its bottom.
+    using Declared = std::map<const ClassInterface*, ResolvedFunction>;
+    std::function<void(const ClassInterface&, const std::map<std::string, TypeId>&, const std::string&, Declared&)> collect =
+        [&](const ClassInterface& ci, const std::map<std::string, TypeId>& subst, const std::string& name, Declared& out) {
+            for (const ResolvedBase& b : ci.bases) {
+                const ClassInterface* bci = lookup(b.id);
+                if (bci == nullptr) continue;
+                std::map<std::string, TypeId> hop;
+                for (size_t i = 0; i < bci->type_params.size() && i < b.id.args.size(); ++i) {
+                    hop[bci->type_params[i].name] = subst_override_type_id(b.id.args[i], subst);
                 }
-                continue;  // not an override at all, or already diagnosed above
+                for (const ResolvedFunction& m : bci->methods) {
+                    if (m.name != name) continue;
+                    ResolvedFunction seen = m;
+                    for (ResolvedParam& p : seen.params) p.type = subst_override_resolved_type(p.type, hop, lookup);
+                    seen.return_type = subst_override_resolved_type(m.return_type, hop, lookup);
+                    out.emplace(bci, std::move(seen));
+                }
+                collect(*bci, hop, name, out);
             }
-            for (size_t i = 0; i < widened.size() && i < m.params.size(); ++i) {
-                if (widened[i].has_value()) m.params[i].override_vtable_type = widened[i];
+        };
+    auto same_params = [](const ResolvedFunction& a, const ResolvedFunction& b) {
+        if (a.params.size() != b.params.size()) return false;
+        for (size_t i = 0; i < a.params.size(); ++i) {
+            if (a.params[i].type.id != b.params[i].type.id || a.params[i].kind != b.params[i].kind) return false;
+        }
+        return true;
+    };
+    for (auto& [cls_name, ci] : classes) {
+        if (ci.is_value_type || ci.bases.size() < 2) continue;
+        struct Attribute {
+            const ClassInterface* owner;
+            bool is_property;
+        };
+        std::map<std::string, Attribute> attributes;
+        for (const TypeId& id : class_mro(ci.id, lookup)) {
+            const ClassInterface* c = lookup(id);
+            if (c == nullptr) continue;
+            std::vector<std::pair<std::string, bool>> own;
+            for (const std::vector<ResolvedField>* fields : {&c->class_constants, &c->class_vars, &c->fields}) {
+                for (const ResolvedField& f : *fields) own.emplace_back(f.name, false);
             }
+            for (const PropertyInfo& p : c->properties) own.emplace_back(p.name, true);
+            for (const auto& [name, is_property] : own) {
+                auto [it, fresh] = attributes.emplace(name, Attribute{c, is_property});
+                const ClassInterface* first = it->second.owner;
+                // Two properties are two methods, below.
+                if (fresh || first == c || first == &ci || (is_property && it->second.is_property)) continue;
+                const std::vector<TypeId> above = class_mro(first->id, lookup);
+                if (std::any_of(above.begin(), above.end(), [&](const TypeId& a) { return a.module == c->id.module && a.name == c->id.name; })) {
+                    continue;
+                }
+                diagnostics.emplace_back(Severity::Error, Stage::Resolve,
+                                         "class '" + ci.name + "' has the attribute '" + name + "' from both '" + first->name +
+                                             "' and '" + c->name + "': a read through a '" + c->name +
+                                             "' would not see the first one's (classes-inheritance.md §1b)",
+                                         ci.span);
+            }
+        }
+        ClassInterface bases_only;  // its choices are those `ci` would have without its own methods
+        bases_only.id = ci.id;
+        bases_only.bases = ci.bases;
+        const ClassLookup without_own = [&](const TypeId& id) { return id == ci.id ? &bases_only : lookup(id); };
+        for (const InheritedChoice& choice : inherited_choices(bases_only, without_own)) {
+            if (choice.name == "__init__") continue;
+            const ResolvedFunction* own = nullptr;
+            for (const ResolvedFunction& m : ci.methods) {
+                if (m.name == choice.name) own = &m;
+            }
+            Declared declared;
+            collect(ci, {}, choice.name, declared);
+            const ResolvedFunction& first = declared.at(choice.owner);
+            const std::string name = python_method_name(choice.name);
+            for (const ClassInterface* other : choice.others) {
+                const ResolvedFunction& second = declared.at(other);
+                const bool first_static = first.is_static || first.is_classmethod;
+                const bool second_static = second.is_static || second.is_classmethod;
+                std::string why;
+                if (first_static != second_static) {
+                    why = "one is an instance method and the other a static or class method";
+                } else if (first_static || !first.type_params.empty() || !second.type_params.empty() ||
+                           !first.overloads.empty() || !second.overloads.empty()) {
+                    continue;
+                } else if (same_params(first, second) &&
+                           (first.returns_none != second.returns_none || first.is_generator != second.is_generator ||
+                            (!first.returns_none && first.return_type.id != second.return_type.id))) {
+                    why = "they take the same arguments and return different types ('" +
+                          (first.returns_none ? std::string("None") : type_id_display(first.return_type.id, true)) + "' and '" +
+                          (second.returns_none ? std::string("None") : type_id_display(second.return_type.id, true)) + "')";
+                } else if (own == nullptr) {
+                    const OverrideBinding binding = bind_override(second.params, first.params);
+                    why = binding.problem;
+                    for (size_t i = 0; why.empty() && i < first.params.size(); ++i) {
+                        if (binding.params[i].source != OverrideBinding::Source::Argument) continue;
+                        const ResolvedParam& given = second.params[binding.params[i].base_index];
+                        if (!plan_conversion(given.type.id, first.params[i].type.id, lookup).has_value()) {
+                            why = "the first does not take the second's '" + given.name + "'";
+                        }
+                    }
+                    if (why.empty() && first.returns_none != second.returns_none) why = "only one returns a value";
+                    if (why.empty() && !first.returns_none &&
+                        !plan_conversion(first.return_type.id, second.return_type.id, lookup).has_value()) {
+                        why = "the first does not return what the second does";
+                    }
+                    if (!why.empty() && !binding.problem.empty()) why = "the first " + why;
+                }
+                if (why.empty()) continue;
+                diagnostics.emplace_back(Severity::Error, Stage::Resolve,
+                                         "class '" + ci.name + "' has '" + name + "' from both '" + choice.owner->name +
+                                             "' and '" + other->name + "', and " + why + " (classes-inheritance.md §1b)",
+                                         own != nullptr ? own->span : ci.span);
+            }
+        }
+    }
+}
+
+// Rejects classes that C++ cannot order: each has to be defined before the next, by deriving from it or naming its
+// `type[...]` (classes_named_as_type), all the way round.
+void check_type_value_cycles(const std::string& module, const std::map<std::string, ClassInterface>& classes,
+                             DiagnosticSink& diagnostics) {
+    std::map<std::string, std::set<std::string>> before;
+    for (const auto& [name, ci] : classes) {
+        std::set<std::string>& deps = before[name];
+        deps = classes_named_as_type(ci, module);
+        deps.erase(name);  // a class may name its own
+        for (const ResolvedBase& b : ci.bases) {
+            if (b.id.module == module) deps.insert(b.id.name);
+        }
+    }
+    for (const auto& [name, ci] : classes) {
+        for (const std::string& named : classes_named_as_type(ci, module)) {
+            if (named == name) continue;
+            std::set<std::string> reached{named};
+            std::vector<std::string> pending{named};
+            while (!pending.empty() && reached.count(name) == 0) {
+                const std::string cur = pending.back();
+                pending.pop_back();
+                auto it = before.find(cur);
+                if (it == before.end()) continue;
+                for (const std::string& d : it->second) {
+                    if (reached.insert(d).second) pending.push_back(d);
+                }
+            }
+            if (reached.count(name) == 0) continue;
+            diagnostics.emplace_back(Severity::Error, Stage::Resolve,
+                                     "class '" + name + "' names 'type[" + named + "]' in a field or signature, and '" + named +
+                                         "' needs '" + name + "' to be defined first (it derives from it, or names its "
+                                         "'type[...]'): declare it as 'type' here, or as 'type[...]' of a common base",
+                                     ci.span);
         }
     }
 }
@@ -2385,7 +2513,8 @@ std::string canonical_function(const ResolvedFunction& fn) {
             << ":kind=" << static_cast<int>(p.kind) << ",";
     }
     out << ")->" << canonical_type_ref(fn.return_type) << ":none=" << fn.returns_none
-        << ":static=" << fn.is_static << ":cls=" << fn.is_classmethod << ":clsval=" << fn.uses_cls_value << ":dispatch=" << fn.dispatches << ":ovl=" << fn.is_overload
+        << ":static=" << fn.is_static << ":cls=" << fn.is_classmethod << ":clsval=" << fn.uses_cls_value << ":dispatch=" << fn.dispatches
+        << ":slot=" << fn.has_static_slot << fn.has_reflected_slot << ":ovl=" << fn.is_overload
         << ":abs=" << fn.is_abstract << ":inline=" << fn.is_inline << ":noexcept=" << static_cast<int>(fn.noexcept_spec) << ":nothrow=" << fn.nothrow
         << ":gnothrow=" << fn.gen_body_nothrow << ":dnothrow=" << fn.defaults_nothrow
         << ":nxinf=" << fn.noexcept_inferred << ":stores=" << canonical_store_summary(fn.store_effects)
@@ -3490,10 +3619,9 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
     // header emission reads this module's ResolvedInterface directly,
     // without waiting on S5 -- see this pass's own header comment).
     resolve_override_covariant_returns(outline.dotted_name, result.classes, already_resolved_imports, diagnostics);
-    // Must run right after the return-covariance pass above -- see this
-    // pass's own header comment for why the ordering matters when a single
-    // override both widens a parameter and narrows its return type.
-    resolve_override_param_widening(outline.dotted_name, result.classes, already_resolved_imports, diagnostics);
+    check_override_params(outline.dotted_name, result.classes, already_resolved_imports, diagnostics);
+    check_methods_of_two_bases(outline.dotted_name, result.classes, already_resolved_imports, diagnostics);
+    check_type_value_cycles(outline.dotted_name, result.classes, diagnostics);
 
     // Validate user-defined decorator templates (function-decorators.md §3)
     // and publish the valid ones for S5/S6. A template that fails validation
@@ -3859,8 +3987,12 @@ std::pair<std::string, std::optional<size_t>> split_overload_body_key(const std:
     return {key.substr(0, hash), static_cast<size_t>(std::stoull(key.substr(hash + 1)))};
 }
 
+bool is_private_method(const ResolvedFunction& m) {
+    return m.name.rfind("__", 0) == 0 && m.name.rfind("__natpy_", 0) != 0 && !m.name.ends_with("__") && !m.is_abstract;
+}
+
 bool method_is_overridable(const ClassInterface& ci, const ResolvedFunction& m) {
-    return !ci.is_final && !ci.is_value_type && ci.enum_kind == EnumKind::None && !m.is_final && !m.is_static &&
+    return !is_private_method(m) && !ci.is_final && !ci.is_value_type && ci.enum_kind == EnumKind::None && !m.is_final && !m.is_static &&
            !m.is_classmethod && m.name != "__init__";
 }
 
@@ -3870,7 +4002,7 @@ namespace {
 // value type's member, or a property getter (getters follow their root, noexcept-inference.md §4).
 bool is_virtual_slot_method(const ClassInterface& ci, const ResolvedFunction& m) {
     return !ci.is_value_type && !m.is_static && !m.is_classmethod && m.type_params.empty() && m.name != "__init__" &&
-           m.name.rfind("__natpy_get_", 0) != 0;
+           m.name.rfind("__natpy_get_", 0) != 0 && !is_private_method(m);
 }
 
 void collect_noexcept_slot_owners(const ClassInterface& ci, const std::string& name, std::optional<size_t> arity,
@@ -4004,6 +4136,71 @@ std::vector<TypeId> c3_mro(const TypeId& id, const ClassLookup& lookup, int dept
 }  // namespace
 
 std::vector<TypeId> class_mro(const TypeId& id, const ClassLookup& lookup) { return c3_mro(id, lookup, 0); }
+
+std::set<std::string> classes_named_as_type(const ClassInterface& ci, const std::string& module) {
+    std::set<std::string> out;
+    std::function<void(const TypeId&)> visit = [&](const TypeId& id) {
+        if (id.name == "type" && (id.module.empty() || id.module == "builtins")) {
+            for (const TypeId& a : id.args) {
+                if (a.module == module && !a.is_type_param) out.insert(a.name);
+            }
+        }
+        for (const TypeId& a : id.args) visit(a);
+    };
+    std::function<void(const ResolvedFunction&)> signature = [&](const ResolvedFunction& f) {
+        for (const ResolvedParam& p : f.params) visit(p.variadic_element_type.value_or(p.type).id);
+        if (!f.returns_none) visit(f.return_type.id);
+        for (const ResolvedFunction& overload : f.overloads) signature(overload);
+    };
+    for (const ResolvedField& f : ci.fields) visit(f.type.id);
+    for (const ResolvedFunction& m : ci.methods) signature(m);
+    return out;
+}
+
+std::vector<InheritedChoice> inherited_choices(const ClassInterface& ci, const ClassLookup& lookup) {
+    std::vector<InheritedChoice> out;
+    if (ci.is_value_type || ci.bases.size() < 2) return out;
+    auto mro_of = [&](const TypeId& id) {
+        std::vector<const ClassInterface*> classes;
+        for (const TypeId& t : c3_mro(id, lookup, 0)) {
+            if (const ClassInterface* c = lookup(t)) classes.push_back(c);
+        }
+        return classes;
+    };
+    auto derives = [&](const ClassInterface* c, const ClassInterface* from) {
+        const std::vector<const ClassInterface*> mro = mro_of(c->id);
+        return std::find(mro.begin(), mro.end(), from) != mro.end();
+    };
+    std::vector<std::string> order;
+    std::map<std::string, std::vector<const ClassInterface*>> declared;
+    for (const ClassInterface* c : mro_of(ci.id)) {
+        for (const ResolvedFunction& m : c->methods) {
+            if (is_private_method(m)) continue;
+            std::vector<const ClassInterface*>& by = declared[m.name];
+            if (by.empty()) order.push_back(m.name);
+            if (by.empty() || by.back() != c) by.push_back(c);
+        }
+    }
+    for (const std::string& name : order) {
+        const std::vector<const ClassInterface*>& by = declared.at(name);
+        if (by.size() < 2 || by.front()->id == ci.id || name == "__del__" || name == "__post_init__") continue;
+        InheritedChoice choice{name, by.front(), {}};
+        for (size_t i = 1; i < by.size(); ++i) {
+            const bool overridden = std::any_of(by.begin(), by.begin() + static_cast<std::ptrdiff_t>(i),
+                                                [&](const ClassInterface* c) { return derives(c, by[i]); });
+            if (!overridden) choice.others.push_back(by[i]);
+        }
+        if (choice.others.empty()) continue;
+        const bool chosen_below = std::any_of(ci.bases.begin(), ci.bases.end(), [&](const ResolvedBase& b) {
+            const ClassInterface* base = lookup(b.id);
+            return base != nullptr && derives(base, choice.owner) &&
+                   std::all_of(choice.others.begin(), choice.others.end(),
+                               [&](const ClassInterface* o) { return derives(base, o); });
+        });
+        if (!chosen_below) out.push_back(std::move(choice));
+    }
+    return out;
+}
 
 std::optional<std::string> super_call_mro_divergence(const ClassInterface& ci, const ClassLookup& lookup) {
     // CPython's `super().<name>` in a method of X reaches the first class after X in the MRO of the *instance's*

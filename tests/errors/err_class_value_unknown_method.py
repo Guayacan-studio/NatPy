@@ -8,7 +8,7 @@
 # expect-error: type object 'int' has no attribute 'nosuch'
 # expect-error: type object 'list' has no attribute 'nosuch'
 # expect-error: type object 'list[int]' has no attribute 'nosuch'
-# expect-error: 'twice' cannot be called through a class value: write 'A.twice(...)'
+# expect-error: 'twice' cannot be called through a class value: call it on the instance, or write 'A.twice(...)'
 # expect-error: class variable 'A.hook' cannot be called through the class
 from __future__ import annotations
 

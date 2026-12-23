@@ -69,6 +69,9 @@ struct NatpyDynOps {
     size_t (*hash)(void* self);
     bool (*truthy)(void* self);  // null: every instance is true
     NatpyItems (*items)(void* self, NatpyItemSink& sink);  // null: no builtin container
+    // Its comparison dunder `op` (a NATPY_BELOW_* bit): 0 or 1, -1 when it declares none that takes `other`. Null for a
+    // class outside the hierarchies that dispatch comparisons (classes-inheritance.md §5e).
+    int (*compare)(void* self, object* other, unsigned op);
 };
 
 struct alignas(64) TypeInfo {
@@ -422,6 +425,57 @@ struct dyn_entries {
     }();
 };
 
+// `D`'s comparison dunders for NatpyDynOps::compare: each called with `other` as the class its parameter names.
+template <class D>
+struct dyn_compare {
+    template <class C, class R, class A>
+    static A param_of(R (C::*)(A));
+    template <class H>
+    struct pointee { using type = D; };
+    template <class U>
+    struct pointee<Ref<U>> { using type = U; };
+    template <class U>
+    struct pointee<NullableRef<U>> { using type = U; };
+
+    template <class Member, class Call>
+    static int call(D* self, object* other, Member member, Call op) {
+        using P = typename pointee<std::remove_cvref_t<decltype(param_of(member()))>>::type;
+        P* const o = natpy_try_cast<P>(other);
+        return o == nullptr ? -1 : static_cast<int>(op(*self, natpy_self_ref(o)));
+    }
+#define NATPY_RT_DYN_COMPARE(BIT, OP)                                                                                 \
+    if (op == BIT) {                                                                                                  \
+        if constexpr (requires(D& x, const Ref<D>& o) { { x.operator OP(o) } -> std::same_as<bool>; }) {              \
+            const auto run = [](D& x, const auto& o) { return x.operator OP(o); };                                    \
+            if constexpr (requires { param_of(&D::operator OP); }) {                                                  \
+                return call(self, other, [] { return &D::operator OP; }, run);                                        \
+            } else {                                                                                                  \
+                return call(self, other, [] { return static_cast<bool (D::*)(Ref<D>)>(nullptr); }, run);              \
+            }                                                                                                         \
+        }                                                                                                             \
+        return -1;                                                                                                    \
+    }
+    static int entry(void* p, object* other, unsigned op) {
+        D* const self = static_cast<D*>(p);
+        NATPY_RT_DYN_COMPARE(NATPY_BELOW_EQ, ==)
+        NATPY_RT_DYN_COMPARE(NATPY_BELOW_NE, !=)
+        NATPY_RT_DYN_COMPARE(NATPY_BELOW_LT, <)
+        NATPY_RT_DYN_COMPARE(NATPY_BELOW_LE, <=)
+        NATPY_RT_DYN_COMPARE(NATPY_BELOW_GT, >)
+        NATPY_RT_DYN_COMPARE(NATPY_BELOW_GE, >=)
+        return -1;
+    }
+#undef NATPY_RT_DYN_COMPARE
+};
+template <class D>
+consteval auto compare_of() -> decltype(NatpyDynOps::compare) {
+    if constexpr (requires { D::natpy_redefined_below; } || requires(D& x, const Ref<D>& o) { x.operator!=(o); }) {
+        return &dyn_compare<D>::entry;
+    } else {
+        return nullptr;
+    }
+}
+
 // An entry most classes lack: null, and never compiled, without it.
 template <class D>
 consteval auto truthy_of() -> decltype(NatpyDynOps::truthy) {
@@ -439,7 +493,7 @@ template <class D>
 const NatpyDynOps* dyn_ops_table() noexcept {
     static constexpr NatpyDynOps ops{&dyn_entries<D>::cls, &dyn_entries<D>::repr, &dyn_entries<D>::str,
                                      &dyn_entries<D>::format, &dyn_entries<D>::eq, &dyn_entries<D>::hash,
-                                     truthy_of<D>(), items_of<D>()};
+                                     truthy_of<D>(), items_of<D>(), compare_of<D>()};
     return &ops;
 }
 
@@ -761,6 +815,25 @@ inline bool object::natpy_dynamic_eq(object* other) {
     __natpy_ti__(NATPY_TI_OP_NONE, &t);
     return t.ops->eq(t.self, other);
 }
+// The comparison dunder `op` of `o`'s own class: 0 or 1, -1 when it declares none that takes `other`.
+inline int natpy_own_compare(object* o, object* other, unsigned op) {
+    if (o == nullptr) return -1;
+    NatpyDynTarget t;
+    o->__natpy_ti__(NATPY_TI_OP_NONE, &t);
+    return t.ops->compare != nullptr ? t.ops->compare(t.self, other, op) : -1;
+}
+// Whether `rhs`'s class properly derives from `lhs`'s: Python then asks it first.
+inline bool natpy_right_class_derives(object* lhs, object* rhs) {
+    const TypeInfo* const l = lhs->__natpy_ti__();
+    const TypeInfo* const r = rhs->__natpy_ti__();
+    return l != r && l->id != r->id && natpy_type_derives(r, l);
+}
+// `rhs`'s dunder `op` where Python asks the right operand first: its class derives from the left one's.
+inline int natpy_right_first_compare(object* lhs, object* rhs, unsigned op) {
+    if (lhs == nullptr || rhs == nullptr) return -1;
+    return natpy_right_class_derives(lhs, rhs) ? natpy_own_compare(rhs, lhs, op) : -1;
+}
+
 inline bool object::natpy_dynamic_truthy() {
     NatpyDynTarget t;
     __natpy_ti__(NATPY_TI_OP_NONE, &t);

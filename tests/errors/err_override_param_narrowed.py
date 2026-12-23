@@ -6,7 +6,7 @@
 #   contract may pass exactly the base's declared type -- here `eopn__Animal` -- which the
 #   override's own narrower `eopn__Cat`-only body cannot soundly handle. This is the mirror image
 #   of err_override_covariant_return_invariant_mismatch.py's return-type check, applied to a
-#   parameter instead (interface.cpp's resolve_override_param_widening).
+#   parameter instead (interface.cpp's check_override_params).
 # exercises: 03-semantics/generic-variance.md
 # expect-error: is narrower than
 from __future__ import annotations

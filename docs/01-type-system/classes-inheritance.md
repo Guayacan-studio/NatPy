@@ -92,6 +92,26 @@ is spelled through the direct base whose own MRO contains that class
 `super().m()` reaches `B.m` before `Base.m`, as CPython does. The MRO is the
 class's own, not `type(self)`'s ([functions-and-calls.md §3.1](../03-semantics/functions-and-calls.md)).
 
+## 1b. A method two bases have
+
+Where two bases that do not derive from one another both have a method (a property accessor, a dunder), a class that does
+not define it takes the first one's in its MRO, as in CPython, and so does a call through a reference to the other base:
+
+```python
+class X(M1, M2):  # both define who()
+    pass
+
+m: M2 = X()
+m.who()           # M1's
+```
+
+C++ would call the name ambiguous and leave `M2`'s slot to `M2`. `X` gets `who() override { return M1::who(); }`, which
+fills both slots where their signatures agree; a slot of another signature gets a forwarder (§5d) to the first one's, which
+a subclass of `X` overrides once for both. A static or class method, an `__init__` and an overload set are chosen by a C++
+`using`. Rejected, because no object could have both: an instance method beside a static one; two methods with the same
+parameters and different return types, even where `X` defines the name itself; a first method that does not take the
+calls or return the type of the second; and an attribute that both bases declare, unless as a property.
+
 ## 2. How the compiler translates user code
 
 ### Emitting an interface (`IBase`)
@@ -177,9 +197,8 @@ the C++ compiler can inline.
 A class with an `@abstractmethod` (or an abstract property) it neither implements nor inherits an implementation of
 cannot be constructed: `cannot instantiate abstract class 'Q': it does not implement the abstract method 'f'`, where
 CPython raises `TypeError` at run time. Methods are looked up in C3 order, so in `class Button(Named, Drawn)` the
-`draw` of `Drawn` implements the one `Named` leaves abstract. A base that does not derive from the abstract class does
-not implement its methods: `class C(Mixin, Shape)` must define `draw` itself and call `Mixin.draw(self)` (a compile
-error says so), because the two are separate C++ virtual functions. As in CPython, deriving from `ABC` without one
+`draw` of `Drawn` implements the one `Named` leaves abstract. So does the
+`draw` of a `Mixin` unrelated to `Shape` in `class C(Mixin, Shape)` (§1b). As in CPython, deriving from `ABC` without one
 leaves a class constructible.
 
 ## 3. Smart pointer casting (`Ref<T>`)
@@ -454,7 +473,7 @@ not an Enum is a compile error, except a dunder bound to a plain value (`__slots
   [value-vs-reference.md](value-vs-reference.md); the same document explains
   how value types are still reachable from `object`-typed positions via the
   `Boxed<T>` boxing mechanism.
-- `@staticmethod` maps cleanly to a native C++ `static` member function.
+- `@staticmethod` maps cleanly to a native C++ `static` member function (§5e: a call through an instance).
 - `@classmethod` maps cleanly to a native C++ `static` member function, with `cls` bound statically to the
   declaring class. Reading `cls.attr` (a class variable, a class constant) is therefore exact. A classmethod
   that uses `cls` as a class *value* -- `cls(...)`, `cls.m(...)`, `cls` passed, returned or compared --
@@ -709,7 +728,7 @@ the `Ref<Sub>` to `Ref<Base>` (or `NullableRef`) conversion needs both complete;
 interface or ABC base work the same way. A property getter narrows like a method. A generic
 base's return type is taken as the subclass instantiates it: over `G[int]`, `def p(self) -> int` narrows a
 `-> T | None`. Scope: non-generic classes,
-instance methods with no keyword-only parameters and no `@overload` (generic arguments are covered
+instance methods with no `@overload` (generic arguments are covered
 by [generic-variance.md](../03-semantics/generic-variance.md) §8).
 
 A return type the base's cannot hold (`-> str` over `-> int`, `-> A | None` over `-> A`) is a compile error:
@@ -725,6 +744,81 @@ A `-> None` override of a method or getter returning `T | None` is such a narrow
 a hidden slot, and the forwarder runs it and returns the base slot's None. Outside the scope above, over a base
 returning a non-nullable type, or when a value-returning override replaces a `-> None` method, it is a compile error
 (`override 'C.m' returns None where 'A.m' returns 'int'`), where CPython accepts any result.
+
+## 5d. Overrides with more or wider parameters
+
+An override may take more than the method it overrides: further parameters with a default, `*args`, `**kwargs`,
+keyword-only parameters, a default for a parameter of the base, or a wider type (`x: float` over `x: int`, `x: object`,
+`x: T | None`). C++ would see an unrelated method that hides the base's, so such a method takes a slot of its own under
+the hidden name of §5c, and its class overrides each inherited slot with a forwarder that binds the arguments as CPython
+would and fills the rest from the override's defaults:
+
+```python
+class A:
+    def f(self, x: int) -> str: ...
+
+class B(A):
+    def f(self, x: int, y: int = 2) -> str: ...
+```
+
+```cpp
+class B : public A {
+    virtual Ref<str> f_covariant1(int64_t x, int64_t y = 2);
+    virtual Ref<str> f(int64_t x) override;  // { return f_covariant1(x, 2); }
+};
+```
+
+A call through an `A` costs the forwarder's extra call; one through a `B`, a bound method and `super().f()` name the
+hidden slot. An override whose C++ signature is the base's is emitted as a plain `override`. The same holds for property
+setters, abstract methods, generators, generic classes and several bases (every slot of the name gets its forwarder).
+`sema/override_binding.h` decides the binding for both the check and the forwarder; `covariant_slot` (emit_header.cpp)
+finds the slots.
+
+A dunder keeps its C++ name, by which operators and the runtime call it: the forwarder is an overload beside it, and the
+first parameter the base lacks has no C++ default there, so a call that omits it takes the forwarder.
+
+An override that some call through the base could not reach is a compile error, where CPython raises `TypeError` when
+that call happens: it drops or renames a keyword-only parameter, has fewer positional ones, requires one the base does
+not have or lets a call omit, narrows a type, or adds a parameter that an entry of the base's own `*args` / `**kwargs`
+could fill (`'B.f' overrides 'A.f' and takes no parameter for 'y': a call through 'A' could not reach it`). A dunder
+cannot change the keyword-only parameters of the one it overrides without adding positional ones. Positional parameters
+bind by position: one that is renamed keeps its place.
+
+A private method (`__helper`, not ending in `__`) overrides nothing: CPython mangles its name with its class's. It is no
+C++ virtual, so each class's own methods call their own.
+
+## 5e. What only a subclass defines
+
+Some of Python's dynamic dispatch would cost every class a virtual call or a test for something few hierarchies do. The
+compiler emits it only where a class of the program needs it: `sema/redefinitions.h` collects, once every module is
+resolved, which of these methods some proper subclass of each class declares. A library's consumers are unknown when it is
+compiled, so there every class that may be subclassed counts (`@final` opts out).
+
+**Static and class methods.** `a.kind()` and `self.kind()` run the method of the object's own class. Where a subclass
+redefines `kind`, its class gets a virtual function beside the static one, `kind__natpy_dyn_A`, which each redefining class
+overrides with a call of its own `kind` (binding the arguments as §5d does); calls and bound-method values through an
+instance name it. Everywhere else, and for `A.kind()`, the call is the direct static one. A redefinition need not take the
+arguments or return the type of its base's: calling it through an instance of the base raises `TypeError`. An
+`@abstractmethod` that is static or a class method raises `NotImplementedError` when called through its own class. A call through a
+`type[A]` value of a method that is redefined below `A` is a compile error, and so is one through an instance when the
+method is overloaded or has type parameters of its own.
+
+**Truth values.** `if a:` on a class with neither `__bool__` nor `__len__` is a non-null test, unless a subclass declares
+one: the class then carries `NATPY_BELOW_TRUTH` in its `natpy_redefined_below` mask (`natpy_rt/type_id.h`), and `natpy_truthy` asks the object's own class (`natpy_dynamic_truthy`),
+as do `any`, `all` and every other template over it.
+
+**Comparisons.** The mask also names each comparison dunder a subclass declares (not one a dataclass synthesizes, which
+answers only for its own class). The `Ref<T>` comparison operators then test whether the right operand's class derives
+from the left one's and ask it first, through its class's `NatpyDynOps::compare`
+([operators-dunders.md §8](../03-semantics/operators-dunders.md)).
+
+**Arithmetic.** `a + b` asks `b.__radd__` first when `b`'s class derives from `a`'s and redefines `__radd__`. Where some
+subclass of the class `L` that declares `__add__` declares `__radd__`, `L` gets an operator entry (`__add____natpy_op`)
+that makes the test, and two virtual functions the subclass overrides: which class declares the dunder
+(`__radd____natpy_decl_L`), and the dunder called with an `L` on the left (`__radd____natpy_from_L`). Every other `+` calls
+`__add__` directly. The reflected dunder must return what `L.__add__` does, or a subclass of it (a compile error
+otherwise); one whose parameter does not take an `L` is not asked. A class of another library keeps the operators it was
+compiled with. `a += b` where only a subclass declares `__iadd__` is a compile error at the assignment.
 
 ## 5b. Compiler-native interfaces: `Iterable[T]`/`Sequence[T]`/`Mapping[K,V]`
 
@@ -987,6 +1081,10 @@ sound because no lowering downcasts to it to learn that: `type(x)` of an interfa
 class object derives from it). A `type[T]` parameter recovers `T` from its descriptor's `natpy_instance`, which
 `generic_type` does not have, so a call binding `T` to an erased class, or forwarding an enclosing `type[U]`
 parameter, spells both template arguments (`f<Box<int64_t>::type_npy7, Ref<Box<int64_t>>>(...)`).
+
+A class whose fields or signatures name `type[C]` is defined after `C`, whose nested `type_npy7` the C++ type is; a class
+may name its own. Where `C` needs that class first in turn (it derives from it, or names its `type[...]`), no order works
+and the program is rejected: declare the slot as a bare `type`, or as the `type[...]` of a common base.
 
 ### `type(x)` / `x.__class__` / bare class name
 
