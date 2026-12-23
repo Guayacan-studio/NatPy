@@ -3470,7 +3470,11 @@ std::vector<std::string> dataclass_ancestor_inits(const ClassInterface& ci, cons
 bool ancestor_has_dunder(const ClassInterface& ci, const std::string& dunder, const AnnotationContext& ctx) {
     const ClassInterface* cur = ci.bases.empty() ? nullptr : find_class_interface(ci.bases[0].id, ctx);
     for (int guard = 0; guard < 32 && cur != nullptr; ++guard) {
-        if (has_own_method(*cur, dunder) || natpy::sema::dataclass_synthesizes_dunder(*cur, dunder)) return true;
+        // A field-less dataclass is an interface, which gets none (emit_ref_dataclass_dunders).
+        if (has_own_method(*cur, dunder) ||
+            (!cur->is_interface && natpy::sema::dataclass_synthesizes_dunder(*cur, dunder))) {
+            return true;
+        }
         cur = cur->bases.empty() ? nullptr : find_class_interface(cur->bases[0].id, ctx);
     }
     return false;

@@ -453,6 +453,12 @@ T natpy_cast_object(const Ref<object>& src) {
         }
         return detail::natpy_tuple_from_items<T>(items.items, std::make_index_sequence<std::tuple_size_v<T>>{});
     } else {
+        if constexpr (std::is_same_v<T, double>) {
+            // An `int` goes wherever a `float` does: `isinstance(x, (int, float))` narrows to `float`.
+            object* const p = natpy_view_target_or_null(src.get());
+            if (auto* i = natpy_try_cast<Boxed<int64_t>>(p)) return static_cast<double>(i->value);
+            if (auto* b = natpy_try_cast<Boxed<bool>>(p)) return b->value ? 1.0 : 0.0;
+        }
         return natpy_unbox<T>(src);
     }
 }

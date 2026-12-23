@@ -1028,6 +1028,25 @@ private:
     std::optional<std::string> decorator_forward_ret_;
     // Every name the function body being walked binds anywhere (collect_bound_names).
     std::set<std::string> function_bound_names_;
+    // The names a lambda, a nested function or a `partial(...)` of the function being checked reads.
+    std::set<std::string> function_captured_names_;
+    static void collect_captured_names(const AstNode& node, std::set<std::string>& out, bool captured) {
+        const std::string& kind = node.kind();
+        if (captured && kind == "Name") out.insert(get_id(node));
+        const AstNode* func = kind == "Call" ? node.child("func") : nullptr;
+        const bool partial = func != nullptr && (func->string_field("id") == "partial" || func->string_field("attr") == "partial");
+        auto visit = [&](const AstNode& child) {
+            const std::string& k = child.kind();
+            collect_captured_names(child, out, captured || partial || k == "Lambda" || k == "FunctionDef");
+        };
+        for (const auto& [_, field] : node.fields()) {
+            if (field.is_node()) visit(field.as_node());
+            if (!field.is_list()) continue;
+            for (const AstValue& v : field.as_list()) {
+                if (v.is_node()) visit(v.as_node());
+            }
+        }
+    }
     // Whether the function being checked reads (or deletes) `_` in its own scope: then a `_` in an
     // unpacking target is an ordinary binding of it, otherwise a wildcard (mark_discarded_target_leaves).
     bool function_reads_underscore_ = false;
@@ -2140,6 +2159,8 @@ private:
         if (!joined.has_value()) return any_none ? std::optional<TypeId>(none_value_type_id()) : std::nullopt;
         TypeId out = joined->id;
         out.nullable = any_none || joined->nullable;
+        // A slot every element leaves None waits for the type its use gives it.
+        if (is_fixed_tuple_id(out) && std::any_of(out.args.begin(), out.args.end(), is_none_type_id)) out.args.clear();
         return out;
     }
 
@@ -2252,6 +2273,12 @@ private:
         if (c.kind == TypedNodeKind::Unpack && !c.children.empty() && c.children[0].type.has_value() &&
             c.ast != nullptr) {
             return unpack_element_types(*c.children[0].type);
+        }
+        // `("bob", None)`: a slot that is None joins the other elements' (join_elements).
+        if (c.kind == TypedNodeKind::TupleExpr && c.type.has_value() && c.type->id.args.empty() && !c.children.empty() &&
+            !display_has_unpack(c)) {
+            const ResolvedType filled = display_binding_type(c);
+            if (!filled.id.args.empty()) return {filled};
         }
         if (std::optional<ResolvedType> t = displayed_value_type(c)) return {*t};
         return {};
@@ -6119,6 +6146,8 @@ private:
                                  TypedModule& mod) {
         function_bound_names_.clear();
         collect_bound_names(func_def, function_bound_names_);
+        function_captured_names_.clear();
+        collect_captured_names(func_def, function_captured_names_, /*captured=*/false);
         UnderscoreReadScope underscore_scope(function_reads_underscore_, function_reads_name(func_def, "_"));
         // Each overload's body is checked independently (called in a loop by walk_free_function
         // when overloaded) -- a fresh flow-sensitive narrowing environment per body, or a fact
@@ -6622,6 +6651,8 @@ private:
                           const std::string& qname, TypedModule& mod) {
         function_bound_names_.clear();
         collect_bound_names(func_def, function_bound_names_);
+        function_captured_names_.clear();
+        collect_captured_names(func_def, function_captured_names_, /*captured=*/false);
         UnderscoreReadScope underscore_scope(function_reads_underscore_, function_reads_name(func_def, "_"));
         // Same per-overload-body reset as walk_free_function_body's identical comment.
         narrow_env_.clear();
@@ -7527,6 +7558,15 @@ private:
             } else if (target.kind() == "Name") {
                 std::string tname = get_id(target);
                 std::optional<ResolvedType> existing = lookup_local(tname);
+                // A generator a closure reads is shared with it, which its raw handle cannot be.
+                const bool shared_generator = !existing.has_value() && value_node.has_value() && value_node->type.has_value() &&
+                                              value_node->type->is_generator && function_captured_names_.count(tname) != 0;
+                if (shared_generator) {
+                    ResolvedType iterator = make_reference_with_module("builtins", "_Iterator");
+                    iterator.id.args = {value_node->type->id};
+                    declare_local(tname, iterator);
+                    existing = iterator;
+                }
                 if (existing.has_value() && value_node.has_value()) {
                     const size_t mark = diagnostics_.size();
                     check_nullable_assignment(*existing, value_node->type, value, target.span());
@@ -7562,6 +7602,7 @@ private:
                 }
                 check_single_assign_target(target, target_node, value_node.has_value() ? value_node->type : std::nullopt,
                                             value_is_none_literal);
+                if (shared_generator) target_node.type = existing;
             } else {
                 // A Subscript target's own `target_node.type` is already the
                 // slot's value type (type_of_subscript's own comment: shared
@@ -11651,6 +11692,7 @@ private:
             // own, already-correct, `elt`-driven codegen.
             if (!node.children.empty() && usable_as_inferred_arg(node.children.back().type)) {
                 node.type->id.args = {node.children.back().type->id};
+                node.type->id.args[0].nullable = node.children.back().type->nullable;
             }
             if (k == "GeneratorExp") node.type->is_genexpr = true;
         } else if (k == "DictComp") {
@@ -13402,6 +13444,19 @@ private:
         return typed;
     }
 
+    // Whether `n` is a conditional or an `and`/`or` whose arms are an int here and a float there.
+    static bool mixes_numbers(const TypedNode& n) {
+        const bool chain = n.kind == TypedNodeKind::BoolOp;
+        if ((!chain && n.kind != TypedNodeKind::IfExp) || !n.type.has_value() || n.type->id.name != "object" || n.type->nullable) {
+            return false;
+        }
+        for (size_t i = chain ? 0 : 1; i < n.children.size(); ++i) {
+            const std::optional<ResolvedType>& t = n.children[i].type;
+            if (!t.has_value() || t->nullable || !is_numeric_primitive(*t)) return false;
+        }
+        return true;
+    }
+
     std::optional<ResolvedType> type_of_binop(const AstNode& expr, TypedNode& node) {
         const AstNode* left = expr.child("left");
         const AstNode* right = expr.child("right");
@@ -13425,6 +13480,10 @@ private:
             } else if (awaits_type_args(rn.type->id) && !awaits_type_args(ln.type->id)) {
                 retarget_value_to_target(rn, without_none(*ln.type));
             }
+        }
+        // `(size or 1) * 2`: `float or int` is an `object` as a value, so that a 1 stays a 1, and a `float` in arithmetic.
+        for (TypedNode* operand : {&ln, &rn}) {
+            if (mixes_numbers(*operand)) retarget_value_to_target(*operand, make_primitive("float"));
         }
         std::optional<ResolvedType> lt = arm_value_type(ln);
         std::optional<ResolvedType> rt = arm_value_type(rn);
@@ -13737,11 +13796,13 @@ private:
                 return t.category == TypeCategory::Value && t.id.module.empty() && !t.nullable &&
                        (t.id.name == "int" || t.id.name == "float");
             };
-            if (numeric_identity_operand(*lt) || numeric_identity_operand(*rt)) {
+            const bool tuples = is_fixed_tuple_type(*lt) || is_fixed_tuple_type(*rt);
+            if (tuples || numeric_identity_operand(*lt) || numeric_identity_operand(*rt)) {
                 diagnostics_.emplace_back(
                     Severity::Error, Stage::Check,
                     std::string("'") + (opkind == "Is" ? "is" : "is not") +
-                        "' compares object identity, which a flat numeric value does not have -- use '" +
+                        "' compares object identity, which a " + (tuples ? "fixed tuple" : "flat numeric value") +
+                        " does not have -- use '" +
                         (opkind == "Is" ? "==" : "!=") + "' instead",
                     expr.span());
             }

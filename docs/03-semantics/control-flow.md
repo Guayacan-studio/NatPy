@@ -792,6 +792,9 @@ need were an initializer's type ever ambiguous.
 as CPython does (`[ys.append(y) for y in ys if len(ys) < 6]` visits the new items); any other reads its items in place
 ([refcount-elision.md](../04-compiler-internals/refcount-elision.md), Phase 3h).
 
+**Generators a closure reads.** `rng = nums()` read by a lambda, a nested `def` or a `partial(...)` is an `Iterator[T]`
+object, which they share.
+
 **Generator expressions.** Outside the calls of §4a, `(expr for ...)` is built eagerly as a list, but the
 program may use it only where an `Iterable[T]` is accepted: passing it (or a local
 bound to it) to a `list[T]`/`set[T]`/`dict[K, V]`/`tuple`/`str`/`bytes` slot is a
@@ -802,7 +805,8 @@ CPython's is exhausted.
 ### 4a. Comprehensions consumed by a call
 
 A comprehension written as the argument of `any`, `all`, `sum`, `min`, `max` or `str.join` builds no list: the loops
-feed each element to the result (`emit_fused_comprehension`).
+feed each element to the result (`emit_fused_comprehension`). `next(x for x in xs if ...)`, with a default or without, is
+such a loop too, left at its first item.
 
 ```python
 # Python (NatPy source)

@@ -327,6 +327,16 @@ template <typename Item, typename StopIteration, typename Source>
 Item natpy_next(Source&& source) {
     return natpy_next_else<Item>(source, []() -> Item { natpy_raise(natpy_make_ref<StopIteration>()); });
 }
+// The same of a search that has run: its first item, if it found one.
+template <typename Item, typename StopIteration, typename T>
+Item natpy_found(std::optional<T>&& found) {
+    if (!found.has_value()) natpy_raise(natpy_make_ref<StopIteration>());
+    return Item(*std::move(found));
+}
+template <typename Item, typename T>
+Item natpy_found_or(std::optional<T>&& found, std::type_identity_t<Item> otherwise) {
+    return found.has_value() ? Item(*std::move(found)) : otherwise;
+}
 template <typename Item, typename Source>
 Item natpy_next_or(Source&& source, std::type_identity_t<Item> otherwise) {
     return natpy_next_else<Item>(source, [&]() -> Item { return std::move(otherwise); });

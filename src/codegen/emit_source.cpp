@@ -11724,6 +11724,12 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     }
 
     // `n` as what `.`/`->` follows: a bare `self`/`cls` is the raw `this`, of a value type too.
+    // `self`, read where `isinstance(self, C)` may have narrowed it, as a raw pointer and as a handle.
+    std::string self_pointer(const TypedNode& self) {
+        return self.annotations.narrowed_from.has_value() ? emit_expr_inner(self) : "this";
+    }
+    std::string self_handle(const TypedNode& self) { return "NatPy::rt::natpy_self_ref(" + self_pointer(self) + ")"; }
+
     std::string emit_receiver_expr(const TypedNode& n) {
         std::string text = emit_expr(n);
         if (reaches_member_by_shape(n.type)) return "NatPy::rt::natpy_member_access(" + text + ")";
@@ -11812,7 +11818,7 @@ private:
     std::string emit_stored_value_expr(const TypedNode& n) {
         if (std::optional<std::string> function = stored_function(n)) return *function;
         if (!is_bare_self_or_cls_name(n) || !n.type.has_value()) return emit_expr(n);
-        std::string text = n.type->category == TypeCategory::Value ? "(*this)" : "NatPy::rt::natpy_self_ref(this)";
+        std::string text = n.type->category == TypeCategory::Value ? "(*this)" : self_handle(n);
         if (n.annotations.conversions.has(ConversionKind::Box)) text = wrap_box(text, n.type);
         return text;
     }
@@ -12403,7 +12409,7 @@ private:
                 (*params)[i].ownership != natpy::sema::ParamOwnership::Borrowed &&
                 ((*params)[i].passing == ParamPassing::Ref || (*params)[i].passing == ParamPassing::NullableRef)) {
                 // A `NullableRef<Base>` slot takes a `Ref<Base>`, not the `Ref<Derived>` self adopts as.
-                args += upcast_ref_into_nullable("NatPy::rt::natpy_self_ref(this)", arg_node.type,
+                args += upcast_ref_into_nullable(self_handle(arg_node), arg_node.type,
                                                  cpp_storage_type((*params)[i].type, own_.dotted_name, &ctx_));
                 continue;
             }
@@ -12421,7 +12427,7 @@ private:
             if (borrowed_slot) {
                 std::string arg_text;
                 if (is_bare_self_or_cls_name(arg_node)) {
-                    arg_text = "this";
+                    arg_text = self_pointer(arg_node);
                 } else if (arg_node.ast != nullptr && is_none_literal(*arg_node.ast)) {
                     arg_text = "nullptr";
                 } else if (arg_node.annotations.conversions.has(ConversionKind::Tuple)) {
@@ -13493,6 +13499,7 @@ private:
                 // once (generator.h).
                 const std::string item = node.type.has_value() ? cpp_storage_type(*node.type, own_.dotted_name, &ctx_)
                                                                : std::string(kObjectRefCppType);
+                if (std::optional<std::string> found = emit_next_of_genexpr(node, item)) return *found;
                 const std::string source = emit_expr(node.children[0]);
                 if (!node.annotations.next_call_has_default || node.children.size() < 2) {
                     return "NatPy::rt::natpy_next<" + item + ", " + qualified_generic_class_name("StopIteration", ctx_) + ">(" +
@@ -16162,6 +16169,50 @@ private:
             const std::string item = lead(o, at, elt, Lifetime::Block, [&] { return emit_literal_element(elt, elem); });
             o << ind(at) << result << "->append(" << item << ");\n";
         }, one_per_iteration);
+    }
+
+    // `next(x for x in xs if p(x))`, with a default or without: a loop that stops at the first item (control-flow.md §4a).
+    std::optional<std::string> emit_next_of_genexpr(const TypedNode& node, const std::string& item) {
+        const TypedNode& comp = node.children[0];
+        if (comp.kind != TypedNodeKind::ListComp || comp.ast == nullptr || comp.ast->kind() != "GeneratorExp" ||
+            comp.children.empty() || !comp.children.back().type.has_value()) {
+            return std::nullopt;
+        }
+        const TypedNode& elt = comp.children.back();
+        const bool has_default = node.annotations.next_call_has_default && node.children.size() >= 2;
+        std::string otherwise;
+        if (has_default) {
+            const TypedNode& given = node.children[1];
+            const bool none = given.type.has_value() && given.type->is_none_marker;
+            otherwise = none ? none_literal_for(*node.type) : emit_stored_value_expr(given);
+            if (!none && given.kind != TypedNodeKind::Constant) {
+                const std::string local = fresh_temp_name("__default");
+                own_prelude_->add(item + " " + local + " = " + otherwise + ";", !released_quietly(given.type));
+                otherwise = "std::move(" + local + ")";
+            }
+        }
+        const std::string found = fresh_temp_name("__next");
+        const std::string found_t = "std::optional<" + cpp_storage_type(*elt.type, own_.dotted_name, &ctx_) + ">";
+        auto loops = [&](std::ostream& out, int indent, const std::string& leave) {
+            size_t child_idx = 0;
+            emit_comprehension_loops(out, comp, comp.ast->list("generators"), 0, child_idx, indent, [&](std::ostream& o, int at) {
+                const std::string value = lead(o, at, elt, Lifetime::Block, [&] { return emit_stored_value_expr(elt); });
+                o << ind(at) << found << ".emplace(" << value << ");\n" << ind(at) << leave << "\n";
+            });
+        };
+        std::ostringstream decl;
+        if (comp.ast->list("generators").size() == 1) {
+            decl << found_t << " " << found << ";\n";
+            loops(decl, 0, "break;");
+        } else {  // leaves every loop
+            decl << "auto " << found << " = [&] {\n" << ind(1) << found_t << " " << found << ";\n";
+            loops(decl, 1, "return " + found + ";");
+            decl << ind(1) << "return " << found << ";\n}();";
+        }
+        own_prelude_->add(decl.str(), !released_quietly(elt.type));
+        if (has_default) return "NatPy::rt::natpy_found_or<" + item + ">(std::move(" + found + "), " + otherwise + ")";
+        return "NatPy::rt::natpy_found<" + item + ", " + qualified_generic_class_name("StopIteration", ctx_) + ">(std::move(" +
+               found + "))";
     }
 
     // `any`, `all`, `sum`, `min`, `max` or `str.join` over a comprehension written in the call: one loop that feeds each

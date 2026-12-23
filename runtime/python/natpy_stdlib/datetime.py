@@ -42,16 +42,13 @@ value-type model, or by scope):
    / ``_mk_date`` helpers (each a one-line bridge to a raw C++ static
    factory ``_raw`` on the struct -- an unambiguous static member, not a
    second ctor overload).
-4. **``min`` / ``max`` / ``resolution`` are ``@classmethod``s**
-   (``datetime.max()``), not class attributes -- a ``@value_type`` cannot
-   carry an instance of itself as a class-level constant.
-5. **``timedelta`` spans a signed 64-bit microsecond count**
+4. **``timedelta`` spans a signed 64-bit microsecond count**
    (~+/-106 million days, 292471 years), narrower than CPython's
    ``+/-999999999`` days; past it every operation raises ``OverflowError``.
    ``timedelta.__init__`` accumulates its float components in ``float`` and
    rounds once to microseconds, so an extreme mix of huge float components can
    differ by 1 us from CPython's exact per-component integer carry.
-6. **``timedelta * float`` / ``timedelta / float`` round in ``float``.**
+5. **``timedelta * float`` / ``timedelta / float`` round in ``float``.**
    CPython scales through ``float.as_integer_ratio()`` in exact integer
    arithmetic; NatPy multiplies/divides the microsecond count in ``float``
    and rounds once (half to even), which agrees with CPython whenever the
@@ -62,10 +59,10 @@ value-type model, or by scope):
    ``td // td -> int``, ``td // int``, ``td % td``, ``divmod(td, td)``,
    ``int|float * td``, ``date - date|timedelta``, ``datetime -
    datetime|timedelta`` and ``timedelta + date|datetime``.
-7. **``strftime`` delegates to ``time.strftime``** over ``timetuple()`` --
+6. **``strftime`` delegates to ``time.strftime``** over ``timetuple()`` --
    the ``time`` module's supported directive set, plus ``%f``;
    ``f"{d:%Y}"`` formats through it.
-8. **``fromisoformat`` accepts the canonical fixed-width forms only**:
+7. **``fromisoformat`` accepts the canonical fixed-width forms only**:
    ``YYYY-MM-DD`` (or ``YYYYMMDD`` alone) optionally followed by any
    separator and ``HH[:MM[:SS[.ffffff]]]``. No timezone offset, no
    week-date, no other of CPython 3.11+'s relaxed spellings.
@@ -81,7 +78,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from typing import overload
+from typing import ClassVar, overload
 from natpy import __emit_cpp__, __noexcept__, value_type
 
 MINYEAR: int = 1
@@ -285,17 +282,9 @@ class timedelta:
         total = total + microseconds
         self.us = _checked_us(total)
 
-    @classmethod
-    def min(cls) -> timedelta:
-        return _td(-0x7FFFFFFFFFFFFFFF - 1)
-
-    @classmethod
-    def max(cls) -> timedelta:
-        return _td(0x7FFFFFFFFFFFFFFF)
-
-    @classmethod
-    def resolution(cls) -> timedelta:
-        return _td(1)
+    min: ClassVar[timedelta] = _td(-0x7FFFFFFFFFFFFFFF - 1)
+    max: ClassVar[timedelta] = _td(0x7FFFFFFFFFFFFFFF)
+    resolution: ClassVar[timedelta] = _td(1)
 
     # normalized components, sign carried by `days` (CPython semantics) --
     # NatPy `//` and `%` already floor, so no truncation fixup is needed.
@@ -479,17 +468,9 @@ class date:
         st: time.struct_time = time.localtime(t)
         return _mk_date(_ymd2ord(st.tm_year, st.tm_mon, st.tm_mday))
 
-    @classmethod
-    def min(cls) -> date:
-        return _mk_date(1)
-
-    @classmethod
-    def max(cls) -> date:
-        return _mk_date(_MAXORDINAL)
-
-    @classmethod
-    def resolution(cls) -> timedelta:
-        return _td(_US_PER_DAY)
+    min: ClassVar[date] = _mk_date(1)
+    max: ClassVar[date] = _mk_date(_MAXORDINAL)
+    resolution: ClassVar[timedelta] = _td(_US_PER_DAY)
 
     # CPython attributes -> `@property` (value-vs-reference.md §7): `d.year`.
     @property
@@ -705,17 +686,9 @@ class datetime:
         microsecond: int = _iso_number(s, frac[0:6].ljust(6, "0")) if frac else 0
         return datetime(y, m, d, hour, minute, second, microsecond)
 
-    @classmethod
-    def min(cls) -> datetime:
-        return _dt(0)
-
-    @classmethod
-    def max(cls) -> datetime:
-        return datetime(9999, 12, 31, 23, 59, 59, 999_999)
-
-    @classmethod
-    def resolution(cls) -> timedelta:
-        return _td(1)
+    min: ClassVar[datetime] = _dt(0)
+    max: ClassVar[datetime] = datetime(9999, 12, 31, 23, 59, 59, 999_999)
+    resolution: ClassVar[timedelta] = _td(1)
 
     def _ord(self) -> int:
         return self.us // _US_PER_DAY + 1

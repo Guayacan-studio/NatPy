@@ -34,8 +34,7 @@ function's own docstring for the detail:
   docs/05-stdlib/modules.md's `typing` row. `islice` reimplements CPython's
   own 2/3/4-positional-argument dispatch **by hand**, with plain defaulted
   parameters, rather than `@overload` -- observably identical to CPython for
-  ordinary positional calls (see `islice`'s own docstring for the one corner
-  it can't reach: a literal `None` stop).
+  positional calls, None included.
 - **No lazy sub-iterators, and no lazy lists at all.** `groupby` is an
   **entirely eager**, non-generator function returning a concrete
   `list[tuple[K, list[T]]]`, always consumed through an explicitly,
@@ -72,7 +71,7 @@ semantics 1:1.
 """
 from __future__ import annotations
 
-from typing import Callable, Iterable, Iterator
+from typing import Callable, Final, Iterable, Iterator
 
 
 # --- chain ---------------------------------------------------------------
@@ -89,55 +88,36 @@ def chain[T](*iterables: Iterable[T]) -> Iterator[T]:
 # --- islice ----------------------------------------------------------------
 
 
-def _islice_bounds(p1: int, p2: int | None, p3: int | None) -> tuple[int, int, int]:
-    """Resolve `islice`'s argc-based dispatch into `(start, stop, step)`.
-
-    Two sequential guard clauses (each a plain `if <name> is None: return
-    ...`, control-flow.md's own recognized narrowing idiom) rather than an
-    `if`/`elif`/`else` chain (nullability.md §4 notes narrowing does not
-    cross `elif`/`else` chains) -- this shape lets each guard's own
-    narrowed `p2`/`p3` value carry forward to the statements below it.
-    """
-    if p2 is None:
-        return 0, p1, 1
-    if p3 is None:
-        return p1, p2, 1
-    return p1, p2, p3
+def _islice_index(value: int | None, default: int, what: str) -> int:
+    if value is None:
+        return default
+    if value < 0:
+        raise ValueError(f"{what} for islice() must be None or an integer: 0 <= x <= sys.maxsize.")
+    return value
 
 
-def islice[T](iterable: Iterable[T], p1: int, p2: int | None = None, p3: int | None = None) -> Iterator[T]:
-    """Yield a slice of *iterable*, CPython's own 2/3/4-positional-argument
-    `islice(iterable, stop)` / `islice(iterable, start, stop)` /
-    `islice(iterable, start, stop, step)` argument-count dispatch --
-    NatPy's `@overload` has no multi-arity dispatch (see module docstring),
-    so this reimplements the *same* argc-based dispatch
-    CPython's own C-level `islice` type performs, by hand, over 3 plain
-    (positionally-named `p1`/`p2`/`p3`, since which of `start`/`stop`/`step`
-    `p2 `is depends on how many were actually passed) defaulted parameters:
-    - 2 positional args (`p2`/`p3` both omitted): `p1` is `stop`, `start=0`,
-      `step=1` -- CPython's `islice(iterable, stop)`.
-    - 3 positional args (`p3` omitted): `p1`/`p2` are `start`/`stop`,
-      `step=1` -- CPython's `islice(iterable, start, stop)`.
-    - 4 positional args: `p1`/`p2`/`p3` are `start`/`stop`/`step` --
-      CPython's `islice(iterable, start, stop, step)`.
-    Calling with these positional shapes is observably identical to
-    CPython's own `islice`; the only loss is CPython's `stop=None` spelling
-    for "no upper bound" (not reachable through this dispatch, since a
-    `None` `p1`/`p2` can't be told apart from "omitted") and keyword calls
-    (CPython's own `islice` doesn't accept keywords either, so this isn't a
-    new restriction). *step* must be a positive integer (CPython's own
-    restriction).
-    """
-    start, stop, step = _islice_bounds(p1, p2, p3)
+# What `islice(iterable, stop)` leaves out: an argument no caller may pass, where None means no bound.
+_NOT_GIVEN: Final[int] = -(2**62)
+
+
+def islice[T](
+    iterable: Iterable[T], p1: int | None, p2: int | None = _NOT_GIVEN, p3: int | None = None
+) -> Iterator[T]:
+    """Yield a slice of *iterable*: `islice(iterable, stop)` or `islice(iterable, start, stop[, step])`, where None is
+    the default of each (positional only, as in CPython). Items past the last one yielded are consumed up to *stop*
+    and no further."""
+    two: bool = p2 == _NOT_GIVEN
+    start: int = 0 if two else _islice_index(p1, 0, "Indices")
+    stop: int = _islice_index(p1 if two else p2, 0x7FFFFFFFFFFFFFFF, "Stop argument" if two else "Indices")
+    step: int = _islice_index(p3, 1, "Step")
+    if step == 0:
+        raise ValueError("Step for islice() must be a positive integer or None.")
 
     it: Iterator[T] = iterable.__iter__()
     i: int = 0
-    while it.__next__():
-        val: T = it.__value__()
-        if i >= stop:
-            break
-        if i >= start and (i - start) % step == 0:
-            yield val
+    while i < (stop if stop > start else start) and it.__next__():
+        if start <= i < stop and (i - start) % step == 0:
+            yield it.__value__()
         i += 1
 
 
