@@ -99,6 +99,9 @@ bool is_super_zero_arg_call_ast(const natpy::frontend::AstNode* expr);
 // Whether a container display carries a PEP 448 `*src`/`**src` entry (checker.cpp's Unpack nodes, collections.md §10).
 bool display_has_unpack(const natpy::ir::TypedNode& node);
 
+// The strings `a`, `b`, `c`, ... of `a + b + c + ...`, which is built in one go; empty when `n` is no sum of plain `str`s.
+std::vector<const natpy::ir::TypedNode*> str_sum_leaves(const natpy::ir::TypedNode& n);
+
 // The outermost walruses of `node`, in order: not one nested in another's value, nor one in a lambda, which binds the
 // lambda's own scope.
 void collect_embedded_named_exprs(const natpy::ir::TypedNode& node, std::vector<const natpy::ir::TypedNode*>& out);

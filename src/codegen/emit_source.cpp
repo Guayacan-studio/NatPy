@@ -9525,32 +9525,6 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                (type_list.empty() ? "" : ", " + type_list) + ">(" + owned_recv + ")";
     }
 
-    static bool is_str_type(const std::optional<ResolvedType>& t) {
-        return t.has_value() && t->id.module.empty() && t->id.name == "str";
-    }
-
-    // True when `n` is itself a plain str+str Add BinOp -- the shape a chain
-    // link must have to keep walking down .left. See emit_binop's Add case
-    // for why "plain" (no custom __add__) is guaranteed by construction.
-    static bool is_str_add_binop(const TypedNode& n) {
-        if (n.kind != TypedNodeKind::BinOp || n.ast == nullptr || n.children.size() < 2) return false;
-        const AstNode* op_ast = n.ast->child("op");
-        if (op_ast == nullptr || op_ast->kind() != "Add") return false;
-        return is_str_type(n.children[0].type) && is_str_type(n.children[1].type);
-    }
-
-    // Collects every leaf operand of a left-associative chain of str Add
-    // BinOps, left to right (strings.md §4): `((a + b) + c) + d` -> [a, b,
-    // c, d]. `n` itself must already satisfy is_str_add_binop.
-    static void collect_str_add_chain(const TypedNode& n, std::vector<const TypedNode*>& leaves) {
-        if (is_str_add_binop(n.children[0])) {
-            collect_str_add_chain(n.children[0], leaves);
-        } else {
-            leaves.push_back(&n.children[0]);
-        }
-        leaves.push_back(&n.children[1]);
-    }
-
     // `bytes % args`: the format's raw bytes go through the shared engine in bytes mode and the
     // result is built as the left operand's own kind.
     std::string emit_bytes_percent_format(const TypedNode& fmt_node, const TypedNode& args_node) {
@@ -9716,6 +9690,20 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (lhs_override == nullptr && repeats_list_literal(node)) {
             return emit_list_literal(lhs_node, nullptr, &rhs_node);
         }
+        if (lhs_override == nullptr) {
+            // One buffer of the right size, however many leaves (strings.md §4). Each is a view of an object that lives to
+            // the end of the expression.
+            const std::vector<const TypedNode*> leaves = str_sum_leaves(node);
+            if (leaves.size() >= 3) {
+                std::string views;
+                for (const TypedNode* leaf : leaves) {
+                    const std::optional<std::string> literal = str_literal_view_text(*leaf);
+                    views += (views.empty() ? "" : ", ") + (literal.has_value() ? *literal : emit_expr(*leaf) + "->bytes()");
+                }
+                return "NatPy::rt::natpy_make_ref<" + render_imported_name("builtins", "str") +
+                       ">(NatPy::rt::natpy_str_concat({" + views + "}))";
+            }
+        }
         std::string lhs = emit_value_expr(lhs_node);
         std::string rhs = emit_value_expr(rhs_node);
         drop_operand_parens(node, lhs_node, lhs, rhs_node, rhs);
@@ -9838,46 +9826,6 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 return "NatPy::rt::natpy_ffloordiv(" + as_double(lhs_node, lhs) + ", " + as_double(rhs_node, rhs) + ")";
             }
             return "NatPy::rt::natpy_ifloordiv(" + plain_int_literal(lhs) + ", " + plain_int_literal(rhs) + ")";
-        }
-
-        auto is_str = is_str_type;
-        if (opkind == "Add" && is_str(lhs_node.type) && is_str(rhs_node.type)) {
-            // Chain detection (strings.md §4): walk down .left while it's
-            // itself a str-typed Add BinOp, collecting every leaf operand
-            // left-to-right. A plain 2-operand `a + b` collects exactly
-            // [a, b] and falls through to the existing one-allocation
-            // lowering below unchanged (folding buys nothing there). Only
-            // reachable here for statically-plain str+str -- type_of_binop
-            // resolves plain str+str before it would ever set
-            // resolved_dunder (see checker.cpp), so no custom __add__
-            // override can produce this shape.
-            std::vector<const TypedNode*> leaves;
-            if (is_str_add_binop(lhs_node)) {
-                collect_str_add_chain(lhs_node, leaves);
-            } else {
-                leaves.push_back(&lhs_node);
-            }
-            leaves.push_back(&rhs_node);
-            if (leaves.size() >= 3) {
-                std::ostringstream oss;
-                // `buf` holds UTF-8 bytes, so the reserve must be in bytes
-                // (`nbytes()`), not codepoints (`length()`) -- the latter
-                // under-reserves by up to 4x for non-ASCII text and
-                // reintroduces the reallocations this fold exists to avoid.
-                oss << "[&] { std::string buf; buf.reserve("
-;
-                for (size_t i = 0; i < leaves.size(); ++i) {
-                    if (i != 0) oss << " + ";
-                    oss << emit_expr(*leaves[i]) << "->nbytes()";
-                }
-                oss << "); ";
-                for (const TypedNode* leaf : leaves) {
-                    oss << "buf += " << emit_expr(*leaf) << "->bytes(); ";
-                }
-                oss << "return NatPy::rt::natpy_make_ref<" << render_imported_name("builtins", "str") << ">(std::move(buf)); }()";
-                return oss.str();
-            }
-            return "(" + lhs + " + " + rhs + ")";
         }
 
         if (opkind == "Pow") return python_number_pow(node, lhs, rhs, &lhs_node, &rhs_node);
@@ -11594,9 +11542,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 if (entry.first != nullptr) write_iterable_loop(oss, 1, *entry.first, "__va->append(__e);");
                 continue;
             }
-            oss << "__va->append(" << element_text(entry.first) << "); ";
+            oss << ind(1) << "__va->append(" << element_text(entry.first) << ");\n";
         }
-        oss << "return __va; }()";
+        oss << ind(1) << "return __va;\n}()";
         return oss.str();
     }
 
@@ -16658,21 +16606,21 @@ private:
                            !a.annotations.conversions.boxes();
             if (!trivial) inline_args = false;
         }
-        std::string decls;
         const std::set<std::string> rebound = walrus_targets_of(node.children);
         for (size_t i = 0; i < plan.arg_count; ++i) {
             std::string text = emit_value_expr(node.children[i]);
             if (inline_args) {
                 str_format_arg_text_[plan.arg_names[i]] = text;
             } else {
-                decls += hoist_decl_among(node.children[i], rebound) + plan.arg_names[i] + " = " + text + "; ";
-                str_format_arg_text_[plan.arg_names[i]] = plan.arg_names[i];
+                const std::string local = fresh_temp_name("__arg");
+                own_prelude_->add(hoist_decl_among(node.children[i], rebound) + local + " = " + text + ";",
+                                  !released_quietly(node.children[i].type));
+                str_format_arg_text_[plan.arg_names[i]] = local;
             }
         }
         std::string body = "NatPy::rt::natpy_make_ref<" + str_type + ">(" + str_format_pieces_expr(plan.pieces, node) + ")";
         str_format_arg_text_ = std::move(saved);
-        if (inline_args) return body;
-        return "[&]() -> NatPy::rt::Ref<" + str_type + "> { " + decls + "return " + body + "; }()";
+        return body;
     }
 };
 

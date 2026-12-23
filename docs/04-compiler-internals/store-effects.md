@@ -197,9 +197,9 @@ Walrus-target hoists (control-flow.md §5) are not this pass's and stay.
 The evaluation-order hoists of control-flow.md §5 follow the same decision. A call whose receiver is a field
 or module-variable read and whose other arguments have effects is emitted through locals evaluated left to right,
 and a handle read among them is held as the analysis says: pinned, the local owns one copy
-(`auto __natpy_ev0_0 = NatPy::rt::natpy_copy(this->hero);`, a single retain); not pinned, or with the flag, it
-borrows the pointer the inline form passes around (`auto __natpy_ev0_0 = (this->hero).operator->();`, no retain)
-and the lowering's `__natpy_ev0_0->advance(...)` dereferences it. The pointer is taken when the operand is
+(`auto __v0 = NatPy::rt::natpy_copy(this->hero);`, a single retain); not pinned, or with the flag, it
+borrows the pointer the inline form passes around (`auto __v0 = (this->hero).operator->();`, no retain)
+and the lowering's `__v0->advance(...)` dereferences it. The pointer is taken when the operand is
 evaluated, so the evaluation order is the same, and the object it names is kept alive by the field exactly as
 long as the inline form relies on. The borrow applies to a `Ref<T>` / interface read out of a field chain rooted at
 a name, or out of a module variable. These stay owning copies, as before: a handle read through a temporary

@@ -137,19 +137,22 @@ fails the battery even where the emitted C++ happens to compile.
 
 ## 6. Simplification
 
-There is no separate pass that rewrites the IR. Codegen reads the chains, the
-effects of each operand and the store and ownership facts of the analyses, and
-picks the plainest C++ that means the same:
+No pass rewrites the IR. What to simplify is decided apart from the text it becomes, by two modules that read the typed
+IR and the facts the analyses left on it and that S6b asks as it writes: `src/codegen/evaluation_order.{h,cpp}` (which
+operands must run ahead of an expression, and where statements may stand ahead of it, control-flow.md §5) and
+`src/codegen/int_range.{h,cpp}` (what values an `int` expression can take). S6b then picks the plainest C++ that means the
+same:
 
 | Python | C++ | when |
 |---|---|---|
 | operands Python evaluates in order | the operands in place, no lambda | no order they run in can be told apart ([control-flow.md §5](../03-semantics/control-flow.md)) |
-| `a + b`, `a - b`, `a * b`, `-a` on `int` | `natpy_iadd(a, b)`, ... | always; constants are folded |
+| `a + b`, `a - b`, `a * b`, `-a` on `int` | `a + b`, ...; `natpy_iadd(a, b)`, ... | the operands' shapes bound the result to 64 bits (a range loop's variable, a `len`, a `%` by a constant); otherwise. Constants are folded |
 | `0 <= i < n` | `((0 <= i) && (i < n))` | the operands in the middle are names or literals |
 | `x in ("a", "b")` | `natpy_is_one_of(x, ...)` | every element is a literal of `x`'s type |
-| `a or b`, `a and b` | a conditional expression | `a` is a name and both have the result's C++ type |
+| `a or b`, `a and b`, `a < b < c` | a conditional expression, `&&` | always; an operand read twice that is not a name is held in a local first |
 | `for i in range(...)` | a `for` over `i` itself | the body never rebinds `i` |
-| `xs = [f(x) for x in ys]`, `return [...]` | a plain loop that appends | the display is the whole value |
+| a comprehension, `sum`/`any`/`all`/`min`/`max`/`join` over one, `list(it)`, `set(it)`, `[*xs, y]` | plain loops ahead of the statement | the expression is a leading operand (control-flow.md §5); a lambda otherwise |
+| `for i, x in enumerate(xs)`, `for a, b in zip(xs, ys)` | an index loop over the lists | every source is a list |
 | an f-string | one concatenation of string views | always; a constant spec is not built at run time |
 
 What is left out would change what a program shows: Python's evaluation order,

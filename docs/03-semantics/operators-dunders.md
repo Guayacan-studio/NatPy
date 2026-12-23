@@ -381,14 +381,7 @@ d: tuple[int, int] = divmod(-7, 3)  # (-3, 2)
 
 ```cpp
 // C++ (emitted)
-auto d = [&] {
-    int64_t l = -7;
-    int64_t r = 3;
-    int64_t q = static_cast<int64_t>(std::floor(static_cast<double>(l) / static_cast<double>(r)));
-    int64_t m = l % r;
-    if (m != 0 && ((m < 0) != (r < 0))) m += r;
-    return std::make_tuple(q, m);
-}();
+std::tuple<int64_t, int64_t> d = rt::natpy_idivmod(-7, 3);  // natpy_ifloordiv and natpy_imod
 ```
 
 ## 5a. Exponentiation (`**`)

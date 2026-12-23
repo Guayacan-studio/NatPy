@@ -944,8 +944,9 @@ position, in a list, set or tuple display, and `**src` in a dict display:
 copied straight off its storage, any other mapping through `keys()` +
 `__getitem__`, CPython's own protocol); a later entry overwrites an earlier
 equal key. A display with an unpacking entry has a length only known at run
-time, so it is built up in source order inside an immediately-invoked lambda
-(`append`/`add`/`setitem` per element); each element is converted into the
+time, so it is built up in source order by statements ahead of the expression
+([control-flow.md §5](../03-semantics/control-flow.md), "Statements ahead of an expression"; `append`/`add`/`setitem`
+per element); each element is converted into the
 container's element type by direct-list-initialization
 (`NatPy::rt::natpy_display_elem<T>`), so a narrowing conversion stays the
 compile error it is in an ordinary display. A tuple display stays

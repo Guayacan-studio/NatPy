@@ -188,6 +188,8 @@ NatPy/
 │   │   ├── emit_header.{h,cpp}  #   .h from ResolvedInterface (S6a)
 │   │   ├── emit_source.{h,cpp}  #   .cpp from Typed IR (S6b)
 │   │   ├── local_decl_plan.{h,cpp} # where S6b declares each local (control-flow.md §5)
+│   │   ├── evaluation_order.{h,cpp} # operands and statements that run ahead of an expression (control-flow.md §5)
+│   │   ├── int_range.{h,cpp} # the values an int expression can take: plain `+` or a wrapping one
 │   │   ├── noexcept_check.{h,cpp} # the `throw` check of an emitted `noexcept` body (noexcept-inference.md §8)
 │   │   ├── cpp_text.{h,cpp}     #   scans over rendered C++: blanking literals, capture-defaults a default argument drops
 │   │   ├── emit_bootstrap.{h,cpp} # the bootstrap TU's `main()` (modules.md §6.4)

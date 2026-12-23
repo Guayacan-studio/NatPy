@@ -60,6 +60,31 @@ bool display_has_unpack(const TypedNode& node) {
     return false;
 }
 
+namespace {
+
+// `a + b` of two plain, non-nullable `str`s.
+bool is_str_sum(const TypedNode& n) {
+    const AstNode* op = n.kind == TypedNodeKind::BinOp && n.ast != nullptr ? n.ast->child("op") : nullptr;
+    return op != nullptr && op->kind() == "Add" && n.children.size() == 2 && !n.annotations.resolved_dunder.has_value() &&
+           n.annotations.conversions.empty() &&
+           std::all_of(n.children.begin(), n.children.end(), [](const TypedNode& c) {
+               return c.type.has_value() && !c.type->nullable && !c.type->is_generator && !c.type->is_type_param &&
+                      is_builtins_module(c.type->id.module) && c.type->id.name == "str";
+           });
+}
+
+}  // namespace
+
+std::vector<const TypedNode*> str_sum_leaves(const TypedNode& n) {
+    if (!is_str_sum(n)) return {};
+    std::vector<const TypedNode*> leaves{&n.children[1]};
+    const TypedNode* left = &n.children[0];
+    for (; is_str_sum(*left); left = &left->children[0]) leaves.push_back(&left->children[1]);
+    leaves.push_back(left);
+    std::reverse(leaves.begin(), leaves.end());
+    return leaves;
+}
+
 void collect_embedded_named_exprs(const TypedNode& node, std::vector<const TypedNode*>& out) {
     if (node.kind == TypedNodeKind::Lambda) return;
     if (node.kind == TypedNodeKind::NamedExpr) {
@@ -365,6 +390,10 @@ std::vector<const TypedNode*> EvaluationOrder::slots(const TypedNode& node) cons
     if (ctx != nullptr && ctx->kind() != "Load") return slots;  // a store/del target is not a value
     switch (node.kind) {
         case TypedNodeKind::BinOp:
+            slots = str_sum_leaves(node);
+            if (slots.size() >= 3) return slots;
+            slots.clear();
+            [[fallthrough]];
         case TypedNodeKind::SliceExpr:
         case TypedNodeKind::Subscript:
             for (const TypedNode& c : node.children) slots.push_back(&c);

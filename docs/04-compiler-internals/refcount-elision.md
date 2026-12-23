@@ -183,8 +183,7 @@ wins instead — equally good.
 
 **Frozen list loop.** A `for x in <list>` over a body that provably cannot
 change any list — whatever the element type — reads the storage's start and
-the length once, before the loop (`const auto __lb = src->natpy_cbegin();
-const size_t __ln = src->len();`), and each element as `__lb[i]`, with no
+the length once: it is a range-based `for (T x : *src)`, with no
 index normalization or bounds check (`TypedAnnotations::list_loop_frozen`,
 control-flow.md §1a). Under SGCL both reads go through the storage's GC cell,
 a relaxed atomic word the C++ compiler never hoists by itself, so without this
@@ -194,7 +193,7 @@ sums at the speed of a C array.
 
 **Loop cursor.** A frozen loop's target that is bound nowhere else, read only
 through `->` inside the body (never after the loop, never escaping except as
-below), reads the element in place: S6b emits `T* x = __lb[i].operator->();`
+below), reads the element in place: S6b emits `T* x = __e.operator->();`
 — no handle copy and no bounds check per element. "Cannot change the list" is
 a conservative allowlist over the body (`LoopBodyScan`): operators, comparisons
 and truth tests only on `int`/`float`/`bool`/`str`; field (not property) reads
