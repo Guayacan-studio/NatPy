@@ -466,7 +466,7 @@ void test_clang_and_gcc_argv_per_language() {
 
     // C++ is byte-identical to what every build produces: the C++ standard flag, no -x.
     NATPY_CHECK_EQ(join(build_cxx_argv(object_request(SourceLanguage::Cxx, "mod.cpp", "mod.o"), clangxx)),
-                   "clang++ | -std=c++20 | -fno-rtti | -ffp-contract=fast-honor-pragmas | -O2 | -g | -I/inc | -DNAME=1 | -fPIC | mod.cpp | -c | -o | mod.o");
+                   "clang++ | -std=c++20 | -fno-rtti | -ffp-contract=fast | -O2 | -g | -I/inc | -DNAME=1 | -fPIC | mod.cpp | -c | -o | mod.o");
     NATPY_CHECK(CxxInvokeRequest{}.language == SourceLanguage::Cxx);
 
     // C: -x c before the source, no C++ standard.
@@ -479,7 +479,7 @@ void test_clang_and_gcc_argv_per_language() {
 
     // Objective-C++: -x objective-c++ and the C++ standard.
     NATPY_CHECK_EQ(join(build_cxx_argv(object_request(SourceLanguage::ObjCxx, "glue.mm", "glue.o"), clangxx)),
-                   "clang++ | -std=c++20 | -fno-rtti | -ffp-contract=fast-honor-pragmas | -O2 | -g | -I/inc | -DNAME=1 | -fPIC | -x | objective-c++ | glue.mm | -c | "
+                   "clang++ | -std=c++20 | -fno-rtti | -ffp-contract=fast | -O2 | -g | -I/inc | -DNAME=1 | -fPIC | -x | objective-c++ | glue.mm | -c | "
                    "-o | glue.o");
 
     // GCC takes the same language flags; its LTO spelling is unaffected.
@@ -583,7 +583,7 @@ void test_section_gc() {
     // An object compile at -O2 gets the section flags right after -O; the same compile at -O0, or through a
     // toolchain with no linker style (every hand-built one), is untouched.
     NATPY_CHECK_EQ(join(build_cxx_argv(object_request(SourceLanguage::Cxx, "mod.cpp", "mod.o"), lld)),
-                   "clang++ | -std=c++20 | -fno-rtti | -ffp-contract=fast-honor-pragmas | -O2 | -ffunction-sections | -fdata-sections | -g | -I/inc | -DNAME=1 | "
+                   "clang++ | -std=c++20 | -fno-rtti | -ffp-contract=fast | -O2 | -ffunction-sections | -fdata-sections | -g | -I/inc | -DNAME=1 | "
                    "-fPIC | mod.cpp | -c | -o | mod.o");
     NATPY_CHECK(contains(build_cxx_argv(object_request(SourceLanguage::C, "glue.c", "glue.o"), apple),
                          "-ffunction-sections"));
@@ -612,14 +612,14 @@ void test_section_gc() {
         req.rtti = false;
         NATPY_CHECK(contains(build_cxx_argv(req, lld), "-fno-rtti"));
     }
-    // A NatPy TU fuses `a * b + c` unless it is the stdlib's or the user's own flag, which comes later, says otherwise; a
+    // A NatPy TU fuses `a * b + c` unless it is `random`'s or the user's own flag, which comes later, says otherwise; a
     // native source keeps its compiler's default.
     {
         CxxInvokeRequest req = object_request(SourceLanguage::Cxx, "mod.cpp", "mod.o");
         req.cxxflags.push_back("-ffp-contract=off");
         for (const auto& rt : {apple, lld}) {
             const std::vector<std::string> argv = build_cxx_argv(req, rt);
-            const auto fused = std::find(argv.begin(), argv.end(), "-ffp-contract=fast-honor-pragmas");
+            const auto fused = std::find(argv.begin(), argv.end(), "-ffp-contract=fast");
             NATPY_CHECK(fused != argv.end() && std::find(fused, argv.end(), "-ffp-contract=off") != argv.end());
         }
         req.cxxflags.clear();
@@ -721,7 +721,7 @@ void test_clang_cl_argv() {
 
     // An object: the MSVC target and its DLL CRT right after the compiler, then the ordinary Clang flags.
     NATPY_CHECK_EQ(join(build_cxx_argv(object_request(SourceLanguage::Cxx, "mod.cpp", "mod.obj"), clang_cl)),
-                   "clang++.exe | --target=x86_64-pc-windows-msvc | -fms-runtime-lib=dll | -std=c++20 | -fno-rtti | -ffp-contract=fast-honor-pragmas | "
+                   "clang++.exe | --target=x86_64-pc-windows-msvc | -fms-runtime-lib=dll | -std=c++20 | -fno-rtti | -ffp-contract=fast | "
                    "-O2 | -ffunction-sections | -fdata-sections | -g | -I/inc | -DNAME=1 | -fPIC | mod.cpp | -c | -o | "
                    "mod.obj");
     // The header precompile is Clang's (-include-pch on its users), with the same target.

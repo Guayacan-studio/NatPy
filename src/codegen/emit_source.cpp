@@ -16588,14 +16588,12 @@ private:
             const bool is_int = item.id.module.empty() && item.id.name == "int";
             if ((!is_float && !is_int) || item.nullable) return std::nullopt;
             const std::string start = other != nullptr ? emit_expr(*other) : is_float ? "0.0" : "0";
-            const std::string total = is_float ? fresh_temp_name("__sum") : value_local(node, "int64_t", "__sum");
-            if (is_float) {
-                own_prelude_->add(loops("NatPy::rt::FloatSum " + total + "(" + start + ");",
-                                        [&](std::ostream& o, int at) { return total + ".add(" + item_text(o, at) + ");"; }));
-                return total + ".value()";
-            }
-            own_prelude_->add(loops("int64_t " + total + " = " + start + ";", [&](std::ostream& o, int at) {
-                return total + " = NatPy::rt::natpy_iadd(" + total + ", " + item_text(o, at) + ");";
+            const std::string type = is_float ? "double" : "int64_t";
+            const std::string total = value_local(node, type, "__sum");
+            own_prelude_->add(loops(type + " " + total + " = " + start + ";", [&](std::ostream& o, int at) {
+                const std::string item_value = item_text(o, at);
+                return is_float ? total + " += " + item_value + ";"
+                                : total + " = NatPy::rt::natpy_iadd(" + total + ", " + item_value + ");";
             }));
             own_prelude_->result = total;
             return total;

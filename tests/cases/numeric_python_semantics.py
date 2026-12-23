@@ -3,7 +3,7 @@
 #   rounding past 2**53), `int ** -literal` as a float, 3-argument `pow` (negative exponents, a negative
 #   modulus), `int(s, base)` with prefixes/underscores/base 0 and its errors, `int()`/`round()` of NaN and
 #   infinities, floor division and modulo signs for ints and floats, float `**` errors, `sum(..., start)`
-#   and CPython's compensated float `sum`, empty slice assignment/deletion and huge slice steps
+#   and float `sum`, empty slice assignment/deletion and huge slice steps
 # exercises: 03-semantics/operators-dunders.md §5, 01-type-system/primitives.md §4.1, 05-stdlib/builtins.md
 
 from __future__ import annotations
@@ -188,13 +188,13 @@ def test_float_pow_errors() -> None:
 
 # ---- sum ----
 
-def test_sum_start_and_compensation() -> None:
+def test_sum_start_and_floats() -> None:
     assert sum([1, 2, 3]) == 6
     assert sum([1, 2], 5) == 8
     assert sum([1, 2], start=5) == 8
-    assert sum([0.1] * 10) == 1.0
-    assert sum([1e100, 1.0, -1e100]) == 1.0
-    assert sum([0.1, 0.2, 0.3]) == 0.6
+    # Close to CPython's compensated sum, not its bits (operators-dunders.md §5).
+    assert math.isclose(sum([0.1] * 10), 1.0, rel_tol=1e-15) and math.isclose(sum([0.1, 0.2, 0.3]), 0.6, rel_tol=1e-15)
+    assert math.isclose(sum(x * 0.1 for x in range(100)), 495.0, rel_tol=1e-14)
     assert sum([1.5, 2.5], 1.0) == 5.0
     assert sum([math.inf, 1.0]) == math.inf
 
@@ -218,12 +218,17 @@ def test_empty_slice_assignment_and_deletion() -> None:
 
 # ---- rounding ----
 
-def test_exact_float_algorithms_of_products() -> None:
-    # `a * b + c` may be fused into one rounding (operators-dunders.md §5); these must not be, whatever feeds them.
-    xs = [i / 7.0 for i in range(1, 400)]
-    print(sum(x * 0.1 for x in xs), sum(x * x for x in xs), sum([x * 0.3 for x in xs], 0.5))
-    for x in xs[:40]:
-        print(x * 1.1 // 0.1, x * 1.1 % 0.1, divmod(x * 0.7, -0.3), math.hypot(x * 1.1, x * 0.3), math.dist([x * 0.1], [x * 0.7]))
+def test_fused_products_stay_close() -> None:
+    # `a * b + c` may be one operation with one rounding (operators-dunders.md §5): within a few ulps, never far off.
+    for i in range(1, 60):
+        x = i / 7.0
+        exact = math.fsum([x * x, -x * 0.1, 0.3])
+        assert math.isclose(x * x - x * 0.1 + 0.3, exact, rel_tol=2e-15)
+        assert abs(x * x - x * x) <= 1e-15 * x * x
+        a, b = x * 1.1, 0.37
+        q, r = divmod(a, b)
+        assert q == a // b and math.isclose(q * b + r, a, rel_tol=2e-15) and 0.0 <= a % b < b
+        assert math.isclose(math.hypot(x * 1.1, x * 0.3), x * 1.140175425099138, rel_tol=2e-15)
 
 
 def test_discovery(registry: ITestRegistry) -> None:
@@ -234,7 +239,7 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_float_to_int_errors, test_float_to_int_errors.__name__)
     registry.add_test_method(test_floordiv_mod_signs, test_floordiv_mod_signs.__name__)
     registry.add_test_method(test_float_pow_errors, test_float_pow_errors.__name__)
-    registry.add_test_method(test_sum_start_and_compensation, test_sum_start_and_compensation.__name__)
+    registry.add_test_method(test_sum_start_and_floats, test_sum_start_and_floats.__name__)
     registry.add_test_method(test_empty_slice_assignment_and_deletion,
                              test_empty_slice_assignment_and_deletion.__name__)
-    registry.add_test_method(test_exact_float_algorithms_of_products, test_exact_float_algorithms_of_products.__name__)
+    registry.add_test_method(test_fused_products_stay_close, test_fused_products_stay_close.__name__)

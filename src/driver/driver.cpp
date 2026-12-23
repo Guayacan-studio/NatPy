@@ -4205,7 +4205,6 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
     req.emit_kind = emit_kind;
     req.cxx = config.cxx;
     req.optimize = config.optimize;
-    req.round_each_op = config.no_stdlib;  // the build of the stdlib itself
     req.debug = config.debug;
     req.flto = config.flto;
     req.section_gc = !config.no_section_gc;
@@ -4593,7 +4592,6 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
         pch_req.cxx = req.cxx;
         pch_req.std_version = req.std_version;
         pch_req.optimize = req.optimize;
-        pch_req.round_each_op = req.round_each_op;
         pch_req.debug = req.debug;
         pch_req.flto = req.flto;
         pch_req.section_gc = req.section_gc;
@@ -4900,7 +4898,6 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
             compile_req.emit_kind = natpy::backend::EmitKind::Object;
             compile_req.std_version = req.std_version;
             compile_req.optimize = req.optimize;
-            compile_req.round_each_op = req.round_each_op;
             compile_req.debug = req.debug;
             compile_req.flto = req.flto;
             compile_req.section_gc = req.section_gc;
@@ -4927,6 +4924,8 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
             std::string language_name = "C++";
             if (i < module_source_count) {
                 src = req.source_files[i];
+                compile_req.round_each_op =
+                    config.no_stdlib && src == out_dir + "/" + natpy::codegen::module_source_relpath("random");
                 // Derive the .o path: replace trailing .cpp with .o.
                 std::string obj = src;
                 if (obj.size() >= 4 && obj.substr(obj.size() - 4) == ".cpp") {

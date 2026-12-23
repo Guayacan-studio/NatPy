@@ -29,14 +29,6 @@
 #define NATPY_RT_FORCE_INLINE
 #endif
 
-// First in the body of a function whose result needs each of its operations rounded (a compensated sum, an error-free
-// product): there Clang does not fuse `a * b + c` (operators-dunders.md §5, "Rounding").
-#if defined(__clang__)
-#define NATPY_RT_ROUND_EACH_OP _Pragma("clang fp contract(off)")
-#else
-#define NATPY_RT_ROUND_EACH_OP
-#endif
-
 // Keeps a rarely taken failure path (a raise helper) out of line and out of its caller's hot code: a call site is
 // one call instruction instead of an inlined exception construction.
 #if defined(_MSC_VER) && !defined(__clang__)

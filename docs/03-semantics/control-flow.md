@@ -837,7 +837,7 @@ for (const rt::Ref<Order>& o : *orders) {
 
 - `any` and `all` over a generator expression return at the deciding element, so the later ones are never evaluated.
   Over a list display (`any([...])`) CPython evaluates them all first, and so does NatPy.
-- `sum` of `float`s is compensated like CPython's (`FloatSum`, `natpy_rt/fold.h`), fused or not.
+- `sum` of `float`s adds them in order, without CPython's compensation ([operators-dunders.md §5](operators-dunders.md)).
 - `min` and `max` keep the first of equal elements and raise CPython's `ValueError` when there is none. With a `key`, a
   `default` or `start` that is not a constant, or a list display of elements with a user `__lt__`, the call runs over
   the list as before.

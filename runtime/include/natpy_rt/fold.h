@@ -1,8 +1,7 @@
-// What a fused `sum`/`min`/`max`/`join` over a comprehension accumulates into (control-flow.md §4a): the loop feeds
+// What a fused `min`/`max`/`join` over a comprehension accumulates into (control-flow.md §4a): the loop feeds
 // each element here instead of storing it in a list first.
 #pragma once
 
-#include <cmath>
 #include <initializer_list>
 #include <optional>
 #include <string>
@@ -14,28 +13,6 @@
 #include "string.h"
 
 namespace NatPy::rt {
-
-// A float sum compensated like CPython's (Neumaier, bltinmodule.c's cs_add/cs_to_double): `sum([0.1] * 10) == 1.0`.
-class FloatSum {
-public:
-    explicit FloatSum(double start) noexcept : hi_(start) {}
-
-    void add(double x) noexcept {
-        NATPY_RT_ROUND_EACH_OP
-        const double t = hi_ + x;
-        lo_ += std::fabs(hi_) >= std::fabs(x) ? (hi_ - t) + x : (x - t) + hi_;
-        hi_ = t;
-    }
-    // An infinite or NaN compensation would turn an overflowed sum into NaN, and a zero one -0.0 into 0.0.
-    double value() const noexcept {
-        NATPY_RT_ROUND_EACH_OP
-        return lo_ != 0.0 && std::isfinite(lo_) ? hi_ + lo_ : hi_;
-    }
-
-private:
-    double hi_;
-    double lo_ = 0.0;
-};
 
 // `max`/`min` keep the first of equal elements.
 template <typename T>

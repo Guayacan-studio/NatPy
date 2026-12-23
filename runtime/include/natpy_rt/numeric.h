@@ -327,7 +327,6 @@ inline int64_t natpy_ifloordiv(int64_t a, int64_t b) {
 // remainder rather than `floor(a / b)`, whose rounded quotient disagrees near integers
 // (`1.0 // 0.1 == 9.0`, where `floor(1.0 / 0.1)` is 10).
 inline double natpy_ffloordiv(double a, double b) {
-    NATPY_RT_ROUND_EACH_OP
     if (b == 0.0) natpy_throw_zero_division();
     double mod = std::fmod(a, b);
     double div = (a - mod) / b;
@@ -382,7 +381,6 @@ inline int64_t natpy_imod(int64_t a, int64_t b) {
 }
 
 inline double natpy_fmod(double a, double b) {
-    NATPY_RT_ROUND_EACH_OP
     if (b == 0.0) natpy_throw_zero_division();
     double m = std::fmod(a, b);
     if (m != 0.0) {
@@ -505,14 +503,12 @@ inline double natpy_float_pow(double base, double exp) {
 template <typename T>
     requires std::is_floating_point_v<T>
 T natpy_native_ffloordiv(T a, T b) {
-    NATPY_RT_ROUND_EACH_OP
     return std::floor(a / b);
 }
 
 template <typename T>
     requires std::is_floating_point_v<T>
 T natpy_native_fmod(T a, T b) {
-    NATPY_RT_ROUND_EACH_OP
     T m = std::fmod(a, b);
     if (m != T(0) && ((m < T(0)) != (b < T(0)))) m += b;
     return m;

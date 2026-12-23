@@ -10,8 +10,6 @@
 #include <cmath>
 #include <vector>
 
-#include "export.h"
-
 namespace NatPy {
 namespace rt {
 
@@ -23,14 +21,12 @@ struct DoubleLength {
 };
 
 inline DoubleLength dl_fast_sum(double a, double b) {
-    NATPY_RT_ROUND_EACH_OP
     const double x = a + b;
     const double y = (a - x) + b;
     return {x, y};
 }
 
 inline DoubleLength dl_mul(double x, double y) {
-    NATPY_RT_ROUND_EACH_OP
     const double z = x * y;
     const double zz = std::fma(x, y, -z);
     return {z, zz};
@@ -41,7 +37,6 @@ inline DoubleLength dl_mul(double x, double y) {
 // `vec` holds finite coordinates, `max` their largest absolute value (positive, finite, `vec.size() >= 2`).
 // Subnormal-only inputs are rescaled by `DBL_MIN` and the norm rescaled back, as CPython does.
 inline double natpy_rt_vector_norm(std::vector<double>& vec, double max) {
-    NATPY_RT_ROUND_EACH_OP
     using math_detail::dl_fast_sum;
     using math_detail::dl_mul;
     using math_detail::DoubleLength;

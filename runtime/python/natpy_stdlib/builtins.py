@@ -5485,12 +5485,11 @@ def filter[T](fn: Callable[[T], bool], items: _Iterable[T]) -> _Iterable[T]:
 
 
 def sum[T: (int, float)](items: _Iterable[T], start: T = 0) -> T:
-    if __emit_cpp__[bool]("std::is_same_v<T, double>"):
-        __emit_cpp__("NatPy::rt::FloatSum total(static_cast<double>(start));")
-        for x in items:
-            __emit_cpp__("total.add(static_cast<double>(x));")
-        return __emit_cpp__[T]("static_cast<T>(total.value())")
     total: T = start
+    if isinstance(items, list[T]):  # no virtual call per element
+        for y in items:
+            total = total + y
+        return total
     for x in items:
         total = total + x
     return total

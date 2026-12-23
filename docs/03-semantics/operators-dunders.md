@@ -402,15 +402,16 @@ std::tuple<int64_t, int64_t> d = rt::natpy_idivmod(-7, 3);  // natpy_ifloordiv a
 `a * b + c` compiles to one fused multiply-add, with a single rounding, wherever the target's CPU has one: always on
 arm64, on x86-64 with an `-march` that includes FMA (`x86-64-v3`). That is faster and closer to the exact value, but not
 CPython's bits: `x * x - x * x` may give the rounding error of `x * x` instead of `0.0`, two spellings of one formula may
-differ in the last bit, and so may two CPUs. Clang fuses across statements too (`-ffp-contract=fast-honor-pragmas`). A
+differ in the last bit, and so may two CPUs. Clang fuses across statements too (`-ffp-contract=fast`). A
 discriminant that should be zero may come out slightly negative, so clamp what goes into `math.sqrt`, and compare
 computed floats with a tolerance.
 
-What Python defines more exactly keeps its bits: `sum` of floats, `//`, `%` and `divmod`, `math.hypot`/`math.dist`, and
-the whole stdlib, whose own modules compile without fusion (a seeded `random` gives CPython's numbers).
+The runtime and the stdlib fuse like any other code, and `sum` of floats is a plain running sum: `sum([0.1] * 10)` is
+`0.9999999999999999`, where CPython compensates it to `1.0` (`math.fsum` is exact). Only `random` is compiled without
+fusion, so a seed gives the same floats on every CPU, CPython's.
 
-`-ffp-contract=off` in a build's `ccflags`, or in those of one file group, rounds every operation as CPython does. GCC,
-which cannot exempt a function, and MSVC's `cl.exe` never fuse.
+`-ffp-contract=off` in a build's `ccflags`, or in those of one file group, rounds every operation as CPython does. MSVC's
+`cl.exe` never fuses.
 
 ## 5a. Exponentiation (`**`)
 
