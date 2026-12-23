@@ -2258,13 +2258,33 @@ private:
         return {};
     }
 
+    // A lambda without parameters has a type of its own, which an element of a display needs (`(lambda: 1, lambda: 2)`).
+    void type_nullary_lambda(TypedNode& node) {
+        if (node.kind != TypedNodeKind::Lambda || node.type.has_value() || node.ast == nullptr || node.children.empty() ||
+            !node.children[0].type.has_value()) {
+            return;
+        }
+        const AstNode* params = node.ast->child("args");
+        const ResolvedType& result = *node.children[0].type;
+        if ((params != nullptr && !raw_param_names(*params).empty()) || result.is_generator) return;
+        ResolvedType callable = make_reference("Callable");
+        callable.id.args = {result.is_none_marker ? TypeId{"", "None", {}} : result.id};
+        node.annotations.conversions.set(ConversionKind::ExactCast, callable);
+        node.type = std::move(callable);
+    }
+
     // Types one element of a `[...]`/`(...)`/`{...}` display: an ordinary
     // element is just its expression; a PEP 448 `*src` entry becomes an
     // Unpack node over the typed `src` (collections.md §10), diagnosed here
     // when `src` cannot be iterated (a possibly-None value, or a type with no
     // known element type) rather than left for codegen to guess at.
     TypedNode type_display_element(const AstNode& elt) {
-        if (elt.kind() != "Starred" || elt.child("value") == nullptr) return type_expr(elt);
+        if (elt.kind() != "Starred" || elt.child("value") == nullptr) {
+            const bool slotted = lambda_slots_.count(&elt) != 0;
+            TypedNode node = type_expr(elt);
+            if (!slotted) type_nullary_lambda(node);
+            return node;
+        }
         TypedNode node;
         node.kind = TypedNodeKind::Unpack;
         node.ast = &elt;
@@ -4222,6 +4242,10 @@ private:
                                                       "__str__",  "__bool__", "__format__", "__class__"};
         return kNames.count(name) != 0;
     }
+
+    static constexpr const char* kObjectCallAdvice =
+        ": the static type names no signature to call it with -- give the variable (or the display it comes from) a "
+        "'Callable[[...], R]' type";
 
     // What `object`'s own `__str__`, `__repr__`, `__hash__` or `__eq__` gives; nullopt for any other name.
     std::optional<ResolvedType> object_dunder_result(const std::string& name) {
@@ -6978,7 +7002,7 @@ private:
 
     // A lambda left untyped inside a list/set/tuple/dict display, nested displays included: Python gives a lambda's
     // parameters no annotation, so only an expected `Callable` slot types it.
-    static const AstNode* untyped_lambda_in_display(const TypedNode& node) {
+    const AstNode* untyped_lambda_in_display(const TypedNode& node) {
         if (node.ast == nullptr) return nullptr;
         const std::string& k = node.ast->kind();
         if (k != "List" && k != "Set" && k != "Tuple" && k != "Dict" && k != "ListComp" && k != "SetComp" &&
@@ -6987,9 +7011,23 @@ private:
         }
         for (const TypedNode& child : node.children) {
             if (child.kind == TypedNodeKind::Lambda && !child.type.has_value()) return child.ast;
+            if (is_unslotted_function(child)) return child.ast;
             if (const AstNode* inner = untyped_lambda_in_display(child)) return inner;
         }
         return nullptr;
+    }
+
+    // The name of a generic function (`max`, a user's `def first[T]`) as a value that no `Callable` slot gives a
+    // signature: a C++ template, of which no one function can be taken.
+    bool is_unslotted_function(const TypedNode& node) {
+        if (node.kind != TypedNodeKind::Name || node.type.has_value()) return false;
+        const ResolvedFunction* fn = referenced_function(node.ast);
+        return fn != nullptr && !fn->type_params.empty();
+    }
+
+    std::string unslotted_function_message(const std::string& name) {
+        return "'" + name + "' is generic, so as a value it needs the signature to use it at: annotate the target, e.g. "
+               "'f: Callable[[list[int]], int] = " + name + "', or call it directly";
     }
 
     // Diagnoses a display whose element types cannot be inferred because it holds an untyped lambda, when no
@@ -7000,8 +7038,14 @@ private:
             !(target_type->id.name == "tuple" && target_type->id.args.empty())) {
             return false;
         }
-        const AstNode* lambda = untyped_lambda_in_display(value_node);
+        const AstNode* lambda =
+            is_unslotted_function(value_node) ? value_node.ast : untyped_lambda_in_display(value_node);
         if (lambda == nullptr) return false;
+        if (lambda->kind() == "Name") {
+            diagnostics_.emplace_back(Severity::Error, Stage::Check, unslotted_function_message(get_id(*lambda)),
+                                      lambda->span());
+            return true;
+        }
         diagnostics_.emplace_back(
             Severity::Error, Stage::Check,
             "cannot infer the type of a lambda inside a " + container_literal_word(*value_node.ast) +
@@ -7226,7 +7270,7 @@ private:
         bool value_is_none_literal = false;
         if (value != nullptr) {
             const std::vector<AstValue>& targets = stmt.list("targets");
-            if (targets.size() == 1 && targets[0].is_node() && contains_lambda(*value)) {
+            if (targets.size() == 1 && targets[0].is_node() && takes_callable_slot(*value)) {
                 if (std::optional<ResolvedType> slot = assigned_slot(targets[0].as_node())) expect_lambdas(*value, *slot);
             }
             value_node = type_expr(*value);
@@ -10426,6 +10470,7 @@ private:
             TypedNode iter_node = type_expr(*iter);
             elem_type = element_type_of_iterable(iter_node.type);
             check_iterable_source(iter_node, elem_type);
+            check_untyped_lambda_inference(iter_node, std::nullopt);
             annotate_dunder_iteration(iter_node);
             if (std::optional<ResolvedType> display_elem = tuple_display_element_type(iter_node)) {
                 elem_type = display_elem;
@@ -10968,6 +11013,13 @@ private:
     // genuine reads), only across a `Tuple`/`List` unpack target's own
     // element list (each element is itself a target, not a read).
     TypedNode type_expr(const AstNode& expr, bool is_store = false) {
+        if (!is_store && expr.kind() == "Name") {
+            if (auto slot = lambda_slots_.find(&expr); slot != lambda_slots_.end()) {
+                const ResolvedType want = slot->second;
+                lambda_slots_.erase(slot);
+                if (std::optional<TypedNode> adapter = try_type_callable_value_adapter(expr, want)) return std::move(*adapter);
+            }
+        }
         TypedNode node = type_expr_impl(expr, is_store);
         // `Final` belongs to the name, not to the value read from it (modules.md §8).
         if (node.type.has_value() && !is_store) node.type->is_final = false;
@@ -11259,7 +11311,7 @@ private:
                     continue;
                 }
                 key_nodes.push_back(type_expr(keys[i].as_node()));
-                value_nodes.push_back(type_expr(values[i].as_node()));
+                value_nodes.push_back(type_display_element(values[i].as_node()));
             }
             for (TypedNode& kn : key_nodes) node.children.push_back(std::move(kn));
             for (TypedNode& vn : value_nodes) node.children.push_back(std::move(vn));
@@ -14825,7 +14877,10 @@ private:
                     const AstNode* arg = p.args_in_param_order[i];
                     if (arg == nullptr) continue;
                     slot_of_arg[arg] = &fn.params[i].type;
-                    if (contains_lambda(*arg)) expect_lambdas(*arg, box_target(fn.params[i].type));
+                    const ResolvedType& slot = fn.params[i].type;
+                    if (is_callable_type(slot) ? contains_lambda(*arg) : takes_callable_slot(*arg)) {
+                        expect_lambdas(*arg, box_target(slot));
+                    }
                 }
                 if (p.vararg_param_index.has_value() && *p.vararg_param_index < fn.params.size()) {
                     const std::optional<ResolvedType>& item = fn.params[*p.vararg_param_index].variadic_element_type;
@@ -14951,6 +15006,7 @@ private:
             } else {
                 std::map<const AstNode*, const ResolvedType*> hints{{a, &slot}};
                 typed = i < positional_count ? type_call_arg(*a, &hints) : type_expr_with_lambda_hint(*a, hints);
+                if (!typed.annotations.is_spread_arg) bind_call_dunder(typed, slot);
             }
             // `compose(f, g)`: what this callable gives back may be what the next one takes.
             if (fn.type_params.empty()) continue;
@@ -17321,10 +17377,11 @@ private:
                 !(var_type->id.name == "type" && (var_type->id.module.empty() || var_type->id.module == "builtins"))) {
                 const ClassInterface* vci = find_class_interface(var_type->id);
                 bool callable_object = vci != nullptr && find_method_in_class_or_bases(*vci, "__call__") != nullptr;
-                bool opaque = vci == nullptr && !is_numeric_primitive(*var_type);
+                bool opaque = vci == nullptr && !is_numeric_primitive(*var_type) && !is_plain_object(*var_type);
                 if (!callable_object && !opaque) {
                     diagnostics_.emplace_back(Severity::Error, Stage::Check,
-                                              "'" + type_identity_display(*var_type) + "' object is not callable",
+                                              "'" + type_identity_display(*var_type) + "' object is not callable" +
+                                                  (is_plain_object(*var_type) ? kObjectCallAdvice : ""),
                                               func->span());
                     return std::nullopt;
                 }
@@ -19685,6 +19742,7 @@ private:
                                                    const std::vector<const AstNode*>& pos_ast,
                                                    const std::vector<CallKeywordArg>& kw_args) {
         TypedNode callee = type_expr(*expr.child("func"));
+        report_callable_branch_mismatch(callee);
         const std::optional<ResolvedType> type = callee.type;
         if (type.has_value() && type->nullable && !known_non_null(callee)) {
             diagnostics_.emplace_back(Severity::Error, Stage::Check,
@@ -19712,9 +19770,11 @@ private:
             check_callable_value_call(*type, pos_ast, kw_args, node, expr);
             node.annotations.calls_value = true;
             result = type_from_id(type->id.args.back());
-        } else if (type.has_value() && ci != nullptr && !type->is_type_param) {
+        } else if (type.has_value() && (ci != nullptr || is_plain_object(*type)) && !type->is_type_param) {
             diagnostics_.emplace_back(Severity::Error, Stage::Check,
-                                      "'" + type_identity_display(*type) + "' object is not callable", expr.span());
+                                      "'" + type_identity_display(*type) + "' object is not callable" +
+                                          (is_plain_object(*type) ? kObjectCallAdvice : ""),
+                                      expr.span());
         }
         node.children.insert(node.children.begin(), std::move(callee));
         return result;
@@ -20145,14 +20205,15 @@ private:
     // is the pre-existing "parameters are untyped" behavior.
     std::vector<std::optional<ResolvedType>> pending_lambda_param_types_;
 
-    // The slot of each lambda written inside a value about to be typed for a slot of its own (`expect_lambdas`).
+    // The slot of each lambda, and of each name that may be a builtin or generic function (`{"max": max}`), written
+    // inside a value about to be typed for a slot of its own (`expect_lambdas`).
     std::map<const AstNode*, ResolvedType> lambda_slots_;
 
     // `value` flows into a slot of type `slot`: notes the `Callable` slot of every lambda in it, wherever displays,
     // comprehensions and conditional expressions carry it, so that its parameters are typed.
     void expect_lambdas(const AstNode& value, const ResolvedType& slot) {
         const std::string& k = value.kind();
-        if (k == "Lambda") {
+        if (k == "Lambda" || k == "Name") {
             if (is_callable_type(slot) && !slot.id.args.empty() && !contains_out_of_scope_type_param(slot.id)) {
                 lambda_slots_.insert_or_assign(&value, slot);
             }
@@ -20181,6 +20242,27 @@ private:
         } else if (k == "DictComp") {
             item(value.child("value"), 1);
         }
+    }
+
+    // Whether `n` is, or holds, what only the slot it flows into gives a signature: a lambda, or the name of a builtin
+    // or generic function.
+    bool takes_callable_slot(const AstNode& n) {
+        if (n.kind() == "Lambda") return true;
+        if (n.kind() == "Name") {
+            const std::string id = get_id(n);
+            if (unary_intrinsic_names().count(id) != 0) return !lookup_local(id).has_value();
+            const ResolvedFunction* fn = referenced_function(&n);
+            return fn != nullptr && (!fn->type_params.empty() || !fn->overloads.empty());
+        }
+        for (const auto& [field, value] : n.fields()) {
+            if (field == "func" || field == "ctx") continue;
+            if (value.is_node() && takes_callable_slot(value.as_node())) return true;
+            if (!value.is_list()) continue;
+            for (const AstValue& item : value.as_list()) {
+                if (item.is_node() && takes_callable_slot(item.as_node())) return true;
+            }
+        }
+        return false;
     }
 
     static bool contains_lambda(const AstNode& n) {
@@ -20554,7 +20636,7 @@ private:
         std::vector<std::optional<ResolvedType>> params;
         for (size_t i = 0; i < arity; ++i) {
             std::optional<ResolvedType> param = type_from_id(slot.id.args[i]);
-            if (!param.has_value() || param->is_type_param || slot.id.args[i].is_type_param) {
+            if (!param.has_value() || contains_out_of_scope_type_param(slot.id.args[i])) {
                 // The callee is generic and nothing else at this call site bound
                 // the parameter the slot is expressed in, so there is no concrete
                 // type to write the adapter over.
@@ -20621,10 +20703,56 @@ private:
         return typed;
     }
 
+    // An object whose class has a `__call__`, flowing into a `Callable` slot: its bound `__call__`, as `obj.method` is
+    // (functions-and-calls.md §10a). False for any other value.
+    bool bind_call_dunder(TypedNode& node, const ResolvedType& slot) {
+        if (!is_callable_type(slot) || slot.id.args.empty() || !node.type.has_value() || node.type->nullable ||
+            node.type->is_type_param || node.type->is_generator) {
+            return false;
+        }
+        const ClassInterface* ci = find_class_interface(node.type->id);
+        const ResolvedFunction* m = ci != nullptr ? find_method_in_class_or_bases(*ci, "__call__") : nullptr;
+        if (m == nullptr || !m->type_params.empty() || m->is_static || m->is_classmethod) return false;
+        TypedNode bound;
+        if (!m->overloads.empty()) {
+            const std::optional<size_t> picked = select_value_overload(m->overloads, slot);
+            if (!picked.has_value()) {
+                diagnose_no_matching_value_overload("__call__", m->overloads, slot, node.span);
+                return false;
+            }
+            m = &m->overloads[*picked];
+            bound.annotations.selected_overload_value = *picked;
+        }
+        const ChainMethodLookup found = find_method_with_chain_subst(*ci, node.type->id, "__call__");
+        const ResolvedFunction signature =
+            substitute_function_via_declaring_class(*m, found.declaring_ci->type_params, found.declaring_args);
+        ResolvedType callable = make_reference("Callable");
+        for (const ResolvedParam& p : signature.params) callable.id.args.push_back(p.type.id);
+        callable.id.args.push_back(signature.returns_none ? make_none_marker().id : signature.return_type.id);
+        bound.kind = TypedNodeKind::Attribute;
+        bound.span = node.span;
+        bound.ast = node.ast;
+        bound.type = std::move(callable);
+        bound.annotations.bound_method_value = true;
+        bound.annotations.callable_object = true;
+        bound.annotations.bound_method_qualified_name = node.type->id.module + "::" + node.type->id.name + ".__call__";
+        // What an enclosing display's own join had made of the object no longer holds.
+        node.annotations.conversions = {};
+        node.annotations.slot.reset();
+        bound.children.push_back(std::move(node));
+        node = std::move(bound);
+        return true;
+    }
+
     // A class reference (names_constructible_class) already typed as a `type[C]` value, flowing into a
     // `Callable` slot -- an assignment, a return, a ternary arm, an `or` operand, a field or item store,
     // a default -- is rebuilt as its constructing adapter lambda (try_type_callable_value_adapter).
     void retarget_class_value_to_callable(TypedNode& node, const ResolvedType& want) {
+        if (bind_call_dunder(node, want)) {
+            check_assignment_compatibility(want, false, node.span, node.type);
+            maybe_mark_variance_conversion(node, want);
+            return;
+        }
         if (node.ast == nullptr || !node.type.has_value() || !is_type_value_type(node.type->id)) return;
         if (!want.id.module.empty() || want.id.name != "Callable" || want.id.args.empty()) return;
         if (std::optional<TypedNode> adapter = try_type_callable_value_adapter(*node.ast, want)) {
@@ -20644,6 +20772,7 @@ private:
         std::map<const AstNode*, const ResolvedType*> hints{{&a, &slot}};
         TypedNode result = type_expr_with_lambda_hint(a, hints);
         pending_overload_value_slot_ = std::move(saved_slot);
+        bind_call_dunder(result, slot);
         return result;
     }
 
@@ -20847,6 +20976,9 @@ private:
     // `Callable`, and its result type too when `with_result` -- the slot the ternary flows into; the other arm's
     // signature hints only the parameters, so the lambda keeps the result its body gives (joined afterwards).
     TypedNode type_ifexp_arm(const AstNode& arm, const std::optional<ResolvedType>& hint, bool with_result) {
+        if (is_callable_type(hint) && with_result && arm.kind() == "Name") {
+            if (std::optional<TypedNode> adapter = try_type_callable_value_adapter(arm, *hint)) return std::move(*adapter);
+        }
         if (!is_callable_type(hint) || (arm.kind() != "Lambda" && arm.kind() != "IfExp")) return type_expr(arm);
         if (arm.kind() == "IfExp" || with_result) {
             std::map<const AstNode*, const ResolvedType*> hints{{&arm, &*hint}};
@@ -20970,6 +21102,11 @@ private:
                 !orelse_type.has_value() && referenced_function(node.children[orelse_idx].ast) != nullptr;
             std::optional<ResolvedType> b = arm_value_type(node.children[body_idx]);
             std::optional<ResolvedType> o = arm_value_type(node.children[orelse_idx]);
+            for (const size_t i : {body_idx, orelse_idx}) {
+                if (!is_unslotted_function(node.children[i])) continue;
+                node.annotations.callable_branch_mismatch = unslotted_function_message(get_id(*node.children[i].ast));
+                return std::nullopt;
+            }
             const bool callables = body_fn || orelse_fn || (is_callable_type(b) && is_callable_type(o));
             if (callables && b.has_value() && o.has_value() && b->id == o->id) {
                 body_type = b;

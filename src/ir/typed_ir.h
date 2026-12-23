@@ -634,6 +634,9 @@ struct TypedAnnotations {
     // `std::function<R(...)>` wrapping the bound method rather than the
     // plain `base.attr`/`base->attr` field-access fallback.
     bool bound_method_value = false;
+    // With it, on a node wrapped around an object where a `Callable` is expected: the method is the object's `__call__`,
+    // and `ast` is the object's own expression.
+    bool callable_object = false;
 
     // `C.m` read as a value through a class receiver, `m` a `@staticmethod`/`@classmethod`: a plain
     // function address (`&C::m`), no receiver bound.

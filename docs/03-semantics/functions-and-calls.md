@@ -765,10 +765,13 @@ The adapter is built as a real `lambda p: <builtin>(p)` in the AST, so every
 intrinsic keeps exactly the checking and lowering its direct-call form
 already has — the adapted call is an ordinary call.
 
-**A `Callable[[P], R]` slot is what makes a reference a callable.** Two
-positions count as a slot: a parameter of the surrounding call bound to this
-argument, and an explicit `Callable[...]` annotation on the assignment
-target. This is the whole disambiguation for `int`/`float`/`bool`/`str`/
+**A `Callable[[P], R]` slot is what makes a reference a callable**: a
+parameter of the surrounding call bound to this argument, a target, field,
+return or default declared `Callable[...]`, and the elements of a display or
+the arms of a ternary that flows into one (`{"max": max}` for a `dict[str,
+Callable[...]]`). A generic function (`max`, `all`, a user's `def first[T]`)
+takes its signature from the slot the same way, over any number of
+parameters. This is the whole disambiguation for `int`/`float`/`bool`/`str`/
 `type`, which in every *other* position still name a type — an annotation
 (`x: int`), an `isinstance(x, int)` target, a `type[int]`/`list[str]` type
 argument. Those positions never resolve a callable, so the type reading is
@@ -783,8 +786,10 @@ Two consequences:
   `Callable[[P], R]` type then binds the callee's remaining parameters, so
   the call site emits explicit C++ template arguments — a generic lambda
   cannot be deduced against a `NatPy::rt::Function<U(T)>` parameter.
-- A reference with no slot at all (`f = len`, with no annotation) is a
-  compile-time error naming the two forms that work.
+- A reference with no slot at all (`f = len`, `fn = all if every else any`,
+  with no annotation) is a compile-time error naming the forms that work. A
+  lambda without parameters needs no slot in a display: `(lambda: 1, lambda:
+  2)` holds `Callable[[], int]`s.
 
 `isinstance`/`issubclass`/`cast` are never adaptable: their second argument
 is a *type* reference, not a value, so no lambda over ordinary values stands
@@ -814,6 +819,12 @@ class D:
 
 A class reference with no `Callable` slot stays the class object
 (`type[C]`); a `type[C]`-typed *variable* is not adapted.
+
+### 10b. An object with a `__call__`
+
+An object whose class (or a base) defines `__call__` flows into a `Callable` slot, at the same places, as that method
+bound to it: `run(Greeter("a"))` passes what `run(Greeter("a").__call__)` would. The callable keeps the object alive and
+dispatches to a subclass's `__call__`; an overloaded one needs a signature equal to the slot's (§11).
 
 ## 11. `@overload`-declared functions and methods
 

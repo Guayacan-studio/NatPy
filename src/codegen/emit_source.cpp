@@ -8719,6 +8719,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             return "__natpy_" + *node.annotations.decorator_metadata_attr;
         }
         if (node.children.empty() || node.ast == nullptr) return "0";
+        if (node.annotations.callable_object) {
+            return emit_bound_method(node, emit_receiver_expr(node.children[0]), "__call__");
+        }
         std::string attr = node.ast->string_field("attr").value_or("");
 
         // A class variable or class-body value (classes-inheritance.md §4c): its cell, an lvalue. The receiver
