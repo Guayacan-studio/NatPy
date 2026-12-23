@@ -83,7 +83,14 @@ def fill(f: Callable[[], list[int]]) -> list[int]:
     return f()
 
 
+def made[V](f: Callable[[], V]) -> V:
+    return f()
+
+
 def test_builtins_as_callables() -> None:
+    xs: list[int] = made(list)
+    xs.append(made(int))
+    assert xs == [0]
     d: Callable[[], dict[str, int]] = dict
     assert fill(list) == [] and d() == {} and Maker(int).make() == 0 and Maker(str).make() == ""
     assert (int(), float(), bool(), str()) == (0, 0.0, False, "")

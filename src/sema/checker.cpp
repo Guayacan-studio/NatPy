@@ -3599,7 +3599,8 @@ private:
             const ResolvedType slot = substitute_resolved_type_with_params(fn.params[i].type, fn.type_params, type_args);
             // A lambda's body is typed against the signature its slot gives it, which only now is known.
             if (it->kind == TypedNodeKind::Lambda && (!it->type.has_value() || !same_slots(it->type->id, slot.id))) {
-                *it = type_expr_with_lambda_hint(*arg, {{arg, &slot}});
+                std::optional<TypedNode> adapter = try_type_callable_value_adapter(*arg, slot);  // `gen(list)`
+                *it = adapter.has_value() ? std::move(*adapter) : type_expr_with_lambda_hint(*arg, {{arg, &slot}});
             }
             it->annotations.conversions.erase(ConversionKind::Box);
             it->annotations.conversions.erase(ConversionKind::Variance);
