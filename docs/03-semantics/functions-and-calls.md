@@ -597,35 +597,23 @@ arguments (`TypedAnnotations::calls_value`) and called through its own `__call__
   keyword-only parameter of one signature into a single synthesized C++
   struct, passed as the function's trailing argument:
 
-  - The struct carries a `uint32_t` **presence bitmask** (one bit per
-    keyword-only parameter, in declaration order — bit 0 is the first
-    keyword-only parameter, bit 1 the second, and so on) plus one field per
-    keyword-only parameter, typed exactly like an ordinary field of that
-    type (`cpp_storage_type`).
+  - The struct has one field per keyword-only parameter, in declaration order: a required one's
+    own type, and `rt::Keyword<T>` (`natpy_rt/keyword.h`) for one with a default, which is empty
+    unless the call gives the argument.
   - **Naming**: `<name>__KwOnly` — a namespace-scope struct next to a free
     function's own declaration; a `public` struct *nested inside its own
     class* for a method (so C++'s ordinary class-scope lookup keeps two
     unrelated classes' same-named methods from colliding, with no manual
-    name-mangling needed). The presence field is `__kw_present`; the
-    trailing struct-typed parameter itself is named `__kw`.
-  - **Call site**: the compiler fills in the struct's fields and bitmask
-    according to which keyword arguments were actually passed at that
-    specific call site, and passes one instance of the struct as the
-    trailing argument — always, on every call, whether or not any
-    keyword-only argument was actually supplied. A keyword-only parameter
-    omitted at this call site gets its bit left unset and its field set to
-    its storage type's empty state, `natpy_late_init_value<decltype(S::f)>()`
-    (a null handle for a `Ref<T>`, zero, `None`, ...; late_init.h) — never
-    read by the callee, which applies the real default itself instead. The
-    default expression is therefore evaluated only by the callee, and a
-    generic callee's default never has to name its type parameters at a call
-    site where they are not in scope.
+    name-mangling needed). The trailing struct-typed parameter itself is named `__kw`.
+  - **Call site**: the call names the arguments it gives, `f(x, {.sort_keys = true})`, and leaves the
+    bundle out when it gives none (`f(x)`): the parameter's default is the empty bundle. The struct's
+    type is spelled where C++ needs it, for a template, an overloaded function or a constructor. The
+    default expression is evaluated only by the callee, so a generic callee's default never has to name
+    its type parameters at a call site where they are not in scope.
   - **Callee prologue**: at function entry, before the rest of the body
     runs, every keyword-only parameter is unpacked into an ordinary local
-    binding of that same name: if its presence bit is set, the local takes
-    the struct field's value; if unset, the local is assigned the
-    parameter's own default-value expression — the same rendering machinery
-    (and, for a mutable/reference-typed default whose identity matters, the
+    binding of that same name: the given value, else the parameter's own default-value expression — the
+    same rendering machinery (and, for a mutable/reference-typed default whose identity matters, the
     same once-per-def `static`-cell hoisting, §6) an ordinary defaulted
     parameter already uses. The rest of the function body then references
     the parameter by name exactly as it would any other local, unaware of
@@ -659,8 +647,7 @@ arguments (`TypedAnnotations::calls_value`) and called through its own `__call__
     arguments as the overriding class reaches it, across modules alike). An
     abstract method declares its struct too, so the slot it opens is the
     bundled one. An override must therefore keep the overridden method's
-    keyword-only parameters in the same order under the same names (bits
-    and fields are positional); one that renames or reorders them is
+    keyword-only parameters in the same order under the same names; one that renames or reorders them is
     rejected (`override 'Derived.step' renames or reorders the keyword-only
     parameters of 'Base.step' ...`), where CPython binds them by name alone.
 
@@ -675,22 +662,17 @@ isclose(1.0, 1.09, rel_tol=0.1)
 ```cpp
 // C++ (emitted)
 struct isclose__KwOnly {
-    uint32_t __kw_present = 0;
-    double rel_tol;
-    double abs_tol;
+    rt::Keyword<double> rel_tol;
+    rt::Keyword<double> abs_tol;
 };
 
-bool isclose(double a, double b, isclose__KwOnly __kw) {
-    double rel_tol = (__kw.__kw_present & (1u << 0u)) ? __kw.rel_tol : 1e-09;
-    double abs_tol = (__kw.__kw_present & (1u << 1u)) ? __kw.abs_tol : 0.0;
+bool isclose(double a, double b, isclose__KwOnly __kw = isclose__KwOnly{}) {
+    double rel_tol = __kw.rel_tol ? *__kw.rel_tol : 1e-09;
+    double abs_tol = __kw.abs_tol ? *__kw.abs_tol : 0.0;
     /* ... */
 }
 
-// isclose(1.0, 1.09, rel_tol=0.1)
-//   -> isclose(1.0, 1.09, isclose__KwOnly{1u, 0.1, 0.0});
-//      (bit 0 set: rel_tol supplied; bit 1 unset: abs_tol's field is a
-//      cheap, never-read placeholder -- the callee applies the real 0.0
-//      default itself)
+isclose(1.0, 1.09, {.rel_tol = 0.1});
 ```
 
 ```python

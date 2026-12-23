@@ -1337,19 +1337,11 @@ std::string render_kwonly_struct_decl(const std::vector<ResolvedParam>& params, 
         out << indent << render_template_params(relevant, *ctx, current_module, /*include_defaults=*/false);
     }
     out << indent << "struct " << kwonly_struct_name(owner_name) << " {\n";
-    out << indent << "    uint32_t " << kwonly_bitmask_field_name() << " = 0;\n";
     for (const ResolvedParam* p : collect_keyword_only_params(params)) {
-        // Plain storage type (never a bare reference -- cpp_storage_type
-        // never returns one, unlike param_signature_cpp_type's ConstRef
-        // passing for a value-category parameter), same as any other class
-        // field: presence is tracked by the bitmask above, not by this
-        // field's own value, so there is no NullableRef-widening need here
-        // the way an ordinary trailing-default parameter has
-        // (functions-and-calls.md §6) -- every field is unconditionally
-        // safe to leave at a cheap placeholder value when its bit is unset
-        // (the emit_source.cpp callee prologue never reads it in that case).
-        out << indent << "    " << cpp_storage_type(p->type, current_module, ctx) << " " << cpp_safe_identifier(p->name)
-            << ";\n";
+        // A defaulted one is empty unless the call gives it: the callee, not the call, evaluates the default.
+        const std::string type = cpp_storage_type(p->type, current_module, ctx);
+        out << indent << "    " << (p->has_default ? "NatPy::rt::Keyword<" + type + ">" : type) << " "
+            << cpp_safe_identifier(p->name) << ";\n";
     }
     out << indent << "};\n";
     return out.str();
@@ -1416,33 +1408,9 @@ namespace {
 std::string render_params(const std::vector<ResolvedParam>& params, const std::string& current_module,
                            bool with_defaults, const AnnotationContext* ctx = nullptr,
                            const std::string& kwonly_struct_type = "", const std::string* owner_module = nullptr) {
-    // C++ requires every parameter *after* the first defaulted one to also
-    // carry a default -- so once any keyword-only parameter is bundled into
-    // a trailing `__kw` struct argument, that argument itself needs a
-    // default whenever an *earlier* ordinary parameter has one (e.g.
-    // `def f(a: int = 1, *, b: str) -> str`'s `a`). Two cases:
-    //   - every keyword-only parameter has its own Python default: `__kw`'s
-    //     default is a real, meaningful struct literal -- bits all unset,
-    //     each field its own real default value (render_default_value_expr,
-    //     the exact expression used everywhere else a default is needed) --
-    //     never actually read by any call this compiler itself emits
-    //     (every call site always passes `__kw` explicitly), but perfectly
-    //     well-typed and even semantically correct if it ever were.
-    //   - at least one keyword-only parameter is *required* (no default at
-    //     all, e.g. `b` above): there is no universally safe placeholder
-    //     for a non-nullable `Ref<T>` field with no default expression to
-    //     fall back to (its constructor is deleted for every input but a
-    //     genuinely live object, memory-model.md) -- so `__kw` cannot be
-    //     given a default at all, which means *no* earlier ordinary
-    //     parameter can keep its own C++ default either (the same "every
-    //     later parameter needs one too" rule, applied transitively). This
-    //     is safe: a required keyword-only parameter is never omitted at
-    //     any valid call site (sema/binding.cpp's MissingRequired), so
-    //     every earlier ordinary parameter's slot is always within
-    //     CallBindingPlan::emitted_count's range and gets its value (real
-    //     or literal-default-substituted) rendered explicitly by
-    //     render_bound_args regardless -- see that function's own comment
-    //     on the "not a trailing run" case.
+    // C++ requires every parameter after the first defaulted one to have a default too, so the trailing `__kw` bundle needs
+    // one: the empty bundle, when every keyword-only parameter has a default. A required one leaves the bundle without a
+    // default, and then no earlier parameter may keep its own; a call always spells them all there (render_bound_args).
     bool any_required_kwonly = false;
     if (!kwonly_struct_type.empty()) {
         for (const ResolvedParam& p : params) {
@@ -1497,11 +1465,7 @@ std::string render_params(const std::vector<ResolvedParam>& params, const std::s
         if (!first) out << ", ";
         out << kwonly_struct_type << " " << kwonly_arg_name();
         if (with_defaults && !any_required_kwonly) {
-            out << " = " << kwonly_struct_type << "{0u";
-            for (const ResolvedParam* p : collect_keyword_only_params(params)) {
-                out << ", " << render_default_value_expr(*p, current_module, ctx, owner_module);
-            }
-            out << "}";
+            out << " = " << kwonly_struct_type << "{}";
         }
     }
     return out.str();
@@ -4307,22 +4271,19 @@ void emit_variance_view(std::ostringstream& out, const ClassInterface& ci, const
         // bundled -- render_params' own kwonly_struct_type contract) and rebuilt into a fresh
         // F-side bundle, one field per keyword-only parameter, in the same declaration order.
         std::vector<std::string> call_arg_pieces;
-        // The rebuilt F-side struct's own field list, in the same order as its declaration:
-        // the bitmask first (copied verbatim -- a field's own presence bit doesn't change
-        // shape when converted, only its value might, and an unset field's placeholder value
-        // is "unconditionally safe" to convert too, render_kwonly_struct_decl's own comment),
-        // then one converted field per keyword-only parameter.
+        // One converted field per keyword-only parameter, in declaration order.
         std::vector<std::string> kw_field_pieces;
         for (size_t i = 0; i < m.params.size(); ++i) {
             const ResolvedParam& tp = t_sig.params[i];
             const ResolvedParam& fp = f_sig.params[i];
             if (tp.kind == natpy::frontend::ParamKind::KeywordOnly) {
-                if (kw_field_pieces.empty()) {
-                    kw_field_pieces.push_back(kwonly_arg_name() + "." + kwonly_bitmask_field_name());
-                }
-                std::string f_field_type = cpp_storage_type(fp.type, current_module, &ctx);
-                kw_field_pieces.push_back("NatPy::rt::natpy_variance_convert<" + f_field_type + ">(" + kwonly_arg_name() +
-                                          "." + cpp_safe_identifier(tp.name) + ")");
+                const std::string f_field_type = cpp_storage_type(fp.type, current_module, &ctx);
+                const std::string field = kwonly_arg_name() + "." + cpp_safe_identifier(tp.name);
+                const std::string converted = "NatPy::rt::natpy_variance_convert<" + f_field_type + ">(" +
+                                              (tp.has_default ? "*" : "") + field + ")";
+                const std::string keyword = "NatPy::rt::Keyword<" + f_field_type + ">";
+                kw_field_pieces.push_back(
+                    tp.has_default ? field + " ? " + keyword + "(" + converted + ") : " + keyword + "()" : converted);
                 continue;
             }
             std::string t_param_name = cpp_safe_identifier(tp.name);

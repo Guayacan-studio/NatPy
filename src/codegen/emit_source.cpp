@@ -1700,25 +1700,12 @@ private:
             }
         }
     }
-    // The present-bit ternary (or bare `__kw.<field>` for a required param) that stands in
-    // for keyword-only parameter `p`'s value anywhere its own not-yet-declared unpack-
-    // prologue shadow local can't be read yet -- the member-initializer list, or any
-    // super().__init__()/field-init expression built before the constructor body opens.
-    // `kwonly_names` gives `p`'s bit position (its index among the class's own keyword-only
-    // params, matching emit_kwonly_unpack_prologue's own numbering).
-    std::string kwonly_present_expr(const ResolvedParam& p, const std::vector<const ResolvedParam*>& kwonly_names) {
-        const std::string kw_arg = kwonly_arg_name();
-        const std::string bitmask_field = kwonly_bitmask_field_name();
-        size_t bit = 0;
-        for (const ResolvedParam* q : kwonly_names) {
-            if (q == &p) break;
-            ++bit;
-        }
-        std::string kw_member = cpp_safe_identifier(p.name);
-        if (!p.has_default) return kw_arg + "." + kw_member;
-        std::string present = "(" + kw_arg + "." + bitmask_field + " & (1u << " + std::to_string(bit) + "u))";
-        std::string absent_value = render_default_value_expr(p, own_.dotted_name, &ctx_);
-        return "(" + present + " ? " + kw_arg + "." + kw_member + " : " + absent_value + ")";
+    // The value of the keyword-only parameter `p` read from the bundle, where the local of its name is not declared yet:
+    // the member-initializer list and what is built before the constructor's body opens.
+    std::string kwonly_value(const ResolvedParam& p) {
+        const std::string field = kwonly_arg_name() + "." + cpp_safe_identifier(p.name);
+        if (!p.has_default) return field;
+        return "(" + field + " ? *" + field + " : " + render_default_value_expr(p, own_.dotted_name, &ctx_) + ")";
     }
     // The C++ spelling of a read or write of local/global `name` (never a narrowed read's
     // conversion -- see TypedAnnotations::narrowing).
@@ -1815,11 +1802,7 @@ private:
             if (!first) s += ", ";
             s += kwonly_struct_type + " " + kwonly_arg_name();
             if (with_defaults) {
-                s += " = " + kwonly_struct_type + "{0u";
-                for (const ResolvedParam* p : collect_keyword_only_params(params)) {
-                    s += ", " + render_default_value_expr(*p, own_.dotted_name, &ctx_);
-                }
-                s += "}";
+                s += " = " + kwonly_struct_type + "{}";
             }
         }
         return s;
@@ -1975,57 +1958,20 @@ private:
         }
     }
 
-    // Keyword-only-parameter bundle unpack prologue (type_mapping.h's
-    // "Keyword-only parameter struct/bitfield lowering"; functions-and-
-    // calls.md's keyword-only-parameter section): emitted right after the
-    // opening `{`, alongside emit_default_hoist_prologue -- for every
-    // keyword-only parameter, declares a plain local binding named after the
-    // parameter itself (the rest of the body then refers to it exactly like
-    // any other parameter, unaware of whether the value came from the
-    // caller or a default), initialized from the trailing `__kw` struct
-    // argument:
-    //   - presence bit set: the caller actually supplied this keyword
-    //     argument -- take the struct field's own value.
-    //   - presence bit unset: the parameter was omitted -- apply its real
-    //     default, using exactly the same machinery an ordinary trailing
-    //     default parameter already uses (render_default_value_expr, or --
-    //     for a mutable/reference-typed default whose identity matters,
-    //     should_hoist_default -- the same once-per-def `static` cell
-    //     emit_default_hoist_prologue uses, just gated on this bit instead
-    //     of a null check, since a keyword-only field has no NullableRef ABI
-    //     widening of its own: presence already has a dedicated bit,
-    //     functions-and-calls.md §6's null-sentinel trick is specific to
-    //     parameters that stay ordinary C++ default arguments).
-    // `name_prefix` mirrors emit_default_hoist_prologue's own (a dot-free,
-    // collision-free stem for the hoisted static cell's name).
+    // Declares each keyword-only parameter as a local of its own name, from the `__kw` bundle (functions-and-calls.md §8a):
+    // the value the call gave, else its default, which one with an identity takes from its once-evaluated cell.
+    // `name_prefix` is that cell's stem (emit_default_hoist_prologue).
     void emit_kwonly_unpack_prologue(std::ostream& out, int indent, const std::string& name_prefix,
                                       const std::vector<ResolvedParam>& params) {
-        const std::string kw_arg = kwonly_arg_name();
-        const std::string bitmask_field = kwonly_bitmask_field_name();
-        size_t bit = 0;
         for (const ResolvedParam& p : params) {
             if (p.kind != natpy::frontend::ParamKind::KeywordOnly) continue;
-            size_t my_bit = bit++;
-            std::string storage_type = cpp_storage_type(p.type, own_.dotted_name, &ctx_);
-            // `safe_name` is the local this parameter's own name reads
-            // resolve to (resolved_name applies the identical escape), and
-            // `field_name` is the __KwOnly struct field name emit_header.cpp
-            // declared (also escaped there) -- both needed whenever the
-            // Python parameter name happens to collide with a reserved C++
-            // keyword (e.g. `default`, a real `json.dumps(..., default=...)`
-            // parameter name, ordinary Python identifier, not a keyword).
-            std::string safe_name = cpp_safe_identifier(p.name);
-            std::string field_name = cpp_safe_identifier(p.name);
+            const std::string storage_type = cpp_storage_type(p.type, own_.dotted_name, &ctx_);
+            const std::string id = cpp_safe_identifier(p.name);
+            const std::string field = kwonly_arg_name() + "." + id;
             if (!p.has_default) {
-                // A required keyword-only parameter always has a value by
-                // the time codegen sees it (bind_call_arguments's
-                // MissingRequired rejects any call that omits it) -- no
-                // bit check needed, just read the field.
-                out << ind(indent) << storage_type << " " << safe_name << " = " << kw_arg << "." << field_name
-                    << ";\n";
+                out << ind(indent) << storage_type << " " << id << " = " << field << ";\n";
                 continue;
             }
-            std::string present = "(" + kw_arg + "." + bitmask_field + " & (1u << " + std::to_string(my_bit) + "u))";
             std::string absent_value;
             if (p.should_hoist_default) {
                 std::string static_name = name_prefix + "_" + p.name + "_default";
@@ -2035,8 +1981,8 @@ private:
             } else {
                 absent_value = render_default_value_expr(p, own_.dotted_name, &ctx_);
             }
-            out << ind(indent) << storage_type << " " << safe_name << " = " << present << " ? " << kw_arg << "."
-                << field_name << " : " << absent_value << ";\n";
+            out << ind(indent) << storage_type << " " << id << " = " << field << " ? *" << field << " : " << absent_value
+                << ";\n";
         }
     }
 
@@ -2336,7 +2282,7 @@ public:
     // the public signature by the ordinary C++ default machinery) fill the
     // list slots in declaration order, a declared `*args: T` param's
     // collected elements follow them, present keyword-only params (per the
-    // `__kw` presence bitmask) plus a declared `**kwargs: V` param's entries
+    // `__kw` bundle) plus a declared `**kwargs: V` param's entries
     // fill the dict. The adapter re-derives the impl's concrete signature:
     // list slots (possibly shortened/reordered by a wrapper) decode by
     // position, with an omitted trailing default re-applied from the impl's
@@ -2416,7 +2362,6 @@ public:
             impl_args.push_back(borrowed ? local + ".operator->()" : local);
         };
         std::string kwstruct_local;
-        std::vector<std::string> kw_present_flags;
         std::vector<std::string> kw_struct_fields;
         int pos = 0;
         bool has_vararg = false;
@@ -2484,15 +2429,13 @@ public:
                     // an absent key falls back to the impl's own default
                     // expression (hoisted once per adapter when identity
                     // matters), and a deleted *required* keyword-only param is
-                    // the same TypeError CPython raises. The bit for each
-                    // field is tracked from the same contains_key check.
+                    // the same TypeError CPython raises.
                     if (kwstruct_local.empty()) {
                         kwstruct_local = fresh_temp_name("__natpy_kwstruct");
                     }
                     std::string present = fresh_temp_name("__natpy_pres");
                     adapter << ind(b + 1) << "bool " << present << " = " << kw_n << "->contains_key("
                             << key_literal(p.name) << ");\n";
-                    kw_present_flags.push_back(present);
                     std::string field_t = cpp_storage_type(p.type, own_.dotted_name, &ctx_);
                     std::ostringstream lam;
                     lam << "[&]() -> " << field_t << " {\n";
@@ -2572,27 +2515,13 @@ public:
             adapter << ind(b + 2) << "}\n";
         }
 
-        // The impl's trailing `__KwOnly` struct, reconstructed from the
-        // (possibly wrapper-modified) dict plus the impl's own defaults, in the
-        // same shape render_kwonly_struct_literal builds for an ordinary call
-        // site: bitmask first (one bit per present keyword-only param, in
-        // declaration order), then one field initializer per keyword-only
-        // param.
+        // The impl's trailing `__KwOnly` bundle, rebuilt from the (possibly wrapper-modified) dict and the impl's own
+        // defaults.
         if (!kwonly.empty()) {
-            std::string bits = fresh_temp_name("__natpy_kwbits");
-            std::string bits_init;
-            for (size_t i = 0; i < kw_present_flags.size(); ++i) {
-                if (i != 0) bits_init += " | ";
-                bits_init += "(" + kw_present_flags[i] + " ? (1u << " + std::to_string(i) + "u) : 0u)";
-            }
-            adapter << ind(b + 1) << "uint32_t " << bits << " = " << bits_init << ";\n";
             std::string inits;
-            for (size_t i = 0; i < kw_struct_fields.size(); ++i) {
-                if (i != 0) inits += ", ";
-                inits += kw_struct_fields[i];
-            }
-            adapter << ind(b + 1) << impl_kw_struct_type << " " << kwstruct_local << " = " << impl_kw_struct_type << "{ " << bits
-                    << (kw_struct_fields.empty() ? "" : ", ") << inits << " };\n";
+            for (const std::string& field : kw_struct_fields) inits += (inits.empty() ? "" : ", ") + field;
+            adapter << ind(b + 1) << impl_kw_struct_type << " " << kwstruct_local << " = " << impl_kw_struct_type << "{" << inits
+                    << "};\n";
             // The impl's C++ signature appends the keyword-only struct as its
             // *trailing* argument (emit_header.cpp's render_params), after the
             // `**kwargs` collector -- so it is the last impl argument.
@@ -2636,14 +2565,11 @@ public:
                 out << ind(b) << "}\n";
             }
         }
-        size_t kw_bit = 0;
         for (const ResolvedParam& p : rf.params) {
             if (p.kind != natpy::frontend::ParamKind::KeywordOnly) continue;
-            std::string id = cpp_safe_identifier(p.name);
-            std::string present = "(" + kwonly_arg_name() + "." + kwonly_bitmask_field_name() + " & (1u << "
-                                 + std::to_string(kw_bit++) + "u))";
-            out << ind(b) << "if (" << present << ") " << kw_n << "->setitem(" << key_literal(p.name) << ", "
-                    << wrap_box("__kw." + id, p.type) << ");\n";
+            const std::string field = kwonly_arg_name() + "." + cpp_safe_identifier(p.name);
+            out << ind(b) << (p.has_default ? "if (" + field + ") " : "") << kw_n << "->setitem(" << key_literal(p.name) << ", "
+                << wrap_box((p.has_default ? "*" : "") + field, p.type) << ");\n";
         }
         for (const ResolvedParam& p : rf.params) {
             if (p.kind != natpy::frontend::ParamKind::KwArg) continue;
@@ -3148,7 +3074,7 @@ private:
         std::vector<std::string> out;
         for (const ResolvedParam& p : params) {
             if (p.kind == natpy::frontend::ParamKind::KeywordOnly) {
-                out.push_back(kwonly_arg_name() + "." + cpp_safe_identifier(p.name));
+                out.push_back(kwonly_value(p));
             } else {
                 out.push_back(cpp_safe_identifier(p.name));
             }
@@ -3272,14 +3198,14 @@ public:
                 // A walrus target that shadows this constructor's own kwonly parameter name
                 // (`color=(color := color or Color())`, walrus_prebound_names_ already mapped
                 // "color" to its tuple slot above) must keep reading its rebound, already-
-                // narrowed value -- installing the raw `__kw.color` present-bit ternary here
+                // narrowed value -- installing the raw `__kw.color` read here
                 // too would silently overwrite that substitution (install_substitutions clobbers
                 // whatever's already installed for the same name in this scope) and every
                 // later reference to "color" -- including the super-init call's own argument --
                 // would read the ORIGINAL, possibly-still-null parameter instead of the walrus-
                 // computed value.
                 if (walrus_prebound_names_.count(p->name) != 0) continue;
-                subs.emplace_back(p->name, kwonly_present_expr(*p, kwonly_names));
+                subs.emplace_back(p->name, kwonly_value(*p));
             }
             // A hoisted-default parameter is still its null ABI sentinel until the body's hoist
             // prologue resolves it; the member-initializer list resolves it in place instead.
@@ -3372,7 +3298,7 @@ public:
                 // (`color=(color := color or Color())`) is desugared ahead of this point into a
                 // bare `Name` reference to the walrus target -- indistinguishable here, by name
                 // alone, from a plain `color=color` forwarding of the untouched kwonly param.
-                // Reconstructing the raw `__kw.color` present-bit ternary here would silently
+                // Reconstructing the raw `__kw.color` read here would silently
                 // discard the walrus-computed value and read the original (possibly still-null)
                 // parameter instead -- defer to emit_expr, which resolves a prebound walrus
                 // target through its own tuple-slot substitution (walrus_prebound_names_).
@@ -3385,19 +3311,7 @@ public:
                     }
                 }
                 if (own_kwonly == nullptr) return std::nullopt;
-                const std::string kw_arg = kwonly_arg_name();
-                const std::string bitmask_field = kwonly_bitmask_field_name();
-                size_t bit = 0;
-                for (const ResolvedParam* p : kwonly_names) {
-                    if (p == own_kwonly) break;
-                    ++bit;
-                }
-                std::string kw_member = cpp_safe_identifier(own_kwonly->name);
-                if (!own_kwonly->has_default) return kw_arg + "." + kw_member;
-                std::string present = "(" + kw_arg + "." + bitmask_field + " & (1u << " + std::to_string(bit) + "u))";
-                std::string absent_value =
-                    render_default_value_expr(*own_kwonly, own_.dotted_name, &ctx_);
-                return present + " ? " + kw_arg + "." + kw_member + " : " + absent_value;
+                return kwonly_value(*own_kwonly);
             };
             // Renders one base-ctor argument (the omitted-`None`->nullopt,
             // primitive->object boxing, str->utf8, and own-kwonly-bundle
@@ -3495,7 +3409,7 @@ public:
                 if (!args.empty()) args += ", ";
                 args += text;
             };
-            // Builds the trailing `Base::__init____KwOnly{bits, ...}` bundle
+            // Builds the trailing `Base::__init____KwOnly{...}` bundle
             // literal from `base_params[*first_kwonly_idx, base_params.size())`,
             // using `slot[p]` (may be null, i.e. omitted at this call site)
             // when available -- same shape render_kwonly_struct_literal
@@ -3504,28 +3418,19 @@ public:
             // render_bound_args's CallBindingPlan machinery.
             auto append_kwonly_struct = [&](const std::vector<const TypedNode*>* slot) {
                 if (!first_kwonly_idx.has_value()) return;
-                uint32_t bits = 0;
                 std::string field_inits;
-                size_t bit = 0;
                 for (size_t p = *first_kwonly_idx; p < base_params.size(); ++p) {
-                    std::string text;
                     const TypedNode* supplied = (slot != nullptr && p < slot->size()) ? (*slot)[p] : nullptr;
-                    if (supplied != nullptr) {
-                        text = append_arg(*supplied, p);
-                        bits |= (1u << bit);
-                    } else {
-                        text = kwonly_absent_field(
-                            bare_reference_inner_type(ResolvedType{ci.bases[0].id}, own_.dotted_name, &ctx_) +
-                                "::" + kwonly_struct_name("__init__"),
-                            base_params[p]);
-                        direct_base_arg_texts.push_back(text);
+                    if (supplied == nullptr) {
+                        direct_base_arg_texts.push_back(render_default_value_expr(base_params[p], own_.dotted_name, &ctx_));
+                        continue;
                     }
-                    field_inits += ", " + text;
-                    ++bit;
+                    field_inits += (field_inits.empty() ? "." : ", .") + cpp_safe_identifier(base_params[p].name) + " = " +
+                                   append_arg(*supplied, p);
                 }
                 if (!args.empty()) args += ", ";
                 args += bare_reference_inner_type(ResolvedType{ci.bases[0].id}, own_.dotted_name, &ctx_) +
-                        "::" + kwonly_struct_name("__init__") + "{" + std::to_string(bits) + "u" + field_inits + "}";
+                        "::" + kwonly_struct_name("__init__") + "{" + field_inits + "}";
             };
             // A `super().__init__(kw=val, ...)` call keeps only the argument
             // *values* on `call.children` (positional first, then keyword
@@ -3854,22 +3759,7 @@ public:
                         }
                     }
                     if (or_lhs_kwonly != nullptr && or_rhs_typed != nullptr && stmt.children[1].type.has_value()) {
-                        const std::string kw_arg = kwonly_arg_name();
-                        const std::string bitmask_field = kwonly_bitmask_field_name();
-                        size_t bit = 0;
-                        for (const ResolvedParam* p : kwonly_names) {
-                            if (p == or_lhs_kwonly) break;
-                            ++bit;
-                        }
-                        std::string kw_member = cpp_safe_identifier(or_lhs_kwonly->name);
-                        std::string lhs_access = kw_arg + "." + kw_member;
-                        if (or_lhs_kwonly->has_default) {
-                            std::string present =
-                                "(" + kw_arg + "." + bitmask_field + " & (1u << " + std::to_string(bit) + "u))";
-                            std::string absent_value = render_default_value_expr(
-                                *or_lhs_kwonly, own_.dotted_name, &ctx_);
-                            lhs_access = present + " ? " + lhs_access + " : " + absent_value;
-                        }
+                        const std::string lhs_access = kwonly_value(*or_lhs_kwonly);
                         const ResolvedType& result_type = *stmt.children[1].type;
                         std::string storage_type = cpp_storage_type(result_type, own_.dotted_name, &ctx_);
                         const TypedNode& lhs_typed = stmt.children[1].children[0];
@@ -3896,7 +3786,7 @@ public:
                         // value or the head of an `x or y`. Such a field is still safe to hoist
                         // into the member-initializer list -- it just can't read the (not-yet-
                         // declared) unpack-prologue shadow local the way an ordinary body
-                        // statement would. Reproduce the exact same present-bit ternary
+                        // statement would. Reproduce the exact same read
                         // `bare_kwonly`'s branch below builds for a single top-level name, but
                         // apply it uniformly to *every* kwonly parameter this expression
                         // touches, by temporarily substituting each one in the current emitter
@@ -3922,25 +3812,7 @@ public:
                             // (walrus_prebound_names_ already substituted it) -- not to the raw
                             // `__kw.color` the untouched parameter still carries.
                             if (walrus_prebound_names_.count(p->name) != 0) continue;
-                            const std::string kw_arg = kwonly_arg_name();
-                            const std::string bitmask_field = kwonly_bitmask_field_name();
-                            size_t bit = 0;
-                            for (const ResolvedParam* q : kwonly_names) {
-                                if (q == p) break;
-                                ++bit;
-                            }
-                            std::string kw_member = cpp_safe_identifier(p->name);
-                            std::string text;
-                            if (!p->has_default) {
-                                text = kw_arg + "." + kw_member;
-                            } else {
-                                std::string present =
-                                    "(" + kw_arg + "." + bitmask_field + " & (1u << " + std::to_string(bit) + "u))";
-                                std::string absent_value =
-                                    render_default_value_expr(*p, own_.dotted_name, &ctx_);
-                                text = "(" + present + " ? " + kw_arg + "." + kw_member + " : " + absent_value + ")";
-                            }
-                            subs.emplace_back(p->name, text);
+                            subs.emplace_back(p->name, kwonly_value(*p));
                         }
                         std::vector<std::pair<std::string, std::optional<std::string>>> saved;
                         install_substitutions(subs, saved);
@@ -3949,23 +3821,7 @@ public:
                         folded = true;
                         handled_kwonly = true;
                     } else if (bare_kwonly != nullptr) {
-                        const std::string kw_arg = kwonly_arg_name();
-                        const std::string bitmask_field = kwonly_bitmask_field_name();
-                        size_t bit = 0;
-                        for (const ResolvedParam* p : kwonly_names) {
-                            if (p == bare_kwonly) break;
-                            ++bit;
-                        }
-                        std::string kw_member = cpp_safe_identifier(bare_kwonly->name);
-                        if (!bare_kwonly->has_default) {
-                            field_inits[field_name] = kw_arg + "." + kw_member;
-                        } else {
-                            std::string present =
-                                "(" + kw_arg + "." + bitmask_field + " & (1u << " + std::to_string(bit) + "u))";
-                            std::string absent_value = render_default_value_expr(
-                                *bare_kwonly, own_.dotted_name, &ctx_);
-                            field_inits[field_name] = present + " ? " + kw_arg + "." + kw_member + " : " + absent_value;
-                        }
+                        field_inits[field_name] = kwonly_value(*bare_kwonly);
                         folded = true;
                         handled_kwonly = true;
                     }
@@ -11854,6 +11710,15 @@ private:
         return std::nullopt;
     }
 
+    // The type of the bundle a call passes; `implied` when the callee is one function that is no template, whose parameter
+    // gives the braces their type.
+    struct KwBundle {
+        std::string type;
+        bool implied = false;
+        KwBundle(std::string t = "", bool i = false) : type(std::move(t)), implied(i) {}
+        bool empty() const { return type.empty(); }
+    };
+
     // Whether a call to `fn` (a method of `ci`, or a free function when
     // `ci == nullptr`) should render its keyword-only arguments bundled into
     // the synthesized struct (functions-and-calls.md's keyword-only-
@@ -11891,12 +11756,12 @@ private:
     // instead, appended via render_generic_args to spell `Box<int64_t>::`
     // rather than an incomplete bare `Box::`. Left null for a non-generic
     // class (render_generic_args then contributes nothing).
-    std::string kwonly_call_struct_type(const ResolvedFunction* fn, const ClassInterface* ci,
-                                         const std::string& qualifier = "", const TypeId* recv_id = nullptr) {
-        if (fn == nullptr) return "";
-        if (!has_keyword_only_params(fn->params)) return "";
+    KwBundle kwonly_call_struct_type(const ResolvedFunction* fn, const ClassInterface* ci,
+                                     const std::string& qualifier = "", const TypeId* recv_id = nullptr) {
+        if (fn == nullptr) return {};
+        if (!has_keyword_only_params(fn->params)) return {};
         bool nested_in_generic_class = ci != nullptr && !ci->type_params.empty();
-        if (kwonly_struct_bundle_disqualified(fn->type_params, fn->params, nested_in_generic_class)) return "";
+        if (kwonly_struct_bundle_disqualified(fn->type_params, fn->params, nested_in_generic_class)) return {};
         // qualified_class_name (not the bare `ci->name`) so a cross-module
         // method call qualifies with the owning module's namespace too
         // (`NatPy::<module>::ClassName::method__KwOnly`), matching however
@@ -11920,25 +11785,15 @@ private:
         // then: an unconditional `typename` is rejected on a manifestly
         // non-dependent qualifier (a concrete `list<int64_t>::` reached
         // from inside some unrelated generic body, say).
-        return (dependent ? "typename " : "") + q + kwonly_struct_name(fn->name);
+        const bool implied = fn->type_params.empty() && fn->overloads.empty() && !fn->is_overload;
+        return {(dependent ? "typename " : "") + q + kwonly_struct_name(fn->name), implied};
     }
 
-    // `kwonly_struct_type`: non-empty when the callee bundles its keyword-
-    // only parameters (kwonly_call_struct_type, above) -- every keyword-only
-    // parameter is then skipped in its own position below and a single
-    // trailing struct-literal argument is appended instead, built from
-    // whichever keyword-only parameters this call site actually supplied
-    // (their presence bit set, real value); every other keyword-only
-    // parameter's field is left at a cheap placeholder (its own C++ default-
-    // argument expression, verbatim -- safe and correct to recompute
-    // uselessly here since the callee's own unpack prologue
-    // (emit_kwonly_unpack_prologue) never reads a field whose bit is unset,
-    // applying the real default itself instead, through the same
-    // hoisted-static-cell machinery an ordinary trailing default parameter
-    // already uses when its identity matters).
+    // `kwonly_struct_type`: non-empty when the callee bundles its keyword-only parameters (kwonly_call_struct_type, above),
+    // which then leave their own positions for one trailing bundle.
     std::string render_bound_args(const TypedNode& node, const std::map<const AstNode*, const TypedNode*>& by_ast,
                                    const std::vector<ResolvedParam>* params = nullptr,
-                                   const std::string& kwonly_struct_type = "",
+                                   const KwBundle& kwonly_struct_type = {},
                                    const std::string* default_owner_module = nullptr,
                                    const ClassInterface* default_owner_class = nullptr,
                                    const std::string* dataclass_default_qualifier = nullptr) {
@@ -11955,7 +11810,9 @@ private:
         // keyword-only argument would otherwise leave the struct sitting in
         // `b`'s positional slot and fail to convert.
         size_t effective_count = plan.emitted_count;
-        if (!kwonly_struct_type.empty() && params != nullptr) {
+        const bool gives_bundle =
+            !kwonly_struct_type.empty() && params != nullptr && needs_kwonly_bundle(plan, *params);
+        if (gives_bundle) {
             for (size_t i = 0; i < params->size(); ++i) {
                 if ((*params)[i].kind == natpy::frontend::ParamKind::KeywordOnly) {
                     if (i > effective_count) effective_count = i;
@@ -12393,7 +12250,7 @@ private:
             }
             args += arg_text;
         }
-        if (!kwonly_struct_type.empty() && params != nullptr) {
+        if (gives_bundle) {
             if (!first) args += ", ";
             first = false;
             args += render_kwonly_struct_literal(plan, *params, by_ast, kwonly_struct_type, default_owner_module);
@@ -12401,30 +12258,28 @@ private:
         return args;
     }
 
-    // Builds the aggregate-initialization literal for a call's trailing
-    // keyword-only-parameter bundle argument (see render_bound_args's own
-    // comment): one positional initializer per struct field, in the exact
-    // same declaration order render_kwonly_struct_decl (emit_header.cpp)
-    // used to declare them -- bitmask first, then each keyword-only
-    // parameter's value/placeholder. `plan.args_in_param_order[i] !=
-    // nullptr` means this call site actually supplied that keyword argument
-    // (sema/binding.cpp's binder never lets a keyword-only parameter be
-    // filled positionally, so any non-null entry here always came from an
-    // explicit `name=value` keyword at this exact call site).
-    std::string render_kwonly_struct_literal(const CallBindingPlan& plan, const std::vector<ResolvedParam>& params,
-                                              const std::map<const AstNode*, const TypedNode*>& by_ast,
-                                              const std::string& kwonly_struct_type,
-                                              const std::string* default_owner_module) {
-        uint32_t bits = 0;
-        std::string field_inits;
-        size_t bit = 0;
+    // Whether a call spells the bundle: it gives a keyword-only argument, or one is required. Otherwise the bundle's own
+    // default, the empty one, does.
+    static bool needs_kwonly_bundle(const CallBindingPlan& plan, const std::vector<ResolvedParam>& params) {
         for (size_t i = 0; i < params.size(); ++i) {
             if (params[i].kind != natpy::frontend::ParamKind::KeywordOnly) continue;
-            size_t my_bit = bit++;
+            if (!params[i].has_default || (i < plan.args_in_param_order.size() && plan.args_in_param_order[i] != nullptr)) return true;
+        }
+        return false;
+    }
+
+    // The bundle a call passes for its keyword-only arguments (functions-and-calls.md §8a), `f__KwOnly{.a = 1, .c = x}`, in
+    // declaration order: one it omits stays empty.
+    std::string render_kwonly_struct_literal(const CallBindingPlan& plan, const std::vector<ResolvedParam>& params,
+                                              const std::map<const AstNode*, const TypedNode*>& by_ast,
+                                              const KwBundle& kwonly_struct_type,
+                                              const std::string* default_owner_module) {
+        std::string field_inits;
+        for (size_t i = 0; i < params.size(); ++i) {
+            if (params[i].kind != natpy::frontend::ParamKind::KeywordOnly) continue;
             const AstNode* a = i < plan.args_in_param_order.size() ? plan.args_in_param_order[i] : nullptr;
-            field_inits += ", ";
             if (a != nullptr) {
-                bits |= (1u << my_bit);
+                field_inits += (field_inits.empty() ? "." : ", .") + cpp_safe_identifier(params[i].name) + " = ";
                 auto it = by_ast.find(a);
                 if (it != by_ast.end()) {
                     std::string kw_text;
@@ -12473,21 +12328,9 @@ private:
                 } else {
                     field_inits += "{}";
                 }
-            } else {
-                field_inits += kwonly_absent_field(kwonly_struct_type, params[i]);
             }
         }
-        return kwonly_struct_type + "{" + std::to_string(bits) + "u" + field_inits + "}";
-    }
-
-    // The field of a keyword-only argument a call omits: its storage's empty state (late_init.h). The callee's
-    // presence bit routes to its own default, so nothing reads it; rendering the default here instead would evaluate
-    // it at every such call and, for a generic callee, spell its type parameters where they are not in scope.
-    std::string kwonly_absent_field(std::string struct_type, const ResolvedParam& p) {
-        const std::string kTypename = "typename ";
-        if (struct_type.rfind(kTypename, 0) == 0) struct_type.erase(0, kTypename.size());
-        return "NatPy::rt::natpy_late_init_value<decltype(" + struct_type + "::" + cpp_safe_identifier(p.name) +
-               ")>()";
+        return (kwonly_struct_type.implied ? "" : kwonly_struct_type.type) + "{" + field_inits + "}";
     }
 
     // copy.deepcopy(x) -> T codegen (docs/05-stdlib/modules.md's `copy`
@@ -12871,7 +12714,7 @@ private:
                     // method (kwonly_call_struct_type's own doc comment) --
                     // explicit call-site instantiation changes nothing about
                     // how the trailing kwonly-bundle argument is spelled.
-                    std::string kw_struct_type = kwonly_call_struct_type(
+                    KwBundle kw_struct_type = kwonly_call_struct_type(
                         m, ci, "", recv_type.has_value() ? &recv_type->id : nullptr);
                     std::string tmpl_args =
                         render_tmpl_args(m != nullptr ? &m->params : nullptr,
@@ -12905,7 +12748,7 @@ private:
                     if (fit != own_.functions.end()) {
                         std::vector<ResolvedParam> subst_params = substitute_params_for_explicit_generic_call(
                             fit->second.params, fit->second.type_params, concrete_ids, ctx_);
-                        std::string kw_struct_type = kwonly_call_struct_type(&fit->second, nullptr);
+                        KwBundle kw_struct_type = kwonly_call_struct_type(&fit->second, nullptr);
                         std::string tmpl_args = render_tmpl_args(&fit->second.params, fit->second.type_params);
                         return cpp_safe_identifier(fname) + "<" + tmpl_args + ">(" +
                                render_bound_args(node, by_ast, &subst_params, kw_struct_type) + ")";
@@ -12919,7 +12762,7 @@ private:
                             if (ffit != imp_it->second.functions.end()) {
                                 std::vector<ResolvedParam> subst_params = substitute_params_for_explicit_generic_call(
                                     ffit->second.params, ffit->second.type_params, concrete_ids, ctx_);
-                                std::string kw_struct_type = kwonly_call_struct_type(
+                                KwBundle kw_struct_type = kwonly_call_struct_type(
                                     &ffit->second, nullptr, module_namespace(sym_it->second.module) + "::");
                                 std::string tmpl_args =
                                     render_tmpl_args(&ffit->second.params, ffit->second.type_params);

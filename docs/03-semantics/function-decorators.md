@@ -326,8 +326,7 @@ bookkeeping is consistent and then erases it. Consequently:
   `**kwargs` are fully supported**. The generated public body collects the
   caller's arguments into the boxed collections (§6) — positional-or-keyword
   parameters (with C++ defaults already applied) into `args` in declaration
-  order, keyword-only parameters that were actually supplied (per the
-  `__kw_present` bitmask) plus the `**kwargs` entries into `kwargs` by name.
+  order, keyword-only parameters that were actually supplied plus the `**kwargs` entries into `kwargs` by name.
   The per-application adapter decodes them back into the impl's concrete
   signature: by index for positionals, by key for keyword-only (re-applying
   the impl's own default when a wrapper dropped the entry), and by leftover

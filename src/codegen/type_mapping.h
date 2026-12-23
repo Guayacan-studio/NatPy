@@ -647,8 +647,6 @@ std::string kwonly_struct_usage_name(const std::string& function_or_method_name,
 // unrelated generic body).
 bool type_id_references_any_type_param(const natpy::sema::TypeId& id);
 
-// The presence-bitmask field's name, shared by every synthesized struct.
-inline std::string kwonly_bitmask_field_name() { return "__kw_present"; }
 
 // The name of the trailing struct-typed function/method parameter that
 // carries the bundle (the parameter itself, not the struct type).
