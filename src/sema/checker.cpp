@@ -11980,6 +11980,13 @@ private:
             node.children.push_back(std::move(value_node));
         } else {
             node.kind = TypedNodeKind::Other;
+            // What takes a `*expr` unwraps it, so one typed as a value reached a call that cannot.
+            if (k == "Starred" && !is_store &&
+                std::none_of(diagnostics_.begin(), diagnostics_.end(), [&](const natpy::diagnostics::Diagnostic& d) {
+                    return d.span.has_value() && d.span->line == expr.span().line && d.span->column == expr.span().column;
+                })) {
+                diagnostics_.emplace_back(Severity::Error, Stage::Check, spread_message("this call"), expr.span());
+            }
         }
         return node;
     }
@@ -12248,7 +12255,7 @@ private:
         return it->second;
     }
 
-    bool name_is_bound(const std::string& id) {
+    static bool is_python_builtin(const std::string& id) {
         static const std::set<std::string> kPythonBuiltins = {
             "ArithmeticError", "AssertionError", "AttributeError", "BaseException", "BaseExceptionGroup",
             "BlockingIOError", "BrokenPipeError", "BufferError", "BytesWarning", "ChildProcessError",
@@ -12273,8 +12280,10 @@ private:
             "repr", "reversed", "round", "set", "setattr", "slice", "sorted", "staticmethod", "str", "sum", "super",
             "tuple", "type", "vars", "zip",
         };
-        return kPythonBuiltins.count(id) != 0 || user_bound_name(id);
+        return kPythonBuiltins.count(id) != 0;
     }
+
+    bool name_is_bound(const std::string& id) { return is_python_builtin(id) || user_bound_name(id); }
 
     // Whether the program itself binds `id` (a def/class/variable/import/parameter/type parameter, or a
     // stdlib builtins-module symbol), as opposed to it being only a CPython builtin's name.
@@ -18207,7 +18216,26 @@ private:
                 }
                 if (pos_ast.size() != 2) {
                     fname = "_zip" + std::to_string(pos_ast.size());
-                    node.annotations.zip_of_arity = fname;
+                    node.annotations.builtin_variant = fname;
+                }
+            }
+            // The class `isinstance` tests is read from the written arguments.
+            if (!builtin_shadowed && node.annotations.expanded_args != nullptr &&
+                (fname == "isinstance" || fname == "issubclass")) {
+                diagnostics_.emplace_back(Severity::Error, Stage::Check, fname + "() cannot take a '*' spread", expr.span());
+                return std::nullopt;
+            }
+            if (!builtin_shadowed) {
+                const auto spread = std::find_if(pos_ast.begin(), pos_ast.end(),
+                                                 [](const AstNode* a) { return a->kind() == "Starred"; });
+                if (spread != pos_ast.end() && (fname == "range" || fname == "slice")) {
+                    fname = "_" + fname + "_of";
+                    node.annotations.builtin_variant = fname;
+                } else if (spread != pos_ast.end() && fname != "print" && fname != "max" && fname != "min" &&
+                           is_python_builtin(fname) && std::islower(static_cast<unsigned char>(fname[0]))) {
+                    diagnostics_.emplace_back(Severity::Error, Stage::Check, spread_message("'" + fname + "()'"),
+                                              (*spread)->span());
+                    return std::nullopt;
                 }
             }
 

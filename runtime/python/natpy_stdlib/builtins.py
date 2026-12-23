@@ -1677,6 +1677,33 @@ class range:
             i += 1
 
 
+# `range(*src)` and `slice(*src)` of a source whose length only the running program knows.
+def _range_of(*args: int) -> range:
+    n = len(args)
+    if n == 1:
+        return range(0, args[0], 1)
+    if n == 2:
+        return range(args[0], args[1], 1)
+    if n == 3:
+        return range(args[0], args[1], args[2])
+    if n == 0:
+        raise TypeError("range expected at least 1 argument, got 0")
+    raise TypeError(f"range expected at most 3 arguments, got {n}")
+
+
+def _slice_of(*args: int | None) -> slice:
+    n = len(args)
+    if n == 1:
+        return slice(None, args[0], None)
+    if n == 2:
+        return slice(args[0], args[1], None)
+    if n == 3:
+        return slice(args[0], args[1], args[2])
+    if n == 0:
+        raise TypeError("slice expected at least 1 argument, got 0")
+    raise TypeError(f"slice expected at most 3 arguments, got {n}")
+
+
 class _RangeSequence(_Sequence[int]):
     """A `range` held where an `Iterable[int]`/`Sequence[int]` slot expects a reference object
     (builtins.md §3a): a view over the range, never a materialized copy."""

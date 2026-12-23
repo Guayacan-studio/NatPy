@@ -200,7 +200,7 @@ Behavioral notes:
   mismatch. Its result is a fixed tuple with one slot per iterable, so there
   is one function per arity: `zip` itself for two, and `_zip1`, `_zip3`,
   `_zip4`, `_zip5`, which the checker names by the number of arguments
-  (`TypedAnnotations::zip_of_arity`). `zip(*rows)`, whose arity only exists
+  (`TypedAnnotations::builtin_variant`). `zip(*rows)`, whose arity only exists
   at run time, is a compile error. An iterator is asked, and gives its item,
   before the following one is asked, so `zip(it, it)` pairs the items of one
   iterator.

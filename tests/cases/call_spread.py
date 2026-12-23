@@ -169,6 +169,57 @@ def test_spread_binds_like_written_arguments() -> None:
     print(nd(*s.dims), nd(*(5,)))
 
 
+def limits(n: int) -> Iterator[int]:
+    yield 1
+    yield n
+
+
+def range_of(f: list[int]) -> str:
+    try:
+        return str(range(*f))
+    except TypeError as e:
+        return str(e)
+
+
+def slice_of(f: list[int]) -> str:
+    try:
+        return str(slice(*f))
+    except TypeError as e:
+        return str(e)
+
+
+# The arguments of `range` and `slice` decide by their number what each means.
+def test_spread_into_range_and_slice() -> None:
+    n = [2, 5]
+    t = (1, 6, 2)
+    assert list(range(*n)) == [2, 3, 4] and list(range(*t)) == [1, 3, 5] and list(range(*mk2())) == []
+    assert list(range(*slice(1, 3).indices(4))) == [1, 2] and list(range(*limits(4))) == [1, 2, 3]
+    assert [i for i in range(*t)] == [1, 3, 5] and [i for i in range(*n) if i != 3] == [2, 4]
+    total = 0
+    for i in range(*n):
+        total += i
+    for i in range(*t):
+        total += 10 * i
+    for i in range(*t2()):
+        total += 1000
+    assert total == 99
+    assert range(*n, 2) == range(2, 5, 2) and range(0, *n) == range(0, 2, 5) and len(range(*n)) == 3
+    assert "abcdefgh"[slice(*n)] == "cde" and "abcdefgh"[slice(*t)] == "bdf" and slice(*mk2()) == slice(5, 4)
+    bounds: list[int | None] = [None, 3]
+    assert "abcdefgh"[slice(*bounds)] == "abc" and list(enumerate(range(*n))) == [(0, 2), (1, 3), (2, 4)]
+    wrong: list[list[int]] = [[], [3], [1, 2, 3, 4]]
+    for f in wrong:
+        print(range_of(f), slice_of(f))
+
+
+def test_spread_into_compiler_lowered_calls() -> None:
+    t = (17, 5)
+    assert divmod(*t) == (3, 2) and pow(*t) == 17 ** 5 and max(*t) == 17 and round(*(2.346, 2)) == 2.35
+    assert len(*(t,)) == 2 and str(*(5,)) == "5" and abs(*(-3,)) == 3 and t.index(*(5,)) == 1
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_call_spread, test_call_spread.__name__)
     registry.add_test_method(test_spread_binds_like_written_arguments, test_spread_binds_like_written_arguments.__name__)
+    registry.add_test_method(test_spread_into_range_and_slice, test_spread_into_range_and_slice.__name__)
+    registry.add_test_method(test_spread_into_compiler_lowered_calls, test_spread_into_compiler_lowered_calls.__name__)

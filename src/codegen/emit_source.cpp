@@ -13243,7 +13243,7 @@ private:
                 }
                 if (sub_base != nullptr && sub_base->kind() == "Name") {
                     std::string fname = sub_base->string_field("id").value_or("");
-                    if (node.annotations.zip_of_arity.has_value()) fname = *node.annotations.zip_of_arity;
+                    if (node.annotations.builtin_variant.has_value()) fname = *node.annotations.builtin_variant;
                     auto fit = own_.functions.find(fname);
                     if (fit != own_.functions.end()) {
                         std::vector<ResolvedParam> subst_params = substitute_params_for_explicit_generic_call(
@@ -13547,7 +13547,7 @@ private:
         }
 
         if (func->kind() == "Name") {
-            std::string fname = func->string_field("id").value_or("");
+            std::string fname = node.annotations.builtin_variant.value_or(func->string_field("id").value_or(""));
 
             // `list(SomeEnum)`/`tuple(SomeEnum)`/`sorted(SomeEnum, ...)`/`reversed(SomeEnum)`
             // (SomeEnum the CLASS itself, known-gaps.md #9): checker.cpp's type_of_call sets

@@ -576,7 +576,11 @@ arguments (`TypedAnnotations::calls_value`) and called through its own `__call__
   display) passes its items as arguments of their own, each checked and converted like a written one: `three(*t)`
   is `three(t[0], t[1], t[2])` (`expand_tuple_spreads`, checker.cpp). Any other iterable can only be collected into
   `*args`, since its length is not known at compile time; `print(*src)` prints its items one by one, reading a
-  source that is no list or tuple to its end first, and `max(*xs)`/`min(*xs)` are `max(xs)`/`min(xs)`.
+  source that is no list or tuple to its end first, and `max(*xs)`/`min(*xs)` are `max(xs)`/`min(xs)`. `range(*src)`
+  and `slice(*src)` count their arguments at run time (`_range_of`/`_slice_of`, builtins.py) and raise CPython's
+  `TypeError` for a wrong number; a loop over such a `range` is one over a stored `range` value (control-flow.md §3).
+  Every other call that is given such a spread is a compile-time error ("cannot spread '*' argument"), the
+  compiler-lowered builtins (`len`, `divmod`, `str`, ...) included.
 - **A call-site `**expr` spread** (`f(**opts)`) is merged, entry by entry and in call-site order after the named
   keywords, into the callee's own `**kwargs` collection at run time (its keys are not known at compile time), so it
   needs a callee that declares `**kwargs`: `str.format(**kwargs)`, or one `**kwargs` function forwarding to another.
