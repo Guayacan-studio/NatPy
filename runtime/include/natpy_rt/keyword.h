@@ -1,4 +1,4 @@
-// keyword.h -- the fields of a `<name>__KwOnly` bundle (docs/03-semantics/functions-and-calls.md §8a).
+// keyword.h -- the fields of a `<name>__KwOnly` bundle (docs/03-semantics/functions-and-calls.md §8).
 #pragma once
 
 #include <optional>

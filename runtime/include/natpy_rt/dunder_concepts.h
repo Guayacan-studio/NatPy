@@ -75,7 +75,7 @@ concept NatpyHasDunderHash = requires(T& t) {
     { t.__hash__() } -> std::convertible_to<int64_t>;
 };
 
-// `bool(obj)`/`if obj:`/`while obj:` dispatch (dunder-methods.md §3a): a
+// `bool(obj)`/`if obj:`/`while obj:` dispatch (dunder-methods.md §3): a
 // user-authored `__bool__(self) -> bool` method. Like `__hash__` above, this
 // has no C++ operator token of its own (unlike `__eq__`/`__lt__`/...), so
 // it's detected via a literal method-name probe, not an operator-call one --
@@ -275,7 +275,7 @@ Ref<T> operator+(const Ref<T>& self) {
 }
 
 // `bool(obj)` / `if obj:` / `while obj:` truthiness dispatch for a compiled
-// class (dunder-methods.md §3a), CPython's order: `T`'s own `__bool__` if it
+// class (dunder-methods.md §3), CPython's order: `T`'s own `__bool__` if it
 // declares one, else `__len__() != 0` if it declares that, else `true` for any
 // non-null reference (`object.__bool__`'s default). The choice is made at
 // compile time (`if constexpr`), so a class pays for the one call it needs and

@@ -2354,7 +2354,7 @@ class _list_reverse_iterator[T](_Iterator[T]):
 
 @final
 class _VarTuple[T](_Sequence[T]):
-    """`tuple[T, ...]`: the homogeneous, variable-length tuple (tuple.md §8).
+    """`tuple[T, ...]`: the homogeneous, variable-length tuple (tuple.md §6).
     Immutable storage over `ListStorage<T>`; Python-visible as `tuple`."""
     __emit_cpp__("""
     protected: NatPy::rt::ListStorage<T> _storage;

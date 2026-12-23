@@ -201,7 +201,7 @@ The loop counts with the Python variable itself. When the body or the `else:` ma
 the top of each iteration. Its stop is read once (`i = 0, __rstop = f(); i < __rstop`) unless it is a literal or a
 local nothing in the loop assigns.
 
-**`enumerate(xs)` and `zip(xs, ys)`** over lists whose items the target takes apart (`for i, x in enumerate(xs)`) read
+**`enumerate(xs)` and `zip(xs, ys)`** over lists whose items the target takes apart into names (`for i, x in enumerate(xs)`) read
 the live lists by index, in a `for` statement and in a comprehension, with neither a generator nor a tuple per item
 (`emit_for_indexed`).
 

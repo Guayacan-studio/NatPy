@@ -1057,7 +1057,7 @@ BareType bare_type_of(const AstNode& expr, const AnnotationContext& ctx);
 std::string type_arg_cpp(const AstNode& arg, const AnnotationContext& ctx);
 std::string wrap_non_nullable(const BareType& b, bool as_param);
 
-// `tuple[T, ...]`'s element annotation (tuple.md §8), or nullptr for any other slice.
+// `tuple[T, ...]`'s element annotation (tuple.md §6), or nullptr for any other slice.
 static const AstNode* var_tuple_elem_annotation(const AstNode* slice) {
     if (slice == nullptr || slice->kind() != "Tuple") return nullptr;
     const std::vector<AstValue>& elts = slice->list("elts");

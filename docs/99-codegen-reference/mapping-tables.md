@@ -149,7 +149,7 @@ See: [value-vs-reference.md](../01-type-system/value-vs-reference.md).
 | `__hash__` | `PythonHasher` specialization | Hashing | identity for refs unless overridden; content for value/str. |
 | `__len__` | `size_t len() const noexcept` (builtins), `__len__()` (generic dispatch) | Length | Compiler-known builtin types (`list`/`dict`/`set`/`str`/`range`/...) get a direct, non-virtual per-type lowering; any other class dispatches generically to its own `__len__` — see dunder-methods.md §7. |
 | `__contains__` (`in`/`not in`) | per-container lowering (builtins), `__contains__()` (generic dispatch) | Membership | `set`/`frozenset` (`contains`), `dict` (key-presence lookup), `str` (UTF-8 byte-substring search), `list` (linear `PythonEquator` scan) — see operators-dunders.md §5b for the full per-type table. Same builtin-fast-path / generic-dispatch split as `__len__` — see dunder-methods.md §7. |
-| `__bool__` | virtual/direct stringification-style hook, returns `bool` | Truthiness | `if`/`while`/`bool()`; else `__len__() != 0` if declared, else `true` for a non-null reference. See dunder-methods.md §3a. |
+| `__bool__` | virtual/direct stringification-style hook, returns `bool` | Truthiness | `if`/`while`/`bool()`; else `__len__() != 0` if declared, else `true` for a non-null reference. See dunder-methods.md §3. |
 
 See: [operators-dunders.md](../03-semantics/operators-dunders.md),
 [collections.md](../02-runtime-library/collections.md),

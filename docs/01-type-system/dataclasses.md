@@ -218,8 +218,8 @@ synthesized constructor shadows any inherited `__init__`.
 
 ## 6a. `__post_init__` and `field(init=False)`
 
-The synthesized `__init__` ends with `self.__post_init__()` when the class or an ancestor declares one, after every
-field is set, defaults included. It runs once per construction, on the object's own class: a subclass's override is
+The synthesized `__init__` ends with `self.__post_init__()` when the class or an ancestor declares one (the first in the
+class's MRO, a mixin's included), after every field is set, defaults included. It runs once per construction, on the object's own class: a subclass's override is
 what a base's `__init__` calls, and `super().__post_init__()` is an ordinary call. A hand-written `__init__` does not
 call it, nor does `copy.deepcopy`; `replace()` does, since it constructs.
 

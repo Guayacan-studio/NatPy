@@ -812,7 +812,7 @@ class bytearray(_ByteSeq, MutableSequence[int]):
 - **`repr`** is CPython's: printable ASCII as is, `\t \n \r \\` and `\xHH` escapes, the quote
   that needs the fewest escapes; `bytearray(b'...')` for the mutable type.
 - **Truthiness** is `__bool__` (non-empty), dispatched generically for any class declaring
-  `__bool__` (dunder-methods.md §3a), not by a builtin-name list.
+  `__bool__` (dunder-methods.md §3), not by a builtin-name list.
 
 `array[T]` keeps its own storage rather than composing a `bytearray`; `tobytes()`/`frombytes()`
 (`b: bytes | bytearray`) cross into it through `_ByteSeq`'s `natpy_assign_bytes`/`natpy_storage`

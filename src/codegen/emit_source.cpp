@@ -1960,7 +1960,7 @@ private:
         }
     }
 
-    // Declares each keyword-only parameter as a local of its own name, from the `__kw` bundle (functions-and-calls.md §8a):
+    // Declares each keyword-only parameter as a local of its own name, from the `__kw` bundle (functions-and-calls.md §8):
     // the value the call gave, else its default, which one with an identity takes from its once-evaluated cell.
     // `name_prefix` is that cell's stem (emit_default_hoist_prologue).
     void emit_kwonly_unpack_prologue(std::ostream& out, int indent, const std::string& name_prefix,
@@ -7482,7 +7482,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
 
     // ---- expressions -----------------------------------------------------------
 
-    // A fixed-shape tuple converted into a `tuple[T, ...]` (tuple.md §8).
+    // A fixed-shape tuple converted into a `tuple[T, ...]` (tuple.md §6).
     std::string var_tuple_from_fixed(const std::string& text, const ResolvedType& target) {
         std::string inner = bare_reference_inner_type(target, own_.dotted_name, &ctx_);
         if (target.id.name == "_RangeSequence") return "NatPy::rt::natpy_make_init<" + inner + ">(" + text + ")";
@@ -7950,7 +7950,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // since a user-authored class always carries its own defining module's
     // dotted name, types.h's own TypeId comment) -- i.e. exactly the set of
     // types that can declare their own `__bool__` and so need
-    // emit_condition's natpy_truthy dispatch below (dunder-methods.md §3a).
+    // emit_condition's natpy_truthy dispatch below (dunder-methods.md §3).
     // Every builtin/primitive condition is deliberately left off this path:
     // rule 3 (builtin fast paths sacrosanct) plus the fact that they are
     // already truthiness-correct today for the cases that matter (a numeric
@@ -7978,7 +7978,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // about, so don't reuse it outside a bare `if`/`while`/`assert`-style
     // condition slot.
     //
-    // dunder-methods.md §3a: when the condition's static type is a
+    // dunder-methods.md §3: when the condition's static type is a
     // compiled class (reference or @value_type), route it through
     // natpy_truthy (dunder_concepts.h) so a declared `__bool__` is honored
     // and a class without one still defaults to `true` for a non-null
@@ -9718,7 +9718,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     }
 
     // Python truthiness of `text`, an already-rendered expression of static type `type`, as a C++
-    // bool -- `bool(x)`'s own rule (dunder-methods.md §3a), not C++'s: a nullable value type is
+    // bool -- `bool(x)`'s own rule (dunder-methods.md §3), not C++'s: a nullable value type is
     // falsy both when it is None and when the value it holds is falsy (a present-but-zero
     // `std::optional<int64_t>` would otherwise read as truthy through optional's own
     // `explicit operator bool()`), a compiled class dispatches to its `__bool__`, and a builtin
@@ -12387,7 +12387,7 @@ private:
         return false;
     }
 
-    // The bundle a call passes for its keyword-only arguments (functions-and-calls.md §8a), `f__KwOnly{.a = 1, .c = x}`, in
+    // The bundle a call passes for its keyword-only arguments (functions-and-calls.md §8), `f__KwOnly{.a = 1, .c = x}`, in
     // declaration order: one it omits stays empty.
     std::string render_kwonly_struct_literal(const CallBindingPlan& plan, const std::vector<ResolvedParam>& params,
                                               const std::map<const AstNode*, const TypedNode*>& by_ast,
@@ -13758,7 +13758,7 @@ private:
             }
 
             if (bname == "bool" && !node.children.empty()) {
-                // bool(x) (dunder-methods.md §3a): a numeric primitive
+                // bool(x) (dunder-methods.md §3): a numeric primitive
                 // (int/float/bool) converts the ordinary C++ way -- no
                 // helper call, zero overhead, matching every other already-
                 // bool-or-numeric condition's direct path. Anything else
@@ -14324,7 +14324,7 @@ private:
                     return emit_constructor_call(*ci, node, by_ast, cid);
                 }
             }
-            // `tuple(...)` -> `tuple[T, ...]` (checker.cpp's matching branch, tuple.md §8).
+            // `tuple(...)` -> `tuple[T, ...]` (checker.cpp's matching branch, tuple.md §6).
             if (bname == "tuple" && node.type.has_value() && node.type->id.module == "builtins" &&
                 node.type->id.name == "_VarTuple") {
                 TypeId vt{"builtins", "_VarTuple", {}};

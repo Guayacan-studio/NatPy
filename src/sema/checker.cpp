@@ -2422,7 +2422,7 @@ private:
     // type really derives from that element type. Anything else is left to
     // the pre-existing first-element inference untouched.
     // Fixed-shape tuple elements/keys/values of a container literal bound to a
-    // `tuple[T, ...]` element slot convert to it (tuple.md §8).
+    // `tuple[T, ...]` element slot convert to it (tuple.md §6).
     void mark_var_tuple_literal_elements(TypedNode& node, const ResolvedType& want) {
         auto mark = [&](TypedNode& c, const TypeId& slot) {
             std::optional<ResolvedType> slot_type = type_from_id(slot);
@@ -3794,7 +3794,7 @@ private:
     // classes or import aliases and so wouldn't otherwise resolve. Used only
     // for an `except SomeName as e:` handler's declared type.
     std::optional<TypeId> exception_type_id_by_name(const std::string& name) {
-        // `except BaseException` catches the runtime root (exceptions.md §2a).
+        // `except BaseException` catches the runtime root (exceptions.md §1).
         if (name == "BaseException") return TypeId{"", "Exception", {}};
         if (is_builtin_exception_name(name)) return TypeId{"", name, {}};
         return class_type_id_by_name(name);
@@ -11072,7 +11072,7 @@ private:
             const AstNode* ctx_node = expr.child("ctx");
             node.type = type_of_name(expr, !is_store && (ctx_node == nullptr || ctx_node->kind() == "Load"));
             if (!is_store && is_builtin_class_value(get_id(expr))) node.annotations.builtin_class_value = true;
-            // `except BaseException` names the runtime root `Exception` (exceptions.md §2a); there is no class of
+            // `except BaseException` names the runtime root `Exception` (exceptions.md §1); there is no class of
             // that name for a value to denote.
             if (!is_store && get_id(expr) == "BaseException" && !lookup_local("BaseException").has_value() &&
                 own_.variables.count("BaseException") == 0 && !user_bound_name("BaseException")) {
@@ -18053,7 +18053,7 @@ private:
                 return make_primitive("int");
             }
             if (!builtin_shadowed && fname == "bool" && pos_ast.size() == 1 && kw_args.empty()) {
-                // bool(x) (dunder-methods.md §3a; also the condition-slot
+                // bool(x) (dunder-methods.md §3; also the condition-slot
                 // truthiness rule for `if`/`while`, purely a codegen concern
                 // there -- see emit_condition): a numeric primitive converts
                 // the ordinary C++ way (nonzero -> true, codegen's direct
@@ -18388,7 +18388,7 @@ private:
                     return result_type;
                 }
             }
-            // `tuple()` / `tuple(iterable)`: a `tuple[T, ...]` (tuple.md §8).
+            // `tuple()` / `tuple(iterable)`: a `tuple[T, ...]` (tuple.md §6).
             if (!builtin_shadowed && fname == "tuple" && pos_ast.size() <= 1 && kw_args.empty()) {
                 return type_of_constructor_call_for_tid(TypeId{"builtins", "_VarTuple", {}}, fname, expr, node, pos_ast,
                                                          kw_args);
@@ -20194,7 +20194,7 @@ private:
     // first pass types every non-Lambda operand and records the first concrete `Callable[...]`
     // type it finds; the second types each Lambda operand against that hint (or, absent one,
     // exactly like before -- an ordinary, context-free `type_expr`, `node.type` left unset).
-    // Types `expr` evaluated only for its truth value (dunder-methods.md §3a) -- an `if`/`while`/
+    // Types `expr` evaluated only for its truth value (dunder-methods.md §3) -- an `if`/`while`/
     // `assert`/ternary/comprehension-`if` test or a `not` operand. A BoolOp there is the
     // short-circuit conjunction/disjunction of its operands' own truthiness, typed `bool` with each
     // operand itself a truth test -- never the value-preserving join `a or b` has as a value, which

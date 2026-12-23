@@ -190,14 +190,13 @@ runtime. `isinstance()` inside an expansion's own body still narrows
 normally ([nullability.md §4](nullability.md)); it just never needs to ask
 "which union member" since each expansion's parameter is never a union in
 the first place. Inside an expansion (or an `@overload` copy), an `isinstance`
-test against a class unrelated to that copy's parameter class folds to
-`False` at compile time, whatever either class's shape, and its branch is
-never checked in that copy: the copy answers for its own parameter type alone
-(`Mouse` in the `Cat` expansion of `Cat | Mouse`). A class combining both
+test against another member folds to `False` at compile time, whatever either
+class's shape, and its branch is never checked in that copy: the copy answers
+for its own parameter type alone (`Mouse` in the `Cat` expansion of `Cat | Mouse`). A class combining both
 (`class CatMouse(Cat, Mouse)`) therefore takes the first matching arm and never
 sees the other arm's branch -- a deliberate consequence of compile-time arm
-selection. Outside such copies the fold is narrower
-([classes-inheritance.md §1a](classes-inheritance.md)).
+selection. A class that is no member folds as anywhere else, only where no
+object can be of both ([classes-inheritance.md §1a](classes-inheritance.md)).
 
 **Rebinding the parameter to one member.** `if isinstance(o, int): o = F(o)` for `o: F | int`, a statement of the body
 itself (`not isinstance`, `elif` and `else` included), makes the parameter an `F` for the rest of the body: in the `int`

@@ -1289,7 +1289,7 @@ std::optional<ResolvedType> TypeResolver::resolve_subscript(const AstNode& node,
         return resolve_union_of(elts, node.span(), diagnostics);
     }
 
-    // `tuple[T, ...]` (tuple.md §8): the homogeneous, variable-length tuple, a
+    // `tuple[T, ...]` (tuple.md §6): the homogeneous, variable-length tuple, a
     // stdlib class distinct from the fixed-shape `tuple[A, B]` below.
     if (base_name == "tuple" && base_module.empty() && slice != nullptr && slice->kind() == "Tuple") {
         const std::vector<AstValue>& elts = slice->list("elts");

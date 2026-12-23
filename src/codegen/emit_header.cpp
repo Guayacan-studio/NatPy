@@ -2134,7 +2134,7 @@ void emit_type_descriptor(std::ostringstream& out, const ClassInterface& ci, con
     // `type` itself is provided by the runtime library (`NatPy::rt::type`,
     // object.h), not compiled from natpy_stdlib/builtins.py, so `ci` here
     // never names it -- no special case needed.
-    // `tuple[T, ...]`'s class is Python-visible as `tuple` (tuple.md §8).
+    // `tuple[T, ...]`'s class is Python-visible as `tuple` (tuple.md §6).
     // The sequence views a `tuple`/`range` becomes as an object report the class they stand for.
     const std::pair<std::string, std::string> public_name = class_public_name(current_module, ci.name);
     std::string name_str = render_string_literal(public_name.first);
