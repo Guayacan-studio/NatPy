@@ -114,7 +114,8 @@ the bound parameter types, so an empty `[]` next to an argument that binds `T`
 builds as a `list[T]`, in either order: an argument that waits for its slot's type (an empty
 display, a bare `list()`, a display of only `None`s) binds a type parameter only when no other
 argument does, as `object` (a constrained one's first constraint: `sum([])` is `0`). Inside a generic body `T` may bind to the enclosing
-class's own type parameter, whatever its name.
+class's own type parameter, whatever its name: `checker.cpp` renames the callee's parameters that have the name of one in
+scope (`rename_type_params_apart`), so a type parameter of a slot is in scope exactly when it is the body's own.
 
 When neither the arguments nor a slot say what a type parameter is, a fresh variable is an error (`cannot infer the type
 arguments of 'Box()' -- write them, e.g. 'Box[object]()', or annotate the variable`), as `x = []` is; anywhere else
@@ -180,6 +181,8 @@ Reaching for anything else is a source-level error naming the fix:
 error: 'area' is not available on type parameter 'T' -- give it a bound, e.g. '[T: Shape]'
 error: '__lt__' is not available on type parameter 'T' -- give it a bound, e.g. '[T: SomeBase]'
 error: '__sub__' is not available on every type in the constraint set of 'T' (int, str)
+error: incompatible type: 'T' is not assignable to 'int'
+error: incompatible type: 'int' is not assignable to 'T'
 ```
 
 An operator resolved through a bound or a constraint set keeps its result a
@@ -555,6 +558,8 @@ def run[R](fn: Callable[[], R]) -> list[R]:
 
 run(lambda: show(7))    # list[None]; prints [None], as CPython does
 ```
+
+So does a `None` that alone says what a parameter is: `Box(None)` is a `Box[None]`.
 
 A `_NoneType` value is not a `T | None`: `is None` on one is a constant, not a
 narrowing test.

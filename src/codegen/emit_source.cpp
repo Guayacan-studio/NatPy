@@ -4720,7 +4720,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         std::vector<std::string> names;
         for (const TypedNode& e : display.children) {
             names.push_back(fresh_temp_name("__natpy_xe"));
-            out << ind(indent + 1) << "const auto " << names.back() << " = " << emit_expr(e) << ";\n";
+            out << ind(indent + 1) << "const auto " << names.back() << " = " << emit_literal_element(e, "") << ";\n";
         }
         for (const std::string& n : names) out << ind(indent + 1) << r << "->append(" << n << ");\n";
         out << ind(indent) << "}\n";
@@ -5231,6 +5231,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (value->annotations.conversions.has(ConversionKind::Tuple) || value->annotations.conversions.boxes()) {
             return value_text;
         }
+        if (value->annotations.conversions.has(ConversionKind::NullableUpcast)) return upcast_into_marked_slot(value_text, *value);
         return maybe_upcast_arg(value_text, *value->type, *slot, already_at_slot_type(*value));
     }
 
@@ -6941,7 +6942,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (iter_node.type.has_value() && !iter_node.type->is_generator && !iter_node.type->nullable &&
             iter_node.type->id.module.empty() && iter_node.type->id.name == "tuple") {
             const TypedNode& target_typed = node.children[1];
-            std::string elem_t = target_typed.type.has_value() && !target_typed.type->is_type_param
+            std::string elem_t = target_typed.type.has_value()
                                      ? cpp_storage_type(*target_typed.type, own_.dotted_name, &ctx_)
                                      : std::string("NatPy::rt::Ref<NatPy::rt::object>");
             std::string items = "NatPy::rt::natpy_tuple_items<" + elem_t + ">(" + iter_text + ")";
@@ -13784,7 +13785,11 @@ private:
                 // already the raw pointer the NTI test takes, and has no
                 // `.operator->()` of its own to call.
                 std::string operand_raw_ptr_text =
-                    operand_text == "this" ? operand_text : (operand_text + ".get()");
+                    operand_text == "this" ? operand_text
+                    // A `T` may be a number, a tuple or a `@value_type`, tested as the object it boxes to.
+                    : operand_type.has_value() && operand_type->is_type_param
+                        ? "NatPy::rt::natpy_to_nullable_object(" + operand_text + ").get()"
+                        : operand_text + ".get()";
                 // NTI tests (runtime-type-info.md §5) are null-safe and look through a variance view to the object
                 // it shows (generic-variance.md §6), so the raw pointer goes in as is.
                 std::string operand_ptr_text = operand_raw_ptr_text;
@@ -16235,7 +16240,7 @@ private:
         // target's element type and iterated as a `std::array`.
         if (iter_typed.type.has_value() && !iter_typed.type->is_generator && !iter_typed.type->nullable &&
             iter_typed.type->id.module.empty() && iter_typed.type->id.name == "tuple") {
-            std::string elem_t = target_typed.type.has_value() && !target_typed.type->is_type_param
+            std::string elem_t = target_typed.type.has_value()
                                      ? cpp_storage_type(*target_typed.type, own_.dotted_name, &ctx_)
                                      : std::string("NatPy::rt::Ref<NatPy::rt::object>");
             out << ind(indent) << "for (" << elem_t << " " << tname_cpp << " : NatPy::rt::natpy_tuple_items<" << elem_t
