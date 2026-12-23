@@ -602,6 +602,19 @@ T natpy_display_elem(U&& v) {
     }
 }
 
+// What an ordinary class `C` of module `module` defines once, in its module's .cpp: its TypeInfo, its descriptor, and the
+// key functions that anchor both vtables there (shared-libraries.md I3).
+#define NATPY_RT_CLASS_DEFINE(C, name, module)                                                                       \
+    NATPY_RT_TYPE_INFO_DEFINE(C)                                                                                     \
+    NATPY_RT_TYPE_INFO_DEFINE(C::type_npy7)                                                                          \
+    void C::__natpy_key_function__() {}                                                                              \
+    void C::type_npy7::__natpy_key_function__() {}                                                                   \
+    C::type_npy7::type_npy7() : ::NatPy::rt::type(name, module, ::NatPy::rt::natpy_type_info<C>()) {}                \
+    ::NatPy::rt::Ref<C::type_npy7> C::s__class__() {                                                                 \
+        static auto i = ::NatPy::rt::natpy_make_ref<type_npy7>();                                                    \
+        return i;                                                                                                    \
+    }
+
 } // namespace rt
 } // namespace NatPy
 

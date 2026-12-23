@@ -561,6 +561,28 @@ public:
         ctx_.used_import_aliases = &needed_import_aliases_;
     }
 
+    // `definitions` with what each ordinary class defines (its TypeInfo, descriptor and key functions) as one
+    // NATPY_RT_CLASS_DEFINE line (natpy_rt/object.h).
+    std::string with_class_macro(std::string definitions) const {
+        for (const auto& [_, ci] : own_.classes) {
+            const std::string& c = ci.name;
+            const std::string names = "\"" + c + "\", \"" + own_.dotted_name + "\"";
+            const std::string own = "NATPY_RT_TYPE_INFO_DEFINE(" + c + ")\n";
+            const std::string rest =
+                "NATPY_RT_TYPE_INFO_DEFINE(" + c + "::type_npy7)\nvoid " + c + "::type_npy7::__natpy_key_function__() {}\n" + c +
+                "::type_npy7::type_npy7() : NatPy::rt::type(" + names + ", NatPy::rt::natpy_type_info<" + c + ">()) {}\n" +
+                "NatPy::rt::Ref<" + c + "::type_npy7> " + c +
+                "::s__class__() { static auto i = NatPy::rt::natpy_make_ref<type_npy7>(); return i; }\nvoid " + c +
+                "::__natpy_key_function__() {}\n";
+            const size_t at = definitions.find(rest);
+            const size_t info = definitions.find(own);
+            if (at == std::string::npos || info == std::string::npos || info > at) continue;
+            definitions.replace(at, rest.size(), "NATPY_RT_CLASS_DEFINE(" + c + ", " + names + ")\n");
+            definitions.erase(info, own.size());
+        }
+        return definitions;
+    }
+
     // `text` without the `using` lines of names it never writes unqualified: most calls and types are spelled in full.
     static std::string without_unused_aliases(const std::string& text) {
         const std::string code = blank_comments_and_literals(text);
@@ -1149,7 +1171,7 @@ public:
         // SGCL's allocator chain behind it) in every consumer TU. Emitting
         // them ahead of the module variables keeps any `s__class__()` a
         // variable initializer calls defined before that initializer runs.
-        out << type_descriptor_definitions_;
+        out << with_class_macro(type_descriptor_definitions_) << "\n";
         out << module_var_decls_text.str();
         out << default_cells_text.str();
         out << defs_text.str();
@@ -4751,8 +4773,42 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     }
 
     void emit_assign(std::ostream& out, const TypedNode& node, int indent) {
-        if (emit_slice_copy(out, node, indent)) return;
+        if (emit_slice_copy(out, node, indent) || emit_parallel_declarations(out, node, indent)) return;
         emit_assign_general(out, node, indent);
+    }
+
+    // `a, b = x, y` that declares every name on the left: one declaration each.
+    bool emit_parallel_declarations(std::ostream& out, const TypedNode& node, int indent) {
+        if (node.ast == nullptr || node.children.size() != 2 || node.ast->list("targets").size() != 1 ||
+            node.annotations.deferred_borrow_store || node.annotations.assign_value_first) {
+            return false;
+        }
+        const TypedNode& target = node.children[0];
+        const TypedNode& value = node.children[1];
+        if (target.kind != TypedNodeKind::TupleExpr || value.kind != TypedNodeKind::TupleExpr || display_has_unpack(value) ||
+            target.children.size() != value.children.size() || !value.annotations.conversions.empty()) {
+            return false;
+        }
+        std::set<std::string> names;
+        for (size_t i = 0; i < target.children.size(); ++i) {
+            const TypedNode& t = target.children[i];
+            const TypedNode& v = value.children[i];
+            const std::string name = t.kind == TypedNodeKind::Name && t.ast != nullptr ? t.ast->string_field("id").value_or("") : "";
+            const bool plain = v.type.has_value() && t.type.has_value() && v.type->id == t.type->id && !v.type->nullable &&
+                               !t.type->nullable && !v.type->is_generator && !v.type->is_none_marker &&
+                               v.kind != TypedNodeKind::Lambda && v.annotations.conversions.empty();
+            if (name.empty() || !plain || is_declared(name) || own_.variables.count(name) != 0 || !names.insert(name).second ||
+                t.annotations.discarded_target || t.annotations.storage == TypedAnnotations::Storage::Borrow) {
+                return false;
+            }
+        }
+        for (size_t i = 0; i < target.children.size(); ++i) {
+            const TypedNode& v = value.children[i];
+            const std::string text = lead(out, indent, v, Lifetime::Block, [&] { return emit_stored_value_expr(v); });
+            declare_or_assign_name(out, indent, target.children[i].ast->string_field("id").value_or(""), target.children[i].type,
+                                   v.type, /*is_container_ctor=*/false, text);
+        }
+        return true;
     }
 
     void emit_assign_general(std::ostream& out, const TypedNode& node, int indent) {
@@ -15931,6 +15987,11 @@ private:
         auto hold_source = [&](const TypedNode& source, const char* local) -> std::string {
             const bool in_place = read_in_place(source);
             if (in_place && is_name_path(iter_text)) return iter_text;
+            // A local nothing in the comprehension rebinds keeps its list alive by itself.
+            const std::string name = source.kind == TypedNodeKind::Name ? source.ast->string_field("id").value_or("") : "";
+            if (!name.empty() && is_declared(name) && is_plain_operand_text(iter_text) && !ast_may_rebind_name(*node.ast, name)) {
+                return iter_text;
+            }
             held = true;
             out << ind(indent++) << "{\n"
                 << ind(indent) << (in_place ? std::string("auto&& ") + local + " = " : loop_source_decl(source, node.ast, local))
