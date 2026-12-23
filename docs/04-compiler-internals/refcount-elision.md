@@ -154,6 +154,10 @@ an assignment / decl-init (`AssignRHS`), a by-value call argument (`CallArg`),
 `std::move(...)`, riding `Ref<T>`'s move constructor and the Phase 0
 move-assignment operator.
 
+A read moves only when it is its statement's one read of the name: `f(p.name, p)` and `print(p, [p])` may read `p` through
+a reference after C++ has built the later argument. The value stored by `obj.f = x` is a sink too, and `__emit_cpp__` glue
+counts as a read of every name its text mentions.
+
 The `__del__`-ordering gate (`src/analysis/type_facts.cpp`'s
 `has_observable_dtor`, judged at the `--no-gc` bar): NatPy locals are
 function-scoped, so an `AssignRHS` is always a same-frame handle rename and a

@@ -147,6 +147,8 @@ their source spelling and such a name is a compile error. Variables,
 functions, methods and parameters of those names are renamed in the emitted
 C++ instead (`cpp_safe_identifier`, type_mapping.cpp).
 
+A method's receiver is the C++ object itself, so its name cannot be rebound: `self = x` and `self += x` are compile errors.
+
 ## 2a. `@final` classes and methods
 
 `@final` (`typing.final`) on a class emits it as a C++ `final` class. On a

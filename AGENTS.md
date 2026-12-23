@@ -744,6 +744,12 @@ files; this list exists so agents can spot them quickly:
   (CPython needs `os` itself to import it); the chain is rewritten to a module
   binding and the import edge added before the import graph is built
   (modules.md §2a)
+- **A generic that needs itself at ever larger types is rejected** (`Tree[tuple[T, T]]` as a field of `Tree[T]`), and a
+  method that names its own class at a larger instantiation is implicitly `@final` (generics.md §2a)
+- **`except E as e` of a generic exception catches every instantiation** and binds `e` to the nearest base without type
+  parameters; `isinstance(e, E[str])` narrows it (exceptions.md §2)
+- **`self` cannot be rebound** (`self = x`, `self += x`) -- a compile error: it is the C++ object itself
+  (classes-inheritance.md §2)
 - **A static or class method cannot replace a base's instance method by name** (nor the reverse) -- a
   compile error, where CPython rebinds the name (classes-inheritance.md §5)
 - **A `-> None` callable is not a `Callable[..., object]`** -- its result is None, which only a nullable
