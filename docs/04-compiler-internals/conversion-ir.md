@@ -28,6 +28,14 @@ checker, the analyses and codegen address operands by position and by node
 kind, and the refcount pass's `std::move` applies to the value inside every
 step.
 
+A value that is read or unpacked at another type than the one it is stored at
+has the steps between the two as well:
+
+- `narrowing` — from `narrowed_from`, the declared type of the key that control
+  flow narrowed, to the node's `type`. These steps come before `conversions`.
+- On an unpacking's target (`a, b = f()`), `conversions` goes from
+  `unpacked_from`, the type of the element it receives, to the node's `type`.
+
 A value that flows into more than one place has a `Flow` (a chain and its
 slot) for each:
 
@@ -51,11 +59,13 @@ A chain holds at most one step of each kind, always in this order:
 | Step | From → to | Specified in |
 |---|---|---|
 | `Unbox` | `object` → the target of a `cast` | [value-vs-reference.md §6](../01-type-system/value-vs-reference.md) |
-| `Unwrap` | a `T \| None` → `T`, where the value is known not to be None: an `or`'s operand that tested true | [nullability.md](../01-type-system/nullability.md) |
+| `Unwrap` | a `T \| None` → `T`, where the value is known not to be None: an `or`'s operand that tested true, a narrowed read | [nullability.md](../01-type-system/nullability.md) |
+| `FromObject` | an `object` → the value type, fixed tuple or type parameter a test proved it holds | [value-vs-reference.md §6](../01-type-system/value-vs-reference.md) |
+| `Downcast` | a handle → a class a test proved, checked again at the read | [nullability.md §4](../01-type-system/nullability.md) |
 | `Tuple` | a fixed tuple → `tuple[T, ...]` or a fixed tuple of other slots; a `range` → its sequence view | [tuple.md §6](../02-runtime-library/tuple.md) |
 | `Variance` | one instantiation of a generic class or `Callable` → another that its variance licenses; `from` is the instantiation of the target's class the value derives from | [generic-variance.md §6](../03-semantics/generic-variance.md) |
 | `Number` | a number → a wider one, where C++ would not convert it by itself: a display's element, a branch | [value-vs-reference.md](../01-type-system/value-vs-reference.md) |
-| `Box` | any value → `object`, None staying None | [value-vs-reference.md §6](../01-type-system/value-vs-reference.md) |
+| `Box` | any value → `object`, None staying None; of a type parameter's value, whatever the instantiation needs | [value-vs-reference.md §6](../01-type-system/value-vs-reference.md) |
 | `Upcast` | a `Sub` → `Base`, where C++ needs both sides at one type: a branch | [classes-inheritance.md](../01-type-system/classes-inheritance.md) |
 | `NullableUpcast` | a non-null `Sub` → `Base \| None`, two C++ conversions that do not chain implicitly | [nullability.md](../01-type-system/nullability.md) |
 | `ExactCast` | an argument → exactly the selected overload's parameter type | [functions-and-calls.md §11](../03-semantics/functions-and-calls.md) |
@@ -76,7 +86,9 @@ known, and that slot can change while an enclosing call is resolved. So:
    `list[str | None]`, never a `list[str]` that something converts later.
 2. When every body of the module is checked, `settle_conversions` gives each
    element its final slot and the `Box` or `Number` step it needs, and each
-   branch of a conditional value its `join`.
+   branch of a conditional value its `join`. A tuple display's elements get their
+   slots here too; their steps were decided when it was placed
+   (`place_tuple_display`).
 
 `conversion_steps(from, to)` is the one function that turns two types into
 steps for those flows, and codegen uses it for the slots of a tuple it takes
@@ -101,7 +113,8 @@ requires the result to be a type C++ holds in the slot unaided:
 - a fixed tuple into another, slot by slot.
 
 A branch is judged against the type of the whole, and an operand of a comparison
-against the slot of its pair. An `Unwrap` is accepted only on an `or`'s operand
+against the slot of its pair. A narrowed read and an unpacking's target are
+judged against their own type. A branch's `Unwrap` is accepted only on an `or`'s operand
 before the last.
 
 Anything else is an `internal error` diagnostic that names the value's type, the
@@ -116,19 +129,11 @@ fails the battery even where the emitted C++ happens to compile.
 
 ## 5. What is still decided elsewhere
 
-These conversions are not steps yet; codegen derives them from the types
-around the value:
-
-- an element of a type parameter's type in an `object` display, boxed by what
-  the instantiation makes of it;
-- a value narrowed from a nullable or a wider static type (`narrowed_from`,
-  `unpacked_from`), which is a fact about a read and not about a slot.
-
-A numeric literal at a `cython.*` slot (`literal_native_type`) is not one of
-them: the literal itself is written in that type.
-
-A migration of one of them moves the decision to the checker and leaves the
-emitted C++ alone; a difference in it is a finding to explain, not noise.
+- The callee of a call through a narrowed `Callable | None`
+  (`callee_narrowed_from`): it is no typed node of its own, and its one possible
+  conversion is the unwrap.
+- A numeric literal at a `cython.*` slot (`literal_native_type`): no conversion,
+  since the literal itself is written in that type.
 
 ## 6. Simplification
 

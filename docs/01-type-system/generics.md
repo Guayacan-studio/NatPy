@@ -429,7 +429,7 @@ concrete storage — `Box<int64_t>::find` returns `std::optional<int64_t>`,
 `Box<Ref<X>>::find` returns `NullableRef<X>`, and `Box<std::optional<int64_t>>`
 (that is, `Box[int | None]`) returns `std::optional<int64_t>` again, collapsed.
 
-Three helpers make a generic body compile for *every* substitution, including
+Four helpers make a generic body compile for *every* substitution, including
 the ones where `T` is not nullable at all (object.h):
 
 | Written | Emitted | Why |
@@ -437,6 +437,7 @@ the ones where `T` is not nullable at all (object.h):
 | `None` bound to a `T`/`T \| None` slot | `NatPy::rt::natpy_none` | converts to whichever storage `T` turns out to be |
 | `x is None` on a `T`-typed value | `NatPy::rt::natpy_is_none(x)` | a non-nullable `T` can still substitute to a nullable type (`Box[int \| None]`), so this cannot fold at definition time; the non-nullable overload folds it at instantiation |
 | the narrowed value after `if x is not None:` | `NatPy::rt::natpy_unwrap(x)` | one spelling for `std::optional`'s `*`, `NullableRef`'s unchecked unwrap, and a non-nullable `T` |
+| a `T`-typed value into an `object` slot | `NatPy::rt::natpy_param_to_object(x)` | boxes a value, upcasts a handle; for a nullable `T` its None fits an `object \| None` slot and raises `NullPointerException` at an `object` one |
 
 `==`/`!=` with an opaque operand lower to `NatPy::rt::PythonEquator{}(a, b)`
 rather than a raw C++ `==`: that is the same structural dispatch

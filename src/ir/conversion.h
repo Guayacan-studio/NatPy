@@ -20,6 +20,11 @@ enum class ConversionKind : uint8_t {
     Unbox,
     // A nullable value where it cannot be None to what it holds: an `or` operand chosen because it tested true.
     Unwrap,
+    // The two below read a key at the class or value an `isinstance` test proved, and check it again.
+    // `object` to the value type, fixed tuple or type parameter it holds (value-vs-reference.md §6).
+    FromObject,
+    // A handle to a class that derives from its own.
+    Downcast,
     // A fixed tuple to `tuple[T, ...]` or to a fixed tuple of other slots, a `range` to its sequence view (tuple.md §6).
     Tuple,
     // One instantiation of a generic class or Callable to another its variance licenses (generic-variance.md §6).

@@ -388,10 +388,11 @@ struct TypedAnnotations {
     std::optional<std::string> callable_branch_mismatch;
     // Set on a `Name`/`Attribute` read that control-flow narrowing (nullability.md §4) typed
     // narrower than its declared type: this is the declared type -- the type of the storage the
-    // read actually loads -- and the node's own `type` is the narrowed one. Codegen converts the
-    // loaded value to the narrowed type at the read itself (unwrap, downcast, unbox or variant
-    // get), never through a copy made earlier, so the read always sees the key's current value.
+    // read actually loads -- and the node's own `type` is the narrowed one. `narrowing` holds the
+    // steps between them. They apply to the loaded value at the read itself, never to a copy made
+    // earlier, so the read always sees the key's current value.
     std::optional<natpy::sema::ResolvedType> narrowed_from;
+    ConversionChain narrowing;
     // The `narrowed_from` of a `Call` node's CALLEE, when that callee is a narrowed read of a
     // `Callable[...] | None` key (`if self.__on_click is not None: self.__on_click(x)`). A callee
     // never becomes a typed child of its own Call node, so its narrowing rides here instead.

@@ -6,6 +6,8 @@ const char* conversion_name(ConversionKind kind) {
     switch (kind) {
         case ConversionKind::Unbox: return "unbox";
         case ConversionKind::Unwrap: return "unwrap";
+        case ConversionKind::FromObject: return "from-object";
+        case ConversionKind::Downcast: return "downcast";
         case ConversionKind::Tuple: return "tuple";
         case ConversionKind::Variance: return "variance";
         case ConversionKind::Number: return "number";

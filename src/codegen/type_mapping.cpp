@@ -1096,6 +1096,20 @@ GenericAliasLookupResult lookup_generic_alias(const std::string& base_name, cons
     return {nullptr, {}, false};
 }
 
+// Whether `value`, a type written inside a generic alias, names one of the alias's type parameters.
+bool mentions_alias_param(const AstNode& value, const std::map<std::string, std::string>& param_subst) {
+    if (value.kind() == "Name") return param_subst.count(get_id(value)) != 0;
+    for (const char* part : {"value", "slice", "left", "right"}) {
+        const AstNode* child = value.child(part);
+        if (child != nullptr && mentions_alias_param(*child, param_subst)) return true;
+    }
+    if (value.kind() != "Tuple" && value.kind() != "List") return false;
+    for (const AstValue& v : value.list("elts")) {
+        if (v.is_node() && mentions_alias_param(v.as_node(), param_subst)) return true;
+    }
+    return false;
+}
+
 // Renders a generic alias's value AST node with type parameters substituted
 // by their concrete C++ type strings, returning a BareType (same contract as
 // bare_type_of -- the caller applies Ref<...>/NullableRef<...>/std::optional<
@@ -1152,9 +1166,9 @@ BareType bare_type_from_alias_value(const AstNode* value,
         std::string base_name = base != nullptr && base->kind() == "Name" ? get_id(*base) : "";
         // Collect rendered argument strings
         auto render_arg = [&](const AstNode& arg_node) -> std::string {
-            if (arg_node.kind() == "Name") {
-                auto it = param_subst.find(get_id(arg_node));
-                if (it != param_subst.end()) return it->second;
+            // `list[T]` inside the alias's value is itself written in the alias's parameters.
+            if (mentions_alias_param(arg_node, param_subst)) {
+                return wrap_non_nullable(bare_type_from_alias_value(&arg_node, param_subst, ctx), false);
             }
             return full_cpp_type(&arg_node, ctx, false);
         };
@@ -1162,7 +1176,14 @@ BareType bare_type_from_alias_value(const AstNode* value,
         if (slice != nullptr) {
             if (slice->kind() == "Tuple") {
                 for (const AstValue& v : slice->list("elts")) {
-                    if (v.is_node()) arg_ts.push_back(render_arg(v.as_node()));
+                    if (!v.is_node()) continue;
+                    if (v.as_node().kind() == "List") {  // `Callable[[A, B], R]`'s parameters
+                        for (const AstValue& p : v.as_node().list("elts")) {
+                            if (p.is_node()) arg_ts.push_back(render_arg(p.as_node()));
+                        }
+                        continue;
+                    }
+                    arg_ts.push_back(render_arg(v.as_node()));
                 }
             } else {
                 arg_ts.push_back(render_arg(*slice));
@@ -1181,7 +1202,7 @@ BareType bare_type_from_alias_value(const AstNode* value,
             return {"std::tuple<" + joined + ">", true};
         }
         if (base_name == "Callable") {
-            if (arg_ts.size() >= 2) {
+            if (!arg_ts.empty()) {
                 std::string ret = arg_ts.back();
                 std::string paramsJoined;
                 for (size_t i = 0; i + 1 < arg_ts.size(); ++i) {

@@ -2358,6 +2358,10 @@ private:
     // reads the already-typed node only.
     std::optional<DisplayMismatch> display_slot_mismatch(const TypedNode& child, const ResolvedType& want_elem,
                                                          const ResolvedType& want) {
+        if (child.kind == TypedNodeKind::IfExp && child.children.size() == 3) {  // each branch fits on its own
+            std::optional<DisplayMismatch> body = display_slot_mismatch(child.children[1], want_elem, want);
+            return body.has_value() ? body : display_slot_mismatch(child.children[2], want_elem, want);
+        }
         for (const ResolvedType& t : display_element_types(child)) {
             if (std::optional<std::string> why = erased_enum_target_mismatch(want_elem, t)) {
                 return DisplayMismatch{*why, child.span};
@@ -8481,6 +8485,8 @@ private:
         const ResolvedType& narrowed = found->second;
         if (same_class_identity(narrowed, *node.type) && narrowed.nullable == node.type->nullable) return;
         node.annotations.narrowed_from = node.type;
+        node.annotations.narrowing = narrowing_steps(
+            *node.type, narrowed, [this](const TypeId& id) { return find_class_interface(id); });
         node.type = narrowed;
         auto clean = narrow_clean_since_.find(*key);
         node.annotations.narrow_read_clean = clean != narrow_clean_since_.end() && clean->second == narrow_effects_;
@@ -12129,6 +12135,7 @@ private:
         }
         if (is_var_tuple_type(want) && is_fixed_tuple_type(have)) return true;
         if (same_type_identity(want, have)) return true;
+        if (is_object_id(want.id)) return want.nullable || !(have.nullable || have.is_none_marker);
         // A native scalar operand slot converts implicitly as an argument does (primitives.md §2.2):
         // a floating one from any number, an integer one from integers only.
         if (!native_scalar_cpp(want).empty() && !have.nullable &&
@@ -12193,6 +12200,10 @@ private:
         const ResolvedType want = substitute_via_declaring_class(m.params[0].type, ci, receiver, dunder);
         flow.slot = want;
         if (is_fixed_tuple_type(have) && is_var_tuple_type(want)) flow.conversions.set(ConversionKind::Tuple, want);
+        if (is_object_id(want.id) && !is_object_id(have.id) && !have.is_none_marker) {
+            flow.conversions.set(ConversionKind::Box);
+            return flow;
+        }
         if (m.is_overload) {
             if (std::optional<ResolvedType> exact = overload_arg_conversion(want, have)) {
                 flow.conversions.set(ConversionKind::ExactCast, *exact);
@@ -12912,6 +12923,12 @@ private:
                     return;
                 }
             }
+            // Only an instantiation knows what a type parameter's value is, so an `object` compares with it as with
+            // any other object.
+            if ((lt->is_type_param && rt_is_object) || (rt->is_type_param && lt_is_object)) {
+                pair.rule = ComparePair::Rule::DynamicEq;
+                return;
+            }
             // Two operands with no value in common are a compile error, like two unrelated reference
             // classes below (operators-dunders.md §8): no type relation, no C++ comparison to lower to.
             if (!lt->is_none_marker && !rt->is_none_marker && !lt->is_type_param && !rt->is_type_param &&
@@ -13050,7 +13067,17 @@ private:
                                  ? substitute_function_via_declaring_class(*lookup.method, lookup.declaring_ci->type_params,
                                                                            lookup.declaring_args)
                                  : *lookup.method;
-        return operand_flow(lhs_node, substitute_via_receiver(m.params[0].type, *ci, rt->id));
+        const ResolvedType param = substitute_via_receiver(m.params[0].type, *ci, rt->id);
+        if (lhs_node.type.has_value() && lhs_node.type->is_none_marker && !param.nullable && !param.is_type_param &&
+            !(param.id == none_value_type_id())) {
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "None cannot be tested for in '" + type_identity_display(*rt) +
+                                          "': its '__contains__' takes a non-nullable '" + type_identity_display(param) +
+                                          "' (declare the parameter '" + type_identity_display(param) + " | None')",
+                                      lhs_node.span);
+            return {};
+        }
+        return operand_flow(lhs_node, param);
     }
 
     // The comparison dunder of a user class that decides an ordering pair whose operands have no

@@ -52,6 +52,9 @@ public:
         if (n.annotations.slot.has_value() && n.type.has_value()) {
             check(n, *n.type, n.annotations.conversions, *n.annotations.slot);
         }
+        const natpy::ir::TypedAnnotations& a = n.annotations;
+        if (a.narrowed_from.has_value() && n.type.has_value()) check(n, *a.narrowed_from, a.narrowing, *n.type);
+        if (a.unpacked_from.has_value() && n.type.has_value()) check(n, *a.unpacked_from, a.conversions, *n.type);
         for (size_t i = 0; i < n.children.size(); ++i) check_join(n, i);
         for (size_t i = 0; i < n.annotations.compare_pairs.size() && i + 1 < n.children.size(); ++i) {
             check_operand(n.children[i], n.annotations.compare_pairs[i].left);
@@ -162,6 +165,8 @@ private:
                     have = *step.to;
                     break;
                 case ConversionKind::Unwrap:
+                case ConversionKind::FromObject:
+                case ConversionKind::Downcast:
                 case ConversionKind::Tuple:
                 case ConversionKind::Number:
                 case ConversionKind::NullableUpcast:

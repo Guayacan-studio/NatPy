@@ -357,7 +357,11 @@ private:
     }
 
     void conversions_into(const TypedNode& n, Effect& e) {
-        if (n.annotations.conversions.has(natpy::ir::ConversionKind::Unbox)) e.raise("unbox@" + span_text(n));
+        const natpy::ir::TypedAnnotations& a = n.annotations;
+        if (a.conversions.has(natpy::ir::ConversionKind::Unbox)) e.raise("unbox@" + span_text(n));
+        // The type parameter may stand for a nullable type, whose None a non-nullable `object` refuses.
+        const bool boxed = a.conversions.boxes() || (a.join.has_value() && a.join->conversions.boxes());
+        if (boxed && n.type.has_value() && n.type->is_type_param) e.raise("box@" + span_text(n));
     }
 
     void callee_into(const TypedNode& n, Effect& e) {

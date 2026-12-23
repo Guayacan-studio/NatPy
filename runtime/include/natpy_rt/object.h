@@ -425,6 +425,28 @@ NullableRef<object> natpy_to_object(const NullableRef<U>& v) {
     return NullableRef<object>(v);
 }
 
+[[noreturn]] void natpy_raise_none_as_object();  // exceptions.h
+
+// What a generic body's value becomes in an `object` or an `object | None` slot when its type parameter stands for a
+// nullable type (generics.md §7): the slot asks for its own handle, and only the first refuses None.
+struct NatpyNullableObject {
+    NullableRef<object> value;
+    operator NullableRef<object>() const { return value; }
+    operator Ref<object>() const {
+        if (value.is_none()) [[unlikely]] natpy_raise_none_as_object();
+        return value.unwrap();
+    }
+};
+template <typename T>
+auto natpy_param_to_object(const T& v) {
+    auto handle = natpy_to_object(v);
+    if constexpr (is_nullable_ref<decltype(handle)>::value) {
+        return NatpyNullableObject{std::move(handle)};
+    } else {
+        return handle;
+    }
+}
+
 // `reversed(obj)` fallback for a class declaring `__getitem__` + `__len__`
 // but not `__reversed__` (dunder-methods.md's reversed() protocol; emitted
 // from emit_source.cpp's `reversed(...)` codegen): eager reversal via

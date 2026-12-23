@@ -1482,7 +1482,7 @@ private:
     // doesn't lexically enclose all of its later uses (emit_planned_decls).
     // Narrowed reads (nullability.md §4) need no scope tracking of their own:
     // there is no shadow declaration to fall in or out of C++ block scope --
-    // `narrow_read_expr` converts storage inline at each read, driven by the
+    // `TypedAnnotations::narrowing` converts storage inline at each read, driven by the
     // checker's own narrow_env_ facts recorded on the read as annotations.narrowed_from.
     // Per-name state (deferred storage, borrowed/catch-bound) is looked up
     // innermost-first and stops at the frame that declares the name, so a
@@ -1664,7 +1664,7 @@ private:
     }
     // A read of local `name`'s current value: the variable itself, unwrapped when it is deferred
     // storage (Scope::deferred). Narrowed reads are converted separately, at the point of use, by
-    // narrow_read_expr -- this helper never needs to special-case them.
+    // TypedAnnotations::narrowing -- this helper never needs to special-case them.
     std::string local_value_text(const std::string& name) {
         std::string text = resolved_name(name);
         std::optional<DeferredStorage> storage = deferred_storage(name);
@@ -1749,14 +1749,14 @@ private:
         return "(" + present + " ? " + kw_arg + "." + kw_member + " : " + absent_value + ")";
     }
     // The C++ spelling of a read or write of local/global `name` (never a narrowed read's
-    // conversion -- see narrow_read_expr).
+    // conversion -- see TypedAnnotations::narrowing).
     std::string resolved_name(const std::string& name) {
         for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it) {
             auto found = it->substitutions.find(name);
             if (found != it->substitutions.end()) return found->second;
         }
         // A narrowed `self` (e.g. inside `isinstance(self, Derived):`) is not handled here: it
-        // reads as `natpy_unchecked_cast<Derived>(this)` at the point of use, via narrow_read_expr.
+        // reads as `natpy_unchecked_cast<Derived>(this)` at the point of use, via TypedAnnotations::narrowing.
         if (!receiver_name_.empty() && name == receiver_name_) return "this";
         // Header-spliced text has no `using` alias block, so an imported module variable is spelled qualified.
         if (ctx_.import_aliases == nullptr) {
@@ -4676,13 +4676,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                        is_value_type_annotation(annotation_ast, ctx_)) {
                 value_text = "std::nullopt";
             } else {
-                if (node.children[1].kind == TypedNodeKind::TupleExpr) {
-                    tuple_display_target_ = node.children[0].type;
-                    tuple_display_annotation_ = annotation_ast;
-                }
                 value_text = emit_expr(node.children[1], annotation_ast);
-                tuple_display_target_.reset();
-                tuple_display_annotation_ = nullptr;
                 // An Attribute target converts in emit_assign_to_attribute.
                 if (target_ast->kind() == "Name") {
                     value_text = generator_into_slot(value_text, node.children[1], node.children[0].type);
@@ -5699,6 +5693,11 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             // for the operator-fallback RHS.
             const std::optional<ResolvedType>& target_type = read_target->type;
             bool target_is_value = target_type.has_value() && target_type->category == TypeCategory::Value;
+            if (value_text == "this") {
+                const std::optional<ResolvedType>& self_type = node.children[1].type;
+                const bool self_is_value = self_type.has_value() && self_type->category == TypeCategory::Value;
+                value_text = self_is_value ? "(*this)" : "NatPy::rt::natpy_self_ref(this)";
+            }
             value_text = copy_unstable_dunder_arg(value_text, node.children[1], node, target_type,
                                                   *node.annotations.resolved_dunder, 0);
             rhs_expr = target_text + (target_is_value ? "." : "->") + *node.annotations.resolved_dunder + "(" +
@@ -5761,7 +5760,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     void emit_while_loop(std::ostream& out, const TypedNode& node, int indent) {
         // A walrus in the condition is an assignment expression (hoist_statement_walrus_targets), so it re-runs
         // its side effect on every iteration, like Python's `while (x := f()) is not None:`. Narrowed reads inside
-        // the condition and body convert inline at each use (narrow_read_expr) -- no shadow to (re-)declare here.
+        // the condition and body convert inline at each use (TypedAnnotations::narrowing) -- no shadow to (re-)declare here.
         out << ind(indent) << "while (" << emit_condition(node.children[0]) << ") {\n";
         LoopDepthGuard __while_loop_guard(loop_depth_);
         push_scope();
@@ -5802,7 +5801,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // A walrus in the condition is hoisted generically by hoist_statement_walrus_targets before
         // this statement runs (PR #83), not predeclared here. The condition's own truth value --
         // including any and/or chain -- is computed by emit_condition, which reads narrowed
-        // operands through narrow_read_expr at each use; no separate and-chain bookkeeping needed.
+        // operands through TypedAnnotations::narrowing at each use; no separate and-chain bookkeeping needed.
         // A desugared `with`'s `if not __exit__(...): raise` (desugar_with.cpp): an `__exit__ -> None`
         // cannot swallow, so it is called for its effect and the exception always propagates.
         if (node.ast != nullptr && node.ast->bool_field("__natpy_with_exit_test").value_or(false) &&
@@ -6853,9 +6852,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                    "); return NatPy::rt::natpy_make_ref<" + gen_ns +
                    "<typename decltype(__g)::value_type>>(std::move(__g)); }()";
         } else {
-            if (retval.kind == TypedNodeKind::TupleExpr) tuple_display_target_ = current_return_type_;
             std::string text = emit_expr(retval, current_return_annotation_);
-            tuple_display_target_.reset();
             return upcast_ref_into_nullable(std::move(text), retval.type,
                                             current_return_cpp_type_,
                                             already_at_slot_type(retval));
@@ -7420,7 +7417,13 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 case ConversionKind::NullableUpcast:  // its slot spells it (upcast_ref_into_nullable)
                     continue;
                 case ConversionKind::Unwrap:
-                    text += is_optional_storage(*have) ? ".value()" : ".unwrap()";
+                    text = narrowed_unwrap_expr(text, *have);
+                    break;
+                case ConversionKind::FromObject:
+                    text = value_from_object(*step.to, text);
+                    break;
+                case ConversionKind::Downcast:
+                    text = downcast(text, have->nullable, *step.to);
                     break;
                 case ConversionKind::Tuple:
                     text = converted_tuple(text, have, *step.to);
@@ -7437,6 +7440,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                     text = "static_cast<" + cpp_storage_type(*step.to, own_.dotted_name, &ctx_) + ">(" + text + ")";
                     break;
                 case ConversionKind::Box:
+                    if (text == "this") {
+                        text = have->category == TypeCategory::Value ? "(*this)" : "NatPy::rt::natpy_self_ref(this)";
+                    }
                     text = wrap_box(text, have);
                     break;
                 case ConversionKind::NoneResult:
@@ -7984,6 +7990,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // Reference/interface (Ref<U> or NullableRef<U>): a uniform
         // upcast-to-object cast -- NOT natpy_box (which would wrap a handle as a
         // value). Keeps nullness intact for the `object | None` case.
+        if (t.has_value() && t->is_type_param) return "NatPy::rt::natpy_param_to_object(" + expr_text + ")";
         return "NatPy::rt::natpy_to_object(" + expr_text + ")";
     }
 
@@ -8023,10 +8030,6 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return emit_name(node, nullptr);
     }
 
-    // Converts a narrowed read's storage value (`raw`, of declared type `from`) to the narrower
-    // type control-flow narrowing proved for it (nullability.md §4). The conversion sits at the
-    // read itself, so it always observes the key's current value; each helper re-checks what the
-    // narrowing claims and raises rather than reinterpreting a value that isn't what it says.
     // A value of type `to` read back out of an `object`-typed `text`: natpy_cast_object<T> unboxes
     // (and rebuilds a fixed tuple from the `tuple[T, ...]` it may be boxed as); a `range` also
     // accepts its `_RangeSequence` view (builtins.md §3a).
@@ -8039,58 +8042,12 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return "NatPy::rt::natpy_cast_object<" + storage + ">(" + text + ")";
     }
 
-    std::string narrow_read_expr(const std::string& raw, const ResolvedType& from, const ResolvedType& to) {
-        std::string qualified = render_class_name(to.id) + render_generic_args(to.id, own_.dotted_name, &ctx_);
-        // A value/primitive target's `std::get<>`/`natpy_unbox<>` argument must be the exact C++ storage
-        // spelling a variant alternative or a boxed value was built with (e.g. NatPy `int` is C++
-        // `int64_t`, not the bare class-name spelling `qualified` gives every reference type) --
-        // `to` is already non-nullable here (narrowing strips None), so this is never the
-        // `std::optional<...>`-wrapped form.
-        bool same_class = from.id.module == to.id.module && from.id.name == to.id.name && from.id.args == to.id.args;
-        if (same_class) {
-            if (!from.nullable || to.nullable) return raw;
-            return narrowed_unwrap_expr(raw, from);
-        }
-        // Same generic class, different type arguments (audit #8's statically-licensed
-        // isinstance narrowing, e.g. `x: Sink[Animal]` narrowed by `isinstance(x, Sink[Cat])`):
-        // no real C++ inheritance relates two different instantiations of the same template, so
-        // the ordinary `natpy_downcast_ref` fallback a few lines down -- built for a genuine nominal
-        // downcast -- would NTI-test for a type the runtime object never actually is, and
-        // fail even though the checker already proved the narrowing sound (checker.cpp's
-        // isinstance_statically_licensed). Realized as a variance view instead, exactly like an
-        // assignment-site ConversionKind::Variance, whenever the checker's own planner still agrees.
-        if (from.id.module == to.id.module && from.id.name == to.id.name &&
-            (from.category == TypeCategory::Reference || from.category == TypeCategory::Interface)) {
-            natpy::sema::ClassLookup lookup = [this](const natpy::sema::TypeId& id) {
-                return find_class_interface(id, ctx_);
-            };
-            if (std::optional<natpy::sema::ConversionPlan> plan =
-                    natpy::sema::plan_conversion(from.id, to.id, lookup)) {
-                std::string non_null = from.nullable ? narrowed_unwrap_expr(raw, from) : raw;
-                if (!plan->needs_runtime_work) return non_null;
-                ResolvedType from_no_null = from;
-                from_no_null.set_nullable(false);
-                return wrap_variance_view(non_null, from_no_null, to);
-            }
-        }
-        if (to.is_type_param) {
-            // A type-parameter target's own concrete instantiation is unknown here -- it may be a
-            // value type (natpy_unbox<T>) or a reference type already spelled `Ref<Derived>` (natpy_downcast_ref
-            // returning THAT, not a second Ref<> wrapping it) -- natpy_cast_object<T> picks the
-            // right one via `is_ref<T>`, exactly like an explicit `cast(value, T)` call would.
-            return "NatPy::rt::natpy_cast_object<" + qualified + ">(" + raw + ")";
-        }
-        if (is_value_type_id(to.id) || (to.id.module.empty() && to.id.name == "tuple")) {
-            // A flat value only ever inhabits an `object` slot boxed (value-vs-reference.md §6), or
-            // as the sequence view a tuple/range is boxed as (value_from_object). A nullable `from`
-            // (e.g. `object | None` narrowed to `bool`) is unwrapped first.
-            std::string non_null = from.nullable ? narrowed_unwrap_expr(raw, from) : raw;
-            return value_from_object(to, non_null);
-        }
+    // Checked: the class the handle was proved to be is tested again.
+    std::string downcast(const std::string& text, bool nullable, const ResolvedType& to) {
+        const std::string target = render_class_name(to.id) + render_generic_args(to.id, own_.dotted_name, &ctx_);
         // `self`/`cls` is a borrowed raw pointer, not a handle.
-        if (raw == "this") return "NatPy::rt::natpy_unchecked_cast<" + qualified + ">(this)";
-        if (from.nullable) return "NatPy::rt::natpy_downcast_nullable_ref<" + qualified + ">(" + raw + ")";
-        return "NatPy::rt::natpy_downcast_ref<" + qualified + ">(" + raw + ")";
+        if (text == "this") return "NatPy::rt::natpy_unchecked_cast<" + target + ">(this)";
+        return std::string("NatPy::rt::natpy_downcast_") + (nullable ? "nullable_ref<" : "ref<") + target + ">(" + text + ")";
     }
 
     std::string emit_expr_inner(const TypedNode& node, const AstNode* expected_annotation) {
@@ -8107,13 +8064,13 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 // tuple slot -- narrowed_from still records the ORIGINAL declared type of the
                 // name it shadows (e.g. a nullable `Color | None` parameter), which no longer
                 // describes what this substituted expression actually holds, so applying
-                // narrow_read_expr here would double-unwrap an already-unwrapped value (e.g.
+                // narrowing it here would double-unwrap an already-unwrapped value (e.g.
                 // `std::get<0>(tuple).value()` on a tuple slot that is plain `Color`, not
                 // `std::optional<Color>`) instead of reading it back as-is.
                 bool is_prebound_walrus = node.kind == TypedNodeKind::Name && node.ast != nullptr &&
                     walrus_prebound_names_.count(node.ast->string_field("id").value_or("")) != 0;
                 if (!is_prebound_walrus && node.annotations.narrowed_from.has_value() && node.type.has_value()) {
-                    text = narrow_read_expr(text, *node.annotations.narrowed_from, *node.type);
+                    text = apply_steps(node.annotations.narrowing, nullptr, node.annotations.narrowed_from, text);
                 }
                 return text;
             }
@@ -9965,6 +9922,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // text `lhs`/`rhs`, converted for this pair) by the operands' own types
     // (ComparePair::Rule::Operands): Is/IsNot's nullability special-casing,
     // In/NotIn's per-container dispatch, the string-literal-view optimization.
+    // emit_compare_pair is re-entered for a membership test whose needle it hoisted.
+    bool membership_needle_hoisted_ = false;
     std::string emit_compare_pair(const TypedNode& node, const std::string& opkind, const std::string& lhs,
                                     const TypedNode& lhs_node, const std::string& rhs, const TypedNode& rhs_node) {
         if (opkind == "Is" || opkind == "IsNot") {
@@ -10104,7 +10063,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             // The templated runtime helpers (natpy_contains/natpy_seq_contains/natpy_py_eq)
             // accept a bare pointer directly (natpy_is_handle_v/natpy_as_object already handle
             // it), but using the same adopted form everywhere keeps this block uniform.
-            std::string lhs_ref = is_bare_self_or_cls_name(lhs_node) ? "NatPy::rt::natpy_self_ref(this)" : lhs;
+            std::string lhs_ref = lhs == "this" ? "NatPy::rt::natpy_self_ref(this)" : lhs;
             // `range` is checked ahead of (and outside) the builtins-name chain below: it lives
             // in the (implicitly imported) `builtins` module, not the calling module, so its
             // TypeId::module is never empty the way every other case in this if-chain's is (all
@@ -10367,6 +10326,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 return emit_compare_pair(node, opkinds[i] == "Eq" ? "Is" : "IsNot", lhs, l, rhs, r);
             }
             auto operand = [&](const natpy::ir::Flow& flow, const TypedNode& n, std::string text) {
+                if (text == "this" && flow.slot.has_value() && pair.rule == Rule::Operands) {
+                    text = "NatPy::rt::natpy_self_ref(this)";
+                }
                 text = apply_steps(flow.conversions, &n, n.type, std::move(text));
                 const bool implicit = flow.conversions.empty() || flow.conversions.has(ConversionKind::NullableUpcast);
                 if (!flow.slot.has_value() || !implicit) return text;
@@ -10484,16 +10446,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // display has no element types (an unannotated lambda among them) a function
     // name decays to `&f`: deducing from a function name tries libstdc++'s
     // `tuple(const Elements&...)` guide with a function type, a hard error there.
-    // The declared type a tuple display is being returned or assigned into (render_return_value, an annotated
-    // assignment): read, and cleared, by the outermost display only.
-    std::optional<ResolvedType> tuple_display_target_;
-    // emit_compare_pair is re-entered for a membership test whose needle it hoisted.
-    bool membership_needle_hoisted_ = false;
-    const AstNode* tuple_display_annotation_ = nullptr;
-
     std::string tuple_slice_arg(const TypedNode& tuple_node) {
-        std::optional<ResolvedType> target = std::exchange(tuple_display_target_, std::nullopt);
-        const AstNode* target_annotation = std::exchange(tuple_display_annotation_, nullptr);
         if (display_has_unpack(tuple_node)) return emit_unpacking_tuple(tuple_node);
         const bool at_slot = tuple_node.annotations.tuple_built_at_slot && tuple_node.type.has_value();
         if (tuple_node.children.size() < 2 && !at_slot) {
@@ -10514,71 +10467,20 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                                            ? cpp_storage_type(*tuple_node.type, own_.dotted_name, &ctx_)
                                            : "std::tuple";
         auto element = [&](const TypedNode& elt) -> std::string {
-            // A None value that is not the literal (a `-> None` call's): it runs, then is the slot's None, the
-            // spelling the literal gets just below (nullability.md §1).
-            if (elt.ast != nullptr && !is_none_literal(*elt.ast) && elt.type.has_value() && elt.type->is_none_marker &&
-                !elt.annotations.conversions.has(ConversionKind::NoneToSlot)) {
-                const size_t idx = static_cast<size_t>(&elt - tuple_node.children.data());
-                for (const std::optional<ResolvedType>* t :
-                     {&tuple_node.type, static_cast<const std::optional<ResolvedType>*>(&target),
-                      &tuple_node.annotations.tuple_display_target}) {
-                    if (!t->has_value() || !(*t)->id.module.empty() || (*t)->id.name != "tuple") continue;
-                    const std::vector<TypeId>& args = (*t)->id.args;
-                    if (idx >= args.size() || !args[idx].nullable) continue;
-                    ResolvedType slot = classify_nested_type_id(args[idx], ctx_);
-                    if (!slot.is_none_marker) {
-                        return "((void)(" + emit_expr(elt) + "), " + none_literal_for(slot) + ")";
-                    }
-                }
-            }
-            // A `None` element of a display typed `tuple[..., X | None, ...]`: a std::optional-backed slot
-            // (a value type, a tuple) is built from `std::nullopt` -- the context-blind `nullptr` converts
-            // only to a NullableRef.
-            if (elt.ast != nullptr && is_none_literal(*elt.ast)) {
-                const size_t idx = static_cast<size_t>(&elt - tuple_node.children.data());
-                for (const std::optional<ResolvedType>* t :
-                     {&tuple_node.type, static_cast<const std::optional<ResolvedType>*>(&target),
-                      &tuple_node.annotations.tuple_display_target}) {
-                    if (!t->has_value() || !(*t)->id.module.empty() || (*t)->id.name != "tuple") continue;
-                    const std::vector<TypeId>& args = (*t)->id.args;
-                    if (idx >= args.size() || !args[idx].nullable) continue;
-                    ResolvedType slot = classify_nested_type_id(args[idx], ctx_);
-                    if (!slot.is_none_marker) return none_literal_for(slot);
-                }
-                // An annotated local (`t: tuple[int, int | None] = (1, None)`): its element annotation.
-                if (target_annotation != nullptr && target_annotation->kind() == "Subscript") {
-                    const AstNode* slice = target_annotation->child("slice");
-                    if (slice != nullptr && slice->kind() == "Tuple" && idx < slice->list("elts").size() &&
-                        slice->list("elts")[idx].is_node()) {
-                        std::string cpp = render_type_annotation(&slice->list("elts")[idx].as_node(), ctx_, false);
-                        if (cpp.rfind("std::optional<", 0) == 0) return std::string("std::nullopt");
-                        if (cpp.rfind("NatPy::rt::Nullable<", 0) == 0) return std::string("NatPy::rt::natpy_none");
-                    }
-                }
-            }
-            // A nested tuple display (`("b", (2, None))`) takes its slot's element type from this display's target.
-            if (elt.kind == TypedNodeKind::TupleExpr) {
-                const size_t idx = static_cast<size_t>(&elt - tuple_node.children.data());
-                for (const std::optional<ResolvedType>* t :
-                     {static_cast<const std::optional<ResolvedType>*>(&tuple_node.annotations.tuple_display_target),
-                      static_cast<const std::optional<ResolvedType>*>(&target)}) {
-                    if (!t->has_value() || !(*t)->id.module.empty() || (*t)->id.name != "tuple") continue;
-                    if (idx >= (*t)->id.args.size()) continue;
-                    ResolvedType slot = classify_nested_type_id((*t)->id.args[idx], ctx_);
-                    if (slot.id.module.empty() && slot.id.name == "tuple") {
-                        tuple_display_target_ = slot;
-                        break;
-                    }
-                }
+            const std::optional<ResolvedType>& slot = elt.annotations.slot;
+            const bool none_literal = elt.ast != nullptr && is_none_literal(*elt.ast);
+            const bool none_value = elt.type.has_value() && elt.type->is_none_marker &&
+                                    !elt.annotations.conversions.has(ConversionKind::NoneToSlot);
+            if ((none_literal || none_value) && slot.has_value() && slot->nullable && !slot->is_none_marker) {
+                const std::string none = none_literal_for(*slot);
+                // A `-> None` call runs, then is the slot's None (nullability.md §1).
+                return none_literal ? none : "((void)(" + emit_expr(elt) + "), " + none + ")";
             }
             std::string text = emit_stored_value_expr(elt);
-            tuple_display_target_.reset();
-            if (at_slot && elt.type.has_value() && !elt.annotations.conversions.boxes()) {
-                const size_t idx = static_cast<size_t>(&elt - tuple_node.children.data());
+            if (at_slot && slot.has_value() && elt.type.has_value() && !elt.annotations.conversions.boxes()) {
                 const ResolvedType have = *type_after_tuple_step(elt);
                 return upcast_ref_into_nullable(
-                    text, have,
-                    cpp_storage_type(classify_nested_type_id(tuple_node.type->id.args[idx], ctx_), own_.dotted_name, &ctx_),
+                    text, have, cpp_storage_type(*slot, own_.dotted_name, &ctx_),
                     already_at_slot_type(elt) || elt.annotations.conversions.has(ConversionKind::NoneToSlot));
             }
             if (has_callable || elt.kind != TypedNodeKind::Name || elt.type || elt.ast == nullptr) return text;
@@ -11531,7 +11433,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // self/cls; everything else passes through emit_expr unchanged.
     std::string emit_value_expr(const TypedNode& n) {
         if (is_bare_self_or_cls_name(n) && n.type.has_value() && n.type->category == TypeCategory::Value) {
-            return "(*this)";
+            return n.annotations.conversions.has(ConversionKind::Box) ? wrap_box("(*this)", n.type) : "(*this)";
         }
         return emit_expr(n);
     }
@@ -15203,8 +15105,7 @@ private:
     }
 
     // One element, key or value of a list/dict/set display, in a slot of C++ type `slot_cpp_type`. Its conversions
-    // are the checker's (settle_conversions.h); what is boxed here is a value of a type parameter, whose own type an
-    // instantiation decides.
+    // are the checker's (settle_conversions.h).
     std::string emit_literal_element(const TypedNode& child, const std::string& slot_cpp_type) {
         bool slot_is_object = slot_cpp_type == kObjectRefCppType || slot_cpp_type == kNullableObjectRefCppType;
         // A `None` element is never boxed -- routing it through
@@ -15216,7 +15117,6 @@ private:
         // `list[int | None]` literal has.
         bool is_none = child.ast != nullptr && is_none_literal(*child.ast);
         if (is_none) return "NatPy::rt::natpy_none";
-        if (slot_is_object && child.annotations.conversions.has(ConversionKind::Box)) return emit_stored_value_expr(child);
         if (!slot_is_object) {
             std::string text = emit_stored_value_expr(child);
             if (child.type.has_value() && child.type->is_generator) return generator_into_slot(text, child, std::nullopt);
@@ -15224,12 +15124,7 @@ private:
                 text, type_after_tuple_step(child),
                 slot_cpp_type, already_at_slot_type(child));
         }
-        if (is_bare_self_or_cls_name(child)) return wrap_box(emit_stored_value_expr(child), child.type);
-        ResolvedType object_target;
-        object_target.id = TypeId{"", "object", {}};
-        object_target.category = TypeCategory::Reference;
-        object_target.nullable = slot_cpp_type == kNullableObjectRefCppType;
-        return maybe_box_for_target(child, object_target);
+        return emit_stored_value_expr(child);
     }
 
     // True iff a container display carries a PEP 448 `*src`/`**src` entry

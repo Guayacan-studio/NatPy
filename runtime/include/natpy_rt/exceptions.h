@@ -297,6 +297,10 @@ inline void natpy_chain_context(Exception* raised, Exception* handled) {
     natpy_throw_carrier(std::move(exc));
 }
 
+inline void natpy_raise_none_as_object() {
+    natpy_raise(natpy_make_ref<NullPointerException>("None where a non-nullable 'object' is expected"));
+}
+
 // A bare `raise` in a handler, and a `try` none of whose handlers matches: the handled exception again, the same
 // object, its context untouched (exceptions.md §5). `exc` is never None here.
 [[noreturn]] inline void natpy_reraise(const NullableRef<Exception>& exc) { natpy_throw_carrier(exc.unwrap_unchecked()); }
