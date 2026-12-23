@@ -173,7 +173,7 @@ int insert_moves(const FunctionCfg& cfg, const SsaResult& ssa, const LivenessRes
             if (e.kind != Event::Kind::Read || !live.is_true_last_use(&e)) {
                 continue;
             }
-            if (!is_move_sink(e.role) || reads[{e.statement, e.var}] != 1) {
+            if (!is_move_sink(e.role) || e.repeated || reads[{e.statement, e.var}] != 1) {
                 continue;
             }
             // A reference *parameter* passed as a call argument is left for

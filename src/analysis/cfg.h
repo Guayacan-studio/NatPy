@@ -77,6 +77,7 @@ struct Event {
     const natpy::frontend::AstNode* def_value = nullptr;
     ReadRole role = ReadRole::Plain;  // Read only
     const natpy::frontend::AstNode* statement = nullptr;  // Read only: the statement being evaluated
+    bool repeated = false;  // Read only: evaluated once per item of a comprehension, which the CFG shows as one read
 };
 
 struct BasicBlock {

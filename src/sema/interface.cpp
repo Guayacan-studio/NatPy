@@ -2378,7 +2378,8 @@ std::string canonical_interface_string(const ResolvedInterface& iface, const Mod
             if (i != 0) out << ",";
             out << gai.type_param_names[i];
         }
-        out << "):value=" << (gai.value != nullptr ? gai.value->kind() : "null") << "\n";
+        out << "):value=" << (gai.value != nullptr ? gai.value->kind() : "null")
+            << (gai.resolved.has_value() ? ":" + canonical_type_ref(*gai.resolved) : "") << "\n";
     }
     out << "]\n";
 
@@ -3557,6 +3558,11 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
             gai.type_param_names.reserve(alias_info->type_params.size());
             for (const auto& tp : alias_info->type_params) gai.type_param_names.push_back(tp.name);
             gai.value = alias_info->value;
+            resolver.set_active_type_params(gai.type_param_names);
+            DiagnosticSink unreported;  // reported where the alias is used
+            gai.resolved = resolver.resolve(gai.value, unreported);
+            if (!unreported.empty()) gai.resolved.reset();
+            resolver.clear_active_type_params();
             result.generic_type_aliases.emplace(alias_name, std::move(gai));
             // Also add to symbol_table so resolve_name's fallback alais lookup
             // finds it (resolve_type_alias checks type_aliases first, which

@@ -1136,12 +1136,12 @@ std::optional<ResolvedType> TypeResolver::resolve_generic_alias_subscript(const 
         // 2. Try cross-module: look up the alias's defining module -- the one a `from m import Alias` names, or for
         // `m.Alias[...]` the module `m` binds.
         std::optional<std::pair<std::string, std::string>> origin;
-        if (!base_prefix.empty()) {
+        if (auto alias_it = ctx_.from_import_aliases.find(base_name); alias_it != ctx_.from_import_aliases.end()) {
+            origin = alias_it->second;  // `m.Alias` too: resolve_subscript entered it under its dotted name
+        } else if (!base_prefix.empty()) {
             auto binding_it = ctx_.module_bindings.find(base_prefix);
             origin = std::make_pair(binding_it != ctx_.module_bindings.end() ? binding_it->second : base_prefix,
                                     base_name);
-        } else if (auto alias_it = ctx_.from_import_aliases.find(base_name); alias_it != ctx_.from_import_aliases.end()) {
-            origin = alias_it->second;
         }
         if (origin.has_value()) {
             auto mod_it = ctx_.imported_modules.find(origin->first);
@@ -1149,6 +1149,12 @@ std::optional<ResolvedType> TypeResolver::resolve_generic_alias_subscript(const 
                 auto ga_it = mod_it->second.generic_type_aliases.find(origin->second);
                 if (ga_it != mod_it->second.generic_type_aliases.end()) {
                     const GenericAliasInfo& gai = ga_it->second;
+                    if (gai.resolved.has_value()) {
+                        ResolvedType resolved = *gai.resolved;
+                        substitute_type_params_in_place(resolved.id, gai.type_param_names, concrete_args);
+                        reclassify_after_substitution(resolved);
+                        return resolved;
+                    }
                     if (!gai.type_param_names.empty() && gai.value != nullptr) {
                         // Activate type params and resolve the value against
                         // the defining module's context. The value AST node is

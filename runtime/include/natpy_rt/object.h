@@ -507,6 +507,8 @@ T natpy_convert_elem(Arg&& v) {
     using U = std::remove_cvref_t<Arg>;
     if constexpr (std::is_same_v<U, std::nullptr_t>) {
         return T();  // a `None` literal: the (necessarily nullable) slot's own None
+    } else if constexpr (variance_detail::is_function_case_v<T, U>) {
+        return natpy_variance_convert<T>(v);  // one `Callable` as another, keeping the function it is
     } else if constexpr (std::is_convertible_v<Arg&&, T>) {
         return T(std::forward<Arg>(v));
     } else if constexpr (natpy_upcasts_into_nullable<T, U>()) {
