@@ -994,7 +994,9 @@ public:
                         // Placement-new'd inside `__natpy_init_module__`, a block scope: the value's lambdas keep
                         // their capture-defaults (strip_capture_default is for values with no enclosing block).
                         const TypedNode& value = stmt.children[1];
-                        value_text = lead(before, 1, value, Lifetime::Block, [&] { return emit_stored_value_expr(value); });
+                        value_text = lead(before, 1, value, Lifetime::Block, [&] {
+                            return generator_into_slot(emit_stored_value_expr(value), value, var_it->second);
+                        });
                     }
                 }
                 const natpy::diagnostics::SourceSpan& at = stmt.ast->span();
@@ -2152,6 +2154,9 @@ public:
     void emit_lru_wrapper(std::ostream& out, const ResolvedFunction& rf, const std::string& ret,
                            const std::string& qualified_name, const std::string& impl_name, bool is_method,
                            bool with_defaults, bool add_override) {
+        const std::string handle = qualified_name + "__natpy_lru_cache";
+        out << "NatPy::rt::LruCacheHandle& " << handle << "() {\n    static NatPy::rt::LruCacheHandle handle("
+            << rf.lru_cache_maxsize << ");\n    return handle;\n}\n\n";
         out << ret << " " << qualified_name << "(" << render_params_defs(rf.params, with_defaults) << ")";
         if (emits_noexcept(rf)) out << " noexcept";
         if (add_override) out << " override";
@@ -2173,10 +2178,10 @@ public:
             key_types += (i != 0 ? ", " : "") + std::string("std::decay_t<decltype(") + key_elements[i] + ")>";
         }
         out << "    using __natpy_LruKey = std::tuple<" << key_types << ">;\n";
-        out << "    static auto* __natpy_lru = new NatPy::rt::LruCache<__natpy_LruKey, " << ret << ">("
-            << rf.lru_cache_maxsize << ");\n";
+        out << "    static auto* __natpy_lru = new NatPy::rt::LruCache<__natpy_LruKey, " << ret << ">(" << handle
+            << "());\n";
         out << "    __natpy_LruKey __natpy_key(" << join(key_elements) << ");\n";
-        out << "    if (auto* __natpy_hit = __natpy_lru->find(__natpy_key)) return *__natpy_hit;\n";
+        out << "    if (auto __natpy_hit = __natpy_lru->find(__natpy_key)) return *std::move(__natpy_hit);\n";
         out << "    " << ret << " __natpy_result = " << impl_name << "(" << join(call_args) << ");\n";
         out << "    __natpy_lru->put(std::move(__natpy_key), __natpy_result);\n";
         out << "    return __natpy_result;\n}\n\n";
@@ -8875,6 +8880,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             return "__natpy_" + *node.annotations.decorator_metadata_attr;
         }
         if (node.children.empty() || node.ast == nullptr) return "0";
+        if (node.annotations.callable_object) {
+            return emit_bound_method(node, emit_receiver_expr(node.children[0]), "__call__");
+        }
         std::string attr = node.ast->string_field("attr").value_or("");
 
         // A class variable or class-body value (classes-inheritance.md §4c): its cell, an lvalue. The receiver
@@ -10682,7 +10690,10 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (display_has_unpack(tuple_node)) return emit_unpacking_tuple(tuple_node);
         const bool at_slot = tuple_node.annotations.tuple_built_at_slot && tuple_node.type.has_value();
         if (tuple_node.children.size() < 2 && !at_slot) {
-            std::string joined = tuple_node.children.empty() ? "" : emit_stored_value_expr(tuple_node.children[0]);
+            std::string joined =
+                tuple_node.children.empty()
+                    ? ""
+                    : generator_into_slot(emit_stored_value_expr(tuple_node.children[0]), tuple_node.children[0], std::nullopt);
             return "std::make_tuple(" + joined + ")";
         }
         const bool needs_sequencing = elements_need_sequencing(tuple_node.children);
@@ -10706,6 +10717,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 return none_literal ? none : "((void)(" + emit_expr(elt) + "), " + none + ")";
             }
             std::string text = emit_stored_value_expr(elt);
+            if (elt.type.has_value() && elt.type->is_generator) return generator_into_slot(text, elt, std::nullopt);
             if (at_slot && slot.has_value() && elt.type.has_value() && !elt.annotations.conversions.boxes()) {
                 const ResolvedType have = *type_after_tuple_step(elt);
                 return upcast_ref_into_nullable(
@@ -11290,14 +11302,14 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // returns each field's type as declared on the class body, un-substituted
         // (e.g. still the literal type-param `T` in `a: list[T]`/`a: Sequence[T]`) --
         // a PEP-695-generic class's own type params must be substituted through this
-        // call's concrete instantiation (`tid.args`, already resolved above whether
-        // from an explicit `Pair[int](...)` subscript or target-type inference) the
+        // call's concrete instantiation (an explicit `Pair[int](...)` subscript, or the one the checker inferred) the
         // same way an explicit-call-site-generic ordinary function's params already
         // are (substitute_params_for_explicit_generic_call), or a bare `[]` argument
         // bound to a `Sequence[T]`/nested-generic field renders the literal,
         // undeclared `T` in its upcast static_cast below.
-        if (!ci.type_params.empty() && !tid.args.empty()) {
-            params = substitute_params_for_explicit_generic_call(params, ci.type_params, tid.args, ctx_);
+        const std::vector<TypeId>& class_args = checker_instantiated ? node.type->id.args : tid.args;
+        if (!ci.type_params.empty() && !class_args.empty()) {
+            params = substitute_params_for_explicit_generic_call(params, ci.type_params, class_args, ctx_);
         }
         // `qname` already carries this specific instantiation's own generic
         // args (`Box<int64_t>`, computed above) -- reuse it verbatim to
@@ -11656,6 +11668,9 @@ public:
     std::string render_default_value(const TypedDefault& def, const ResolvedType& target) {
         const TypedNode& value = def.value;
         std::string cpp_type = cpp_storage_type(target, own_.dotted_name, &ctx_);
+        if (value.type.has_value() && value.type->is_generator) {
+            return generator_into_slot(emit_stored_value_expr(value), value, target);
+        }
         // A default is not inside any function, so a lambda in it may not have a capture-default (and has nothing
         // to capture).
         return strip_capture_default(upcast_ref_into_nullable(emit_stored_value_expr(value), value.type, cpp_type,
@@ -11947,8 +11962,8 @@ private:
         return std::nullopt;
     }
 
-    // The type of the bundle a call passes; `implied` when the callee is one function that is no template, whose parameter
-    // gives the braces their type.
+    // The type of the bundle a call passes; `implied` when the callee is one function whose template arguments,
+    // if any, the call spells: its parameter gives the braces their type.
     struct KwBundle {
         std::string type;
         bool implied = false;
@@ -11994,7 +12009,8 @@ private:
     // rather than an incomplete bare `Box::`. Left null for a non-generic
     // class (render_generic_args then contributes nothing).
     KwBundle kwonly_call_struct_type(const ResolvedFunction* fn, const ClassInterface* ci,
-                                     const std::string& qualifier = "", const TypeId* recv_id = nullptr) {
+                                     const std::string& qualifier = "", const TypeId* recv_id = nullptr,
+                                     bool type_args_spelled = false) {
         if (fn == nullptr) return {};
         if (!has_keyword_only_params(fn->params)) return {};
         bool nested_in_generic_class = ci != nullptr && !ci->type_params.empty();
@@ -12022,7 +12038,8 @@ private:
         // then: an unconditional `typename` is rejected on a manifestly
         // non-dependent qualifier (a concrete `list<int64_t>::` reached
         // from inside some unrelated generic body, say).
-        const bool implied = fn->type_params.empty() && fn->overloads.empty() && !fn->is_overload;
+        const bool implied =
+            (fn->type_params.empty() || type_args_spelled) && fn->overloads.empty() && !fn->is_overload;
         return {(dependent ? "typename " : "") + q + kwonly_struct_name(fn->name), implied};
     }
 
@@ -12896,6 +12913,8 @@ private:
             if (node.annotations.explicit_call_type_args.has_value()) {
                 std::vector<TypeId> concrete_ids;
                 for (const ResolvedType& t : *node.annotations.explicit_call_type_args) concrete_ids.push_back(t.id);
+                // With every type argument written, the bundle's type is known and its name can be left out.
+                auto spelled = [&](const ResolvedFunction& fn) { return fn.type_params.size() == concrete_ids.size(); };
                 // The callee's own parameters decide the spelling of each
                 // argument: a `type[T]` descriptor slot spells two template
                 // arguments (the descriptor handle, then the instance storage
@@ -12940,7 +12959,8 @@ private:
                                    ">(" +
                                    render_bound_args(node, by_ast, &subst_params,
                                                       kwonly_call_struct_type(&mfit->second, nullptr,
-                                                                              module_namespace(imp.module) + "::"),
+                                                                              module_namespace(imp.module) + "::", nullptr,
+                                                                              spelled(mfit->second)),
                                                       &imp.module) +
                                    ")";
                         }
@@ -12960,7 +12980,7 @@ private:
                         return render_class_name(cid) + render_generic_args(cid, own_.dotted_name, &ctx_) + "::" +
                                (type_id_mentions_type_param(cid) ? "template " : "") + cpp_method_name(attr, owner->is_value_type) + "<" +
                                render_tmpl_args(&method->params, method->type_params) + ">(" +
-                               render_bound_args(node, by_ast, &subst_params, kwonly_call_struct_type(method, owner, "", &cid),
+                               render_bound_args(node, by_ast, &subst_params, kwonly_call_struct_type(method, owner, "", &cid, true),
                                                  &owner->id.module, owner) +
                                ")";
                     }
@@ -12980,7 +13000,7 @@ private:
                     // explicit call-site instantiation changes nothing about
                     // how the trailing kwonly-bundle argument is spelled.
                     KwBundle kw_struct_type = kwonly_call_struct_type(
-                        m, ci, "", recv_type.has_value() ? &recv_type->id : nullptr);
+                        m, ci, "", recv_type.has_value() ? &recv_type->id : nullptr, m != nullptr && spelled(*m));
                     std::string tmpl_args =
                         render_tmpl_args(m != nullptr ? &m->params : nullptr,
                                           m != nullptr ? m->type_params : std::vector<ResolvedTypeParam>());
@@ -13009,11 +13029,12 @@ private:
                 }
                 if (sub_base != nullptr && sub_base->kind() == "Name") {
                     std::string fname = sub_base->string_field("id").value_or("");
+                    if (node.annotations.zip_of_arity.has_value()) fname = *node.annotations.zip_of_arity;
                     auto fit = own_.functions.find(fname);
                     if (fit != own_.functions.end()) {
                         std::vector<ResolvedParam> subst_params = substitute_params_for_explicit_generic_call(
                             fit->second.params, fit->second.type_params, concrete_ids, ctx_);
-                        KwBundle kw_struct_type = kwonly_call_struct_type(&fit->second, nullptr);
+                        KwBundle kw_struct_type = kwonly_call_struct_type(&fit->second, nullptr, "", nullptr, spelled(fit->second));
                         std::string tmpl_args = render_tmpl_args(&fit->second.params, fit->second.type_params);
                         return cpp_safe_identifier(fname) + "<" + tmpl_args + ">(" +
                                render_bound_args(node, by_ast, &subst_params, kw_struct_type) + ")";
@@ -13028,7 +13049,8 @@ private:
                                 std::vector<ResolvedParam> subst_params = substitute_params_for_explicit_generic_call(
                                     ffit->second.params, ffit->second.type_params, concrete_ids, ctx_);
                                 KwBundle kw_struct_type = kwonly_call_struct_type(
-                                    &ffit->second, nullptr, module_namespace(sym_it->second.module) + "::");
+                                    &ffit->second, nullptr, module_namespace(sym_it->second.module) + "::", nullptr,
+                                    spelled(ffit->second));
                                 std::string tmpl_args =
                                     render_tmpl_args(&ffit->second.params, ffit->second.type_params);
                                 // Namespace-qualified for the same reason as the non-generic
@@ -14697,6 +14719,15 @@ private:
             if (node.annotations.method_name_override.has_value()) attr = *node.annotations.method_name_override;
             if (base == nullptr) return "0";
 
+            if (node.annotations.lru_cache_call.has_value()) {
+                const TypedAnnotations::LruCacheCall& call = *node.annotations.lru_cache_call;
+                const std::string scope = call.owner.name.empty() ? (call.owner.module == own_.dotted_name ? "" : module_namespace(call.owner.module) + "::")
+                                                                  : qualified_class_name(call.owner, own_.dotted_name, &ctx_) + "::";
+                const std::string handle = scope + cpp_safe_identifier(call.function) + "__natpy_lru_cache()";
+                if (attr == "cache_clear") return handle + ".clear()";
+                return handle + ".info<" + cpp_storage_type(*node.type, own_.dotted_name, &ctx_) + ">()";
+            }
+
             // `super().<method>(...)` in ANY method body (not just the
             // leading `super().__init__(...)` statement is_super_init_call_
             // stmt already lowers into the member-initializer list). Lowered
@@ -16304,8 +16335,11 @@ private:
         std::string test = emit_condition(node.children[0]);
         // C++ gives `x = a ? b : c` to the assignment, and `a ? b : c ? d : e` to the last arm.
         if (node.children[0].kind == TypedNodeKind::NamedExpr || node.children[0].kind == TypedNodeKind::IfExp) test = "(" + test + ")";
-        std::string true_expr = emit_stored_value_expr(node.children[1]);
-        std::string false_expr = emit_stored_value_expr(node.children[2]);
+        auto arm_text = [&](const TypedNode& arm) {
+            return generator_into_slot(emit_stored_value_expr(arm), arm, node.type);
+        };
+        std::string true_expr = arm_text(node.children[1]);
+        std::string false_expr = arm_text(node.children[2]);
         // Callable branches (a function, a lambda, an adapter) are distinct C++ types: give `?:` one, the result's
         // `std::function`; nullable, the optional of it, whose empty value a `None` branch is.
         if (node.type.has_value() && node.type->id.module.empty() && node.type->id.name == "Callable") {

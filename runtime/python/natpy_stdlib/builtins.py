@@ -5253,19 +5253,132 @@ def enumerate[T](items: _Iterable[T], start: int = 0) -> _Iterable[tuple[int, T]
         i = i + 1
 
 
-def zip[T, U](a: _Iterable[T], b: _Iterable[U], strict: bool = False) -> _Iterable[tuple[T, U]]:
+# An iterator is asked for its next item, and gives it, before the following one is asked: `zip(it, it)` pairs an
+# iterator's items, and the first exhausted one leaves the later ones where they were.
+def zip[A, B](a: _Iterable[A], b: _Iterable[B], strict: bool = False) -> _Iterable[tuple[A, B]]:
     a_iter = a.__iter__()
     b_iter = b.__iter__()
     while True:
-        a_cont = a_iter.__next__()
-        b_cont = b_iter.__next__()
-        if not a_cont or not b_cont:
-            if strict and a_cont != b_cont:
-                raise ValueError("zip() argument 2 is " + ("shorter" if a_cont else "longer") + " than argument 1")
+        if not a_iter.__next__():
+            if strict and b_iter.__next__():
+                raise ValueError("zip() argument 2 is longer than argument 1")
             break
         a_val = a_iter.__value__()
+        if not b_iter.__next__():
+            if strict:
+                raise ValueError("zip() argument 2 is shorter than argument 1")
+            break
         b_val = b_iter.__value__()
         yield a_val, b_val
+
+
+# `zip` of another number of iterables: a call of `zip` names the one of its arity (checker.cpp's zip_of_arity).
+def _zip1[A](a: _Iterable[A], strict: bool = False) -> _Iterable[tuple[A]]:
+    a_iter = a.__iter__()
+    while True:
+        if not a_iter.__next__():
+            break
+        a_val = a_iter.__value__()
+        yield (a_val,)
+
+
+def _zip3[A, B, C](a: _Iterable[A], b: _Iterable[B], c: _Iterable[C], strict: bool = False) -> _Iterable[tuple[A, B, C]]:
+    a_iter = a.__iter__()
+    b_iter = b.__iter__()
+    c_iter = c.__iter__()
+    while True:
+        if not a_iter.__next__():
+            if strict and b_iter.__next__():
+                raise ValueError("zip() argument 2 is longer than argument 1")
+            if strict and c_iter.__next__():
+                raise ValueError("zip() argument 3 is longer than arguments 1-2")
+            break
+        a_val = a_iter.__value__()
+        if not b_iter.__next__():
+            if strict:
+                raise ValueError("zip() argument 2 is shorter than argument 1")
+            break
+        b_val = b_iter.__value__()
+        if not c_iter.__next__():
+            if strict:
+                raise ValueError("zip() argument 3 is shorter than arguments 1-2")
+            break
+        c_val = c_iter.__value__()
+        yield a_val, b_val, c_val
+
+
+def _zip4[A, B, C, D](a: _Iterable[A], b: _Iterable[B], c: _Iterable[C], d: _Iterable[D], strict: bool = False) -> _Iterable[tuple[A, B, C, D]]:
+    a_iter = a.__iter__()
+    b_iter = b.__iter__()
+    c_iter = c.__iter__()
+    d_iter = d.__iter__()
+    while True:
+        if not a_iter.__next__():
+            if strict and b_iter.__next__():
+                raise ValueError("zip() argument 2 is longer than argument 1")
+            if strict and c_iter.__next__():
+                raise ValueError("zip() argument 3 is longer than arguments 1-2")
+            if strict and d_iter.__next__():
+                raise ValueError("zip() argument 4 is longer than arguments 1-3")
+            break
+        a_val = a_iter.__value__()
+        if not b_iter.__next__():
+            if strict:
+                raise ValueError("zip() argument 2 is shorter than argument 1")
+            break
+        b_val = b_iter.__value__()
+        if not c_iter.__next__():
+            if strict:
+                raise ValueError("zip() argument 3 is shorter than arguments 1-2")
+            break
+        c_val = c_iter.__value__()
+        if not d_iter.__next__():
+            if strict:
+                raise ValueError("zip() argument 4 is shorter than arguments 1-3")
+            break
+        d_val = d_iter.__value__()
+        yield a_val, b_val, c_val, d_val
+
+
+def _zip5[A, B, C, D, E](a: _Iterable[A], b: _Iterable[B], c: _Iterable[C], d: _Iterable[D], e: _Iterable[E], strict: bool = False) -> _Iterable[tuple[A, B, C, D, E]]:
+    a_iter = a.__iter__()
+    b_iter = b.__iter__()
+    c_iter = c.__iter__()
+    d_iter = d.__iter__()
+    e_iter = e.__iter__()
+    while True:
+        if not a_iter.__next__():
+            if strict and b_iter.__next__():
+                raise ValueError("zip() argument 2 is longer than argument 1")
+            if strict and c_iter.__next__():
+                raise ValueError("zip() argument 3 is longer than arguments 1-2")
+            if strict and d_iter.__next__():
+                raise ValueError("zip() argument 4 is longer than arguments 1-3")
+            if strict and e_iter.__next__():
+                raise ValueError("zip() argument 5 is longer than arguments 1-4")
+            break
+        a_val = a_iter.__value__()
+        if not b_iter.__next__():
+            if strict:
+                raise ValueError("zip() argument 2 is shorter than argument 1")
+            break
+        b_val = b_iter.__value__()
+        if not c_iter.__next__():
+            if strict:
+                raise ValueError("zip() argument 3 is shorter than arguments 1-2")
+            break
+        c_val = c_iter.__value__()
+        if not d_iter.__next__():
+            if strict:
+                raise ValueError("zip() argument 4 is shorter than arguments 1-3")
+            break
+        d_val = d_iter.__value__()
+        if not e_iter.__next__():
+            if strict:
+                raise ValueError("zip() argument 5 is shorter than arguments 1-4")
+            break
+        e_val = e_iter.__value__()
+        yield a_val, b_val, c_val, d_val, e_val
 
 
 def map[T, U](fn: Callable[[T], U], items: _Iterable[T]) -> _Iterable[U]:

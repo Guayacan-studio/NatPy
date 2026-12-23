@@ -1182,22 +1182,72 @@ void natpy_for_each_update_pair(const M& other, F&& put) {
     }
 }
 
+// What `f.cache_info()` and `f.cache_clear()` reach of `f`'s store: one per cached function, which finds its store here
+// once the function has first been called.
+class LruCacheHandle {
+public:
+    struct Store {
+        virtual ~Store() = default;
+        virtual void clear() = 0;
+        virtual void counts(int64_t& hits, int64_t& misses, int64_t& size) = 0;
+    };
+    explicit LruCacheHandle(int64_t maxsize) : maxsize(maxsize) {}
+
+    void clear() {
+        if (Store* s = store.load(std::memory_order_acquire)) s->clear();
+    }
+    // `functools._CacheInfo`, named by the caller so that the runtime never spells the stdlib type.
+    template <typename Info>
+    Info info() {
+        int64_t hits = 0, misses = 0, size = 0;
+        if (Store* s = store.load(std::memory_order_acquire)) s->counts(hits, misses, size);
+        return Info(hits, misses, maxsize < 0 ? std::nullopt : std::optional<int64_t>(maxsize), size);
+    }
+
+    const int64_t maxsize;
+    std::atomic<Store*> store{nullptr};
+};
+
 // `functools.lru_cache`'s store (docs/05-stdlib/modules.md): the argument tuple keys the cached result, and once
 // `maxsize` entries are held the least recently used one goes first (`maxsize < 0`: unbounded, 0: nothing is kept).
 // Each cached function owns one for the life of the program; a lookup and an insertion each take the lock, the
 // function body itself runs outside it (it may call the cached function again).
 template <typename K, typename V>
-class LruCache {
+class LruCache final : public LruCacheHandle::Store {
 public:
-    explicit LruCache(int64_t maxsize) : maxsize_(maxsize) {}
+    explicit LruCache(LruCacheHandle& handle) : maxsize_(handle.maxsize) {
+        handle.store.store(this, std::memory_order_release);
+    }
 
-    // The cached result for `key`, made the most recently used, or null.
-    V* find(const K& key) {
+    // The cached result for `key`, made the most recently used, if there is one: a copy, since another thread may drop
+    // the entry.
+    std::optional<V> find(const K& key) {
         std::lock_guard<std::mutex> hold(lock_);
         auto it = index_.find(key);
-        if (it == index_.end()) return nullptr;
+        if (it == index_.end()) {
+            ++misses_;
+            return std::nullopt;
+        }
+        ++hits_;
         entries_.splice(entries_.begin(), entries_, it->second);
-        return &it->second->second;
+        return it->second->second;
+    }
+
+    // The entries die outside the lock: a `__del__` may call the cached function.
+    void clear() override {
+        std::list<std::pair<K, V>> dropped;
+        decltype(index_) dropped_index;
+        std::lock_guard<std::mutex> hold(lock_);
+        dropped.swap(entries_);
+        dropped_index.swap(index_);
+        hits_ = misses_ = 0;
+    }
+
+    void counts(int64_t& hits, int64_t& misses, int64_t& size) override {
+        std::lock_guard<std::mutex> hold(lock_);
+        hits = hits_;
+        misses = misses_;
+        size = static_cast<int64_t>(entries_.size());
     }
 
     void put(K key, V value) {
@@ -1219,6 +1269,8 @@ public:
 
 private:
     int64_t maxsize_;
+    int64_t hits_ = 0;
+    int64_t misses_ = 0;
     std::mutex lock_;
     std::list<std::pair<K, V>> entries_;
     std::unordered_map<K, typename std::list<std::pair<K, V>>::iterator, PythonHasher, PythonEquator> index_;

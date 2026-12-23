@@ -579,6 +579,8 @@ struct TypedAnnotations {
     // asdict/astuple/replace/is_dataclass`), resolved by import identity (checker.cpp's name_/
     // attribute_stdlib_intrinsic): the canonical function name. children = the typed value arguments.
     std::optional<std::string> stdlib_intrinsic_call;
+    // A `Call` of the builtin `zip` with another number of iterables than two: the function of that arity it calls.
+    std::optional<std::string> zip_of_arity;
     // A `Call` to `typing.cast(T, value)` (imported from `typing`, or the unbound name `cast`):
     // children = [value]; the node's type is the resolved `T`.
     bool is_typing_cast = false;
@@ -634,6 +636,16 @@ struct TypedAnnotations {
     // `std::function<R(...)>` wrapping the bound method rather than the
     // plain `base.attr`/`base->attr` field-access fallback.
     bool bound_method_value = false;
+    // `f.cache_info()` / `f.cache_clear()` of an `@lru_cache` function or method (05-stdlib/modules.md): the module, or
+    // the class, that declares it, and its name.
+    struct LruCacheCall {
+        natpy::sema::TypeId owner;
+        std::string function;
+    };
+    std::optional<LruCacheCall> lru_cache_call;
+    // With it, on a node wrapped around an object where a `Callable` is expected: the method is the object's `__call__`,
+    // and `ast` is the object's own expression.
+    bool callable_object = false;
 
     // `C.m` read as a value through a class receiver, `m` a `@staticmethod`/`@classmethod`: a plain
     // function address (`&C::m`), no receiver bound.
