@@ -1,0 +1,8 @@
+kind = "error"
+expect = "error"
+error-stage = "resolve"
+main = "main"
+source-paths = ["."]
+summary = "overriding a concrete generic method of another module, which has no virtual slot, is rejected"
+exercises = ["generics.md"]
+expect-error = "'Mine.label' cannot override 'Base.label': a generic method another module declares is overridden only when it is abstract"

@@ -84,7 +84,8 @@ namespace {
 //  35: ResolvedFunction::loop_safe (refcount-elision.md Phase 3g): a frozen region keeps a call of it.
 //  36: ResolvedField::init (`field(init=False)`): an importer's constructor call passes no such field.
 //  37: GenericAliasInfo::resolved (the alias's value resolved where it is defined).
-constexpr uint64_t kNtpiFormatVersion = 37;
+//  38: ResolvedFunction::dispatches (a generic method with a virtual slot, generics.md §4a).
+constexpr uint64_t kNtpiFormatVersion = 38;
 
 // A netstring-token writer: every atomic value is emitted as
 // "<byte-length>:<bytes>", so no delimiter character anywhere in a name,
@@ -516,6 +517,7 @@ void write_function(Writer& w, const ResolvedFunction& f) {
     w.boolean(f.is_static);
     w.boolean(f.is_classmethod);
     w.boolean(f.uses_cls_value);  // format 30+
+    w.boolean(f.dispatches);      // format 38+
     w.boolean(f.is_overload);
     w.boolean(f.is_abstract);
     w.boolean(f.is_inline);
@@ -550,6 +552,7 @@ ResolvedFunction read_function(Reader& r) {
     f.is_static = r.boolean();
     f.is_classmethod = r.boolean();
     f.uses_cls_value = r.boolean();  // format 30+
+    f.dispatches = r.boolean();      // format 38+
     f.is_overload = r.boolean();
     f.is_abstract = r.boolean();
     f.is_inline = r.boolean();

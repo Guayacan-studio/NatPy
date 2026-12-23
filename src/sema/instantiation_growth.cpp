@@ -1,5 +1,7 @@
 #include "instantiation_growth.h"
 
+#include "generic_dispatch.h"
+
 #include <algorithm>
 #include <functional>
 #include <set>
@@ -173,6 +175,21 @@ void check_instantiation_growth(const natpy::ir::TypedModule& module, const Reso
         if (ci.type_params.empty()) continue;
         for (const ResolvedField& f : ci.fields) growth.add_type(name, f.type.id, f.span, nullptr);
         for (const ResolvedBase& b : ci.bases) growth.add_type(name, b.id, ci.span, nullptr);
+    }
+    // The root of a dispatched generic method instantiates each body it calls directly at its own type arguments.
+    for (const auto& [name, ci] : own.classes) {
+        for (const ResolvedFunction& m : ci.methods) {
+            if (!m.dispatches) continue;
+            for (const ClassInterface* target : direct_dispatch_classes(ci, m.name, own.classes, lookup)) {
+                if (target == &ci) continue;
+                const auto body = std::find_if(target->methods.begin(), target->methods.end(),
+                                               [&](const ResolvedFunction& o) { return o.name == m.name; });
+                for (size_t i = 0; i < m.type_params.size() && i < body->type_params.size(); ++i) {
+                    growth.edges[{name + "." + m.name, m.type_params[i].name}].push_back(
+                        {{target->name + "." + m.name, body->type_params[i].name}, false, m.span, m.name, nullptr});
+                }
+            }
+        }
     }
     for (const auto& [key, body] : module.functions) {
         const std::string qname = split_overload_body_key(key).first;

@@ -777,6 +777,10 @@ std::optional<std::string> view_ineligibility_reason(const ClassInterface& g, co
         // generate for a view), and a generator method is forwardable only through the real
         // `_Iterator`-returning adapter override, never the raw coroutine slot.
         for (const ResolvedFunction& m : ci->methods) {
+            if (m.dispatches) {
+                return "'" + g.name + "' cannot get a variance view: '" + ci->name + "." + m.name +
+                       "' is a generic method its subclasses override, which a view does not forward";
+            }
             if (!is_view_relevant_member(m)) continue;
             for (const ResolvedParam& p : m.params) {
                 if (p.kind == natpy::frontend::ParamKind::KwArg) {

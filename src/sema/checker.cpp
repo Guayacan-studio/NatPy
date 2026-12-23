@@ -14843,7 +14843,9 @@ private:
                 if (!b.phantom.has_value()) b.phantom = concrete;
                 return;
             }
-            record_type_param_binding(declared.name, concrete, pos, out, conflicts);
+            TypeId bound = concrete;
+            if (declared.nullable) bound.nullable = false;  // so is the None of a `T | None` argument
+            record_type_param_binding(declared.name, bound, pos, out, conflicts);
             return;
         }
         // `Callable[[Args...], Ret]`: parameters are contravariant (flip), the return keeps

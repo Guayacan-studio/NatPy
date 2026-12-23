@@ -248,6 +248,9 @@ struct ResolvedFunction {
     // parameter defaults are the implementation's (a stub's `= ...` only says
     // the parameter is optional).
     std::vector<ResolvedFunction> overloads;
+    // A method with type parameters of its own that subclasses override or implement, on the class that declares it first:
+    // it has a virtual slot (generic_dispatch.h).
+    bool dispatches = false;
     // Checker-local, never serialized: this copy's types already carry the receiver's type arguments, so
     // substituting them again would capture a type parameter those arguments mention.
     bool receiver_substituted = false;
