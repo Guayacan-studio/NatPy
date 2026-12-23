@@ -456,9 +456,6 @@ struct TypedAnnotations {
     // A numeric literal that adopts its native (`cython.*`) operand partner's type in arithmetic
     // (primitives.md §2.1): codegen renders it in that type (`2.0f`) rather than as `int64_t`/`double`.
     std::optional<natpy::sema::ResolvedType> literal_native_type;
-    // An AugAssign's `x OP y` result type when it is a native scalar: a statement carries no type
-    // of its own, and emit_binop computes a native operator in its result type.
-    std::optional<natpy::sema::ResolvedType> aug_native_result_type;
 
     // Augmented-assignment expansion (operators-dunders.md §4): the
     // equivalent binary operator spelling (e.g. "+") that `x OP= y`

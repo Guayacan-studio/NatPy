@@ -1400,6 +1400,15 @@ private:
                     f.local.deps.insert({DepKind::Fields, b.id.module + "::" + b.id.name});
                 }
             }
+            for (const ClassInterface* c = &ci; ci.dataclass.present && c != nullptr;) {
+                const bool has = std::any_of(c->methods.begin(), c->methods.end(),
+                                             [](const ResolvedFunction& m) { return m.name == "__post_init__"; });
+                if (has) {
+                    f.local.deps.insert({DepKind::Body, c->id.module + "::" + c->name + ".__post_init__"});
+                    break;
+                }
+                c = c->bases.empty() ? nullptr : find_class(c->bases[0].id);
+            }
             facts_[{DepKind::Fields, module_ + "::" + cname}] = f;
         }
 

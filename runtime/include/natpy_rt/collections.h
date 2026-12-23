@@ -4,6 +4,7 @@
 #include <initializer_list>
 #include <algorithm>
 #include <cmath>
+#include <compare>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -134,6 +135,15 @@ struct PythonHasher {
         return std::hash<int64_t>()(static_cast<int64_t>(val));
     }
 
+    // Overload B3: a float hashes as the `int` it equals, so `hash(2.0) == hash(2)`.
+    template <typename F>
+        requires std::is_floating_point_v<F>
+    size_t operator()(F val) const noexcept {
+        const double d = static_cast<double>(val);
+        if (d >= -0x1p63 && d < 0x1p63 && d == std::trunc(d)) return (*this)(static_cast<int64_t>(d));
+        return std::hash<double>()(d);
+    }
+
     // Overload C is intentionally absent: string keys are
     // `Ref<builtins::str>` (the real stdlib-compiled class,
     // natpy_stdlib/builtins.py, wrapping a `StringStorage`), which has its
@@ -171,14 +181,7 @@ struct PythonHasher {
     // for any such struct with an `Optional[float]`/`Optional[int]` field
     // (`GridLength`-shaped) the moment it needed hashing. `None` hashes to a
     // fixed sentinel, matching Overload A2's own `NullableRef` precedent
-    // just above. `bool`/`double` are hashed directly with `std::hash`
-    // rather than by adding standalone `operator()(bool)`/`operator()(double)`
-    // overloads to this struct: those would make an ordinary `size_t`
-    // argument (e.g. the running hash accumulator in a synthesized
-    // `__hash__` body, which happens to implicitly convert to `int64_t`,
-    // `bool` and `double` alike) an ambiguous call -- confirmed by a real
-    // build against `tests/cases/and_chain_narrowing_value_type.py`'s `Size`
-    // value type.
+    // just above.
     // Overload G: tuples -- CPython's xxHash-style tuple hash over the element hashes, shared
     // by fixed `std::tuple`s and `tuple[T, ...]` (natpy_hash_sequence) so equal tuples hash equal.
     static void tuple_hash_step(uint64_t& acc, uint64_t lane) noexcept {
@@ -200,9 +203,7 @@ struct PythonHasher {
     }
     template <typename T>
     size_t hash_element(const T& v) const {
-        if constexpr (std::is_same_v<T, bool>) return static_cast<size_t>(v ? 1 : 0);
-        else if constexpr (std::is_floating_point_v<T>) return std::hash<double>()(static_cast<double>(v));
-        else if constexpr (std::is_integral_v<T>) return (*this)(static_cast<int64_t>(v));
+        if constexpr (std::is_integral_v<T>) return (*this)(static_cast<int64_t>(v));
         else return (*this)(v);
     }
 
@@ -226,13 +227,7 @@ struct PythonHasher {
     template <typename T>
     size_t operator()(const std::optional<T>& opt) const {
         if (!opt.has_value()) return static_cast<size_t>(0);
-        if constexpr (std::is_same_v<T, bool>) {
-            return std::hash<bool>()(*opt);
-        } else if constexpr (std::is_same_v<T, double>) {
-            return std::hash<double>()(*opt);
-        } else {
-            return (*this)(*opt);
-        }
+        return hash_element(*opt);
     }
 
     // No general `@value_type` struct overload (unlike PythonEquator's
@@ -436,12 +431,67 @@ struct PythonEquator {
     }
 };
 
+// Integer comparison by value whatever the two types' signedness, as Python compares ints
+// (primitives.md §2.6): C++20's std::cmp_* family, with `char` (whose signedness is the platform's)
+// promoted to `int` first, since std::cmp_* does not take it.
+template <typename I>
+constexpr auto natpy_cmp_operand(I v) noexcept {
+    if constexpr (std::is_same_v<I, char> || std::is_same_v<I, bool>) return static_cast<int>(v);
+    else return v;
+}
+template <typename A, typename B>
+inline constexpr bool natpy_both_integral_v = std::is_integral_v<A> && std::is_integral_v<B> &&
+                                              !std::is_same_v<A, bool> && !std::is_same_v<B, bool>;
+template <typename A, typename B>
+constexpr bool natpy_int_eq(A a, B b) noexcept { return std::cmp_equal(natpy_cmp_operand(a), natpy_cmp_operand(b)); }
+template <typename A, typename B>
+constexpr bool natpy_int_ne(A a, B b) noexcept { return !natpy_int_eq(a, b); }
+template <typename A, typename B>
+constexpr bool natpy_int_lt(A a, B b) noexcept { return std::cmp_less(natpy_cmp_operand(a), natpy_cmp_operand(b)); }
+template <typename A, typename B>
+constexpr bool natpy_int_le(A a, B b) noexcept { return !natpy_int_lt(b, a); }
+template <typename A, typename B>
+constexpr bool natpy_int_gt(A a, B b) noexcept { return natpy_int_lt(b, a); }
+template <typename A, typename B>
+constexpr bool natpy_int_ge(A a, B b) noexcept { return !natpy_int_lt(a, b); }
+
+// How an integer stands to a float, by value: a double holds every integer only up to 2**53. Compare with 0, which a
+// NaN answers as Python does.
+template <typename I>
+constexpr std::partial_ordering natpy_int_float_order(I i, double d) noexcept {
+    const double rounded = static_cast<double>(i);
+    // Rounding never carries `i` past `d`; it can only land on it.
+    if (rounded != d) [[likely]] return rounded <=> d;
+    if constexpr (sizeof(I) < sizeof(int64_t)) {
+        return std::partial_ordering::equivalent;
+    } else {
+        // 2**63 or 2**64: the double just past the largest `I`.
+        if (d == (std::is_signed_v<I> ? 0x1p63 : 0x1p64)) return std::partial_ordering::less;
+        return i <=> static_cast<I>(d);
+    }
+}
+// The order of any two numbers, by value.
+template <typename A, typename B>
+constexpr std::partial_ordering natpy_number_order(A a, B b) noexcept {
+    if constexpr (std::is_floating_point_v<A> && std::is_floating_point_v<B>) {
+        return static_cast<double>(a) <=> static_cast<double>(b);
+    } else if constexpr (std::is_floating_point_v<B>) {
+        return natpy_int_float_order(a, static_cast<double>(b));
+    } else if constexpr (std::is_floating_point_v<A>) {
+        return 0 <=> natpy_int_float_order(b, static_cast<double>(a));
+    } else {
+        return natpy_int_lt(a, b)   ? std::partial_ordering::less
+               : natpy_int_eq(a, b) ? std::partial_ordering::equivalent
+                                    : std::partial_ordering::greater;
+    }
+}
+
 // Boxed<T>'s dynamic `==`/`hash()`: by value, numbers across int/float/bool as in CPython.
 template <typename T>
-bool natpy_boxed_numeric(object* o, double& out) {
-    if (auto* i = natpy_try_cast<Boxed<int64_t>>(o)) { out = static_cast<double>(i->value); return true; }
-    if (auto* d = natpy_try_cast<Boxed<double>>(o)) { out = d->value; return true; }
-    if (auto* b = natpy_try_cast<Boxed<bool>>(o)) { out = b->value ? 1.0 : 0.0; return true; }
+bool natpy_equals_boxed_number(T v, object* o) {
+    if (auto* i = natpy_try_cast<Boxed<int64_t>>(o)) return natpy_number_order(v, i->value) == 0;
+    if (auto* d = natpy_try_cast<Boxed<double>>(o)) return natpy_number_order(v, d->value) == 0;
+    if (auto* b = natpy_try_cast<Boxed<bool>>(o)) return natpy_number_order(v, b->value) == 0;
     return false;
 }
 
@@ -475,8 +525,7 @@ bool natpy_boxed_eq(const T& v, object* other) {
         return natpy_tuple_objects_eq(self.operator->(), other);
     } else if constexpr (std::is_arithmetic_v<T>) {
         if (auto* same = natpy_try_cast<Boxed<T>>(other)) return v == same->value;
-        double d = 0.0;
-        return natpy_boxed_numeric<T>(other, d) && static_cast<double>(v) == d;
+        return natpy_equals_boxed_number(v, other);
     } else if constexpr (requires { PythonEquator{}(v, v); }) {
         auto* same = natpy_try_cast<Boxed<T>>(other);
         return same != nullptr && PythonEquator{}(v, same->value);
@@ -487,13 +536,7 @@ bool natpy_boxed_eq(const T& v, object* other) {
 
 template <typename T>
 size_t natpy_boxed_hash(const T& v) {
-    if constexpr (std::is_same_v<T, bool>) {
-        return PythonHasher{}(static_cast<int64_t>(v ? 1 : 0));
-    } else if constexpr (std::is_floating_point_v<T>) {
-        double d = static_cast<double>(v);
-        if (std::isfinite(d) && d == std::trunc(d) && std::fabs(d) < 9.2e18) return PythonHasher{}(static_cast<int64_t>(d));
-        return std::hash<double>()(d);
-    } else if constexpr (requires { PythonHasher{}(v); }) {
+    if constexpr (requires { PythonHasher{}(v); }) {
         return PythonHasher{}(v);
     } else {
         return std::hash<const void*>()(static_cast<const void*>(&v));
@@ -610,30 +653,6 @@ template <typename A, typename B>
                            natpy_type_name(natpy_as_object(a)) + "' and '" + natpy_type_name(natpy_as_object(b)) + "'");
 }
 
-// Integer comparison by value whatever the two types' signedness, as Python compares ints
-// (primitives.md §2.6): C++20's std::cmp_* family, with `char` (whose signedness is the platform's)
-// promoted to `int` first, since std::cmp_* does not take it.
-template <typename I>
-constexpr auto natpy_cmp_operand(I v) noexcept {
-    if constexpr (std::is_same_v<I, char> || std::is_same_v<I, bool>) return static_cast<int>(v);
-    else return v;
-}
-template <typename A, typename B>
-inline constexpr bool natpy_both_integral_v = std::is_integral_v<A> && std::is_integral_v<B> &&
-                                              !std::is_same_v<A, bool> && !std::is_same_v<B, bool>;
-template <typename A, typename B>
-constexpr bool natpy_int_eq(A a, B b) noexcept { return std::cmp_equal(natpy_cmp_operand(a), natpy_cmp_operand(b)); }
-template <typename A, typename B>
-constexpr bool natpy_int_ne(A a, B b) noexcept { return !natpy_int_eq(a, b); }
-template <typename A, typename B>
-constexpr bool natpy_int_lt(A a, B b) noexcept { return std::cmp_less(natpy_cmp_operand(a), natpy_cmp_operand(b)); }
-template <typename A, typename B>
-constexpr bool natpy_int_le(A a, B b) noexcept { return !natpy_int_lt(b, a); }
-template <typename A, typename B>
-constexpr bool natpy_int_gt(A a, B b) noexcept { return natpy_int_lt(b, a); }
-template <typename A, typename B>
-constexpr bool natpy_int_ge(A a, B b) noexcept { return !natpy_int_lt(a, b); }
-
 // The number `x` is as a `K` (int/float/bool), or nullopt when no `K` equals it
 // (`1.5` as an int, `2` as a bool, `456` as a `uint8_t`).
 template <typename K, typename X>
@@ -652,6 +671,10 @@ std::optional<K> natpy_numeric_key(X x) {
     } else if constexpr (std::is_integral_v<K> && std::is_integral_v<X>) {
         K k = static_cast<K>(x);
         if (!natpy_int_eq(k, x)) return std::nullopt;
+        return k;
+    } else if constexpr (std::is_integral_v<X>) {
+        const K k = static_cast<K>(x);
+        if (natpy_int_float_order(x, k) != 0) return std::nullopt;
         return k;
     } else {
         return static_cast<K>(x);
@@ -785,11 +808,7 @@ bool natpy_py_eq(const A& a, const B& b) {
     if constexpr (std::is_same_v<A, B>) {
         return PythonEquator{}(a, b);
     } else if constexpr (std::is_arithmetic_v<A> && std::is_arithmetic_v<B>) {
-        if constexpr (std::is_floating_point_v<A> || std::is_floating_point_v<B>) {
-            return static_cast<double>(a) == static_cast<double>(b);
-        } else {
-            return natpy_int_eq(a, b);
-        }
+        return natpy_number_order(a, b) == 0;
     } else if constexpr ((natpy_is_std_function_v<A> || natpy_is_std_function_v<B>) &&
                          requires { PythonEquator{}(a, b); }) {
         return PythonEquator{}(a, b);
@@ -848,8 +867,9 @@ template <typename A, typename B>
 int natpy_value_compare(const A& a, const B& b) {
     if constexpr (natpy_is_std_tuple_v<A> && natpy_is_std_tuple_v<B>) {
         return natpy_tuple_compare(a, b);
-    } else if constexpr (natpy_both_integral_v<A, B>) {
-        return natpy_int_eq(a, b) ? 0 : (natpy_int_lt(a, b) ? -1 : 1);
+    } else if constexpr (std::is_arithmetic_v<A> && std::is_arithmetic_v<B>) {
+        const std::partial_ordering order = natpy_number_order(a, b);
+        return order < 0 ? -1 : order == 0 ? 0 : order > 0 ? 1 : 2;
     } else if constexpr (natpy_seq_pair_v<A, B>) {
         if (a.operator->() == nullptr || b.operator->() == nullptr) {
             return a.operator->() == nullptr && b.operator->() == nullptr ? 0 : 2;
@@ -1212,11 +1232,7 @@ struct PythonLess {
     // Overload A: reference-type handles.
     template <typename T>
     bool operator()(const Ref<T>& lhs, const Ref<T>& rhs) const {
-        if constexpr (NatpyHasDunderLt<T>) {
-            return lhs->operator<(rhs);
-        } else {
-            return lhs.operator->() < rhs.operator->();
-        }
+        return lhs < rhs;
     }
 
     // Overload B: primitives.
@@ -1351,9 +1367,7 @@ bool natpy_dataclass_field_eq(const T& a, const T& b) {
 
 template <typename T>
 size_t natpy_dataclass_field_hash(const T& v) {
-    if constexpr (std::is_arithmetic_v<T>) {
-        return PythonHasher{}.hash_element(v);
-    } else if constexpr (requires { PythonHasher{}(v); }) {
+    if constexpr (requires { PythonHasher{}(v); }) {
         return PythonHasher{}(v);
     } else {
         natpy_throw_type_error("unhashable dataclass field");

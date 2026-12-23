@@ -272,6 +272,8 @@ void interpret_dataclass_field_call(const AstNode& call, Field& field) {
             if (std::optional<bool> b = constant_bool(*value)) field.compare = *b;
         } else if (name == "repr") {
             if (std::optional<bool> b = constant_bool(*value)) field.repr = *b;
+        } else if (name == "init") {
+            if (std::optional<bool> b = constant_bool(*value)) field.init = *b;
         } else if (name == "hash") {
             if (std::optional<bool> b = constant_bool(*value)) field.hash = *b;
         }
@@ -1783,6 +1785,7 @@ std::string canonical_outline_string(const ModuleOutline& outline) {
         out << ":tparams=" << join_type_params(cls.type_params) << "\n";
         for (const Field& f : cls.fields) {
             out << "  field:" << f.name << ":" << canonical_expr_shape(f.type) << ":compare=" << f.compare << ":repr=" << f.repr
+                << ":init=" << f.init
                 << ":hash=" << (f.hash.has_value() ? (*f.hash ? "1" : "0") : "-")
                 << ":factory=" << canonical_expr_shape(f.default_factory);
             if (final_annotation_kind(f.type) == FinalAnnotation::Bare) out << ":init=" << canonical_ast_dump(f.default_expr);

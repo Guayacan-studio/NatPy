@@ -105,17 +105,19 @@ offers only on a non-const object (`self.items.push_back(x)`, `self.items.data()
 its read-only accessors (`size()`, `self.items[0]`) are fine, and a method that
 needs the rest copies the field into a local first (`v = self.items`).
 
-## 2a. `@dataclass(init=False)` — a user-authored constructor on a value type
+## 2a. A user-authored `__init__` on a value type
 
-By default a `@value_type` gets exactly one constructor: the mechanical one
+A `@value_type` that declares no `__init__` gets exactly one constructor: the mechanical one
 over its declared fields in declaration order (`timedelta(int64_t us)` for a
 one-field `timedelta`). This is why the stdlib value types historically
 exposed `.new(...)` classmethod factories instead of a real
 `timedelta(days=1, hours=2)` call — Cython could not give a flat value type
 an arbitrary CPython-shaped constructor.
 
-NatPy can. A `@value_type` class decorated **`@dataclass(frozen=True,
-init=False)`** that declares its own `def __init__(self, ...) -> None`:
+NatPy can. A `@value_type` class that declares its own
+`def __init__(self, ...) -> None` -- a plain one, or a `@dataclass`, whatever
+its `init=` says, since a class's own `__init__` wins over the generated one in
+CPython too:
 
 - **suppresses** the mechanical field constructor entirely (there is exactly
   one constructor);
@@ -126,8 +128,8 @@ init=False)`** that declares its own `def __init__(self, ...) -> None`:
   becomes `this->field = expr;`. Value-type fields stay **plain, non-`const`
   members** (frozen-ness is enforced by the absence of setters, not by
   `const`), so body assignment in the constructor is well-formed. The body
-  must assign every field that has no in-struct default; a lightweight
-  "field never assigned" check is not performed in v1.
+  must assign every field that has no in-struct default on every path, as a
+  reference class's does (classes-inheritance.md §4a).
 
 ```python
 from dataclasses import dataclass
@@ -166,8 +168,6 @@ Rules and interactions:
 
 - **`init=False` with no `__init__` is a compile error** — it would leave the
   struct with no constructor at all.
-- `frozen=True` is still required for a `@value_type`; `init=False` only
-  changes constructor synthesis.
 - `order=True` / `eq` / the auto `__hash__` are unchanged — still generated
   from the declared field list.
 - An **internal raw construction path** (needed when the public constructor
@@ -178,9 +178,6 @@ Rules and interactions:
   from stdlib Python through a one-line module-private helper. See
   `runtime/python/natpy_stdlib/datetime.py` for the worked example across
   `timedelta` / `date` / `datetime`.
-- If `init=False` is **not** set and a `@value_type` declares an `__init__`,
-  the compiler's existing behavior is unchanged (that `__init__` is not
-  lowered as the constructor).
 
 ## 2b. `@property` getters on a value type
 
@@ -205,6 +202,14 @@ value type (the descriptor round-trips the instance through
 subclass) — read the property on an instance. The stdlib `datetime`
 (`d.year`, `td.days`, `dt.microsecond`, ...) and `uuid` (`u.hex`, `u.urn`,
 `u.version`, `u.variant`) types use this.
+
+## 2c. Assigning a field
+
+A `@value_type` that is not `frozen` lets its fields be assigned, where the value lives: a variable (`p.x = 1`), a
+field of an object or of another value (`h.p.x += 1`), an element of a `list` or a value of a `dict` (`ps[0].x = 30`,
+which reaches the element in its container, `natpy_slot`, instead of a copy). Any other expression -- a call, a
+property, a class's own `__getitem__` -- hands out a copy, and assigning a field of it is a compile error. A copy is a
+value of its own: `p = ps[0]` followed by `p.x = 1` leaves `ps` alone, where CPython's `p` is the element.
 
 ## 3. Nullable value types — `std::optional<T>`
 
@@ -805,8 +810,11 @@ There are special cases that are optimized on lowering:
      reverse lookup is emitted for it.
 
    `.value` is the identity. `str()` already matches CPython (since 3.11
-   `IntEnum`/`StrEnum` inherit `int.__str__`/`str.__str__`), and `repr()`
-   routes through the same reverse lookup to keep `<MyInt.A0: 1>`. Every
+   `IntEnum`/`StrEnum` inherit `int.__str__`/`str.__str__`), and `repr()`,
+   `!r`, `%r` and a dataclass's `repr` of such a field route through the same
+   reverse lookup to keep `<MyInt.A0: 1>` (`NatpyEnumMember`, repr.h); inside a
+   container the member is a plain `1`. Next to a value of another type (`p if c
+   else 3`, `[p, 3]`) it is the `int`/`str` it erases to. Every
    `str`/`int` method works on a member, because the value genuinely is one.
    Aliases (two names, one value) resolve to the first name, as in CPython,
    and `isinstance(x, int)` on an `IntEnum` is now simply true — the

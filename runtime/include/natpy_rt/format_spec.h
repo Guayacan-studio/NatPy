@@ -656,6 +656,12 @@ std::string natpy_format_ascii_utf8(const T& v, std::string_view spec) {
     return natpy_format_str(natpy_ascii_utf8(v), spec);
 }
 
+// `!a` of an enum member: its repr's own text.
+template <typename T, typename R>
+std::string natpy_format_ascii_utf8(const NatpyEnumMember<T, R>& m, std::string_view spec) {
+    return natpy_format_str(natpy_repr_utf8(m), spec);
+}
+
 // ---- printf-style `str % args` (strings.md §8) ---------------------------
 
 enum class NatpyPercentKind { Int, Float, Str, Bytes, None, Other };
@@ -717,11 +723,11 @@ inline std::string NatpyPercentArg::to_str() const {
 }
 
 inline std::string NatpyPercentArg::to_repr() const {
+    if (to_repr_fn) return to_repr_fn();
     if (obj != nullptr) {
         if (auto* t = natpy_try_cast<type>(obj)) return natpy_repr_utf8(t);
         return obj->natpy_dynamic_repr_utf8();
     }
-    if (to_repr_fn) return to_repr_fn();
     switch (kind) {
         case NatpyPercentKind::None: return "None";
         case NatpyPercentKind::Int: return type_name == "bool" ? natpy_repr_utf8(i != 0) : natpy_repr_utf8(i);
@@ -790,6 +796,14 @@ NatpyPercentArg natpy_percent_arg(const NullableRef<T>& v) {
     return v.is_none() ? natpy_percent_none() : natpy_percent_arg(v.unwrap());
 }
 
+template <typename T, typename R>
+NatpyPercentArg natpy_percent_arg(const NatpyEnumMember<T, R>& m) {
+    NatpyPercentArg a = natpy_percent_arg(m.value);
+    a.to_str_fn = [m] { return natpy_str_utf8(m.value); };
+    a.to_repr_fn = [m] { return natpy_repr_utf8(m); };
+    return a;
+}
+
 template <typename T>
 NatpyPercentArg natpy_percent_arg(const T& v) {
     if constexpr (std::is_base_of_v<object, T>) {
@@ -798,8 +812,9 @@ NatpyPercentArg natpy_percent_arg(const T& v) {
         NatpyPercentArg a;
         // A bool, int64 or double formats from its payload alone; any other value keeps thunks over its own copy.
         if constexpr (!std::is_same_v<T, bool> && !std::is_same_v<T, int64_t> && !std::is_same_v<T, double>) {
-            a.to_str_fn = [v] { return natpy_str_utf8(v); };
-            a.to_repr_fn = [v] { return natpy_repr_utf8(v); };
+            // A function is held by its pointer.
+            a.to_str_fn = [held = std::decay_t<T>(v)] { return natpy_str_utf8(held); };
+            a.to_repr_fn = [held = std::decay_t<T>(v)] { return natpy_repr_utf8(held); };
         }
         if constexpr (std::is_same_v<T, bool>) {
             a.kind = NatpyPercentKind::Int;

@@ -94,10 +94,17 @@ bool member_defined_in_header(const natpy::sema::ClassInterface& ci, const natpy
 bool has_own_method(const natpy::sema::ClassInterface& ci, const std::string& name);
 
 // value-vs-reference.md §2a: returns `ci`'s own `__init__` when `ci` is a
-// `@value_type` class decorated `@dataclass(init=False)` that declares one
-// -- the signal to suppress the mechanical field constructor and lower
-// that `__init__` into the C++ struct's constructor instead. Else nullptr.
+// `@value_type` class that declares one -- the struct's constructor, in place
+// of the mechanical field one. Else nullptr.
 const natpy::sema::ResolvedFunction* value_type_custom_init(const natpy::sema::ClassInterface& ci);
+
+// Whether a reference `ci` is built empty and its `__init__` run on it (`natpy_make_init`), rather than by the field
+// constructor of a dataclass (`natpy_make_ref`).
+bool constructs_through_init(const natpy::sema::ClassInterface& ci, const AnnotationContext& ctx);
+
+// `<Module>::<Enum>__natpy_<what>`, a free helper of an erased enum, qualified by the enum's own module: no `using`
+// alias names it.
+std::string erased_enum_helper(const natpy::sema::ClassInterface& eci, const char* what, const std::string& current_module);
 
 // Searches `ci`'s own methods, then its bases' (recursively, cycle-guarded)
 // -- mirrors checker.cpp's find_method_in_class_or_bases, duplicated here (a

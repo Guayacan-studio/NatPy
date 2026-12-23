@@ -360,6 +360,9 @@ bool exception_ctor_is_builtin(const natpy::sema::ClassInterface& ci, const Anno
 // through `ctx` when given.
 natpy::sema::ResolvedType resolved_type_of_type_arg(const natpy::sema::TypeId& id, const AnnotationContext* ctx);
 
+// interface.h's dataclass_init_is_method over this context's classes.
+bool dataclass_init_is_method(const natpy::sema::ClassInterface& ci, const AnnotationContext& ctx);
+
 std::vector<natpy::sema::ResolvedField> collect_value_type_fields(const natpy::sema::ClassInterface& ci,
                                                                     const AnnotationContext& ctx);
 

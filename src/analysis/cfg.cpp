@@ -992,9 +992,20 @@ private:
         for (const AstNode* t : marked) store_targets_.erase(t);
     }
 
+    inline static const std::vector<AstValue> kNoElements;
+
     void emit_receiver_field_def(uint32_t b, const AstNode& target, const AstNode* value) {
         if (!options_.track_receiver_field_defs || b == kNoBlock || receiver_name_.empty()) {
             return;
+        }
+        // `self.a, (self.b, *self.c) = ...` defines each.
+        for (const AstValue& e : target.kind() == "Tuple" || target.kind() == "List" ? target.list("elts") : kNoElements) {
+            if (e.is_node()) {
+                emit_receiver_field_def(b, e.as_node(), nullptr);
+            }
+        }
+        if (target.kind() == "Starred" && target.child("value") != nullptr) {
+            emit_receiver_field_def(b, *target.child("value"), nullptr);
         }
         if (target.kind() != "Attribute") {
             return;

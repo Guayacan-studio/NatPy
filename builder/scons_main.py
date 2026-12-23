@@ -52,6 +52,7 @@ NATPY_SOURCES = [
     "src/frontend/desugar_literal.cpp",
     "src/frontend/desugar_with.cpp",
     "src/frontend/desugar_yield_from.cpp",
+    "src/frontend/desugar_method_alias.cpp",
     "src/frontend/desugar_tstring.cpp",
     "src/frontend/unsupported_syntax.cpp",
     "src/graph/import_graph.cpp",

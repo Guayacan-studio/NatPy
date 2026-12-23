@@ -285,6 +285,10 @@ expression goes through (not a separate, independently-maintained copy), so
 float-cast / floor-division / sign-corrected-modulo handling a plain
 `n = n // 2` / `n = n / 2` / `n = n % 2` gets.
 
+The result is then assigned back under the rules of any assignment, so `n /= 2` on an `int` and `b += 1` on a
+`bool` are compile errors, as `n = n / 2` is: a local keeps one type. The bitwise and shift operators have no
+meaning on a `float`, augmented or not; `&`, `|` and `^` of two `bool`s give a `bool`.
+
 **The target is evaluated once.** An attribute or subscript target is both
 read and written, but — as in CPython — its receiver/container and index are
 evaluated only once: `f().x += 1`, `obj.prop.x += 1` (a `@property` getter on
@@ -693,12 +697,16 @@ unaffected — their own content-equality/dataclass-equality `operator==`
 families (and, for value types, an analogous per-dunder mapping) already
 cover them.
 
-Each of `__lt__`/`__le__`/`__gt__`/`__ge__` is dispatched to *independently* —
-defining only `__lt__` does **not** synthesize `<=`/`>`/`>=` from it (unlike
-`functools.total_ordering`): CPython itself keeps these four independent, and
-NatPy's fixtures are differential-tested against a real CPython oracle, so a
-class providing only `__lt__` still has `<=`/`>`/`>=` fall back to address
-ordering, not a derived comparison. `!=` is the one derived case, mirroring
+An ordering whose left operand's class lacks the dunder asks the right one for the
+**reflected** one, as CPython does: `a > b` is `b.__lt__(a)` when only `__lt__` is
+declared, `a >= b` is `b.__le__(a)`, and the other way round. Nothing else is derived
+(unlike `functools.total_ordering`): with `__lt__` alone, `<=` and `>=` still fall back to
+address ordering, where CPython raises `TypeError`. The generic `Ref<T>` operators decide
+it at compile time; a `@value_type` struct gets the missing member (`bool operator>(const
+M& other) const { return other < *this; }`), and, for a comparison declared on `other:
+object`, one that takes the class itself and boxes it, which is what containers compare
+with. Ordering a `@value_type` that has neither dunder is a compile error: a value has no
+address to order by. `!=` is the one derived case, mirroring
 CPython's own default `object.__ne__` (`not __eq__`) — a class with no
 `__ne__` override still gets `!=` from `__eq__`'s negation.
 
@@ -755,7 +763,12 @@ p == t                    # compile-time error: no common ancestor
 The same rule covers every pair of operands with no type relation at all:
 `1 == "a"`, `"a" == [1]`, a `@value_type` against a `str` are compile-time
 errors (`cannot compare incompatible types`). Numbers compare with numbers
-(`1 == 1.0`). An `object` operand against a `str` (or any class with no
+(`1 == 1.0`), an `int` with a `float` by value even past 2**53, where a double cannot
+hold every integer: `natpy_int_float_order` compares as doubles first and looks at the
+integers only when those are equal, and an operand known to be small or a float literal
+below 2**53 needs only the plain C++ operator. Equal numbers hash equal
+(`hash(2) == hash(2.0)`). Two interfaces with no common ancestor compare for equality as
+objects, since one class may implement both. An `object` operand against a `str` (or any class with no
 identity-comparable common class) compares with Python's dynamic `==` over
 the runtime objects (`NatPy::rt::natpy_py_eq`, reflected `__eq__` included);
 an `object` against a flat value type still needs an explicit narrowing.

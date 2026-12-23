@@ -1847,6 +1847,7 @@ private:
         std::vector<ResolvedField> fields;
         collect_dataclass_fields(owner, fields, visited);
         for (const ResolvedField& f : fields) {
+            if (!f.init) continue;
             // collect_dataclass_fields returns each field's type as declared on the class body,
             // un-substituted (still the literal type-param `T` in `a: list[T]`); substituting it through
             // `tid`'s concrete args lets a bare `[]` argument see its element type instead of `list[object]`.
@@ -1914,7 +1915,7 @@ private:
     // type-parameter-typed values (no static shape to recurse over).
     // `bad_type_name` is filled with a human-readable name for the first
     // unsupported type found, for the diagnostic message.
-    bool deepcopy_supported(const ResolvedType& type, std::string& bad_type_name) {
+    bool deepcopy_supported(const ResolvedType& type, std::string& bad_type_name, std::set<std::string>& seen) {
         if (type.is_none_marker) return true;
         if (type.nullable) {
             bad_type_name = "Optional[" + type.id.name + "]";
@@ -1932,31 +1933,32 @@ private:
         }
         if (is_builtin && id.name == "list" && id.args.size() == 1) {
             std::optional<ResolvedType> elem = type_from_id(id.args[0]);
-            return elem.has_value() && deepcopy_supported(*elem, bad_type_name);
+            return elem.has_value() && deepcopy_supported(*elem, bad_type_name, seen);
         }
         if (is_builtin && (id.name == "set" || id.name == "frozenset") && id.args.size() == 1) {
             std::optional<ResolvedType> elem = type_from_id(id.args[0]);
-            return elem.has_value() && deepcopy_supported(*elem, bad_type_name);
+            return elem.has_value() && deepcopy_supported(*elem, bad_type_name, seen);
         }
         if (is_builtin && id.name == "dict" && id.args.size() == 2) {
             std::optional<ResolvedType> key = type_from_id(id.args[0]);
             std::optional<ResolvedType> val = type_from_id(id.args[1]);
-            return key.has_value() && val.has_value() && deepcopy_supported(*key, bad_type_name) &&
-                   deepcopy_supported(*val, bad_type_name);
+            return key.has_value() && val.has_value() && deepcopy_supported(*key, bad_type_name, seen) &&
+                   deepcopy_supported(*val, bad_type_name, seen);
         }
         if (id.module.empty() && id.name == "tuple" && !id.args.empty()) {
             for (const TypeId& comp_id : id.args) {
                 std::optional<ResolvedType> comp = type_from_id(comp_id);
-                if (!comp.has_value() || !deepcopy_supported(*comp, bad_type_name)) return false;
+                if (!comp.has_value() || !deepcopy_supported(*comp, bad_type_name, seen)) return false;
             }
             return true;
         }
         if (const ClassInterface* ci = find_class_interface(id); ci != nullptr && ci->dataclass.present) {
+            if (!seen.insert(canonical_type_id(id)).second) return true;  // a class that holds itself
             std::vector<ResolvedField> fields;
             std::vector<const ClassInterface*> visited;
             collect_dataclass_fields(*ci, fields, visited);
             for (const ResolvedField& f : fields) {
-                if (!deepcopy_supported(f.type, bad_type_name)) return false;
+                if (!deepcopy_supported(f.type, bad_type_name, seen)) return false;
             }
             return true;
         }
@@ -4213,6 +4215,16 @@ private:
                find_property_in_class_or_bases(*ci, member) != nullptr;
     }
 
+    // Whether two `arg`s have the operator of `dunder`: by that member, or for an ordering by the one the other operand
+    // reflects it to (`a < b` is `b.__gt__(a)`, operators-dunders.md §8).
+    bool type_orders_by(const TypeId& arg, const std::string& dunder) {
+        static const std::map<std::string, std::string> kReflected = {
+            {"__lt__", "__gt__"}, {"__gt__", "__lt__"}, {"__le__", "__ge__"}, {"__ge__", "__le__"}};
+        if (type_provides_member(arg, dunder)) return true;
+        auto it = kReflected.find(dunder);
+        return it != kReflected.end() && type_provides_member(arg, it->second);
+    }
+
     // A Protocol bound is satisfied *structurally*: `arg` must have every
     // member the protocol declares, whatever `arg` is -- a primitive, a
     // @value_type struct or a reference class, with no inheritance in sight
@@ -4220,7 +4232,7 @@ private:
     std::optional<std::string> protocol_conformance_missing(const TypeId& arg, const ClassInterface& proto) {
         for (const ResolvedFunction& m : proto.methods) {
             if (m.name == "__init__") continue;
-            if (!type_provides_member(arg, m.name)) return m.name;
+            if (!type_orders_by(arg, m.name)) return m.name;
         }
         for (const ResolvedField& f : proto.fields) {
             if (!type_provides_member(arg, f.name)) return f.name;
@@ -4330,9 +4342,9 @@ private:
             return std::nullopt;
         }
         const ClassInterface* ci = find_class_interface(t);
-        if (strict) return type_provides_member(t, "__lt__") ? std::nullopt : std::optional<std::string>(t.name);
+        if (strict) return type_orders_by(t, "__lt__") ? std::nullopt : std::optional<std::string>(t.name);
         if (ci == nullptr || !ci->is_value_type || ci->enum_kind != EnumKind::None) return std::nullopt;
-        if (type_provides_member(t, "__lt__")) return std::nullopt;
+        if (type_orders_by(t, "__lt__")) return std::nullopt;
         return ci->name;
     }
 
@@ -7320,6 +7332,7 @@ private:
         const std::string aug_use = op != nullptr ? "apply operator '" + python_symbol_for(op->kind()) + "' to" : "";
         if (target != nullptr) {
             TypedNode tn = type_expr(*target);
+            if (target->kind() == "Attribute") reject_unstorable_field(*target, tn);
             if (op != nullptr && target->kind() != "Subscript" && tn.type.has_value()) {
                 require_non_null_receiver(tn, aug_use, target->span());
             }
@@ -7412,16 +7425,14 @@ private:
                     TypedNode& read = node.children.size() > *value_index + 1 ? node.children.back() : node.children[0];
                     place_operands(plan, &read, &node.children[*value_index]);
                 }
-                if (result_type.has_value() && is_native_scalar(*result_type)) {
-                    node.annotations.aug_native_result_type = result_type;
-                }
-                // `x OP= y` stores its result back into `x`: the same slot rule as `x = x OP y`.
-                if (result_type.has_value() && target_declared.has_value() && value_index.has_value()) {
-                    TypedNode result_value;
-                    result_value.type = result_type;
-                    result_value.span = stmt.span();
-                    check_native_slot(result_value, *target_declared);
-                }
+                node.type = result_type;
+            }
+            // `x OP= y` stores its result back into `x`: the same slot rules as `x = x OP y`.
+            if (result_type.has_value() && target_declared.has_value()) {
+                TypedNode result_value;
+                result_value.type = result_type;
+                result_value.span = stmt.span();
+                maybe_mark_box(result_value, *target_declared);
             }
         }
         // `obj.p OP= v` on a property reads through the getter (`ttype` above)
@@ -8207,7 +8218,7 @@ private:
     // own content-equality/dataclass-equality `operator==` families handle
     // them and are unaffected by this path.
     bool is_identity_comparable_ref(const ResolvedType& t) {
-        if ((t.category != TypeCategory::Reference && t.category != TypeCategory::Interface) || t.nullable) return false;
+        if (t.category == TypeCategory::Value || t.nullable) return false;
         if (t.id.name.empty()) return false;
         if (t.id.module.empty() && t.id.name == "object") return true;
         if (t.id.module == "builtins" && t.id.name == "str") return false;
@@ -9569,6 +9580,10 @@ private:
         } else if (a.id.module == b.id.module && a.id.name == b.id.name && a.id.args == b.id.args &&
                    a.is_type_param == b.is_type_param) {
             out = a;
+        } else if (std::optional<ResolvedType> pa = enum_implicit_primitive(a), pb = enum_implicit_primitive(b);
+                   pa.has_value() || pb.has_value()) {
+            // An IntEnum/StrEnum member next to anything else is the `int`/`str` it is (value-vs-reference.md §7).
+            out = join_types(pa.value_or(a), pb.value_or(b));
         } else if (std::optional<NativeNumericJoin> nj = native_numeric_join(a, nullptr, b, nullptr)) {
             out = nj->type;
         } else if (is_class_like_type(a) && is_class_like_type(b)) {
@@ -9841,7 +9856,9 @@ private:
         } else {
             as_seq = generic_base_instantiation(value.id, seq_id);
         }
-        if (!as_seq.has_value() || as_seq->args.size() != 1 || as_seq->args[0].is_type_param) return std::nullopt;
+        if (!as_seq.has_value() || as_seq->args.size() != 1 || contains_out_of_scope_type_param(as_seq->args[0])) {
+            return std::nullopt;
+        }
         return type_from_id(as_seq->args[0]);
     }
 
@@ -10845,6 +10862,7 @@ private:
             if (const AstNode* value = expr.child("value")) enum_class_positions_.insert(value);
             if (is_store) reject_value_type_self_store(expr);
             node.type = type_of_attribute(expr, node, is_store);
+            if (is_store) reject_unstorable_field(expr, node);
             if (!is_store) narrow_read(expr, node);
         } else if (k == "BinOp") {
             node.kind = TypedNodeKind::BinOp;
@@ -11202,7 +11220,8 @@ private:
             return;
         }
         if (self_type_stack_.empty() || !self_type_stack_.back().has_value() || function_stack_.empty() ||
-            function_stack_.back() == nullptr || function_stack_.back()->name == "__init__") {
+            function_stack_.back() == nullptr || function_stack_.back()->name == "__init__" ||
+            function_stack_.back()->name == "__post_init__") {
             return;
         }
         const ClassInterface* ci = find_class_interface(self_type_stack_.back()->id);
@@ -11213,6 +11232,53 @@ private:
                                       "' is a value, and its methods run on it read-only; return a new value "
                                       "instead (e.g. dataclasses.replace(self, ...))",
                                   target.span());
+    }
+
+    // Whether the value type `n` is stored where a field of it can be assigned: a variable, a field, an element of a
+    // `list` or `dict`. Anything else hands out a copy.
+    bool is_value_place(const TypedNode& n) {
+        if (n.kind == TypedNodeKind::Name) return true;
+        if (n.children.empty() || !n.children[0].type.has_value()) return false;
+        const ResolvedType& base = *n.children[0].type;
+        if (n.kind == TypedNodeKind::Attribute) {
+            const ClassInterface* ci = find_class_interface(base.id);
+            if (ci != nullptr && n.ast != nullptr &&
+                find_property_in_class_or_bases(*ci, n.ast->string_field("attr").value_or("")) != nullptr) {
+                return false;
+            }
+            return base.category != TypeCategory::Value || is_value_place(n.children[0]);
+        }
+        if (n.kind != TypedNodeKind::Subscript) return false;
+        if (base.is_native_cpp || is_native_cpp_module(base.id.module)) return true;
+        if (is_fixed_tuple_type(base)) return is_value_place(n.children[0]);
+        return (base.id.module.empty() || base.id.module == "builtins") && (base.id.name == "list" || base.id.name == "dict");
+    }
+
+    // `x.f = v` where nothing may assign `f`: a field of a frozen dataclass outside its own `__init__`
+    // (classes-inheritance.md §5), or of a value type's copy (value-vs-reference.md §2c).
+    void reject_unstorable_field(const AstNode& target, const TypedNode& typed) {
+        if (typed.children.empty() || !typed.children[0].type.has_value()) return;
+        const TypedNode& base = typed.children[0];
+        const ClassInterface* ci = find_class_interface(base.type->id);
+        if (ci == nullptr) return;
+        const std::string attr = target.string_field("attr").value_or("");
+        const auto [field, owner] = find_field_with_owner(*ci, attr);
+        if (field == nullptr) return;
+        const bool own_init = base.kind == TypedNodeKind::Name && !receiver_name_stack_.empty() && base.ast != nullptr &&
+                              get_id(*base.ast) == receiver_name_stack_.back() && !function_stack_.empty() &&
+                              function_stack_.back() != nullptr && function_stack_.back()->name == "__init__";
+        if (owner->dataclass.present && owner->dataclass.frozen && !own_init) {
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "cannot assign to field '" + attr + "': '" + owner->name +
+                                          "' is a frozen dataclass; build a changed copy with dataclasses.replace(...)",
+                                      target.span());
+        } else if (ci->is_value_type && !base.type->is_native_cpp && !is_value_place(base)) {
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "cannot assign to field '" + attr + "' of a copy: '" + ci->name +
+                                          "' is a @value_type, and this expression hands one out by value; assign it to a "
+                                          "variable first, or store a changed value back",
+                                      target.span());
+        }
     }
 
     std::optional<ResolvedType> type_of_constant(const AstNode& expr) {
@@ -12498,13 +12564,17 @@ private:
         // falls all the way down to the dunder-dispatch "no matching
         // operator overload" diagnostic below instead of being silently
         // accepted as if it were some other op.
-        if (is_numeric_primitive(*lt) && is_numeric_primitive(*rt) && opkind != "MatMult") {
+        // The bitwise operators have none on a `float` either.
+        const bool either_float = lt->id.name == "float" || rt->id.name == "float";
+        if (is_numeric_primitive(*lt) && is_numeric_primitive(*rt) && opkind != "MatMult" &&
+            !(either_float && is_bitwise_opkind(opkind))) {
             if (opkind == "Div") return make_primitive("float");
             if (opkind == "FloorDiv") {
                 return (lt->id.name != "float" && rt->id.name != "float") ? make_primitive("int")
                                                                             : make_primitive("float");
             }
-            bool either_float = lt->id.name == "float" || rt->id.name == "float";
+            const bool logic = opkind == "BitAnd" || opkind == "BitOr" || opkind == "BitXor";
+            if (logic && lt->id.name == "bool" && rt->id.name == "bool") return make_primitive("bool");
             // `int ** <negative int literal>` is a float in CPython (and to mypy); a runtime negative
             // exponent of an int-typed `**` raises instead (numeric.h's natpy_int_pow).
             if (opkind == "Pow" && !either_float && is_negative_int_literal(r_expr)) return make_primitive("float");
@@ -12561,8 +12631,13 @@ private:
         const bool arith = opkind == "Add" || opkind == "Sub" || opkind == "Mult" || opkind == "Div" ||
                            opkind == "FloorDiv" || opkind == "Mod" || opkind == "Pow" || is_bitwise_opkind(opkind);
         if (lt_native && rt_native) {
-            if (arith && is_native_scalar(*lt) && is_native_scalar(*rt)) return native_pair_result(opkind, *lt, *rt);
-            return *lt;
+            if (arith && is_native_scalar(*lt) && is_native_scalar(*rt)) {
+                if (!is_bitwise_opkind(opkind) || (!is_native_floating(*lt) && !is_native_floating(*rt))) {
+                    return native_pair_result(opkind, *lt, *rt);
+                }
+            } else {
+                return *lt;
+            }
         }
         if (arith && is_native_scalar(*lt) && is_numeric_primitive(*rt)) {
             if (std::optional<ResolvedType> r = native_mixed_result(opkind, *lt, *rt, r_expr, plan, 1)) return r;
@@ -12686,8 +12761,8 @@ private:
                 retarget_value_to_target(rn, without_none(*ln.type));
             }
         }
-        std::optional<ResolvedType> lt = ln.type;
-        std::optional<ResolvedType> rt = rn.type;
+        std::optional<ResolvedType> lt = arm_value_type(ln);
+        std::optional<ResolvedType> rt = arm_value_type(rn);
         node.children.push_back(std::move(ln));
         node.children.push_back(std::move(rn));
 
@@ -13098,6 +13173,23 @@ private:
             }
         }
 
+        static const std::map<std::string, std::string> kOrderings = {
+            {"Lt", "__lt__"}, {"LtE", "__le__"}, {"Gt", "__gt__"}, {"GtE", "__ge__"}};
+        if (auto ordering = kOrderings.find(opkind); ordering != kOrderings.end() && same_type_identity(*lt, *rt)) {
+            // Two values have no address to fall back to.
+            const ClassInterface* ci = lt->category == TypeCategory::Value ? find_class_interface(lt->id) : nullptr;
+            if (ci != nullptr && ci->is_value_type && ci->enum_kind == EnumKind::None && ci->emit_cpp.empty() &&
+                !type_orders_by(lt->id, ordering->second)) {
+                diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                          "'" + python_symbol_for_compare(opkind) + "' not supported between '" +
+                                              type_identity_display(*lt) + "' and '" + type_identity_display(*rt) +
+                                              "': the @value_type '" + ci->name + "' defines no '" + ordering->second +
+                                              "', nor the reflected one",
+                                          expr.span());
+                return;
+            }
+        }
+
         if (opkind == "Eq" || opkind == "NotEq") {
             // A @value_type with no `__eq__` has no equality: Python's default is identity, which a
             // copied value does not have (value-vs-reference.md §5).
@@ -13226,6 +13318,11 @@ private:
             if ((is_equality || !nullable) && !lt->is_none_marker && !rt->is_none_marker &&
                 is_identity_comparable_ref(l0) && is_identity_comparable_ref(r0)) {
                 std::optional<ResolvedType> common = common_comparable_type(l0, r0);
+                if (!common.has_value() && is_equality &&
+                    (l0.category == TypeCategory::Interface || r0.category == TypeCategory::Interface)) {
+                    // One object may implement both.
+                    common = make_reference("object");
+                }
                 if (!common.has_value()) {
                     diagnostics_.emplace_back(
                         Severity::Error, Stage::Check,
@@ -15642,7 +15739,12 @@ private:
                                                       : natpy::ir::CalleeRef::Kind::TrivialCtor;
                 ref.key = owner.id.module + "::" + owner.name;
                 ref.exact = true;
-                node.annotations.callee = std::move(ref);
+                // The facts of `owner` cover the `__post_init__` it has, not a subclass's.
+                const ClassLookup lookup = [this](const TypeId& id) { return find_class_interface(id); };
+                if (dataclass_owner == nullptr ||
+                    dataclass_post_init(*ci, lookup) == dataclass_post_init(owner, lookup)) {
+                    node.annotations.callee = std::move(ref);
+                }
             }
             // A bare, un-annotated generic constructor call (`Box(5)`, `list(some_set)`) is a
             // call to a constructor generic in the class's own type parameters -- mypy's
@@ -16221,7 +16323,8 @@ private:
             return result_type;
         }
         if (fname == "asdict") {
-            // asdict(x) -> dict[str, object] (dataclasses.md): shallow/
+            // asdict(x) -> dict[str, object], or `object | None` values when a
+            // field may be None (dataclasses.md): shallow/
             // non-recursive by explicit scoping decision -- a nested
             // dataclass field is boxed to `object` like any other field,
             // not recursed into the way CPython's own asdict() does.
@@ -16229,8 +16332,16 @@ private:
             // astuple() above.
             TypedNode arg = type_expr(*pos_ast[0]);
             bool ok = false;
+            TypeId value_id{"", "object", {}};
             if (arg.type.has_value()) {
-                if (const ClassInterface* ci = find_class_interface(arg.type->id)) ok = ci->dataclass.present;
+                if (const ClassInterface* ci = find_class_interface(arg.type->id); ci != nullptr && ci->dataclass.present) {
+                    ok = true;
+                    std::vector<ResolvedField> fields;
+                    std::vector<const ClassInterface*> visited;
+                    collect_dataclass_fields(*ci, fields, visited);
+                    value_id.nullable = std::any_of(fields.begin(), fields.end(),
+                                                    [](const ResolvedField& f) { return f.type.nullable; });
+                }
             }
             node.children.push_back(std::move(arg));
             if (!ok) {
@@ -16238,7 +16349,7 @@ private:
                                            "asdict() argument must be a @dataclass instance", expr.span());
             }
             ResolvedType result_type = make_container_reference("dict");
-            result_type.id.args = {TypeId{"builtins", "str", {}}, TypeId{"", "object", {}}};
+            result_type.id.args = {TypeId{"builtins", "str", {}}, value_id};
             return result_type;
         }
         if (fname == "array") {
@@ -16307,7 +16418,8 @@ private:
             TypedNode arg = type_expr(*pos_ast[0]);
             ResolvedType result_type = arg.type.value_or(make_reference("object"));
             std::string bad_type_name;
-            bool ok = arg.type.has_value() && deepcopy_supported(*arg.type, bad_type_name);
+            std::set<std::string> seen;
+            bool ok = arg.type.has_value() && deepcopy_supported(*arg.type, bad_type_name, seen);
             node.children.push_back(std::move(arg));
             if (!ok) {
                 diagnostics_.emplace_back(
@@ -16346,6 +16458,12 @@ private:
                 bool known = false;
                 for (const ResolvedField& f : fields) {
                     if (f.name == name) known = true;
+                    if (f.name == name && !f.init) {
+                        diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                                  "field '" + name + "' is declared with init=False, it cannot be "
+                                                  "specified with replace()",
+                                                  ka.span);
+                    }
                 }
                 if (ok && !known) {
                     diagnostics_.emplace_back(Severity::Error, Stage::Check,
@@ -16884,11 +17002,18 @@ private:
             // *instance*, so `self(...)` is a different (currently
             // unsupported) shape, `self.__call__(...)`, and must not take
             // this path.
-            if (!shadowed && !receiver_name_stack_.empty() && !receiver_name_stack_.back().empty() &&
-                fname == receiver_name_stack_.back() && receiver_is_classmethod_stack_.back() &&
+            if (is_receiver && !fname.empty() && receiver_is_classmethod_stack_.back() &&
                 !self_type_stack_.empty() && self_type_stack_.back().has_value()) {
-                return type_of_constructor_call_for_tid(self_type_stack_.back()->id, fname, expr, node, pos_ast,
-                                                         kw_args);
+                TypeId own = self_type_stack_.back()->id;
+                // In a generic class, `cls` is the class at its own type parameters.
+                if (const ClassInterface* own_ci = find_class_interface(own); own_ci != nullptr && own.args.empty()) {
+                    for (const ResolvedTypeParam& tp : own_ci->type_params) {
+                        TypeId param{"", tp.name, {}};
+                        param.is_type_param = true;
+                        own.args.push_back(param);
+                    }
+                }
+                return type_of_constructor_call_for_tid(own, fname, expr, node, pos_ast, kw_args);
             }
 
             // `typing.cast(T, o)` -- real Python's argument order (type
@@ -17123,8 +17248,8 @@ private:
                 // check time" precedent for other ill-formed static queries.
                 TypedNode arg = type_expr(*pos_ast[0]);
                 std::optional<bool> result;
-                if (arg.type.has_value()) {
-                    const ResolvedType& t = *arg.type;
+                if (const std::optional<ResolvedType> value = arm_value_type(arg); value.has_value()) {
+                    const ResolvedType& t = *value;
                     if (t.id.module.empty() && t.id.name == "Callable") {
                         result = true;
                     } else if (t.id.module.empty() && t.id.name == "object") {
@@ -18625,8 +18750,12 @@ private:
                     if (const ClassInterface* ci = find_class_interface(cid)) {
                         ChainMethodLookup found = find_method_with_chain_subst(*ci, cid, attr);
                         if (found.method != nullptr && (found.method->is_static || found.method->is_classmethod)) {
-                            // A `type[C]` value may hold a subclass of C.
-                            check_classmethod_cls_binding(*ci, *found.method, /*through_exact_class=*/false, expr);
+                            // A `type[C]` value may hold a subclass of C; `Box[int]` spelled out is that class.
+                            const AstNode* generic = base->kind() == "Subscript" ? base->child("value") : nullptr;
+                            const bool exact = generic != nullptr && generic->kind() == "Name" &&
+                                               !lookup_local(get_id(*generic)).has_value() &&
+                                               class_type_id_by_name(get_id(*generic)).has_value();
+                            check_classmethod_cls_binding(*ci, *found.method, exact, expr);
                             node.annotations.static_call_class = cid;
                             note_callee(node, *ci, found.method, /*static_dispatch=*/true);
                             ResolvedFunction sm =
@@ -20691,7 +20820,7 @@ private:
         push_scope();
         for (size_t i = 0; i < plan.arg_count; ++i) {
             plan.arg_names.push_back(prefix + std::to_string(i));
-            declare_local(plan.arg_names.back(), node.children[i].type);
+            declare_local(plan.arg_names.back(), arm_value_type(node.children[i]));
         }
         plan.pieces = lower_format_pieces(pieces, expr.span(), plan, node);
         pop_scope();

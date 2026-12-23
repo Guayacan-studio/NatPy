@@ -2067,6 +2067,7 @@ ClassInterface resolve_class(const ClassDecl& cls, const std::string& own_module
         rfield.has_default_factory = f.default_factory != nullptr;
         rfield.compare = f.compare;
         rfield.repr = f.repr;
+        rfield.init = f.init;
         rfield.hash = f.hash;
         // Unlike an ordinary function parameter (Param handling above,
         // functions-and-calls.md §6), a dataclass field default never uses
@@ -2300,7 +2301,7 @@ std::string canonical_interface_string(const ResolvedInterface& iface, const Mod
         out << ")\n";
         for (const ResolvedField& f : cls.fields) {
             out << "  field:" << f.name << ":" << canonical_type_ref(f.type) << ":default=" << f.has_default
-                << ":factory=" << f.has_default_factory << ":compare=" << f.compare << ":repr=" << f.repr
+                << ":factory=" << f.has_default_factory << ":compare=" << f.compare << ":repr=" << f.repr << ":init=" << f.init
                 << ":hash=" << (f.hash.has_value() ? (*f.hash ? "1" : "0") : "-") << ":cell=" << f.default_cell
                 << ":shared=" << f.default_shared << "\n";
         }
@@ -2472,6 +2473,23 @@ std::vector<ResolvedField> dataclass_fields(const ClassInterface& ci, const Clas
     return out;
 }
 
+const ResolvedFunction* dataclass_post_init(const ClassInterface& ci, const ClassLookup& find_class) {
+    const ClassInterface* cur = &ci;
+    for (int guard = 0; guard < 32 && cur != nullptr; ++guard) {
+        for (const ResolvedFunction& m : cur->methods) {
+            if (m.name == "__post_init__") return &m;
+        }
+        cur = cur->bases.empty() ? nullptr : find_class(cur->bases[0].id);
+    }
+    return nullptr;
+}
+
+bool dataclass_init_is_method(const ClassInterface& ci, const ClassLookup& find_class) {
+    if (dataclass_post_init(ci, find_class) != nullptr) return true;
+    const std::vector<ResolvedField> fields = dataclass_fields(ci, find_class);
+    return std::any_of(fields.begin(), fields.end(), [](const ResolvedField& f) { return !f.init; });
+}
+
 namespace {
 
 TypeId substitute_type_params(const TypeId& id, const std::vector<ResolvedTypeParam>& params,
@@ -2561,6 +2579,7 @@ std::optional<std::vector<ResolvedParam>> constructor_params(const ClassInterfac
         if (cur->dataclass.present && cur->dataclass.init) {
             std::vector<ResolvedParam> params;
             for (const ResolvedField& f : dataclass_fields(*cur, find_class)) {
+                if (!f.init) continue;
                 ResolvedParam p;
                 p.name = f.name;
                 p.type = f.type;

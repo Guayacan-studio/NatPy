@@ -339,17 +339,25 @@ bool has_own_method(const ClassInterface& ci, const std::string& name) {
     return false;
 }
 
-// value-vs-reference.md §2a: a `@value_type` class decorated
-// `@dataclass(init=False)` that declares its own `def __init__(self, ...)`
-// suppresses the mechanical field constructor and lowers that `__init__`
-// into the struct's C++ constructor instead. Returns the `__init__`
-// ResolvedFunction when this applies, else nullptr.
+// value-vs-reference.md §2a: a `@value_type` class that declares its own
+// `def __init__(self, ...)` has it as the struct's C++ constructor, in place of
+// the mechanical field one. Returns the `__init__` ResolvedFunction when this
+// applies, else nullptr.
 const ResolvedFunction* value_type_custom_init(const ClassInterface& ci) {
-    if (!ci.is_value_type || ci.dataclass.init) return nullptr;
+    if (!ci.is_value_type) return nullptr;
     for (const ResolvedFunction& m : ci.methods) {
         if (m.name == "__init__") return &m;
     }
     return nullptr;
+}
+
+bool constructs_through_init(const ClassInterface& ci, const AnnotationContext& ctx) {
+    return find_method_recursive(ci, "__init__", ctx) != nullptr || dataclass_init_is_method(ci, ctx);
+}
+
+std::string erased_enum_helper(const ClassInterface& eci, const char* what, const std::string& current_module) {
+    const std::string name = cpp_safe_identifier(eci.name) + "__natpy_" + what;
+    return eci.id.module.empty() || eci.id.module == current_module ? name : module_namespace(eci.id.module) + "::" + name;
 }
 
 namespace {
@@ -962,7 +970,7 @@ std::optional<std::string> render_resolved_default_call(const AstNode& func, con
     // Two-phase construction (classes-inheritance.md §4a) -- a class whose
     // only constructor is a synthesized dataclass field constructor has no
     // `__init__` to run and stays a one-step `natpy_make_ref`.
-    if (ctx != nullptr && find_method_recursive(*cls, "__init__", *ctx) != nullptr) {
+    if (ctx != nullptr && constructs_through_init(*cls, *ctx)) {
         return "NatPy::rt::natpy_make_init<" + name + ">(" + *args + ")";
     }
     return "NatPy::rt::natpy_make_ref<" + name + ">(" + *args + ")";
@@ -1197,7 +1205,7 @@ std::string render_default_value_expr(const ResolvedParam& p, const std::string&
     // is always the reference-type constructor call.
     if (p.passing == ParamPassing::Ref || p.passing == ParamPassing::NullableRef) {
       const ClassInterface* pci = ctx != nullptr ? find_class_interface(p.type.id, *ctx) : nullptr;
-      std::string factory = (pci != nullptr && find_method_recursive(*pci, "__init__", *ctx) != nullptr)
+      std::string factory = (pci != nullptr && constructs_through_init(*pci, *ctx))
                                 ? "NatPy::rt::natpy_make_init<"
                                 : "NatPy::rt::natpy_make_ref<";
       return factory + bare_reference_inner_type(p.type, current_module, ctx) + ">(" + args + ")";
@@ -1791,6 +1799,7 @@ std::vector<ResolvedParam> dataclass_ctor_params(const std::vector<ResolvedField
     std::vector<ResolvedParam> params;
     params.reserve(fields.size());
     for (const ResolvedField& f : fields) {
+        if (!f.init) continue;
         ResolvedParam p;
         p.name = f.name;
         p.type = f.type;
@@ -1803,6 +1812,21 @@ std::vector<ResolvedParam> dataclass_ctor_params(const std::vector<ResolvedField
         params.push_back(std::move(p));
     }
     return params;
+}
+
+// The body of a synthesized `__init__` that runs on the built object: what each field starts as -- its parameter, or
+// an `init=False` field's default; one without a default is `__post_init__`'s to assign -- then `__post_init__`.
+void emit_dataclass_init_stores(std::ostringstream& out, const std::vector<ResolvedField>& fields,
+                                const ClassInterface& ci, const AnnotationContext& ctx) {
+    for (const ResolvedField& f : fields) {
+        if (!f.init && !f.has_default) continue;
+        const std::string name = cpp_safe_identifier(f.name);
+        out << "        this->" << name << " = "
+            << (f.init ? name : ci.name + "::" + dataclass_default_helper_name(f.name) + "()") << ";\n";
+    }
+    if (natpy::sema::dataclass_post_init(ci, [&](const TypeId& id) { return find_class_interface(id, ctx); }) != nullptr) {
+        out << "        this->__post_init__();\n";
+    }
 }
 
 bool is_literal_default(const AstNode* d) {
@@ -2412,13 +2436,19 @@ void emit_value_friend_operator(std::ostringstream& out, const ClassInterface& c
 }  // namespace
 
 // The body of a `@dataclass`'s synthesized `__repr__` over the `repr=True` fields, in field order.
-std::string dataclass_repr_call(const std::vector<ResolvedField>& fields) {
+std::string dataclass_repr_call(const std::vector<ResolvedField>& fields, const AnnotationContext& ctx) {
     std::string names;
     std::string values;
     for (const ResolvedField& f : fields) {
         if (!f.repr) continue;
         names += (names.empty() ? "\"" : ", \"") + f.name + "\"";
-        values += ", this->" + cpp_safe_identifier(f.name);
+        const std::string value = "this->" + cpp_safe_identifier(f.name);
+        const ClassInterface* eci = find_class_interface(f.type.id, ctx);
+        if (eci != nullptr && natpy::sema::is_erased_enum_kind(eci->enum_kind)) {
+            values += ", NatPy::rt::NatpyEnumMember(" + value + ", " + erased_enum_helper(*eci, "repr", ctx.own_interface->dotted_name) + "_of)";
+        } else {
+            values += ", " + value;
+        }
     }
     return "NatPy::rt::natpy_dataclass_repr(this, {" + names + "}" + values + ")";
 }
@@ -2489,7 +2519,7 @@ void emit_value_struct(std::ostringstream& out, const ClassInterface& ci, const 
     //   1. Default: mechanical, over the field list (base @value_type fields
     //      first, then own), defined inline here -- S6a never sees typed
     //      bodies, but a field-copy ctor needs none.
-    //   2. `@dataclass(init=False)` + a user `def __init__(self, ...)`: that
+    //   2. A user `def __init__(self, ...)`: that
     //      `__init__` becomes the struct's C++ constructor -- an arbitrary
     //      CPython-shaped signature with native C++ defaults. The mechanical
     //      field ctor is suppressed entirely (there is exactly one ctor).
@@ -2516,6 +2546,18 @@ void emit_value_struct(std::ostringstream& out, const ClassInterface& ci, const 
                 << render_params(custom_init->params, current_module, /*with_defaults=*/true, &ctx, kw_struct_type)
                 << ")" << (emits_noexcept(*custom_init) ? " noexcept" : "") << ";\n";
         }
+    } else if (value_base != nullptr && !ci.dataclass.present &&
+               find_method_recursive(ci, "__init__", ctx) != nullptr) {
+        out << "\n    using " << base_class_cpp_name(*value_base, current_module, ctx) << "::"
+            << find_class_interface(value_base->id, ctx)->name << ";\n";
+    } else if (dataclass_init_is_method(ci, ctx) ||
+               (value_base != nullptr && find_method_recursive(ci, "__init__", ctx) != nullptr)) {
+        // Each field on its own: the base's constructor would run its `__post_init__`, or its own `__init__`, too early.
+        out << "\n    " << ci.name << "("
+            << render_params(dataclass_ctor_params(all_fields, ci.id), current_module, /*with_defaults=*/true, &ctx)
+            << ") : " << ci.name << "(NatPy::rt::LateInit{}) {\n";
+        emit_dataclass_init_stores(out, all_fields, ci, ctx);
+        out << "    }\n";
     } else {
         out << "\n    " << ci.name << "("
             << render_params(dataclass_ctor_params(all_fields, ci.id), current_module, /*with_defaults=*/true, &ctx)
@@ -2643,7 +2685,8 @@ void emit_value_struct(std::ostringstream& out, const ClassInterface& ci, const 
                                                                   : ctx.export_api;
         out << "    " << api << (is_static_like ? "static " : "") << render_return_type(m, current_module, &ctx) << " " << cpp_name
             << "(" << render_params(m.params, current_module, /*with_defaults=*/true, &ctx, kw_struct_type) << ")";
-        if (!is_static_like) out << " const";
+        // `__post_init__` runs as part of the constructor, and assigns fields as it does.
+        if (!is_static_like && m.name != "__post_init__") out << " const";
         if (emits_noexcept(m)) out << " noexcept";
         out << ";\n";
         // Reflected arithmetic (operators-dunders.md §3): beyond the ordinary
@@ -2745,8 +2788,36 @@ void emit_value_struct(std::ostringstream& out, const ClassInterface& ci, const 
         }
     }
 
+    const auto is_own_type = [&](const TypeId& id) { return id.module == ci.id.module && id.name == ci.id.name; };
+    const auto is_object = [](const TypeId& id) { return id.module.empty() && id.name == "object"; };
+    // A comparison declared on `other: object` boxes a value of the class itself, wherever two of them are compared: an
+    // expression, a container's search, a dict key.
+    for (const ResolvedFunction& m : ci.methods) {
+        const std::string name = cpp_method_name(m.name, /*is_value_type=*/true);
+        static const std::set<std::string> kComparisons = {"__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__"};
+        if (kComparisons.count(m.name) == 0 || m.params.empty() || !is_object(m.params[0].type.id)) continue;
+        out << "    bool " << name << "(const " << ci.name << "& other) const { return this->" << name << "("
+            << cpp_storage_type(m.params[0].type, current_module, &ctx) << "(NatPy::rt::natpy_box(other))); }\n";
+    }
+
+    // `a > b` through `__lt__` alone is `b < a`, the reflected operator (operators-dunders.md §8).
+    for (const auto& [dunder, op, reflected, own] :
+         {std::tuple<const char*, const char*, const char*, const char*>{"__lt__", "<", "__gt__", ">"},
+          {"__le__", "<=", "__ge__", ">="},
+          {"__gt__", ">", "__lt__", "<"},
+          {"__ge__", ">=", "__le__", "<="}}) {
+        const ResolvedFunction* m = nullptr;
+        for (const ResolvedFunction& candidate : ci.methods) {
+            if (candidate.name == reflected) m = &candidate;
+        }
+        if (m == nullptr || find_method_recursive(ci, dunder, ctx) != nullptr || m->params.empty()) continue;
+        if (!is_own_type(m->params[0].type.id) && !is_object(m->params[0].type.id)) continue;
+        out << "    bool operator" << op << "(const " << ci.name << "& other) const { return other " << own
+            << " *this; }\n";
+    }
+
     if (ci.dataclass.present && ci.dataclass.repr && !has_own_method(ci, "__repr__")) {
-        out << "    NatPy::rt::Ref<NatPy::builtins::str> __repr__() { return " << dataclass_repr_call(all_fields)
+        out << "    NatPy::rt::Ref<NatPy::builtins::str> __repr__() { return " << dataclass_repr_call(all_fields, ctx)
             << "; }\n";
     }
 
@@ -3450,7 +3521,7 @@ void emit_ref_dataclass_dunders(std::ostringstream& out, const ClassInterface& c
     if (ci.dataclass.repr && !has_own_method(ci, "__repr__")) {
         out << "    virtual NatPy::rt::Ref<NatPy::builtins::str> __repr__()"
             << (ancestor_has_dunder(ci, "__repr__", ctx) ? " override" : "") << " { return "
-            << dataclass_repr_call(collect_value_type_fields(ci, ctx)) << "; }\n";
+            << dataclass_repr_call(collect_value_type_fields(ci, ctx), ctx) << "; }\n";
     }
     if (ci.dataclass.eq && !has_own_method(ci, "__eq__")) {
         out << "    virtual bool operator==(" << dataclass_dunder_param_type(ci, "__eq__", ctx) << " other)"
@@ -3610,7 +3681,7 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
     bool has_zero_arg_dataclass_ctor = false;
     if (!ci.is_value_type && own_init == nullptr) {
         const ClassInterface* ctor_owner = ci.dataclass.present ? &ci : inherited_dataclass_ctor_owner(ci, ctx);
-        if (ctor_owner != nullptr) {
+        if (ctor_owner != nullptr && !dataclass_init_is_method(ci, ctx)) {
             has_zero_arg_dataclass_ctor = true;
             for (const ResolvedParam& q : dataclass_ctor_params(value_ctor_fields(*ctor_owner, ctx), ci.id)) {
                 if (!q.has_default) has_zero_arg_dataclass_ctor = false;
@@ -3702,29 +3773,35 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
         // go to their constructors, the class's own fields are initialized
         // here.
         std::vector<ResolvedField> all_fields = value_ctor_fields(ci, ctx);
-        out << "    " << ci.name << "("
-            << render_params(dataclass_ctor_params(all_fields, ci.id), current_module, /*with_defaults=*/true, &ctx)
-            << ")";
-        std::vector<std::string> init_parts = dataclass_ancestor_inits(ci, ctx);
-        const bool base_takes_fields = !init_parts.empty();
-        std::string restarted;
-        for (const ResolvedField& f : ci.fields) {
-            std::string fn = cpp_safe_identifier(f.name);
-            if (!base_holds_field(ci, f.name, ctx)) {
-                init_parts.push_back(fn + "(" + fn + ")");
-            } else if (!base_takes_fields) {
-                restarted += "this->" + fn + " = " + fn + "; ";
+        const bool only_method = dataclass_init_is_method(ci, ctx);
+        if (!only_method) {
+            out << "    " << ci.name << "("
+                << render_params(dataclass_ctor_params(all_fields, ci.id), current_module, /*with_defaults=*/true, &ctx)
+                << ")";
+            std::vector<std::string> init_parts = dataclass_ancestor_inits(ci, ctx);
+            const bool base_takes_fields = !init_parts.empty();
+            std::string restarted;
+            for (const ResolvedField& f : ci.fields) {
+                std::string fn = cpp_safe_identifier(f.name);
+                if (!base_holds_field(ci, f.name, ctx)) {
+                    init_parts.push_back(fn + "(" + fn + ")");
+                } else if (!base_takes_fields) {
+                    restarted += "this->" + fn + " = " + fn + "; ";
+                }
             }
+            for (size_t i = 0; i < init_parts.size(); ++i) out << (i == 0 ? " : " : ", ") << init_parts[i];
+            out << (restarted.empty() ? " {}\n" : " { " + restarted + "}\n");
         }
-        for (size_t i = 0; i < init_parts.size(); ++i) out << (i == 0 ? " : " : ", ") << init_parts[i];
-        out << (restarted.empty() ? " {}\n" : " { " + restarted + "}\n");
         // The same field signature as a plain `__init__` method, so a subclass's `super().__init__(...)` has a
         // member to call; it initializes the ancestors' fields through the direct base's own `__init__`.
         out << "    void __init__("
             << render_params(dataclass_ctor_params(all_fields, ci.id), current_module, /*with_defaults=*/true, &ctx)
             << ") {\n";
         const ClassInterface* direct_base = ci.bases.empty() ? nullptr : find_class_interface(ci.bases[0].id, ctx);
-        if (direct_base != nullptr && !direct_base->is_interface &&
+        if (only_method) {
+            // Every field here, the ancestors' too: their own `__init__` would call `__post_init__` as well.
+            emit_dataclass_init_stores(out, all_fields, ci, ctx);
+        } else if (direct_base != nullptr && !direct_base->is_interface &&
             ((direct_base->dataclass.present && direct_base->dataclass.init &&
               !has_own_method(*direct_base, "__init__")) ||
              inherited_dataclass_ctor_owner(*direct_base, ctx) != nullptr)) {
@@ -3736,12 +3813,13 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
                 << ");\n";
         }
         for (const ResolvedField& f : ci.fields) {
+            if (only_method) break;
             std::string fn = cpp_safe_identifier(f.name);
             out << "        this->" << fn << " = " << fn << ";\n";
         }
         out << "    }\n";
     } else if (const ClassInterface* dataclass_owner = inherited_dataclass_ctor_owner(ci, ctx);
-               !ci.is_value_type && !is_generic && dataclass_owner != nullptr) {
+               !ci.is_value_type && !is_generic && dataclass_owner != nullptr && !dataclass_init_is_method(ci, ctx)) {
         // No own `__init__`, and the nearest ancestor that constructs this
         // class is a dataclass: it inherits that dataclass's synthesized
         // `__init__`, so construct every dataclass ancestor from the same

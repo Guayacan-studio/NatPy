@@ -435,6 +435,14 @@ class Counter:
 - It needs a value, a type (`ClassVar[T]`, not a bare `ClassVar`), and neither
   may mention a type parameter (one value serves every parametrization).
 
+## 4d. Other names of a method
+
+`__rmul__ = __mul__` or `length = size` in a class body, the right side a method defined above it in the same body,
+gives the method a second name: it is lowered to a second `def` with the same signature and body
+(`frontend/desugar_method_alias.cpp`), so, as in CPython, a subclass that overrides `size` leaves `length` as it was. A
+property is aliased with the accessors it has so far. Any other unannotated assignment in the body of a class that is
+not an Enum is a compile error, except a dunder bound to a plain value (`__slots__ = ("x",)`).
+
 ## 5. `@dataclass`, `@classmethod`, `@staticmethod`
 
 - A plain `class` or `@dataclass` is a **reference type** (inherits
@@ -478,7 +486,7 @@ Compile rules:
   field. `init=False` is supported **on a `@value_type` class**: it
   suppresses that mechanical field constructor so the class can supply its
   own CPython-shaped `def __init__(self, ...)`, which is lowered as the C++
-  struct's constructor (see
+  struct's constructor, as it is without `init=False` (see
   [value-vs-reference.md §2a](value-vs-reference.md)). `init=False` on a
   `@value_type` with no `__init__` is a compile error. On a non-`@value_type`
   dataclass `init=False` is a no-op (a reference `@dataclass` already honors
@@ -563,7 +571,8 @@ class Point {
 };
 ```
 
-It is a compile-time error to modify a frozen dataclass's attribute.
+It is a compile-time error to modify a frozen dataclass's attribute, outside an `__init__` it writes itself (which
+CPython rejects at run time).
 
 ### 5a-i. `Final` fields (`x: Final[int]`)
 

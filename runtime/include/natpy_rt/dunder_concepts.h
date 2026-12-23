@@ -109,14 +109,9 @@ concept NatpyHasDunderEq = requires(T& t, const Ref<T>& other) {
 
 // A user-authored `__lt__`/`__le__`/`__gt__`/`__ge__(self, other) -> bool`
 // each lowers to its own member `operator<`/`operator<=`/`operator>`/
-// `operator>=`, independently of one another -- following the same
-// convention as `__eq__` above, and deliberately *not* deriving the other
-// three from `__lt__` alone (unlike `functools.total_ordering`): CPython
-// itself keeps these four independent (defining only `__lt__` still leaves
-// `<=`/`>`/`>=` raising `TypeError`), and NatPy's fixtures are differential-
-// tested against a real CPython oracle, so diverging here would desync
-// from it. Detected via an explicit `t.operator OP (other)` call so only a
-// member `T` itself declares is matched.
+// `operator>=`. None is derived from another, as in CPython; the operators below
+// ask the right operand for the reflected one. Detected via an explicit
+// `t.operator OP (other)` call so only a member `T` itself declares is matched.
 template <typename T>
 concept NatpyHasDunderLt = requires(T& t, const Ref<T>& other) {
     { t.operator<(other) } -> std::convertible_to<bool>;
@@ -150,7 +145,8 @@ concept NatpyHashableValue = NatpyHasDunderHash<T> && requires(const T& a, const
 
 // The generic `Ref<T> == Ref<T>` / `!=` / `<` / `<=` / `>` / `>=` family:
 // each dispatches to `T`'s own matching dunder (see the concepts above)
-// when `T` declares one, otherwise falls back to pointer-identity/address
+// when `T` declares one, an ordering then to the right operand's reflected one
+// (`a > b` is `b.__lt__(a)`), and otherwise falls back to pointer-identity/address
 // comparison (a NatPy-specific default -- CPython's own `object.__lt__`
 // etc. raise `TypeError` instead -- but the same fallback PythonLess
 // already uses for sorting an unordered reference type, see collections.h,
@@ -190,6 +186,8 @@ template <typename T>
 bool operator<(const Ref<T>& lhs, const Ref<T>& rhs) {
     if constexpr (NatpyHasDunderLt<T>) {
         return lhs->operator<(rhs);
+    } else if constexpr (NatpyHasDunderGt<T>) {
+        return rhs->operator>(lhs);
     } else {
         return lhs.operator->() < rhs.operator->();
     }
@@ -198,6 +196,8 @@ template <typename T>
 bool operator<=(const Ref<T>& lhs, const Ref<T>& rhs) {
     if constexpr (NatpyHasDunderLe<T>) {
         return lhs->operator<=(rhs);
+    } else if constexpr (NatpyHasDunderGe<T>) {
+        return rhs->operator>=(lhs);
     } else {
         return lhs.operator->() <= rhs.operator->();
     }
@@ -206,6 +206,8 @@ template <typename T>
 bool operator>(const Ref<T>& lhs, const Ref<T>& rhs) {
     if constexpr (NatpyHasDunderGt<T>) {
         return lhs->operator>(rhs);
+    } else if constexpr (NatpyHasDunderLt<T>) {
+        return rhs->operator<(lhs);
     } else {
         return lhs.operator->() > rhs.operator->();
     }
@@ -214,6 +216,8 @@ template <typename T>
 bool operator>=(const Ref<T>& lhs, const Ref<T>& rhs) {
     if constexpr (NatpyHasDunderGe<T>) {
         return lhs->operator>=(rhs);
+    } else if constexpr (NatpyHasDunderLe<T>) {
+        return rhs->operator<=(lhs);
     } else {
         return lhs.operator->() >= rhs.operator->();
     }
@@ -319,6 +323,11 @@ bool natpy_truthy(const T& v) {
     } else {
         return true;
     }
+}
+template <typename F>
+    requires std::is_function_v<F>
+constexpr bool natpy_truthy(F*) {
+    return true;
 }
 // A callable reached through a type parameter: always truthy unless empty (None).
 template <typename R, typename... Args>

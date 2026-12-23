@@ -19,7 +19,7 @@ This is a lookup index, not a normative spec — the documents under
 | `object` | `object` | reference | Root of every reference type; intrusive refcount. |
 | `class C` / `@dataclass` | `class C : public object` via `Ref<C>` | reference | Intrusive refcount; inherits `object`. |
 | `def __init__(self, ...)` | `void __init__(...)` — a plain non-virtual method, plus a compiler-generated trivial `C()` | reference | Not the C++ constructor: the trivial one only builds storage. See [01-type-system/classes-inheritance.md §4a](../01-type-system/classes-inheritance.md). |
-| `C(args)` | `NatPy::rt::natpy_make_init<C>(args)` | reference | Allocate empty, then run `__init__`, as one expression. A `@dataclass` with no hand-written `__init__` stays `natpy_make_ref<C>(args)`. |
+| `C(args)` | `NatPy::rt::natpy_make_init<C>(args)` | reference | Allocate empty, then run `__init__`, as one expression. A `@dataclass` with no hand-written `__init__` stays `natpy_make_ref<C>(args)`, unless it has a `__post_init__` or an `init=False` field (dataclasses.md §6a). |
 | `super().__init__(args)` | `Base::__init__(args)`, emitted in place | reference | Any position: inside a branch, inside a loop, more than once. A root class's reaches `object.__init__` and is dropped. |
 | value type `T` boxed to `object` | `Ref<Boxed<T>>` (decays to `Ref<object>`) | reference | Boxing wrapper; see value-vs-reference.md §6. |
 | `class C \| None` | `NullableRef<C>` | reference | — |
@@ -99,7 +99,7 @@ Arithmetic on native scalars ([primitives.md §2.1](../01-type-system/primitives
 | `cython.offsetof(T, "f")` | `[]() { using A = T; return static_cast<size_t>(offsetof(A, f)); }()` | `T` a concrete standard-layout `@value_type`; `f` a literal field name |
 | `int(n)` / `float(n)`, `n` a `cython.*` scalar | `natpy_int_from_native(n)` / `static_cast<double>(n)` | explicit conversion; `OverflowError` past `int64` |
 | `xs.buffer_info()`, `xs: list[T]` | `(natpy_list_buffer_address(_storage), len)` | contiguous elements; `list[bool]` raises `TypeError` |
-| `dataclasses.replace(x, f=v)` | `C(x.a, v, ...)`, or an IIFE binding `x` once and each override in source order | `natpy_make_ref<C>(...)` for a reference dataclass |
+| `dataclasses.replace(x, f=v)` | `C(x.a, v, ...)`, or an IIFE binding `x` once and each override in source order | `natpy_make_ref<C>(...)` (`natpy_make_init<C>(...)` with a `__post_init__`) for a reference dataclass |
 
 ## 2. Argument passing strategy
 
@@ -448,7 +448,7 @@ or `typeid`, and it compiles with `-fno-rtti` / `/GR-`.
 | Python | C++ |
 |---|---|
 | `isinstance(x, C)`, `isinstance(x, Iterable[int])` | `NatPy::rt::natpy_isa<C>(x.operator->())` (`this` for `self`, `&(e)` for a caught `e`) |
-| `isinstance(o, int)` / `float` / `bool` / a `@value_type` `V` | `natpy_isa<NatPy::rt::Boxed<int64_t>>(...)` / `Boxed<double>` / `Boxed<bool>` / `Boxed<V>` |
+| `isinstance(o, int)` / `float` / `bool` / a `@value_type` `V` | `natpy_is_int(...)` (a `bool` too) / `Boxed<double>` / `Boxed<bool>` / `Boxed<V>` |
 | `isinstance(o, (A, B))` | `(natpy_isa<A>(p) \|\| natpy_isa<B>(p))` |
 | `isinstance(x, t)`, `t: type` / `type[T]` | `NatPy::rt::natpy_isinstance_type(t.operator->(), p)`; a value operand `natpy_isinstance_type_value<V>(t.operator->())` |
 | `issubclass(A, B)`, both bare class names | `true` / `false`, folded (`class_derives_from`) |

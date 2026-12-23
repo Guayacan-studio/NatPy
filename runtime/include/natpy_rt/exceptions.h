@@ -375,12 +375,23 @@ constexpr const char* natpy_value_type_name() noexcept {
     }
 }
 
+// `isinstance(o, int)`: a `bool` is an `int` (runtime-type-info.md §6).
+template <typename U>
+inline bool natpy_is_int(U* p) noexcept {
+    return natpy_isa<Boxed<int64_t>>(p) || natpy_isa<Boxed<bool>>(p);
+}
+
 // Unbox: unwraps a Ref<object> back to T -- an exact NTI test of the box's class, which is the boxed value's
-// Python type (runtime-type-info.md §5); throws ValueError on a mismatch. Defined here (not in object.h) because it
-// needs ValueError.
+// Python type (runtime-type-info.md §5), with a boxed `bool` read as the `int` it is; throws ValueError on a
+// mismatch. Defined here (not in object.h) because it needs ValueError.
 template <typename T>
 T natpy_unbox(const Ref<object>& o) {
     auto* boxed = natpy_try_cast<Boxed<T>>(o.operator->());
+    if constexpr (std::is_same_v<T, int64_t>) {
+        if (boxed == nullptr) {
+            if (auto* truth = natpy_try_cast<Boxed<bool>>(o.operator->())) return truth->value ? 1 : 0;
+        }
+    }
     if (boxed == nullptr) natpy_throw_value_error(std::string("cast: object is not a ") + natpy_value_type_name<T>());
     return boxed->value;
 }
@@ -536,6 +547,8 @@ bool natpy_object_holds(const NullableRef<object>& v) {
             if (natpy_isa<Boxed<T>>(p)) return true;
             detail::NatpyTupleHolds<T> holds;
             return p != nullptr && p->natpy_tuple_visit(holds) && holds.ok && holds.size == std::tuple_size_v<T>;
+        } else if constexpr (std::is_same_v<T, int64_t>) {
+            return natpy_is_int(p);
         } else {
             return natpy_isa<Boxed<T>>(p);
         }

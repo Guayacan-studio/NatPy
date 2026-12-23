@@ -33,7 +33,9 @@ else the nearest dataclass's synthesized constructor over that field list.
 each field is recursively deep-copied and the instance rebuilt via the
 identical field-order walk `asdict`/`astuple`/`replace` use below, following
 the same leaf-compiler-intrinsic shape (`checker.cpp`'s `deepcopy_supported`,
-`emit_source.cpp`'s `emit_deepcopy_value`).
+`emit_source.cpp`'s `emit_deepcopy_value`). A dataclass that holds itself
+(`kids: list[Node]`) is copied by a lambda that calls itself. There is no memo:
+an object reached twice is copied twice, and a cycle never ends.
 
 All four functions below (and `is_dataclass`, `copy.deepcopy`) are **leaf
 compiler intrinsics** — recognized by *import identity* in `checker.cpp`'s
@@ -106,7 +108,8 @@ form calls `astuple` on the nested field itself.
 which recurses into nested dataclass/list/dict/tuple field values and
 deep-copies everything. NatPy's `asdict(x)` boxes each field directly to
 `object` (`wrap_box`, the same helper every implicit value-into-`object`
-conversion already uses) and inserts it under its own field name — a
+conversion already uses) and inserts it under its own field name (the values are `object | None` when a
+field is nullable) — a
 nested dataclass field is boxed as an opaque `object`, not walked into.
 This is an explicit, accepted scoping decision (not an oversight): a
 recursive version would need to know, per field, whether its *static*
@@ -178,9 +181,10 @@ ordinary default.
   (classes-inheritance.md §5a).
 - `hash=` -- whether the field takes part in `__hash__`; unset follows
   `compare`, as in CPython.
-- `repr=` -- accepted; NatPy synthesizes no dataclass `__repr__`.
+- `repr=` -- whether the field shows in the synthesized `__repr__`.
+- `init=` -- `False` makes the field no constructor parameter (§6a).
 
-Every other option (`init=`, `kw_only=`, `metadata=`) and positional
+Every other option (`kw_only=`, `metadata=`) and positional
 arguments are compile errors, as is `default` together with
 `default_factory`, and `field(...)` on a class that is not a `@dataclass`
 (validate.cpp's `validate_dataclasses`).
@@ -211,6 +215,25 @@ A subclass that declares no `__init__` of its own -- dataclass or not --
 inherits its nearest dataclass ancestor's synthesized constructor, whose
 parameters are that ancestor's full field list; a dataclass's own
 synthesized constructor shadows any inherited `__init__`.
+
+## 6a. `__post_init__` and `field(init=False)`
+
+The synthesized `__init__` ends with `self.__post_init__()` when the class or an ancestor declares one, after every
+field is set, defaults included. It runs once per construction, on the object's own class: a subclass's override is
+what a base's `__init__` calls, and `super().__post_init__()` is an ordinary call. A hand-written `__init__` does not
+call it, nor does `copy.deepcopy`; `replace()` does, since it constructs.
+
+An `init=False` field is no parameter of the constructor and no keyword of `replace()`. It starts from its default, or
+from nothing: then `__post_init__` must assign it on every path before reading it (`analysis/definite_init.cpp`, S5.4,
+the rule `__init__` follows). A `__post_init__` that calls `super().__post_init__()` leaves the inherited fields to it.
+
+A dataclass with either (`interface.h`'s `dataclass_init_is_method`) has no C++ field constructor. A reference one is
+built empty and its `void __init__(...)` run on the object (`natpy_make_init`, classes-inheritance.md §4a), so
+`__post_init__` may store `self` elsewhere or raise like any method; a `@value_type` one stores its fields in the
+struct's constructor, over the empty state, and calls it there. Other dataclasses are unaffected.
+
+`__post_init__` takes no parameters: `InitVar` is not supported. In a frozen dataclass it may check its fields but not
+assign them, as in CPython, where only `object.__setattr__` could.
 
 ## See also
 

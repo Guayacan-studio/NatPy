@@ -101,7 +101,9 @@ template <class U>
 bool natpy_isinstance_type(const type* t, U* p) noexcept {
     if (t == nullptr || t->natpy_described == nullptr || p == nullptr) return false;
     object* o = const_cast<object*>(static_cast<const object*>(p));
-    return natpy_try_cast_dynamic(o, t->natpy_described) != nullptr;
+    if (natpy_try_cast_dynamic(o, t->natpy_described) != nullptr) return true;
+    // A boxed `bool` is an `int`; the boxes themselves are unrelated classes.
+    return t->natpy_described->id == natpy_type_id_v<int64_t> && natpy_exact_type_info(o)->id == natpy_type_id_v<bool>;
 }
 
 // The same for an unboxed value of value type `V`: `t` is `object`, `V` itself, a value base of `V` (whose descriptor
