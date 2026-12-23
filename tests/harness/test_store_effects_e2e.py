@@ -2,7 +2,7 @@
 """Store-effects analysis (S5.8, docs/04-compiler-internals/store-effects.md) codegen regression test.
 
 Emits a small two-module project with `-c` and asserts, in both directions, which field and module-variable reads
-the emitted C++ holds through `NatPy::rt::natpy_copy(...)`:
+the emitted C++ holds through `rt::natpy_copy(...)`:
 
   - a receiver, borrowed argument or operand whose expression may store into its chain (an argument that replaces
     the field, a method that replaces the field it was called through, a module variable an argument rebinds, a call
@@ -300,15 +300,15 @@ def main() -> int:
     def pinned(text: str, recv: str, method: str) -> bool:
         # The receiver is pinned by a copy: inline (`natpy_copy(recv)->m(...)`) or, when the call's operands are
         # evaluated in Python's order first (control-flow.md §5, "Evaluation order"), as the first hoisted operand.
-        return (re.search(r"NatPy::rt::natpy_copy\(" + recv + r"\)->" + method + r"\(", text) is not None or
-                re.search(r"auto (__v\d+) = NatPy::rt::natpy_copy\(" + recv + r"\);.*\1->" + method +
+        return (re.search(r"rt::natpy_copy\(" + recv + r"\)->" + method + r"\(", text) is not None or
+                re.search(r"auto (__v\d+) = rt::natpy_copy\(" + recv + r"\);.*\1->" + method +
                           r"\(", text, re.DOTALL) is not None)
 
     hot = body("hot")
     want("natpy_copy" not in hot, f"the hot shapes must stay raw, got:\n{hot}")
     # The evaluation-order hoist (control-flow.md §5) follows the analysis: pinned, the local owns a copy made once;
     # not pinned, it borrows the pointer the inline form uses and retains nothing.
-    want(re.search(r"auto (__v\d+) = NatPy::rt::natpy_copy\(this->hero\);\s+(?:return )?\1->advance\(this->swap_dt\(\)\);",
+    want(re.search(r"auto (__v\d+) = rt::natpy_copy\(this->hero\);\s+(?:return )?\1->advance\(this->swap_dt\(\)\);",
                    body("pin_arg_rebinds")) is not None,
          "a pinned hoisted receiver must be `auto x = natpy_copy(...)`: one retain")
     hu = body("hoist_unpinned")
@@ -322,7 +322,7 @@ def main() -> int:
 
     want(pinned(body("pin_arg_rebinds"), r"this->hero", "advance"),
          "an argument that replaces the receiver's field must pin it")
-    want("NatPy::rt::natpy_copy(this->hero)->replace_in(" in body("pin_callee_rebinds"),
+    want("rt::natpy_copy(this->hero)->replace_in(" in body("pin_callee_rebinds"),
          "a method that replaces the field it is called through must pin it")
     want(pinned(body("pin_global"), r"(?:NatPy::sfmod::)?_current", "advance"),
          "a module variable an argument rebinds must pin it")
@@ -330,7 +330,7 @@ def main() -> int:
          "a borrowed argument read out of a field an argument replaces must come from a copy")
     want(pinned(body("pin_other_module"), r"this->slot->payload", "size"),
          "a call into another module that replaces the field must pin it")
-    want("NatPy::rt::natpy_copy(this->open)->poke()" in body("pin_virtual"),
+    want("rt::natpy_copy(this->open)->poke()" in body("pin_virtual"),
          "a virtual call may run any override: its field receiver must be pinned")
     vf = body("value_first")
     want(re.search(r"auto __chain_value\w* = this->reset_items\(\);\s*\n\s*this->items->setitem\(", vf) is not None,

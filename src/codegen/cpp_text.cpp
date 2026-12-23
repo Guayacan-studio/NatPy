@@ -42,6 +42,38 @@ bool opens_lambda(const std::string& code, size_t i) {
 
 }  // namespace
 
+std::string shorten_runtime_names(const std::string& text) {
+    static const std::string kName = "NatPy::rt::";
+    static const std::string kOpen = "namespace NatPy {";
+    static const std::string kClose = "}  // namespace NatPy";
+    const std::string code = blank_comments_and_literals(text);
+    std::string out;
+    out.reserve(text.size());
+    bool inside = false;
+    bool directive = false;  // of a preprocessor directive, or one it continues on
+    for (size_t from = 0; from < text.size();) {
+        const size_t end = std::min(text.find('\n', from), text.size());
+        const std::string_view line(text.data() + from, end - from);
+        if (line.starts_with(kOpen) && line.size() == kOpen.size()) inside = true;
+        if (line.starts_with(kClose)) inside = false;
+        directive = line.starts_with("#") || directive;
+        size_t at = from;
+        while (inside && !directive) {
+            const size_t next = code.find(kName, at);
+            if (next == std::string::npos || next >= end) break;
+            const bool qualified = next > 0 && (is_ident_char(code[next - 1]) || code[next - 1] == ':');
+            out.append(text, at, next - at);
+            out += qualified ? kName : kName.substr(7);
+            at = next + kName.size();
+        }
+        out.append(text, at, end - at);
+        if (end < text.size()) out += '\n';
+        directive = directive && line.ends_with("\\");
+        from = end + 1;
+    }
+    return out;
+}
+
 std::string blank_comments_and_literals(std::string code) {
     const size_t n = code.size();
     auto blank = [&](size_t from, size_t to) {

@@ -420,6 +420,11 @@ size_t utf8_codepoint_count(const std::string& value);
 std::string render_static_str_literal(const std::string& value);
 
 // The `str` object a literal denotes, as a `const Ref<str_type>&` every evaluation shares (strings.md §7).
+// `text`, a finished `.h`/`.cpp` of module `iface`, with the runtime's namespace written `rt::` (cpp_text.h), unless a
+// module or class of the program has that name.
+std::string with_short_runtime_names(std::string text, const natpy::sema::ResolvedInterface& iface,
+                                     const std::map<std::string, natpy::sema::ResolvedInterface>& all_interfaces);
+
 std::string render_shared_str_literal(const std::string& value, const std::string& str_type);
 
 // A `b"..."` literal as a `const Ref<bytes_type>&` every evaluation shares: `bytes_type` is a fully qualified class

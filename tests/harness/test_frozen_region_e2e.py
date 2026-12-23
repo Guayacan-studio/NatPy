@@ -86,7 +86,7 @@ def main() -> int:
          "Body* bi = __lb_bodies[i].operator->();" in adv and "Body* bj = __lb_bodies[j].operator->();" in adv and
          "getitem(" not in adv and "natpy_normalize_and_check_index" not in adv,
          "advance: both pair-loop locals should be raw pointers into storage hoisted once, with no bounds check", adv)
-    want(adv.find("__lb_bodies = ") < adv.find("__rstop = steps"),
+    want(adv.find("__lb_bodies = ") < adv.find("< steps;"),
          "advance: the hoist belongs before the outermost frozen loop (the `steps` loop)", adv)
     want("Body* b = __e.operator->();" in adv,
          "advance: `for b in bodies` (field `+=` of floats) should be a frozen loop with a cursor", adv)
@@ -99,13 +99,13 @@ def main() -> int:
         want(line in body and "getitem(" not in body, f"{name}: expected `{line}`", body)
     fd = fn(cpp_on, "float_dot")
     want("(__lb_xs[i] * " in fd and
-         "__lb_ys[NatPy::rt::natpy_normalize_and_check_index(i, __ln_ys, \"list index out of range\")]" in fd,
+         "__lb_ys[rt::natpy_normalize_and_check_index(i, __ln_ys, \"list index out of range\")]" in fd,
          "float_dot: xs[i] (bounded by len(xs)) unchecked, ys[i] checked against ys's hoisted length", fd)
 
     # ---- checked but still borrowed: the index is not provably in range ----
     for name in ("fixed_count", "from_end", "negative", "rebound_index", "stale_length", "start_unknown"):
         body = fn(cpp_on, name)
-        want(re.search(r"Body\* b = __lb_bodies\[NatPy::rt::natpy_normalize_and_check_index\(.*, __ln_bodies, "
+        want(re.search(r"Body\* b = __lb_bodies\[rt::natpy_normalize_and_check_index\(.*, __ln_bodies, "
                        r"\"list index out of range\"\)\]\.operator->\(\);", body) is not None and "getitem(" not in body,
              f"{name}: the read must stay checked (against the hoisted length) and the local borrowed", body)
 
@@ -121,7 +121,7 @@ def main() -> int:
         want(body != "" and "natpy_cbegin()" not in body and "__lb" not in body,
              f"{name}: the old value may be a subclass with a `__del__` that empties the list -- no frozen loop", body)
     er = fn(cpp_on, "escapes_by_return")
-    want("NatPy::rt::Ref<Body> b = __lb_bodies[i];" in er,
+    want("rt::Ref<Body> b = __lb_bodies[i];" in er,
          "escapes_by_return: a returned local stays owning, but still reads the hoisted storage", er)
 
     want("__lb_" not in cpp_off, "-fno-refcount-opt must not hoist list storage", "")

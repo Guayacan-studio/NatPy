@@ -1801,6 +1801,7 @@ class list[T](_MutableSequence[T]):
     __emit_cpp__("""
     protected: NatPy::rt::ListStorage<T> _storage;
 
+    public: using natpy_item = T;
     public: explicit list(std::initializer_list<T> init) : _storage(init) {}
 
     // `[item, ...] * count`, whose operands codegen writes in evaluation order (emit_list_literal).
@@ -2283,6 +2284,7 @@ class _VarTuple[T](_Sequence[T]):
     __emit_cpp__("""
     protected: NatPy::rt::ListStorage<T> _storage;
 
+    public: using natpy_item = T;
     public: explicit _VarTuple(std::initializer_list<T> init) : _storage(init) {}
 
     public: T getitem(int64_t index) const {
@@ -2513,7 +2515,8 @@ class dict[K, V](_MutableMapping[K, V]):
     protected: NatPy::rt::MapStorage<K, V> _storage;
 
     // A `{k: v, ...}` display: a repeated key ends up with its last value, as in CPython.
-    public: explicit dict(std::initializer_list<typename NatPy::rt::MapStorage<K, V>::value_type> init) {
+    public: using natpy_item = typename NatPy::rt::MapStorage<K, V>::value_type;
+    public: explicit dict(std::initializer_list<natpy_item> init) {
         for (const auto& entry : init) _storage.insert_or_assign(entry.first, entry.second);
     }
 
@@ -3112,6 +3115,7 @@ def _as_base_set[T](it: _Iterable[T]) -> _BaseSet[T]:
 @final
 class set[T](_BaseSet[T], _MutableSet[T]):
     __emit_cpp__("""
+    public: using natpy_item = T;
     public: explicit set(std::initializer_list<T> init) {
         for (const T& item : init) this->insert_item(item);
     }
@@ -3292,6 +3296,7 @@ class _set_iterator[T](_Iterator[T]):
 @final
 class frozenset[T](_BaseSet[T]):
     __emit_cpp__("""
+    public: using natpy_item = T;
     public: explicit frozenset(std::initializer_list<T> init) {
         for (const T& item : init) this->insert_item(item);
     }

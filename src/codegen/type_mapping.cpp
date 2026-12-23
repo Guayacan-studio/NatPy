@@ -1,5 +1,7 @@
 #include "type_mapping.h"
 
+#include "cpp_text.h"
+
 #include <algorithm>
 
 #include <cassert>
@@ -294,6 +296,18 @@ std::string escape_line_directive_path(const std::string& path) {
 }
 
 const char* const kLineDirectiveResetSentinel = "/*__natpy_line_reset__*/\n";
+
+std::string with_short_runtime_names(std::string text, const natpy::sema::ResolvedInterface& iface,
+                                     const std::map<std::string, natpy::sema::ResolvedInterface>& all_interfaces) {
+    auto has_component = [](const std::string& module) {
+        return ("." + module + ".").find(".rt.") != std::string::npos;
+    };
+    if (has_component(iface.dotted_name) || iface.classes.count("rt") != 0) return text;
+    for (const auto& [module, _] : all_interfaces) {
+        if (has_component(module)) return text;
+    }
+    return shorten_runtime_names(text);
+}
 
 std::string resolve_line_directive_resets(const std::string& content, const std::string& generated_filename) {
     if (content.find(kLineDirectiveResetSentinel) == std::string::npos) return content;
@@ -2192,9 +2206,7 @@ std::string render_string_literal(const std::string& value) {
 }
 
 std::string render_static_str_literal(const std::string& value) {
-    std::string lit = render_string_literal_impl(value, /*escape_high=*/true);
-    return "NatPy::rt::StaticStr{" + lit + ", " + std::to_string(value.size()) + ", " +
-           std::to_string(utf8_codepoint_count(value)) + "}";
+    return "NatPy::rt::natpy_text(" + render_string_literal(value) + ")";
 }
 
 // The longest literal named by its own text: it is part of the instantiation's mangled name.

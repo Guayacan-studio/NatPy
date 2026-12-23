@@ -15,6 +15,7 @@
 #include "emit_runtime_owner.h"
 #include "evaluation_order.h"
 #include "header_deps.h"
+#include "int_range.h"
 #include "local_decl_plan.h"
 #include "noexcept_check.h"
 #include "type_mapping.h"
@@ -1201,6 +1202,7 @@ public:
                          render_source_includes(plan_source_includes(typed_, own_, outline_, all_, text,
                                                                      forward_decl_imports_)));
         }
+        text = with_short_runtime_names(std::move(text), own_, all_);
         if (!ctx_.emit_line_directives) return text;
         return resolve_line_directive_resets(text, module_source_relpath(own_.dotted_name));
     }
@@ -1539,6 +1541,19 @@ private:
     // whose values stay in `[0, bound)` (range_index_bound): name -> that bound. `T[i]` of a fixed tuple with at
     // least `bound` slots needs no index check (emit_subscript).
     std::map<std::string, int64_t> bounded_loop_index_;
+    // The variables of the range loops being emitted that nothing else assigns.
+    KnownInts known_ints_;
+    // Makes `name` a variable of values `range` (nullopt: any) until the end of the scope.
+    struct KnownIntScope {
+        KnownInts& known;
+        KnownInts outer;
+        KnownIntScope(KnownInts& k, const std::string& name, const std::optional<IntRange>& range) : known(k), outer(k) {
+            known.erase(name);
+            if (range.has_value()) known.emplace(name, *range);
+        }
+        explicit KnownIntScope(KnownInts& k) : known(k), outer(std::exchange(k, {})) {}
+        ~KnownIntScope() { known = std::move(outer); }
+    };
     std::optional<std::set<std::string>> own_constexpr_final_vars_;
     // Where each function-scoped local is declared (local_decl_plan.h), filled per body as it is emitted.
     natpy::codegen::LocalDeclPlan local_decl_plan_;
@@ -4539,7 +4554,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                                  const std::optional<ResolvedType>& value_type, bool is_container_ctor,
                                  const std::string& value_text) {
         if (is_declared(name)) {
-            out << ind(indent) << resolved_name(name) << " = " << value_text << ";\n";
+            const std::string text = is_python_float_or_int(target_type) ? plain_int_literal(value_text) : value_text;
+            out << ind(indent) << resolved_name(name) << " = " << text << ";\n";
             return;
         }
         mark_declared(name);
@@ -4558,7 +4574,12 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
 
     void emit_local_declaration(std::ostream& out, int indent, const std::string& cpp_type, const std::string& id,
                                 const std::string& value_text) {
-        out << ind(indent) << cpp_type << " " << id << " = " << value_text << ";\n";
+        out << ind(indent) << cpp_type << " " << id << " = " << into_number(cpp_type, value_text) << ";\n";
+    }
+
+    // `value_text`, stored where the C++ type is `cpp_type`: a literal needs no width of its own in a number.
+    static std::string into_number(const std::string& cpp_type, const std::string& value_text) {
+        return cpp_type == "int64_t" || cpp_type == "double" ? plain_int_literal(value_text) : value_text;
     }
 
     // Declares `name` with no initializer, ahead of its first assignment (a planned declaration, a walrus target, a
@@ -5413,7 +5434,10 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // read site (emit_attribute).
         out << ind(indent) << (op == "->" ? deref_read(target_typed.children[0], base_text) : base_text) << op
             << cpp_safe_identifier(attr) << " = "
-            << (value != nullptr ? generator_into_slot(value_text, *value, target_typed.type) : value_text) << ";\n";
+            << (is_python_float_or_int(target_typed.type) ? plain_int_literal(value_text)
+                : value != nullptr                         ? generator_into_slot(value_text, *value, target_typed.type)
+                                                           : value_text)
+            << ";\n";
     }
 
     // `target[key] = value`: CPython evaluates the value first, then the target and the key. The store is one C++
@@ -6068,12 +6092,13 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
 
     // The `for (...) {` header of a range loop over control variable `var`. With a literal step the bounds are the
     // loop's own declarations; without one, `__rstart`/`__rend`/`__rstep` are declared ahead of it (range_bounds_decl).
+    // `stop_is_fixed`: `stop` names a local the loop never assigns, read again by every test.
     static std::string range_loop_header(const std::string& var, const std::string& start, const std::string& stop,
-                                         const std::optional<int64_t>& literal_step) {
+                                         const std::optional<int64_t>& literal_step, bool stop_is_fixed = false) {
         if (literal_step.has_value()) {
             const int64_t k = *literal_step;
             const std::string bound = plain_int_literal(stop);
-            const bool constant = bound != stop;
+            const bool constant = stop_is_fixed || bound != stop;
             std::string next = k == 1 ? "++" + var : k == -1 ? "--" + var : var + " += " + std::to_string(k);
             return "for (int64_t " + var + " = " + plain_int_literal(start) + (constant ? "" : ", __rstop = " + stop) + "; " +
                    var + (k > 0 ? " < " : " > ") + (constant ? bound : "__rstop") + "; " + next + ") {\n";
@@ -6081,6 +6106,14 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // A zero step (a literal 0 lands here too) is an empty range, never an infinite loop (control-flow.md).
         return "for (int64_t " + var + " = __rstart; __rstep > 0 ? " + var + " < __rend : (__rstep < 0 && " + var +
                " > __rend); " + var + " += __rstep) {\n";
+    }
+
+    // Whether the stop of `range_call`, the source of `loop`, is a local nothing in the loop assigns.
+    bool stop_is_fixed(const TypedNode& range_call, const AstNode& loop) {
+        const TypedNode& stop = range_call.children.size() == 1 ? range_call.children[0] : range_call.children[1];
+        if (stop.kind != TypedNodeKind::Name || !is_python_int_operand(stop.type) || !is_plain_leaf(stop)) return false;
+        const std::string name = stop.ast->string_field("id").value_or("");
+        return is_declared(name) && !deferred_storage(name).has_value() && !ast_may_rebind_name(loop, name);
     }
 
     std::string range_bounds_decl(int indent, const std::string& start, const std::string& stop,
@@ -6251,7 +6284,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // A small constant trip count in a frozen region (refcount-elision.md Phase 3d): unrolled entirely, so a
         // nested `range(i + 1, N)` gets constant bounds too and the pairs can be scheduled together.
         if (node.annotations.unroll_full) out << ind(indent) << "NATPY_UNROLL_FULL\n";
-        out << ind(indent) << range_loop_header(counter, start_text, stop_text, literal_step);
+        out << ind(indent) << range_loop_header(counter, start_text, stop_text, literal_step, stop_is_fixed(iter_node, *node.ast));
         if (!target_counts) out << ind(indent + 1) << loop_var_binding(tname, tname_cpp, "int64_t") << " = __i;\n";
         push_scope();
         if (fresh_target) mark_declared(tname);
@@ -6262,7 +6295,12 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         } else {
             bounded_loop_index_.erase(tname);
         }
-        emit_block_stmts(out, body_block, indent + 1);
+        {
+            const KnownIntScope counted(known_ints_, tname, target_counts && literal_step.has_value()
+                                                                ? std::optional(range_variable(iter_node, *literal_step, known_ints_))
+                                                                : std::nullopt);
+            emit_block_stmts(out, body_block, indent + 1);
+        }
         bounded_loop_index_ = std::move(outer_bounds);
         pop_scope();
         out << ind(indent) << "}\n";
@@ -6787,6 +6825,10 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // into some unrelated later call's receiver.
         forced_call_receiver_text_.reset();
         std::string elem_cpp_type = "auto";
+        if (iter_node.type.has_value() && !iter_node.type->is_generator && is_builtin_list_type(iter_node.type->id) &&
+            iter_node.type->id.args.size() == 1 && !mentions_inactive_type_param(iter_node.type->id)) {
+            elem_cpp_type = cpp_storage_type(classify_nested_type_id(iter_node.type->id.args[0], ctx_), own_.dotted_name, &ctx_);
+        }
         // `list` is a real stdlib class (module "builtins") with its own
         // direct member `begin()`/`end()` (natpy_stdlib/builtins.py's
         // `list[T]` class-body `__emit_cpp__` block) -- so the loop needs
@@ -7122,8 +7164,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             // return type actually names.
             return generator_as("_Generator", emit_expr(retval, current_return_annotation_));
         } else {
-            std::string text = emit_expr(retval, current_return_annotation_);
-            return upcast_ref_into_nullable(std::move(text), retval.type,
+            const std::string text = into_number(current_return_cpp_type_, emit_expr(retval, current_return_annotation_));
+            return upcast_ref_into_nullable(text, retval.type,
                                             current_return_cpp_type_,
                                             already_at_slot_type(retval));
         }
@@ -9602,6 +9644,13 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             !node.annotations.resolved_dunder.has_value()) {
             static const std::map<std::string, std::string> kWrapOp = {
                 {"Add", "natpy_iadd"}, {"Sub", "natpy_isub"}, {"Mult", "natpy_imul"}};
+            const IntRange l = int_range(lhs_node, known_ints_);
+            const IntRange r = int_range(rhs_node, known_ints_);
+            // One operand at least is an `int64_t` in C++: a `bool` or a plain literal computes as `int`.
+            auto wide = [](const TypedNode& n) { return n.kind != TypedNodeKind::Constant && n.type->id.name == "int"; };
+            if (int_range_of(opkind, l, r).has_value() && (wide(lhs_node) || wide(rhs_node))) {
+                return "(" + plain_int_literal(lhs) + " " + binop_symbol(opkind) + " " + plain_int_literal(rhs) + ")";
+            }
             if (auto it = kWrapOp.find(opkind); it != kWrapOp.end()) {
                 return "NatPy::rt::" + it->second + "(" + plain_int_literal(lhs) + ", " + plain_int_literal(rhs) + ")";
             }
@@ -10039,6 +10088,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             }
             const std::string plain = plain_int_literal(operand);
             if (plain != operand && plain[0] != '-') return render_int_literal(-std::stoll(plain));
+            if (int_range(node.children[0], known_ints_).lo != std::numeric_limits<int64_t>::min()) return "(-" + operand + ")";
             return "NatPy::rt::natpy_ineg(" + operand + ")";
         }
         if (opkind == "USub") return "(-" + operand + ")";
@@ -10355,6 +10405,10 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             if (lhs_view.has_value() && !rhs_view.has_value()) return "(" + *lhs_view + " " + sym + " " + rhs + ")";
             if (rhs_view.has_value() && !lhs_view.has_value()) return "(" + lhs + " " + sym + " " + *rhs_view + ")";
         }
+        // A number beside a literal gives the comparison its type.
+        const bool numbers = is_python_float_or_int(lhs_node.type) && is_python_float_or_int(rhs_node.type) &&
+                             (lhs_node.kind != TypedNodeKind::Constant || rhs_node.kind != TypedNodeKind::Constant);
+        if (numbers) return "(" + plain_int_literal(lhs) + " " + sym + " " + plain_int_literal(rhs) + ")";
         return "(" + lhs + " " + sym + " " + rhs + ")";
     }
 
@@ -11381,11 +11435,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 first = false;
                 elems += element_text(entry.first);
             }
-            // Explicit std::initializer_list<...>{...} rather than a bare
-            // `{...}` -- natpy_make_ref's variadic forwarding-reference template
-            // parameter can't deduce a type from a braced-init-list alone (see
-            // collections.h's ListCollection initializer-list constructor).
-            return "NatPy::rt::natpy_make_ref<" + inner + ">(std::initializer_list<" + elem_type + ">{" + elems + "})";
+            return "NatPy::rt::natpy_display<" + inner + ">({" + elems + "})";
         }
         // At least one spread: build the list imperatively instead, appending
         // each collected entry in call-site order -- a plain entry appends
@@ -11457,13 +11507,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             }
             elems += "{" + render_str_literal(kw_name) + ", " + value_expr + "}";
         }
-        // See render_vararg_collection: explicit std::initializer_list<...>
-        // avoids the brace-deduction failure through natpy_make_ref's forwarding
-        // parameter pack. Element type is std::pair<const NatPy::rt::Ref<NatPy::builtins::str>,
-        // V> to match dict's underlying MapStorage::value_type.
-        std::string collected = "NatPy::rt::natpy_make_ref<" + inner +
-                                ">(std::initializer_list<std::pair<const NatPy::rt::Ref<NatPy::builtins::str>, " +
-                                val_type + ">>{" + elems + "})";
+        std::string collected = "NatPy::rt::natpy_display<" + inner + ">({" + elems + "})";
         if (plan.kwarg_spreads.empty()) return collected;
         // `**expr` spreads: each mapping's entries are stored after the named keywords, in call-site order.
         std::string merged = "[&]() { auto __natpy_kw = " + collected + "; ";
@@ -15094,6 +15138,7 @@ private:
     // ordinary (non-Callable-inferred) argument types.
     void emit_nested_functiondef(std::ostream& out, const TypedNode& node, int indent) {
         if (node.ast == nullptr || node.children.empty()) return;
+        const KnownIntScope parameters(known_ints_);
         std::string name = node.ast->string_field("name").value_or("");
         const AstNode* args_node = node.ast->child("args");
 
@@ -15392,12 +15437,7 @@ private:
         }
         if (display_has_unpack(node)) return emit_unpacking_display(node, list_t, "append", elem);
         std::ostringstream oss;
-        // Explicit std::initializer_list<...>{...} rather than a bare
-        // `{...}` -- natpy_make_ref's variadic forwarding-reference template
-        // parameter can't deduce a type from a braced-init-list alone
-        // (see builtins.py's explicit list(std::initializer_list<T> init)
-        // constructor). Mirrors render_vararg_collection (line 2396).
-        oss << "NatPy::rt::natpy_make_ref<" << list_t << ">(std::initializer_list<" << elem << ">{" ;
+        oss << "NatPy::rt::natpy_display<" << list_t << ">({";
         bool first_elem = true;
         for (const TypedNode& c : node.children) {
             if (!first_elem) oss << ", ";
@@ -15432,7 +15472,7 @@ private:
         if (node.children.empty()) return "NatPy::rt::natpy_make_init<" + list_t + ">()";
         if (display_has_unpack(node)) return emit_unpacking_display(node, list_t, "append", elem);
         std::ostringstream oss;
-        oss << "NatPy::rt::natpy_make_ref<" << list_t << ">(std::initializer_list<" << elem << ">{";
+        oss << "NatPy::rt::natpy_display<" << list_t << ">({";
         bool first_elem = true;
         for (const TypedNode& c : node.children) {
             if (!first_elem) oss << ", ";
@@ -15460,10 +15500,7 @@ private:
         if (n == 0) return "NatPy::rt::natpy_make_init<" + dict_t + ">()";
         if (display_has_unpack(node)) return emit_unpacking_dict_display(node, dict_t, key_t, val_t);
         std::ostringstream oss;
-        // Explicit std::initializer_list<...>{...} rather than a bare
-        // `{...}` -- natpy_make_ref's variadic forwarding-reference template
-        // parameter can't deduce a type from a braced-init-list alone.
-        oss << "NatPy::rt::natpy_make_ref<" << dict_t << ">(std::initializer_list<std::pair<const " << key_t << ", " << val_t << ">>{";
+        oss << "NatPy::rt::natpy_display<" << dict_t << ">({";
         bool first_entry = true;
         for (size_t i = 0; i < n; ++i) {
             if (!first_entry) oss << ", ";
@@ -15544,10 +15581,7 @@ private:
         if (node.children.empty()) return "NatPy::rt::natpy_make_init<" + set_t + ">()";
         if (display_has_unpack(node)) return emit_unpacking_display(node, set_t, "add", elem);
         std::ostringstream oss;
-        // Explicit std::initializer_list<...>{...} rather than a bare
-        // `{...}` -- natpy_make_ref's variadic forwarding-reference template
-        // parameter can't deduce a type from a braced-init-list alone.
-        oss << "NatPy::rt::natpy_make_ref<" << set_t << ">(std::initializer_list<" << elem << ">{";
+        oss << "NatPy::rt::natpy_display<" << set_t << ">({";
         bool first_elem = true;
         for (const TypedNode& c : node.children) {
             if (!first_elem) oss << ", ";
@@ -15663,6 +15697,15 @@ private:
         // generator-ADL, general protocol-dispatch) don't triplicate it.
         auto emit_body = [&](std::ostream& o, int body_indent) {
             push_scope();
+            // The clause's names hide the enclosing ones.
+            const std::optional<int64_t> step =
+                iter_typed.annotations.is_range_ctor_call && target_is_name ? literal_range_step(iter_typed) : std::nullopt;
+            const KnownInts outer_ints = known_ints_;
+            std::optional<KnownIntScope> unpacked;
+            if (!target_is_name) unpacked.emplace(known_ints_);
+            const KnownIntScope counted(known_ints_, tname, step.has_value()
+                                                                ? std::optional(range_variable(iter_typed, *step, outer_ints))
+                                                                : std::nullopt);
             if (!dict_in_place) mark_declared(tname);
             if (dict_in_place) {
                 emit_dict_entry_bind(o, body_indent, iter_typed, *target_ast, target_typed, "__entry", nullptr);
@@ -15742,7 +15785,7 @@ private:
                 out << ind(indent) << "NatPy::rt::natpy_reserve_items(*" << reserve_into << ", " << plain_int_literal(start_text)
                     << ", " << plain_int_literal(stop_text) << ");\n";
             }
-            out << ind(indent) << range_loop_header(tname_cpp, start_text, stop_text, literal_step);
+            out << ind(indent) << range_loop_header(tname_cpp, start_text, stop_text, literal_step, !named && stop_is_fixed(iter_typed, *node.ast));
             emit_body(out, indent + 1);
             out << ind(indent) << "}\n";
             if (named) out << ind(indent - 1) << "}\n";
@@ -15905,17 +15948,26 @@ private:
     // container named by its second argument.
     std::string filled(const TypedNode& node, const std::string& container,
                        const std::function<void(std::ostream&, const std::string&)>& fill) {
+        const std::string handle = "NatPy::rt::Ref<" + container + ">";
+        const std::string result = value_local(node, handle, "__result");
         const auto target = built_as_.find(&node);
-        const bool named = target != built_as_.end() && target->second.cpp_type == "NatPy::rt::Ref<" + container + ">";
-        const std::string result = named ? target->second.name : fresh_temp_name("__result");
-        if (named) target->second.used = true;
+        const bool named = target != built_as_.end() && target->second.used;
         std::ostringstream oss;
-        oss << (named ? target->second.cpp_type : "auto") << " " << result << " = NatPy::rt::natpy_make_ref<" << container
+        oss << (named ? handle : "auto") << " " << result << " = NatPy::rt::natpy_make_ref<" << container
             << ">();\n";
         fill(oss, result);
         own_prelude_->add(oss.str(), !named);
         own_prelude_->result = result;
         return result;
+    }
+
+    // The local of type `cpp_type` that statements ahead of `node` leave its value in: the one a declaration is about to
+    // give it to (`build_as`), else a new one named after `stem`.
+    std::string value_local(const TypedNode& node, const std::string& cpp_type, const char* stem) {
+        const auto target = built_as_.find(&node);
+        if (target == built_as_.end() || target->second.cpp_type != cpp_type) return fresh_temp_name(stem);
+        target->second.used = true;
+        return target->second.name;
     }
 
     // A comprehension's value; `add` writes one item's statements.
@@ -16024,7 +16076,8 @@ private:
                 for (const std::string& line : indented_lines(loops("", decided("return " + decides + ";")))) text += line;
                 return text + ind(1) + "return " + otherwise + ";\n}()";
             }
-            const std::string found = fresh_temp_name(any ? "__any" : "__all");
+            const std::string found = value_local(node, "bool", any ? "__any" : "__all");
+            own_prelude_->result = found;
             own_prelude_->add(loops("bool " + found + " = " + otherwise + ";",
                                     decided("{ " + found + " = " + decides + "; break; }")));
             return found;
@@ -16050,7 +16103,7 @@ private:
             const bool is_int = item.id.module.empty() && item.id.name == "int";
             if ((!is_float && !is_int) || item.nullable) return std::nullopt;
             const std::string start = other != nullptr ? emit_expr(*other) : is_float ? "0.0" : "0";
-            const std::string total = fresh_temp_name("__sum");
+            const std::string total = is_float ? fresh_temp_name("__sum") : value_local(node, "int64_t", "__sum");
             if (is_float) {
                 own_prelude_->add(loops("NatPy::rt::FloatSum " + total + "(" + start + ");",
                                         [&](std::ostream& o, int at) { return total + ".add(" + item_text(o, at) + ");"; }));
@@ -16121,8 +16174,12 @@ private:
         if (val_t == "NatPy::rt::Ref<NatPy::rt::object>" && value_type.has_value()) val_t = cpp_storage_type(*value_type, own_.dotted_name, &ctx_);
         std::string dict_t = qualified_generic_class_name("dict", ctx_) + "<" + key_t + ", " + val_t + ">";
         return build_in_loops(node, dict_t, [&](std::ostream& o, int at, const std::string& result) {
-            o << ind(at) << result << "->setitem(" << emit_stored_value_expr(key) << ", " << emit_stored_value_expr(value)
-              << ");\n";
+            const std::string k = lead(o, at, key, Lifetime::Block, [&] { return emit_stored_value_expr(key); });
+            // The value's own statements may run before the store when they cannot tell the key from what it was.
+            const std::string v = evaluation_order().facts(key, {}).inert()
+                                      ? lead(o, at, value, Lifetime::Block, [&] { return emit_stored_value_expr(value); })
+                                      : emit_stored_value_expr(value);
+            o << ind(at) << result << "->setitem(" << k << ", " << v << ");\n";
         });
     }
 
@@ -16181,8 +16238,19 @@ private:
             discarded_value_node_ = &node.children[0];  // a `-> None` lambda returns its call's `void`
         }
         ++closure_depth_;
-        std::string body_text = !node.children.empty() ? emit_stored_value_expr(node.children[0]) : std::string("0");
-        if (!node.children.empty()) body_text = upcast_into_marked_slot(body_text, node.children[0]);
+        std::string body_text = "return 0;";
+        {
+            const KnownIntScope parameters(known_ints_);
+            if (!node.children.empty()) {
+                const TypedNode& result = node.children[0];
+                const Led body = led(result, Lifetime::Block,
+                                     [&] { return upcast_into_marked_slot(emit_stored_value_expr(result), result); });
+                std::ostringstream statements;
+                write_prelude(statements, body.prelude, 1);
+                body_text = statements.str().empty() ? "return " + body.text + ";"
+                                                     : "\n" + statements.str() + ind(1) + "return " + body.text + ";\n";
+            }
+        }
         --closure_depth_;
         discarded_value_node_ = outer_discarded;
         pop_scope();
@@ -16204,7 +16272,7 @@ private:
         // R(A)> routing in type_mapping.cpp).
         const SelfCapture self = own_self_in_closure(node, body_text);
         return "[" + captures + self.capture + "](" + params + ")" + (self.mutable_copy ? " mutable" : "") +
-               " { return " + body_text + "; }";
+               (body_text[0] == '\n' ? " {" + body_text + "}" : " { " + body_text + " }");
     }
 
     // The checker's fixed_tuple_needs_conversion, for a branch of a conditional that adopted its slot's type.
@@ -16286,6 +16354,7 @@ private:
     }
 
     static std::string string_view_literal(const std::string& text) {
+        if (text.find('\0') == std::string::npos) return render_string_literal(text);
         return "std::string_view(" + render_string_literal(text) + ", " + std::to_string(text.size()) + ")";
     }
 
@@ -16308,8 +16377,7 @@ private:
         bool first = true;
         for (const auto& [is_literal, text] : parts) {
             if (is_literal && text.empty()) continue;
-            const bool plain = is_literal && text.find('\0') == std::string::npos;
-            out += (first ? "" : ", ") + (!is_literal ? text : plain ? render_string_literal(text) : string_view_literal(text));
+            out += (first ? "" : ", ") + (is_literal ? string_view_literal(text) : text);
             first = false;
         }
         return out + "}";

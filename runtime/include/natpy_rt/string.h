@@ -100,6 +100,12 @@ struct StrLiteral {
     constexpr StaticStr view() const noexcept { return StaticStr{bytes, N - 1, ncodepoints}; }
 };
 
+// A string literal's bytes and codepoint count, with no `str` object.
+template <size_t N>
+consteval StaticStr natpy_text(const char (&text)[N]) {
+    return StaticStr{text, N - 1, utf8_codepoint_count({text, N - 1})};
+}
+
 // The `str` (`S`) a literal denotes: built on first use, then shared by every evaluation, since a `str` never changes.
 // Never destroyed, so it outlives every thread and exit callback that may still read it.
 template <typename S, StrLiteral Text>

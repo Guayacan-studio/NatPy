@@ -83,6 +83,7 @@ NATPY_SOURCES = [
     "src/codegen/header_deps.cpp",
     "src/codegen/local_decl_plan.cpp",
     "src/codegen/evaluation_order.cpp",
+    "src/codegen/int_range.cpp",
     "src/codegen/emit_source.cpp",
     "src/codegen/cpp_text.cpp",
     "src/codegen/noexcept_check.cpp",

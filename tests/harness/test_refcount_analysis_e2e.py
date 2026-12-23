@@ -832,7 +832,7 @@ def main() -> int:
     # ---- Phase 4: borrowed parameters as `T*` ----
     def sig(text: str, name: str) -> str:
         # a top-level definition line: `<ret-type> <name>(<params>) {`
-        m = re.search(rf"^(?:int64_t|void|bool|double|NatPy::[\w:<>* ]+) {re.escape(name)}\([^;{{]*\)(?: noexcept)?\s*\{{",
+        m = re.search(rf"^(?:int64_t|void|bool|double|(?:NatPy|rt)::[\w:<>* ]+) {re.escape(name)}\([^;{{]*\)(?: noexcept)?\s*\{{",
                       text, re.M)
         return m.group(0) if m else ""
 
@@ -854,7 +854,7 @@ def main() -> int:
     # thread case is tests/cases/refcount_elision_closures.py; the HOF case
     # can only be a codegen assertion -- `sorted(key=lambda)` hits a separate
     # NatPy generic-inference gap at C++ compile time, not at emit.)
-    want(re.search(r"\border_by_adjusted\(NatPy::rt::Ref<[^,]+> items, ?Bias ?\* ?bias\)",
+    want(re.search(r"\border_by_adjusted\(rt::Ref<[^,]+> items, ?Bias ?\* ?bias\)",
                    sig(cpp_on, "order_by_adjusted")) is not None,
          f"order_by_adjusted (opt on): `bias` (captured by a sorted() key= lambda) "
          f"should be `Bias*`; got: {sig(cpp_on, 'order_by_adjusted')!r}")
@@ -978,7 +978,7 @@ def main() -> int:
         return m.group(0) if m else ""
 
     ls = fn_body(cpp_on, "loop_sum")
-    want("list<NatPy::rt::Ref<Node>>* items" in ls, "loop_sum: iterated param 'items' should be borrowed")
+    want("list<rt::Ref<Node>>* items" in ls, "loop_sum: iterated param 'items' should be borrowed")
     want("Node* n = __e.operator->();" in ls and "for (const auto& __e : *" in ls,
          "loop_sum: 'n' should be a loop cursor of a frozen loop")
     lf = fn_body(cpp_on, "loop_floats")
@@ -986,7 +986,7 @@ def main() -> int:
          "getitem(" not in lf, f"loop_floats: a body that cannot change the list should be a frozen loop; got:\n{lf}")
     kl = fn_body(cpp_on, "loop_keep_last")
     want("last__natpy_borrow = n;" in kl and
-         "if (last__natpy_borrow != nullptr) last = NatPy::rt::natpy_borrow_to_owned(last__natpy_borrow);" in kl,
+         "if (last__natpy_borrow != nullptr) last = rt::natpy_borrow_to_owned(last__natpy_borrow);" in kl,
          "loop_keep_last: 'last' should be a raw shadow re-owned once after the loop")
     lm = fn_body(cpp_on, "loop_mutating")
     want("for (size_t __li = 0;" in lm and "__li < items->len()" in lm and "getitem(" in lm,
@@ -1033,12 +1033,12 @@ def main() -> int:
          f"plain_receiver_call (opt on): an ordinary receiver call must be the bare `c->merge(b)`; got:\n{prc}")
     want(re.search(r"\bplain_receiver_call\(Lamp ?\* ?a,", sig(cpp_on, "plain_receiver_call")) is not None,
          f"plain_receiver_call (opt on): `a` stays a borrowed `Lamp*`; got {sig(cpp_on, 'plain_receiver_call')!r}")
-    want(re.search(r"\brebound_param\(NatPy::rt::Ref<Lamp> p,", sig(cpp_on, "rebound_param")) is not None,
+    want(re.search(r"\brebound_param\(rt::Ref<Lamp> p,", sig(cpp_on, "rebound_param")) is not None,
          f"rebound_param (opt on): a rebound parameter must own a `Ref<Lamp>`; got {sig(cpp_on, 'rebound_param')!r}")
     wrc = cpp_fn(cpp_on, "walrus_receiver_call")
     # Python evaluates the receiver before the argument's walrus: the receiver is copied first, in order
     # (control-flow.md §5, "Evaluation order"), so the old `c` stays alive for the call.
-    want(re.search(r"auto (__v\d+) = c;\s+return \1->merge\(NatPy::rt::natpy_walrus_rebind\(c, b\)\);", wrc) is not None,
+    want(re.search(r"auto (__v\d+) = c;\s+return \1->merge\(rt::natpy_walrus_rebind\(c, b\)\);", wrc) is not None,
          f"walrus_receiver_call (opt on): `c.merge(c := b)` must keep the old `c` alive; got:\n{wrc}")
 
     if failures:

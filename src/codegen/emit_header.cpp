@@ -773,17 +773,14 @@ std::string render_default_display(const AstNode& d, const ResolvedType& t, cons
             if (i >= keys.size() || !keys[i].is_node()) return kUnsupportedDefaultDisplay;
             entries += "{" + element(keys[i], key) + ", " + element(values[i], value) + "}";
         }
-        return "NatPy::rt::natpy_make_ref<" + container_t + ">(std::initializer_list<std::pair<const " +
-               cpp_storage_type(key, current_module, &ctx) + ", " + cpp_storage_type(value, current_module, &ctx) +
-               ">>{" + entries + "})";
+        return "NatPy::rt::natpy_display<" + container_t + ">({" + entries + "})";
     }
     const std::vector<AstValue>& elts = d.list("elts");
     if (elts.empty()) return "NatPy::rt::natpy_make_init<" + container_t + ">()";
     ResolvedType elem = slot_of(0);
     std::string joined;
     for (size_t i = 0; i < elts.size(); ++i) joined += (i != 0 ? ", " : "") + element(elts[i], elem);
-    return "NatPy::rt::natpy_make_ref<" + container_t + ">(std::initializer_list<" +
-           cpp_storage_type(elem, current_module, &ctx) + ">{" + joined + "})";
+    return "NatPy::rt::natpy_display<" + container_t + ">({" + joined + "})";
 }
 
 }  // namespace
@@ -2894,8 +2891,7 @@ void emit_erased_enum_helpers(std::ostringstream& out, const ClassInterface& ci,
     // would need the GC live before static initialization runs.
     std::string list_t = "NatPy::rt::Ref<NatPy::builtins::list<" + under + ">>";
     out << "inline " << list_t << " " << pfx << "values() {\n";
-    out << "    return NatPy::rt::natpy_make_ref<NatPy::builtins::list<" << under
-        << ">>(std::initializer_list<" << under << ">{";
+    out << "    return NatPy::rt::natpy_display<NatPy::builtins::list<" << under << ">>({";
     for (size_t i = 0; i < ci.enum_members.size(); ++i) {
         if (i != 0) out << ", ";
         out << member_literal(ci.enum_members[i]);
@@ -2904,8 +2900,7 @@ void emit_erased_enum_helpers(std::ostringstream& out, const ClassInterface& ci,
 
     std::string dict_t = "NatPy::rt::Ref<NatPy::builtins::dict<" + str_t + ", " + under + ">>";
     out << "inline " << dict_t << " " << pfx << "members() {\n";
-    out << "    return NatPy::rt::natpy_make_ref<NatPy::builtins::dict<" << str_t << ", " << under
-        << ">>(std::initializer_list<std::pair<const " << str_t << ", " << under << ">>{";
+    out << "    return NatPy::rt::natpy_display<NatPy::builtins::dict<" << str_t << ", " << under << ">>({";
     for (size_t i = 0; i < ci.enum_members.size(); ++i) {
         if (i != 0) out << ", ";
         out << "{NatPy::rt::natpy_make_ref<" << str_cls << ">(" << render_static_str_literal(ci.enum_members[i].name)
@@ -3151,8 +3146,7 @@ void emit_enum_struct(std::ostringstream& out, const ClassInterface& ci, const A
                          << "(Value::" << cpp_safe_identifier(em.name) << "))";
     }
     extra_decls << "        const NatPy::rt::Ref<" << members_dict << "> __members__;\n";
-    extra_ctor_init << ",\n            __members__(NatPy::rt::natpy_make_ref<" << members_dict
-                     << ">(std::initializer_list<std::pair<const " << str_t << ", " << ci.name << ">>{";
+    extra_ctor_init << ",\n            __members__(NatPy::rt::natpy_display<" << members_dict << ">({";
     for (size_t i = 0; i < ci.enum_members.size(); ++i) {
         if (i != 0) extra_ctor_init << ", ";
         extra_ctor_init << "{NatPy::rt::natpy_make_ref<" << str_cls << ">("
@@ -5126,6 +5120,7 @@ std::string emit_header(const ResolvedInterface& iface, const ModuleOutline& out
         text.replace(at, kImportIncludesPlaceholder.size(), render_header_includes(includes));
     }
 
+    text = with_short_runtime_names(std::move(text), iface, all_interfaces);
     if (!emit_line_directives) return text;
     // Resolves any kLineDirectiveResetSentinel left behind by a spliced
     // generic-body definition (render_generic_definition, above) -- this is

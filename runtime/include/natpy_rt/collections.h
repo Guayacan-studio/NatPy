@@ -1,6 +1,7 @@
 #pragma once
 
 #include "detail/ref_list_storage.h"
+#include <initializer_list>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -1490,6 +1491,12 @@ private:
 template <typename Storage>
 void natpy_hashed_reserve(Storage& storage, size_t n) {
     if constexpr (requires { storage.reserve(n); }) storage.reserve(n);
+}
+
+// A display (`[a, b]`, `{k: v}`): a new container `C` of `items`, evaluated in order.
+template <typename C>
+Ref<C> natpy_display(std::initializer_list<typename C::natpy_item> items) {
+    return natpy_make_ref<C>(items);
 }
 
 // Room in a list for the items a comprehension will append, one for each of `[start, stop)`. Only a hint: the loop may

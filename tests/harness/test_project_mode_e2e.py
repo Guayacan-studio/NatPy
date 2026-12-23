@@ -3277,7 +3277,7 @@ def check_31_source_roots(ctx: Context) -> str:
     def taken(out: Path, proc: subprocess.CompletedProcess, label: str) -> int:
         expect(proc.returncode == 0, f"{label}: natpy exited {proc.returncode}", proc)
         text = "".join(p.read_text(encoding="utf-8") for p in out.rglob("setting.cpp"))
-        found = [n for n in (111, 222) if f"INT64_C({n})" in text]
+        found = [n for n in (111, 222) if f"return {n};" in text]
         expect(len(found) == 1, f"{label}: the emitted module holds {found}", proc)
         return found[0]
 
