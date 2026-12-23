@@ -2479,6 +2479,7 @@ void emit_value_struct(std::ostringstream& out, const ClassInterface& ci, const 
     // rationale (identical placement rule for both class shapes).
     for (const std::string& raw : ci.emit_cpp) out << raw << "\n";
     for (const ResolvedField& f : ci.fields) {
+        if (base_holds_field(ci, f.name, ctx)) continue;
         out << "    " << cpp_storage_type(f.type, current_module, &ctx) << " " << cpp_safe_identifier(f.name) << ";\n";
     }
     for (const ResolvedField& f : ci.class_constants) out << render_class_constant_decl(f, current_module, ctx);
@@ -2531,8 +2532,10 @@ void emit_value_struct(std::ostringstream& out, const ClassInterface& ci, const 
             }
             init_parts.push_back(base_class_cpp_name(*value_base, current_module, ctx) + "(" + args + ")");
         }
-        for (const ResolvedField& f : ci.fields)
+        for (const ResolvedField& f : ci.fields) {
+            if (base_holds_field(ci, f.name, ctx)) continue;
             init_parts.push_back(cpp_safe_identifier(f.name) + "(" + cpp_safe_identifier(f.name) + ")");
+        }
         if (!init_parts.empty()) {
             out << " : ";
             for (size_t i = 0; i < init_parts.size(); ++i) {
@@ -2557,6 +2560,7 @@ void emit_value_struct(std::ostringstream& out, const ClassInterface& ci, const 
             late_parts.push_back(base_class_cpp_name(*value_base, current_module, ctx) + "(NatPy::rt::LateInit{})");
         }
         for (const ResolvedField& f : ci.fields) {
+            if (base_holds_field(ci, f.name, ctx)) continue;
             late_parts.push_back(cpp_safe_identifier(f.name) + "(NatPy::rt::natpy_late_init_value<" +
                                   cpp_storage_type(f.type, current_module, &ctx) + ">())");
         }
@@ -3551,6 +3555,7 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
     for (const std::string& raw : ci.emit_cpp) out << raw << "\n";
 
     for (const ResolvedField& f : ci.fields) {
+        if (base_holds_field(ci, f.name, ctx)) continue;
         out << "    " << cpp_storage_type(f.type, current_module, &ctx) << " " << cpp_safe_identifier(f.name) << ";\n";
     }
     for (const ResolvedField& f : ci.class_constants) out << render_class_constant_decl(f, current_module, ctx);
@@ -3618,6 +3623,7 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
     if (!has_zero_arg_dataclass_ctor &&
         !(is_exception_derived_class(ci, ctx) && exception_ctor_is_builtin(ci, ctx) && !ci.bases.empty())) {
         std::vector<std::string> trivial_parts;
+        std::string restarted;  // the fields of a base this class gives another starting value
         // A `@value_type` base has no default constructor of its own; its
         // member-wise empty state is the only thing that can reach it here.
         if (!ci.bases.empty() && ci.bases[0].category == TypeCategory::Value) {
@@ -3629,14 +3635,20 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
             // until it assigns its own); `__init__` assigns over it. A `default_factory` has no class attribute.
             if (f.default_expr != nullptr && f.default_factory == nullptr &&
                 (!ci.dataclass.present || !f.default_cell.empty())) {
+                if (base_holds_field(ci, f.name, ctx)) {
+                    restarted += "this->" + cpp_safe_identifier(f.name) + " = " + render_field_initial_value(f, ctx) + "; ";
+                    continue;
+                }
                 trivial_parts.push_back(cpp_safe_identifier(f.name) + "(" + render_field_initial_value(f, ctx) + ")");
                 continue;
             }
+            if (base_holds_field(ci, f.name, ctx)) continue;
             trivial_parts.push_back(cpp_safe_identifier(f.name) + "(NatPy::rt::natpy_late_init_value<" +
                                      cpp_storage_type(f.type, current_module, &ctx) + ">())");
         }
         std::string init_list;
         for (size_t i = 0; i < trivial_parts.size(); ++i) init_list += (i == 0 ? " : " : ", ") + trivial_parts[i];
+        const std::string body = restarted.empty() ? " {}\n" : " { " + restarted + "}\n";
         if (ctx.header_deps != nullptr && cpp_out != nullptr && !is_generic &&
             ctx.header_deps->out_of_line.count(ci.name) != 0) {
             // A field is a `Ref` of an imported class this header only forward-declares (header_deps.h): building and
@@ -3644,11 +3656,11 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
             // the module's .cpp, which includes the class's header.
             out << "    " << ctx.export_api << ci.name << "();\n";
             out << "    " << ctx.export_api << "~" << ci.name << "();\n";
-            *cpp_out << ci.name << "::" << ci.name << "()" << init_list << " {}\n";
+            *cpp_out << ci.name << "::" << ci.name << "()" << init_list << body;
             *cpp_out << ci.name << "::~" << ci.name << "() = default;\n";
             ctx.header_deps->out_of_line_emitted.insert(ci.name);
         } else {
-            out << "    " << ci.name << "()" << init_list << " {}\n";
+            out << "    " << ci.name << "()" << init_list << body;
         }
     }
 
@@ -3697,12 +3709,18 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
             << render_params(dataclass_ctor_params(all_fields, ci.id), current_module, /*with_defaults=*/true, &ctx)
             << ")";
         std::vector<std::string> init_parts = dataclass_ancestor_inits(ci, ctx);
+        const bool base_takes_fields = !init_parts.empty();
+        std::string restarted;
         for (const ResolvedField& f : ci.fields) {
             std::string fn = cpp_safe_identifier(f.name);
-            init_parts.push_back(fn + "(" + fn + ")");
+            if (!base_holds_field(ci, f.name, ctx)) {
+                init_parts.push_back(fn + "(" + fn + ")");
+            } else if (!base_takes_fields) {
+                restarted += "this->" + fn + " = " + fn + "; ";
+            }
         }
         for (size_t i = 0; i < init_parts.size(); ++i) out << (i == 0 ? " : " : ", ") << init_parts[i];
-        out << " {}\n";
+        out << (restarted.empty() ? " {}\n" : " { " + restarted + "}\n");
         // The same field signature as a plain `__init__` method, so a subclass's `super().__init__(...)` has a
         // member to call; it initializes the ancestors' fields through the direct base's own `__init__`.
         out << "    void __init__("
@@ -4716,10 +4734,10 @@ std::string emit_header(const ResolvedInterface& iface, const ModuleOutline& out
         // never as by-value fields (those go through topo_order_classes for
         // completeness), so a forward declaration is sufficient and lets the
         // struct bodies below be emitted in `iface.classes`'s alphabetical
-        // order regardless of cross-reference direction. An enum value type
-        // keeps its single-declaration rule (emit_enum_struct).
+        // order regardless of cross-reference direction. An erased enum has no class.
         if (ci.is_value_type) {
-            if (ci.enum_kind == natpy::sema::EnumKind::None) out << "struct " << ci.name << ";\n";
+            if (natpy::sema::is_erased_enum_kind(ci.enum_kind)) continue;
+            out << (ci.enum_kind == natpy::sema::EnumKind::None ? "struct " : "class ") << ci.name << ";\n";
         } else {
             out << "class " << ci.name << ";\n";
         }
@@ -5120,7 +5138,7 @@ std::string emit_header(const ResolvedInterface& iface, const ModuleOutline& out
         text.replace(at, kImportIncludesPlaceholder.size(), render_header_includes(includes));
     }
 
-    text = with_short_runtime_names(std::move(text), iface, all_interfaces);
+    text = with_short_module_names(std::move(text), iface, all_interfaces);
     if (!emit_line_directives) return text;
     // Resolves any kLineDirectiveResetSentinel left behind by a spliced
     // generic-body definition (render_generic_definition, above) -- this is

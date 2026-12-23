@@ -181,6 +181,8 @@ void process(NullableRef<A> a, Ref<Base> b) {
 | `x is not None` | `x` is not `None` | — |
 | `isinstance(x, C)` | `x` is `C` (meet, see below) | — |
 | `isinstance(x, (A, B))` | `x` is the join of the members' meets (see below) | — |
+| `type(x) is C`, `type(x) == C` | `x` is `C` (meet, see below) | — |
+| `type(x) is not C`, `type(x) != C` | — | `x` is `C` |
 | `not <test>` | `<test>`'s false branch | `<test>`'s true branch |
 | `a and b` | both operands' true branches | whichever operand came out false, with every earlier one true |
 | `a or b` | whichever operand came out true, with every earlier one false | both operands' false branches |

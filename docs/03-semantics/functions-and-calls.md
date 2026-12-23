@@ -415,19 +415,18 @@ are NatPy's equivalent of Python's `TypeError` at call time:
 CPython evaluates each default **once, when the `def` statement runs**, and
 every call that omits the argument receives that one value. A native C++
 default argument, by contrast, is re-evaluated at every call site that omits
-it. The two agree for a literal, so NatPy keeps three shapes as ordinary
-inline C++ default arguments:
+it. The two agree for the shapes every module can spell from their syntax, which stay
+ordinary inline C++ default arguments (`default_is_spelled_inline`):
 
-- a literal or `None`, a negated literal, and an operator tree of literals
-  (`b: int = 20`, `z: MC | None = None`, `x: int = 2 * 3 + 1`);
-- a class or function named as a value, and an attribute of a class (an enum
-  member, a class constant);
+- a literal or `None`, a negated literal, `()` (`b: int = 20`, `z: MC | None = None`);
+- a member of the enum the parameter takes (`c: Color = Color.RED`);
 - a `Final` module constant (`n: int = _COUNT`), which no statement can rebind.
 
 Every other default -- a call (`n: int = next_id()`, `p: MC = MC()`), a
-container display or comprehension (`xs: list[int] = []`), a plain module
-variable (`k: int = limit`, which a `global` statement may rebind later), a
-module attribute -- gets a **once-evaluated cell** (S4's
+container display or comprehension (`xs: list[int] = []`), a function, class or lambda
+(`key: Callable[[int], int] = double`), an operator tree (`x: int = 2 * 3 + 1`), a class
+constant, a plain module variable (`k: int = limit`, which a `global` statement may rebind
+later), a module attribute -- gets a **once-evaluated cell** (S4's
 `assign_default_cells`, `ResolvedParam::default_cell`):
 
 ```python
@@ -470,8 +469,7 @@ void __natpy_init_module__() {
   call in another module -- or a consumer of a `.natpylib` -- that skips a
   middle default or leaves a keyword-only one unset fills it by reading the
   same cell, whatever the default's shape (§2's "too complex" diagnostic
-  remains only for an operator tree of literals and the other inline shapes
-  syntax rendering cannot spell).
+  remains only for a default that depends on a type parameter, below).
 - **Overloads.** An `@overload` set or a union-expanded function shares one
   cell per parameter, as CPython evaluates the implementation's default once;
   a non-literal default on the very parameter whose type differs between the

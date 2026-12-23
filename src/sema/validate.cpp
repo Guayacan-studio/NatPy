@@ -300,7 +300,16 @@ void check_positional_default_ordering(const std::vector<Param>& params, const s
 }
 
 void check_all_functions(const ModuleOutline& outline, TypeResolver& resolver, DiagnosticSink& diagnostics) {
+    auto activate = [&](const std::vector<natpy::frontend::TypeParamInfo>& own,
+                        const std::vector<natpy::frontend::TypeParamInfo>& enclosing) {
+        std::vector<std::string> names;
+        for (const auto* params : {&own, &enclosing}) {
+            for (const natpy::frontend::TypeParamInfo& p : *params) names.push_back(p.name);
+        }
+        resolver.set_active_type_params(std::move(names));
+    };
     for (const FunctionSig& fn : outline.functions) {
+        activate(fn.type_params, {});
         check_params(fn.params, /*has_receiver=*/false, resolver, diagnostics);
         check_variadic_shape(fn.params, fn.name, diagnostics);
         check_positional_default_ordering(fn.params, fn.name, /*has_receiver=*/false, diagnostics);
@@ -308,12 +317,14 @@ void check_all_functions(const ModuleOutline& outline, TypeResolver& resolver, D
     for (const ClassDecl& cls : outline.classes) {
         for (const FunctionSig& method : cls.methods) {
             bool has_receiver = !method.is_static;
+            activate(method.type_params, cls.type_params);
             check_params(method.params, has_receiver, resolver, diagnostics);
             check_variadic_shape(method.params, cls.name + "." + method.name, diagnostics);
             check_positional_default_ordering(method.params, cls.name + "." + method.name, has_receiver,
                                                diagnostics);
         }
     }
+    resolver.clear_active_type_params();
 }
 
 // Rule: a class-body `Final` field (final-constants.md, Field::is_final --

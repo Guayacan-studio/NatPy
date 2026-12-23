@@ -174,6 +174,11 @@ variable — and every slot must be assignable to it (an `object` target takes
 any slot, a class target a slot of that class or a subclass); an incompatible
 slot is a compile-time error.
 
+`+` and `*` follow the arity, which is part of the type: `(1, "a") + (2.5,)` is a `tuple[int, str, float]`
+(`std::tuple_cat`) and `(0,) * 3`, with a literal count of at most 32 slots in all, a `tuple[int, int, int]`. Next to a
+`tuple[T, ...]`, or times any other count, a fixed tuple is converted to a `tuple[T, ...]` first (§6), and so is the
+result.
+
 ### 4a. Unpacking targets (`a, b = c, d`, `(a, b), *rest = ...`)
 
 An unpacking target — of an assignment, a `for` statement or a comprehension

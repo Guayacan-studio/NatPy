@@ -610,6 +610,13 @@ DataclassHashAction dataclass_hash_action(const ClassInterface& ci);
 // `annotation` is something else, nullptr for a bare `ClassVar`, otherwise the `T` node.
 std::optional<const natpy::frontend::AstNode*> classvar_annotation_inner(const natpy::frontend::AstNode* annotation);
 
+// Whether evaluating default `d` once, when its `def` runs, differs observably from evaluating it at every call that omits
+// it (functions-and-calls.md §6). Not for a literal (or an operator tree of literals), a class or function named as a
+// value, an attribute of a class (an enum member, a class constant) or a `Final` module constant. Anything else does: a
+// call, a display, a comprehension, a plain module variable that a `global` statement may rebind later.
+bool default_is_evaluated_once(const natpy::frontend::AstNode& d, const ResolvedInterface& own,
+                               const std::map<std::string, ResolvedInterface>& imports);
+
 bool method_is_overridable(const ClassInterface& ci, const ResolvedFunction& m);
 
 // Whether `f` takes part in a dataclass's synthesized `__hash__`.

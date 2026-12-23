@@ -1,6 +1,8 @@
 #include "outline.h"
 
 #include "canonical_markers.h"
+#include "desugar_enum_cls.h"
+#include "desugar_literal.h"
 
 #include <algorithm>
 #include <functional>
@@ -1932,6 +1934,8 @@ ModuleOutline extract_outline(AstNode module_ast, const std::string& dotted_name
         }
     }
     canonicalize_compiler_markers(outline.ast, dotted_name, diagnostics);
+    desugar_enum_cls(outline.ast);
+    desugar_literal_types(outline.ast, diagnostics);
 
     // Pre-pass: collect local function names and syntactic import bindings so
     // decorator applications can be retained for S4 resolution. Import

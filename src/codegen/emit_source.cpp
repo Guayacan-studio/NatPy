@@ -1202,7 +1202,7 @@ public:
                          render_source_includes(plan_source_includes(typed_, own_, outline_, all_, text,
                                                                      forward_decl_imports_)));
         }
-        text = with_short_runtime_names(std::move(text), own_, all_);
+        text = with_short_module_names(std::move(text), own_, all_);
         if (!ctx_.emit_line_directives) return text;
         return resolve_line_directive_resets(text, module_source_relpath(own_.dotted_name));
     }
@@ -3235,6 +3235,28 @@ private:
         return std::nullopt;
     }
 
+    // `method`, declared by `ci` or a base of it, with its parameter and return types read through an instance whose type
+    // arguments are `args`.
+    ResolvedFunction through_receiver(const ClassInterface& ci, const std::vector<TypeId>& args, const ResolvedFunction& method,
+                                      int depth = 0) {
+        const bool own = std::any_of(ci.methods.begin(), ci.methods.end(), [&](const ResolvedFunction& m) { return m.name == method.name; });
+        ResolvedFunction out = method;
+        if (own || depth > 32) {
+            for (ResolvedParam& p : out.params) p.type = substitute_via_base_edge(p.type, ci, args);
+            if (!out.returns_none) out.return_type = substitute_via_base_edge(out.return_type, ci, args);
+            return out;
+        }
+        for (const natpy::sema::ResolvedBase& base : ci.bases) {
+            const ClassInterface* bci = find_class_interface(base.id, ctx_);
+            if (bci == nullptr || find_method_recursive(*bci, method.name, ctx_) == nullptr) continue;
+            std::vector<TypeId> next_args;
+            bool changed = false;
+            for (const TypeId& a : base.id.args) next_args.push_back(substitute_type_id_via_base_edge(a, ci, args, changed));
+            return through_receiver(*bci, next_args, method, depth + 1);
+        }
+        return out;
+    }
+
     // One text entry per element of `params`, in order, for collect_transitive_vbase_inits'
     // own positional `cur_args` threading (which indexes straight into `cur_init->params`,
     // unfiltered -- see its ground-truth branch above): an ordinary/vararg/kwarg param
@@ -3805,7 +3827,7 @@ public:
                         field_name = target_ast.string_field("attr").value_or("");
                         bool is_own_field = false;
                         for (const ResolvedField& f : ci.fields) {
-                            if (f.name == field_name) is_own_field = true;
+                            if (f.name == field_name) is_own_field = !base_holds_field(ci, f.name, ctx_);
                         }
                         // `self.prefix = expr` where `prefix` is a property, not a
                         // field itself -- still a real field-init when the setter
@@ -4139,6 +4161,7 @@ public:
         // otherwise late statement, and what keeps a field no statement ever
         // assigns a defined value rather than indeterminate storage.
         for (const ResolvedField& f : ci.fields) {
+            if (base_holds_field(ci, f.name, ctx_)) continue;
             auto it = field_inits.find(f.name);
             parts.push_back(cpp_safe_identifier(f.name) + "(" +
                              (it != field_inits.end() ? it->second : late_init_expr(f)) + ")");
@@ -4577,7 +4600,26 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
 
     void emit_local_declaration(std::ostream& out, int indent, const std::string& cpp_type, const std::string& id,
                                 const std::string& value_text) {
-        out << ind(indent) << cpp_type << " " << id << " = " << into_number(cpp_type, value_text) << ";\n";
+        out << ind(indent) << (spells_type(value_text, cpp_type) ? "auto" : cpp_type) << " " << id << " = "
+            << into_number(cpp_type, value_text) << ";\n";
+    }
+
+    // Whether `value_text` is a construction that names the type it gives, `cpp_type`: `natpy_make_init<C>(...)` a `Ref<C>`.
+    static bool spells_type(const std::string& value_text, const std::string& cpp_type) {
+        static const std::string kHandle = "NatPy::rt::Ref";
+        if (!cpp_type.starts_with(kHandle + "<") || !value_text.ends_with(")")) return false;
+        const std::string made = cpp_type.substr(kHandle.size()) + "(";
+        for (const char* maker : {"NatPy::rt::natpy_make_init", "NatPy::rt::natpy_make_ref", "NatPy::rt::natpy_display"}) {
+            const std::string open = maker + made;
+            if (!value_text.starts_with(open)) continue;
+            const std::string code = natpy::codegen::blank_comments_and_literals(value_text);
+            int depth = 0;
+            for (size_t i = open.size() - 1; i < code.size(); ++i) {
+                if (code[i] == '(') ++depth;
+                if (code[i] == ')' && --depth == 0) return i + 1 == code.size();
+            }
+        }
+        return false;
     }
 
     // `value_text`, stored where the C++ type is `cpp_type`: a literal needs no width of its own in a number.
@@ -9475,13 +9517,15 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // only ever the first expansion's, interface.cpp's expand_union_param_overloads) and cast
         // the member-pointer literal below to it, so C++ overload resolution picks the identical
         // one signature.
-        const ResolvedFunction& sig =
+        const ResolvedFunction& declared =
             node.annotations.selected_overload_value.has_value() ? m->overloads[*node.annotations.selected_overload_value] : *m;
 
         // Return types are rendered from the resolved method's own signature:
         // a `-> None` method emits `void`; anything else its ordinary storage
         // type (mirrors how emit_nested_functiondef / emit_header render a
         // function signature's return).
+        // In a generic class's own terms, the types are the receiver's.
+        const ResolvedFunction sig = through_receiver(*ci, node.children[0].type->id.args, declared);
         std::string ret_type =
             sig.returns_none ? "void" : cpp_storage_type(sig.return_type, own_.dotted_name, &ctx_);
 
@@ -9727,6 +9771,14 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
 
         const AstNode* op_ast = node.ast->child("op");
         std::string opkind = op_ast != nullptr ? op_ast->kind() : "";
+
+        // `(a, b) + (c,)` / `(0,) * 3` (Checker::fixed_tuple_sum).
+        if (node.type.has_value() && is_fixed_tuple(*node.type) && !node.annotations.resolved_dunder.has_value()) {
+            if (opkind == "Add") return "std::tuple_cat(" + lhs + ", " + rhs + ")";
+            const bool tuple_first = lhs_node.type.has_value() && is_fixed_tuple(*lhs_node.type);
+            return "NatPy::rt::natpy_tuple_repeat<" + plain_int_literal(tuple_first ? rhs : lhs) + ">(" +
+                   (tuple_first ? lhs : rhs) + ")";
+        }
 
         // Class-dispatched Div/FloorDiv/Mod/Pow/MatMult (operators-
         // dunders.md §1/§5, checker.cpp's dunder_names_for_binop): checked
@@ -10549,6 +10601,11 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // A bare `self`/`cls` is the raw `this` pointer, not a handle.
         if (is_bare_self_or_cls_name(operand)) {
             return cpp_storage_type(*flow.slot, own_.dotted_name, &ctx_) + "(NatPy::rt::natpy_self_ref(" + text + "))";
+        }
+        // A subclass's handle converts to the base's by itself.
+        if (!flow.conversions.empty() && flow.slot->id.args.empty() && !flow.slot->nullable && operand.type.has_value() &&
+            !operand.type->nullable && operand.type->id.args.empty()) {
+            return cpp_storage_type(*flow.slot, own_.dotted_name, &ctx_) + "(" + text + ")";
         }
         return apply_steps(flow.conversions, &operand, operand.type, text);
     }
@@ -11797,7 +11854,8 @@ private:
     // static_cast to the wrong, unrelated type.
     std::string maybe_upcast_arg(const std::string& expr_text, const ResolvedType& arg_type,
                                   const ResolvedType& param_type, bool already_converted = false) const {
-        if (already_converted) return expr_text;
+        // A generator is already the `Iterable`/`Iterator` handle of its elements (generator_into_slot).
+        if (already_converted || arg_type.is_generator) return expr_text;
         // Only applicable for Ref<T> → Ref<Base> upcasts where both sides
         // are reference-category types (Reference or Interface).
         auto is_ref_category = [](TypeCategory c) { return c == TypeCategory::Reference || c == TypeCategory::Interface; };
@@ -16068,7 +16126,7 @@ private:
         const auto target = built_as_.find(&node);
         const bool named = target != built_as_.end() && target->second.used;
         std::ostringstream oss;
-        oss << (named ? handle : "auto") << " " << result << " = NatPy::rt::natpy_make_ref<" << container
+        oss << "auto " << result << " = NatPy::rt::natpy_make_ref<" << container
             << ">();\n";
         fill(oss, result);
         own_prelude_->add(oss.str(), !named);

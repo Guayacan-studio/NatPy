@@ -352,6 +352,10 @@ std::optional<std::vector<std::string>> resolve_aliased_container_args(const nat
 // Returns nullptr if not found (best-effort callers degrade gracefully).
 const natpy::sema::ClassInterface* find_class_interface(const natpy::sema::TypeId& id, const AnnotationContext& ctx);
 
+// Whether a base of `ci` holds the field `name`: `ci` declaring it again gives it a new starting value, never a second
+// storage (classes-inheritance.md §4c).
+bool base_holds_field(const natpy::sema::ClassInterface& ci, const std::string& name, const AnnotationContext& ctx);
+
 // Whether `ci`'s `type_npy7` is the runtime's `generic_type` (sema's class_descriptor_is_erased).
 bool descriptor_is_erased(const natpy::sema::ClassInterface& ci, const AnnotationContext& ctx);
 
@@ -419,12 +423,12 @@ size_t utf8_codepoint_count(const std::string& value);
 // comparison overload as well.
 std::string render_static_str_literal(const std::string& value);
 
-// The `str` object a literal denotes, as a `const Ref<str_type>&` every evaluation shares (strings.md §7).
-// `text`, a finished `.h`/`.cpp` of module `iface`, with the runtime's namespace written `rt::` (cpp_text.h), unless a
-// module or class of the program has that name.
-std::string with_short_runtime_names(std::string text, const natpy::sema::ResolvedInterface& iface,
-                                     const std::map<std::string, natpy::sema::ResolvedInterface>& all_interfaces);
+// `text`, a finished `.h`/`.cpp` of module `iface`, with `NatPy::` dropped before the runtime's namespace and those of
+// root-level modules (cpp_text.h), except a name something nearer than `NatPy` has too.
+std::string with_short_module_names(std::string text, const natpy::sema::ResolvedInterface& iface,
+                                    const std::map<std::string, natpy::sema::ResolvedInterface>& all_interfaces);
 
+// The `str` object a literal denotes, as a `const Ref<str_type>&` every evaluation shares (strings.md §7).
 std::string render_shared_str_literal(const std::string& value, const std::string& str_type);
 
 // A `b"..."` literal as a `const Ref<bytes_type>&` every evaluation shares: `bytes_type` is a fully qualified class

@@ -111,7 +111,7 @@ def main() -> int:
     want("observe(this, rt::natpy_copy(this->sun), rt::natpy_copy(this->span))" in cpp,
          "fields are passed as copies")
     want("outgrow(rt::natpy_copy(xs->getitem(INT64_C(0))), " in cpp, "a list element is passed as a copy")
-    want("s->weigh(NatPy::aggregate_param_passing::body(3.0), t)" in cpp,
+    want("s->weigh(aggregate_param_passing::body(3.0), t)" in cpp,
          "a temporary and a local are passed as they are")
     want("natpy_copy(natpy_copy" not in cpp.replace("rt::", ""), "a pinned read is not copied twice")
 

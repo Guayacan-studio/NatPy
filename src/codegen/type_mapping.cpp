@@ -298,16 +298,32 @@ std::string escape_line_directive_path(const std::string& path) {
 
 const char* const kLineDirectiveResetSentinel = "/*__natpy_line_reset__*/\n";
 
-std::string with_short_runtime_names(std::string text, const natpy::sema::ResolvedInterface& iface,
-                                     const std::map<std::string, natpy::sema::ResolvedInterface>& all_interfaces) {
-    auto has_component = [](const std::string& module) {
-        return ("." + module + ".").find(".rt.") != std::string::npos;
+std::string with_short_module_names(std::string text, const natpy::sema::ResolvedInterface& iface,
+                                    const std::map<std::string, natpy::sema::ResolvedInterface>& all_interfaces) {
+    std::set<std::string> roots{"rt"};
+    std::set<std::string> nested;  // what a namespace, class or type parameter on the way to the root one may be called
+    auto add_params = [&](const std::vector<natpy::sema::ResolvedTypeParam>& params) {
+        for (const natpy::sema::ResolvedTypeParam& param : params) nested.insert(cpp_safe_identifier(param.name));
     };
-    if (has_component(iface.dotted_name) || iface.classes.count("rt") != 0) return text;
-    for (const auto& [module, _] : all_interfaces) {
-        if (has_component(module)) return text;
+    for (const auto& [name, cls] : iface.classes) {
+        nested.insert(cpp_safe_identifier(name));
+        add_params(cls.type_params);
+        for (const natpy::sema::ResolvedFunction& method : cls.methods) add_params(method.type_params);
     }
-    return shorten_runtime_names(text);
+    for (const auto& [_, function] : iface.functions) add_params(function.type_params);
+    for (const auto& [name, _] : iface.symbol_table) nested.insert(cpp_safe_identifier(name));  // `using` aliases
+    auto split = [&](const std::string& module) {
+        size_t from = 0;
+        for (size_t dot = module.find('.'); from <= module.size(); dot = module.find('.', from)) {
+            const size_t end = std::min(dot, module.size());
+            (from == 0 ? roots : nested).insert(cpp_safe_identifier(module.substr(from, end - from)));
+            from = end + 1;
+        }
+    };
+    split(iface.dotted_name);
+    for (const auto& [module, _] : all_interfaces) split(module);
+    for (const std::string& name : nested) roots.erase(name);
+    return shorten_module_names(text, roots);
 }
 
 std::string resolve_line_directive_resets(const std::string& content, const std::string& generated_filename) {
@@ -1982,6 +1998,21 @@ bool is_value_type_annotation(const AstNode* annotation, const AnnotationContext
 
 const natpy::sema::ClassInterface* find_class_interface(const TypeId& id, const AnnotationContext& ctx) {
     return find_class_interface_anywhere(id.module, id.name, ctx);
+}
+
+bool base_holds_field(const natpy::sema::ClassInterface& ci, const std::string& name, const AnnotationContext& ctx) {
+    std::vector<const natpy::sema::ClassInterface*> pending{&ci};
+    for (size_t i = 0; i < pending.size() && i < 256; ++i) {
+        for (const natpy::sema::ResolvedBase& b : pending[i]->bases) {
+            const natpy::sema::ClassInterface* base = find_class_interface(b.id, ctx);
+            if (base == nullptr) continue;
+            for (const natpy::sema::ResolvedField& f : base->fields) {
+                if (f.name == name) return true;
+            }
+            pending.push_back(base);
+        }
+    }
+    return false;
 }
 
 bool descriptor_is_erased(const natpy::sema::ClassInterface& ci, const AnnotationContext& ctx) {

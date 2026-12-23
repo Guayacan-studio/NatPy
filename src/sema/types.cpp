@@ -792,6 +792,17 @@ static std::optional<ResolvedType> builtin_primitive_type(const std::string& id)
 
 std::optional<ResolvedType> TypeResolver::resolve_name(const std::string& id, DiagnosticSink& diagnostics,
                                                          const SourceSpan& span) {
+    if (active_type_params_.count(id) != 0) {
+        // A bracketed type parameter (`class Box[T]:` / `def first[T](...)`)
+        // referenced inside its own class/function's annotations
+        // (generics.md §3): opaque until instantiated. It hides a class, alias or import of its name.
+        ResolvedType rt;
+        rt.id = TypeId{"", id, {}, /*is_type_param=*/true};
+        rt.category = TypeCategory::Reference;  // harmless default; never consulted for is_type_param
+        rt.is_type_param = true;
+        return rt;
+    }
+
     // A native type imported from a virtual module (`from cython import int`, `from cython import
     // bint as bool`) shadows the builtin of the same spelling, as any module-level import does.
     auto vmod_alias_it = ctx_.from_import_aliases.find(id);
@@ -937,17 +948,6 @@ std::optional<ResolvedType> TypeResolver::resolve_name(const std::string& id, Di
     std::optional<ResolvedType> alias = resolve_type_alias(id, diagnostics, span);
     if (alias.has_value()) return alias;
 
-    if (active_type_params_.count(id) != 0) {
-        // A bracketed type parameter (`class Box[T]:` / `def first[T](...)`)
-        // referenced inside its own class/function's annotations
-        // (generics.md §3): opaque until instantiated, not an error.
-        ResolvedType rt;
-        rt.id = TypeId{"", id, {}, /*is_type_param=*/true};
-        rt.category = TypeCategory::Reference;  // harmless default; never consulted for is_type_param
-        rt.is_type_param = true;
-        return rt;
-    }
-
     diagnostics.emplace_back(Severity::Error, Stage::Resolve,
                              "unresolved type name '" + id + "'" + unsupported_tuple_class_hint(id), span);
     return std::nullopt;
@@ -979,7 +979,11 @@ std::optional<ResolvedType> TypeResolver::resolve_own_type_alias(const std::stri
     const AstNode* value = it->second->child("value");
     if (value == nullptr) return std::nullopt;
     resolving_alias_.insert(id);
+    // The type parameters in force are of the code that names the alias, not of the alias.
+    std::set<std::string> outer;
+    outer.swap(active_type_params_);
     std::optional<ResolvedType> result = resolve(value, diagnostics);
+    outer.swap(active_type_params_);
     resolving_alias_.erase(id);
     return result;
 }

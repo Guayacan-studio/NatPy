@@ -1,0 +1,123 @@
+# natpy-test: kind=case expect=run
+# summary: `Literal[...]` annotations, an alias of `T | None` with a None default, `default_factory=module.Class`, a module
+#   variable of an enum, `cls` of an enum's classmethods, `dict.update` with a display its
+#   dict types, and a comprehension's own names inside a closure
+# exercises: 03-semantics/type-aliases.md, 01-type-system/dataclasses.md, 01-type-system/classes-inheritance.md,
+#   02-runtime-library/collections.md, 03-semantics/control-flow.md
+from __future__ import annotations
+
+import collections
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Literal
+
+from test_registry import ITestRegistry
+
+type Opt[T] = T | None
+type MaybeInt = int | None
+
+
+class Direction(Enum):
+    NORTH = 1
+    SOUTH = -1
+
+    @classmethod
+    def parse(cls, s: str) -> Direction | None:
+        for d in cls:
+            if d.name == s:
+                return d
+        return None
+
+    @classmethod
+    def make(cls, v: int) -> Direction:
+        return cls(v)
+
+    @classmethod
+    def names(cls) -> list[str]:
+        return [d.name for d in cls]
+
+    @classmethod
+    def default(cls) -> Direction:
+        return cls.NORTH
+
+
+heading: Direction = Direction.SOUTH
+
+
+def test_enum_classmethods() -> None:
+    assert heading is Direction.SOUTH
+    assert Direction.parse("SOUTH") is Direction.SOUTH and Direction.parse("EAST") is None
+    assert Direction.make(1) is Direction.default() and Direction.names() == ["NORTH", "SOUTH"]
+
+
+def compare(a: int, b: int, how: Literal["lt", "gt"] = "lt") -> bool:
+    return a < b if how == "lt" else a > b
+
+
+def level(n: Literal[1, 2], d: Literal[Direction.NORTH] = Direction.NORTH, s: Literal["x", None] = None) -> int:
+    return n * 10 + d.value + (0 if s is None else 100)
+
+
+def test_literal_annotations() -> None:
+    assert compare(1, 2) and not compare(1, 2, "gt")
+    assert level(2) == 21 and level(1, s="x") == 111
+
+
+def or_zero(d: MaybeInt = None) -> int:
+    return d or 0
+
+
+def first_or[T](xs: list[T], d: Opt[T] = None) -> Opt[T]:
+    return xs[0] if xs else d
+
+
+def test_optional_aliases() -> None:
+    assert or_zero() == 0 and or_zero(2) == 2
+    assert first_or([1]) == 1 and first_or([], 4) == 4
+
+
+@dataclass
+class State:
+    n: int = 0
+    d: collections.OrderedDict[str, int] = field(default_factory=collections.OrderedDict)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+
+def test_qualified_factories() -> None:
+    s = State()
+    with s.lock:
+        s.d["a"] = 1
+    assert s.d["a"] == 1 and len(State().d) == 0
+
+
+def test_update_with_a_display() -> None:
+    fs: dict[str, Callable[[list[float]], float]] = {}
+    fs.update({"a": lambda a: a[0], "b": lambda a: sum(a) / len(a)})
+    assert fs["b"]([1.0, 2.0]) == 1.5
+    lists: dict[str, list[int]] = {}
+    lists.update({"x": []})
+    lists.update([("y", [])])
+    lists["x"].append(1)
+    assert lists["x"] == [1] and lists["y"] == []
+    maybe: dict[str, int | None] = {}
+    maybe.update({"k": None, "j": 3})
+    assert maybe["k"] is None and maybe["j"] == 3
+
+
+def test_names_of_an_inner_comprehension() -> None:
+    fs = [lambda: sum(i for i in range(3)) for i in range(2)]
+    assert [f() for f in fs] == [3, 3]
+    for n in range(2):
+        g = lambda: [n for n in range(4)]
+        assert g() == [0, 1, 2, 3]
+
+
+def test_discovery(registry: ITestRegistry) -> None:
+    registry.add_test_method(test_enum_classmethods, test_enum_classmethods.__name__)
+    registry.add_test_method(test_literal_annotations, test_literal_annotations.__name__)
+    registry.add_test_method(test_optional_aliases, test_optional_aliases.__name__)
+    registry.add_test_method(test_qualified_factories, test_qualified_factories.__name__)
+    registry.add_test_method(test_update_with_a_display, test_update_with_a_display.__name__)
+    registry.add_test_method(test_names_of_an_inner_comprehension, test_names_of_an_inner_comprehension.__name__)

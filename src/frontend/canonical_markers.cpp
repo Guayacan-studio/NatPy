@@ -187,6 +187,30 @@ private:
         }
     }
 
+    // `default_factory=threading.Lock` written as `lambda: threading.Lock()`: a default is an expression of its own module.
+    static void call_qualified_factory(AstNode& field_call) {
+        AstValue* keywords = field_call.get_mutable("keywords");
+        if (keywords == nullptr || !keywords->is_list()) return;
+        for (AstValue& kw : keywords->as_list_mutable()) {
+            if (!kw.is_node() || kw.as_node().string_field("arg") != "default_factory") continue;
+            AstValue* factory = kw.as_node_mutable().get_mutable("value");
+            if (factory == nullptr || !factory->is_node() || factory->as_node().kind() != "Attribute") continue;
+            const SourceSpan span = factory->as_node().span();
+            AstNode call("Call", span);
+            call.set_field("func", std::move(*factory));
+            call.set_field("args", AstValue(std::vector<AstValue>{}));
+            call.set_field("keywords", AstValue(std::vector<AstValue>{}));
+            AstNode args("arguments", span);
+            for (const char* list : {"posonlyargs", "args", "kwonlyargs", "kw_defaults", "defaults"}) {
+                args.set_field(list, AstValue(std::vector<AstValue>{}));
+            }
+            AstNode lambda("Lambda", span);
+            lambda.set_field("args", AstValue(std::make_unique<AstNode>(std::move(args))));
+            lambda.set_field("body", AstValue(std::make_unique<AstNode>(std::move(call))));
+            *factory = AstValue(std::make_unique<AstNode>(std::move(lambda)));
+        }
+    }
+
     // The marker `deco` means, its callee rewritten to the canonical spelling; nullptr when it is none.
     const Marker* canonicalize(AstValue& deco) {
         const AstNode* callee = callee_of(deco.as_node());
@@ -251,6 +275,7 @@ private:
                 if (value == nullptr || !value->is_node() || value->as_node().kind() != "Call") continue;
                 if (qualified_name(callee_of(value->as_node())) == std::optional<std::string>(kDataclassFieldMarker)) {
                     set_callee(*value, kDataclassFieldMarker);
+                    call_qualified_factory(value->as_node_mutable());
                 }
             }
         }

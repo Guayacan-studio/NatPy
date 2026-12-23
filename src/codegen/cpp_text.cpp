@@ -42,10 +42,10 @@ bool opens_lambda(const std::string& code, size_t i) {
 
 }  // namespace
 
-std::string shorten_runtime_names(const std::string& text) {
-    static const std::string kName = "NatPy::rt::";
-    static const std::string kOpen = "namespace NatPy {";
-    static const std::string kClose = "}  // namespace NatPy";
+std::string shorten_module_names(const std::string& text, const std::set<std::string>& names) {
+    static const std::string kRoot = "NatPy::";
+    static const std::string_view kOpen = "namespace NatPy {";
+    static const std::string_view kClose = "}  // namespace NatPy";
     const std::string code = blank_comments_and_literals(text);
     std::string out;
     out.reserve(text.size());
@@ -54,17 +54,21 @@ std::string shorten_runtime_names(const std::string& text) {
     for (size_t from = 0; from < text.size();) {
         const size_t end = std::min(text.find('\n', from), text.size());
         const std::string_view line(text.data() + from, end - from);
-        if (line.starts_with(kOpen) && line.size() == kOpen.size()) inside = true;
+        if (line == kOpen) inside = true;
         if (line.starts_with(kClose)) inside = false;
         directive = line.starts_with("#") || directive;
         size_t at = from;
         while (inside && !directive) {
-            const size_t next = code.find(kName, at);
+            const size_t next = code.find(kRoot, at);
             if (next == std::string::npos || next >= end) break;
+            size_t name_end = next + kRoot.size();
+            while (name_end < end && is_ident_char(code[name_end])) ++name_end;
             const bool qualified = next > 0 && (is_ident_char(code[next - 1]) || code[next - 1] == ':');
+            const bool found = !qualified && code.compare(name_end, 2, "::") == 0 &&
+                               names.count(code.substr(next + kRoot.size(), name_end - next - kRoot.size())) != 0;
             out.append(text, at, next - at);
-            out += qualified ? kName : kName.substr(7);
-            at = next + kName.size();
+            if (!found) out += kRoot;
+            at = next + kRoot.size();
         }
         out.append(text, at, end - at);
         if (end < text.size()) out += '\n';

@@ -32,15 +32,15 @@ bool has_generated_header(const std::string& module) {
 bool is_ident_char(char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_'; }
 
 // `NatPy::a::b` -> "a.b" lookup, so a spelled namespace chain resolves to the module it names (the longest chain that
-// is a module wins, a module `a.b` shadowing nothing of module `a`'s).
+// is a module wins, a module `a.b` shadowing nothing of module `a`'s). The own module maps to "": a chain into it is no
+// mention of its package.
 using NamespaceMap = std::map<std::string, std::string>;
 
 NamespaceMap build_namespace_map(const AllInterfaces& all, const std::string& own) {
     NamespaceMap map;
     for (const auto& [name, iface] : all) {
         (void)iface;
-        if (name == own) continue;
-        map[module_namespace(name)] = name;
+        map[module_namespace(name)] = name == own ? std::string() : name;
     }
     return map;
 }
@@ -205,6 +205,7 @@ std::vector<NamespaceChain> find_chains(const std::string& clean, size_t from, s
             for (size_t p = 0; p < k; ++p) ns += "::" + parts[p];
             auto it = map.find(ns);
             if (it == map.end()) continue;
+            if (it->second.empty()) break;
             NamespaceChain chain;
             chain.begin = pos;
             chain.end = end;

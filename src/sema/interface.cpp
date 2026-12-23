@@ -2896,22 +2896,19 @@ std::optional<TypeId> default_display_container(const std::string& display_kind,
 
 namespace {
 
-// Does evaluating default `d` once, when its `def` runs, differ observably from evaluating it at every call that
-// omits it? Not for a literal (or an operator tree of literals), a class or function named as a value, an
-// attribute of a class (an enum member, a class constant) or a `Final` module constant: those keep their inline
-// C++ default argument. Anything else -- a call, a display, a comprehension, a plain module variable that a
-// `global` statement may rebind later -- is evaluated once into a cell (functions-and-calls.md §6).
-bool default_needs_cell(const AstNode& d, const ResolvedInterface& own,
+}  // namespace
+
+bool default_is_evaluated_once(const AstNode& d, const ResolvedInterface& own,
                         const std::map<std::string, ResolvedInterface>& imports) {
     const std::string& k = d.kind();
     auto any_child = [&](std::initializer_list<const char*> node_fields, std::initializer_list<const char*> list_fields) {
         for (const char* f : node_fields) {
             const AstNode* c = d.child(f);
-            if (c == nullptr || default_needs_cell(*c, own, imports)) return true;
+            if (c == nullptr || default_is_evaluated_once(*c, own, imports)) return true;
         }
         for (const char* f : list_fields) {
             for (const AstValue& v : d.list(f)) {
-                if (!v.is_node() || default_needs_cell(v.as_node(), own, imports)) return true;
+                if (!v.is_node() || default_is_evaluated_once(v.as_node(), own, imports)) return true;
             }
         }
         return false;
@@ -2949,6 +2946,45 @@ bool default_needs_cell(const AstNode& d, const ResolvedInterface& own,
     return true;
 }
 
+namespace {
+
+// Whether default `d` of a parameter of type `slot` has a C++ spelling every module can write from its syntax: None, a
+// literal, `()`, a `Final` module constant, or a member of the enum the parameter takes. Any other default is read from
+// its cell, which a caller in another module reaches too (functions-and-calls.md §6).
+bool default_is_spelled_inline(const AstNode& d, const ResolvedType& slot, const ResolvedInterface& own,
+                               const std::map<std::string, ResolvedInterface>& imports) {
+    const std::string& k = d.kind();
+    if (default_is_evaluated_once(d, own, imports)) return false;
+    if (k == "Constant" || k == "Tuple") return true;
+    if (k == "UnaryOp") {
+        const AstNode* op = d.child("op");
+        const AstNode* operand = d.child("operand");
+        return op != nullptr && op->kind() == "USub" && operand != nullptr && operand->kind() == "Constant";
+    }
+    auto declares = [&](std::string name, auto&& has) {
+        const ResolvedInterface* origin = &own;
+        if (auto sym = own.symbol_table.find(name); sym != own.symbol_table.end() && sym->second.module != own.dotted_name) {
+            auto it = imports.find(sym->second.module);
+            if (it == imports.end()) return false;
+            origin = &it->second;
+            name = sym->second.name;
+        }
+        return has(*origin, name);
+    };
+    if (k == "Name") {
+        return declares(d.string_field("id").value_or(""), [](const ResolvedInterface& origin, const std::string& name) {
+            return origin.variables.count(name) != 0;
+        });
+    }
+    if (k != "Attribute") return false;
+    const AstNode* base = d.child("value");
+    return declares(base->string_field("id").value_or(""), [&](const ResolvedInterface& origin, const std::string& name) {
+        auto cls = origin.classes.find(name);
+        return cls != origin.classes.end() && cls->second.enum_kind != EnumKind::None &&
+               slot.id.module == origin.dotted_name && slot.id.name == name;
+    });
+}
+
 bool ast_mentions_name(const AstNode& n, const std::set<std::string>& names) {
     if (n.kind() == "Name" && names.count(n.string_field("id").value_or("")) != 0) return true;
     for (const auto& [field, value] : n.fields()) {
@@ -2972,7 +3008,7 @@ std::string default_cell_name(const std::vector<std::string>& path, const std::s
     return param.empty() ? name : name + "_" + std::to_string(param.size()) + param;
 }
 
-// Gives every default that default_needs_cell selects its once-evaluated cell. A default whose type or expression
+// Gives every default that is not spelled inline (default_is_spelled_inline) its once-evaluated cell. A default whose type or expression
 // depends on a type parameter has one value per C++ instantiation and keeps the per-instantiation hoisting
 // (functions-and-calls.md §6); a protocol's methods are never emitted.
 void assign_default_cells(ResolvedInterface& result, const std::map<std::string, ResolvedInterface>& imports,
@@ -2988,7 +3024,8 @@ void assign_default_cells(ResolvedInterface& result, const std::map<std::string,
         for (size_t i = 0; i < fn.params.size(); ++i) {
             const ResolvedParam& p = fn.params[i];
             if (!p.has_default || p.default_expr == nullptr || p.dataclass_default_owner.has_value()) continue;
-            if (!default_needs_cell(*p.default_expr, result, imports)) continue;
+            if (default_is_spelled_inline(*p.default_expr, p.type, result, imports)) continue;
+            const bool evaluated_once = default_is_evaluated_once(*p.default_expr, result, imports);
             bool generic = false;
             bool type_differs = false;
             for (ResolvedFunction* v : variants) {
@@ -2999,7 +3036,7 @@ void assign_default_cells(ResolvedInterface& result, const std::map<std::string,
             }
             if (generic || (!tps.empty() && ast_mentions_name(*p.default_expr, tps))) {
                 // Such a default is hoisted behind a `nullptr` sentinel, which a `None` argument would also hit.
-                if (p.should_hoist_default && p.type.nullable) {
+                if (evaluated_once && p.should_hoist_default && p.type.nullable) {
                     diagnostics.emplace_back(
                         Severity::Error, Stage::Resolve,
                         "unsupported default value expression: parameter '" + p.name +
@@ -3012,6 +3049,7 @@ void assign_default_cells(ResolvedInterface& result, const std::map<std::string,
             // The variants of an overloaded or union-expanded function share one default (CPython evaluates it
             // once); a default on the very parameter whose type differs between them has no one type to keep.
             if (type_differs) {
+                if (!evaluated_once) continue;
                 diagnostics.emplace_back(
                     Severity::Error, Stage::Resolve,
                     "unsupported default value expression: parameter '" + p.name +
@@ -3054,7 +3092,7 @@ void assign_default_cells(ResolvedInterface& result, const std::map<std::string,
         // A class-body default is evaluated once, when the class body runs; every instance starts from it.
         for (ResolvedField& f : ci.fields) {
             if (f.default_expr == nullptr || f.default_factory != nullptr) continue;
-            const bool shared = default_needs_cell(*f.default_expr, result, imports);
+            const bool shared = default_is_evaluated_once(*f.default_expr, result, imports);
             bool generic = f.type.is_type_param || mentions_type_param(f.type.id) ||
                            (!tps.empty() && ast_mentions_name(*f.default_expr, tps));
             if (generic) {
@@ -3223,6 +3261,37 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
             auto cls_it = mod_it->second.classes.find(id.name);
             return cls_it != mod_it->second.classes.end() ? &cls_it->second : nullptr;
         };
+        // `name = "a"` in the body of a class whose base declares `name`: another starting value for the base's field.
+        std::function<const ResolvedField*(const ClassInterface&, const std::string&, int)> held =
+            [&](const ClassInterface& ci, const std::string& name, int depth) -> const ResolvedField* {
+            for (const ResolvedBase& b : ci.bases) {
+                const ClassInterface* bci = depth < 32 ? lookup(b.id) : nullptr;
+                if (bci == nullptr) continue;
+                for (const ResolvedField& f : bci->fields) {
+                    if (f.name == name) return &f;
+                }
+                if (const ResolvedField* f = held(*bci, name, depth + 1)) return f;
+            }
+            return nullptr;
+        };
+        for (const ClassDecl& cls : outline.classes) {
+            ClassInterface& ci = result.classes.at(cls.name);
+            if (ci.enum_kind != EnumKind::None) continue;
+            for (const ClassDecl::EnumMember& assigned : cls.enum_members) {
+                const ResolvedField* field = held(ci, assigned.name, 0);
+                if (field == nullptr || assigned.value == nullptr || field->type.is_type_param ||
+                    mentions_type_param(field->type.id)) {
+                    continue;
+                }
+                ResolvedField f;
+                f.name = assigned.name;
+                f.type = field->type;
+                f.span = assigned.span;
+                f.has_default = true;
+                f.default_expr = assigned.value;
+                ci.fields.push_back(std::move(f));
+            }
+        }
         for (const ClassDecl& cls : outline.classes) {
             const ClassInterface& ci = result.classes.at(cls.name);
             if (ci.is_value_type || ci.is_protocol) continue;

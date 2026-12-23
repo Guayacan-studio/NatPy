@@ -1,6 +1,7 @@
 // cpp_text.h -- small scans over C++ text codegen has already rendered.
 #pragma once
 
+#include <set>
 #include <string>
 
 namespace natpy::codegen {
@@ -21,9 +22,9 @@ std::string strip_capture_default(std::string text);
 // same object. Returns whether there was one.
 bool retarget_this(std::string& text, const std::string& handle);
 
-// `text`, a whole generated file, with `NatPy::rt::` written `rt::` where it stands inside `namespace NatPy`, which finds
-// the same names there. Preprocessor lines, literals and comments keep theirs.
-std::string shorten_runtime_names(const std::string& text);
+// `text`, a whole generated file, with `NatPy::m::` written `m::` for each `m` of `names` where it stands inside
+// `namespace NatPy`, which finds the same namespace there. Preprocessor lines, literals and comments keep theirs.
+std::string shorten_module_names(const std::string& text, const std::set<std::string>& names);
 
 // Whether `text` only names an object through variables and members (`x`, `this->a.b`, `__held.value()`,
 // `std::get<0>(x)`), so that a reference to it is no more short-lived than what it names.
