@@ -357,7 +357,7 @@ private:
     }
 
     void conversions_into(const TypedNode& n, Effect& e) {
-        if (n.annotations.box_action == natpy::ir::BoxAction::Unbox) e.raise("unbox@" + span_text(n));
+        if (n.annotations.conversions.has(natpy::ir::ConversionKind::Unbox)) e.raise("unbox@" + span_text(n));
     }
 
     void callee_into(const TypedNode& n, Effect& e) {

@@ -954,6 +954,8 @@ def main() -> int:
     # natpy styles a pipe only when a variable forces it (cli.md --color); every script here reads plain output.
     for name in ("CLICOLOR_FORCE", "FORCE_COLOR"):
         os.environ.pop(name, None)
+    # Every natpy run here checks its typed IR as well (conversion-ir.md §4).
+    os.environ.setdefault("NATPY_VERIFY_IR", "1")
 
     ap = argparse.ArgumentParser(description="Run the NatPy fixture battery.")
     ap.add_argument("--natpy", help="path to the natpy compiler executable")

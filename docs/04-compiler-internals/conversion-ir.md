@@ -1,0 +1,123 @@
+# Conversions in the typed IR
+
+> How a value of one type reaches a slot of another. The checker (S5) decides
+> it, once, and records it as a chain of explicit steps on the value's typed
+> node; code generation (S6) spells the steps and decides nothing.
+
+Source: `src/ir/conversion.{h,cpp}` (the chain), `src/sema/checker.cpp`
+(`maybe_mark_box`, which decides it), `src/sema/settle_conversions.{h,cpp}`
+(displays), `src/analysis/conversion_verify.{h,cpp}` (the check),
+`src/codegen/emit_source.cpp` (`apply_expr_conversions`, which spells it).
+
+## 1. Values and slots
+
+A **slot** is a place with a declared type that a value flows into: an
+annotated or already typed variable, a field, a parameter, a `return`, a
+`yield`, an element of a container display. The rules of a flow do not depend
+on which of them it is: `x = f()` and `g(f())` convert `f()`'s result the same
+way, or reject it with the same diagnostic.
+
+Two facts describe a flow, both on the value's `TypedAnnotations`:
+
+- `slot` — the slot's type.
+- `conversions` — the steps from the node's own `type` to the slot's.
+
+The node's `type` stays the type of the expression itself, before any step.
+A step is attached to its value and is not a node wrapped around it: the
+checker, the analyses and codegen address operands by position and by node
+kind, and the refcount pass's `std::move` applies to the value inside every
+step.
+
+An empty chain means that C++ takes the value as it is: the types are the same,
+or C++ converts implicitly between them (§4 lists the cases).
+
+## 2. The steps
+
+A chain holds at most one step of each kind, always in this order:
+
+| Step | From → to | Specified in |
+|---|---|---|
+| `Unbox` | `object` → the target of a `cast` | [value-vs-reference.md §6](../01-type-system/value-vs-reference.md) |
+| `Tuple` | a fixed tuple → `tuple[T, ...]` or a fixed tuple of other slots; a `range` → its sequence view | [tuple.md §6](../02-runtime-library/tuple.md) |
+| `Variance` | one instantiation of a generic class or `Callable` → another that its variance licenses; `from` is the instantiation of the target's class the value derives from | [generic-variance.md §6](../03-semantics/generic-variance.md) |
+| `Box` | any value → `object`, None staying None | [value-vs-reference.md §6](../01-type-system/value-vs-reference.md) |
+| `NullableUpcast` | a non-null `Sub` → `Base \| None`, two C++ conversions that do not chain implicitly | [nullability.md](../01-type-system/nullability.md) |
+| `ExactCast` | an argument → exactly the selected overload's parameter type | [functions-and-calls.md §11](../03-semantics/functions-and-calls.md) |
+| `NoneResult` | a `-> None` callable → one whose result is a value | [generics.md §7a](../01-type-system/generics.md) |
+| `NoneToSlot` | a None-typed value that is not the literal → the None of a nullable slot | [nullability.md §1](../01-type-system/nullability.md) |
+
+## 3. Who decides
+
+`maybe_mark_box(value, slot)` is the one function a flow goes through. It
+rejects the flow or records the slot and the steps.
+
+A **display** (`[1, "a"]`, `{"k": v}`) has no type of its own until its slot is
+known, and that slot can change while an enclosing call is resolved. So:
+
+1. When the display's elements all fit the element types its slot asks for, the
+   display is built with those types, and they are its `type`
+   (`build_display_as`). `xs: list[str | None] = ["a"]` is a
+   `list[str | None]`, never a `list[str]` that something converts later.
+2. When every body of the module is checked, `settle_display_elements` gives
+   each element its final slot, and the `Box` step an `object` slot needs.
+
+## 4. The check
+
+With `NATPY_VERIFY_IR` set, S5.4 is followed by a pass over every typed node
+that has a slot. It starts from the node's type, applies the steps, and
+requires the result to be a type C++ holds in the slot unaided:
+
+- the same type, or its nullable form;
+- a number into a wider one (`bool` → `int` → `float`), an `IntEnum` member
+  into a number, a `StrEnum` member into `str`;
+- a class into a base it derives from at that very instantiation;
+- a fixed tuple into another, slot by slot.
+
+A conditional value (`a if c else b`, `a or b`) that does not reach the slot as
+a whole is checked branch by branch, an `or`'s operands before the last without
+their None.
+
+Anything else is an `internal error` diagnostic that names the value's type, the
+slot and the steps: the checker let through a flow that codegen would have to
+guess about, or that the C++ compiler would reject. Types that only an
+instantiation or C++ settles (type parameters, `cython.*` types, generators)
+are not judged.
+
+The check is off by default, because it judges natpy and not the program. The
+test harness and the stdlib build turn it on, so a new flow that bypasses §3
+fails the battery even where the emitted C++ happens to compile.
+
+## 5. What is still decided elsewhere
+
+These conversions are not steps yet; codegen derives them from the types
+around the value:
+
+- the operand of a dunder method called through an operator
+  (`dunder_other_cast`, `dunder_other_to_var_tuple`) and the operands of a
+  comparison (`compare_*`);
+- a branch of a conditional value into the type of the whole;
+- a numeric literal at its slot's native type (`literal_native_type`), and a
+  number into a wider one inside a display;
+- an element of a type parameter's type in an `object` display, boxed by what
+  the instantiation makes of it;
+- a value narrowed from a nullable or a wider static type (`narrowed_from`,
+  `unpacked_from`), which is a fact about a read and not about a slot.
+
+A migration of one of them moves the decision to the checker and leaves the
+emitted C++ alone; a difference in it is a finding to explain, not noise.
+
+## 6. Simplification
+
+An explicit chain is what makes a later pass over the IR possible: dropping a
+step that undoes another, building a literal at its final type, spelling a
+comparison as a plain `==`, not wrapping an expression in an immediately
+invoked lambda. No such pass exists. It must keep Python's evaluation order
+([control-flow.md §5](../03-semantics/control-flow.md)) and the moment each
+object dies, both of which a removed temporary can change.
+
+## Open design questions
+
+- Whether a step should become a node of its own once the analyses stop
+  addressing operands by position.
+- Whether the check should run in every build. Its cost has not been measured
+  on a large project.

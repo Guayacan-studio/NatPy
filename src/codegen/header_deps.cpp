@@ -433,15 +433,15 @@ public:
         if (n.type.has_value()) resolved(*n.type);
         const natpy::ir::TypedAnnotations& a = n.annotations;
         for (const std::optional<ResolvedType>* t :
-             {&a.narrowed_from, &a.callee_narrowed_from, &a.dunder_other_cast, &a.overload_arg_cast, &a.nullable_slot_upcast,
-              &a.iteration_element_type, &a.literal_native_type, &a.aug_native_result_type, &a.none_result_value,
+             {&a.narrowed_from, &a.callee_narrowed_from, &a.dunder_other_cast,
+              &a.iteration_element_type, &a.literal_native_type, &a.aug_native_result_type,
               &a.literal_target_element_type, &a.literal_target_key_type, &a.literal_target_value_type,
-              &a.to_var_tuple, &a.tuple_display_target, &a.unpacked_from, &a.dunder_other_to_var_tuple, &a.cython_type_arg}) {
+              &a.tuple_display_target, &a.unpacked_from, &a.dunder_other_to_var_tuple, &a.cython_type_arg}) {
             if (t->has_value()) resolved(**t);
         }
-        if (a.variance_conversion.has_value()) {
-            resolved(a.variance_conversion->from_type);
-            resolved(a.variance_conversion->to_type);
+        for (const natpy::ir::Conversion& c : a.conversions.steps()) {
+            if (c.to.has_value()) resolved(*c.to);
+            if (c.from.has_value()) resolved(*c.from);
         }
         for (const std::optional<TypeId>* t : {&a.enum_class_builtin_type, &a.static_call_class, &a.class_type_alias_access}) {
             if (t->has_value()) type(**t);

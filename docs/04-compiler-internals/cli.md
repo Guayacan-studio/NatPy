@@ -350,6 +350,7 @@ to stderr even with `--error-format json`
 | `NATPY_JOBS` | The worker-pool size when no `-j` is given (a positive number; anything else is ignored): how a harness that runs several builds at once gives each its share of the CPUs. |
 | `NATPY_COMPILE_CACHE` | The compile cache when no `--compile-cache` is given. |
 | `NATPY_ARCHIVE_SPLIT_BYTES` | Test-only: the most object bytes one part of the archive `--emit library` writes may hold, for every archiver (a positive decimal number; anything else is ignored). Without it only a `lib.exe` archive is split, at 1.5 GiB ([library-bundles.md §5.1](library-bundles.md#51-producing-a-bundle)). |
+| `NATPY_VERIFY_IR` | Debugging only: check after S5 that every value's conversions end at its slot's type ([conversion-ir.md §4](conversion-ir.md); set to anything but empty or `0`). A failure is an `internal error` diagnostic, a natpy bug. |
 | `NATPY_DUMP_REFCOUNT`, `NATPY_DUMP_NOEXCEPT` | Debugging only: print the S5.5 analysis facts ([refcount-elision.md](refcount-elision.md); set to anything but empty or `0`) or each function's S5.7 verdict ([noexcept-inference.md](noexcept-inference.md); set at all) to stderr. |
 | `NO_COLOR` | Set non-empty, `--color auto` prints plain text even to a terminal ([no-color.org](https://no-color.org)). |
 | `CLICOLOR_FORCE`, `FORCE_COLOR` | Set to anything but empty or `0`, `--color auto` styles output that is not a terminal too (a CI log viewer that renders ANSI). `NO_COLOR` wins over both. |

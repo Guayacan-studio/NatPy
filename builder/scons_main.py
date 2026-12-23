@@ -63,6 +63,9 @@ NATPY_SOURCES = [
     "src/sema/variance.cpp",
     "src/sema/binding.cpp",
     "src/sema/checker.cpp",
+    "src/sema/settle_conversions.cpp",
+    "src/ir/conversion.cpp",
+    "src/analysis/conversion_verify.cpp",
     "src/analysis/cfg.cpp",
     "src/analysis/ssa.cpp",
     "src/analysis/liveness.cpp",
@@ -1045,7 +1048,8 @@ def main() -> None:
                     *bundle_toolchain_flags,
                     str(stdlib_py_root),
                 ]
-                return run_cmd(argv, cwd=repo_root, env=dict(env["ENV"])).returncode
+                # The stdlib's own typed IR is checked too (conversion-ir.md §4).
+                return run_cmd(argv, cwd=repo_root, env={**env["ENV"], "NATPY_VERIFY_IR": "1"}).returncode
 
             return _run_stdlib_bundle
 
@@ -1255,6 +1259,11 @@ def main() -> None:
     noexcept_check_test = _compile_and_link_cpp_test(
         "noexcept_check_test", [_src("codegen", "noexcept_check.cpp"), _src("codegen", "cpp_text.cpp")]
     )
+    conversion_verify_test = _compile_and_link_cpp_test(
+        "conversion_verify_test",
+        [_src("analysis", "conversion_verify.cpp"), _src("ir", "conversion.cpp"), _src("sema", "variance.cpp"),
+         _src("sema", "types.cpp")],
+    )
     cpp_text_test = _compile_and_link_cpp_test("cpp_text_test", [_src("codegen", "cpp_text.cpp")])
 
     runtime_test_libs = [] if request.target_platform == request.target_platform.WINDOWS_DESKTOP else ["pthread"]
@@ -1328,6 +1337,7 @@ def main() -> None:
         ("natpy_compile_cache_test", compile_cache_test),
         ("natpy_noexcept_check_test", noexcept_check_test),
         ("natpy_cpp_text_test", cpp_text_test),
+        ("natpy_conversion_verify_test", conversion_verify_test),
         ("natpy_terminal_test", terminal_test),
         ("natpy_lock_check_test", lock_check_test),
         *sorted(runtime_test_exes.items()),

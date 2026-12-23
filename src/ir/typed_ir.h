@@ -58,6 +58,7 @@
 #include "../diagnostics/diagnostic.h"
 #include "../frontend/ast.h"
 #include "../sema/types.h"
+#include "conversion.h"
 
 namespace natpy::sema {
 struct ResolvedFunction;
@@ -271,45 +272,6 @@ struct ClosureCaptureInfo {
     std::set<std::string> global_names;
 };
 
-enum class BoxAction { None, Box, Unbox };
-
-// A sound variance instantiation coercion the checker proved is safe
-// (generic-variance.md, checker.cpp's maybe_mark_variance_conversion,
-// licensed by the shared src/sema/variance.h's `plan_conversion`) and codegen
-// must realize as a real conversion -- never a bare C++ implicit conversion,
-// since two instantiations of the same NatPy generic template (`_Iterable
-// <Cat>` vs. `_Iterable<Animal>`) are unrelated C++ types with no conversion
-// of their own. `to_type` is the exact declared target (generic-variance.md
-// §6): codegen (emit_source.cpp's wrap_variance_view) emits
-// `NatPy::rt::natpy_variance_convert<cpp_storage_type(to_type)>(static_cast<
-// cpp_storage_type(from_type)>(expr))`, and that runtime dispatcher (runtime/
-// include/natpy_rt/detail/variance.h) does the rest recursively -- including,
-// for a differing generic-class slot, routing through the target class's own
-// synthesized `G__variance_view` (emit_header.cpp's emit_variance_view) via
-// its `natpy_variance_traits<G<...>>::wrap<...>` specialization. `from_type`
-// is `G`'s own instantiation the value's concrete class actually derives
-// (checker.cpp's `matching`, found by find_base_instantiation) -- NEVER the
-// value's own concrete class (e.g. a user `CatProducer`, not `Producer
-// <Cat>`): `natpy_variance_convert<TTo>`'s dispatch is driven entirely by
-// TEMPLATE ARGUMENT DEDUCTION against its single function parameter, which
-// only ever matches the literal pattern `G<From...>`, never a class that
-// merely derives one (ordinary C++ template deduction does not look through
-// a derived-to-base conversion) -- so the static_cast to `from_type` first
-// is what makes that pattern actually match, the same "wrap in a static_cast
-// so C++ template argument deduction succeeds" idiom emit_source.cpp's
-// maybe_upcast_arg already uses for the ordinary (non-variant) case. No
-// hand-written `<Name>CovariantView` adapter is looked up or needed for
-// this: `maybe_mark_variance_conversion` only ever populates this annotation
-// once variance.h's `view_ineligibility_reason` has already confirmed the
-// target class is a sound view target (or the conversion needs no view at
-// all -- a nullable lift, a numeric promotion, a value-to-object box, ...),
-// so whatever shape `plan_conversion` licensed, `natpy_variance_convert` has a
-// case for it.
-struct VarianceConversion {
-    natpy::sema::ResolvedType from_type;
-    natpy::sema::ResolvedType to_type;
-};
-
 // A compile-time-parsed `str.format()` template (TypedNodeKind::StrFormat).
 struct StrFormatField;
 struct StrFormatPiece {
@@ -438,8 +400,10 @@ struct TypedAnnotations {
     // A lambda, nested `def` or bound method proven not to outlive the function that creates it (S5.5,
     // refcount-elision.md "Escape helper"): it reads `self` through the frame's own pointer. False means it owns.
     bool closure_within_frame = false;
-    BoxAction box_action = BoxAction::None;
-    std::optional<VarianceConversion> variance_conversion;
+    // What this value goes through to reach the slot it flows into (conversion.h).
+    ConversionChain conversions;
+    // The type of that slot, for a value that flows into a typed one (checker.cpp's maybe_mark_box).
+    std::optional<natpy::sema::ResolvedType> slot;
 
     // Operator/dunder resolution (BinOp, Compare, UnaryOp, Subscript
     // __getitem__/__setitem__): the resolved dunder method name (e.g.
@@ -451,7 +415,7 @@ struct TypedAnnotations {
     // A BinOp/AugAssign whose resolved dunder is `@overload`-declared
     // (functions-and-calls.md §11): the selected overload's parameter type,
     // when the other operand must be converted to it for C++ overload
-    // resolution to pick that same overload (see overload_arg_cast).
+    // resolution to pick that same overload (see ConversionKind::ExactCast).
     std::optional<natpy::sema::ResolvedType> dunder_other_cast;
 
     // A Call bound to an `@overload`-declared function/method
@@ -459,15 +423,6 @@ struct TypedAnnotations {
     // of the overload the checker selected (the first, in declaration order,
     // whose parameters accept the argument types).
     std::optional<size_t> selected_overload;
-    // An argument of such a Call whose static type differs from the selected
-    // overload's parameter type in a way C++ overload ranking would weigh
-    // differently from Python's (a numeric promotion, a reference upcast):
-    // codegen converts it to exactly this type, so every argument is an
-    // exact match for the selected C++ overload and C++ picks that one too.
-    std::optional<natpy::sema::ResolvedType> overload_arg_cast;
-    // The `Base | None` type of the parameter or closure result a non-null subclass value flows into: C++ needs
-    // its step to `Base` spelled out.
-    std::optional<natpy::sema::ResolvedType> nullable_slot_upcast;
     // Iterated expression of a `for` statement or comprehension clause whose class is iterated
     // through its own (possibly inherited) `__iter__` rather than as a compiler-known container:
     // the element type the checker resolved through that dunder with every generic base hop
@@ -509,13 +464,6 @@ struct TypedAnnotations {
     // An AugAssign's `x OP y` result type when it is a native scalar: a statement carries no type
     // of its own, and emit_binop computes a native operator in its result type.
     std::optional<natpy::sema::ResolvedType> aug_native_result_type;
-    // A `-> None` callable flowing into a `Callable[..., _NoneType]` slot (generics.md §7a): codegen
-    // wraps it to return a default-constructed value of this type.
-    std::optional<natpy::sema::ResolvedType> none_result_value;
-    // A None-typed value that is not the literal -- a `-> None` call's, a name bound to one -- flowing into a
-    // nullable slot (checker.cpp's place_none_values): codegen evaluates it and yields `natpy_none`, which converts
-    // to whatever nullable storage the slot has (`std::optional<T>`, `NullableRef<T>`).
-    bool none_value_to_slot = false;
 
     // Augmented-assignment expansion (operators-dunders.md §4): the
     // equivalent binary operator spelling (e.g. "+") that `x OP= y`
@@ -1062,10 +1010,6 @@ struct TypedAnnotations {
     std::vector<std::string> print_keywords;
     // `round(x, ndigits)`: children are (x, ndigits).
     bool round_ndigits = false;
-    // A fixed-shape tuple value flowing into a slot of another tuple type (tuple.md §6) -- a `tuple[T, ...]`, or a
-    // fixed tuple whose slots its own do not convert to by themselves -- or a `range` into an `Iterable[int]`-like
-    // one (builtins.md §3a): the type (`_VarTuple[T]`, the fixed tuple, `_RangeSequence`) the value is converted to.
-    std::optional<natpy::sema::ResolvedType> to_var_tuple;
     // A BinOp dispatched to a `tuple[T, ...]` dunder whose other operand is a
     // fixed-shape tuple: that operand is converted to this type.
     std::optional<natpy::sema::ResolvedType> dunder_other_to_var_tuple;
@@ -1087,7 +1031,7 @@ struct TypedAnnotations {
     // converted to its slot, and the tuple is spelled with it instead of being deduced.
     bool tuple_built_at_slot = false;
     // On an unpacking's element target that already has a type (`a, b = f()`): the type of the element it receives,
-    // which this node's own `box_action`/`to_var_tuple`/`variance_conversion` convert to the target's.
+    // which this node's own `conversions` convert to the target's.
     std::optional<natpy::sema::ResolvedType> unpacked_from;
     // `functools.partial(f, a, kw=c)` lowered to a lambda (functions-and-calls.md §12): the names of the
     // bound values evaluated once at the `partial` call, each captured by value under that name. Child

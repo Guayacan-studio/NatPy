@@ -1608,7 +1608,7 @@ private:
     std::string copy_unstable_aggregate_arg(const std::string& text, const TypedNode& arg, const TypedNode& site,
                                             const ResolvedType& param_type, ParamPassing passing) {
         if (passing != ParamPassing::ConstRef || !natpy::sema::is_aggregate_param_type(param_type)) return text;
-        if (arg.annotations.box_action == BoxAction::Box || const_ref_arg_is_stable(arg, site)) return text;
+        if (arg.annotations.conversions.has(ConversionKind::Box) || const_ref_arg_is_stable(arg, site)) return text;
         return "NatPy::rt::natpy_copy(" + text + ")";
     }
     // copy_unstable_aggregate_arg for the dunder `dunder` of `self_type`'s class (a forward or reflected
@@ -5140,9 +5140,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (target_typed.annotations.unpacked_from.has_value()) {
             TypedNode element;
             element.type = target_typed.annotations.unpacked_from;
-            element.annotations.box_action = target_typed.annotations.box_action;
-            element.annotations.to_var_tuple = target_typed.annotations.to_var_tuple;
-            element.annotations.variance_conversion = target_typed.annotations.variance_conversion;
+            element.annotations.conversions = target_typed.annotations.conversions;
             value_text = apply_expr_conversions(element, element_text);
         }
         if (k == "Name") {
@@ -5245,7 +5243,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // An `object` slot boxes it in wrap_box instead.
     std::string generator_into_slot(const std::string& value_text, const TypedNode& value,
                                     const std::optional<ResolvedType>& slot) const {
-        if (!value.type.has_value() || !value.type->is_generator || value.annotations.box_action != BoxAction::None) {
+        if (!value.type.has_value() || !value.type->is_generator || value.annotations.conversions.boxes()) {
             return value_text;
         }
         if (slot.has_value() && slot->is_generator) return value_text;
@@ -5259,10 +5257,10 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     std::string convert_into_slot(const std::string& value_text, const TypedNode* value,
                                   const std::optional<ResolvedType>& slot) const {
         if (value == nullptr || !value->type.has_value() || !slot.has_value()) return value_text;
-        if (value->type->is_generator && !value->annotations.variance_conversion.has_value()) {
+        if (value->type->is_generator && !value->annotations.conversions.has(ConversionKind::Variance)) {
             return generator_into_slot(value_text, *value, slot);
         }
-        if (value->annotations.to_var_tuple.has_value() || value->annotations.box_action != BoxAction::None) {
+        if (value->annotations.conversions.has(ConversionKind::Tuple) || value->annotations.conversions.boxes()) {
             return value_text;
         }
         return maybe_upcast_arg(value_text, *value->type, *slot, already_at_slot_type(*value));
@@ -7360,7 +7358,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // `print(a.p)` -- rather than run as a statement, returned from a `void` function or converted by its slot.
     bool reads_void_result(const TypedNode& node) const {
         return node.type.has_value() && node.type->is_none_marker && &node != discarded_value_node_ &&
-               !node.annotations.none_value_to_slot;
+               !node.annotations.conversions.has(ConversionKind::NoneToSlot);
     }
 
     // That value: None, once the expression ran, in the storage of a None-typed value (cpp_storage_type).
@@ -7369,15 +7367,24 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     }
 
     // The conversions `emit_expr` applies around an already-computed base expression text for
-    // `node` -- `std::move`, `to_var_tuple`, a variance view, boxing, and the selected
-    // overload's own argument cast, in that order. Factored out so a caller that must supply
+    // `node` -- `std::move`, then its conversion chain in order (NullableUpcast applies only where a
+    // parameter or closure result spells it, upcast_into_marked_slot). Factored out so a caller that must supply
     // its OWN base text (`emit_aug_assign`'s index hoisting: one raw hoisted local, two
     // independently-cast consumers -- the `__getitem__` read and the `__setitem__` write,
     // whose key parameters may genuinely differ, functions-and-calls.md §11) can apply a
     // specific node's conversions without re-running `emit_expr_inner` (which would
     // re-evaluate the underlying expression, defeating the hoist).
+    static std::optional<ResolvedType> tuple_step(const TypedNode& node) {
+        const ResolvedType* to = node.annotations.conversions.target(ConversionKind::Tuple);
+        return to != nullptr ? std::optional<ResolvedType>(*to) : std::nullopt;
+    }
+    static std::optional<ResolvedType> type_after_tuple_step(const TypedNode& node) {
+        std::optional<ResolvedType> to = tuple_step(node);
+        return to.has_value() ? to : node.type;
+    }
+
     std::string converted_tuple(const TypedNode& node, const std::string& text) {
-        const ResolvedType& to = *node.annotations.to_var_tuple;
+        const ResolvedType& to = *node.annotations.conversions.target(ConversionKind::Tuple);
         return node.type.has_value() && is_fixed_tuple(*node.type) ? convert_tuple(text, *node.type, to)
                                                                    : var_tuple_from_fixed(text, to);
     }
@@ -7394,18 +7401,20 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (node.annotations.consume == TypedAnnotations::Consume::Move) {
             text = "std::move(" + text + ")";
         }
-        if (node.annotations.to_var_tuple.has_value()) text = converted_tuple(node, text);
-        if (node.annotations.variance_conversion.has_value()) {
+        if (node.annotations.conversions.has(ConversionKind::Tuple)) text = converted_tuple(node, text);
+        if (node.annotations.conversions.has(ConversionKind::Variance)) {
             text = generator_into_slot(text, node, std::nullopt);
-            text = wrap_variance_view(text, *node.annotations.variance_conversion);
+            text = wrap_variance_view(text, *node.annotations.conversions.find(ConversionKind::Variance));
         }
-        if (node.annotations.box_action == BoxAction::Box) {
+        if (node.annotations.conversions.has(ConversionKind::Box)) {
             text = wrap_box(text, node.type);
         }
-        if (node.annotations.overload_arg_cast.has_value()) text = overload_cast(text, *node.annotations.overload_arg_cast);
-        if (node.annotations.none_result_value.has_value()) text = wrap_none_result(node, text);
+        if (const ResolvedType* exact = node.annotations.conversions.target(ConversionKind::ExactCast)) {
+            text = overload_cast(text, *exact);
+        }
+        if (node.annotations.conversions.has(ConversionKind::NoneResult)) text = wrap_none_result(node, text);
         // A None-typed value into a nullable slot (checker.cpp's place_none_values): it runs, then is the slot's None.
-        if (node.annotations.none_value_to_slot) text = "((void)(" + text + "), NatPy::rt::natpy_none)";
+        if (node.annotations.conversions.has(ConversionKind::NoneToSlot)) text = "((void)(" + text + "), NatPy::rt::natpy_none)";
         return text;
     }
 
@@ -7684,9 +7693,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // a temporary (`f().field`), a narrowed or nullable one, a converted one and a value type are kept as owning.
     bool unpinned_handle_read(const TypedNode& n) {
         const TypedAnnotations& a = n.annotations;
-        if (a.pin_read || a.narrowed_from.has_value() || a.variance_conversion.has_value() ||
-            a.to_var_tuple.has_value() || a.box_action != BoxAction::None || a.overload_arg_cast.has_value() ||
-            a.none_result_value.has_value() || a.consume != TypedAnnotations::Consume::Copy) {
+        if (a.pin_read || a.narrowed_from.has_value() || a.conversions.has(ConversionKind::Variance) ||
+            a.conversions.has(ConversionKind::Tuple) || a.conversions.boxes() || a.conversions.has(ConversionKind::ExactCast) ||
+            a.conversions.has(ConversionKind::NoneResult) || a.consume != TypedAnnotations::Consume::Copy) {
             return false;
         }
         const std::optional<ResolvedType>& t = n.type;
@@ -7944,7 +7953,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return "NatPy::rt::natpy_to_object(" + expr_text + ")";
     }
 
-    // Realizes checker.cpp's VarianceConversion (generic-variance.md §6):
+    // Realizes ConversionKind::Variance (generic-variance.md §6):
     // `NatPy::rt::natpy_variance_convert<TTo>(expr_text)` (runtime/include/natpy_rt/
     // detail/variance.h), with `TTo = cpp_storage_type(conv.to_type)` -- the
     // caller's own declared target, `TFrom` deduced from `expr_text`'s actual
@@ -7959,10 +7968,13 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // conversion-licensed shape (single-slot, multi-slot, nested, or
     // contravariant), only a checker-side structural-eligibility gate
     // (variance.h's view_ineligibility_reason, consulted by maybe_mark_
-    // variance_conversion before this annotation is ever set).
-    std::string wrap_variance_view(const std::string& expr_text, const VarianceConversion& conv) {
-        std::string cpp_from = cpp_storage_type(conv.from_type, own_.dotted_name, &ctx_);
-        std::string cpp_to = cpp_storage_type(conv.to_type, own_.dotted_name, &ctx_);
+    // variance_conversion before this step is ever set).
+    std::string wrap_variance_view(const std::string& expr_text, const Conversion& conv) {
+        return wrap_variance_view(expr_text, *conv.from, *conv.to);
+    }
+    std::string wrap_variance_view(const std::string& expr_text, const ResolvedType& from, const ResolvedType& to) {
+        std::string cpp_from = cpp_storage_type(from, own_.dotted_name, &ctx_);
+        std::string cpp_to = cpp_storage_type(to, own_.dotted_name, &ctx_);
         return "NatPy::rt::natpy_variance_convert<" + cpp_to + ">(static_cast<" + cpp_from + ">(" + expr_text + "))";
     }
 
@@ -8008,7 +8020,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // downcast -- would NTI-test for a type the runtime object never actually is, and
         // fail even though the checker already proved the narrowing sound (checker.cpp's
         // isinstance_statically_licensed). Realized as a variance view instead, exactly like an
-        // assignment-site VarianceConversion, whenever the checker's own planner still agrees.
+        // assignment-site ConversionKind::Variance, whenever the checker's own planner still agrees.
         if (from.id.module == to.id.module && from.id.name == to.id.name &&
             (from.category == TypeCategory::Reference || from.category == TypeCategory::Interface)) {
             natpy::sema::ClassLookup lookup = [this](const natpy::sema::TypeId& id) {
@@ -8020,7 +8032,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 if (!plan->needs_runtime_work) return non_null;
                 ResolvedType from_no_null = from;
                 from_no_null.set_nullable(false);
-                return wrap_variance_view(non_null, VarianceConversion{from_no_null, to});
+                return wrap_variance_view(non_null, from_no_null, to);
             }
         }
         if (to.is_type_param) {
@@ -8652,7 +8664,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
 
     bool function_value_arg_needs_adapter(const TypedNode& arg, const ResolvedFunction& fn, const ResolvedType& param) {
         return free_function_needs_callable_adapter(fn, param.nullable) || arg.annotations.function_value_arity ||
-               arg.annotations.variance_conversion || arg.annotations.none_result_value;
+               arg.annotations.conversions.has(ConversionKind::Variance) ||
+               arg.annotations.conversions.has(ConversionKind::NoneResult);
     }
 
     // A bare function reference `arg` passed for the Callable parameter `param`: a std::function over its own
@@ -8669,24 +8682,24 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         }
         const ResolvedFunction& fn = *selected;
         std::string text;
-        if (arg.annotations.none_result_value.has_value()) {
+        if (arg.annotations.conversions.has(ConversionKind::NoneResult)) {
             text = wrap_none_result(arg, call_prefix);
         } else {
             text = emit_function_value_adapter(fn, call_prefix, false, arg.annotations.function_value_arity);
-            if (arg.annotations.variance_conversion.has_value()) {
-                text = wrap_variance_view(text, *arg.annotations.variance_conversion);
+            if (arg.annotations.conversions.has(ConversionKind::Variance)) {
+                text = wrap_variance_view(text, *arg.annotations.conversions.find(ConversionKind::Variance));
             }
         }
         // A conversion to the nullable slot's own type already produced its `std::optional`.
-        bool already_optional = arg.annotations.variance_conversion.has_value() &&
-                                arg.annotations.variance_conversion->to_type.nullable;
+        bool already_optional = arg.annotations.conversions.has(ConversionKind::Variance) &&
+                                arg.annotations.conversions.target(ConversionKind::Variance)->nullable;
         return param.nullable && !already_optional ? "NatPy::rt::natpy_some(" + text + ")" : text;
     }
 
     // `text`, a `-> None` callable, adapted to return the value `node`'s slot expects after running (checker.cpp's
     // adapt_none_callable): `_NoneType()` or a nullable result's None.
     std::string wrap_none_result(const TypedNode& node, const std::string& text) {
-        const ResolvedType& result = *node.annotations.none_result_value;
+        const ResolvedType& result = *node.annotations.conversions.target(ConversionKind::NoneResult);
         return "NatPy::rt::natpy_returning<" +
                (result.is_none_marker ? std::string("NatPy::rt::natpy_none_t")
                                       : cpp_storage_type(result, own_.dotted_name, &ctx_)) +
@@ -9326,7 +9339,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return "NatPy::rt::natpy_make_ref<" + str_type + ">(" + call + ")";
     }
 
-    // `text` converted to exactly `target` (TypedAnnotations::overload_arg_cast/
+    // `text` converted to exactly `target` (ConversionKind::ExactCast/
     // dunder_other_cast, functions-and-calls.md §11).
     std::string overload_cast(const std::string& text, const ResolvedType& target) {
         return "static_cast<" + cpp_storage_type(target, own_.dotted_name, &ctx_) + ">(" + text + ")";
@@ -10306,7 +10319,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 // them. Routed through wrap_variance_view (not a bare `natpy_variance_convert<TTo>
                 // (text)`) so the operand is first `static_cast` to its own declared `from`
                 // type: `natpy_variance_convert`'s dispatch is driven purely by template argument
-                // deduction against the literal `G<From...>` pattern (VarianceConversion's own
+                // deduction against the literal `G<From...>` pattern (ConversionKind::Variance's own
                 // doc comment, ir/typed_ir.h), which a bare call can miss whenever `text`'s raw
                 // C++ expression type isn't already exactly that pattern -- e.g. a concrete
                 // subclass operand (`CatProducer` widened into `Producer[Animal]`) on either
@@ -10327,7 +10340,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 if (t->id.args.size() != common_type->id.args.size()) {
                     return "NatPy::rt::natpy_variance_convert<" + common_storage + ">(" + text + ")";
                 }
-                return wrap_variance_view(text, VarianceConversion{*t, *common_type});
+                return wrap_variance_view(text, *t, *common_type);
             };
             std::string lhs_c = as_common(lhs, lhs_node);
             std::string rhs_c = as_common(rhs, rhs_node);
@@ -10599,7 +10612,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             // A None value that is not the literal (a `-> None` call's): it runs, then is the slot's None, the
             // spelling the literal gets just below (nullability.md §1).
             if (elt.ast != nullptr && !is_none_literal(*elt.ast) && elt.type.has_value() && elt.type->is_none_marker &&
-                !elt.annotations.none_value_to_slot) {
+                !elt.annotations.conversions.has(ConversionKind::NoneToSlot)) {
                 const size_t idx = static_cast<size_t>(&elt - tuple_node.children.data());
                 for (const std::optional<ResolvedType>* t :
                      {&tuple_node.type, static_cast<const std::optional<ResolvedType>*>(&target),
@@ -10655,14 +10668,13 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             }
             std::string text = emit_stored_value_expr(elt);
             tuple_display_target_.reset();
-            if (at_slot && elt.type.has_value() && elt.annotations.box_action == BoxAction::None) {
+            if (at_slot && elt.type.has_value() && !elt.annotations.conversions.boxes()) {
                 const size_t idx = static_cast<size_t>(&elt - tuple_node.children.data());
-                const ResolvedType& have =
-                    elt.annotations.to_var_tuple.has_value() ? *elt.annotations.to_var_tuple : *elt.type;
+                const ResolvedType have = *type_after_tuple_step(elt);
                 return upcast_ref_into_nullable(
                     text, have,
                     cpp_storage_type(classify_nested_type_id(tuple_node.type->id.args[idx], ctx_), own_.dotted_name, &ctx_),
-                    already_at_slot_type(elt) || elt.annotations.none_value_to_slot);
+                    already_at_slot_type(elt) || elt.annotations.conversions.has(ConversionKind::NoneToSlot));
             }
             if (has_callable || elt.kind != TypedNodeKind::Name || elt.type || elt.ast == nullptr) return text;
             std::string prefix;
@@ -11122,9 +11134,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (exc.kind != TypedNodeKind::Call || exc.ast == nullptr || !exc.type.has_value() || exc.type->nullable)
             return nullptr;
         if (exc.annotations.stdlib_intrinsic_call.has_value() || exc.annotations.explicit_call_type_args.has_value() ||
-            exc.annotations.attr_dunder_call || exc.annotations.box_action != BoxAction::None ||
-            exc.annotations.variance_conversion.has_value() || exc.annotations.overload_arg_cast.has_value() ||
-            exc.annotations.to_var_tuple.has_value() || exc.annotations.none_result_value.has_value() ||
+            exc.annotations.attr_dunder_call || exc.annotations.conversions.boxes() ||
+            exc.annotations.conversions.has(ConversionKind::Variance) || exc.annotations.conversions.has(ConversionKind::ExactCast) ||
+            exc.annotations.conversions.has(ConversionKind::Tuple) || exc.annotations.conversions.has(ConversionKind::NoneResult) ||
             exc.annotations.fixed_tuple_method.has_value())
             return nullptr;
         if (exc.annotations.call_binding.has_value() && exc.annotations.call_binding->has_receiver) return nullptr;
@@ -11644,14 +11656,16 @@ private:
     std::string emit_stored_value_expr(const TypedNode& n) {
         if (!is_bare_self_or_cls_name(n) || !n.type.has_value()) return emit_expr(n);
         std::string text = n.type->category == TypeCategory::Value ? "(*this)" : "NatPy::rt::natpy_self_ref(this)";
-        if (n.annotations.box_action == BoxAction::Box) text = wrap_box(text, n.type);
+        if (n.annotations.conversions.has(ConversionKind::Box)) text = wrap_box(text, n.type);
         return text;
     }
 
     // The slot type `value` was viewed at where it is built: by its own variance conversion, or by those of a
     // conditional value's branches, which are converted one by one.
     static const ResolvedType* converted_slot_type(const TypedNode& value) {
-        if (value.annotations.variance_conversion.has_value()) return &value.annotations.variance_conversion->to_type;
+        if (value.annotations.conversions.has(ConversionKind::Variance)) {
+            return value.annotations.conversions.target(ConversionKind::Variance);
+        }
         if (value.kind != TypedNodeKind::IfExp && value.kind != TypedNodeKind::BoolOp) return nullptr;
         for (size_t i = value.kind == TypedNodeKind::IfExp ? 1 : 0; i < value.children.size(); ++i) {
             if (const ResolvedType* t = converted_slot_type(value.children[i])) return t;
@@ -11660,9 +11674,9 @@ private:
     }
     // `text`, the emitted `value`, brought to the class of the nullable slot the checker found it flows into.
     std::string upcast_into_marked_slot(const std::string& text, const TypedNode& value) const {
-        if (!value.annotations.nullable_slot_upcast.has_value()) return text;
-        return upcast_ref_into_nullable(
-            text, value.type, cpp_storage_type(*value.annotations.nullable_slot_upcast, own_.dotted_name, &ctx_));
+        const ResolvedType* slot = value.annotations.conversions.target(ConversionKind::NullableUpcast);
+        if (slot == nullptr) return text;
+        return upcast_ref_into_nullable(text, value.type, cpp_storage_type(*slot, own_.dotted_name, &ctx_));
     }
 
     static bool already_at_slot_type(const TypedNode& value) { return converted_slot_type(value) != nullptr; }
@@ -11673,7 +11687,7 @@ private:
     // Returns expr_text unchanged otherwise.
     //
     // `already_converted` is true when `expr_text` is wrap_variance_view's
-    // own output (checker.cpp's VarianceConversion, generic-variance.md):
+    // own output (ConversionKind::Variance, generic-variance.md):
     // that already IS the real, upcast-legal `Ref<param_type-shaped-view>`
     // this function would otherwise try to derive on its own -- this
     // function's own `find_concrete_base` has no notion of variance and
@@ -11751,7 +11765,7 @@ private:
     // compile inside `Ref<Base>{...}` (preserving operators-dunders.md §8's
     // "no common ancestor" rejection).
     // `already_converted` is true when `expr_text` is wrap_variance_view's own output
-    // (checker.cpp's VarianceConversion): that call already produced the exact, correctly-
+    // (ConversionKind::Variance): that call already produced the exact, correctly-
     // nullable target handle (variance.h's own `is_nullable_lift_case_v`/`is_nullable_to_
     // nullable_case_v` realize the lift together with the view/box/promotion in one step) --
     // `src`'s own (pre-conversion, still non-nullable) class identity has nothing further to
@@ -12270,17 +12284,17 @@ private:
                     arg_text = "this";
                 } else if (arg_node.ast != nullptr && is_none_literal(*arg_node.ast)) {
                     arg_text = "nullptr";
-                } else if (arg_node.annotations.to_var_tuple.has_value()) {
+                } else if (arg_node.annotations.conversions.has(ConversionKind::Tuple)) {
                     // The converted sequence is a fresh object its temporary owns until the call returns.
                     arg_text = "(" + emit_expr(arg_node) + ").operator->()";
-                } else if (arg_node.annotations.none_value_to_slot) {
+                } else if (arg_node.annotations.conversions.has(ConversionKind::NoneToSlot)) {
                     arg_text = "((void)(" + emit_expr_inner(arg_node, nullptr) + "), nullptr)";
                 } else if (arg_node.kind == TypedNodeKind::Name && arg_node.ast != nullptr &&
                            !arg_node.annotations.narrowed_from.has_value() &&
-                           !arg_node.annotations.variance_conversion.has_value() &&
+                           !arg_node.annotations.conversions.has(ConversionKind::Variance) &&
                            !names_class_value(arg_node)) {
                     // A bare `Name` argument that ALSO needs a checker-licensed variance
-                    // conversion (checker.cpp's VarianceConversion, generic-variance.md §6) must
+                    // conversion (ConversionKind::Variance, generic-variance.md §6) must
                     // fall through to the general `emit_expr_inner` branch below instead of this
                     // raw-storage-read fast path: that path reads `resolved_name(id)` directly and
                     // never consults `arg_node.annotations` at all, so a bare Name was the one
@@ -12361,8 +12375,8 @@ private:
             // generator-adapter wrapping for a generator *method*'s
             // covariant override.
             if (arg_node.type.has_value() && arg_node.type->is_generator &&
-                !arg_node.annotations.variance_conversion.has_value() &&
-                arg_node.annotations.box_action != BoxAction::Box) {
+                !arg_node.annotations.conversions.has(ConversionKind::Variance) &&
+                !arg_node.annotations.conversions.has(ConversionKind::Box)) {
                 // checker.cpp never substitutes a FREE generic function's
                 // (e.g. `enumerate[T]`) own type parameters against a given
                 // call's argument types -- generics.md's "real C++
@@ -12403,7 +12417,7 @@ private:
             }
             // Upcast derived-to-base when param is a base class/interface
             // (C++ template deduction doesn't consider implicit conversions).
-            // A fixed tuple already converted above (annotations.to_var_tuple, tuple.md §6) has
+            // A fixed tuple already converted above (ConversionKind::Tuple, tuple.md §6) has
             // `arg_text` rendering as `_VarTuple<T>::natpy_from_fixed(...)`, not the original
             // fixed-tuple shape -- same "helper's own arg_type can't drive it correctly for this
             // shape" mismatch the generator-upcast case above documents, so the var-tuple type
@@ -12411,8 +12425,7 @@ private:
             // upcast through) is what maybe_upcast_arg needs to find a concrete base with, e.g.
             // `max(t)`/`sorted(t)` against `_Iterable[T]`.
             if (params != nullptr && i < params->size() && arg_node.type.has_value()) {
-                const ResolvedType& effective_arg_type =
-                    arg_node.annotations.to_var_tuple.has_value() ? *arg_node.annotations.to_var_tuple : *arg_node.type;
+                const ResolvedType effective_arg_type = *type_after_tuple_step(arg_node);
                 arg_text = upcast_into_marked_slot(arg_text, arg_node);
                 arg_text = maybe_upcast_arg(arg_text, effective_arg_type, (*params)[i].type,
                                              already_at_slot_type(arg_node));
@@ -12455,7 +12468,7 @@ private:
                 (*params)[i].type.nullable && (*params)[i].type.is_type_param &&
                 !(arg_node.type->nullable && is_optional_storage(*arg_node.type))) {
                 // `arg_node.type` is the argument's own PRE-boxing static type (e.g. `int`), but
-                // when checker.cpp set `box_action == Box` (the type param resolved to `object`
+                // when checker.cpp marked the argument ConversionKind::Box (the type param resolved to `object`
                 // and the argument's own type doesn't already match it, e.g. `dict[str,
                 // object]().get("k", 0)`), `emit_expr` above already rewrote `arg_text` into a
                 // `NatPy::rt::natpy_box(...)` call, whose real C++ type is `Ref<object>`, not
@@ -12463,12 +12476,9 @@ private:
                 // around a `Ref<object>` value fails to compile (no such conversion). Build the
                 // wrapper's element type from what `arg_text` actually IS after boxing, or after its
                 // conversion to a `tuple[T, ...]` (tuple.md §6).
-                std::string elem = arg_node.annotations.box_action == BoxAction::Box
+                std::string elem = arg_node.annotations.conversions.has(ConversionKind::Box)
                                         ? kObjectRefCppType
-                                        : cpp_storage_type(arg_node.annotations.to_var_tuple.has_value()
-                                                                ? *arg_node.annotations.to_var_tuple
-                                                                : *arg_node.type,
-                                                            own_.dotted_name, &ctx_);
+                                        : cpp_storage_type(*type_after_tuple_step(arg_node), own_.dotted_name, &ctx_);
                 arg_text = "NatPy::rt::Nullable<" + elem + ">(" + arg_text + ")";
             }
             // A `const T&` aggregate slot (value-vs-reference.md §4a) binds the caller's own object: one the
@@ -14185,10 +14195,10 @@ private:
                     std::string elem = literal_element_type(fname, expected_annotation, elem_t);
                     std::ostringstream oss;
                     oss << "[&] { auto __l = NatPy::rt::natpy_make_ref<" << container_t << "<" << elem << ">>(); ";
-                    if (node.children[0].annotations.variance_conversion.has_value()) {
+                    if (node.children[0].annotations.conversions.has(ConversionKind::Variance)) {
                         // Each element converts as it is appended: the source needs no view of its own.
                         TypedNode source = node.children[0];
-                        source.annotations.variance_conversion.reset();
+                        source.annotations.conversions.erase(ConversionKind::Variance);
                         oss << emit_ctor_iterable_loop(
                             source, "__l->append(NatPy::rt::natpy_variance_convert<" + elem + ">(__e)); ");
                     } else {
@@ -15271,19 +15281,9 @@ private:
         return "NatPy::rt::Ref<NatPy::rt::object>";
     }
 
-    // One element/key/value expression of a list/dict/set literal, boxed iff
-    // the literal is being constructed with `object` as that slot's C++ type
-    // (`xs: list[object] = [1, 2, 3]` -> `list<Ref<object>>{natpy_box(INT64_C(1)),
-    // ...}`): a raw `int64_t`/`@value_type` struct does not convert to
-    // `Ref<object>`, so each element has to be widened individually --
-    // boxing is per-value, never per-container (value-vs-reference.md §6).
-    // Keyed off the element type actually being emitted, so the boxing
-    // decision cannot drift from the `std::initializer_list<...>` type it has
-    // to satisfy, and routed through the same `maybe_box_for_target`/
-    // `wrap_box` spelling every other boxing insertion point uses. A child
-    // the checker already marked `BoxAction::Box` (e.g. a literal in a call
-    // argument slot that is separately bound to an `object` parameter) is
-    // boxed by `emit_expr` itself and must not be wrapped twice.
+    // One element, key or value of a list/dict/set display, in a slot of C++ type `slot_cpp_type`. Its conversions
+    // are the checker's (settle_conversions.h); what is boxed here is a value of a type parameter, whose own type an
+    // instantiation decides.
     std::string emit_literal_element(const TypedNode& child, const std::string& slot_cpp_type) {
         bool slot_is_object = slot_cpp_type == kObjectRefCppType || slot_cpp_type == kNullableObjectRefCppType;
         // A `None` element is never boxed -- routing it through
@@ -15295,7 +15295,8 @@ private:
         // `list[int | None]` literal has.
         bool is_none = child.ast != nullptr && is_none_literal(*child.ast);
         if (is_none) return "NatPy::rt::natpy_none";
-        if (!slot_is_object || child.annotations.box_action == BoxAction::Box) {
+        if (slot_is_object && child.annotations.conversions.has(ConversionKind::Box)) return emit_stored_value_expr(child);
+        if (!slot_is_object) {
             std::string text = emit_stored_value_expr(child);
             if (child.type.has_value() && child.type->is_generator) return generator_into_slot(text, child, std::nullopt);
             // An `int`/`bool` element in a `float` slot is a licensed promotion, not the narrowing a braced
@@ -15318,7 +15319,7 @@ private:
                 return "static_cast<" + slot_cpp_type + ">(" + text + ")";
             }
             return upcast_ref_into_nullable(
-                text, child.annotations.to_var_tuple.has_value() ? child.annotations.to_var_tuple : child.type,
+                text, type_after_tuple_step(child),
                 slot_cpp_type, already_at_slot_type(child));
         }
         if (is_bare_self_or_cls_name(child)) return wrap_box(emit_stored_value_expr(child), child.type);
@@ -15387,10 +15388,10 @@ private:
         bool is_range = src.type.has_value() && src.type->category == TypeCategory::Value &&
                         is_builtins_module(src.type->id.module) && src.type->id.name == "range";
         if (fixed_tuple || is_range) {
-            oss << emit_static_length_source(src, unpack.type, unpack.annotations.to_var_tuple, sink, slot_cpp, "");
+            oss << emit_static_length_source(src, unpack.type, tuple_step(unpack), sink, slot_cpp, "");
         } else {
             oss << emit_ctor_iterable_loop(
-                src, feed_display_slot("__e", unpack.type, unpack.annotations.to_var_tuple, sink, slot_cpp));
+                src, feed_display_slot("__e", unpack.type, tuple_step(unpack), sink, slot_cpp));
         }
         oss << "} ";
         return oss.str();
@@ -15645,7 +15646,7 @@ private:
                                  src.type->id.name == "dict";
             // A fixed-shape tuple key/value bound for a `tuple[T, ...]` slot (tuple.md §6).
             auto slot = [&](const std::string& text, const TypedNode& s, const std::string& slot_cpp) {
-                std::string t = s.annotations.to_var_tuple.has_value() ? converted_tuple(s, text) : text;
+                std::string t = s.annotations.conversions.has(ConversionKind::Tuple) ? converted_tuple(s, text) : text;
                 return convert_to_display_slot(t, s.type, slot_cpp);
             };
             if (concrete_dict) {
@@ -15971,7 +15972,7 @@ private:
         if (!node.type.has_value() || node.type->id.args.size() != arg_count) return elt.type;
         const TypeId& built = node.type->id.args[arg_idx];
         const bool tuple_placed = elt.type.has_value() && is_fixed_tuple(*elt.type) &&
-                                  (elt.annotations.to_var_tuple.has_value() || elt.annotations.tuple_built_at_slot);
+                                  (elt.annotations.conversions.has(ConversionKind::Tuple) || elt.annotations.tuple_built_at_slot);
         if (built.is_type_param || built.name.empty() || (!built.args.empty() && !tuple_placed)) return elt.type;
         if (elt.type.has_value() && elt.type->id == built) return elt.type;
         return classify_nested_type_id(built, ctx_);
@@ -16226,7 +16227,7 @@ private:
             if (into_object_or_number_or_tuple) {
                 for (size_t i = 1; i < 3; ++i) {
                     const TypedNode& child = node.children[i];
-                    if (!child.type.has_value() || child.annotations.box_action == BoxAction::Box) continue;
+                    if (!child.type.has_value() || child.annotations.conversions.has(ConversionKind::Box)) continue;
                     std::string& text = i == 1 ? true_expr : false_expr;
                     text = convert_branch_to_result(text, *child.type, *node.type);
                 }
@@ -16238,8 +16239,8 @@ private:
                 std::string cpp_type = cpp_storage_type(*node.type, own_.dotted_name, &ctx_);
                 bool into_object = node.type->id.module.empty() && node.type->id.name == "object";
                 auto upcast = [&](const TypedNode& child, std::string& text) {
-                    if (!child.type.has_value() || child.annotations.box_action == BoxAction::Box) return;
-                    if (is_fixed_tuple(*child.type) && !child.annotations.to_var_tuple.has_value() && !into_object) {
+                    if (!child.type.has_value() || child.annotations.conversions.has(ConversionKind::Box)) return;
+                    if (is_fixed_tuple(*child.type) && !child.annotations.conversions.has(ConversionKind::Tuple) && !into_object) {
                         ResolvedType held = *child.type;
                         held.set_nullable(false);
                         text = cpp_type + "(" + convert_tuple(text, held, *node.type) + ")";
@@ -16277,9 +16278,9 @@ private:
                 const TypedNode& child = node.children[i];
                 std::string& text = i == 1 ? true_expr : false_expr;
                 if (!(into_object || (child.type.has_value() && is_fixed_tuple(*child.type) &&
-                                      !child.annotations.to_var_tuple.has_value())) ||
+                                      !child.annotations.conversions.has(ConversionKind::Tuple))) ||
                     text == "nullptr" || !child.type.has_value() ||
-                    child.annotations.box_action == BoxAction::Box) {
+                    child.annotations.conversions.has(ConversionKind::Box)) {
                     continue;
                 }
                 text = convert_branch_to_result(text, *child.type, *node.type);
@@ -16469,7 +16470,7 @@ private:
             const TypedNode& leaf = a.kind == TypedNodeKind::UnaryOp && a.children.size() == 1 ? a.children[0] : a;
             bool trivial = (leaf.kind == TypedNodeKind::Name || leaf.kind == TypedNodeKind::Constant) &&
                            a.annotations.consume != TypedAnnotations::Consume::Move &&
-                           a.annotations.box_action == BoxAction::None;
+                           !a.annotations.conversions.boxes();
             if (!trivial) inline_args = false;
         }
         std::string decls;
