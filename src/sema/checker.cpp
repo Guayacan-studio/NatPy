@@ -4019,8 +4019,7 @@ private:
     // Like class_type_id_by_name, but also recognizes the builtin runtime-
     // library exception names (Exception/KeyError/TypeError -- see
     // sema/types.cpp's matching resolve_name case) that aren't own-module
-    // classes or import aliases and so wouldn't otherwise resolve. Used only
-    // for an `except SomeName as e:` handler's declared type.
+    // classes or import aliases and so wouldn't otherwise resolve.
     std::optional<TypeId> exception_type_id_by_name(const std::string& name) {
         // `except BaseException` catches the runtime root (exceptions.md §1).
         if (name == "BaseException") return TypeId{"", "Exception", {}};
@@ -9215,7 +9214,9 @@ private:
         if (number(a) && number(b) && (a.is_number || b.is_number || (a.id.name == "float") != (b.id.name == "float"))) {
             return number_type();
         }
-        std::optional<TypeId> ancestor = common_class_ancestor(a.id, b.id);
+        std::optional<TypeId> ancestor = inherits_exception(a) && inherits_exception(b)
+                                             ? std::optional<TypeId>(nearest_common_class(a.id, b.id))
+                                             : common_class_ancestor(a.id, b.id);
         if (!ancestor.has_value()) return std::nullopt;
         std::optional<ResolvedType> joined = type_from_id(*ancestor);
         if (joined.has_value()) joined->set_nullable(false);
@@ -9313,7 +9314,12 @@ private:
         }
         static const std::set<std::string> kBareContainerNames = {"list", "dict", "set", "frozenset"};
         if (kBareContainerNames.count(cls_name) != 0) return std::nullopt;
-        return class_type_id_by_name(cls_name);
+        std::optional<TypeId> cls = class_type_id_by_name(cls_name);
+        // The runtime's own exception classes have no ClassInterface either.
+        if (!cls.has_value() && cls_node.kind() == "Name" && !builtin_name_rebound_by_module(cls_name)) {
+            return exception_type_id_by_name(cls_name);
+        }
+        return cls;
     }
 
     // Whether `cur`'s own static type already licenses a sound, statically-checked variance
@@ -9354,6 +9360,12 @@ private:
         // directly useful type for the guarded block -- rather than `meet_types`' own (also
         // sound, but less specific) answer for that same pair.
         if (isinstance_statically_licensed(cur, target)) return target_type;
+        // The runtime's own exception classes have no interface for `meet_types` to read their bases from.
+        if (is_runtime_exception_id(target) || is_runtime_exception_id(cur.id)) {
+            if (class_derives_from(cur.id, target)) return without_none(cur);
+            if (class_derives_from(target, cur.id)) return target_type;
+            return std::nullopt;
+        }
         std::optional<ResolvedType> met = natpy::sema::meet_types(cur, *target_type, variance_lookup());
         if (met.has_value()) return without_none(*met);
         // An erased IntEnum/StrEnum member really is an int/str at runtime (value-vs-reference.md

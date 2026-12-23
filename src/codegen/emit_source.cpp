@@ -783,6 +783,8 @@ public:
     }
 
     std::string render_class_name(const TypeId& id) {
+        // Only the runtime's own exception classes have no module of their own.
+        if (id.module.empty() && is_builtin_exception_name(id.name)) return cpp_exception_type(id.name);
         if (id.module.empty() || id.module == own_.dotted_name) return id.name;
         return render_imported_name(id.module, id.name);
     }
@@ -11943,6 +11945,12 @@ private:
             return expr_text;
         }
 
+        // The hierarchy of the runtime's own exception classes is by name: they have no interface, and what derives from
+        // one reaches its bases through it.
+        if (!arg_type.is_none_marker && param_type.id.module.empty() && is_builtin_exception_name(param_type.id.name)) {
+            return "static_cast<NatPy::rt::Ref<" + bare_reference_inner_type(param_type, own_.dotted_name, &ctx_) + ">>(" +
+                   expr_text + ")";
+        }
         const ClassInterface* arg_ci = find_class_interface(arg_type.id, ctx_);
         if (!arg_ci) return expr_text;
 
@@ -13913,6 +13921,10 @@ private:
                     // rule for compiler-hardcoded type names).
                     if (is_builtin_exception_name(cls_name)) {
                         return "NatPy::rt::natpy_isa<NatPy::rt::" + cls_name + ">(" + operand_ptr_text + ")";
+                    }
+                    // The runtime's root of the hierarchy (exceptions.md §1).
+                    if (cls_name == "BaseException") {
+                        return "NatPy::rt::natpy_isa<NatPy::rt::Exception>(" + operand_ptr_text + ")";
                     }
                     // `type` is a runtime-library class too (object.h): every class object derives from it.
                     if (cls_name == "type") return "NatPy::rt::natpy_isa<NatPy::rt::type>(" + operand_ptr_text + ")";

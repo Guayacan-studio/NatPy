@@ -118,7 +118,7 @@ an `isinstance` test against an unrelated class such as a field-less mixin
 compile-time error, as on any other fully-known class.
 
 > **`BaseException`.** NatPy has no separate `BaseException` class: in an
-> `except BaseException [as e]` clause and in a type annotation
+> `except BaseException [as e]` clause, as the class of an `isinstance` test and in a type annotation
 > (`v: BaseException | None`, `t: type[BaseException] | None`, the conventional
 > `__exit__` signature) the name is an alias for the runtime root `Exception`,
 > so the bound `e` is an ordinary caught exception (`type(e)`, `str(e)`,
