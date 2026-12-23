@@ -397,6 +397,14 @@ d: tuple[int, int] = divmod(-7, 3)  # (-3, 2)
 std::tuple<int64_t, int64_t> d = rt::natpy_idivmod(-7, 3);  // natpy_ifloordiv and natpy_imod
 ```
 
+### Rounding
+
+Every `float` operation rounds on its own, as in CPython, so `x * x - x * x` is `0.0` and a program gives the same
+bits on every CPU. Clang and GCC would fuse `a * b + c` into one operation with a single rounding wherever the CPU has
+one (always on arm64), so natpy compiles its translation units with `-ffp-contract=off`, `-fnative-numbers` included.
+A build that prefers the speed of fused operations passes `-ffp-contract=on` in its `ccflags`, for the whole project or
+one file group.
+
 ## 5a. Exponentiation (`**`)
 
 C++ has no exponentiation operator; `**` and `pow()` lower to runtime helpers

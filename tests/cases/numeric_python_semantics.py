@@ -216,6 +216,28 @@ def test_empty_slice_assignment_and_deletion() -> None:
     assert xs[:: -(2 ** 62)] == [9]
 
 
+# ---- rounding ----
+
+def fused_or_not(a: float, b: float, c: float) -> float:
+    return a * b + c
+
+
+def test_every_float_operation_rounds() -> None:
+    # A CPU that fuses `a * b + c` rounds once and gives another value for each of these.
+    assert fused_or_not(0.1, 10.0, -1.0) == 0.0
+    assert repr(fused_or_not(1.1, 1.1, -1.21)) == "2.220446049250313e-16"
+    different = 0
+    total = 0.0
+    for i in range(1, 500):
+        x = i / 7.0
+        if x * x - x * x != 0.0 or -(x * x) + x * x != 0.0:
+            different += 1
+        total += x * 0.1
+        total -= 0.3 * x
+    assert different == 0
+    print(total)
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_int_pow_exact, test_int_pow_exact.__name__)
     registry.add_test_method(test_pow_mod, test_pow_mod.__name__)
@@ -227,3 +249,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_sum_start_and_compensation, test_sum_start_and_compensation.__name__)
     registry.add_test_method(test_empty_slice_assignment_and_deletion,
                              test_empty_slice_assignment_and_deletion.__name__)
+    registry.add_test_method(test_every_float_operation_rounds, test_every_float_operation_rounds.__name__)

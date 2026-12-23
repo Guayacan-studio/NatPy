@@ -963,6 +963,11 @@ std::vector<std::string> build_cxx_argv(const CxxInvokeRequest& req,
     if (compiles && is_cxx_family(language) && !compile_rtti(req)) {
         argv.push_back("-fno-rtti");
     }
+    // Every float operation rounds on its own, as in Python and on every target (operators-dunders.md §5, "Rounding"): both
+    // compilers would otherwise fuse `a * b + c` where the CPU can. `--ccflags -ffp-contract=on` comes later and wins.
+    if (compiles && is_cxx_family(language) && !req.native_source) {
+        argv.push_back("-ffp-contract=off");
+    }
 
     // -O<level>, one glued token (e.g. -O0, -O2, -Os) -- NOT "-O 2".
     if (!req.optimize.empty()) {

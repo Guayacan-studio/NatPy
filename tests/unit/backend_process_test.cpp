@@ -466,7 +466,7 @@ void test_clang_and_gcc_argv_per_language() {
 
     // C++ is byte-identical to what every build produces: the C++ standard flag, no -x.
     NATPY_CHECK_EQ(join(build_cxx_argv(object_request(SourceLanguage::Cxx, "mod.cpp", "mod.o"), clangxx)),
-                   "clang++ | -std=c++20 | -fno-rtti | -O2 | -g | -I/inc | -DNAME=1 | -fPIC | mod.cpp | -c | -o | mod.o");
+                   "clang++ | -std=c++20 | -fno-rtti | -ffp-contract=off | -O2 | -g | -I/inc | -DNAME=1 | -fPIC | mod.cpp | -c | -o | mod.o");
     NATPY_CHECK(CxxInvokeRequest{}.language == SourceLanguage::Cxx);
 
     // C: -x c before the source, no C++ standard.
@@ -479,7 +479,7 @@ void test_clang_and_gcc_argv_per_language() {
 
     // Objective-C++: -x objective-c++ and the C++ standard.
     NATPY_CHECK_EQ(join(build_cxx_argv(object_request(SourceLanguage::ObjCxx, "glue.mm", "glue.o"), clangxx)),
-                   "clang++ | -std=c++20 | -fno-rtti | -O2 | -g | -I/inc | -DNAME=1 | -fPIC | -x | objective-c++ | glue.mm | -c | "
+                   "clang++ | -std=c++20 | -fno-rtti | -ffp-contract=off | -O2 | -g | -I/inc | -DNAME=1 | -fPIC | -x | objective-c++ | glue.mm | -c | "
                    "-o | glue.o");
 
     // GCC takes the same language flags; its LTO spelling is unaffected.
@@ -583,7 +583,7 @@ void test_section_gc() {
     // An object compile at -O2 gets the section flags right after -O; the same compile at -O0, or through a
     // toolchain with no linker style (every hand-built one), is untouched.
     NATPY_CHECK_EQ(join(build_cxx_argv(object_request(SourceLanguage::Cxx, "mod.cpp", "mod.o"), lld)),
-                   "clang++ | -std=c++20 | -fno-rtti | -O2 | -ffunction-sections | -fdata-sections | -g | -I/inc | -DNAME=1 | "
+                   "clang++ | -std=c++20 | -fno-rtti | -ffp-contract=off | -O2 | -ffunction-sections | -fdata-sections | -g | -I/inc | -DNAME=1 | "
                    "-fPIC | mod.cpp | -c | -o | mod.o");
     NATPY_CHECK(contains(build_cxx_argv(object_request(SourceLanguage::C, "glue.c", "glue.o"), apple),
                          "-ffunction-sections"));
@@ -611,6 +611,19 @@ void test_section_gc() {
         NATPY_CHECK(contains(build_cxx_argv(req, lld), "-fno-rtti"));
         req.rtti = false;
         NATPY_CHECK(contains(build_cxx_argv(req, lld), "-fno-rtti"));
+    }
+    // A NatPy TU never fuses `a * b + c` unless the user's own flag, which comes later, says so; a native source keeps
+    // its compiler's default.
+    {
+        CxxInvokeRequest req = object_request(SourceLanguage::Cxx, "mod.cpp", "mod.o");
+        req.cxxflags.push_back("-ffp-contract=on");
+        for (const auto& rt : {apple, lld}) {
+            const std::vector<std::string> argv = build_cxx_argv(req, rt);
+            const auto off = std::find(argv.begin(), argv.end(), "-ffp-contract=off");
+            NATPY_CHECK(off != argv.end() && std::find(off, argv.end(), "-ffp-contract=on") != argv.end());
+        }
+        req.native_source = true;
+        NATPY_CHECK(!contains(build_cxx_argv(req, apple), "-ffp-contract=off"));
     }
     for (const char* level : {"s", "z", "1"}) {
         CxxInvokeRequest req = object_request(SourceLanguage::Cxx, "mod.cpp", "mod.o");
@@ -705,7 +718,7 @@ void test_clang_cl_argv() {
 
     // An object: the MSVC target and its DLL CRT right after the compiler, then the ordinary Clang flags.
     NATPY_CHECK_EQ(join(build_cxx_argv(object_request(SourceLanguage::Cxx, "mod.cpp", "mod.obj"), clang_cl)),
-                   "clang++.exe | --target=x86_64-pc-windows-msvc | -fms-runtime-lib=dll | -std=c++20 | -fno-rtti | "
+                   "clang++.exe | --target=x86_64-pc-windows-msvc | -fms-runtime-lib=dll | -std=c++20 | -fno-rtti | -ffp-contract=off | "
                    "-O2 | -ffunction-sections | -fdata-sections | -g | -I/inc | -DNAME=1 | -fPIC | mod.cpp | -c | -o | "
                    "mod.obj");
     // The header precompile is Clang's (-include-pch on its users), with the same target.
