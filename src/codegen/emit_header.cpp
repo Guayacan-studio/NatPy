@@ -3088,6 +3088,9 @@ void emit_enum_struct(std::ostringstream& out, const ClassInterface& ci, const A
     // whether the program ever prints one.
     for (int pass = 0; pass < 2; ++pass) {
         const char* dunder = pass == 0 ? "__repr__" : "__str__";
+        const bool declared = std::any_of(ci.methods.begin(), ci.methods.end(),
+                                          [&](const ResolvedFunction& m) { return m.name == dunder; });
+        if (declared) continue;
         out << "    " << str_t << " " << dunder << "() const {\n";
         out << "        switch (_value) {\n";
         for (const ResolvedEnumMember& em : ci.enum_members) {
@@ -3121,7 +3124,9 @@ void emit_enum_struct(std::ostringstream& out, const ClassInterface& ci, const A
     // extension for integral/enum keys, but MSVC's STL does not, and marking
     // this constexpr made every enum type fail to compile under real MSVC
     // (C3615, "constexpr function cannot result in a constant expression").
-    out << "    int64_t __hash__() const { return static_cast<int64_t>(std::hash<Value>()(_value)); }\n";
+    if (std::none_of(ci.methods.begin(), ci.methods.end(), [](const ResolvedFunction& m) { return m.name == "__hash__"; })) {
+        out << "    int64_t __hash__() const { return static_cast<int64_t>(std::hash<Value>()(_value)); }\n";
+    }
     // Implicit conversions (§7's special cases 2 and 4): IntEnum members
     // participate in arithmetic/comparison as ints, StrEnum members in string
     // expressions as `str`. A plain `Enum` gets neither.

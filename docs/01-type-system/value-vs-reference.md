@@ -520,8 +520,9 @@ Notes and observable semantics:
   `object`, the comparison dispatches to the operand's `__eq__` (identity by
   default, see [operators-dunders.md](../03-semantics/operators-dunders.md));
   when one side is statically `object` and the other a concrete value type,
-  `==` is a **compile-time error** — no implicit unboxing is emitted, and the
-  user must `cast`/`unbox` explicitly first.
+  `==` compares with what the object holds, as Python does (`natpy_py_eq`): `o == 5`
+  is `True` for a boxed `5`, `5.0` or an object whose `__eq__` says so. Ordering such a
+  pair is a compile-time error: `cast` first.
 - **No virtual dispatch over the value.** A boxed `Point` is an `object`, but
   it carries no vtable for `Point`'s own methods — to call `Point.something`
   you `cast` it back to `Point` first. Inheritance and dispatch stay on the

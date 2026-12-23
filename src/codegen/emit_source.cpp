@@ -4869,6 +4869,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 target_typed.annotations.storage != TypedAnnotations::Storage::Borrow) {
                 target_value_text = "std::move(" + chain_value + ")";
             }
+            if (!target_typed.annotations.chained.empty() && value_node != nullptr) {
+                target_value_text = apply_steps(target_typed.annotations.chained, value_node, value_node->type, target_value_text);
+            }
             if (target_ast.kind() == "Name") {
                 std::string name = target_ast.string_field("id").value_or("");
                 // Refcount elision (S5.5, Phase 3): a cursor -- a fresh local
@@ -5031,6 +5034,10 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             element.type = target_typed.annotations.unpacked_from;
             element.annotations.conversions = target_typed.annotations.conversions;
             value_text = apply_expr_conversions(element, element_text);
+        }
+        if (target_typed.annotations.unpacked_from.has_value() && target_typed.annotations.unpacked_from->is_none_marker &&
+            target_typed.type.has_value() && is_optional_storage(*target_typed.type)) {
+            value_text = none_literal_for(*target_typed.type);
         }
         if (k == "Name") {
             if (target_typed.annotations.discarded_target) return;
@@ -9791,8 +9798,22 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                t->id.name == "bool" && !t->nullable;
     }
 
+    // `x or fail()`, with `fail` a function that never returns.
+    static bool is_or_never(const TypedNode& node) {
+        const AstNode* op = node.ast != nullptr ? node.ast->child("op") : nullptr;
+        return op != nullptr && op->kind() == "Or" && node.children.size() == 2 &&
+               node.children[1].annotations.never_returns && node.children[0].type.has_value();
+    }
+
     std::string emit_boolop(const TypedNode& node) {
         if (node.ast == nullptr || node.children.empty()) return "true";
+        if (is_or_never(node)) {
+            const std::string value = fresh_temp_name("__or");
+            own_prelude_->add("auto " + value + " = " + emit_stored_value_expr(node.children[0]) + ";",
+                              !released_quietly(node.children[0].type));
+            own_prelude_->add("if (!" + truthy_expr(value, node.children[0].type) + ") " + emit_expr(node.children[1]) + ";");
+            return node.children[0].type->nullable ? "NatPy::rt::natpy_unwrap(" + value + ")" : value;
+        }
         if (node.children.size() >= 2 && node.type.has_value() && !boolop_type_is_plain_bool(node.type)) {
             return emit_boolop_value(node);
         }
@@ -10181,6 +10202,15 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 return n.type.has_value() && n.type->category == TypeCategory::Value && !n.type->nullable &&
                        n.type->id.module.empty() && n.type->id.name == "bool";
             };
+            const auto holds_object = [](const TypedNode& n) {
+                return n.type.has_value() && n.type->id.module.empty() && n.type->id.name == "object" && !n.type->is_generator;
+            };
+            if (holds_object(lhs_node) && is_bool_operand(rhs_node)) {
+                return (opkind == "Is" ? "" : "!") + ("NatPy::rt::natpy_is_bool(" + lhs) + ", " + rhs + ")";
+            }
+            if (is_bool_operand(lhs_node) && holds_object(rhs_node)) {
+                return (opkind == "Is" ? "" : "!") + ("NatPy::rt::natpy_is_bool(" + rhs) + ", " + lhs + ")";
+            }
             if (is_bool_operand(lhs_node) || is_bool_operand(rhs_node)) {
                 return "(" + lhs + " " + (opkind == "Is" ? "==" : "!=") + " " + rhs + ")";
             }
@@ -10211,6 +10241,11 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             // locals) can genuinely reach here with a null raw pointer.
             return "(NatPy::rt::natpy_view_target_or_null(" + lhs_ptr + ") " + (opkind == "Is" ? "==" : "!=") +
                    " NatPy::rt::natpy_view_target_or_null(" + rhs_ptr + "))";
+        }
+        if ((opkind == "In" || opkind == "NotIn") && rhs_node.type.has_value() && rhs_node.type->id.name == "type" &&
+            rhs_node.type->id.args.size() == 1) {  // an enum's own member (checker.cpp)
+            const std::string answer = opkind == "In" ? "true" : "false";
+            return is_side_effect_free_leaf(lhs_node) ? answer : "((void)(" + lhs + "), " + answer + ")";
         }
         if (opkind == "In" || opkind == "NotIn") {
             if (std::optional<std::string> test = emit_literal_membership(opkind, lhs, lhs_node, rhs_node)) return *test;
@@ -14100,6 +14135,11 @@ private:
                 return best;
             }
 
+            if (bname == "len" && node.children.size() == 1 && node.children[0].type.has_value() &&
+                node.children[0].type->id.name == "type" && node.children[0].type->id.args.size() == 1) {
+                const ClassInterface* eci = find_class_interface(node.children[0].type->id.args[0], ctx_);
+                if (eci != nullptr) return render_int_literal(static_cast<int64_t>(eci->enum_members.size()));
+            }
             if (bname == "len" && !node.children.empty()) {
                 // builtins::str's underlying StringStorage spells its
                 // codepoint-count accessor `length()`

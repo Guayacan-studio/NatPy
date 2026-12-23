@@ -1470,22 +1470,43 @@ class _Mapping[K, V](_Collection[K]):
     # argument for why a non-virtual member's own signature is exempt from variance evidence.
     @final
     def get(self, key: K, default_value: V | None = None) -> V | None:
-        if self._natpy_has(key):
+        if not self._natpy_has(key):
+            return default_value
+        try:
             return self[key]
-        return default_value
+        except KeyError:
+            return default_value
 
-    # `key in self` for a key of the mapping's own type, which `__contains__(object)` cannot take when it is None.
+    # By iterating, as `_Sequence`'s: an `object` is not a `K` to look up.
+    def __contains__(self, key: object) -> bool:
+        for k in self:
+            if k == key:
+                return True
+        return False
+
+    # False where `self[key]` is known to raise `KeyError`: a missing key then costs `get` no exception.
     def _natpy_has(self, key: K) -> bool:
-        return key in self
+        return True
 
-    @abstractmethod
-    def keys(self) -> _Iterator[K]: ...
+    def keys(self) -> _Iterator[K]:
+        return self.__iter__()
 
-    @abstractmethod
-    def items(self) -> _Iterator[tuple[K, V]]: ...
+    # Not generators themselves: what overrides them may return an iterator of its own.
+    def items(self) -> _Iterator[tuple[K, V]]:
+        return _mapping_items(self)
 
-    @abstractmethod
-    def values(self) -> _Iterator[V]: ...
+    def values(self) -> _Iterator[V]:
+        return _mapping_values(self)
+
+
+def _mapping_items[K, V](mapping: _Mapping[K, V]) -> _Iterator[tuple[K, V]]:
+    for key in mapping:
+        yield (key, mapping[key])
+
+
+def _mapping_values[K, V](mapping: _Mapping[K, V]) -> _Iterator[V]:
+    for key in mapping:
+        yield mapping[key]
 
 
 class _MutableMapping[K, V](_Mapping[K, V]):
@@ -1501,11 +1522,12 @@ class _MutableMapping[K, V](_Mapping[K, V]):
     def __delitem__(self, key: K) -> None: ...
 
     def pop(self, key: K, default_value: V | None = None) -> V | None:
-        if self._natpy_has(key):
+        try:
             value: V = self[key]
-            del self[key]
-            return value
-        return default_value
+        except KeyError:
+            return default_value
+        del self[key]
+        return value
 
     def _natpy_pop_required(self, key: K) -> V:
         """`pop(key)` with no default: the call site's own arity picks this over `pop` (checker.cpp), so a
@@ -1515,10 +1537,11 @@ class _MutableMapping[K, V](_Mapping[K, V]):
         return value
 
     def setdefault(self, key: K, default: V) -> V:
-        if self._natpy_has(key):
+        try:
             return self[key]
-        self[key] = default
-        return default
+        except KeyError:
+            self[key] = default
+            return default
 
     def clear(self) -> None:
         keys: list[K] = []
@@ -2671,8 +2694,25 @@ class dict[K, V](_MutableMapping[K, V]):
     def __contains__(self, key: object) -> bool:
         return key in self
 
+    # `key in self` for a key of the dict's own type, which `__contains__(object)` cannot take when it is None.
     def _natpy_has(self, key: K) -> bool:
         return __emit_cpp__[bool]("this->contains_key(key)")
+
+    # What the checker binds `get(key)` and, for a default that is no None, `get(key, default)` to: one lookup.
+    @final
+    def _natpy_get(self, key: K) -> V | None:
+        __emit_cpp__("""
+        const auto found = this->_storage.find(key);
+        if (found == this->_storage.end()) return NatPy::rt::natpy_none;
+        return found->second;
+        """)
+
+    @final
+    def _natpy_get_or(self, key: K, default_value: V) -> V:
+        __emit_cpp__("""
+        const auto found = this->_storage.find(key);
+        return found == this->_storage.end() ? default_value : V(found->second);
+        """)
 
     def copy(self) -> dict[K, V]:
         return self._natpy_copy()
@@ -2850,6 +2890,14 @@ class _OrderedDict[K, V](_MutableMapping[K, V]):
 
     def _natpy_has(self, key: K) -> bool:
         return self._data._natpy_has(key)
+
+    @final
+    def _natpy_get(self, key: K) -> V | None:
+        return self._data._natpy_get(key)
+
+    @final
+    def _natpy_get_or(self, key: K, default_value: V) -> V:
+        return self._data._natpy_get_or(key, default_value)
 
     def __len__(self) -> int:
         return len(self._data)

@@ -484,7 +484,8 @@ private:
         size_t argc = n.children.size() - 1;
         bool set_method = key == "builtins::set.add" || key == "builtins::set.discard";
         bool dict_method = (key == "builtins::_Mapping.get" && (argc == 1 || argc == 2)) ||
-                           (key == "builtins::dict.pop" && argc == 2) || (key == "builtins::dict.setdefault" && argc == 2);
+                           (key == "builtins::dict._natpy_get" && argc == 1) ||
+                           ((key == "builtins::dict.pop" || key == "builtins::dict._natpy_get_or") && argc == 2) || (key == "builtins::dict.setdefault" && argc == 2);
         if (set_method) {
             if (!is_builtin_named(recv, "set") || argc != 1) return false;
         } else if (dict_method) {

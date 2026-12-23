@@ -495,6 +495,11 @@ bool natpy_equals_boxed_number(T v, object* o) {
     return false;
 }
 
+inline bool natpy_is_boxed_number(object* o) {
+    return natpy_try_cast<Boxed<int64_t>>(o) != nullptr || natpy_try_cast<Boxed<double>>(o) != nullptr ||
+           natpy_try_cast<Boxed<bool>>(o) != nullptr;
+}
+
 // `==` between two tuples held as objects in different shapes (a boxed fixed tuple, a
 // `tuple[T, ...]` of any element type): item by item, each by its own dynamic `==`.
 inline bool natpy_tuple_objects_eq(object* a, object* b) {
@@ -634,6 +639,12 @@ NullableRef<object> natpy_as_object(const X& x) {
     } else {
         return NullableRef<object>(natpy_box(x));
     }
+}
+
+// `x is True` / `x is False` of an `object`.
+inline bool natpy_is_bool(const NullableRef<object>& x, bool value) noexcept {
+    const auto* const b = natpy_try_cast<Boxed<bool>>(x.get());
+    return b != nullptr && b->value == value;
 }
 
 // CPython's `type(x).__name__` for an error message.
@@ -812,7 +823,14 @@ bool natpy_py_eq(const A& a, const B& b) {
     } else if constexpr ((natpy_is_std_function_v<A> || natpy_is_std_function_v<B>) &&
                          requires { PythonEquator{}(a, b); }) {
         return PythonEquator{}(a, b);
+    } else if constexpr (std::is_arithmetic_v<A> && natpy_is_handle_v<B>) {
+        return natpy_py_eq(b, a);
     } else {
+        if constexpr (std::is_arithmetic_v<B> && natpy_is_handle_v<A>) {
+            object* const held = a.get();
+            if (natpy_equals_boxed_number(b, held)) return true;
+            if (held == nullptr || natpy_is_boxed_number(held)) return false;
+        }
         NullableRef<object> oa = natpy_as_object(a);
         NullableRef<object> ob = natpy_as_object(b);
         object* pa = oa.operator->();
@@ -1280,6 +1298,9 @@ private:
 // PythonEquator's dispatch pattern: if T defines `__lt__`, call it;
 // otherwise fall back to identity (pointer) comparison for reference types
 // and native `<` for primitives.
+template <typename T>
+bool natpy_less(const T& a, const T& b);
+
 struct PythonLess {
     // Overload A: reference-type handles.
     template <typename T>
@@ -1341,14 +1362,15 @@ struct PythonLess {
             return false;
         } else {
             if (PythonEquator{}(std::get<I>(lhs), std::get<I>(rhs))) return tuple_less<I + 1>(lhs, rhs);
-            return (*this)(std::get<I>(lhs), std::get<I>(rhs));
+            return natpy_less(std::get<I>(lhs), std::get<I>(rhs));
         }
     }
 
-    // Constrained like the `std::optional` overload, so NatpyPythonOrderable sees through a tuple to its elements.
-    template <typename... Ts>
-        requires(requires(const PythonLess& less, const Ts& a, const Ts& b) { less(a, b); } && ...)
-    bool operator()(const std::tuple<Ts...>& lhs, const std::tuple<Ts...>& rhs) const {
+    // Constrained like the `std::optional` overload, so NatpyPythonOrderable sees through a tuple to its elements: one
+    // that starts with an ordered element raises only when it comes to one that is not, as `sorted(d.items())` need not.
+    template <typename T, typename... Ts>
+        requires requires(const PythonLess& less, const T& a, const T& b) { less(a, b); }
+    bool operator()(const std::tuple<T, Ts...>& lhs, const std::tuple<T, Ts...>& rhs) const {
         return tuple_less(lhs, rhs);
     }
 };

@@ -97,6 +97,8 @@ private:
         const ClassInterface* tc = find_class(to);
         if (fc == nullptr || tc == nullptr) return true;
         natpy::sema::ClassLookup lookup = [this](const TypeId& id) { return find_class(id); };
+        // The slot an empty display stated before anything gave it item types.
+        if (to.args.empty() && from.module == to.module && from.name == to.name) return true;
         std::optional<TypeId> base = natpy::sema::find_base_instantiation(lookup, from, to.module, to.name);
         if (!base.has_value()) return false;
         // `Iterable[Level]` is `Iterable[int]`'s C++ class.

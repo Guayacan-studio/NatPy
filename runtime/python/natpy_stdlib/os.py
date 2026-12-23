@@ -406,6 +406,9 @@ class _Environ(MutableMapping[str, str]):
     def __contains__(self, key: object) -> bool:
         return key in self._data
 
+    def _natpy_has(self, key: str) -> bool:
+        return self._data._natpy_has(key)
+
     def __len__(self) -> int:
         return len(self._data)
 

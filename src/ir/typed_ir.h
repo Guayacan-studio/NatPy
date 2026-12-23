@@ -584,6 +584,10 @@ struct TypedAnnotations {
     // A `Call` to `typing.cast(T, value)` (imported from `typing`, or the unbound name `cast`):
     // children = [value]; the node's type is the resolved `T`.
     bool is_typing_cast = false;
+    // Of a target of `a = b = value`: from the value's type to this target's, each its own.
+    ConversionChain chained;
+    // A call of a function declared `-> NoReturn`.
+    bool never_returns = false;
     // `obj.attr(args)` where `attr` is a property/field whose class defines __call__ (functions-and-calls.md §7).
     bool attr_dunder_call = false;
     // A Call whose callee is an expression with a `Callable` value (`table["max"](a, b)`, `pick()(3)`): children[0] is
