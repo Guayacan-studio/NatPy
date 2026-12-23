@@ -2209,6 +2209,12 @@ private:
     // A display element's own type; a bare plain-function name is left untyped on its node (its use
     // site types it) but is a `Callable[[P...], R]` element of the display.
     std::optional<ResolvedType> displayed_value_type(const TypedNode& c) {
+        // A display holds a generator as an iterator (emit_source.cpp's generator_into_slot).
+        if (c.type.has_value() && c.type->is_generator) {
+            ResolvedType iterator = make_reference_with_module("builtins", "_Iterator");
+            iterator.id.args = {c.type->id};
+            return iterator;
+        }
         if (c.type.has_value() || c.ast == nullptr || c.ast->kind() != "Name") return c.type;
         const ResolvedFunction* fn = referenced_function(c.ast);
         return fn != nullptr ? function_value_type(*fn) : std::nullopt;
@@ -10206,7 +10212,7 @@ private:
             std::vector<const TypedNode*> displays;
             if (display_is_tuple) {
                 for (const TypedNode& c : value_display->children) {
-                    slots.push_back(c.type);
+                    slots.push_back(c.type.has_value() && c.type->is_generator ? displayed_value_type(c) : c.type);
                     displays.push_back(&c);
                 }
             } else if (!value_type->id.args.empty()) {
@@ -11016,8 +11022,10 @@ private:
         if (!is_store && expr.kind() == "Name") {
             if (auto slot = lambda_slots_.find(&expr); slot != lambda_slots_.end()) {
                 const ResolvedType want = slot->second;
-                lambda_slots_.erase(slot);
-                if (std::optional<TypedNode> adapter = try_type_callable_value_adapter(expr, want)) return std::move(*adapter);
+                lambda_slots_.erase(slot);  // the adapter may type the name itself
+                std::optional<TypedNode> adapter = try_type_callable_value_adapter(expr, want);
+                lambda_slots_.emplace(&expr, want);
+                if (adapter.has_value()) return std::move(*adapter);
             }
         }
         TypedNode node = type_expr_impl(expr, is_store);
@@ -16132,6 +16140,10 @@ private:
             // needs them concrete rather than the bare class.
             const bool infer_class_args = tid.args.empty() && !ci->type_params.empty();
             std::optional<std::vector<TypeId>> inferred;
+            const std::optional<TypeId> for_slot =
+                infer_class_args ? instantiation_for_slot(expr, *ci) : std::nullopt;
+            const TypedNode untyped = for_slot.has_value() ? node : TypedNode();
+            const size_t inference_mark = diagnostics_.size();
             if (infer_class_args && (init != nullptr || dataclass_owner != nullptr)) {
                 TypeId self_id{tid.module, tid.name, {}};
                 for (const ResolvedTypeParam& tp : ci->type_params) {
@@ -16161,6 +16173,22 @@ private:
                     args.push_back(b->second);
                 }
                 if (args.size() == ci->type_params.size()) inferred = std::move(args);
+                // Arguments that alone do not type, or name another instantiation, than the slot's: typed for the slot's
+                // when they fit it (`x: Box[Animal] = Box(a=Dog())`), else left to the diagnostics of the inference.
+                if (for_slot.has_value() && (diagnostics_.size() != inference_mark || inferred != for_slot->args)) {
+                    std::vector<Diagnostic> found(diagnostics_.begin() + static_cast<std::ptrdiff_t>(inference_mark),
+                                                  diagnostics_.end());
+                    diagnostics_.erase(diagnostics_.begin() + static_cast<std::ptrdiff_t>(inference_mark), diagnostics_.end());
+                    TypedNode at_slot = untyped;
+                    std::optional<ResolvedType> built =
+                        type_of_constructor_call_for_tid(*for_slot, name, expr, at_slot, pos_ast, kw_args);
+                    if (built.has_value() && diagnostics_.size() == inference_mark) {
+                        node = std::move(at_slot);
+                        return built;
+                    }
+                    diagnostics_.erase(diagnostics_.begin() + static_cast<std::ptrdiff_t>(inference_mark), diagnostics_.end());
+                    diagnostics_.insert(diagnostics_.end(), found.begin(), found.end());
+                }
                 ctor.return_type = ResolvedType{};
                 ctor.return_type.id = self_id;
                 ctor.return_type.category = result_type.category;
@@ -20206,7 +20234,8 @@ private:
     std::vector<std::optional<ResolvedType>> pending_lambda_param_types_;
 
     // The slot of each lambda, and of each name that may be a builtin or generic function (`{"max": max}`), written
-    // inside a value about to be typed for a slot of its own (`expect_lambdas`).
+    // inside a value about to be typed for a slot of its own (`expect_lambdas`), and of each construction of a generic
+    // class (`Heap(lambda a, b: a < b)`), whose type arguments may only be found there.
     std::map<const AstNode*, ResolvedType> lambda_slots_;
 
     // `value` flows into a slot of type `slot`: notes the `Callable` slot of every lambda in it, wherever displays,
@@ -20215,6 +20244,13 @@ private:
         const std::string& k = value.kind();
         if (k == "Lambda" || k == "Name") {
             if (is_callable_type(slot) && !slot.id.args.empty() && !contains_out_of_scope_type_param(slot.id)) {
+                lambda_slots_.insert_or_assign(&value, slot);
+            }
+            return;
+        }
+        if (k == "Call") {
+            if (constructs_generic_class(value) && !slot.id.args.empty() && !slot.is_type_param &&
+                !contains_out_of_scope_type_param(slot.id)) {
                 lambda_slots_.insert_or_assign(&value, slot);
             }
             return;
@@ -20244,10 +20280,41 @@ private:
         }
     }
 
+    // `Box(...)`, `Box` a generic class the program defines, its type arguments unwritten.
+    bool constructs_generic_class(const AstNode& call) {
+        const AstNode* func = call.child("func");
+        if (func == nullptr || func->kind() != "Name" || lookup_local(get_id(*func)).has_value()) return false;
+        const std::optional<TypeId> tid = class_type_id_by_name(get_id(*func));
+        const ClassInterface* ci = tid.has_value() ? find_class_interface(*tid) : nullptr;
+        return ci != nullptr && !ci->type_params.empty() && ci->id.module != "builtins";
+    }
+
+    // The instantiation of `ci` that is the slot the construction `expr` flows into; nullopt when it names none.
+    std::optional<TypeId> instantiation_for_slot(const AstNode& expr, const ClassInterface& ci) {
+        auto slot = lambda_slots_.find(&expr);
+        if (slot == lambda_slots_.end()) return std::nullopt;
+        TypeId self_id{ci.id.module, ci.name, {}};
+        for (const ResolvedTypeParam& tp : ci.type_params) {
+            self_id.args.push_back(TypeId{"", tp.name, {}});
+            self_id.args.back().is_type_param = true;
+        }
+        TypeId want = slot->second.id;
+        want.nullable = false;
+        const std::optional<TypeId> declared = find_base_instantiation(self_id, want.module, want.name);
+        std::map<std::string, TypeId> bindings;
+        if (!declared.has_value() || !bind_type_params_to(*declared, want, bindings)) return std::nullopt;
+        for (size_t i = 0; i < ci.type_params.size(); ++i) {
+            auto bound = bindings.find(ci.type_params[i].name);
+            if (bound == bindings.end()) return std::nullopt;
+            self_id.args[i] = bound->second;
+        }
+        return self_id;
+    }
+
     // Whether `n` is, or holds, what only the slot it flows into gives a signature: a lambda, or the name of a builtin
     // or generic function.
     bool takes_callable_slot(const AstNode& n) {
-        if (n.kind() == "Lambda") return true;
+        if (n.kind() == "Lambda" || (n.kind() == "Call" && constructs_generic_class(n))) return true;
         if (n.kind() == "Name") {
             const std::string id = get_id(n);
             if (unary_intrinsic_names().count(id) != 0) return !lookup_local(id).has_value();
@@ -21208,6 +21275,13 @@ private:
     std::optional<ResolvedType> merge_ifexp_branch_types(const std::optional<ResolvedType>& body_type,
                                                           const std::optional<ResolvedType>& orelse_type,
                                                           TypedNode& body, TypedNode& orelse) {
+        // A generator next to anything else is held as an iterator, as a display holds one.
+        const bool body_gen = body_type.has_value() && body_type->is_generator;
+        const bool orelse_gen = orelse_type.has_value() && orelse_type->is_generator;
+        if (body_gen != orelse_gen) {
+            return merge_ifexp_branch_types(body_gen ? displayed_value_type(body) : body_type,
+                                            orelse_gen ? displayed_value_type(orelse) : orelse_type, body, orelse);
+        }
         if (std::optional<ResolvedType> joined = join_none_slots(body, orelse)) return joined;
         // Tuples of different shapes join as an `or` chain's do: `(1, 2) if c else ()` is a `tuple[int, ...]`.
         if (body_type.has_value() && orelse_type.has_value() && !orelse_type->is_none_marker && !body_type->is_none_marker) {
