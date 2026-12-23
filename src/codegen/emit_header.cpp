@@ -4003,16 +4003,14 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
     // such hand-written overload, so only __add__/__radd__ are skipped for
     // str, not the whole glue-pair block.
     bool is_str_class = ci.id.module == "builtins" && ci.id.name == "str";
-    if (!ci.is_interface) {
-        if (!is_str_class) emit_glue_pair(out, ci, ctx, "__add__", "__radd__", "+");
-        emit_glue_pair(out, ci, ctx, "__sub__", "__rsub__", "-");
-        emit_glue_pair(out, ci, ctx, "__mul__", "__rmul__", "*");
-        emit_glue_pair(out, ci, ctx, "__and__", "__rand__", "&");
-        emit_glue_pair(out, ci, ctx, "__or__", "__ror__", "|");
-        emit_glue_pair(out, ci, ctx, "__xor__", "__rxor__", "^");
-        emit_glue_pair(out, ci, ctx, "__lshift__", "__rlshift__", "<<");
-        emit_glue_pair(out, ci, ctx, "__rshift__", "__rrshift__", ">>");
-    }
+    if (!is_str_class) emit_glue_pair(out, ci, ctx, "__add__", "__radd__", "+");
+    emit_glue_pair(out, ci, ctx, "__sub__", "__rsub__", "-");
+    emit_glue_pair(out, ci, ctx, "__mul__", "__rmul__", "*");
+    emit_glue_pair(out, ci, ctx, "__and__", "__rand__", "&");
+    emit_glue_pair(out, ci, ctx, "__or__", "__ror__", "|");
+    emit_glue_pair(out, ci, ctx, "__xor__", "__rxor__", "^");
+    emit_glue_pair(out, ci, ctx, "__lshift__", "__rlshift__", "<<");
+    emit_glue_pair(out, ci, ctx, "__rshift__", "__rrshift__", ">>");
 }
 
 namespace {

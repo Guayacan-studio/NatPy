@@ -1590,6 +1590,7 @@ private:
     std::string copy_unstable_dunder_arg(const std::string& text, const TypedNode& arg, const TypedNode& site,
                                          const std::optional<ResolvedType>& self_type, const std::string& dunder,
                                          size_t index) {
+        if (text == "this") return emit_stored_value_expr(arg);  // a bare `self`: the parameter takes a handle
         if (!self_type.has_value() || !arg.type.has_value() || !natpy::sema::is_aggregate_param_type(*arg.type)) {
             return text;
         }
@@ -9287,8 +9288,25 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         const TypedNode& self_node = reflected ? right : left;
         const std::string& self_text = reflected ? rhs : lhs;
         const std::string& other_text = reflected ? lhs : rhs;
+        const std::string other = other_text == "this" ? emit_stored_value_expr(reflected ? left : right) : other_text;
         bool self_is_value = self_node.type.has_value() && self_node.type->category == TypeCategory::Value;
-        return self_text + (self_is_value ? "." : "->") + *ann.resolved_dunder + "(" + other_text + ")";
+        return self_text + (self_is_value ? "." : "->") + *ann.resolved_dunder + "(" + other + ")";
+    }
+
+    // Whether the class of `self` has `dunder` from a generic class above it.
+    bool generic_base_declares(const std::optional<ResolvedType>& self, const std::string& dunder) {
+        const ClassInterface* ci = self.has_value() ? find_class_interface(self->id, ctx_) : nullptr;
+        if (ci == nullptr || ci->is_value_type || has_own_method(*ci, dunder)) return false;
+        std::vector<const ClassInterface*> pending{ci};
+        for (size_t i = 0; i < pending.size(); ++i) {
+            for (const ResolvedBase& b : pending[i]->bases) {
+                const ClassInterface* base = find_class_interface(b.id, ctx_);
+                if (base == nullptr) continue;
+                if (has_own_method(*base, dunder)) return !base->type_params.empty();
+                pending.push_back(base);
+            }
+        }
+        return false;
     }
 
     // `[x, y] * n` through the builtin list's own `__mul__` over an `int`: built in one go, without the short list first.
@@ -9419,6 +9437,13 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // dispatch instead: a plain by-name method call, unrenamed.
         if (node.annotations.resolved_dunder.has_value() &&
             (opkind == "Div" || opkind == "FloorDiv" || opkind == "Mod" || opkind == "Pow" || opkind == "MatMult")) {
+            return emit_dunder_call(lhs_node, rhs_node, lhs, rhs, node.annotations);
+        }
+        // The free operator of a generic class deduces the class's type arguments from its operand, which a subclass
+        // (`class Ints(Bag[int])`) does not give: the method is called by name.
+        if (node.annotations.resolved_dunder.has_value() &&
+            generic_base_declares((node.annotations.dunder_reflected ? rhs_node : lhs_node).type,
+                                  *node.annotations.resolved_dunder)) {
             return emit_dunder_call(lhs_node, rhs_node, lhs, rhs, node.annotations);
         }
         if (node.annotations.resolved_dunder.has_value()) {
@@ -10335,7 +10360,11 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             lhs = operand(pair.left, l, std::move(lhs));
             rhs = operand(pair.right, r, std::move(rhs));
             if (pair.rule == Rule::Dunder) {
-                return (opkinds[i] == "NotEq" ? "!" : "") + emit_compare_dunder(node, pair, lhs, l, rhs, r);
+                std::string text = emit_compare_dunder(node, pair, lhs, l, rhs, r);
+                const bool negated = opkinds[i] == "NotEq" && pair.dunder == "__eq__";
+                // Another type than bool is the comparison's value where it stands alone, and its truth in a chain.
+                if (pair.result.has_value() && (negated || n_pairs > 1)) text = truthy_expr(text, pair.result);
+                return negated ? "!" + text : text;
             }
             if (pair.rule == Rule::DynamicEq) {
                 std::string eq = "NatPy::rt::natpy_py_eq(" + lhs + ", " + rhs + ")";

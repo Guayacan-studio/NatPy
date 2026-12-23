@@ -794,8 +794,9 @@ struct TypedAnnotations {
             DynamicEq,
             // `==` or `!=` against None, answered as `is` answers it.
             IsNone,
-            // An ordering decided by a class's own dunder against another type, or `==` against None by an `__eq__`
-            // that takes it: a call by name, since no C++ operator of `Ref<A>` and an `int` exists.
+            // An ordering decided by a class's own dunder against another type, `==` against None by an `__eq__`
+            // that takes it, or any comparison whose dunder returns no bool (`result`): a call by name, since no C++
+            // operator of `Ref<A>` and an `int` exists.
             Dunder,
         };
         enum class Container : uint8_t { Tuple, Sequence, Set, Dict, OrderedDict };
@@ -809,6 +810,8 @@ struct TypedAnnotations {
         bool reflected = false;
         natpy::sema::ResolvedType param_type;
         natpy::sema::ParamPassing param_passing = natpy::sema::ParamPassing::ByValue;
+        // What that dunder returns, when it is not a bool (operators-dunders.md §8).
+        std::optional<natpy::sema::ResolvedType> result;
     };
     std::vector<ComparePair> compare_pairs;
     // On a branch of a conditional expression or an operand of a value-preserving `and`/`or`: from its value, after
