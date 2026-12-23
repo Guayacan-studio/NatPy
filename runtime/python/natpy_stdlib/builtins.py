@@ -1500,9 +1500,13 @@ class _Mapping[K, V](_Collection[K]):
     # argument for why a non-virtual member's own signature is exempt from variance evidence.
     @final
     def get(self, key: K, default_value: V | None = None) -> V | None:
-        if key in self:
+        if self._natpy_has(key):
             return self[key]
         return default_value
+
+    # `key in self` for a key of the mapping's own type, which `__contains__(object)` cannot take when it is None.
+    def _natpy_has(self, key: K) -> bool:
+        return key in self
 
     @abstractmethod
     def keys(self) -> _Iterator[K]: ...
@@ -1527,7 +1531,7 @@ class _MutableMapping[K, V](_Mapping[K, V]):
     def __delitem__(self, key: K) -> None: ...
 
     def pop(self, key: K, default_value: V | None = None) -> V | None:
-        if key in self:
+        if self._natpy_has(key):
             value: V = self[key]
             del self[key]
             return value
@@ -1541,7 +1545,7 @@ class _MutableMapping[K, V](_Mapping[K, V]):
         return value
 
     def setdefault(self, key: K, default: V) -> V:
-        if key in self:
+        if self._natpy_has(key):
             return self[key]
         self[key] = default
         return default
@@ -1578,6 +1582,7 @@ class _NoneType:
     public:
         _NoneType(std::nullptr_t) {}
         _NoneType(NatPy::rt::natpy_none_t) {}
+        using natpy_none_value = void;
         // A None-typed value's storage (`x = None`, a `-> None` call's value) is an always-null `object | None`.
         _NoneType(const NatPy::rt::NullableRef<NatPy::rt::object>&) {}
         template <typename U>
@@ -1924,6 +1929,11 @@ class list[T](_MutableSequence[T]):
     public: auto end() { return _storage.end(); }
     public: auto begin() const { return _storage.begin(); }
     public: auto end() const { return _storage.end(); }
+    public: NatPy::rt::NatpyItems natpy_visit_items(NatPy::rt::NatpyItemVisitor& v) const {
+        v.natpy_visit_size(_storage.size());
+        for (const T& item : _storage) v.natpy_visit_item(NatPy::rt::natpy_convert_elem<NatPy::rt::NullableRef<NatPy::rt::object>>(item));
+        return NatPy::rt::NatpyItems::Sequence;
+    }
     // A read-only cursor at the first element, for a loop whose body cannot change the list (refcount-elision.md,
     // frozen list loops): read once, then indexed below the length read with it.
     public: auto natpy_cbegin() const { return _storage.cbegin(); }
@@ -2310,10 +2320,14 @@ class _VarTuple[T](_Sequence[T]):
     public: size_t len() const { return _storage.size(); }
     public: void natpy_push(const T& item) { _storage.push_back(item); }
     public: bool natpy_is_tuple() const override { return true; }
-    public: bool natpy_tuple_visit(NatPy::rt::NatpyTupleVisitor& v) override {
-        v.natpy_tuple_size(_storage.size());
-        for (const T& item : _storage) v.natpy_tuple_item(NatPy::rt::natpy_convert_elem<NatPy::rt::NullableRef<NatPy::rt::object>>(item));
+    public: bool natpy_tuple_visit(NatPy::rt::NatpyItemVisitor& v) override {
+        v.natpy_visit_size(_storage.size());
+        for (const T& item : _storage) v.natpy_visit_item(NatPy::rt::natpy_convert_elem<NatPy::rt::NullableRef<NatPy::rt::object>>(item));
         return true;
+    }
+    public: NatPy::rt::NatpyItems natpy_visit_items(NatPy::rt::NatpyItemVisitor& v) {
+        natpy_tuple_visit(v);
+        return NatPy::rt::NatpyItems::Sequence;
     }
 
     // `fmt % t`: every element is one argument, as for a fixed-shape tuple (strings.md §8).
@@ -2354,13 +2368,13 @@ class _VarTuple[T](_Sequence[T]):
     }
     // Ordering against a fixed-shape tuple: convert it, then compare lexicographically.
     public: template <typename... Us>
-    friend bool operator<(const NatPy::rt::Ref<_VarTuple>& a, const std::tuple<Us...>& b) { return a->_compare(natpy_from_fixed(b)) < 0; }
+    friend bool operator<(const NatPy::rt::Ref<_VarTuple>& a, const std::tuple<Us...>& b) { return a < natpy_from_fixed(b); }
     public: template <typename... Us>
-    friend bool operator<=(const NatPy::rt::Ref<_VarTuple>& a, const std::tuple<Us...>& b) { return a->_compare(natpy_from_fixed(b)) <= 0; }
+    friend bool operator<=(const NatPy::rt::Ref<_VarTuple>& a, const std::tuple<Us...>& b) { return a <= natpy_from_fixed(b); }
     public: template <typename... Us>
-    friend bool operator>(const NatPy::rt::Ref<_VarTuple>& a, const std::tuple<Us...>& b) { return a->_compare(natpy_from_fixed(b)) > 0; }
+    friend bool operator>(const NatPy::rt::Ref<_VarTuple>& a, const std::tuple<Us...>& b) { return a > natpy_from_fixed(b); }
     public: template <typename... Us>
-    friend bool operator>=(const NatPy::rt::Ref<_VarTuple>& a, const std::tuple<Us...>& b) { return a->_compare(natpy_from_fixed(b)) >= 0; }
+    friend bool operator>=(const NatPy::rt::Ref<_VarTuple>& a, const std::tuple<Us...>& b) { return a >= natpy_from_fixed(b); }
     public: template <typename... Us>
     friend bool operator==(const NatPy::rt::Ref<_VarTuple>& a, const std::tuple<Us...>& b) { return a->natpy_equals_fixed(b); }
     public: template <typename... Us>
@@ -2424,7 +2438,7 @@ class _VarTuple[T](_Sequence[T]):
             "this->len() == other->len() && std::equal(this->begin(), this->end(), other->begin(), "
             "[](const T& a, const T& b) { return NatPy::rt::PythonEquator{}(a, b); })")
 
-    # As `list`'s.
+    # As a `list`'s.
     def __lt__(self, other: _VarTuple[T]) -> bool:
         return __emit_cpp__[bool]("NatPy::rt::natpy_seq_compare(this, other) == -1")
 
@@ -2542,6 +2556,15 @@ class dict[K, V](_MutableMapping[K, V]):
 
     public: bool erase_key(const K& key) { return _storage.erase(key) > 0; }
 
+    public: NatPy::rt::NatpyItems natpy_visit_items(NatPy::rt::NatpyItemVisitor& v) const {
+        v.natpy_visit_size(_storage.size());
+        for (const auto& [key, value] : _storage) {
+            v.natpy_visit_item(NatPy::rt::natpy_convert_elem<NatPy::rt::NullableRef<NatPy::rt::object>>(key));
+            v.natpy_visit_item(NatPy::rt::natpy_convert_elem<NatPy::rt::NullableRef<NatPy::rt::object>>(value));
+        }
+        return NatPy::rt::NatpyItems::Mapping;
+    }
+
     // Room for `n` entries at once, where the backend's table can be told: fewer rehashes while it fills.
     public: void natpy_reserve(size_t n) { NatPy::rt::natpy_hashed_reserve(_storage, n); }
 
@@ -2606,7 +2629,7 @@ class dict[K, V](_MutableMapping[K, V]):
         `None`) if it is absent. A one-argument call site is bound to
         `_natpy_pop_required` instead (checker.cpp), which raises `KeyError`
         on a missing key as CPython's does."""
-        if key in self:
+        if self._natpy_has(key):
             v: V = self[key]
             __emit_cpp__("(void)this->erase_key(key);")
             return v
@@ -2631,6 +2654,9 @@ class dict[K, V](_MutableMapping[K, V]):
 
     def __contains__(self, key: object) -> bool:
         return key in self
+
+    def _natpy_has(self, key: K) -> bool:
+        return __emit_cpp__[bool]("this->contains_key(key)")
 
     def copy(self) -> dict[K, V]:
         return self._natpy_copy()
@@ -2660,7 +2686,7 @@ class dict[K, V](_MutableMapping[K, V]):
         """)
 
     def setdefault(self, key: K, default: V) -> V:
-        if key in self:
+        if self._natpy_has(key):
             return self[key]
         self[key] = default
         return default
@@ -2773,6 +2799,14 @@ class _OrderedDict[K, V](_MutableMapping[K, V]):
 
     __emit_cpp__("""
     public: template <typename X> bool natpy_contains(const X& x) { return this->_data->natpy_contains(x); }
+    public: NatPy::rt::NatpyItems natpy_visit_items(NatPy::rt::NatpyItemVisitor& v) const {
+        v.natpy_visit_size(this->_keys->len());
+        for (const K& key : *this->_keys) {
+            v.natpy_visit_item(NatPy::rt::natpy_convert_elem<NatPy::rt::NullableRef<NatPy::rt::object>>(key));
+            v.natpy_visit_item(NatPy::rt::natpy_convert_elem<NatPy::rt::NullableRef<NatPy::rt::object>>(this->_data->getitem(key)));
+        }
+        return NatPy::rt::NatpyItems::Mapping;
+    }
     """)
 
     def __init__(self) -> None:
@@ -2780,7 +2814,7 @@ class _OrderedDict[K, V](_MutableMapping[K, V]):
         self._keys = list()
 
     def __setitem__(self, key: K, value: V) -> None:
-        if key not in self._data:
+        if not self._data._natpy_has(key):
             self._keys.append(key)
         self._data[key] = value
 
@@ -2788,13 +2822,16 @@ class _OrderedDict[K, V](_MutableMapping[K, V]):
         return self._data[key]
 
     def __delitem__(self, key: K) -> None:
-        if key not in self._data:
+        if not self._data._natpy_has(key):
             __emit_cpp__("NatPy::rt::natpy_throw_key_error(key);")
         __emit_cpp__("this->_data->erase_key(key);")
         self._keys.remove(key)
 
     def __contains__(self, key: object) -> bool:
         return key in self._data
+
+    def _natpy_has(self, key: K) -> bool:
+        return self._data._natpy_has(key)
 
     def __len__(self) -> int:
         return len(self._data)
@@ -2806,7 +2843,7 @@ class _OrderedDict[K, V](_MutableMapping[K, V]):
 
     # Same call shapes as dict.pop (see its docstring).
     def pop(self, key: K, default_value: V | None = None) -> V | None:
-        if key in self._data:
+        if self._data._natpy_has(key):
             value: V = self._data[key]
             self.__delitem__(key)
             return value
@@ -2818,7 +2855,7 @@ class _OrderedDict[K, V](_MutableMapping[K, V]):
         return value
 
     def setdefault(self, key: K, default: V) -> V:
-        if key in self._data:
+        if self._data._natpy_has(key):
             return self._data[key]
         self[key] = default
         return default
@@ -2878,7 +2915,7 @@ class _OrderedDict[K, V](_MutableMapping[K, V]):
     # inserted position), matching CPython's own default. `last=False`
     # moves it to the front instead.
     def move_to_end(self, key: K, last: bool = True) -> None:
-        if key not in self._data:
+        if not self._data._natpy_has(key):
             __emit_cpp__("NatPy::rt::natpy_throw_key_error(key);")
         self._keys.remove(key)
         if last:

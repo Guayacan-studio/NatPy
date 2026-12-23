@@ -586,7 +586,7 @@ NullableRef<object> natpy_as_object(const X& x) {
     } else if constexpr (natpy_is_optional_v<X>) {
         if (!x.has_value()) return NullableRef<object>();
         return natpy_as_object(*x);
-    } else if constexpr (std::is_same_v<X, std::nullptr_t> || std::is_same_v<X, natpy_none_t>) {
+    } else if constexpr (natpy_is_none_value_v<X>) {
         return NullableRef<object>();
     } else {
         return NullableRef<object>(natpy_box(x));
@@ -716,7 +716,7 @@ std::optional<K> natpy_lookup_key(const X& x) {
         if constexpr (natpy_is_optional_v<X>) {
             if (!x.has_value()) return K(std::nullopt);
             return natpy_lookup_key<K>(*x);
-        } else if constexpr (std::is_same_v<X, std::nullptr_t> || std::is_same_v<X, natpy_none_t>) {
+        } else if constexpr (natpy_is_none_value_v<X>) {
             return K(std::nullopt);
         } else {
             if (std::optional<typename K::value_type> v = natpy_lookup_key<typename K::value_type>(x)) return K(*v);
@@ -1139,7 +1139,7 @@ void natpy_for_each_update_pair(const M& other, F&& put) {
         if (!other.is_none()) natpy_for_each_update_pair<K, V>(other.unwrap(), put);
     } else if constexpr (natpy_is_optional_v<M>) {
         if (other.has_value()) natpy_for_each_update_pair<K, V>(*other, put);
-    } else if constexpr (std::is_same_v<M, std::nullptr_t> || std::is_same_v<M, natpy_none_t>) {
+    } else if constexpr (natpy_is_none_value_v<M>) {
         return;
     } else if constexpr (requires { other->keys(); }) {
         auto keys = other->keys();

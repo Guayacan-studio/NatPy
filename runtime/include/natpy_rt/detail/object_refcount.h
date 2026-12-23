@@ -382,13 +382,14 @@ NullableRef<T> natpy_borrow_to_nullable(T* borrowed) {
 class type;
 
 // Every reference type in NatPy implicitly inherits this base.
-// Receives a tuple's items as `object | None`, for isinstance()/cast() against a `tuple[...]` of
-// an `object`-typed value (a boxed fixed tuple, or the `tuple[T, ...]` it was boxed as).
-struct NatpyTupleVisitor {
-    virtual ~NatpyTupleVisitor() = default;
-    virtual void natpy_tuple_size(size_t n) = 0;
-    virtual void natpy_tuple_item(const NullableRef<object>& item) = 0;
+// Receives a container's items as `object | None`: a tuple's, for isinstance()/cast() against a `tuple[...]` of an
+// `object`-typed value (a boxed fixed tuple, or the `tuple[T, ...]` it was boxed as), or what natpy_dynamic_items feeds.
+struct NatpyItemVisitor {
+    virtual ~NatpyItemVisitor() = default;
+    virtual void natpy_visit_size(size_t n) = 0;
+    virtual void natpy_visit_item(const NullableRef<object>& item) = 0;
 };
+enum class NatpyItems : unsigned char { None, Sequence, Mapping };
 
 class object {
 private:
@@ -488,11 +489,14 @@ public:
     std::string natpy_dynamic_str_utf8();
     std::string natpy_dynamic_format_utf8(std::string_view spec);
     bool natpy_dynamic_eq(object* other);
+    bool natpy_dynamic_truthy();
+    // Feeds the items of a builtin list, tuple or dict (a key, then its value) to `v`, and says which it is.
+    NatpyItems natpy_dynamic_items(NatpyItemVisitor& v);
     size_t natpy_dynamic_hash();
     // `isinstance(x, tuple)` at runtime: a boxed fixed tuple or a `tuple[T, ...]`.
     virtual bool natpy_is_tuple() const { return false; }
     // Feeds this tuple's items to `v`; false when this is no tuple.
-    virtual bool natpy_tuple_visit(NatpyTupleVisitor&) { return false; }
+    virtual bool natpy_tuple_visit(NatpyItemVisitor&) { return false; }
     // `object`'s own behavior (CPython's `object.__repr__` & co.), for a class with no dunder of its own.
     std::string natpy_default_repr_utf8();
     std::string natpy_default_str_utf8() { return natpy_default_repr_utf8(); }
@@ -557,6 +561,8 @@ bool natpy_boxed_eq(const T& v, object* other);
 template <typename T>
 size_t natpy_boxed_hash(const T& v);
 template <typename T>
+bool natpy_boxed_truthy(const T& v);
+template <typename T>
 bool natpy_boxed_percent_tuple(const T& v, std::vector<NatpyPercentArg>& out);
 
 // Defined in object.h: one element converted to a slot type (boxing into `object`).
@@ -567,6 +573,7 @@ T natpy_convert_elem(Arg&& v);
 NATPY_RT_API Ref<type> natpy_int_class();
 NATPY_RT_API Ref<type> natpy_float_class();
 NATPY_RT_API Ref<type> natpy_bool_class();
+NATPY_RT_API Ref<type> natpy_tuple_class();
 
 // Reference-type wrapper around any value type T. Inherits `object`, so a
 // Ref<Boxed<T>> is assignable to Ref<object>.
@@ -600,6 +607,8 @@ public:
             return natpy_int_class();
         } else if constexpr (std::is_same_v<T, double>) {
             return natpy_float_class();
+        } else if constexpr (natpy_is_std_tuple_v<T>) {
+            return natpy_tuple_class();
         } else {
             return object::s__class__();
         }
@@ -615,11 +624,15 @@ public:
         return natpy_boxed_percent_tuple(value, out);
     }
     bool natpy_own_eq(object* other) { return natpy_boxed_eq(value, other); }
+    bool natpy_own_truthy() { return natpy_boxed_truthy(value); }
+    NatpyItems natpy_own_items(NatpyItemVisitor& v) {
+        return natpy_tuple_visit(v) ? NatpyItems::Sequence : NatpyItems::None;
+    }
     bool natpy_is_tuple() const override { return natpy_is_std_tuple_v<T>; }
-    bool natpy_tuple_visit(NatpyTupleVisitor& v) override {
+    bool natpy_tuple_visit(NatpyItemVisitor& v) override {
         if constexpr (natpy_is_std_tuple_v<T>) {
-            v.natpy_tuple_size(std::tuple_size_v<T>);
-            std::apply([&](const auto&... e) { (v.natpy_tuple_item(natpy_convert_elem<NullableRef<object>>(e)), ...); },
+            v.natpy_visit_size(std::tuple_size_v<T>);
+            std::apply([&](const auto&... e) { (v.natpy_visit_item(natpy_convert_elem<NullableRef<object>>(e)), ...); },
                        value);
             return true;
         } else {

@@ -147,6 +147,7 @@ inline bool natpy_issubclass(const type* a, const type* b) noexcept {
 NATPY_RT_API NatPy::rt::Ref<type> natpy_int_class();
 NATPY_RT_API NatPy::rt::Ref<type> natpy_float_class();
 NATPY_RT_API NatPy::rt::Ref<type> natpy_bool_class();
+NATPY_RT_API NatPy::rt::Ref<type> natpy_tuple_class();  // a fixed tuple's
 NATPY_RT_API NatPy::rt::Ref<type> natpy_none_class();
 
 // A `def f[T](t: type[T])` takes its `t` as `Ref<D>` with `D` the class's nested descriptor `C::type_npy7`; this
@@ -515,6 +516,11 @@ struct natpy_none_t {
     operator NullableRef<U>() const { return NullableRef<U>(); }
 };
 inline constexpr natpy_none_t natpy_none{};
+
+// A type whose every value is None: the literal's two spellings and `builtins._NoneType`, None as a type argument's value.
+template <typename T>
+inline constexpr bool natpy_is_none_value_v =
+    std::is_same_v<T, std::nullptr_t> || std::is_same_v<T, natpy_none_t> || requires { typename T::natpy_none_value; };
 
 // A present value for whatever `std::optional` the slot turns out to be (a nullable `Callable` parameter whose
 // type names a receiver's type parameter): converts to `std::optional<U>` holding `U(value)`.

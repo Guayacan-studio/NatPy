@@ -4511,7 +4511,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                         bool base_is_value = t.children[0].type.has_value() &&
                                              t.children[0].type->category == TypeCategory::Value;
                         std::string base = emit_expr(t.children[0]);
-                        std::string key = copy_unstable_dunder_arg(emit_expr(t.children[1]), t.children[1], t,
+                        std::string key = copy_unstable_dunder_arg(emit_dict_key(t.children[1]), t.children[1], t,
                                                                    t.children[0].type, "__delitem__", 0);
                         out << ind(indent) << base << (base_is_value ? "." : "->") << "__delitem__(" << key << ");\n";
                     }
@@ -5568,14 +5568,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             return;
         }
         if (is_dict) {
-            // A bare `self`/`cls` key (`self.table[self] = value`) is a raw `this` pointer, not
-            // a `Ref<K>` handle -- `dict::setitem`'s `const K&` parameter needs it adopted first,
-            // same rationale/precedent as emit_compare_pair's In/NotIn membership dispatch.
-            std::string key;
-            if (target_typed.children.size() > 1) {
-                key = is_bare_self_or_cls_name(target_typed.children[1]) ? "NatPy::rt::natpy_self_ref(this)"
-                                                                          : emit_expr(target_typed.children[1]);
-            }
+            const std::string key = target_typed.children.size() > 1 ? emit_dict_key(target_typed.children[1]) : "";
             out << ind(indent) << base_text << "->setitem(" << key << ", " << value_text << ");\n";
             return;
         }
@@ -9019,6 +9012,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (bid.name == "type") return base;
         if (bid.name.empty()) return "NatPy::rt::__type()";
         if (bid.module.empty() && bid.name == "None") return "(static_cast<void>(" + base + "), NatPy::rt::natpy_none_class())";
+        if (bid.module.empty() && bid.name == "tuple") {
+            return "(static_cast<void>(" + base + "), NatPy::rt::natpy_tuple_class())";
+        }
         // An `object` holds any class: ask the value (a boxed value reports its own class).
         if (bid.module.empty() && bid.name == "object") return "NatPy::rt::natpy_dynamic_class(" + base + ")";
         if (bid.module.empty() && (bid.name == "int" || bid.name == "float" || bid.name == "bool")) {
@@ -9977,7 +9973,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             bool numeric = t.id.module.empty() && (t.id.name == "int" || t.id.name == "float" || t.id.name == "bool");
             return numeric && !t.nullable ? local : ("NatPy::rt::natpy_truthy(" + local + ")");
         }
-        if (condition_type_is_user_class(type) || condition_type_is_truthy_builtin_str(type)) {
+        const bool is_object = t.id.module.empty() && t.id.name == "object" && !t.is_generator;
+        if (is_object || condition_type_is_user_class(type) || condition_type_is_truthy_builtin_str(type)) {
             return "NatPy::rt::natpy_truthy(" + local + ")";
         }
         return local;
@@ -10863,6 +10860,13 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return "std::tuple_cat(" + pieces + ")";
     }
 
+    // `d[key]`: a bare `self` is the raw `this` pointer, and a None literal has no type to convert from.
+    std::string emit_dict_key(const TypedNode& key) {
+        if (is_bare_self_or_cls_name(key)) return "NatPy::rt::natpy_self_ref(this)";
+        if (key.ast != nullptr && is_none_literal(*key.ast)) return "NatPy::rt::natpy_none";
+        return emit_expr(key);
+    }
+
     // A native `list[T]`/`_VarTuple[T]`/`str` subscript key (checker.cpp's
     // check_native_index_key): the underlying storage's `getitem`/`setitem`/`delitem`
     // overloads take a plain `int64_t`, so a key marked `native_index_via_dunder` (a
@@ -10950,13 +10954,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             return dbase_text + "->getitem(" + idx + ")";
         }
         if (is_dict) {
-            // Same bare-self/cls key adoption as emit_subscript_assign's dict branch (`d[self]`
-            // read side, not just the write side) and emit_compare_pair's In/NotIn.
-            std::string key;
-            if (node.children.size() > 1) {
-                key = is_bare_self_or_cls_name(node.children[1]) ? "NatPy::rt::natpy_self_ref(this)"
-                                                                  : emit_expr(node.children[1]);
-            }
+            const std::string key = node.children.size() > 1 ? emit_dict_key(node.children[1]) : "";
             return dbase_text + "->getitem(" + key + ")";
         }
         // A byte sequence's read is its native `getitem`: an `int64_t` element, or -- for a
@@ -13943,7 +13941,7 @@ private:
                 // argument -- no need to duplicate that here.
                 const std::optional<ResolvedType>& arg_type = node.children[0].type;
                 bool arg_is_primitive = arg_type.has_value() && arg_type->category == TypeCategory::Value &&
-                                         arg_type->id.module.empty() &&
+                                         !arg_type->nullable && arg_type->id.module.empty() &&
                                          (arg_type->id.name == "int" || arg_type->id.name == "float" ||
                                           arg_type->id.name == "bool");
                 if (arg_is_primitive) {
@@ -15298,6 +15296,8 @@ private:
         // but they can be lexically nested inside a generic method's body).
         const AstNode* saved_ret_ann = current_return_annotation_;
         current_return_annotation_ = returns_none ? nullptr : returns;
+        const std::optional<ResolvedType> saved_ret_type = std::exchange(current_return_type_, std::nullopt);
+        const std::string saved_ret_cpp = std::exchange(current_return_cpp_type_, returns_none ? std::string() : ret_type);
         // A nested def is never itself a generator (sema/checker.cpp's
         // check_nested_functiondef rejects that at compile time -- see its
         // own comment) -- reset generator-emission state defensively for
@@ -15317,7 +15317,7 @@ private:
         std::ostringstream body;
         push_scope();
         ++closure_depth_;
-        begin_return_slot(body, indent + 1, node.children[0], returns_none ? std::string() : ret_type);
+        begin_return_slot(body, indent + 1, node.children[0], current_return_cpp_type_);
         emit_block_stmts(body, node.children[0], indent + 1);
         --closure_depth_;
         pop_scope();
@@ -15331,6 +15331,8 @@ private:
         protected_yield_depth_ = saved_protected_yield_depth;
         has_return_slot_ = saved_has_slot;
         current_return_annotation_ = saved_ret_ann;
+        current_return_type_ = saved_ret_type;
+        current_return_cpp_type_ = saved_ret_cpp;
         current_function_is_generator_ = saved_is_generator;
         current_yield_annotation_ = saved_yield_ann;
         pop_scope();

@@ -895,6 +895,12 @@ Ref<NatPy::builtins::str> natpy_chr(int64_t codepoint) {
     return natpy_make_ref<NatPy::builtins::str>(utf8_encode_codepoint(static_cast<uint32_t>(codepoint)));
 }
 
+// `Color(v)` with no member of that value.
+template <typename T>
+[[noreturn]] NATPY_RT_COLD_NOINLINE void natpy_throw_not_a_member(const T& v, const char* enum_name) {
+    natpy_throw_value_error(natpy_repr_utf8(v) + " is not a valid " + enum_name);
+}
+
 // ---- print() --------------------------------------------------------------
 //
 // `natpy_print_one` takes its argument through its own template parameter

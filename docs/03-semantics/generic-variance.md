@@ -569,6 +569,8 @@ public:
         return __inner->natpy_dynamic_eq(other != nullptr ? other->__natpy_view_target__() : other);
     }
     size_t natpy_own_hash() { return __inner->natpy_dynamic_hash(); }
+    bool natpy_own_truthy() { return __inner->natpy_dynamic_truthy(); }
+    NatPy::rt::NatpyItems natpy_own_items(NatPy::rt::NatpyItemVisitor& v) { return __inner->natpy_dynamic_items(v); }
 };
 
 namespace NatPy { namespace rt {

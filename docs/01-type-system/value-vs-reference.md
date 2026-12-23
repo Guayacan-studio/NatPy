@@ -695,6 +695,7 @@ c = Color.RED               # Color::s__class__()->RED
 print(c.value)               # c.__natpy_get_value() -> "my_red"
 print(c.name)                 # c.__natpy_get_name()  -> "RED"
 Color.__members__             # Color::s__class__()->__members__ -- attribute, not a call
+Color["RED"]                  # Color.__members__["RED"]; KeyError for any other name
 
 typ = Color
 assert Color.RED == typ.RED                    # typ->RED reads the same singleton field

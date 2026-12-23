@@ -160,7 +160,7 @@ The tables are computed by `consteval`-style templates from `natpy_bases` (`ti_d
 ### 3a. The dynamic table (`NatpyDynOps`)
 
 `object::__class__()` and `object`'s `natpy_dynamic_repr_utf8`/`natpy_dynamic_str_utf8`/`natpy_dynamic_format_utf8`/
-`natpy_dynamic_eq`/`natpy_dynamic_hash` -- what `type(x)`, `repr`/`str`/`print`, `format` and `==`/`hash()` use when the
+`natpy_dynamic_eq`/`natpy_dynamic_hash`/`natpy_dynamic_truthy`/`natpy_dynamic_items` -- what `type(x)`, `repr`/`str`/`print`, `format`, `==`/`hash()` and a truth test use when the
 operand's static type is `object` or an ancestor declaring no such dunder -- are ordinary non-virtual members, and no
 class overrides them. Each asks `__natpy_ti__(NATPY_TI_OP_NONE, &t)` for the complete object and its class's
 `NatpyDynOps` (`type_info.h`), then calls the entry:
@@ -173,6 +173,8 @@ struct NatpyDynOps {
     std::string (*format)(void* self, std::string_view spec);
     bool (*eq)(void* self, object* other);
     size_t (*hash)(void* self);
+    bool (*truthy)(void* self);  // null: every instance is true
+    NatpyItems (*items)(void* self, NatpyItemVisitor& v);  // null: no builtin container
 };
 ```
 
@@ -181,13 +183,17 @@ which only `D`'s `__natpy_ti__` names, so its entries are compiled where `D`'s v
 (`ti_detail::dyn_entries<D>`) are:
 
 - **the class's own hooks** when `D` itself declares `using natpy_own_dyn = D;` -- `natpy_own_class`,
-  `natpy_own_repr_utf8`, `natpy_own_str_utf8`, `natpy_own_format_utf8`, `natpy_own_eq`, `natpy_own_hash`. `Boxed<T>`
+  `natpy_own_repr_utf8`, `natpy_own_str_utf8`, `natpy_own_format_utf8`, `natpy_own_eq`, `natpy_own_hash`,
+  `natpy_own_truthy`, `natpy_own_items`. `Boxed<T>`
   does, to answer as the boxed value ([memory-model.md §5](memory-model.md)), and so does every synthesized variance
   view, to answer as its target ([generic-variance.md §6](../03-semantics/generic-variance.md));
 - **otherwise** `D::s__class__()` and the `natpy_dynamic_*_of(D*)` helpers (`repr.h`, `format_spec.h`,
   `collections.h`): the class's own dunder when it declares one, an exception's repr/str for an `Exception` subclass,
   else `object`'s defaults, `natpy_default_repr_utf8`/`str_utf8`/`format_utf8`/`eq`/`hash` (CPython's `object`
   behavior, called statically).
+- **`truthy` and `items` are null for most classes**: a class with neither `__bool__` nor `__len__` is always true, and
+  only `list`, `tuple[T, ...]`, `dict` and `OrderedDict` hand out their items as `object | None`, whatever their element
+  types (`natpy_visit_items`; `json.dumps` reads every container but its own `object | None` ones through it).
 
 Every class object (a `type` subclass such as `C::type_npy7`) shares `type`'s table. `object`'s and `type`'s tables are
 explicit specializations defined once by the `builtins` owner (`detail/state_impl.h`).

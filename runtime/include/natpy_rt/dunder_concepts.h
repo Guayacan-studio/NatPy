@@ -275,7 +275,8 @@ Ref<T> operator+(const Ref<T>& self) {
 // declares one, else `__len__() != 0` if it declares that, else `true` for any
 // non-null reference (`object.__bool__`'s default). The choice is made at
 // compile time (`if constexpr`), so a class pays for the one call it needs and
-// nothing else.
+// nothing else. A plain `object` asks the class it
+// holds (natpy_dynamic_truthy).
 //
 // Three overloads, mirroring the comparison-operator shape above: `Ref<T>`
 // and `NullableRef<T>` (a null handle -- `None` -- is always `false`,
@@ -298,20 +299,15 @@ bool natpy_truthy(const Ref<T>& v) {
         return v->__bool__();
     } else if constexpr (NatpyHasDunderLen<T>) {
         return static_cast<int64_t>(v->__len__()) != 0;
+    } else if constexpr (std::is_same_v<T, object>) {
+        return v->natpy_dynamic_truthy();
     } else {
         return true;
     }
 }
 template <typename T>
 bool natpy_truthy(const NullableRef<T>& v) {
-    if (!v) return false;
-    if constexpr (NatpyHasDunderBool<T>) {
-        return v->__bool__();
-    } else if constexpr (NatpyHasDunderLen<T>) {
-        return static_cast<int64_t>(v->__len__()) != 0;
-    } else {
-        return true;
-    }
+    return !v.is_none() && natpy_truthy(v.unwrap_unchecked());
 }
 template <typename T>
     requires NatpyValueStruct<T>
@@ -347,6 +343,12 @@ constexpr bool natpy_truthy(const std::tuple<Ts...>&) {
 template <typename... Ts>
 constexpr bool natpy_truthy(const std::optional<std::tuple<Ts...>>& v) {
     return v.has_value() && sizeof...(Ts) > 0;
+}
+
+// An `object` holding a value is as truthy as the value.
+template <typename T>
+bool natpy_boxed_truthy(const T& v) {
+    return natpy_truthy(v);
 }
 
 } // namespace rt

@@ -21,11 +21,10 @@ compiler gap (`docs/04-compiler-internals/known-gaps.md`).
   `object` has no such restriction (`None` is just another object), so
   this is a structural difference from the literal CPython signature,
   forced by NatPy's stricter static nullability model.
-- **`dict` keys are always `str`** (`dict[str, object | None]`) -- NatPy's
-  `dict[K, V]` is statically typed, so `skipkeys` (which in CPython skips
-  non-`str`-*and*-non-numeric dict keys instead of raising) has nothing to
-  skip here; the parameter is accepted for signature compatibility but is
-  always effectively a no-op.
+- **`loads` builds `dict[str, object | None]` and `list[object | None]`**;
+  `dumps` takes containers of any element type, directly or held in another
+  one (`_collect_items`), with CPython's rules for non-`str` keys and
+  `skipkeys`.
 - **The `cls` parameter is spelled `encoder_cls`/`decoder_cls` here, not
   CPython's own `cls`** -- `cls` is a NatPy-reserved identifier (always
   bound to the enclosing classmethod's implicit first parameter, the same
@@ -217,6 +216,27 @@ class JSONDecoder:
 
 
 # --- dumps -------------------------------------------------------------------
+
+_SEQUENCE: Final = 1
+_MAPPING: Final = 2
+
+
+def _collect_items(v: object, items: list[object | None]) -> int:
+    """Appends the items of the builtin container `v` to `items` (each key of a mapping, then its value); 0 when `v` is
+    no container.
+    """
+    kind: int = 0
+    __emit_cpp__("""
+    struct Collector : NatPy::rt::NatpyItemVisitor {
+        NatPy::builtins::list<NatPy::rt::NullableRef<NatPy::rt::object>>* items;
+        void natpy_visit_size(size_t) override {}
+        void natpy_visit_item(const NatPy::rt::NullableRef<NatPy::rt::object>& item) override { items->append(item); }
+    } collector;
+    collector.items = &*items;
+    kind = static_cast<int64_t>(v->natpy_dynamic_items(collector));
+    """)
+    return kind
+
 
 class _EncodeOptions:
     """Bundles `dumps`'s many keyword options for the recursive encoder --
@@ -470,10 +490,11 @@ def _leave(container: int, opts: _EncodeOptions) -> None:
             opts.deep.discard(container)
 
 
-def _encode_list(items: list[object | None], opts: _EncodeOptions, out: _Output, depth: int) -> None:
+def _encode_list(items: list[object | None], container: int, opts: _EncodeOptions, out: _Output, depth: int) -> None:
+    """`container` is the id of the object the items are from."""
     out.byte(_OPEN_BRACKET)
     if len(items) > 0:
-        _enter(id(items), opts)
+        _enter(container, opts)
         i: int = 0
         # The length is read every time: a `default` hook may change the list.
         while i < len(items):
@@ -482,7 +503,7 @@ def _encode_list(items: list[object | None], opts: _EncodeOptions, out: _Output,
                 _encode_into(items[i], opts, out, depth + 1)
             i += 1
         out.newline(depth)
-        _leave(id(items), opts)
+        _leave(container, opts)
     out.byte(_CLOSE_BRACKET)
 
 
@@ -537,6 +558,72 @@ def _encode_items(d: dict[str, object | None], opts: _EncodeOptions, out: _Outpu
     """)
 
 
+def _key_text(key: object | None, opts: _EncodeOptions) -> str | None:
+    """The text of a dict key, or None for one `skipkeys` leaves out."""
+    if key is None:
+        return "null"
+    k: object = key
+    if isinstance(k, str):
+        return k
+    if isinstance(k, bool):
+        return "true" if k else "false"
+    if isinstance(k, int):
+        return str(k)
+    if isinstance(k, float):
+        text: _Output = _Output("", "", None, True)
+        _encode_float(k, opts, text)
+        return text.finish()
+    if opts.skipkeys:
+        return None
+    raise TypeError(f"keys must be str, int, float, bool or None, not {type(k).__name__}")
+
+
+def _number_key(key: object | None) -> float:
+    if key is not None:
+        k: object = key
+        if isinstance(k, bool):
+            return 1.0 if k else 0.0
+        if isinstance(k, int):
+            return float(k)
+        if isinstance(k, float):
+            return k
+    raise TypeError("'<' not supported between instances of the keys")
+
+
+def _key_str(key: object | None) -> str:
+    if key is not None and isinstance(key, str):
+        return key
+    raise TypeError("'<' not supported between instances of the keys")
+
+
+def _encode_entries(items: list[object | None], container: int, opts: _EncodeOptions, out: _Output, depth: int) -> None:
+    """The entries of a mapping, each key followed by its value in `items`."""
+    out.byte(_OPEN_BRACE)
+    if len(items) > 0:
+        _enter(container, opts)
+        order: list[int] = list(range(0, len(items), 2))
+        if opts.sort_keys and len(order) > 1:
+            head: object | None = items[0]
+            if head is not None and isinstance(head, str):
+                order.sort(key=lambda i: _key_str(items[i]))
+            else:
+                order.sort(key=lambda i: _number_key(items[i]))
+        first: bool = True
+        for i in order:
+            key: str | None = _key_text(items[i], opts)
+            if key is None:
+                continue
+            out.separate(first, depth + 1)
+            first = False
+            out.quoted(key)
+            out.text(opts.key_sep)
+            _encode_into(items[i + 1], opts, out, depth + 1)
+        if not first:
+            out.newline(depth)
+        _leave(container, opts)
+    out.byte(_CLOSE_BRACE)
+
+
 def _encode_into(value: object | None, opts: _EncodeOptions, out: _Output, depth: int) -> None:
     if value is None:
         out.null()
@@ -555,10 +642,19 @@ def _encode_into(value: object | None, opts: _EncodeOptions, out: _Output, depth
         _encode_float(v, opts, out)
         return
     if isinstance(v, list[object | None]):
-        _encode_list(v, opts, out, depth)
+        _encode_list(v, id(v), opts, out, depth)
         return
     if isinstance(v, dict[str, object | None]):
         _encode_dict(v, opts, out, depth)
+        return
+    # A container of any other element type: its items as objects.
+    items: list[object | None] = []
+    kind: int = _collect_items(v, items)
+    if kind == _SEQUENCE:
+        _encode_list(items, id(v), opts, out, depth)
+        return
+    if kind == _MAPPING:
+        _encode_entries(items, id(v), opts, out, depth)
         return
     # Not a natively-encodable type -- consult the custom encoder's
     # default() (if `encoder_cls` was given) or the plain `default=`

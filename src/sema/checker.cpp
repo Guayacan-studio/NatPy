@@ -4925,10 +4925,8 @@ private:
         bool want_type_value = want.id.name == "type" && (want.id.module.empty() || want.id.module == "builtins");
         if (have_type_value || want_type_value) {
             if (!(have_type_value && want_type_value)) {
-                return (want_ci == nullptr || (have_type_value && find_class_interface(have.id) == nullptr &&
-                                               !is_type_value_type(have.id)))
-                           ? std::nullopt
-                           : std::optional<std::string>(shown());
+                const bool judged = want_ci != nullptr || (have_type_value && is_runtime_exception_id(want.id));
+                return judged ? std::optional<std::string>(shown()) : std::nullopt;
             }
             if (!is_type_value_type(want.id) || !is_type_value_type(have.id)) return std::nullopt;  // flat `type`
             if (same_type_id_exact(have.id.args[0], want.id.args[0]) ||
@@ -5224,6 +5222,29 @@ private:
         diagnostics_.emplace_back(Severity::Error, Stage::Check, m.message, m.span);
     }
 
+    // The name of a function or of a generic class, which has no type of its own, in a slot that takes neither.
+    void report_untyped_name(const TypedNode& value, const ResolvedType& target) {
+        if (value.type.has_value() || value.ast == nullptr || value.ast->kind() != "Name" || target.is_type_param ||
+            is_object_id(target.id) || (target.id.module.empty() && target.id.name == "Callable") ||
+            target.id.name == "type") {
+            return;
+        }
+        const std::string name = get_id(*value.ast);
+        std::string shown;
+        if (const ResolvedFunction* fn = referenced_function(value.ast)) {
+            const std::optional<ResolvedType> t = function_value_type(*fn);
+            shown = t.has_value() ? type_identity_display(*t) : "function " + name;
+        } else if (!lookup_local(name).has_value() && own_.variables.count(name) == 0 &&
+                   class_type_id_by_name(name).has_value()) {
+            shown = "type[" + name + "]";
+        }
+        if (shown.empty()) return;
+        diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                  "incompatible type: '" + shown + "' is not assignable to '" +
+                                      type_identity_display(target) + "'",
+                                  value.span);
+    }
+
     void maybe_mark_box(TypedNode& value_node, const ResolvedType& target_type) {
         // Every typed slot a value flows into -- return, assignment,
         // annotated declaration, bound argument, container element, yield --
@@ -5252,6 +5273,7 @@ private:
             place_tuple_display(value_node, target_type);
             return;
         }
+        report_untyped_name(value_node, target_type);
         size_t diagnostics_mark = diagnostics_.size();
         if (value_node.type.has_value() && is_range_type(*value_node.type) && !value_node.type->nullable) {
             if (std::optional<ResolvedType> view = range_conversion_target(target_type)) {
@@ -13837,6 +13859,24 @@ private:
                                            VariancePosition::Covariant, out, conflicts);
     }
 
+    // The type `arg` binds a type parameter with. A tuple display with a `None` item has no type of its own until a slot
+    // gives it one: it binds its items' types, None among them.
+    ResolvedType display_binding_type(const TypedNode& arg) {
+        ResolvedType type = *arg.type;
+        if (arg.kind != TypedNodeKind::TupleExpr || type.id.args.size() == arg.children.size() || display_has_unpack(arg)) {
+            return type;
+        }
+        std::vector<TypeId> items;
+        for (const TypedNode& c : arg.children) {
+            if (!c.type.has_value()) return type;
+            const ResolvedType item = display_binding_type(c);
+            items.push_back(item.id);
+            items.back().nullable = item.nullable && !item.is_none_marker;
+        }
+        type.id.args = std::move(items);
+        return type;
+    }
+
     // The bindings one argument determines on its own, added to `out` where nothing bound the name before.
     void bind_type_params_from_arg(const TypeId& declared, const ResolvedType& arg_type,
                                    std::map<std::string, TypeId>& out) {
@@ -13881,8 +13921,7 @@ private:
                 awaiting.emplace_back(&fn.params[i].type.id, it->second);
                 continue;
             }
-            const ResolvedType& arg_type = *it->second->type;
-            collect_arg_type_param_bindings(fn.params[i].type.id, arg_type, bindings, conflicts);
+            collect_arg_type_param_bindings(fn.params[i].type.id, display_binding_type(*it->second), bindings, conflicts);
         }
         if (cbp.vararg_param_index.has_value() && *cbp.vararg_param_index < fn.params.size() &&
             fn.params[*cbp.vararg_param_index].variadic_element_type.has_value()) {
@@ -13890,7 +13929,7 @@ private:
             for (size_t k = 0; k < cbp.vararg_args.size(); ++k) {
                 auto it = by_ast.find(cbp.vararg_args[k]);
                 if (it == by_ast.end() || !it->second->type.has_value()) continue;
-                const ResolvedType& arg_type = *it->second->type;
+                const ResolvedType arg_type = display_binding_type(*it->second);
                 bool spread = k < cbp.vararg_is_spread.size() && cbp.vararg_is_spread[k];
                 if (spread) {
                     for (const ResolvedType& elem : unpack_element_types(arg_type)) {
@@ -14312,7 +14351,7 @@ private:
                     awaiting.emplace_back(i, it->second);
                     continue;
                 }
-                bind_type_params_from_arg(fn.params[i].type.id, *it->second->type, bindings);
+                bind_type_params_from_arg(fn.params[i].type.id, display_binding_type(*it->second), bindings);
             }
             // As in infer_call_type_param_bindings, an empty display binds only what no other argument did.
             for (const auto& [i, arg] : awaiting) {
@@ -19100,6 +19139,16 @@ private:
         const AstNode* base = expr.child("value");
         const AstNode* slice = expr.child("slice");
         if (base == nullptr) return std::nullopt;
+        std::shared_ptr<AstNode> members;
+        if (peek_enum_class_argument(*base).has_value()) {
+            // `Color["RED"]` is `Color.__members__["RED"]` (value-vs-reference.md §7).
+            members = std::make_shared<AstNode>("Attribute", base->span());
+            members->set_field("value", AstValue(copy_name_path(*base)));
+            members->set_field("attr", AstValue(std::string("__members__")));
+            members->set_field("ctx", AstValue(std::make_unique<AstNode>("Load", base->span())));
+            base = members.get();
+            node.annotations.intrinsic_adapter_ast = members;
+        }
         TypedNode base_node = type_expr(*base);
         require_non_null_receiver(base_node, "subscript", base->span());
         std::optional<ResolvedType> base_type = base_node.type;
@@ -19261,7 +19310,9 @@ private:
                     size_t mark = diagnostics_.size();
                     check_erased_enum_target(key_type, key.type, key.span);
                     if (diagnostics_.size() == mark && key.type.has_value() && !key.annotations.conversions.has(ConversionKind::Tuple)) {
-                        if (key.type->is_none_marker || (key.type->nullable && !known_non_null(key))) {
+                        if (key.kind == TypedNodeKind::TupleExpr && is_fixed_tuple_type(key_type)) {
+                            maybe_mark_box(key, key_type);
+                        } else if (key.type->is_none_marker || (key.type->nullable && !known_non_null(key))) {
                             if (!key_type.nullable) {
                                 diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                                           "incompatible type: a possibly-None key for a '" +

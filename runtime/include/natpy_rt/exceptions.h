@@ -396,11 +396,11 @@ template <typename T>
 T natpy_cast_object(const NullableRef<object>& src);
 
 namespace detail {
-// A tuple's items, as `object | None` (NatpyTupleVisitor).
-struct NatpyTupleCollect : NatpyTupleVisitor {
+// A tuple's items, as `object | None` (NatpyItemVisitor).
+struct NatpyTupleCollect : NatpyItemVisitor {
     std::vector<NullableRef<object>> items;
-    void natpy_tuple_size(size_t n) override { items.reserve(n); }
-    void natpy_tuple_item(const NullableRef<object>& item) override { items.push_back(item); }
+    void natpy_visit_size(size_t n) override { items.reserve(n); }
+    void natpy_visit_item(const NullableRef<object>& item) override { items.push_back(item); }
 };
 
 template <typename Tup, size_t... I>
@@ -461,7 +461,7 @@ T natpy_cast_object(const S& src) {
         return src;
     } else if constexpr (is_optional_of<T, S>::value) {
         return T(src);
-    } else if constexpr (std::is_same_v<S, std::nullptr_t> || std::is_same_v<S, natpy_none_t>) {
+    } else if constexpr (natpy_is_none_value_v<S>) {
         return T(natpy_none);  // the checker accepts a None source for a `T | None` target only
     } else if constexpr (is_std_optional<S>::value) {
         if (src.has_value()) return natpy_cast_object<T>(*src);
@@ -504,15 +504,15 @@ namespace detail {
 template <typename Tup>
 struct NatpyTupleHolds;
 template <typename... Ts>
-struct NatpyTupleHolds<std::tuple<Ts...>> : NatpyTupleVisitor {
+struct NatpyTupleHolds<std::tuple<Ts...>> : NatpyItemVisitor {
     size_t size = 0;
     size_t index = 0;
     bool ok = true;
-    void natpy_tuple_size(size_t n) override {
+    void natpy_visit_size(size_t n) override {
         size = n;
         ok = ok && n == sizeof...(Ts);
     }
-    void natpy_tuple_item(const NullableRef<object>& item) override {
+    void natpy_visit_item(const NullableRef<object>& item) override {
         static constexpr bool (*kChecks[])(const NullableRef<object>&) = {&natpy_object_holds<Ts>...};
         if (ok && index < sizeof...(Ts)) ok = kChecks[index](item);
         ++index;
