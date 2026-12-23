@@ -194,10 +194,11 @@ narrowed only if every path narrowed it, at the least type covering all of them.
 
 `isinstance(x, C)` narrows `x` to the *meet* of its current type and `C`: to `C` when `C` derives
 from `x`'s class (or `x` is `object`), to `x`'s own class with `None` removed when `x`'s class
-already derives from `C`. Two classes with no subtype relation at all narrow to nothing: mypy's
-answer there is an ad-hoc intersection
-type (`<subclass of A and B>`) that this type system cannot spell, and narrowing to `C` alone
-would lose the declared members the guarded code may still use. Such a test still runs: it folds to
+already derives from `C`. Two classes with no subtype relation at all meet in mypy's ad-hoc intersection type
+(`<subclass of A and B>`), which this type system cannot spell: `x` keeps its own class, and an attribute or a method that
+class does not declare is looked up on `C` and reached with a downcast (`read_as_tested_class`, checker.cpp), until `x` is
+rebound. `x` is still no `C` where a slot asks for one: assign it to an `object` variable first and test that.
+Such a test still runs: it folds to
 `False` at compile time only when the two classes cannot meet in one class -- both stateful, either
 `@final`, or value types ([classes-inheritance.md §1a](classes-inheritance.md)); an interface or a
 field-less mixin can be combined with the other class by a subclass.

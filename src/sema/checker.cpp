@@ -9314,6 +9314,34 @@ private:
         return narrowing_key_for_expr(*operand.ast);
     }
 
+    // `isinstance(a, D)` proves that `a: C` is a `D` too when neither class derives from the other (mypy's `<subclass of C
+    // and D>`). `a` stays a `C`; that it is a `D` is a fact of its own, under a key that whatever rebinds `a` drops with it.
+    static std::string tested_class_key(const std::string& key, const TypeId& cls) {
+        return key + ".<is " + canonical_type_id(cls) + ">";
+    }
+
+    // Reads `node`, the receiver `base` of `attr`, as a class it was tested for when its own declares no such member.
+    void read_as_tested_class(const AstNode& base, TypedNode& node, const std::string& attr) {
+        const std::optional<std::string> key = narrow_env_.empty() ? std::nullopt : narrowing_key_for_expr(base);
+        if (!key.has_value() || !node.type.has_value() || is_object_level_member(attr)) return;
+        const auto declares = [&](const TypeId& id) {
+            const ClassInterface* ci = find_class_interface(id);
+            return ci != nullptr && (find_method_in_class_or_bases(*ci, attr) != nullptr ||
+                                     find_property_in_class_or_bases(*ci, attr) != nullptr ||
+                                     find_field_in_class_or_bases(*ci, attr) != nullptr);
+        };
+        const std::string prefix = *key + ".<is ";
+        for (auto it = narrow_env_.lower_bound(prefix); it != narrow_env_.end() && it->first.rfind(prefix, 0) == 0; ++it) {
+            if (!declares(it->second.id) || declares(node.type->id)) continue;
+            const ResolvedType held = node.annotations.narrowed_from.value_or(*node.type);
+            node.annotations.narrowed_from = held;
+            node.annotations.narrowing =
+                narrowing_steps(held, it->second, [this](const TypeId& id) { return find_class_interface(id); });
+            node.type = it->second;
+            return;
+        }
+    }
+
     // The class an isinstance() second argument names, when it is a single class this compiler
     // can narrow to. Bare `list`/`dict`/`set`/`frozenset` carry no element-type arguments to
     // instantiate the narrowed type with, so they only take part in the boolean test.
@@ -9479,7 +9507,15 @@ private:
             std::optional<TypeId> target = isinstance_class_target(*cls);
             if (!target.has_value()) return facts;
             std::optional<ResolvedType> meet = isinstance_meet(cur, *target);
-            if (!meet.has_value()) return facts;
+            if (!meet.has_value()) {
+                const std::optional<ResolvedType> tested = classes.size() == 1 ? type_from_id(*target) : std::nullopt;
+                if (tested.has_value() && is_class_like_type(cur) && is_class_like_type(*tested) &&
+                    find_class_interface(cur.id) != nullptr && find_class_interface(tested->id) != nullptr) {
+                    if (cur.nullable) facts.if_true[*key] = without_none(cur);
+                    facts.if_true[tested_class_key(*key, *target)] = *tested;
+                }
+                return facts;
+            }
             narrowed = narrowed.has_value() ? join_narrowed(*narrowed, *meet) : meet;
             if (!narrowed.has_value()) return facts;
         }
@@ -12569,6 +12605,7 @@ private:
         }
 
         TypedNode base_node = type_expr(*base);
+        read_as_tested_class(*base, base_node, attr);
         require_non_null_receiver(base_node, (is_store ? "assign attribute '" : "access attribute '") + attr + "' of",
                                   base->span());
         std::optional<ResolvedType> base_type = base_node.type;
@@ -20271,6 +20308,7 @@ private:
 
         const size_t base_diag_mark = diagnostics_.size();
         TypedNode base_node = type_expr(*base);
+        read_as_tested_class(*base, base_node, attr);
         // `set().union(*groups)`: a set of what it is given.
         if (attr == "union" && !pos_ast.empty() && constructs_unbound(base_node) && base_node.type->id.name == "set") {
             const size_t mark = diagnostics_.size();
