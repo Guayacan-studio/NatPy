@@ -11037,7 +11037,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // like emit_name's bare-class-name-as-value case:
         // `<mod>::Box<int>::s__class__()`.
         if (node.type.has_value() && node.type->id.module == "builtins" && node.type->id.name == "type" &&
-            node.type->id.args.size() == 1) {
+            node.type->id.args.size() == 1 && !node.children[0].type.has_value()) {
             const TypeId& cid = node.type->id.args[0];
             std::string mod = cid.module.empty() ? own_.dotted_name : cid.module;
             return module_namespace(mod) + "::" + cid.name + render_generic_args(cid, own_.dotted_name, &ctx_) +

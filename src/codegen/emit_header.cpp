@@ -1181,11 +1181,16 @@ std::vector<const ResolvedParam*> own_default_cells(const ResolvedFunction& fn, 
     return cells;
 }
 
-void emit_class_attr_cell_decls(std::ostream& out, const ClassInterface& ci, const AnnotationContext& ctx) {
+// `after_class`: those whose type is the class's own `type[C]`, a nested class of it. No body in the class reads them: a
+// class-body value cannot name the class it stands in.
+void emit_class_attr_cell_decls(std::ostream& out, const ClassInterface& ci, const AnnotationContext& ctx, bool after_class) {
     const std::string& current_module = ctx.own_interface->dotted_name;
     for (const std::vector<ResolvedField>* list : {&ci.fields, &ci.class_vars}) {
         for (const ResolvedField& f : *list) {
             if (f.default_cell.empty() || f.default_cell_module != current_module) continue;
+            ClassInterface field_only;
+            field_only.fields = {f};
+            if ((natpy::sema::classes_named_as_type(field_only, current_module).count(ci.name) != 0) != after_class) continue;
             out << ctx.export_api << cpp_storage_type(f.type, current_module, &ctx) << "& " << f.default_cell << "();\n";
         }
     }
@@ -4214,6 +4219,10 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
             if (b.category != TypeCategory::Value) nti_bases.push_back(base_class_cpp_name(b, current_module, ctx));
         }
         if (!family.empty()) nti_bases.push_back(family);
+        if (!natpy::sema::class_descriptor_is_erased(ci, lookup) &&
+            natpy::sema::classes_named_as_type(ci, current_module).count(ci.name) != 0) {
+            out << "    class type_npy7;\n";
+        }
         // Declared again below a class that has it: it is inherited, and ambiguous from two bases.
         const std::string below = redefined_below_mask(ci, lookup);
         const std::vector<TypeId> mro = natpy::sema::class_mro(ci.id, lookup);
@@ -5092,9 +5101,11 @@ std::set<std::string> same_module_value_type_deps(const ClassInterface& ci, cons
 // value pass that always runs first (see topo_order_classes below), and a
 // reference-to-reference relationship never needs a same-module value-type-shaped
 // completeness edge at all (NullableRef<T>/Ref<T> only need T forward-declared).
+// Either pass orders a class after those whose `type[C]` it names. A value type that names a reference class's waits for
+// the reference pass: `left_over`, when given, receives the classes this pass cannot place.
 void topo_order_classes_into(std::vector<const ClassInterface*> pending, const std::string& current_module,
                               std::vector<const ClassInterface*>& result, std::set<std::string>& emitted,
-                              bool check_value_deps) {
+                              bool check_value_deps, std::vector<const ClassInterface*>* left_over = nullptr) {
     size_t guard = pending.size() * pending.size() + 4;
     // A dependency only orders classes of this same pass (a tuple's slot may name a reference class).
     std::set<std::string> pass_names;
@@ -5107,6 +5118,11 @@ void topo_order_classes_into(std::vector<const ClassInterface*> pending, const s
                 if (b.id.module == current_module && emitted.count(b.id.name) == 0) {
                     ready = false;
                     break;
+                }
+            }
+            if (ready) {
+                for (const std::string& dep : natpy::sema::classes_named_as_type(*ci, current_module)) {
+                    if (dep != ci->name && emitted.count(dep) == 0) ready = false;
                 }
             }
             if (ready && check_value_deps) {
@@ -5125,6 +5141,10 @@ void topo_order_classes_into(std::vector<const ClassInterface*> pending, const s
             }
         }
         if (next_pending.size() == pending.size()) {
+            if (left_over != nullptr) {
+                *left_over = std::move(next_pending);
+                return;
+            }
             // No progress (a cycle) -- flush the rest in original order.
             for (const ClassInterface* ci : next_pending) result.push_back(ci);
             break;
@@ -5153,12 +5173,34 @@ void topo_order_classes_into(std::vector<const ClassInterface*> pending, const s
 std::vector<const ClassInterface*> topo_order_classes(const ResolvedInterface& iface) {
     std::vector<const ClassInterface*> result;
     std::set<std::string> emitted;
-    std::vector<const ClassInterface*> value_pending, ref_pending;
+    std::vector<const ClassInterface*> value_pending, ref_pending, waiting;
     for (const auto& [name, ci] : iface.classes) {
         (void)name;
         (ci.is_value_type ? value_pending : ref_pending).push_back(&ci);
     }
-    topo_order_classes_into(std::move(value_pending), iface.dotted_name, result, emitted, /*check_value_deps=*/true);
+    topo_order_classes_into(std::move(value_pending), iface.dotted_name, result, emitted, /*check_value_deps=*/true, &waiting);
+    if (!waiting.empty()) {
+        // The reference classes these value types need, then the value types, ahead of every other reference class.
+        std::set<std::string> needed;
+        std::vector<const ClassInterface*> todo = waiting;
+        while (!todo.empty()) {
+            const ClassInterface* ci = todo.back();
+            todo.pop_back();
+            std::set<std::string> deps = natpy::sema::classes_named_as_type(*ci, iface.dotted_name);
+            for (const ResolvedBase& b : ci->bases) {
+                if (b.id.module == iface.dotted_name) deps.insert(b.id.name);
+            }
+            for (const std::string& dep : deps) {
+                auto it = iface.classes.find(dep);
+                if (it != iface.classes.end() && needed.insert(dep).second) todo.push_back(&it->second);
+            }
+        }
+        std::vector<const ClassInterface*> first, rest;
+        for (const ClassInterface* ci : ref_pending) (needed.count(ci->name) != 0 ? first : rest).push_back(ci);
+        first.insert(first.end(), waiting.begin(), waiting.end());
+        topo_order_classes_into(std::move(first), iface.dotted_name, result, emitted, /*check_value_deps=*/true);
+        ref_pending = std::move(rest);
+    }
     topo_order_classes_into(std::move(ref_pending), iface.dotted_name, result, emitted, /*check_value_deps=*/false);
     return result;
 }
@@ -5553,7 +5595,7 @@ std::string emit_header(const ResolvedInterface& iface, const ModuleOutline& out
         // A method's default argument and a field's initial value read their cells, so the accessors precede
         // the class.
         for (const ResolvedFunction& m : ci->methods) emit_default_cell_decls(out, m, ctx);
-        emit_class_attr_cell_decls(out, *ci, ctx);
+        emit_class_attr_cell_decls(out, *ci, ctx, /*after_class=*/false);
         if (ci->enum_kind != natpy::sema::EnumKind::None) {
             // An enum is a value type too (interface.cpp's resolve_class), so
             // this must precede the generic value-struct branch.
@@ -5568,6 +5610,7 @@ std::string emit_header(const ResolvedInterface& iface, const ModuleOutline& out
             emit_ref_class(out, with_overloads_expanded(*ci), ctx, typed, cpp_out);
             emit_variance_view(out, *ci, ctx);
         }
+        emit_class_attr_cell_decls(out, *ci, ctx, /*after_class=*/true);
     }
 
     // Keyword-only-parameter bundle structs for every free function

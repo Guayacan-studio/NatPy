@@ -110,7 +110,7 @@ fills both slots where their signatures agree; a slot of another signature gets 
 a subclass of `X` overrides once for both. A static or class method, an `__init__` and an overload set are chosen by a C++
 `using`. Rejected, because no object could have both: an instance method beside a static one; two methods with the same
 parameters and different return types, even where `X` defines the name itself; a first method that does not take the
-calls or return the type of the second; and a class attribute (`Final`, `ClassVar`) that both bases declare.
+calls or return the type of the second; and an attribute that both bases declare, unless as a property.
 
 ## 2. How the compiler translates user code
 
@@ -1078,6 +1078,10 @@ sound because no lowering downcasts to it to learn that: `type(x)` of an interfa
 class object derives from it). A `type[T]` parameter recovers `T` from its descriptor's `natpy_instance`, which
 `generic_type` does not have, so a call binding `T` to an erased class, or forwarding an enclosing `type[U]`
 parameter, spells both template arguments (`f<Box<int64_t>::type_npy7, Ref<Box<int64_t>>>(...)`).
+
+A class whose fields or signatures name `type[C]` is defined after `C`, whose nested `type_npy7` the C++ type is; a class
+may name its own. Where `C` needs that class first in turn (it derives from it, or names its `type[...]`), no order works
+and the program is rejected: declare the slot as a bare `type`, or as the `type[...]` of a common base.
 
 ### `type(x)` / `x.__class__` / bare class name
 

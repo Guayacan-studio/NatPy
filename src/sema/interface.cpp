@@ -1013,22 +1013,33 @@ void check_methods_of_two_bases(const std::string& module_dotted_name, std::map<
     };
     for (auto& [cls_name, ci] : classes) {
         if (ci.is_value_type || ci.bases.size() < 2) continue;
-        std::map<std::string, const ClassInterface*> constants;
+        struct Attribute {
+            const ClassInterface* owner;
+            bool is_property;
+        };
+        std::map<std::string, Attribute> attributes;
         for (const TypeId& id : class_mro(ci.id, lookup)) {
             const ClassInterface* c = lookup(id);
             if (c == nullptr) continue;
-            for (const std::vector<ResolvedField>* fields : {&c->class_constants, &c->class_vars}) {
-                for (const ResolvedField& f : *fields) {
-                    auto [it, fresh] = constants.emplace(f.name, c);
-                    if (fresh || it->second == c || it->second == &ci) continue;
-                    const std::vector<TypeId> above = class_mro(it->second->id, lookup);
-                    if (std::any_of(above.begin(), above.end(), [&](const TypeId& a) { return a == c->id; })) continue;
-                    diagnostics.emplace_back(Severity::Error, Stage::Resolve,
-                                             "class '" + ci.name + "' has the class attribute '" + f.name + "' from both '" +
-                                                 it->second->name + "' and '" + c->name + "': a read through a '" + c->name +
-                                                 "' would not see the first one's (classes-inheritance.md §1b)",
-                                             ci.span);
+            std::vector<std::pair<std::string, bool>> own;
+            for (const std::vector<ResolvedField>* fields : {&c->class_constants, &c->class_vars, &c->fields}) {
+                for (const ResolvedField& f : *fields) own.emplace_back(f.name, false);
+            }
+            for (const PropertyInfo& p : c->properties) own.emplace_back(p.name, true);
+            for (const auto& [name, is_property] : own) {
+                auto [it, fresh] = attributes.emplace(name, Attribute{c, is_property});
+                const ClassInterface* first = it->second.owner;
+                // Two properties are two methods, below.
+                if (fresh || first == c || first == &ci || (is_property && it->second.is_property)) continue;
+                const std::vector<TypeId> above = class_mro(first->id, lookup);
+                if (std::any_of(above.begin(), above.end(), [&](const TypeId& a) { return a.module == c->id.module && a.name == c->id.name; })) {
+                    continue;
                 }
+                diagnostics.emplace_back(Severity::Error, Stage::Resolve,
+                                         "class '" + ci.name + "' has the attribute '" + name + "' from both '" + first->name +
+                                             "' and '" + c->name + "': a read through a '" + c->name +
+                                             "' would not see the first one's (classes-inheritance.md §1b)",
+                                         ci.span);
             }
         }
         ClassInterface bases_only;  // its choices are those `ci` would have without its own methods
@@ -1084,6 +1095,43 @@ void check_methods_of_two_bases(const std::string& module_dotted_name, std::map<
                                              "' and '" + other->name + "', and " + why + " (classes-inheritance.md §1b)",
                                          own != nullptr ? own->span : ci.span);
             }
+        }
+    }
+}
+
+// Rejects classes that C++ cannot order: each has to be defined before the next, by deriving from it or naming its
+// `type[...]` (classes_named_as_type), all the way round.
+void check_type_value_cycles(const std::string& module, const std::map<std::string, ClassInterface>& classes,
+                             DiagnosticSink& diagnostics) {
+    std::map<std::string, std::set<std::string>> before;
+    for (const auto& [name, ci] : classes) {
+        std::set<std::string>& deps = before[name];
+        deps = classes_named_as_type(ci, module);
+        deps.erase(name);  // a class may name its own
+        for (const ResolvedBase& b : ci.bases) {
+            if (b.id.module == module) deps.insert(b.id.name);
+        }
+    }
+    for (const auto& [name, ci] : classes) {
+        for (const std::string& named : classes_named_as_type(ci, module)) {
+            if (named == name) continue;
+            std::set<std::string> reached{named};
+            std::vector<std::string> pending{named};
+            while (!pending.empty() && reached.count(name) == 0) {
+                const std::string cur = pending.back();
+                pending.pop_back();
+                auto it = before.find(cur);
+                if (it == before.end()) continue;
+                for (const std::string& d : it->second) {
+                    if (reached.insert(d).second) pending.push_back(d);
+                }
+            }
+            if (reached.count(name) == 0) continue;
+            diagnostics.emplace_back(Severity::Error, Stage::Resolve,
+                                     "class '" + name + "' names 'type[" + named + "]' in a field or signature, and '" + named +
+                                         "' needs '" + name + "' to be defined first (it derives from it, or names its "
+                                         "'type[...]'): declare it as 'type' here, or as 'type[...]' of a common base",
+                                     ci.span);
         }
     }
 }
@@ -3572,6 +3620,7 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
     resolve_override_covariant_returns(outline.dotted_name, result.classes, already_resolved_imports, diagnostics);
     check_override_params(outline.dotted_name, result.classes, already_resolved_imports, diagnostics);
     check_methods_of_two_bases(outline.dotted_name, result.classes, already_resolved_imports, diagnostics);
+    check_type_value_cycles(outline.dotted_name, result.classes, diagnostics);
 
     // Validate user-defined decorator templates (function-decorators.md §3)
     // and publish the valid ones for S5/S6. A template that fails validation
@@ -4082,6 +4131,26 @@ std::vector<TypeId> c3_mro(const TypeId& id, const ClassLookup& lookup, int dept
 }  // namespace
 
 std::vector<TypeId> class_mro(const TypeId& id, const ClassLookup& lookup) { return c3_mro(id, lookup, 0); }
+
+std::set<std::string> classes_named_as_type(const ClassInterface& ci, const std::string& module) {
+    std::set<std::string> out;
+    std::function<void(const TypeId&)> visit = [&](const TypeId& id) {
+        if (id.name == "type" && (id.module.empty() || id.module == "builtins")) {
+            for (const TypeId& a : id.args) {
+                if (a.module == module && !a.is_type_param) out.insert(a.name);
+            }
+        }
+        for (const TypeId& a : id.args) visit(a);
+    };
+    std::function<void(const ResolvedFunction&)> signature = [&](const ResolvedFunction& f) {
+        for (const ResolvedParam& p : f.params) visit(p.variadic_element_type.value_or(p.type).id);
+        if (!f.returns_none) visit(f.return_type.id);
+        for (const ResolvedFunction& overload : f.overloads) signature(overload);
+    };
+    for (const ResolvedField& f : ci.fields) visit(f.type.id);
+    for (const ResolvedFunction& m : ci.methods) signature(m);
+    return out;
+}
 
 std::vector<InheritedChoice> inherited_choices(const ClassInterface& ci, const ClassLookup& lookup) {
     std::vector<InheritedChoice> out;

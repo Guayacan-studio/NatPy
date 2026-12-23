@@ -3,7 +3,8 @@
 # expect-error: class 'Returns' has 'size' from both 'AS' and 'B', and they take the same arguments and return different types ('int' and 'str')
 # expect-error: class 'Takes' has 'put' from both 'A' and 'BP', and the first takes no parameter for 'y'
 # expect-error: class 'Kinds' has 'make' from both 'A' and 'C', and one is an instance method and the other a static or class method
-# expect-error: class 'Constants' has the class attribute 'LIMIT' from both 'C' and 'D'
+# expect-error: class 'Constants' has the attribute 'LIMIT' from both 'C' and 'D'
+# expect-error: class 'Mixed' has the attribute 'name' from both 'Field' and 'Prop'
 from __future__ import annotations
 
 from typing import Final
@@ -57,6 +58,20 @@ class Kinds(A, C):
 
 
 class Constants(C, D):
+    pass
+
+
+class Field:
+    name: str = "field"
+
+
+class Prop:
+    @property
+    def name(self) -> str:
+        return "prop"
+
+
+class Mixed(Field, Prop):
     pass
 
 

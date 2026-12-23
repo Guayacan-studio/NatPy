@@ -670,6 +670,10 @@ std::vector<TypeId> class_mro(const TypeId& id, const ClassLookup& lookup);
 bool check_protocol_tests(const std::map<std::string, ResolvedInterface>& modules,
                           natpy::diagnostics::DiagnosticSink& diagnostics);
 
+// The classes of `module` that `ci`'s fields and signatures name as `type[C]`: C++ spells that type `C::type_npy7`, which
+// needs `C` defined first.
+std::set<std::string> classes_named_as_type(const ClassInterface& ci, const std::string& module);
+
 // A name that two unrelated bases of a class both declare and the class does not: CPython takes the first in its MRO,
 // also through a reference to the other base (classes-inheritance.md §1b).
 struct InheritedChoice {
