@@ -108,6 +108,15 @@ def tuples_of_own_parameter[T](a: T, b: T) -> str:
     return out
 
 
+def slots_of_own_parameter[T](a: T, b: T) -> str:
+    c: Callable[[list[tuple[str, T]]], list[tuple[str, T]]] = lambda s: s
+    boxes: list[Box[T]] = []
+    boxes.insert(0, Box(a))
+    boxes.insert(0, Box(b))
+    its: tuple[Iterator[T], ...] = (iter([a]) if flag() else (z for z in [b]), (z for z in [b, a]))
+    return show(c([])) + show(c([("a", a)])) + show([x.v for x in boxes]) + show([list(i) for i in its])
+
+
 def callables[T](a: T, b: T) -> str:
     fs: list[Callable[[T], T]] = [ident, lambda s: s, *[ident]]
     none: list[Callable[[T], bool]] = []
@@ -126,6 +135,7 @@ def test_same_named_parameters() -> None:
     assert augmented(1, 2) == "1[[1], [1, 2]][2, 1]" and augmented("a", "b") == "1[['a'], ['a', 'b']]['b', 'a']"
     assert tuples_of_own_parameter(1, 2) == "12None[1][1, 2][]"
     assert tuples_of_own_parameter("a", "b") == "'a''b'None['a']['a', 'b'][]"
+    assert slots_of_own_parameter(1, 2) == "[][('a', 1)][2, 1][[1], [2, 1]]"
     assert field_call(3, inc) == 4
     assert callables(1, 2) == "FalseTrue121[2, 2, 2]"
 
@@ -136,6 +146,13 @@ def test_none_alone_binds_a_parameter() -> None:
     assert show(v[0].v) == "None" and {"k": Box(None)}["k"].v is None
     w: list[Box[int | None]] = [Box(3), *[Box(None)]]
     assert [b.v for b in w] == [3, None]
+    empty: list[int] = pick(None, [])
+    assert len(empty) == 0 and len(pick(None, {})) == 0
+    if (open_slot := ("b", None)) is not None:
+        assert open_slot[1] is None
+    floats: list[float | None] = []
+    floats.extend([None, 2.5])
+    assert floats == [None, 2.5]
 
 
 def test_functions_where_a_callable_is_wanted() -> None:

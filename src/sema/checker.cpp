@@ -3546,13 +3546,16 @@ private:
             !plan->kwarg_args.empty() || !plan->kwarg_spreads.empty()) {
             return;
         }
-        std::optional<TypeId> result = find_base_instantiation(fn.return_type.id, want.id.module, want.id.name);
+        // A result of type `T` is all of the slot: `x: list[int] = pick(None, [])`.
+        const bool whole = fn.return_type.id.is_type_param;
+        const std::optional<TypeId> result =
+            whole ? fn.return_type.id : find_base_instantiation(fn.return_type.id, want.id.module, want.id.name);
         std::map<std::string, TypeId> bindings;
         if (!result.has_value() || !bind_type_params_to(*result, want.id, bindings)) return;
         if (!node.annotations.constructs_class) {
             std::map<std::string, TypeId> from_arguments;
             const std::optional<TypeId> had =
-                find_base_instantiation(node.type->id, want.id.module, want.id.name);
+                whole ? node.type->id : find_base_instantiation(node.type->id, want.id.module, want.id.name);
             if (!had.has_value() || !bind_type_params_to(*result, *had, from_arguments)) return;
             for (const auto& [name, bound] : bindings) {
                 auto it = from_arguments.find(name);
@@ -5940,7 +5943,8 @@ private:
     // A function's name or a lambda where an `object` is wanted: nothing says which `Callable` it is.
     bool reject_untyped_function(const TypedNode& value) {
         if (value.ast == nullptr || (value.type.has_value() && value.type->id.name == "Callable")) return false;
-        if (value.ast->kind() != "Lambda" && (value.type.has_value() || referenced_function(value.ast) == nullptr)) return false;
+        const bool function = value.ast->kind() == "Lambda" || (!value.type.has_value() && referenced_function(value.ast) != nullptr);
+        if (!function && untyped_lambda_in_display(value) == nullptr) return false;
         diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                   "a function or lambda has no type of its own to be an 'object': give it to a "
                                   "'Callable'-annotated variable first",
@@ -5993,10 +5997,16 @@ private:
         maybe_mark_variance_conversion(value_node, target_type);
         if (value_node.type.has_value() && is_fixed_tuple_type(*value_node.type) && known_non_null(value_node) &&
             !value_node.type->is_generator) {
-            if (std::optional<ResolvedType> vt = fixed_tuple_conversion_target(*value_node.type, target_type,
-                                                                              value_node.span)) {
+            // A display's elements are judged each for itself: a generator expression has no other type yet.
+            const bool display = value_node.kind == TypedNodeKind::TupleExpr && !display_has_unpack(value_node) &&
+                                 !contains_out_of_scope_type_param(target_type.id);
+            if (std::optional<ResolvedType> vt =
+                    display ? tuple_sequence_target(target_type)
+                            : fixed_tuple_conversion_target(*value_node.type, target_type, value_node.span)) {
                 if (value_node.kind == TypedNodeKind::TupleExpr) {
                     if (std::optional<DisplayMismatch> m = display_slot_mismatch(value_node, target_type, target_type)) {
+                        if (display) fixed_tuple_conversion_target(*value_node.type, target_type, value_node.span);
+                        if (diagnostics_.size() != diagnostics_mark) return;
                         diagnostics_.emplace_back(Severity::Error, Stage::Check, m->message, m->span);
                         return;
                     }
@@ -7967,6 +7977,7 @@ private:
             }
             if (!slot.has_value()) {
                 settle_none_slots(child);
+                report_callable_branch_mismatch(child);
                 check_open_display(child);
                 placed = true;
                 continue;
@@ -11737,7 +11748,7 @@ private:
         }
         for (size_t i = 0; i < arity && i < node.children.size(); ++i) {
             if (std::optional<ResolvedType> param = type_from_id(callable.id.args[i]);
-                param.has_value() && !param->is_type_param && !contains_type_param(callable.id.args[i])) {
+                param.has_value() && !contains_out_of_scope_type_param(callable.id.args[i])) {
                 retarget_value_to_target(node.children[i], *param);
                 maybe_mark_box(node.children[i], *param);
                 mark_upcast_into_nullable(node.children[i], *param);
@@ -12470,6 +12481,9 @@ private:
                 if (const std::optional<ResolvedType> slot = lookup_local(get_id(*target))) expect_lambdas(*value, *slot);
             }
             if (value != nullptr) value_node = type_display_element(*value);
+            if (target != nullptr && target->kind() == "Name" && !lookup_local(get_id(*target)).has_value()) {
+                settle_none_slots(value_node);
+            }
             // A bare function name is left untyped on its own node (its use site types it), but the walrus
             // target needs a type to be declared ahead of its statement: the function's `Callable[[P...], R]`.
             std::optional<ResolvedType> walrus_type = value_node.type;
@@ -15772,7 +15786,10 @@ private:
         }
         std::set<std::string> from_awaiting;
         for (auto& [name, binding] : late) {
-            if (bindings.try_emplace(name, std::move(binding)).second) from_awaiting.insert(name);
+            const auto known = bindings.find(name);
+            if (known != bindings.end() && (known->second.lower || known->second.upper || known->second.exact)) continue;
+            bindings.insert_or_assign(name, std::move(binding));  // over a None's `phantom`: `pick(None, {})`
+            from_awaiting.insert(name);
         }
         std::map<std::string, TypeId> out = resolve_type_param_bindings(bindings, conflicts);
         for (const std::string& msg : conflicts) {
@@ -17005,7 +17022,7 @@ private:
                     continue;
                 }
                 ResolvedType want = ov.params[p].type;
-                if (receiver_ci != nullptr && receiver_id != nullptr) {
+                if (receiver_ci != nullptr && receiver_id != nullptr && !ov.receiver_substituted) {
                     want = substitute_via_receiver(want, *receiver_ci, *receiver_id);
                 }
                 child.annotations.conversions.erase(ConversionKind::ExactCast);
@@ -22958,6 +22975,13 @@ private:
             for (const size_t i : {body_idx, orelse_idx}) {
                 if (!is_unslotted_function(node.children[i])) continue;
                 node.annotations.callable_branch_mismatch = unslotted_function_message(get_id(*node.children[i].ast));
+                return std::nullopt;
+            }
+            if (!b.has_value() && !o.has_value() && body->kind() == "Lambda" && orelse->kind() == "Lambda" &&
+                holds_unslotted_lambda(*body) && holds_unslotted_lambda(*orelse)) {
+                node.annotations.callable_branch_mismatch =
+                    "cannot infer the type of a lambda that is a branch next to another one: annotate the target, e.g. "
+                    "'f: Callable[[int], int]'";
                 return std::nullopt;
             }
             const bool callables = body_fn || orelse_fn || (is_callable_type(b) && is_callable_type(o));

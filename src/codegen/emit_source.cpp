@@ -4720,7 +4720,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         std::vector<std::string> names;
         for (const TypedNode& e : display.children) {
             names.push_back(fresh_temp_name("__natpy_xe"));
-            out << ind(indent + 1) << "const auto " << names.back() << " = " << emit_expr(e) << ";\n";
+            out << ind(indent + 1) << "const auto " << names.back() << " = " << emit_literal_element(e, "") << ";\n";
         }
         for (const std::string& n : names) out << ind(indent + 1) << r << "->append(" << n << ");\n";
         out << ind(indent) << "}\n";
