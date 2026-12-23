@@ -36,7 +36,9 @@ Two properties make the battery trustworthy:
   harness-level monkeypatch (`tests/harness/run_tests.py`'s `oracle_run`,
   applied after `import typing` and before the fixture module is imported —
   real CPython's own `typing.cast` is a pure static-analysis no-op and would
-  never raise). Fixtures open with `from __future__ import annotations` so
+  never raise). The oracle runs in UTF-8 mode, since a NatPy program's text is
+  UTF-8 on every platform, and a fixture spells a `Path` with `as_posix()`:
+  CPython's `str(path)` has backslashes on Windows. Fixtures open with `from __future__ import annotations` so
   forward references and the `T | None` syntax evaluate cleanly under
   CPython.
 

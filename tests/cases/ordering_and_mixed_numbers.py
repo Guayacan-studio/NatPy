@@ -56,7 +56,7 @@ def test_objects_and_paths() -> None:
     ys: list[object] = ["b", "a"]
     assert sorted(xs) == [True, 1.5, 3] and sorted(ys) == ["a", "b"]
     ps = [Path("b"), Path("a.b"), Path("a/c")]
-    assert [str(p) for p in sorted(ps)] == ["a/c", "a.b", "b"] and Path("a") <= Path("a") and Path("b") > Path("a")
+    assert [p.as_posix() for p in sorted(ps)] == ["a/c", "a.b", "b"] and Path("a") <= Path("a") and Path("b") > Path("a")
 
 
 def computed(size: float, n: float | None, k: int) -> float:

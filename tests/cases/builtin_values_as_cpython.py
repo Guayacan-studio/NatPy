@@ -93,7 +93,7 @@ def test_builtin_values_as_cpython() -> None:
     o2 = OrderedDict([("z", 1), ("a", 2)])
     print(o2, list(o2.items()), OrderedDict(zip("ab", [1, 2])))
     print((1.5).is_integer(), (2.0).is_integer(), float("inf").is_integer(), (-0.0).is_integer(), (3).is_integer())
-    print(Path("a/b"), repr(Path("a/b")), [Path("x")], PurePath("a"), repr(PurePosixPath("a'b")), {"p": Path(".")})
+    print(Path("a/b").as_posix(), repr(Path("a/b")), [Path("x")], PurePath("a"), repr(PurePosixPath("a'b")), {"p": Path(".")})
     try:
         print(0 ** -1)
     except ZeroDivisionError as e:

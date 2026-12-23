@@ -317,6 +317,9 @@ def _shard_env(env: dict[str, str], shard: tuple[int, int] | None) -> dict[str, 
 
 def oracle_run(fx: Fixture, shard: tuple[int, int] | None = None) -> tuple[int, str, float]:
     env = _shard_env(os.environ.copy(), shard)
+    # Text is UTF-8 in a NatPy program on every platform; CPython before 3.15 uses the ANSI code page on Windows.
+    env.pop("PYTHONIOENCODING", None)
+    env["PYTHONUTF8"] = "1"
     paths = [str(SHIM_DIR)] + [str(p) for p in fx.source_paths]
     if env.get("PYTHONPATH"):
         paths.append(env["PYTHONPATH"])
