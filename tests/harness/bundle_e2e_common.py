@@ -205,3 +205,12 @@ def tree_stdlib_flavor(natpy: str) -> str:
             if not flavor.endswith("-shared"):
                 return flavor
     raise RuntimeError(f"no stdlib bundle found next to {natpy}")
+
+
+def tree_stdlib_bundle(natpy: str, flavor: str) -> Path:
+    """The stdlib bundle of `flavor` next to the natpy binary under test."""
+    exe = Path(natpy).resolve()
+    for root in (exe.parent.parent / "stdlib" / "bundles", exe.parent.parent / "lib" / "natpy" / "stdlib"):
+        for bundle in root.glob(f"natpy_stdlib-*+{flavor}.natpylib"):
+            return bundle
+    raise RuntimeError(f"no stdlib bundle of flavor {flavor} found next to {natpy}")

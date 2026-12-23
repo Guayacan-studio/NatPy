@@ -2108,8 +2108,9 @@ void emit_slot_forwarder(std::ostream& out, const ClassInterface& ci, const Reso
     };
     const std::string& name = slot.cpp_name;
     const std::string suffix = emits_noexcept(slot.method) ? " noexcept" : "";
-    out << "    virtual " << slot.return_type << " " << name << "(" << signature(opens || defaults_from.has_value() || keeps_cpp_name(m)) << ")" << suffix << (opens ? "" : " override");
-    if (cpp_out != nullptr && ci.type_params.empty()) {
+    const bool out_of_line = cpp_out != nullptr && ci.type_params.empty();
+    out << "    " << (out_of_line ? ctx.export_api : "") << "virtual " << slot.return_type << " " << name << "(" << signature(opens || defaults_from.has_value() || keeps_cpp_name(m)) << ")" << suffix << (opens ? "" : " override");
+    if (out_of_line) {
         out << ";\n";
         *cpp_out << slot.return_type << " " << ci.name << "::" << name << "(" << signature(false) << ")" << suffix << " { "
                  << body << " }\n";

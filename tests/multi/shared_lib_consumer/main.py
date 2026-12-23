@@ -21,6 +21,7 @@ def __main__() -> int:
         print("caught", e)
     made = make_derived()
     print(isinstance(made, Derived), made.name())
+    print(made.describe())
     box = make_box(3)
     # A generic's descriptor is one object per process (the registry), wherever the instance was made.
     print(type(box) is type(Box[int](5)), box.item)
