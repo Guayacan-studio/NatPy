@@ -416,7 +416,7 @@ ships with its "C++ Clang Compiler for Windows" component
 `clang++ --target=x86_64-pc-windows-msvc -fms-runtime-lib=dll`, linking with
 lld-link (`-fuse-ld=lld`) and archiving with the `llvm-ar` beside it. It is
 LLVM-mingw's code path in `build_cxx_argv` with the MSVC ABI underneath:
-the same `-std=`/`-fno-rtti`/`-ffp-contract=off`/`-O`/`-MD -MF`/Clang PCH (`-include-pch`,
+the same `-std=`/`-fno-rtti`/`-ffp-contract=`/`-O`/`-MD -MF`/Clang PCH (`-include-pch`,
 `-fpch-validate-input-files-content`)/ThinLTO/`-fsanitize=`/ccache handling,
 and MSVC's STL, `/MD` CRT, COFF file names (`.lib`, `.dll` + `.lib` + `.pdb`)
 and `windows-x86_64-clangcl` bundles. Section GC is lld-link's

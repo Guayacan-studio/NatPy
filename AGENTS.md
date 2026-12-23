@@ -709,6 +709,9 @@ files; this list exists so agents can spot them quickly:
   `ValueError` or `OverflowError`, and an integer `**` wraps; two `int`s keep `/`, `//` and `%` with
   `ZeroDivisionError`. Types, `.ntpi`, ABI and flavor are unchanged, so bundles built with and without it link
   together, each side computing as it was compiled (primitives.md §5)
+- **`a * b + c` on floats is one fused operation where the CPU has one** (always on arm64) -- a single rounding, so the
+  last bit may differ from CPython's and `x * x - x * x` may not be `0.0`; `sum`, `//`, `%` and the stdlib keep CPython's
+  bits, and `-ffp-contract=off` in `ccflags` turns it off (operators-dunders.md §5, "Rounding")
 - **`range(a, b, 0)` is an empty range instead of raising `ValueError`** -- a `for` over it and a stored
   `range` value alike have `len` 0, no members and zero iterations, and nothing raises, so `range` loops
   keep their callers `noexcept`; validate the step yourself if you need CPython's error (control-flow.md §3)

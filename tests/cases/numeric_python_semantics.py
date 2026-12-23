@@ -218,24 +218,12 @@ def test_empty_slice_assignment_and_deletion() -> None:
 
 # ---- rounding ----
 
-def fused_or_not(a: float, b: float, c: float) -> float:
-    return a * b + c
-
-
-def test_every_float_operation_rounds() -> None:
-    # A CPU that fuses `a * b + c` rounds once and gives another value for each of these.
-    assert fused_or_not(0.1, 10.0, -1.0) == 0.0
-    assert repr(fused_or_not(1.1, 1.1, -1.21)) == "2.220446049250313e-16"
-    different = 0
-    total = 0.0
-    for i in range(1, 500):
-        x = i / 7.0
-        if x * x - x * x != 0.0 or -(x * x) + x * x != 0.0:
-            different += 1
-        total += x * 0.1
-        total -= 0.3 * x
-    assert different == 0
-    print(total)
+def test_exact_float_algorithms_of_products() -> None:
+    # `a * b + c` may be fused into one rounding (operators-dunders.md §5); these must not be, whatever feeds them.
+    xs = [i / 7.0 for i in range(1, 400)]
+    print(sum(x * 0.1 for x in xs), sum(x * x for x in xs), sum([x * 0.3 for x in xs], 0.5))
+    for x in xs[:40]:
+        print(x * 1.1 // 0.1, x * 1.1 % 0.1, divmod(x * 0.7, -0.3), math.hypot(x * 1.1, x * 0.3), math.dist([x * 0.1], [x * 0.7]))
 
 
 def test_discovery(registry: ITestRegistry) -> None:
@@ -249,4 +237,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_sum_start_and_compensation, test_sum_start_and_compensation.__name__)
     registry.add_test_method(test_empty_slice_assignment_and_deletion,
                              test_empty_slice_assignment_and_deletion.__name__)
-    registry.add_test_method(test_every_float_operation_rounds, test_every_float_operation_rounds.__name__)
+    registry.add_test_method(test_exact_float_algorithms_of_products, test_exact_float_algorithms_of_products.__name__)

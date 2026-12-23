@@ -963,10 +963,12 @@ std::vector<std::string> build_cxx_argv(const CxxInvokeRequest& req,
     if (compiles && is_cxx_family(language) && !compile_rtti(req)) {
         argv.push_back("-fno-rtti");
     }
-    // Every float operation rounds on its own, as in Python and on every target (operators-dunders.md §5, "Rounding"): both
-    // compilers would otherwise fuse `a * b + c` where the CPU can. `--ccflags -ffp-contract=on` comes later and wins.
+    // `a * b + c` fuses into one instruction, across statements too, wherever the target has one, except where the runtime
+    // says NATPY_RT_ROUND_EACH_OP (which plain `fast` ignores) and in the stdlib (operators-dunders.md §5, "Rounding").
+    // GCC cannot exempt a function, so it never fuses. A build's own flag comes later and wins.
     if (compiles && is_cxx_family(language) && !req.native_source) {
-        argv.push_back("-ffp-contract=off");
+        argv.push_back(req.round_each_op || rt.compiler_type == CompilerType::GCC ? "-ffp-contract=off"
+                                                                                 : "-ffp-contract=fast-honor-pragmas");
     }
 
     // -O<level>, one glued token (e.g. -O0, -O2, -Os) -- NOT "-O 2".

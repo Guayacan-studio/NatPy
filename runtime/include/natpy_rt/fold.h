@@ -21,12 +21,16 @@ public:
     explicit FloatSum(double start) noexcept : hi_(start) {}
 
     void add(double x) noexcept {
+        NATPY_RT_ROUND_EACH_OP
         const double t = hi_ + x;
         lo_ += std::fabs(hi_) >= std::fabs(x) ? (hi_ - t) + x : (x - t) + hi_;
         hi_ = t;
     }
     // An infinite or NaN compensation would turn an overflowed sum into NaN, and a zero one -0.0 into 0.0.
-    double value() const noexcept { return lo_ != 0.0 && std::isfinite(lo_) ? hi_ + lo_ : hi_; }
+    double value() const noexcept {
+        NATPY_RT_ROUND_EACH_OP
+        return lo_ != 0.0 && std::isfinite(lo_) ? hi_ + lo_ : hi_;
+    }
 
 private:
     double hi_;

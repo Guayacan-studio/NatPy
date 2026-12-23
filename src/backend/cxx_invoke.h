@@ -89,6 +89,7 @@ struct CxxInvokeRequest {
     bool flto = false;                          // -flto: emitted as -flto=thin (clang) / -flto (gcc)
     std::optional<bool> rtti;                   // -f[no-]rtti; unset = off (compile_rtti)
     bool native_source = false;                 // an extra native source, not a NatPy TU (compile_rtti)
+    bool round_each_op = false;                 // the stdlib: no float operation is fused with another
     bool no_cache_wrapper = false;              // never wrap with ccache: the driver's own compile cache serves this
                                                 // compile (pipeline.md §7b)
     bool section_gc = true;                     // --no-section-gc clears it: per-function sections and a dead-code
