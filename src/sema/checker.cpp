@@ -1101,21 +1101,12 @@ private:
             }
         }
     }
-    // The function's names given to `next()`, and those assigned more than once.
-    std::set<std::string> function_advanced_names_;
+    // The function's names assigned more than once.
     std::set<std::string> function_rebound_names_;
-    void collect_iterator_names(const AstNode& func_def) {
-        function_advanced_names_.clear();
+    void collect_rebound_names(const AstNode& func_def) {
         function_rebound_names_.clear();
         std::set<std::string> bound;
         auto visit = [&](auto& self, const AstNode& node) -> void {
-            const AstNode* func = node.kind() == "Call" ? node.child("func") : nullptr;
-            if (func != nullptr && func->string_field("id") == "next") {
-                const std::vector<AstValue>& args = node.list("args");
-                if (!args.empty() && args[0].is_node() && args[0].as_node().kind() == "Name") {
-                    function_advanced_names_.insert(get_id(args[0].as_node()));
-                }
-            }
             if (node.kind() == "Assign") {
                 for (const AstValue& target : node.list("targets")) {
                     if (!target.is_node() || target.as_node().kind() != "Name") continue;
@@ -2275,7 +2266,7 @@ private:
     // display of nothing but `None`s. Such an argument binds a type parameter only when no other one does.
     bool awaits_slot_type(const TypedNode& arg) {
         if (!arg.type.has_value() || arg.type->is_generator) return false;
-        if (awaits_type_args(arg.type->id)) return true;
+        if (awaits_type_args(arg.type->id) || (arg.kind == TypedNodeKind::TupleExpr && arg.children.empty())) return true;
         const bool display = arg.kind == TypedNodeKind::ListExpr || arg.kind == TypedNodeKind::SetExpr ||
                              arg.kind == TypedNodeKind::DictExpr;
         return display && std::any_of(arg.type->id.args.begin(), arg.type->id.args.end(), [](const TypeId& a) {
@@ -2708,6 +2699,7 @@ private:
             std::optional<DisplayMismatch> body = display_slot_mismatch(child.children[1], want_elem, want);
             return body.has_value() ? body : display_slot_mismatch(child.children[2], want_elem, want);
         }
+        if (is_numeric_primitive(want_elem) && want_elem.id.name == "float" && mixes_numbers(child)) return std::nullopt;
         for (const ResolvedType& t : display_element_types(child)) {
             if (std::optional<std::string> why = erased_enum_target_mismatch(want_elem, t)) {
                 return DisplayMismatch{*why, child.span};
@@ -3485,25 +3477,26 @@ private:
     }
     bool own_slot_ = false;
 
-    // A generator expression where an `Iterator` is wanted: `iter()` of the list it is held as.
+    // A generator expression, or a name bound to one, where an `Iterator` is wanted: one over the list it is held as.
     void iterate_genexpr(TypedNode& node, const ResolvedType& want) {
-        if (want.id.module != "builtins" || want.id.name != "_Iterator" || node.ast == nullptr || !node.type.has_value() ||
-            !node.type->is_genexpr || node.ast->kind() != "GeneratorExp" || node.type->id.args.size() != 1) {
-            return;
-        }
-        auto call = std::make_unique<AstNode>("Call", node.span);
-        std::vector<AstValue> args;
-        args.push_back(AstValue(clone_ast_node(*node.ast)));
-        call->set_field("func", AstValue(partial_name_node("iter", node.span)));
-        call->set_field("args", AstValue(std::move(args)));
-        call->set_field("keywords", AstValue(std::vector<AstValue>{}));
-        made_ast_.push_back(std::move(call));
-        node = type_expr(*made_ast_.back());
+        if (want.id.module != "builtins" || want.id.name != "_Iterator" || !node.type.has_value() || !node.type->is_genexpr) return;
+        ResolvedType list = want;
+        list.id.name = "list";
+        list.set_nullable(false);
+        retarget_comprehension(node, list);
+        if (node.type->id.args.size() != 1) return;
+        ResolvedType iterator = make_reference_with_module("builtins", "_Iterator");
+        iterator.id.args = node.type->id.args;
+        node.type = std::move(iterator);
+        node.annotations.iterates_genexpr = true;
     }
     std::vector<std::shared_ptr<const AstNode>> made_ast_;  // the module's typed nodes point into it
 
     void retarget_value_to_target(TypedNode& node, const ResolvedType& want) {
         iterate_genexpr(node, want);
+        if (node.type.has_value() && node.type->is_number && is_numeric_primitive(want) && want.id.name == "float") {
+            compute_as_float(node);
+        }
         retarget_class_value_to_callable(node, want);
         retarget_none_callable_elements(node, want);
         retarget_container_literal(node, want);
@@ -6266,7 +6259,7 @@ private:
         collect_bound_names(func_def, function_bound_names_);
         function_captured_names_.clear();
         collect_captured_names(func_def, function_captured_names_, /*captured=*/false);
-        collect_iterator_names(func_def);
+        collect_rebound_names(func_def);
         UnderscoreReadScope underscore_scope(function_reads_underscore_, function_reads_name(func_def, "_"));
         // Each overload's body is checked independently (called in a loop by walk_free_function
         // when overloaded) -- a fresh flow-sensitive narrowing environment per body, or a fact
@@ -6772,7 +6765,7 @@ private:
         collect_bound_names(func_def, function_bound_names_);
         function_captured_names_.clear();
         collect_captured_names(func_def, function_captured_names_, /*captured=*/false);
-        collect_iterator_names(func_def);
+        collect_rebound_names(func_def);
         UnderscoreReadScope underscore_scope(function_reads_underscore_, function_reads_name(func_def, "_"));
         // Same per-overload-body reset as walk_free_function_body's identical comment.
         narrow_env_.clear();
@@ -7696,14 +7689,13 @@ private:
                 std::string tname = get_id(target);
                 std::optional<ResolvedType> existing = lookup_local(tname);
                 // A generator a closure reads is shared with it, which its raw handle cannot be.
-                // Nor can the handle hold a generator of another kind, or a list keep where `next()` got to.
+                // Nor can the handle hold a generator of another kind, or a list keep how far it was read.
                 const bool genexpr = value_node.has_value() && value_node->type.has_value() && value_node->type->is_genexpr &&
                                      value_node->type->id.args.size() == 1;
                 const bool shared_generator =
                     !existing.has_value() && value_node.has_value() && value_node->type.has_value() &&
-                    (genexpr ? function_advanced_names_.count(tname) + function_rebound_names_.count(tname) != 0
-                             : value_node->type->is_generator &&
-                                   function_captured_names_.count(tname) + function_rebound_names_.count(tname) != 0);
+                    (genexpr || (value_node->type->is_generator &&
+                                   function_captured_names_.count(tname) + function_rebound_names_.count(tname) != 0));
                 if (shared_generator) {
                     ResolvedType iterator = make_reference_with_module("builtins", "_Iterator");
                     iterator.id.args = {genexpr ? value_node->type->id.args[0] : value_node->type->id};
@@ -7997,6 +7989,7 @@ private:
             if (op != nullptr && target->kind() != "Subscript" && tn.type.has_value()) {
                 require_non_null_receiver(tn, aug_use, target->span());
             }
+            if (tn.type.has_value() && tn.type->is_number) compute_as_float(tn);
             target_declared = tn.annotations.narrowed_from.has_value() ? tn.annotations.narrowed_from : tn.type;
             if (target->kind() == "Name") {
                 reject_final_name_store(*target);
@@ -8113,7 +8106,14 @@ private:
             }
         }
         // `x OP= y` rebinds `x` to a value of `x`'s own (narrowed) type.
-        if (target != nullptr) bind_narrow_target(*target, target_declared, ttype, false);
+        if (target != nullptr) {
+            bind_narrow_target(*target, target_declared, ttype, false);
+            // An `object` narrowed to a number or a str is still one afterwards.
+            if (target->kind() == "Name" && target_declared.has_value() && is_plain_object(*target_declared) &&
+                node.type.has_value() && (is_numeric_primitive(*node.type) || node.type->id == ttype->id)) {
+                narrow_env_[get_id(*target)] = *node.type;
+            }
+        }
     }
 
     // Best-effort transitive base-chain reachability check (memory-model.md's
@@ -9478,6 +9478,12 @@ private:
                 std::optional<std::string> key = condition_operand_key(test);
                 if (key.has_value() && test.type.has_value() && test.type->nullable && !test.type->is_none_marker) {
                     facts.if_true[*key] = without_none(*test.type);
+                } else if (key.has_value() && test.kind == TypedNodeKind::NamedExpr && test.type.has_value()) {
+                    // `(line := line.strip()) and ...`: what it was given is no None, whichever way the test goes.
+                    const std::optional<ResolvedType> declared = lookup_local(*key);
+                    if (declared.has_value() && declared->nullable && !declared->is_none_marker) {
+                        facts.if_true[*key] = facts.if_false[*key] = without_none(*declared);
+                    }
                 }
                 return facts;
             }
@@ -10942,6 +10948,12 @@ private:
             annotate_dunder_iteration(iter_node);
             if (std::optional<ResolvedType> display_elem = tuple_display_element_type(iter_node)) {
                 elem_type = display_elem;
+            }
+            // `yield from ()` (desugar_yield_from.cpp), which makes a function an empty generator.
+            if (iter_node.children.empty() && (iter_node.kind == TypedNodeKind::TupleExpr || iter_node.kind == TypedNodeKind::ListExpr) &&
+                target != nullptr && get_id(*target).starts_with("__yield_from_") && !yield_type_stack_.empty() &&
+                yield_type_stack_.back().has_value()) {
+                elem_type = yield_type_stack_.back();
             }
             // `for i in range(...):` (Path B decision, see emit_for's
             // matching branch in emit_source.cpp for the full rationale):
@@ -13628,9 +13640,20 @@ private:
         }
         for (size_t i = chain ? 0 : 1; i < n.children.size(); ++i) {
             const std::optional<ResolvedType>& t = n.children[i].type;
-            if (!t.has_value() || !is_numeric_primitive(*t)) return false;
+            if (!t.has_value() || !(is_numeric_primitive(*t) || mixes_numbers(n.children[i]))) return false;
         }
         return true;  // the whole is no None, so an arm that may be one is not chosen while it is
+    }
+    // `s or 0`, `s if s else 0`: an `object` that is a str or a number, as int() and float() take.
+    static bool chooses_parsable(const TypedNode& n) {
+        const bool chain = n.kind == TypedNodeKind::BoolOp;
+        if ((!chain && n.kind != TypedNodeKind::IfExp) || !n.type.has_value() || n.type->id.name != "object" || n.type->nullable) {
+            return false;
+        }
+        return std::all_of(n.children.begin() + (chain ? 0 : 1), n.children.end(), [](const TypedNode& arm) {
+            return arm.type.has_value() && (is_numeric_primitive(*arm.type) || arm.type->is_number || chooses_parsable(arm) ||
+                                            (arm.type->id.module == "builtins" && arm.type->id.name == "str"));
+        });
     }
     // Makes a `mixes_numbers` value the `float` it is computed with as.
     void compute_as_float(TypedNode& n) {
@@ -15089,7 +15112,7 @@ private:
     ResolvedType display_binding_type(const TypedNode& arg) {
         ResolvedType type = *arg.type;
         if (type.is_genexpr && type.id.args.size() == 1) {
-            ResolvedType iterable = make_reference_with_module("builtins", "_Iterable");
+            ResolvedType iterable = make_reference_with_module("builtins", "_Iterator");  // an `_Iterable` as well
             iterable.id.args = type.id.args;
             return iterable;
         }
@@ -15185,6 +15208,7 @@ private:
         std::map<std::string, TypeParamBinding> late;
         for (const auto& [declared, arg] : awaiting) {
             ResolvedType arg_type = *arg->type;
+            if (arg->kind == TypedNodeKind::TupleExpr) arg_type = make_reference_with_module("builtins", "_VarTuple");
             arg_type.id = complete_type_args(arg_type.id);
             std::map<std::string, TypeParamBinding> own;
             std::vector<std::string> own_conflicts;
@@ -18939,6 +18963,9 @@ private:
                 } else if (arg_is_str) {
                     node.annotations.resolved_dunder = fname == "int" ? "__from_str_int__" : "__from_str_float__";
                     result_type = make_primitive(fname);
+                } else if (chooses_parsable(arg)) {
+                    node.annotations.resolved_dunder = "__from_object__";
+                    result_type = make_primitive(fname);
                 } else if (arg.type.has_value() && enum_implicit_primitive(*arg.type).has_value()) {
                     // An IntEnum/StrEnum member implicitly converts to int/str
                     // (value-vs-reference.md §7 cases 2 and 4), so int()/float()
@@ -21434,7 +21461,7 @@ private:
     void note_order_key(const AstNode& callee, const AstNode& key) {
         const std::string name = callee.string_field(callee.kind() == "Attribute" ? "attr" : "id").value_or("");
         const bool orders = callee.kind() == "Attribute" ? name == "sort" : name == "sorted" || name == "min" || name == "max";
-        if (orders && key.kind() == "Attribute" && key.string_field("attr") == "get") order_keys_.insert(&key);
+        if (orders && (key.kind() == "Lambda" || key.string_field("attr") == "get")) order_keys_.insert(&key);
     }
     std::set<const AstNode*> order_keys_;
 
@@ -21932,6 +21959,7 @@ private:
             // constraint -- see the `sorted(EnumClass, key=...)` special case above) carries
             // no real widening to check against, so it is skipped rather than routed through
             // the funnel at all.
+            if (order_keys_.count(&expr) != 0) compute_as_float(node.children.back());  // only compared
             // `lambda x: Opt(str(x))` for a `Callable[[T], Opt[U]]`: the body says what the call's own `U` is.
             const std::optional<ResolvedType>& given = node.children.back().type;
             if (target_return_type.has_value() && contains_out_of_scope_type_param(target_return_type->id) &&

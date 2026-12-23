@@ -947,6 +947,24 @@ Ref<NatPy::builtins::str> natpy_str(const T& v) {
     return natpy_make_ref<NatPy::builtins::str>(natpy_str_utf8(v));
 }
 
+// `int(s or 0)` and `float(s or 0)`: of an object that is a str or a number.
+template <typename R, typename Parse, typename Whole>
+R natpy_parse_object(const Ref<object>& v, Parse parse, Whole whole) {
+    object* const o = natpy_view_target_or_null(v.get());
+    if (auto* i = natpy_try_cast<Boxed<int64_t>>(o)) return static_cast<R>(i->value);
+    if (auto* d = natpy_try_cast<Boxed<double>>(o)) return whole(d->value);
+    if (auto* b = natpy_try_cast<Boxed<bool>>(o)) return static_cast<R>(b->value);
+    return parse(o->natpy_dynamic_str_utf8());
+}
+inline int64_t natpy_parse_int(const Ref<object>& v) {
+    return natpy_parse_object<int64_t>(
+        v, [](std::string_view s) { return natpy_parse_int(s); }, [](double d) { return natpy_float_to_int(d); });
+}
+inline double natpy_parse_float(const Ref<object>& v) {
+    return natpy_parse_object<double>(
+        v, [](std::string_view s) { return natpy_parse_float(s); }, [](double d) { return d; });
+}
+
 // The containers this thread is rendering, each inside the one before: one that contains itself prints as `...` there.
 class NatpyReprGuard {
 public:

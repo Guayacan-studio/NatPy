@@ -5739,6 +5739,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         }
         write_prelude(out, rhs.prelude, indent);
         restate_line(out, rhs.prelude);
+        const std::optional<ResolvedType>& held = target_node.annotations.narrowed_from;
+        if (held.has_value() && held->id == TypeId{"", "object", {}} && node.type.has_value()) rhs_expr = wrap_box(rhs_expr, node.type);
 
         if (target_ast->kind() == "Name") {
             // The variable itself (or its narrowing shadow), never a deferred local's unwrapped read.
@@ -7829,6 +7831,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (auto hoisted = hoisted_expr_text_.find(&node); hoisted != hoisted_expr_text_.end()) return hoisted->second;
         return with_prelude(node, [&] {
             std::string text = emit_expr_inner(node);
+            if (node.annotations.iterates_genexpr) text += "->__iter__()";
             // A field or module-variable read the rest of its expression may release (S5.8, store-effects.md): an
             // owning prvalue that lives until the full-expression ends.
             if (node.annotations.pin_read) text = "NatPy::rt::natpy_copy(" + text + ")";
@@ -14108,13 +14111,17 @@ private:
             if ((bname == "int" || bname == "float") && node.children.size() == 1) {
                 if (node.annotations.resolved_dunder.has_value() &&
                     (*node.annotations.resolved_dunder == "__from_str_int__" ||
-                     *node.annotations.resolved_dunder == "__from_str_float__")) {
+                     *node.annotations.resolved_dunder == "__from_str_float__" ||
+                     *node.annotations.resolved_dunder == "__from_object__")) {
                     // int(s)/float(s) on a non-nullable str argument
                     // (dunder-methods.md §3): leaf runtime intrinsic, not a
                     // dunder dispatch -- `natpy_rt/numeric.h`'s
                     // natpy_parse_int/natpy_parse_float, fed the str's raw
                     // UTF-8 bytes.
                     std::string helper = bname == "int" ? "natpy_parse_int" : "natpy_parse_float";
+                    if (*node.annotations.resolved_dunder == "__from_object__") {  // `int(s or 0)`
+                        return "NatPy::rt::" + helper + "(" + emit_expr(node.children[0]) + ")";
+                    }
                     return "NatPy::rt::" + helper + "(" + emit_expr(node.children[0]) + "->bytes())";
                 }
                 if (node.annotations.resolved_dunder.has_value()) {

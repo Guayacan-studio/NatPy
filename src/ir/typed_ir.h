@@ -986,6 +986,8 @@ struct TypedAnnotations {
     std::optional<CalleeRef> callee;
     // An Attribute read or store of a plain field (no property accessor runs).
     bool field_access = false;
+    // A generator expression (or a name bound to one) read as the `Iterator` over the list it is held as.
+    bool iterates_genexpr = false;
     // A narrowed attribute-chain or global read with no call, yield, await or store to that field/global
     // between the narrowing and the read (noexcept-inference.md §6): its re-check cannot fail.
     bool narrow_read_clean = false;
