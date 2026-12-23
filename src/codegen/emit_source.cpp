@@ -7787,6 +7787,14 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                     break;
                 case ConversionKind::Tuple:
                     text = converted_tuple(text, have, *step.to);
+                    // Into `Base | None`: C++ chains no two conversions of its own.
+                    if (value != nullptr && value->annotations.slot.has_value() && value->annotations.slot->nullable &&
+                        !is_fixed_tuple(*step.to) && value->annotations.slot->id.name != step.to->id.name &&
+                        value->annotations.slot->id.name != "object" && !value->annotations.slot->is_type_param) {
+                        ResolvedType base = *value->annotations.slot;
+                        base.set_nullable(false);
+                        text = "static_cast<" + cpp_storage_type(base, own_.dotted_name, &ctx_) + ">(" + text + ")";
+                    }
                     break;
                 case ConversionKind::Variance:
                     if (value != nullptr) text = generator_into_slot(text, *value, std::nullopt);
@@ -10587,7 +10595,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             return t.has_value() && t->id.module.empty() && t->id.name == "Callable";
         };
         if ((opkind == "Eq" || opkind == "NotEq") && is_callable_type(lhs_node.type) && is_callable_type(rhs_node.type)) {
-            std::string check = "NatPy::rt::PythonEquator{}(" + lhs + ", " + rhs + ")";
+            // `T | None` next to `T`: two C++ types.
+            const bool one_type = lhs_node.type.has_value() && rhs_node.type.has_value() && lhs_node.type->id == rhs_node.type->id;
+            std::string check = std::string(one_type ? "NatPy::rt::PythonEquator{}(" : "NatPy::rt::natpy_py_eq(") + lhs + ", " + rhs + ")";
             return opkind == "Eq" ? check : ("!" + check);
         }
         // `==`/`!=` on an opaque type parameter: a raw C++ `==` would mean
@@ -10601,7 +10611,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         };
         if ((opkind == "Eq" || opkind == "NotEq") &&
             (is_opaque_operand(lhs_node.type) || is_opaque_operand(rhs_node.type))) {
-            std::string check = "NatPy::rt::PythonEquator{}(" + lhs + ", " + rhs + ")";
+            // `T | None` next to `T`: two C++ types.
+            const bool one_type = lhs_node.type.has_value() && rhs_node.type.has_value() && lhs_node.type->id == rhs_node.type->id;
+            std::string check = std::string(one_type ? "NatPy::rt::PythonEquator{}(" : "NatPy::rt::natpy_py_eq(") + lhs + ", " + rhs + ")";
             return opkind == "Eq" ? check : ("!" + check);
         }
         const std::string sym = comparison_symbol(opkind);
@@ -13739,7 +13751,8 @@ private:
                 }
                 const bool none = node.children[1].type.has_value() && node.children[1].type->is_none_marker;
                 return "NatPy::rt::natpy_next_or<" + item + ">(" + source + ", " +
-                       (none && node.type.has_value() ? none_literal_for(*node.type) : emit_stored_value_expr(node.children[1])) + ")";
+                       (none && node.type.has_value() ? none_literal_for(*node.type)
+                                                      : upcast_into_marked_slot(emit_stored_value_expr(node.children[1]), node.children[1])) + ")";
             }
 
             // The builtin-name lowerings below apply only when the name still denotes the builtin (checker.cpp
@@ -14593,6 +14606,9 @@ private:
             }
             // `from cython import cast` & co.: the checker dispatched by the import's origin module.
             if (node.annotations.cython_native_call.has_value()) return emit_cython_native_call(node);
+            if (node.annotations.cast_fills_slot) {
+                return cpp_storage_type(*node.type, own_.dotted_name, &ctx_) + "(" + emit_stored_value_expr(node.children[0]) + ")";
+            }
             if (node.annotations.is_typing_cast && !node.children.empty()) {
                 // `cast(object, value)` (typing.cast's real argument order,
                 // type first -- checker.cpp's type_of_call) on a value-typed

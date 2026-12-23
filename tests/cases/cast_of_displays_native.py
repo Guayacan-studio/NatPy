@@ -3,7 +3,7 @@
 #   isinstance(), which takes no parameterized generic
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Sequence
 from typing import cast
 
 
@@ -22,7 +22,22 @@ def test_cast_of_other_displays() -> None:
     assert xs == [None, 3] and len(cast(dict[str, int], {})) == 0
 
 
+def ident[T](x: T) -> T:
+    return x
+
+
+def through[T](x: T) -> T:
+    return cast(Callable[[T], T], ident)(x)
+
+
+def test_cast_of_values_a_slot_takes() -> None:
+    assert repr(cast(tuple[int, ...], (1, 2))) == "(1, 2)" and through(3) == 3 and through("a") == "a"
+    some = len(repr(through(1))) == 1
+    assert list(cast(Iterator[int], ((i * i for i in range(3)) if some else iter((4, 5))))) == [0, 1, 4]
+
+
 def __main__() -> int:
+    test_cast_of_values_a_slot_takes()
     test_cast_of_tuple_displays()
     test_cast_of_other_displays()
     return 0

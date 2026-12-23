@@ -318,6 +318,25 @@ def test_starred_targets_take_displays() -> None:
     assert a == 1 and m == [[2], [3]] and b == ([4], 5)
 
 
+def same_items[T](a: T, b: T) -> list[bool]:
+    x: T | None = a
+    y: T | None = b if flag() else None
+    held = Box(y)
+    return [x == y, held.v == y, held.v != a, None == y]
+
+
+class Oops(ValueError):
+    pass
+
+
+def test_optional_values() -> None:
+    assert same_items(1, 1) == [True, True, False, False] and same_items("a", "b") == [False, True, True, False]
+    v: Iterable[int] | None = range(3)
+    w: Shape | None = None if flag(False) else None
+    errors: list[ValueError | None] = []
+    assert v is not None and list(v) == [0, 1, 2] and w is None and str(next(iter(errors), Oops("m"))) == "m"
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_same_named_parameters, test_same_named_parameters.__name__)
     registry.add_test_method(test_none_alone_binds_a_parameter, test_none_alone_binds_a_parameter.__name__)
@@ -330,3 +349,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_items_of_varargs, test_items_of_varargs.__name__)
     registry.add_test_method(test_items_of_next_and_yield, test_items_of_next_and_yield.__name__)
     registry.add_test_method(test_starred_targets_take_displays, test_starred_targets_take_displays.__name__)
+    registry.add_test_method(test_optional_values, test_optional_values.__name__)

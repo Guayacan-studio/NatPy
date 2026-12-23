@@ -3825,6 +3825,8 @@ private:
         }
         std::optional<ResolvedType> merged = merge_ifexp_branch_types(node.children[1].type, node.children[2].type,
                                                                       node.children[1], node.children[2]);
+        // `None if c else None`: the slot's None.
+        if (merged.has_value() && merged->is_none_marker && want.nullable && !want.is_type_param) merged = want;
         if (merged.has_value()) node.type = std::move(merged);
         // An arm viewed at the slot's type is no longer of the type the join was made from.
         if (node.children[1].annotations.conversions.has(ConversionKind::Variance) ||
@@ -5350,8 +5352,11 @@ private:
                                     const AstNode* value_ast) {
         (void)value_ast;
         if (!value_type.has_value() || !value_type->nullable || value_type->is_none_marker) return false;
-        if (target.nullable || target.is_type_param || target.is_none_marker) return false;
-        return true;
+        if (target.nullable || target.is_none_marker) return false;
+        // A `T | None` is no `T` of the body it is in; a parameter a call is still to bind may be nullable itself.
+        return !target.is_type_param ||
+               (value_type->is_type_param && resolver_.active_type_params().count(target.id.name) != 0 &&
+                value_type->id.name == target.id.name);
     }
     // True iff `n`'s value can't be None here: its type isn't nullable, or it is a name or
     // attribute chain narrowed non-null (`if x is not None:`, `if not x: return`), whose reads
@@ -7993,6 +7998,13 @@ private:
                 if (!slot.has_value()) slot = target_node.children[i].type;
             }
             if (!slot.has_value()) {
+                const ResolvedFunction* fn = child.type.has_value() ? nullptr : referenced_function(child.ast);
+                if (fn != nullptr && !function_value_type(*fn).has_value()) {
+                    diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                              "'" + fn->name + "' is generic, overloaded or a generator function, so '" +
+                                                  get_id(elt) + "' gets no type from it: annotate it with a 'Callable[...]' first",
+                                              child.span);
+                }
                 settle_none_slots(child);
                 report_callable_branch_mismatch(child);
                 check_open_display(child);
@@ -11474,6 +11486,11 @@ private:
             elem_type = element_type_of_iterable(iter_node.type);
             check_iterable_source(iter_node, elem_type);
             check_untyped_lambda_inference(iter_node, std::nullopt);
+            // `for z in ([] for _ in xs)`: nothing gives the `[]` a type.
+            const bool comprehension = iter_node.kind == TypedNodeKind::ListComp && !iter_node.children.empty();
+            if (comprehension && target != nullptr && !lookup_local(get_id(*target)).has_value()) {
+                check_open_display(iter_node.children.back());
+            }
             annotate_dunder_iteration(iter_node);
             if (std::optional<ResolvedType> display_elem = tuple_display_element_type(iter_node)) {
                 settle_iterated_items(iter_node, *display_elem);
@@ -18983,6 +19000,25 @@ private:
                 if (target.has_value() && (builds_container(a0) || a0.kind == TypedNodeKind::TupleExpr)) {
                     retarget_value_to_target(a0, *target);
                 }
+                // A new value the target's slot takes as it is: nothing to look for inside an object.
+                const std::string& cast_kind = pos_ast[1]->kind();
+                const bool generic_function = !a0.type.has_value() && referenced_function(pos_ast[1]) != nullptr;
+                if (target.has_value() && !target->is_type_param &&
+                    (cast_kind == "Tuple" || cast_kind == "GeneratorExp" || cast_kind == "IfExp" || cast_kind == "Lambda" ||
+                     generic_function) &&
+                    !(a0.type.has_value() && (a0.type->nullable || is_plain_object(*a0.type)))) {
+                    const size_t mark = diagnostics_.size();
+                    TypedNode placed = is_callable_type(*target) ? type_callable_slot_arg(*pos_ast[1], *target) : type_expr(*pos_ast[1]);
+                    maybe_mark_box(placed, *target);
+                    retarget_value_to_target(placed, *target);
+                    if (diagnostics_.size() == mark) {
+                        placed.annotations.slot = target;
+                        node.annotations.cast_fills_slot = true;
+                        node.children.push_back(std::move(placed));
+                        return target;
+                    }
+                    diagnostics_.erase(diagnostics_.begin() + static_cast<std::ptrdiff_t>(mark), diagnostics_.end());
+                }
                 if (target.has_value() && !target->nullable && !target->is_type_param && a0.type.has_value() &&
                     a0.type->is_none_marker) {
                     diagnostics_.emplace_back(Severity::Error, Stage::Check,
@@ -19383,6 +19419,7 @@ private:
                     if (result.has_value() && default_node.type.has_value() && !default_node.type->is_none_marker) {
                         maybe_mark_box(default_node, *result);
                         retarget_value_to_target(default_node, *result);
+                        mark_upcast_into_nullable(default_node, *result);
                     }
                     node.children.push_back(std::move(default_node));
                     return result;
