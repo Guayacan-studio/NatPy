@@ -11,7 +11,7 @@ Layout of what is written (all in namespace NatPy::rt::unicode_data):
 
 * property tables -- sorted, non-overlapping inclusive ranges `{first, last}` of the code
   points for which the predicate holds: alpha, decimal, digit, numeric, space, lower, upper,
-  title (category Lt), printable, case_ignorable (the one CPython does not expose; recovered
+  title (category Lt), printable, the exceptions between a letter and an identifier character, case_ignorable (the one CPython does not expose; recovered
   from the behavior of `str.lower`'s final-sigma rule).
 * simple case mappings -- runs `{first, last, delta, stride}`: every code point
   `first, first+stride, ...` up to `last` maps to itself plus `delta`.
@@ -164,6 +164,10 @@ def main():
         ("kTitle", lambda cp: unicodedata.category(chr(cp)) == "Lt"),
         ("kPrintable", lambda cp: chr(cp).isprintable()),
         ("kCaseIgnorable", case_ignorable),
+        # What `str.isidentifier` takes beyond the letters, and the letters it refuses.
+        ("kIdStartExtra", lambda cp: chr(cp).isidentifier() and not chr(cp).isalpha()),
+        ("kIdContinueExtra", lambda cp: ("a" + chr(cp)).isidentifier() and not chr(cp).isidentifier()),
+        ("kAlphaNotIdStart", lambda cp: chr(cp).isalpha() and not chr(cp).isidentifier()),
     ]
     for name, pred in properties:
         emit_ranges(out, name, property_runs(pred))

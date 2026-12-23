@@ -203,10 +203,6 @@ enum is a flat, base-less value struct, so there is no base to derive from.
 `IntEnum`/`StrEnum` need no bound: they erase to `int`/`str`, so a bare one is
 already an ordinary primitive slot.
 
-`builtins.min`/`max` carry exactly this bound (`_SupportsLessThan`), which is
-why `min([1, 2, 3])`, `min(["a", "b"])` and `min([Money(1), Money(2)])` all
-type-check while `min([Plain(1)])` does not.
-
 Two things stay unchecked, deliberately:
 
 - A type parameter belonging to a *callee* rather than to this body — the

@@ -987,6 +987,8 @@ struct TypedAnnotations {
     // has no CallBindingPlan to consult -- see its own comment) checks
     // instead, argument by argument.
     bool is_spread_arg = false;
+    // What it yields: every item of the sequence, the first item's type for a fixed tuple.
+    std::optional<natpy::sema::ResolvedType> spread_item;
 
     std::optional<StrFormatPlan> str_format;
     // `str % args` printf-style formatting (strings.md §8), set on the BinOp/AugAssign.
@@ -1005,6 +1007,13 @@ struct TypedAnnotations {
     // whose own `ast`, and every descendant's, points into this subtree --
     // so the AST outlives S5 and stays valid for the whole of S6 emission.
     std::shared_ptr<const natpy::frontend::AstNode> intrinsic_adapter_ast;
+    // A call's positional arguments, when a `*t` of a fixed tuple among them stands for its items (checker.cpp,
+    // expand_tuple_spreads); read through positional_args.
+    struct ExpandedArgs {
+        std::vector<const natpy::frontend::AstNode*> args;
+        std::vector<std::shared_ptr<const natpy::frontend::AstNode>> owned;
+    };
+    std::shared_ptr<const ExpandedArgs> expanded_args;
     // `raise Cls` / `raise X from Cls` with a bare exception class (exceptions.md §5): owns the synthetic
     // zero-argument `Cls()` call the class is instantiated through; the node's own `ast` points into it.
     std::shared_ptr<const natpy::frontend::AstNode> raised_class_call_ast;
@@ -1048,6 +1057,18 @@ struct TypedNode {
     const natpy::frontend::AstNode* ast = nullptr;
     std::vector<TypedNode> children;
 };
+
+// The positional arguments `call` binds, in source order: those of its AST, with every `*t` of a fixed tuple replaced
+// by the tuple's items.
+inline std::vector<const natpy::frontend::AstNode*> positional_args(const TypedNode& call) {
+    if (call.annotations.expanded_args != nullptr) return call.annotations.expanded_args->args;
+    std::vector<const natpy::frontend::AstNode*> out;
+    if (call.ast == nullptr) return out;
+    for (const natpy::frontend::AstValue& a : call.ast->list("args")) {
+        if (a.is_node()) out.push_back(&a.as_node());
+    }
+    return out;
+}
 
 // One function or method body, typed. Keyed in TypedModule below by a
 // qualified name ("free_fn" or "ClassName.method") so free functions and

@@ -389,6 +389,18 @@ struct NatpyTupleVisitor {
     virtual void natpy_tuple_size(size_t n) = 0;
     virtual void natpy_tuple_item(const NullableRef<object>& item) = 0;
 };
+enum class NatpyItems : unsigned char { None, Sequence, Mapping };
+// Receives a builtin container's items (natpy_put_item), a number or a tuple as it is: boxing it here would compile a
+// box of every element type wherever a container of it is.
+struct NatpyItemSink {
+    virtual ~NatpyItemSink() = default;
+    virtual void natpy_put(int64_t v) = 0;
+    virtual void natpy_put(double v) = 0;
+    virtual void natpy_put(bool v) = 0;
+    virtual void natpy_put(const NullableRef<object>& v) = 0;
+    // `feed(sink, tuple)` puts the items of a fixed tuple into `sink`.
+    virtual void natpy_put_tuple(void (*feed)(NatpyItemSink& sink, const void* tuple), const void* tuple) = 0;
+};
 
 class object {
 private:
@@ -488,6 +500,9 @@ public:
     std::string natpy_dynamic_str_utf8();
     std::string natpy_dynamic_format_utf8(std::string_view spec);
     bool natpy_dynamic_eq(object* other);
+    bool natpy_dynamic_truthy();
+    // Puts the items of a builtin list, tuple or dict (a key, then its value) into `sink`, and says which it is.
+    NatpyItems natpy_dynamic_items(NatpyItemSink& sink);
     size_t natpy_dynamic_hash();
     // `isinstance(x, tuple)` at runtime: a boxed fixed tuple or a `tuple[T, ...]`.
     virtual bool natpy_is_tuple() const { return false; }
@@ -557,6 +572,10 @@ bool natpy_boxed_eq(const T& v, object* other);
 template <typename T>
 size_t natpy_boxed_hash(const T& v);
 template <typename T>
+bool natpy_boxed_truthy(const T& v);
+template <typename... Ts>
+void natpy_put_tuple_items(NatpyItemSink& sink, const std::tuple<Ts...>& v);
+template <typename T>
 bool natpy_boxed_percent_tuple(const T& v, std::vector<NatpyPercentArg>& out);
 
 // Defined in object.h: one element converted to a slot type (boxing into `object`).
@@ -567,6 +586,7 @@ T natpy_convert_elem(Arg&& v);
 NATPY_RT_API Ref<type> natpy_int_class();
 NATPY_RT_API Ref<type> natpy_float_class();
 NATPY_RT_API Ref<type> natpy_bool_class();
+NATPY_RT_API Ref<type> natpy_tuple_class();
 
 // Reference-type wrapper around any value type T. Inherits `object`, so a
 // Ref<Boxed<T>> is assignable to Ref<object>.
@@ -600,6 +620,8 @@ public:
             return natpy_int_class();
         } else if constexpr (std::is_same_v<T, double>) {
             return natpy_float_class();
+        } else if constexpr (natpy_is_std_tuple_v<T>) {
+            return natpy_tuple_class();
         } else {
             return object::s__class__();
         }
@@ -615,6 +637,13 @@ public:
         return natpy_boxed_percent_tuple(value, out);
     }
     bool natpy_own_eq(object* other) { return natpy_boxed_eq(value, other); }
+    bool natpy_own_truthy() { return natpy_boxed_truthy(value); }
+    NatpyItems natpy_own_items(NatpyItemSink& sink)
+        requires natpy_is_std_tuple_v<T>
+    {
+        natpy_put_tuple_items(sink, value);
+        return NatpyItems::Sequence;
+    }
     bool natpy_is_tuple() const override { return natpy_is_std_tuple_v<T>; }
     bool natpy_tuple_visit(NatpyTupleVisitor& v) override {
         if constexpr (natpy_is_std_tuple_v<T>) {

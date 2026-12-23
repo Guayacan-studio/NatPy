@@ -40,6 +40,8 @@ namespace NatPy {
 namespace rt {
 
 class type;
+struct NatpyItemSink;
+enum class NatpyItems : unsigned char;
 
 inline constexpr size_t kNatpyDisplaySize = 8;
 
@@ -65,6 +67,8 @@ struct NatpyDynOps {
     std::string (*format)(void* self, std::string_view spec);
     bool (*eq)(void* self, object* other);
     size_t (*hash)(void* self);
+    bool (*truthy)(void* self);  // null: every instance is true
+    NatpyItems (*items)(void* self, NatpyItemSink& sink);  // null: no builtin container
 };
 
 struct alignas(64) TypeInfo {
@@ -402,13 +406,40 @@ struct dyn_entries {
         if constexpr (own) return d(self)->natpy_own_hash();
         else return natpy_dynamic_hash_of(d(self));
     }
+    static bool truthy(void* self) {
+        if constexpr (own) return d(self)->natpy_own_truthy();
+        else if constexpr (requires(D& x) { x.__bool__(); }) return d(self)->__bool__();
+        else return d(self)->__len__() != 0;
+    }
+    static constexpr bool has_truthy = own || requires(D& x) { x.__bool__(); } || requires(D& x) { x.__len__(); };
+    static NatpyItems items(void* self, NatpyItemSink& sink) {
+        if constexpr (own) return d(self)->natpy_own_items(sink);
+        else return d(self)->natpy_put_items(sink);
+    }
+    static constexpr bool has_items = [] {
+        if constexpr (own) return requires(D& x, NatpyItemSink& sink) { x.natpy_own_items(sink); };
+        else return requires(D& x, NatpyItemSink& sink) { x.natpy_put_items(sink); };
+    }();
 };
+
+// An entry most classes lack: null, and never compiled, without it.
+template <class D>
+consteval auto truthy_of() -> decltype(NatpyDynOps::truthy) {
+    if constexpr (dyn_entries<D>::has_truthy) return &dyn_entries<D>::truthy;
+    else return nullptr;
+}
+template <class D>
+consteval auto items_of() -> decltype(NatpyDynOps::items) {
+    if constexpr (dyn_entries<D>::has_items) return &dyn_entries<D>::items;
+    else return nullptr;
+}
 
 // `D`'s own table: a function-local static, for MSVC's sake (natpy_type_storage_of).
 template <class D>
 const NatpyDynOps* dyn_ops_table() noexcept {
     static constexpr NatpyDynOps ops{&dyn_entries<D>::cls, &dyn_entries<D>::repr, &dyn_entries<D>::str,
-                                     &dyn_entries<D>::format, &dyn_entries<D>::eq, &dyn_entries<D>::hash};
+                                     &dyn_entries<D>::format, &dyn_entries<D>::eq, &dyn_entries<D>::hash,
+                                     truthy_of<D>(), items_of<D>()};
     return &ops;
 }
 
@@ -729,6 +760,16 @@ inline bool object::natpy_dynamic_eq(object* other) {
     NatpyDynTarget t;
     __natpy_ti__(NATPY_TI_OP_NONE, &t);
     return t.ops->eq(t.self, other);
+}
+inline bool object::natpy_dynamic_truthy() {
+    NatpyDynTarget t;
+    __natpy_ti__(NATPY_TI_OP_NONE, &t);
+    return t.ops->truthy == nullptr || t.ops->truthy(t.self);
+}
+inline NatpyItems object::natpy_dynamic_items(NatpyItemSink& sink) {
+    NatpyDynTarget t;
+    __natpy_ti__(NATPY_TI_OP_NONE, &t);
+    return t.ops->items != nullptr ? t.ops->items(t.self, sink) : NatpyItems::None;
 }
 inline size_t object::natpy_dynamic_hash() {
     NatpyDynTarget t;

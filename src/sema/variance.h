@@ -141,6 +141,10 @@ const ClassInterface* lookup_class_or_builtin(const ClassLookup& lookup, const T
 // keyed by name.
 using VarianceWorkingLookup = std::function<const std::vector<VarianceLattice>*(const TypeId&)>;
 
+// The `int`/`str` a member of an IntEnum/StrEnum is, and is stored as (value-vs-reference.md §7); nullopt for any
+// other type.
+std::optional<TypeId> erased_enum_value(const ClassLookup& lookup, const TypeId& id);
+
 // Finds `derived`'s own instantiation of the class named (base_module,
 // base_name) by walking its base chain, substituting each hop's own formal
 // type parameters with the previous hop's concrete arguments -- the same

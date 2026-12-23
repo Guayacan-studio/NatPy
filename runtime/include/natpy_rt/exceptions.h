@@ -461,7 +461,7 @@ T natpy_cast_object(const S& src) {
         return src;
     } else if constexpr (is_optional_of<T, S>::value) {
         return T(src);
-    } else if constexpr (std::is_same_v<S, std::nullptr_t> || std::is_same_v<S, natpy_none_t>) {
+    } else if constexpr (natpy_is_none_value_v<S>) {
         return T(natpy_none);  // the checker accepts a None source for a `T | None` target only
     } else if constexpr (is_std_optional<S>::value) {
         if (src.has_value()) return natpy_cast_object<T>(*src);

@@ -469,8 +469,8 @@ std::vector<const TypedNode*> EvaluationOrder::slots(const TypedNode& node) cons
             place(recv);  // `module.f(...)` / `Class.f(...)` has no receiver child at all
         }
     }
-    for (const AstValue& av : node.ast->list("args")) {
-        if (!av.is_node() || !place(&av.as_node())) return {};
+    for (const AstNode* a : positional_args(node)) {
+        if (!place(a)) return {};
     }
     for (const AstValue& kv : node.ast->list("keywords")) {
         if (!kv.is_node() || !place(kv.as_node().child("value"))) return {};

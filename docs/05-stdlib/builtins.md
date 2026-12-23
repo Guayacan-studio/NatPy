@@ -180,7 +180,7 @@ Behavioral notes:
   (`key=lambda e: e.y`). A `@value_type` with no `__lt__` (its own or
   `@dataclass(order=True)`'s) in the compared position — directly, or inside a
   tuple or `T | None` — is CPython's `TypeError` at the first comparison and a
-  compile-time error here, as `min`/`max`'s `_SupportsLessThan` bound makes it
+  compile-time error here
   (reference classes keep the address-ordering fallback, operators-dunders.md
   §8). A key that is `None` only at run time cannot be seen statically: the
   sort then raises CPython's `TypeError` itself, and only once it holds two
@@ -205,18 +205,15 @@ Behavioral notes:
 - **`iter(x)`** is a one-line `return x.__iter__()` forward — the single-
   argument form only; CPython's two-argument `iter(callable, sentinel)`
   form is unimplemented.
-- **`min`/`max` bound both of their type parameters to `_SupportsLessThan`**,
-  the `Protocol` declared in `builtins.py` ("has a `__lt__`" —
-  [generics.md §3](../01-type-system/generics.md)). `int`, `float`, `str` and
-  any class or `@value_type` with its own `__lt__` satisfy it structurally;
-  anything else is rejected at the call site naming the missing member rather
-  than failing inside a C++ template. **Deviation from CPython**: the bound is
-  on `T` itself, not only on the key type, so `min(objs, key=...)` where the
-  elements are *not* orderable is rejected even though CPython allows it —
-  NatPy cannot state "T needs `__lt__` only when `key` is absent": that
-  takes per-overload type-parameter bounds, and a generic function cannot
-  be `@overload`-declared ([functions-and-calls.md
-  §11](../03-semantics/functions-and-calls.md)).
+- **`min`/`max` need a `<` from what they compare** — the elements, or with a
+  key only the key's results, so `min(objs, key=...)` takes elements with no
+  ordering of their own. The checker judges it at the call
+  (`check_sort_orderable_at_call`), stricter than for a sort: a reference class
+  with no `__lt__` is rejected instead of ordered by address. Tuples and lists
+  order by their elements, an `IntEnum`/`StrEnum` member as its `int`/`str`.
+  `default=None` is a compile-time error: the result type is the element's.
+- **None has no order.** `sorted`, `min`, `max` and a tuple or list `<` that
+  reach a None raise CPython's `TypeError`.
 - **`min`/`max` over a mix of `int` and `float` return a `float` -- a design decision.** With two or more
   arguments the operands are widened as `+` would widen them (an `int` next to a `float` becomes a `float`) and
   compared in that type, so `max(1, 0.5)` is `1.0`, where CPython returns the `int` `1` itself (and

@@ -2874,8 +2874,7 @@ void emit_erased_enum_helpers(std::ostringstream& out, const ClassInterface& ci,
             out << "    if (v == " << member_literal(em) << ") return NatPy::rt::natpy_make_ref<" << str_cls << ">("
                 << render_static_str_literal(text) << ");\n";
         }
-        out << "    NatPy::rt::natpy_throw_value_error(\"not a valid " << ci.name
-            << "\");\n";
+        out << "    NatPy::rt::natpy_throw_not_a_member(v, \"" << ci.name << "\");\n";
         out << "}\n";
     }
 
@@ -2886,8 +2885,7 @@ void emit_erased_enum_helpers(std::ostringstream& out, const ClassInterface& ci,
     for (const ResolvedEnumMember& em : ci.enum_members) {
         out << "    if (v == " << member_literal(em) << ") return v;\n";
     }
-    out << "    NatPy::rt::natpy_throw_value_error(\"not a valid " << ci.name
-        << "\");\n";
+    out << "    NatPy::rt::natpy_throw_not_a_member(v, \"" << ci.name << "\");\n";
     out << "}\n";
 
     // Class-level views: `list(MyInt)`/`sorted`/`reversed` and `__members__`.
@@ -2987,8 +2985,7 @@ void emit_enum_struct(std::ostringstream& out, const ClassInterface& ci, const A
             out << "            _value = Value::" << cpp_safe_identifier(em.name) << ";\n";
         }
         out << "        } else {\n";
-        out << "            NatPy::rt::natpy_throw_value_error(\"invalid " << ci.name
-            << " value\");\n";
+        out << "            NatPy::rt::natpy_throw_not_a_member(value, \"" << ci.name << "\");\n";
         out << "        }\n";
         out << "    }\n";
     }
@@ -3008,7 +3005,7 @@ void emit_enum_struct(std::ostringstream& out, const ClassInterface& ci, const A
         }
         out << "            default: break;\n";
         out << "        }\n";
-        out << "        NatPy::rt::natpy_throw_value_error(\"invalid " << ci.name << " value\");\n";
+        out << "        NatPy::rt::natpy_throw_not_a_member(value, \"" << ci.name << "\");\n";
         out << "    }\n";
     }
 
@@ -4301,6 +4298,9 @@ void emit_variance_view(std::ostringstream& out, const ClassInterface& ci, const
     out << "    bool natpy_own_eq(NatPy::rt::object* other) { return __inner->natpy_dynamic_eq(other "
            "!= nullptr ? other->__natpy_view_target__() : other); }\n";
     out << "    size_t natpy_own_hash() { return __inner->natpy_dynamic_hash(); }\n";
+    out << "    bool natpy_own_truthy() { return __inner->natpy_dynamic_truthy(); }\n";
+    out << "    NatPy::rt::NatpyItems natpy_own_items(NatPy::rt::NatpyItemSink& sink) { return "
+           "__inner->natpy_dynamic_items(sink); }\n";
     out << "};\n\n";
 
     // `natpy_variance_traits<G<F...>>::wrap<T...>` (runtime/include/natpy_rt/detail/variance.h's

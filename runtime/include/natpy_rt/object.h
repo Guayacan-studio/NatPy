@@ -147,6 +147,7 @@ inline bool natpy_issubclass(const type* a, const type* b) noexcept {
 NATPY_RT_API NatPy::rt::Ref<type> natpy_int_class();
 NATPY_RT_API NatPy::rt::Ref<type> natpy_float_class();
 NATPY_RT_API NatPy::rt::Ref<type> natpy_bool_class();
+NATPY_RT_API NatPy::rt::Ref<type> natpy_tuple_class();  // a fixed tuple's
 NATPY_RT_API NatPy::rt::Ref<type> natpy_none_class();
 
 // A `def f[T](t: type[T])` takes its `t` as `Ref<D>` with `D` the class's nested descriptor `C::type_npy7`; this
@@ -512,6 +513,30 @@ T natpy_convert_elem(Arg&& v) {
     }
 }
 
+// One item of a builtin container, into `sink` (NatpyItemSink).
+template <typename T>
+void natpy_put_item(NatpyItemSink& sink, const T& v) {
+    if constexpr (std::is_same_v<T, bool>) {
+        sink.natpy_put(v);
+    } else if constexpr (std::is_floating_point_v<T>) {
+        sink.natpy_put(static_cast<double>(v));
+    } else if constexpr (std::is_integral_v<T>) {
+        sink.natpy_put(static_cast<int64_t>(v));
+    } else if constexpr (natpy_is_std_tuple_v<T>) {
+        sink.natpy_put_tuple(
+            [](NatpyItemSink& to, const void* tuple) { natpy_put_tuple_items(to, *static_cast<const T*>(tuple)); }, &v);
+    } else if constexpr (is_std_optional<T>::value) {
+        if (v.has_value()) natpy_put_item(sink, *v);
+        else sink.natpy_put(NullableRef<object>());
+    } else {
+        sink.natpy_put(NullableRef<object>(natpy_to_object(v)));
+    }
+}
+template <typename... Ts>
+void natpy_put_tuple_items(NatpyItemSink& sink, const std::tuple<Ts...>& v) {
+    std::apply([&](const auto&... item) { (natpy_put_item(sink, item), ...); }, v);
+}
+
 // A `None` literal bound to a still-generic `T` slot: converts to whichever
 // nullable storage `T` turns out to be (`std::optional<U>` or `NullableRef<U>`).
 struct natpy_none_t {
@@ -521,6 +546,11 @@ struct natpy_none_t {
     operator NullableRef<U>() const { return NullableRef<U>(); }
 };
 inline constexpr natpy_none_t natpy_none{};
+
+// A type whose every value is None: the literal's two spellings and `builtins._NoneType`, None as a type argument's value.
+template <typename T>
+inline constexpr bool natpy_is_none_value_v =
+    std::is_same_v<T, std::nullptr_t> || std::is_same_v<T, natpy_none_t> || requires { typename T::natpy_none_value; };
 
 // A present value for whatever `std::optional` the slot turns out to be (a nullable `Callable` parameter whose
 // type names a receiver's type parameter): converts to `std::optional<U>` holding `U(value)`.

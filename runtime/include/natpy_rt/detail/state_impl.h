@@ -58,6 +58,10 @@ NatPy::rt::Ref<type> natpy_bool_class() {
     return *s;
 }
 
+NatPy::rt::Ref<type> natpy_tuple_class() {
+    static auto* const s = new NatPy::rt::Ref<type>(natpy_make_ref<type>("tuple", "builtins"));
+    return *s;
+}
 NatPy::rt::Ref<type> natpy_none_class() {
     static auto* const s = new NatPy::rt::Ref<type>(natpy_make_ref<type>("NoneType", "builtins"));
     return *s;

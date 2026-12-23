@@ -46,8 +46,8 @@ value-type model, or by scope):
    (``datetime.max()``), not class attributes -- a ``@value_type`` cannot
    carry an instance of itself as a class-level constant.
 5. **``timedelta`` spans a signed 64-bit microsecond count**
-   (~+/-292471 years), *wider* than CPython in years but narrower in the raw
-   microsecond count CPython's own ``+/-999999999`` day span would need.
+   (~+/-106 million days, 292471 years), narrower than CPython's
+   ``+/-999999999`` days; past it every operation raises ``OverflowError``.
    ``timedelta.__init__`` accumulates its float components in ``float`` and
    rounds once to microseconds, so an extreme mix of huge float components can
    differ by 1 us from CPython's exact per-component integer carry.
@@ -63,11 +63,12 @@ value-type model, or by scope):
    ``int|float * td``, ``date - date|timedelta``, ``datetime -
    datetime|timedelta`` and ``timedelta + date|datetime``.
 7. **``strftime`` delegates to ``time.strftime``** over ``timetuple()`` --
-   the ``time`` module's supported directive set only.
+   the ``time`` module's supported directive set, plus ``%f``;
+   ``f"{d:%Y}"`` formats through it.
 8. **``fromisoformat`` accepts the canonical fixed-width forms only**:
-   ``YYYY-MM-DD`` optionally followed by ``T`` or a space and
-   ``HH:MM[:SS[.fff|.ffffff]]``. No timezone offset, no week-date, none of
-   CPython 3.11+'s relaxed spellings.
+   ``YYYY-MM-DD`` (or ``YYYYMMDD`` alone) optionally followed by any
+   separator and ``HH[:MM[:SS[.ffffff]]]``. No timezone offset, no
+   week-date, no other of CPython 3.11+'s relaxed spellings.
 9. The single storage field (``timedelta.us`` / ``date.ordinal`` /
    ``datetime.us``) is Python-visible; CPython exposes no such attribute.
    Reading it is harmless; there is nothing to write (frozen).
@@ -169,27 +170,85 @@ def _ord2ymd(n: int) -> tuple[int, int, int]:
 
 def _check_date_fields(year: int, month: int, day: int) -> None:
     if year < MINYEAR or year > MAXYEAR:
-        raise ValueError("year is out of range")
+        raise ValueError(f"year must be in 1..9999, not {year}")
     if month < 1 or month > 12:
-        raise ValueError("month must be in 1..12")
+        raise ValueError(f"month must be in 1..12, not {month}")
     dim: int = _days_in_month(year, month)
     if day < 1 or day > dim:
-        raise ValueError("day is out of range for month")
+        raise ValueError(f"day {day} must be in range 1..{dim} for month {month} in year {year}")
 
 
 def _check_time_fields(hour: int, minute: int, second: int, microsecond: int) -> None:
     if hour < 0 or hour > 23:
-        raise ValueError("hour must be in 0..23")
+        raise ValueError(f"hour must be in 0..23, not {hour}")
     if minute < 0 or minute > 59:
-        raise ValueError("minute must be in 0..59")
+        raise ValueError(f"minute must be in 0..59, not {minute}")
     if second < 0 or second > 59:
-        raise ValueError("second must be in 0..59")
+        raise ValueError(f"second must be in 0..59, not {second}")
     if microsecond < 0 or microsecond > 999_999:
-        raise ValueError("microsecond must be in 0..999999")
+        raise ValueError(f"microsecond must be in 0..999999, not {microsecond}")
 
 
 def _pad(n: int, width: int) -> str:
     return str(n).zfill(width)
+
+
+def _checked_us(us: float) -> int:
+    """A ``timedelta``'s microsecond count, when a 64-bit one holds it."""
+    if abs(us) >= 9.2233720368547e18:
+        days: float = us / _US_PER_DAY
+        if abs(days) >= 2147483648.0:
+            raise OverflowError("Python int too large to convert to C int")
+        raise OverflowError(f"days={int(days)}; must have magnitude <= 999999999")
+    return round(us)
+
+
+def _checked_ordinal(ordinal: int) -> int:
+    if ordinal < 1 or ordinal > _MAXORDINAL:
+        raise OverflowError("date value out of range")
+    return ordinal
+
+
+def _checked_instant(us: int) -> int:
+    if us < 0 or us >= _MAXORDINAL * _US_PER_DAY:
+        raise OverflowError("date value out of range")
+    return us
+
+
+def _expand_format(fmt: str, us: int) -> str:
+    """``strftime``'s directives that ``time.strftime`` lacks: ``%f``, and the empty ``%z``/``%Z`` of a naive value."""
+    out: list[str] = []
+    n: int = len(fmt)
+    i: int = 0
+    while i < n:
+        c: str = fmt[i]
+        if c != "%" or i + 1 == n:
+            out.append(c)
+            i += 1
+            continue
+        code: str = fmt[i + 1]
+        i += 2
+        if code == "f":
+            out.append(_pad(us, 6))
+        elif code != "z" and code != "Z":
+            out.append(c + code)
+    return "".join(out)
+
+
+def _iso_number(s: str, text: str) -> int:
+    """The digits ``text`` of the ISO string ``s``."""
+    if not (text.isascii() and text.isdigit()):
+        raise ValueError(f"Invalid isoformat string: {s!r}")
+    return int(text)
+
+
+def _iso_date(s: str, text: str) -> tuple[int, int, int]:
+    """The date ``text`` of the ISO string ``s``: ``YYYY-MM-DD`` or ``YYYYMMDD``."""
+    if len(text) == 8:
+        return _iso_number(s, text[0:4]), _iso_number(s, text[4:6]), _iso_number(s, text[6:8])
+    if len(text) != 10 or text[4] != "-" or text[7] != "-":
+        raise ValueError(f"Invalid isoformat string: {s!r}")
+    return _iso_number(s, text[0:4]), _iso_number(s, text[5:7]), _iso_number(s, text[8:10])
 
 
 # --- timedelta ----------------------------------------------------------
@@ -224,7 +283,7 @@ class timedelta:
         total = total + seconds * 1e6
         total = total + milliseconds * 1_000.0
         total = total + microseconds
-        self.us = round(total)
+        self.us = _checked_us(total)
 
     @classmethod
     def min(cls) -> timedelta:
@@ -261,9 +320,11 @@ class timedelta:
         return self.us
 
     def __add__(self, other: timedelta) -> timedelta:
+        _checked_us(float(self.us) + float(other.us))
         return _td(self.us + other.us)
 
     def __sub__(self, other: timedelta) -> timedelta:
+        _checked_us(float(self.us) - float(other.us))
         return _td(self.us - other.us)
 
     def __neg__(self) -> timedelta:
@@ -281,8 +342,9 @@ class timedelta:
     def __mul__(self, other: float) -> timedelta: ...
     def __mul__(self, other: int | float) -> timedelta:
         if isinstance(other, int):
+            _checked_us(float(self.us) * float(other))
             return _td(self.us * other)
-        return _td(round(self.us * other))
+        return _td(_checked_us(self.us * other))
 
     @overload
     def __rmul__(self, other: int) -> timedelta: ...
@@ -302,7 +364,7 @@ class timedelta:
             return self.us / other.us
         if isinstance(other, int):
             return _td(_divide_and_round(self.us, other))
-        return _td(round(self.us / other))
+        return _td(_checked_us(self.us / other))
 
     @overload
     def __floordiv__(self, other: timedelta) -> int: ...
@@ -356,6 +418,16 @@ class timedelta:
             out = out + "." + _pad(micro, 6)
         return out
 
+    def __repr__(self) -> str:
+        parts: list[str] = []
+        if self.days != 0:
+            parts.append(f"days={self.days}")
+        if self.seconds != 0:
+            parts.append(f"seconds={self.seconds}")
+        if self.microseconds != 0:
+            parts.append(f"microseconds={self.microseconds}")
+        return "datetime.timedelta(" + (", ".join(parts) if parts else "0") + ")"
+
 
 @__noexcept__
 def _td(us: int) -> timedelta:
@@ -394,8 +466,13 @@ class date:
     @classmethod
     def fromordinal(cls, n: int) -> date:
         if n < 1 or n > _MAXORDINAL:
-            raise ValueError("ordinal is out of range")
+            raise ValueError("ordinal must be >= 1" if n < 1 else "ordinal is out of range")
         return _mk_date(n)
+
+    @classmethod
+    def fromisoformat(cls, s: str) -> date:
+        y, m, d = _iso_date(s, s)
+        return date(y, m, d)
 
     @classmethod
     def fromtimestamp(cls, t: float) -> date:
@@ -449,7 +526,10 @@ class date:
         return _pad(y, 4) + "-" + _pad(m, 2) + "-" + _pad(d, 2)
 
     def strftime(self, fmt: str) -> str:
-        return time.strftime(fmt, self.timetuple())
+        return time.strftime(_expand_format(fmt, 0), self.timetuple())
+
+    def __format__(self, fmt: str) -> str:
+        return self.strftime(fmt) if fmt else self.isoformat()
 
     def ctime(self) -> str:
         return time.asctime(self.timetuple())
@@ -462,7 +542,7 @@ class date:
         return date(ny, nm, nd)
 
     def __add__(self, other: timedelta) -> date:
-        return _mk_date(self.ordinal + other.days)
+        return _mk_date(_checked_ordinal(self.ordinal + other.days))
 
     def __radd__(self, other: timedelta) -> date:
         return self + other
@@ -473,7 +553,7 @@ class date:
     def __sub__(self, other: timedelta) -> date: ...
     def __sub__(self, other: date | timedelta) -> timedelta | date:
         if isinstance(other, timedelta):
-            return _mk_date(self.ordinal - other.days)
+            return _mk_date(_checked_ordinal(self.ordinal - other.days))
         return _td((self.ordinal - other.ordinal) * _US_PER_DAY)
 
     def __eq__(self, other: date) -> bool:
@@ -496,6 +576,10 @@ class date:
 
     def __str__(self) -> str:
         return self.isoformat()
+
+    def __repr__(self) -> str:
+        y, m, d = _ord2ymd(self.ordinal)
+        return f"datetime.date({y}, {m}, {d})"
 
 
 @__noexcept__
@@ -599,32 +683,27 @@ class datetime:
     @classmethod
     def fromordinal(cls, n: int) -> datetime:
         if n < 1 or n > _MAXORDINAL:
-            raise ValueError("ordinal is out of range")
+            raise ValueError("ordinal must be >= 1" if n < 1 else "ordinal is out of range")
         return _dt((n - 1) * _US_PER_DAY)
 
     @classmethod
     def fromisoformat(cls, s: str) -> datetime:
-        if len(s) < 10:
-            raise ValueError("invalid isoformat string")
-        year: int = int(s[0:4])
-        month: int = int(s[5:7])
-        day: int = int(s[8:10])
-        hour: int = 0
-        minute: int = 0
-        second: int = 0
-        microsecond: int = 0
-        if len(s) > 10:
-            rest: str = s[11:]
-            hour = int(rest[0:2])
-            minute = int(rest[3:5])
-            if len(rest) >= 8:
-                second = int(rest[6:8])
-            if len(rest) > 8 and rest[8] == ".":
-                frac: str = rest[9:]
-                while len(frac) < 6:
-                    frac = frac + "0"
-                microsecond = int(frac[0:6])
-        return datetime(year, month, day, hour, minute, second, microsecond)
+        y, m, d = _iso_date(s, s[0:10])
+        rest: str = s[11:]
+        n: int = len(rest)
+        if len(s) <= 10:
+            return datetime(y, m, d)
+        # HH[:MM[:SS[.ffffff]]]
+        if n < 2 or (n > 2 and (n < 5 or rest[2] != ":")) or (n > 5 and (n < 8 or rest[5] != ":")):
+            raise ValueError(f"Invalid isoformat string: {s!r}")
+        frac: str = rest[9:]
+        if n > 8 and (rest[8] != "." or not frac):
+            raise ValueError(f"Invalid isoformat string: {s!r}")
+        hour: int = _iso_number(s, rest[0:2])
+        minute: int = _iso_number(s, rest[3:5]) if n > 2 else 0
+        second: int = _iso_number(s, rest[6:8]) if n > 5 else 0
+        microsecond: int = _iso_number(s, frac[0:6].ljust(6, "0")) if frac else 0
+        return datetime(y, m, d, hour, minute, second, microsecond)
 
     @classmethod
     def min(cls) -> datetime:
@@ -713,7 +792,10 @@ class datetime:
         return out
 
     def strftime(self, fmt: str) -> str:
-        return time.strftime(fmt, self.timetuple())
+        return time.strftime(_expand_format(fmt, self.microsecond), self.timetuple())
+
+    def __format__(self, fmt: str) -> str:
+        return self.strftime(fmt) if fmt else self.isoformat(" ")
 
     def ctime(self) -> str:
         return time.asctime(self.timetuple())
@@ -732,7 +814,7 @@ class datetime:
         return datetime(ny, nm, nd, nh, nmi, ns, nus)
 
     def __add__(self, other: timedelta) -> datetime:
-        return _dt(self.us + other.us)
+        return _dt(_checked_instant(self.us + other.us))
 
     def __radd__(self, other: timedelta) -> datetime:
         return self + other
@@ -743,7 +825,7 @@ class datetime:
     def __sub__(self, other: timedelta) -> datetime: ...
     def __sub__(self, other: datetime | timedelta) -> timedelta | datetime:
         if isinstance(other, timedelta):
-            return _dt(self.us - other.us)
+            return _dt(_checked_instant(self.us - other.us))
         return _td(self.us - other.us)
 
     def __eq__(self, other: datetime) -> bool:
@@ -766,6 +848,15 @@ class datetime:
 
     def __str__(self) -> str:
         return self.isoformat(" ")
+
+    def __repr__(self) -> str:
+        y, m, d = _ord2ymd(self._ord())
+        out: str = f"datetime.datetime({y}, {m}, {d}, {self.hour}, {self.minute}"
+        if self.second != 0 or self.microsecond != 0:
+            out += f", {self.second}"
+        if self.microsecond != 0:
+            out += f", {self.microsecond}"
+        return out + ")"
 
 
 @__noexcept__
