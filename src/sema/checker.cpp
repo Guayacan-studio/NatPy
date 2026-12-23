@@ -2713,6 +2713,7 @@ private:
             const bool own_param = want_elem.is_type_param && resolver_.active_type_params().count(want_elem.id.name) != 0;
             if (want_elem.is_type_param && !(own_param && t.is_none_marker && !want_elem.nullable && own_slot_)) continue;
             if (t.is_none_marker && want_elem.id == none_value_type_id()) continue;  // `None` is that value
+            if (is_range_type(t) && !t.nullable && range_conversion_target(want_elem).has_value()) continue;
             if (t.is_none_marker || (t.nullable && !known_non_null(child))) {
                 if (want_elem.nullable && !t.is_none_marker) {
                     if (std::optional<std::string> why = assignability_mismatch(t, want_elem)) {
@@ -2821,6 +2822,15 @@ private:
             if (c.annotations.conversions.has(ConversionKind::Box)) c.annotations.conversions.erase(ConversionKind::Box);
         }
         mark_var_tuple_literal_elements(node, want);
+        // `[1, *[None]]`: the inner display is built as one of these.
+        if (node.kind != TypedNodeKind::DictExpr && want.id.args.size() == 1) {
+            for (TypedNode& c : node.children) {
+                if (c.kind != TypedNodeKind::Unpack || c.children.empty() || c.children[0].kind != TypedNodeKind::ListExpr) continue;
+                ResolvedType list = make_list_reference();
+                list.id.args = want.id.args;
+                retarget_container_literal(c.children[0], list);
+            }
+        }
         // Which of `want`'s type arguments child `i` has to satisfy. A
         // DictExpr's children are ALL the keys followed by ALL the values
         // (type_expr's Dict case), not alternating pairs.
@@ -7265,9 +7275,7 @@ private:
                         maybe_mark_box(yielded, *yield_type_stack_.back());
                         // Same bare-constructor-call/comprehension/ternary retargeting Return
                         // applies right after its own maybe_mark_box call, above.
-                        retarget_bare_constructor_call(yielded, *yield_type_stack_.back());
-                        retarget_comprehension(yielded, *yield_type_stack_.back());
-                        retarget_conditional_branches(yielded, *yield_type_stack_.back());
+                        retarget_value_to_own_slot(yielded, *yield_type_stack_.back());
                     }
                     node.children.push_back(std::move(yielded));
                 } else {
@@ -7698,8 +7706,15 @@ private:
 
     // The declared type of what `target = ...` assigns, before the value is typed; nullopt for a new local. What typing the
     // target reports is left for the assignment itself.
+    // The declared type of the variable an assignment to `name` here stores into, a module's under `global`.
+    std::optional<ResolvedType> assigned_variable(const std::string& name) {
+        if (std::optional<ResolvedType> local = lookup_local(name)) return local;
+        const auto variable = own_.variables.find(name);
+        const bool global = !function_globals_stack_.empty() && function_globals_stack_.back().count(name) != 0;
+        return global && variable != own_.variables.end() ? std::optional<ResolvedType>(variable->second) : std::nullopt;
+    }
     std::optional<ResolvedType> assigned_slot(const AstNode& target) {
-        if (target.kind() == "Name") return lookup_local(get_id(target));
+        if (target.kind() == "Name") return assigned_variable(get_id(target));
         if (target.kind() != "Attribute" && target.kind() != "Subscript") return std::nullopt;
         const size_t mark = diagnostics_.size();
         std::optional<ResolvedType> slot = type_expr(target, /*is_store=*/true).type;
@@ -7742,7 +7757,7 @@ private:
                 check_tuple_target_assign(target, target_node, value, value_node.has_value() ? &*value_node : nullptr);
             } else if (target.kind() == "Name") {
                 std::string tname = get_id(target);
-                std::optional<ResolvedType> existing = lookup_local(tname);
+                std::optional<ResolvedType> existing = assigned_variable(tname);
                 // A generator a closure reads is shared with it, which its raw handle cannot be.
                 // Nor can the handle hold a generator of another kind, or a list keep how far it was read.
                 const bool genexpr = value_node.has_value() && value_node->type.has_value() && value_node->type->is_genexpr &&
@@ -8632,6 +8647,12 @@ private:
 
     void maybe_mark_variance_conversion(TypedNode& value_node, const ResolvedType& target_type) {
         if (!value_node.type.has_value()) return;
+        if (is_range_type(*value_node.type) && !value_node.type->nullable) {
+            if (std::optional<ResolvedType> view = range_conversion_target(target_type)) {
+                value_node.annotations.conversions.set(ConversionKind::Tuple, *view);
+                return;
+            }
+        }
         // A fresh `[...]`/`{...}` literal, or a `[... for ...]`/`{... for ...}` comprehension, is
         // always retargeted directly to the target's own element type instead
         // (retarget_container_literal / retarget_comprehension, called
@@ -9150,7 +9171,8 @@ private:
             return result;
         }
         // An empty `[]`/`{}` fallback has no element evidence of its own: it is retargeted to the merged type afterwards.
-        auto is_empty_literal = [](const TypedNode& c) {
+        auto is_empty_literal = [&](const TypedNode& c) {
+            if (c.kind == TypedNodeKind::Call && c.type.has_value() && awaits_type_args(c.type->id)) return true;  // `set()`
             return c.children.empty() && (c.kind == TypedNodeKind::ListExpr || c.kind == TypedNodeKind::SetExpr ||
                                           c.kind == TypedNodeKind::DictExpr);
         };
@@ -10438,6 +10460,10 @@ private:
             out = join_types(pa.value_or(a), pb.value_or(b));
         } else if (std::optional<NativeNumericJoin> nj = native_numeric_join(a, nullptr, b, nullptr)) {
             out = nj->type;
+        } else if (is_type_value_type(a.id) && is_type_value_type(b.id)) {
+            // `Sq if c else Circ`: the class both derive from.
+            out = a;
+            out.id.args = {nearest_common_class(a.id.args[0], b.id.args[0])};
         } else if (is_class_like_type(a) && is_class_like_type(b)) {
             std::optional<ResolvedType> joined = type_from_id(nearest_common_class(a.id, b.id));
             out = joined.has_value() ? *joined : make_reference("object");
@@ -11820,6 +11846,12 @@ private:
                                              : child.kind == TypedNodeKind::SetExpr   ? "set"
                                              : child.kind == TypedNodeKind::DictExpr  ? "dict"
                                                                                        : nullptr;
+                    if (container == nullptr && child.kind == TypedNodeKind::Call && child.type.has_value() &&
+                        awaits_type_args(child.type->id)) {  // `xs or set()`
+                        ResolvedType want = *child.type;
+                        want.id.args = boolop_value_type->id.args;
+                        retarget_bare_constructor_call(child, want);
+                    }
                     if (container == nullptr) continue;
                     ResolvedType want = *boolop_value_type;
                     want.id.name = container;
@@ -15336,6 +15368,12 @@ private:
                 if (const ResolvedFunction* ref = referenced_function(arg)) {
                     std::map<std::string, TypeId> callable_bindings;
                     collect_callable_bindings(fn.params[i].type.id, *ref, callable_bindings);
+                    const bool plain = ref->type_params.empty() && ref->overloads.empty() && !ref->is_generator;
+                    if (fn.params[i].type.is_type_param && plain) {  // `Box(inc)`
+                        if (std::optional<ResolvedType> callable = function_value_type(*ref)) {
+                            callable_bindings.emplace(fn.params[i].type.id.name, callable->id);
+                        }
+                    }
                     for (const auto& [name, id] : callable_bindings) {
                         record_type_param_binding(name, id, VariancePosition::Invariant, bindings, conflicts);
                     }
@@ -16360,6 +16398,14 @@ private:
         // `Iterable[int]`/`Sequence[int]` slots its `_RangeSequence` view fills.
         if (have.is_generator) return !want.is_generator && !assignability_mismatch(have, want).has_value();
         if (is_range_type(have) && range_conversion_target(want).has_value()) return true;
+        // `v.insert(0, set())`: built as the slot's type; `v.insert(0, Circ)`: a class where one of its bases is wanted.
+        if (arg_node != nullptr && arg_node->kind == TypedNodeKind::Call && awaits_type_args(have.id) &&
+            have.id.name == want.id.name) {
+            return true;
+        }
+        if (is_type_value_type(want.id) && is_type_value_type(have.id)) {
+            return class_derives_from(have.id.args[0], want.id.args[0]);
+        }
         // A fixed tuple structurally satisfies an `Iterable[T]`/`Sequence[T]`-
         // shaped (or any other single-type-argument generic) parameter, the
         // same conversion an ordinary (non-overloaded) argument binding
@@ -18164,7 +18210,8 @@ private:
         const natpy::diagnostics::SourceSpan span = expr.span();
         std::vector<std::pair<std::string, TypedNode>> hoisted;  // bound values evaluated once at the call
         std::vector<TypedNode> local_reads;                      // inlined local names, typed for the analyses
-        auto bound_value = [&](const AstNode& arg, const std::string& hoist_name) -> std::unique_ptr<AstNode> {
+        auto bound_value = [&](const AstNode& arg, const std::string& hoist_name,
+                               const ResolvedType* slot) -> std::unique_ptr<AstNode> {
             const AstNode* inner = &arg;
             if (inner->kind() == "UnaryOp" && inner->child("operand") != nullptr) inner = inner->child("operand");
             // A lambda is made anew by each call, which nobody can tell: it has no effect of its own.
@@ -18175,6 +18222,7 @@ private:
                 return clone_ast_node(arg);
             }
             TypedNode typed = type_call_arg(arg);
+            if (slot != nullptr && builds_container(typed)) retarget_value_to_target(typed, *slot);
             declare_local(hoist_name, typed.type);
             hoisted.emplace_back(hoist_name, std::move(typed));
             return partial_name_node(hoist_name, span);
@@ -18196,7 +18244,7 @@ private:
         }
         std::vector<AstValue> call_args;
         for (size_t i = 0; i < bound_positional; ++i) {
-            call_args.push_back(AstValue(bound_value(*pos_ast[i + 1], "__np_pb" + std::to_string(i))));
+            call_args.push_back(AstValue(bound_value(*pos_ast[i + 1], "__np_pb" + std::to_string(i), &slots[i]->type)));
         }
         std::vector<AstValue> params;
         std::vector<std::optional<ResolvedType>> param_types;
@@ -18213,7 +18261,8 @@ private:
             if (kw_args[i].value == nullptr) continue;
             auto kw = std::make_unique<AstNode>("keyword", kw_args[i].span);
             kw->set_field("arg", AstValue(*kw_args[i].name));
-            kw->set_field("value", AstValue(bound_value(*kw_args[i].value, "__np_pk" + std::to_string(i))));
+            kw->set_field("value", AstValue(bound_value(*kw_args[i].value, "__np_pk" + std::to_string(i),
+                                                     slot_of.count(*kw_args[i].name) != 0 ? &slots[slot_of.at(*kw_args[i].name)]->type : nullptr)));
             keywords.push_back(AstValue(std::move(kw)));
         }
         auto arguments = std::make_unique<AstNode>("arguments", span);
@@ -18512,6 +18561,10 @@ private:
                 TypedNode a0 = type_expr(*pos_ast[1]);
                 a0.annotations.conversions.set(ConversionKind::Unbox);
                 std::optional<ResolvedType> target = resolver_.resolve(pos_ast[0], diagnostics_);
+                // `cast(list[str], [])`: a display is built as the type it is cast to.
+                if (target.has_value() && (builds_container(a0) || a0.kind == TypedNodeKind::TupleExpr)) {
+                    retarget_value_to_target(a0, *target);
+                }
                 if (target.has_value() && !target->nullable && !target->is_type_param && a0.type.has_value() &&
                     a0.type->is_none_marker) {
                     diagnostics_.emplace_back(Severity::Error, Stage::Check,
@@ -18563,6 +18616,7 @@ private:
                 bool name_is_shadowed = pos_ast[1]->kind() == "Name" &&
                                          (lookup_local(get_id(*pos_ast[1])).has_value() ||
                                           own_.variables.count(get_id(*pos_ast[1])) != 0);
+                const bool reads_value = pos_ast[1]->kind() != "Name" && reads_object(*pos_ast[1]);  // `r.kind`, `kinds["v"]`
                 node.children.push_back(type_expr(*pos_ast[0]));
                 const std::optional<ResolvedType> operand_type = node.children[0].type;
                 if (pos_ast[1]->kind() == "Name" && !name_is_shadowed) {
@@ -18603,7 +18657,7 @@ private:
                             pos_ast[1]->span());
                     }
                 }
-                if (!name_is_shadowed) {
+                if (!name_is_shadowed && !reads_value) {
                     note_protocol_isinstance(operand_type, *pos_ast[1]);
                     node.annotations.constant_bool =
                         static_isinstance_outcome(*pos_ast[0], operand_type, *pos_ast[1]);
@@ -18637,7 +18691,8 @@ private:
                 // type-descriptor check instead of re-deriving a (nonsense)
                 // class name from the raw AST.
                 bool literal_class_shape = (pos_ast[1]->kind() == "Name" && !name_is_shadowed) ||
-                                            pos_ast[1]->kind() == "Attribute" || pos_ast[1]->kind() == "Subscript" ||
+                                            (pos_ast[1]->kind() == "Attribute" && !reads_value) ||
+                                            (pos_ast[1]->kind() == "Subscript" && !reads_value) ||
                                             pos_ast[1]->kind() == "Tuple";
                 if (!literal_class_shape) {
                     TypedNode target = type_expr(*pos_ast[1]);
@@ -20895,7 +20950,7 @@ private:
     // Whether `expr`, the base of a subscript in callee position, is a value rather than a generic class, function or
     // method being given its type arguments.
     bool names_value(const AstNode& expr) {
-        if (expr.kind() == "Name") return lookup_local(get_id(expr)).has_value() || own_.variables.count(get_id(expr)) != 0;
+        if (expr.kind() == "Name") return names_variable(get_id(expr));
         if (expr.kind() != "Attribute") return true;
         const size_t mark = diagnostics_.size();
         const std::optional<ResolvedType> type = type_expr(expr).type;
@@ -20951,6 +21006,10 @@ private:
             result = type_from_id(type->id.args.back());
         } else if (callee.ast->kind() == "Lambda") {  // `(lambda p, q: p + q)(1, 2)`
             result = untyped_lambda_result(*callee.ast, node.children);
+        } else if (!type.has_value()) {
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "cannot call a value of no known type: annotate the variable or the display it comes from",
+                                      callee.span);
         } else if (type.has_value() && (ci != nullptr || is_plain_object(*type)) && !type->is_type_param) {
             diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                       "'" + type_identity_display(*type) + "' object is not callable" +
@@ -21761,6 +21820,27 @@ private:
             callee->set_field("attr", AstValue(std::string("__getitem__")));
         }
         return callee;
+    }
+
+    bool imported_variable(const std::string& name) {
+        const auto sym = own_.symbol_table.find(name);
+        if (lookup_local(name).has_value() || sym == own_.symbol_table.end() || sym->second.module == own_.dotted_name) return false;
+        const auto from = imports_.find(sym->second.module);
+        return from != imports_.end() && from->second.variables.count(sym->second.name) != 0;
+    }
+    bool names_variable(const std::string& id) {
+        return lookup_local(id).has_value() || own_.variables.count(id) != 0 || imported_variable(id);
+    }
+    // Whether `n` is a variable, an attribute or an item of one, or a call, rather than a class or a generic's instance.
+    bool reads_object(const AstNode& n) {
+        if (n.kind() == "Name") {
+            const std::string id = get_id(n);
+            return names_variable(id) ||
+                   (!receiver_name_stack_.empty() && !id.empty() && receiver_name_stack_.back() == id);
+        }
+        if (n.kind() == "Call") return true;
+        const AstNode* of = n.kind() == "Attribute" || n.kind() == "Subscript" ? n.child("value") : nullptr;
+        return of != nullptr && reads_object(*of);
     }
 
     // Whether `a` statically names a class the program can construct -- a bare class name, a

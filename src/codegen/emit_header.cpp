@@ -5123,7 +5123,6 @@ std::string emit_header(const ResolvedInterface& iface, const ModuleOutline& out
         out << "extern " << ctx.export_api << t << "& " << id << ";\n";
     }
     out << "\n";
-    out << deferred_definitions.str();
 
     // A free function's default argument reads its cell (functions-and-calls.md §6).
     for (const auto& [name, fn] : iface.functions) {
@@ -5183,8 +5182,21 @@ std::string emit_header(const ResolvedInterface& iface, const ModuleOutline& out
         }
     }
 
-    for (const auto& [name, fn] : iface.functions) {
-        (void)name;
+    // The generic ones last: their bodies, in the header, may leave out any function's defaults.
+    std::vector<const ResolvedFunction*> declared;
+    for (const auto& [_, fn] : iface.functions) {
+        if (fn.type_params.empty()) declared.push_back(&fn);
+    }
+    declared.push_back(nullptr);  // then those of generic classes and methods
+    for (const auto& [_, fn] : iface.functions) {
+        if (!fn.type_params.empty()) declared.push_back(&fn);
+    }
+    for (const ResolvedFunction* declared_fn : declared) {
+        if (declared_fn == nullptr) {
+            out << deferred_definitions.str();
+            continue;
+        }
+        const ResolvedFunction& fn = *declared_fn;
         // An overloaded function's real declarations (per-stub, below) were never covered by the
         // forward-declare loop just above, so it must always fall through to them.
         if (fn.type_params.empty() && !has_defaults(fn) && fn.overloads.empty()) continue;
