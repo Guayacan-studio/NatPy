@@ -584,12 +584,12 @@ Nothing for a console is built or published: the Xbox variants and recipes of th
 `publish = false`, `check-release` refuses a console payload, extra or recipe even if one appears, and no runner
 has a console SDK.
 
-### `ci.yml`: every pull request and every push to `main`
+### `ci.yml`: every pull request
 
 A read-only token and no secret, so a pull request from a fork runs the same jobs. A pull request is tested merged
 into `main`, not as its branch stands. The ruleset of `main` requires the self-tests, Windows and macOS jobs to pass on
-a branch that is up to date with `main`, so what was tested is what `main` becomes; the push then tests the merged
-commit itself, which is the run a release asks for.
+a branch that is up to date with `main`, so what was tested is what `main` becomes, and a push to `main` runs nothing.
+For a commit that reached `main` some other way, start the workflow by hand on `main`.
 
 - **Self-tests and oracle** (Ubuntu): `python builder/wheel_support.py`, `python tools/local_wheels.py --self-test`,
   and the fixtures under CPython alone (`run_tests.py --oracle-only`). The other jobs wait for it.
@@ -604,8 +604,9 @@ kept between runs.
 
 ### `release.yml`: a tag `v<major>.<minor>.<patch>[a|b|rc<n>]`
 
-1. **Check the tag**: a public version, on a commit of `main` whose own `ci.yml` run passed. The release repeats no
-   test of `ci.yml`; a tag pushed before that run ends fails here, and the job can be run again afterwards.
+1. **Check the tag**: a public version, on a commit of `main` whose tree (every file, byte for byte) is the one of a
+   branch that passed `ci.yml`. The release repeats no test of `ci.yml`. If no run matches, start `ci.yml` by hand on
+   `main` and run the job again once it passes.
 2. **Build** in `mode=retail version=<tag>`, restoring no cache:
 
    | Job | `scons` targets |

@@ -33,7 +33,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      actions: read             # reads the CI runs of the tagged commit
+      actions: read             # reads the CI runs
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,19 +52,21 @@ jobs:
             echo "::error::$VERSION is not a commit of main"
             exit 1
           fi
-      - name: CI passed on main for this commit
+      # The run is the pull request's, whose commit is not the tagged one: the two are matched by their tree.
+      - name: CI passed for these sources
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sha=$(git rev-parse HEAD)
-          runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$sha"
-          passed=$(gh api "$runs&status=success" --jq .total_count)
-          if [[ "$passed" == 0 ]]; then
-            gh api "$runs" --jq '.workflow_runs[] | "\(.html_url) \(.status) \(.conclusion)"'
-            echo "::error::CI has not passed on main for $sha; once it has, run this job again"
+          tree=$(git rev-parse 'HEAD^{tree}')
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?status=success&per_page=100"
+          passed=$(gh api --paginate "$runs" \
+            --jq ".workflow_runs[] | select(.head_commit.tree_id == \"$tree\") | .html_url")
+          if [[ -z "$passed" ]]; then
+            echo "::error::no CI run passed for the tree $tree; start ci.yml by hand on main, then run this job again"
             exit 1
           fi
+          echo "$passed"
 
   # Release builds restore no cache: what is published comes from the sources and the pinned downloads alone.
   build:

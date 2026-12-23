@@ -3,20 +3,17 @@ name: CI
 # Pull requests run on GitHub's own machines, with a read-only token and no secret. See builder/BUILDER.md, "CI and
 # releases".
 
+# Nothing runs on a push to main: its ruleset merges only an up-to-date branch, so main becomes the tree tested here.
 on:
   pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# A group per commit on main: a group holds one waiting run and cancels the others, and a release needs the run of its
-# own commit.
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 defaults:
   run:
