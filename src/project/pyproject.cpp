@@ -860,8 +860,8 @@ const std::vector<std::string>& base_only_names() {
 }
 
 const std::vector<std::string>& variant_only_names() {
-    static const std::vector<std::string> names = {"inherits", "recipe", "ci-label", "publish", "file-groups",
-                                                   "docs",     "assets"};
+    static const std::vector<std::string> names = {"inherits", "recipe", "ci-label", "publish", "wheel-group",
+                                                   "file-groups", "docs", "assets"};
     return names;
 }
 
@@ -1875,6 +1875,15 @@ bool read_variant_only_key(Diag& d, const Field& f, VariantDecl& variant) {
     } else if (f.name == "publish") {
         bool value = true;
         if (expect_bool(d, f, value)) variant.publish = make_setting(value, f.pos);
+    } else if (f.name == "wheel-group") {
+        std::string value;
+        if (!expect_string(d, f, value)) return true;
+        if (!value.empty() && !package::is_valid_project_name(value)) {
+            d.error(f.pos, "'wheel-group' must be a part of a distribution name (letters, digits, '-', '_' and '.') or "
+                           "empty, found " + squote(value));
+            return true;
+        }
+        variant.wheel_group = make_setting(std::move(value), f.pos);
     } else if (f.name == "docs" || f.name == "assets") {
         read_asset_entries(d, f, f.name == "docs" ? variant.docs : variant.assets);
     } else {
@@ -2407,6 +2416,18 @@ void check_assets(Diag& d, ProjectFile& project) {
                           "variant " + squote(variant.name) + " builds no library, so it has no payload wheel for its "
                           "'docs' and 'assets'; they are ignored");
             }
+            continue;
+        }
+        // The files install under the payload's name, which the variants of a group share.
+        bool publish = true, grouped = false;
+        for (const VariantDecl* link : chain) {
+            if (link->publish.has()) publish = *link->publish.value;
+            grouped = grouped || link->wheel_group.has();
+        }
+        if (publish && grouped) {
+            d.error(variant.pos, "variant " + squote(variant.name) + " shares its payload wheel ('wheel-group'), so it "
+                                 "cannot have 'docs' or 'assets' of its own: list them in [tool.natpy], or build it "
+                                 "on a variant without 'wheel-group'");
             continue;
         }
         for (const char* key : {"docs", "assets"}) {
@@ -3047,12 +3068,15 @@ bool Resolver::settle(State& st) {
     }
     for (const VariantDecl* link : inheritance_chain(project_, st.decl)) {
         merge_settings(st.s, link->settings);
-        // `publish` and `ci-label` describe the variant's role rather than a build option, and travel down the chain
+        // These describe the variant's role rather than a build option, and travel down the chain
         // as well (the nearest one wins): a variant derived from an unpublished or console-bound one stays so.
         if (link->publish.has()) out.publish = *link->publish.value;
         if (link->ci_label.has()) out.ci_label = *link->ci_label.value;
+        if (link->wheel_group.has()) out.wheel_group = *link->wheel_group.value;
         st.groups.insert(st.groups.end(), link->file_groups.begin(), link->file_groups.end());
     }
+    // An unpublished variant must not write a file of the name of a published wheel.
+    if (!out.publish) out.wheel_group.reset();
     out.is_default = st.decl != nullptr ? st.decl->name == project_.derived.default_variant
                                         : project_.variants.empty();
 
@@ -3795,7 +3819,14 @@ bool Resolver::finish(State& st) {
         child.lib_distribution = given("lib_distribution") && !cli_.lib_distribution.empty() ? cli_.lib_distribution
                                                                                               : out.dist;
         child.given.insert("lib_distribution");
-        out.payload_dist = package::normalize_name(out.dist + "-" + out.extra + "-" + out.flavor);
+        std::string payload = out.dist + "-" + out.extra;
+        if (!out.wheel_group.has_value()) {
+            payload += "-" + out.flavor;
+        } else {
+            if (!out.wheel_group->empty()) payload += "-" + *out.wheel_group;
+            if (out.flavor.ends_with("-shared")) payload += "-shared";
+        }
+        out.payload_dist = package::normalize_name(payload);
         if (st.decl != nullptr) out.files = st.decl->files;
         out.flavor_extra = package::normalize_name(out.extra + "-" + out.flavor);
         if (version.has_value()) {
@@ -4648,11 +4679,12 @@ std::optional<std::vector<ResolvedVariant>> resolve_every(const ProjectFile& pro
     // The umbrella wheel's extras share one namespace: the target extra of every published library variant, its flavor
     // extra `<extra>-<flavor>` (selecting one payload) and the keys of the project's own optional-dependencies. A
     // project key that has a target extra's name is merged into it (the project lists what it adds to the target);
-    // any other two sources that normalize alike would silently be one extra, so they are errors that name both. One
-    // payload wheel per (target, flavor): a flavor id always starts with its optimization level, so
-    // `<extra>-<flavor>` splits one way only and distinct pairs of these never share a payload distribution name.
+    // any other two sources that normalize alike would silently be one extra, so they are errors that name both. A
+    // flavor id always starts with its optimization level, so `<extra>-<flavor>` splits one way only and payloads named
+    // after their flavor never share a distribution; one named after its `wheel-group` can meet any other.
     std::map<std::pair<std::string, std::string>, std::string> by_target_flavor;
     std::map<std::string, std::pair<std::string, std::string>> by_extra;  // target extra -> (target, variant)
+    std::map<std::string, const ResolvedVariant*> by_payload;
     for (std::size_t i = 0; i < all.size(); ++i) {
         const ResolvedVariant& variant = all[i];
         if (variant.emit != "library" || !variant.publish) continue;
@@ -4668,6 +4700,15 @@ std::optional<std::vector<ResolvedVariant>> resolve_every(const ProjectFile& pro
             diag.error(at, "targets " + squote(same_extra.first->second.first) + " (variant " +
                                squote(same_extra.first->second.second) + ") and " + squote(variant.target) +
                                " are the same extra once normalized (" + squote(variant.extra) + ")");
+        } else if (const auto payload = by_payload.emplace(variant.payload_dist, &variant); !payload.second) {
+            const ResolvedVariant& other = *payload.first->second;
+            const bool shared = variant.flavor.ends_with("-shared"), other_shared = other.flavor.ends_with("-shared");
+            if (other.target != variant.target || !variant.wheel_group.has_value() ||
+                other.wheel_group != variant.wheel_group || other_shared != shared) {
+                diag.error(at, "variants " + squote(other.name) + " and " + squote(variant.name) +
+                                   " would both be packed as " + squote(variant.payload_dist) +
+                                   " without being of one group: change a 'wheel-group'");
+            }
         }
     }
     if (diag.errors() > 0) return std::nullopt;

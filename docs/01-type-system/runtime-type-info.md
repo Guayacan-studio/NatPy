@@ -363,8 +363,8 @@ a bare `std::function`, because recovering what a `std::function` wraps (`target
 wraps a `std::function` and records the value's `NatpyCallableIdentity` when it is made:
 
 - *Plain*: the function pointer, `noexcept` or not.
-- *Bound*: the (receiver, trampoline) pair that `natpy_make_bound_method_thunk` builds for `c.method`.
-- *None*: a lambda or closure.
+- *Bound*: the (receiver, method) pair that `natpy_make_bound_method` records for `c.method`.
+- *None*: a lambda or closure, or a bound method of a `@value_type`.
 
 `PythonEquator` and `PythonHasher` compare and hash that identity (operators-dunders.md §9), and
 `atexit.unregister` removes by it. A variance conversion between two `Function`s keeps it. A runtime API that still

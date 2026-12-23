@@ -687,6 +687,8 @@ files; this list exists so agents can spot them quickly:
 - **A generic's hoisted mutable default exists once per instantiation** -- `Bag[int]().put(...)` and
   `Bag[str]().put(...)` each share their own `{}`, where CPython shares one object across every type argument
   (functions-and-calls.md §6)
+- **A module's variable cannot be assigned through the module** (`m.x = 1`) -- a compile error; add a function to `m`
+  that rebinds it (modules.md §2b)
 - **A class value (`t: type[C]`) cannot be called** -- `t()` is a compile error; a class is constructed by name
   (classes-inheritance.md §7)
 - **Under `-fnative-numbers` (project key `native-numbers`, off by default) a module's `float`s and `int`s compute as

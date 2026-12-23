@@ -1136,7 +1136,9 @@ struct LoopBodyScan {
                 expr(s.child("value"));
                 return;
             }
-            if (t == nullptr || t->kind() != "Name" || t->string_field("id").value_or("") == source ||
+            // A target of any other type may have an in-place dunder, which changes the object itself: `ys *= 2` and
+            // `ys += "ab"` grow the list `ys` names, a user's `__iadd__` runs whatever it likes.
+            if (t == nullptr || t->kind() != "Name" || t->string_field("id").value_or("") == source || !inert(t) ||
                 !inert(s.child("value"))) {
                 ok = false;
                 return;
@@ -2860,6 +2862,11 @@ AddressTaken collect_address_taken(const TypedModule& module) {
                         std::set<std::string>(free_functions.begin(), free_functions.end())};
 }
 
+static void mark_closures_within_frame(TypedNode& node, const std::unordered_set<const AstNode*>& within) {
+    if (node.ast != nullptr && within.count(node.ast) != 0) node.annotations.closure_within_frame = true;
+    for (TypedNode& c : node.children) mark_closures_within_frame(c, within);
+}
+
 void run_refcount_elision(std::map<std::string, TypedModule>& typed_modules,
                           std::map<std::string, ResolvedInterface>& interfaces,
                           const natpy::cli::Config& config, const AddressTaken* address_taken,
@@ -2896,6 +2903,11 @@ void run_refcount_elision(std::map<std::string, TypedModule>& typed_modules,
             collect_narrowed_names(tfb.body, narrowed);
 
             const ResolvedFunction* rf = iface != nullptr ? find_resolved_function(*iface, qname) : nullptr;
+
+            if (!tfb.receiver_name.empty()) {
+                const std::unordered_set<const AstNode*> within = closures_within_frame(tfb, rf, tfb.receiver_name);
+                if (!within.empty()) mark_closures_within_frame(tfb.body, within);
+            }
 
             FunctionCfg cfg = build_function_cfg(tfb, rf, tfb.receiver_name, types);
             SsaResult ssa = build_ssa(cfg);

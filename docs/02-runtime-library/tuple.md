@@ -267,12 +267,26 @@ dunder such as `t + (4,)` — and codegen wraps it in
 `_VarTuple<T>::natpy_from_fixed(...)`, converting each element (boxing a
 value into an `object` element type). `T` is the slot's own element type, or
 the tuple's element join (§4) where the slot's is still a generic function's
-type parameter; every slot must fit `T`, or it is a compile-time error.
+type parameter; every slot must fit `T`, or it is a compile-time error. An
+`int` or `bool` element converts to a `float` one, and a `tuple[int, int] | None`
+converts to a `tuple[int, ...] | None`, keeping its `None`.
 `==`/`!=`/`<`/`<=`/`>`/`>=` between the two forms compare elementwise without
 converting the fixed side twice.
 
-A value-preserving `or`/`and` whose operands are fixed tuples of different
-shapes (`quad or ()`), or a fixed tuple next to a list (`pair or []`), has no
+**The same rule applies inside a tuple.** A tuple display flowing into a
+`tuple[A, B]` slot puts each element into its own slot as if it flowed there
+alone, to any depth: `(1, (2, 3))` fills a `tuple[int, tuple[int, ...]]`,
+`(Sub(), None)` a `tuple[Base | None, Base | None]`, `(1, [])` a
+`tuple[object, list[int]]`. The display is built once, directly as
+`std::tuple<slots...>{...}`, with the elements evaluated in order. A fixed
+tuple that is not a display (a variable, a call) converts element by element
+only where C++'s own `std::tuple` conversion does not reach: a boxed value, a
+handle both upcast and made nullable, a nested tuple of another kind. A
+walrus into a typed local and each target of `a, b = value` (§4a) are slots
+like any other.
+
+A value-preserving `or`/`and`, or a ternary, whose operands are fixed tuples of
+different shapes (`quad or ()`, `(1, 2) if c else ()`), or a fixed tuple next to a list (`pair or []`), has no
 single fixed shape to type as: each fixed-tuple operand is viewed as the
 `tuple[T, ...]` of every fixed-tuple operand's slots joined (an empty `()`
 adds none), and the operands meet at their nearest common class —

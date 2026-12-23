@@ -40,7 +40,7 @@ struct LockReport {
 ///     (version `0+...` or with a local segment, or no version at all) it is no reference: the entries are compared
 ///     with the locked `natpy-compiler` entry instead (the first one; else the first `natpy-stdlib*` entry) and a note says so.
 ///   * Tier 2: an umbrella `U` with `[package.optional-dependencies]` lists, in its extra `K`, the payload
-///     distributions `U-K-<flavor>`; each locked payload must be at the version of `U` (an entry with an explicit
+///     distributions `U-K-<flavor>` or, for a `wheel-group`, `U-K[-<group>]`; each locked payload must be at the version of `U` (an entry with an explicit
 ///     `version` is compared by it). Pins of the umbrella itself are not in the lock, so nothing more is checked.
 ///
 /// Everything else in the file is ignored: other packages, `version`/`revision`/`requires-python`, markers.

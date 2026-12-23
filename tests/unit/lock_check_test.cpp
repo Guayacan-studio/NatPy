@@ -176,6 +176,18 @@ void test_umbrella_payloads() {
     NATPY_REQUIRE(pinned_report.issues.size() == 1u);
     NATPY_CHECK_EQ(pinned_report.issues[0].line, line_of(pinned, "mylib-windows-x86-64-msvc-o3"));
 
+    // The payloads of a `wheel-group` are named after the target alone, or the target and the group.
+    const std::string grouped = kHeader + package("mylib", "1.2.0",
+                                                  "ps5 = [\n    { name = \"mylib-ps5\" },\n    { name = \"mylib-ps5-lto\" },\n"
+                                                  "    { name = \"mylib-ps5tools\" },\n    { name = \"natpy-stdlib\" },\n]\n") +
+                                package("mylib-ps5", "1.1.0") + package("mylib-ps5-lto", "1.1.0") +
+                                package("mylib-ps5tools", "0.1.0");
+    NATPY_CHECK_EQ(check_lock(grouped, "uv.lock", "1.10.0").issues.size(), 2u);
+    // Any package may have an extra `k` that requires `<name>-k` at a version of its own.
+    const std::string foreign = kHeader + package("weblib", "2.12.0", "htmx = [\n    { name = \"weblib-htmx\" },\n]\n") +
+                                package("weblib-htmx", "0.4.1") + package("natpy-stdlib", "1.10.0");
+    NATPY_CHECK(check_lock(foreign, "uv.lock", "1.10.0").consistent());
+
     // The NatPy distributions are tier 1's alone: a stale stdlib payload is reported once, against the compiler.
     const std::string stdlib_extras = "ios-arm64 = [\n    { name = \"natpy-stdlib-ios-arm64-os\" },\n]\n";
     const std::string stdlib = kHeader + package("natpy-stdlib", "1.10.0", stdlib_extras) +

@@ -159,6 +159,18 @@ def check_3_source_text(args, root: Path) -> str:
         ("truncated", f's: str = "{BACKSLASH}x4"\n', f"truncated {BACKSLASH}xXX escape", True),
         ("cp1252", "# -*- coding: cp1252 -*-\nx: int = 1\n", "unknown encoding: cp1252", False),
     ]
+    # Both AST bridges ignore a parser warning and report an exception that is no SyntaxError by its type.
+    for bridge in ("native", "python"):
+        for module, source, returncode, fragment in (
+            ("warns", f's: str = "{BACKSLASH}d"\nn: int = 1if True else 2\n', 0, ""),
+            ("nested", "x: int = " + "-" * 20000 + "1\n", 1, "MemoryError"),
+        ):
+            path = root / "text" / f"{module}.py"
+            write(path, source)
+            proc = run([args.natpy, *toolchain_flag(args), "--check", "--ast-bridge", bridge, path])
+            expect(proc.returncode == returncode, f"{module} ({bridge}): --check exited {proc.returncode}", proc)
+            expect(fragment in proc.stdout + proc.stderr, f"{module} ({bridge}): no {fragment!r}", proc)
+
     for module, source, fragment, has_line in cases:
         path = root / "text" / f"{module}.py"
         write(path, source)

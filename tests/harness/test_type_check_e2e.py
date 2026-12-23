@@ -25,6 +25,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 SRC = '''from __future__ import annotations
 
+import math
+from abc import ABC, abstractmethod
 from typing import Callable, Iterator, Sequence, SupportsIndex
 
 
@@ -123,6 +125,62 @@ def expressions(c: Cat, k: int, s: str) -> None:
     _ = Cat.n  # ERR 'Cat.n' is an instance field
     _ = Cat.nope  # ERR type object 'Cat' has no attribute 'nope'
     _ = seq_total(gen())  # ERR a generator of 'int' is not assignable to '_Sequence[int]'
+
+
+class Shape(ABC):
+    @abstractmethod
+    def area(self) -> int: ...
+
+    @property
+    @abstractmethod
+    def sides(self) -> int: ...
+
+
+class Square(Shape):
+    def area(self) -> int:
+        return 1
+
+    @property
+    def sides(self) -> int:
+        return 4
+
+
+class Blob(Shape):
+    def area(self) -> int:
+        return super().area  # ERR 'super().area' can only be called
+
+
+class Marker(ABC):
+    pass
+
+
+def names[T: Animal](xs: list[T]) -> list[T]:
+    return xs
+
+
+def objects() -> list[object]:
+    return []
+
+
+def slots_and_members(anything: object, maybe: Cat | None, xs: list[object]) -> None:
+    a: list[int] = objects()  # ERR cannot convert 'list[object]' to 'list[int]'
+    b: str = anything  # ERR 'object' is not assignable to 'str'
+    d: tuple[int, int] = lambda: 1  # ERR is not assignable to 'tuple[int, int]'
+    e: Callable[[], Cat] = lambda: maybe  # ERR value may be None: 'Cat | None'
+    f: list[int | None] = [maybe]  # ERR 'Cat' is not assignable to 'int'
+    names([1])  # ERR does not satisfy the bound
+    xs.append(maybe)  # ERR None
+    Shape()  # ERR cannot instantiate abstract class 'Shape'
+    Blob()  # ERR it does not implement the abstract method 'sides'
+    int.nosuch  # ERR type object 'int' has no attribute 'nosuch'
+    math.pi = 3.0  # ERR cannot assign 'math.pi' from another module
+    math.pi += 1.0  # ERR cannot assign 'math.pi' from another module
+
+
+def well_typed_members() -> int:
+    shape: Shape = Square()
+    pets: list[Animal] = names([])
+    return shape.area() + shape.sides + len(pets) + int(Marker() is None)
 
 
 def well_typed(c: Cat, k: int, flag: bool) -> float:

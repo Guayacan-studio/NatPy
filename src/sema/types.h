@@ -363,6 +363,9 @@ const NativeTypeInfo* find_native_type_by_dotted(const std::string& dotted);
 // pointer/libcpp type from the `cython.*` family.
 bool is_native_cpp_module(const std::string& module);
 
+// `id` as source spells it (`list[str | None]`), for diagnostics; its own `| None` only `with_nullable`.
+std::string type_id_display(const TypeId& id, bool with_nullable);
+
 // True iff `type` is a native C++ type (cython.int, cython.pointer[T],
 // cython.libcpp.vector[T], etc.) -- checks resolved type flag or module name.
 bool is_native_cpp(const ResolvedType& type);

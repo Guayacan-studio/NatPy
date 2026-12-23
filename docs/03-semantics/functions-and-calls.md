@@ -1023,7 +1023,9 @@ a closure; it is not a call to the stdlib function. `f` may be
   positional-only.
 
 A bound method's `Callable` value owns its receiver: a receiver the refcount-elision pass lowered to a borrowed
-`Class*` (a parameter or a borrowing local) is converted to an owning handle first, so the value may outlive the call.
+`Class*` (a parameter or a borrowing local) is converted to an owning handle first, and `self.m` holds
+`natpy_self_ref(this)`, so the value may outlive the call. A `@value_type` receiver is copied. Only the `key=` of
+`sorted`/`min`/`max`/`list.sort` holds the raw `this`: the call uses it before it returns.
 
 The result has type `Callable[[remaining...], R]`: the callee's positional parameters after the
 bound ones, up to the first one that has a default or is bound by keyword, and `R` is the callee's

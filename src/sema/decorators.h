@@ -60,10 +60,9 @@ struct DecoratorSchema {
 // Validates one decorator template definition (function-decorators.md §3)
 // and, on success, returns its schema. On any shape violation, emits an
 // error diagnostic (substring-greppable by the negative fixtures) and returns
-// nullopt. `wraps_imported` reports whether `from functools import wraps` is
-// present.
+// nullopt.
 std::optional<DecoratorSchema> validate_decorator_definition(
-    const natpy::frontend::AstNode& template_def, bool wraps_imported,
+    const natpy::frontend::AstNode& template_def,
     natpy::diagnostics::DiagnosticSink& diagnostics);
 
 // The name the innermost wrapper body uses for its callable parameter
@@ -77,11 +76,6 @@ std::string innermost_wrapper_callable_name(const DecoratorSchema& schema);
 // True iff `decorator` (a decorator AST node) is the bare-name/call shape
 // naming `name` -- same scope as outline.cpp's decorator_name_is.
 bool decorator_is_bare_name(const natpy::frontend::AstNode& decorator, const std::string& name);
-
-// True iff this module source contains `from <module> import <symbol>` (the
-// mandatory `from functools import wraps` check, function-decorators.md §10).
-bool module_imports_symbol(const natpy::frontend::ModuleOutline& outline, const std::string& module,
-                           const std::string& symbol);
 
 // True iff `value` is a compile-time constant (function-decorators.md §7):
 // a bool/int/float/str literal, `None`, or a unary-`-` numeric constant.

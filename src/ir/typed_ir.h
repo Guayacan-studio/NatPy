@@ -59,6 +59,10 @@
 #include "../frontend/ast.h"
 #include "../sema/types.h"
 
+namespace natpy::sema {
+struct ResolvedFunction;
+}  // namespace natpy::sema
+
 namespace natpy::ir {
 
 // The closed set of shapes a TypedNode can take. Coarser than AstNode's
@@ -431,6 +435,9 @@ struct TypedAnnotations {
     // never becomes a typed child of its own Call node, so its narrowing rides here instead.
     std::optional<natpy::sema::ResolvedType> callee_narrowed_from;
     std::optional<ClosureCaptureInfo> closure;
+    // A lambda, nested `def` or bound method proven not to outlive the function that creates it (S5.5,
+    // refcount-elision.md "Escape helper"): it reads `self` through the frame's own pointer. False means it owns.
+    bool closure_within_frame = false;
     BoxAction box_action = BoxAction::None;
     std::optional<VarianceConversion> variance_conversion;
 
@@ -458,6 +465,9 @@ struct TypedAnnotations {
     // codegen converts it to exactly this type, so every argument is an
     // exact match for the selected C++ overload and C++ picks that one too.
     std::optional<natpy::sema::ResolvedType> overload_arg_cast;
+    // The `Base | None` type of the parameter or closure result a non-null subclass value flows into: C++ needs
+    // its step to `Base` spelled out.
+    std::optional<natpy::sema::ResolvedType> nullable_slot_upcast;
     // Iterated expression of a `for` statement or comprehension clause whose class is iterated
     // through its own (possibly inherited) `__iter__` rather than as a compiler-known container:
     // the element type the checker resolved through that dunder with every generic base hop
@@ -722,7 +732,7 @@ struct TypedAnnotations {
     // checker.cpp's select_value_overload). Codegen emits
     // `static_cast<R(*)(P...)>(&f)` for a free function/`@staticmethod`, or
     // the equivalent `R (Cls::*)(P...)` member-pointer cast for a bound
-    // method's `natpy_make_bound_method_thunk` trampoline, so C++ overload
+    // method's `natpy_make_bound_method`, so C++ overload
     // resolution picks the identical one signature the checker selected.
     std::optional<size_t> selected_overload_value;
 
@@ -896,6 +906,13 @@ struct TypedAnnotations {
     // relying on C++ template argument deduction.
     std::optional<std::vector<natpy::sema::ResolvedType>> explicit_call_type_args;
 
+    // The generic signature of a `Call` whose type arguments were inferred from its arguments, not written: a free
+    // function's, or a generic class's constructor returning the class. A typed slot the call flows into may choose
+    // them instead (checker.cpp's retarget_inferred_call).
+    std::shared_ptr<const natpy::sema::ResolvedFunction> inferred_signature;
+    // A `Call` that constructs the class it names, as opposed to a function returning one.
+    bool constructs_class = false;
+
     // Refcount elision (docs/04-compiler-internals/refcount-elision.md, S5.5).
     // Set on an expression node (usually a Name) that the ownership/borrow
     // analysis proved is a *true last use* of an owned Ref/NullableRef value
@@ -1045,9 +1062,9 @@ struct TypedAnnotations {
     std::vector<std::string> print_keywords;
     // `round(x, ndigits)`: children are (x, ndigits).
     bool round_ndigits = false;
-    // A fixed-shape tuple value flowing into a `tuple[T, ...]` slot (tuple.md §8), or a `range`
-    // into an `Iterable[int]`-like one (builtins.md §3a): the reference sequence type
-    // (`_VarTuple[T]` / `_RangeSequence`) the value is converted to.
+    // A fixed-shape tuple value flowing into a slot of another tuple type (tuple.md §6) -- a `tuple[T, ...]`, or a
+    // fixed tuple whose slots its own do not convert to by themselves -- or a `range` into an `Iterable[int]`-like
+    // one (builtins.md §3a): the type (`_VarTuple[T]`, the fixed tuple, `_RangeSequence`) the value is converted to.
     std::optional<natpy::sema::ResolvedType> to_var_tuple;
     // A BinOp dispatched to a `tuple[T, ...]` dunder whose other operand is a
     // fixed-shape tuple: that operand is converted to this type.
@@ -1066,6 +1083,12 @@ struct TypedAnnotations {
     // A tuple display flowing into a fixed-tuple slot (any slot: argument, field, element, store): the slot's
     // type, so a `None` element is spelled for the slot's own nullable storage (std::nullopt for a value type).
     std::optional<natpy::sema::ResolvedType> tuple_display_target;
+    // The display's own element types differ from that slot's: its node carries the slot's type, each element is
+    // converted to its slot, and the tuple is spelled with it instead of being deduced.
+    bool tuple_built_at_slot = false;
+    // On an unpacking's element target that already has a type (`a, b = f()`): the type of the element it receives,
+    // which this node's own `box_action`/`to_var_tuple`/`variance_conversion` convert to the target's.
+    std::optional<natpy::sema::ResolvedType> unpacked_from;
     // `functools.partial(f, a, kw=c)` lowered to a lambda (functions-and-calls.md §12): the names of the
     // bound values evaluated once at the `partial` call, each captured by value under that name. Child
     // `1 + i` of the Lambda node is the initializer of name `i`; the lambda body is child 0.

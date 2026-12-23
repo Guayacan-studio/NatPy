@@ -54,6 +54,21 @@ body goes* (§9). The two families do not interact in v1: combining a custom
 decorator with a recognized one on the same function is a compile-time error,
 and the recognized decorators above are not applicable inside a wrapper body.
 
+A recognized decorator is the object it is imported as, not a spelling: `@dataclasses.dataclass`,
+`@abc.abstractmethod`, `from typing import final as sealed` and `import functools as ft` + `@ft.cache` all mean
+the bare name (`src/frontend/canonical_markers.cpp` rewrites them at the start of S2). A function of the program
+called like one (`def final(cls)`) is not one, and decorating with it is an error. So is decorating with a name that
+only one arm of a conditional import ([modules.md §9](modules.md)) binds to a recognized decorator.
+
+No decorator is ignored. Each of these is a compile-time error:
+
+- a class decorator outside the supported set
+  ([classes-inheritance.md §5](../01-type-system/classes-inheritance.md));
+- a function or method decorator that is neither recognized nor a plain name (`f`, `m.f`, called or not) that a
+  custom decorator may have: a lambda, a subscript, an attribute of something not imported;
+- any decorator on a nested `def`, except `@functools.wraps(...)` on a decorator's wrapper;
+- `@size.setter` on a method not called `size`, which in CPython defines a second property.
+
 ## 3. The two accepted decorator-definition shapes
 
 NatPy recognizes exactly two shapes of decorator *definition*. Shape A is the
@@ -381,7 +396,8 @@ runtime call (this is a deliberate, documented carve-out of
 scope-triage.md's exclusion — the marker enables *compile-time* metadata, not
 descriptor/MRO behavior, which remains excluded).
 
-`wraps` must be imported from `functools` (`from functools import wraps`), and
+`wraps` must be imported from `functools` (`from functools import wraps`, or `import functools` and
+`@functools.wraps`), and
 its argument must be the decorator's `Callable[P, R]` parameter. Inside the
 wrapper body, the metadata attribute reads are recognized and lowered to
 **hidden parameters** of the wrapper template, bound to the decorated

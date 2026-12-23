@@ -7,8 +7,10 @@
 #include <charconv>
 #include <cmath>
 #include <cstdio>
+#include <iterator>
 #include <set>
 #include <sstream>
+#include <string_view>
 
 namespace natpy::codegen {
 
@@ -152,6 +154,14 @@ const AstNode* unwrap_final_subscript(const AstNode& subscript_node) {
     return subscript_node.child("slice");
 }
 
+// The macros some supported toolchain defines in the prelude every generated translation unit includes. The
+// preprocessor knows no scope, so a name spelled like one is renamed wherever it is declared, and on every host, so
+// that emitted C++ does not depend on the machine it was emitted on.
+constexpr std::string_view kReservedMacros[] = {
+#include "codegen/reserved_macros.inc"
+};
+static_assert(std::is_sorted(std::begin(kReservedMacros), std::end(kReservedMacros)));
+
 }  // namespace
 
 std::string cpp_safe_identifier(const std::string& name) {
@@ -161,11 +171,11 @@ std::string cpp_safe_identifier(const std::string& name) {
         "compl", "concept", "const", "consteval", "constexpr", "constinit", "const_cast",
         "continue", "co_await", "co_return", "co_yield", "decltype", "default", "delete",
         "do", "double", "dynamic_cast", "else", "enum", "explicit", "export", "extern",
-        "float", "for", "friend", "goto", "if", "inline", "int", "long", "mutable",
+        "false", "float", "for", "friend", "goto", "if", "inline", "int", "long", "mutable",
         "namespace", "new", "noexcept", "not", "not_eq", "nullptr", "operator", "or",
         "or_eq", "private", "protected", "public", "register", "reinterpret_cast", "requires",
         "return", "short", "signed", "sizeof", "static", "static_assert", "static_cast",
-        "struct", "switch", "template", "this", "thread_local", "throw", "try", "typedef",
+        "struct", "switch", "template", "this", "thread_local", "throw", "true", "try", "typedef",
         "typeid", "typename", "union", "unsigned", "using", "virtual", "void", "volatile",
         "wchar_t", "while", "xor", "xor_eq",
         // Reserved spellings a supported compiler claims as keywords, builtins or predefined macros. Most are
@@ -193,54 +203,20 @@ std::string cpp_safe_identifier(const std::string& name) {
         "__cplusplus", "__STDC__", "__VA_ARGS__", "__VA_OPT__", "__has_include", "__has_cpp_attribute",
         "__has_attribute", "__has_builtin", "__has_feature",
     };
-    // Object-like macros `#define`d by a C/C++ standard header that is
-    // globally reachable in *every* generated translation unit -- via
-    // `natpy_rt/natpy.h` (which transitively pulls `<cstdio>`, `<cstdlib>`,
-    // `<cmath>`, `<cstddef>`) and emit_source.cpp's own always-emitted
-    // `#include <cmath>`. The preprocessor expands these before it ever
-    // sees `namespace`/scope structure, so a namespace-scope declaration
-    // is no safer than a bare one; a name spelled exactly like one of them
-    // (module variable, class field, parameter, local) must be emitted
-    // under the `_npy7` spelling everywhere it appears. Conservative and
-    // curated: only genuinely-reachable object-like macros, no
-    // function-like macros (`assert`, `isnan`, `offsetof` used as a call
-    // are function-like -- but `assert`/`offsetof` are also unusable as a
-    // Python identifier / never generated, so they are harmless to list
-    // and document the intent).
-    static const std::set<std::string> reserved_c_macros = {
-        // <cstdio> (object.h, repr.h -> always included)
-        "stdin", "stdout", "stderr", "EOF", "BUFSIZ", "FOPEN_MAX", "FILENAME_MAX",
-        "SEEK_SET", "SEEK_CUR", "SEEK_END",
-        // <cstddef> / <cstdio> / <cstdlib>
-        "NULL", "offsetof",
-        // <cstdlib> (numeric.h -> always included)
-        "EXIT_SUCCESS", "EXIT_FAILURE", "RAND_MAX", "MB_CUR_MAX",
-        // <cerrno> (reachable via <cmath>/os_native.h; classic object-like macro)
-        "errno",
-        // <clocale>/<locale.h> (libc++ keeps it live in every generated TU; `locale.LC_ALL` is a module variable)
-        "LC_ALL", "LC_COLLATE", "LC_CTYPE", "LC_MONETARY", "LC_NUMERIC", "LC_TIME",
-        // <cassert> (NDEBUG-guarded; function-like in use, listed for intent)
-        "assert",
-        // <cmath> (numeric.h, repr.h, emit_source.cpp -> always included)
-        "HUGE_VAL", "INFINITY", "NAN", "math_errhandling",
-        // <cstdint>/<climits>/<cfloat> limit macros (reached through <cstdint> in every TU)
-        "INT8_MIN", "INT8_MAX", "UINT8_MAX", "INT16_MIN", "INT16_MAX", "UINT16_MAX", "INT32_MIN",
-        "INT32_MAX", "UINT32_MAX", "INT64_MIN", "INT64_MAX", "UINT64_MAX", "INTMAX_MIN", "INTMAX_MAX",
-        "UINTMAX_MAX", "INTPTR_MIN", "INTPTR_MAX", "UINTPTR_MAX", "PTRDIFF_MIN", "PTRDIFF_MAX", "SIZE_MAX",
-        "SIG_ATOMIC_MIN", "SIG_ATOMIC_MAX", "WCHAR_MIN", "WCHAR_MAX", "WINT_MIN", "WINT_MAX",
-        "CHAR_BIT", "SCHAR_MIN", "SCHAR_MAX", "UCHAR_MAX", "CHAR_MIN", "CHAR_MAX", "SHRT_MIN", "SHRT_MAX",
-        "USHRT_MAX", "INT_MIN", "INT_MAX", "UINT_MAX", "LONG_MIN", "LONG_MAX", "ULONG_MAX", "LLONG_MIN",
-        "LLONG_MAX", "ULLONG_MAX", "MB_LEN_MAX", "FLT_MAX", "FLT_MIN", "FLT_EPSILON", "DBL_MAX", "DBL_MIN",
-        "DBL_EPSILON", "LDBL_MAX", "LDBL_MIN", "LDBL_EPSILON", "FLT_RADIX", "DECIMAL_DIG",
-        // Not a standard macro, but reserved by the C runtime the same way:
-        // mingw-w64/UCRT `<stdlib.h>` defines `environ` as an object-like
-        // macro (`(*__p__environ())`), so `os.py`'s `os.environ` module
-        // variable is rewritten mid-token there. Portable: on POSIX
-        // `environ` is an ordinary symbol, so `_npy7` is just a plain
-        // distinct global.
-        "environ",
+    // The C type names emitted code spells unqualified: a variable or a field of that name would hide the type from
+    // the rest of its scope (`int64_t int64_t = ...; int64_t x = ...;`).
+    static const std::set<std::string> c_type_names = {
+        "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t",
+        "intptr_t", "uintptr_t", "intmax_t", "uintmax_t", "size_t", "ptrdiff_t",
     };
-    if (cpp_keywords.count(name) || reserved_c_macros.count(name)) return name + "_npy7";
+    // Macro families every C++ library or SDK release adds to (tools/gen_reserved_macros.py leaves them out).
+    const auto in_macro_family = [&](std::string_view prefix) { return name.compare(0, prefix.size(), prefix) == 0; };
+    if (cpp_keywords.count(name) || c_type_names.count(name) || in_macro_family("_LIBCPP_") ||
+        in_macro_family("__libcpp_") || in_macro_family("_GLIBCXX_") || in_macro_family("__glibcxx_") ||
+        in_macro_family("MAC_OS_") ||
+        std::binary_search(std::begin(kReservedMacros), std::end(kReservedMacros), std::string_view(name))) {
+        return name + "_npy7";
+    }
     return name;
 }
 
@@ -1409,6 +1385,8 @@ BareType bare_type_of(const AstNode& expr, const AnnotationContext& ctx) {
             return {"NatPy::rt::object", false};
         }
         if (id == "type") return {"NatPy::rt::type", false};
+        // sema's resolve_name: the runtime root stands for it.
+        if (id == "BaseException") return {"NatPy::rt::Exception", false};
         if (natpy::sema::is_builtin_exception_name(id)) {
             // Builtin runtime-library exception types (see sema/types.cpp's
             // matching resolve_name case): not in any module's symbol_table

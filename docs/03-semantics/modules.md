@@ -270,7 +270,13 @@ module becomes `import a.b as b`. A symbol a module declares under the same name
 a submodule. Deviation from CPython: `import os` followed by `os.path` works whenever the module
 `os.path` exists, even for a package that does not import its own submodule (CPython would raise
 `AttributeError`). Intermediate packages need not be modules (`shapes` and `shapes.util` here are
-plain directories).
+plain directories). A package with an `__init__.py` is the module of the package's name (`shapes/__init__.py`
+is `shapes`), imported like any other. Deviation from CPython: importing `shapes.util.maths` alone neither
+compiles nor initializes `shapes` for it; only a module that imports `shapes` itself does.
+
+A relative import (`from .b import f`, `from . import b`, `from ..c import g`) is rewritten at the start of S2 to the
+absolute one it means: `.` is the package itself in an `__init__.py` and the parent package in any other module. One
+that leaves the top-level package is a compile error.
 
 Imports and classes are module-level only: an `import` or a `class` inside a function (or an
 `import` in a class body) is a compile error (`src/frontend/unsupported_syntax.cpp`).
@@ -290,6 +296,9 @@ Imports and classes are module-level only: an `import` or a `class` inside a fun
 a name `m` sees only through the implicit `builtins` import (`m.print`) is not one of them. Dunders
 (`m.__name__`) are outside this rule.
 
+`m.x = v` and `m.x += v` are check errors: only the module that declares a variable rebinds it (through
+`global x`), where CPython lets any importer do it.
+
 A module imported with `import m` never reaches C++ as a runtime value, so the checker and codegen
 resolve each reference at compile time. `src/graph/module_refs.cpp` normalizes the spellings those two
 stages do not take directly, per module, right before its interface is resolved (every import is
@@ -304,8 +313,7 @@ in an earlier wave, so the interfaces it consults are already available):
 
 The compiler intrinsics (`copy.deepcopy`, `dataclasses.asdict`, `array.array`, ...) and decorators keep
 their qualified spelling, and so do a class used as a base or an `except`/`isinstance` operand, since
-those already resolve. A local variable that shadows an imported module's name is not detected:
-`m.X` is read as the module's.
+those already resolve. A local variable or parameter named like an imported module is the local, as in Python.
 
 ## 3. Value-type inheritance (data-only appending)
 
@@ -450,7 +458,8 @@ string-literal expression (a module docstring) is also permitted but the
 compiler emits no code for it at all. Every other statement kind — bare
 expression statements (`print(...)`, free function calls), `while` /
 `for` / `try` / `raise` / `assert` / `del` / augmented assignment, and any
-`if` that is not a conditional import block — is a compile-time error at
+`if` that is not a conditional import block (`if __name__ == "__main__":`
+included: `__main__()` is the program's start) — is a compile-time error at
 module scope (S2, `Stage::Outline`).
 
 A module's only executable top-level content, then, is its own
@@ -932,7 +941,10 @@ Rules:
   bare `Final` anywhere else (a parameter, a return type).
 - **Reassignment is a compile-time error** — a later `Assign`, `AugAssign`
   (`x += 1`), or repeated `AnnAssign` targeting a `Final` name is rejected
-  (`sema/checker.cpp`'s `check_assign`/`check_ann_assign`/`check_aug_assign`).
+  (`sema/checker.cpp`'s `check_assign`/`check_ann_assign`/`check_aug_assign`),
+  and so is a walrus or a `for` target, also on a module variable through `global`.
+  `Final` belongs to the name, not to its value: `n = LIMIT` declares an
+  ordinary `n`.
   For a module var this is additionally structural: module top level only
   ever allows one `AnnAssign` per name to begin with.
 - **A `Final` module var of any storage type** (primitive, `str`, an

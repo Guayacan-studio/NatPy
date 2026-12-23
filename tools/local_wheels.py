@@ -19,6 +19,7 @@ Then run the project's commands without letting uv sync the environment back: `u
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -46,9 +47,10 @@ def environment_of(project: Path, environ: dict[str, str] | None = None) -> Path
 
 def wheels_in(directories: list[Path], targets: list[str] | None = None) -> list[Path]:
     """The wheels directly in `directories`, in a stable order. With `targets`, a stdlib payload wheel
-    (`natpy_stdlib_<target>_<flavor>`, target spelled with `_`) is kept only for those targets; every other wheel is
+    (`natpy_stdlib_<target>[_<group>]`, target spelled with `_`) is kept only for those targets; every other wheel is
     kept."""
-    prefixes = tuple(STDLIB_PREFIX + target.replace("-", "_") + "_" for target in targets or [])
+    names = [STDLIB_PREFIX + target.replace("-", "_") for target in targets or []]
+    prefixes = tuple(name + end for name in names for end in ("-", "_"))
     wheels = list[Path]()
     for directory in directories:
         for wheel in sorted(directory.glob("*.whl")):
@@ -93,8 +95,8 @@ def wheel_identity(wheel: Path) -> tuple[str, str]:
 
 def stale_packages(installed: dict[str, str], wheels: list[Path]) -> list[str]:
     """Installed packages that belong to the family of a wheel being installed but are at another version: a payload
-    (`natpy-stdlib-macos-universal-o3-lto`) of a distribution (`natpy-stdlib`) whose own wheel is replaced, for a flavor
-    that was not rebuilt. NatPy refuses an environment holding one library at two versions, so they are removed. The
+    (`natpy-stdlib-macos-universal-lto`) of a distribution (`natpy-stdlib`) whose own wheel is replaced, that was not
+    rebuilt. NatPy refuses an environment holding one library at two versions, so they are removed. The
     family is the longest installed-wheel name that is a prefix of the package (`natpy-stdlib-...` is not `natpy`'s)."""
     versions = dict(wheel_identity(w) for w in wheels)
     stale = list[str]()
@@ -109,8 +111,19 @@ def stale_packages(installed: dict[str, str], wheels: list[Path]) -> list[str]:
     return stale
 
 
+def one_per_payload(variants: list[str], listing: dict) -> list[str]:
+    """`variants` without those whose payload an earlier one already builds (`wheel-group`). An unknown name stays, for
+    natpy to report."""
+    dists = {variant["name"]: variant["dist"] for variant in listing["variants"]}
+    first = dict[str, str]()
+    for name in variants:
+        first.setdefault(dists.get(name, name), name)
+
+    return list(first.values())
+
+
 def build(args: argparse.Namespace) -> int:
-    """Everything through SCons, or, with --stdlib-variant, just the compiler wheel and the named stdlib variants
+    """Everything through SCons, or, with --stdlib-variant, just the compiler wheel and the payloads of the named stdlib variants
     (the whole stdlib matrix is every flavor of every target this host builds, many minutes)."""
     jobs = ["-j", str(os.cpu_count() or 4)]
     if not args.stdlib_variant:
@@ -127,7 +140,12 @@ def build(args: argparse.Namespace) -> int:
     natpy = str(compiler_binary(args.mode))
     stdlib = str(ROOT / "runtime" / "python" / "natpy_stdlib")
     out = str(ROOT / "dist" / "natpy-stdlib")
-    steps = [[natpy, "--project", stdlib, "--variant", v, "--emit", "wheel", "-o", out] for v in args.stdlib_variant]
+    listing = subprocess.run([natpy, "--project", stdlib, "--list-variants"], stdout=subprocess.PIPE, encoding="utf-8")
+    if listing.returncode != 0:
+        return listing.returncode
+
+    variants = one_per_payload(args.stdlib_variant, json.loads(listing.stdout))
+    steps = [[natpy, "--project", stdlib, "--variant", v, "--emit", "wheel", "-o", out] for v in variants]
     steps.append([natpy, "--project", stdlib, "--emit", "umbrella-wheel", "-o", out])
     for step in steps:
         print("+", " ".join(step), file=sys.stderr)
@@ -204,32 +222,36 @@ def self_test() -> int:
         for name in (
             "natpy_compiler-1.0-py3-none-any.whl",
             "natpy_stdlib-1.0-py3-none-any.whl",
-            "natpy_stdlib_macos_universal_o0-1.0-py3-none-any.whl",
-            "natpy_stdlib_ios_arm64_o0-1.0-py3-none-any.whl",
+            "natpy_stdlib_macos_universal-1.0-py3-none-any.whl",
+            "natpy_stdlib_macos_universal_lto-1.0-py3-none-any.whl",
+            "natpy_stdlib_ios_arm64-1.0-py3-none-any.whl",
             "readme.txt",
         ):
             (base / name).write_text("")
         names = [w.name for w in wheels_in([base])]
-        assert len(names) == 4 and "readme.txt" not in names
+        assert len(names) == 5 and "readme.txt" not in names
         only_macos = [w.name for w in wheels_in([base], ["macos-universal"])]
         assert only_macos == [
             "natpy_compiler-1.0-py3-none-any.whl",
             "natpy_stdlib-1.0-py3-none-any.whl",
-            "natpy_stdlib_macos_universal_o0-1.0-py3-none-any.whl",
+            "natpy_stdlib_macos_universal-1.0-py3-none-any.whl",
+            "natpy_stdlib_macos_universal_lto-1.0-py3-none-any.whl",
         ], only_macos
         installed = {
             "natpy-compiler": "1.0",
             "natpy-stdlib": "1.0",
-            "natpy-stdlib-macos-universal-o0": "1.0",
-            "natpy-stdlib-macos-universal-o3-lto": "0.9",
-            "natpy-stdlib-macos-universal-os": "1.0",
+            "natpy-stdlib-macos-universal": "1.0",
+            "natpy-stdlib-macos-universal-lto": "0.9",
+            "natpy-stdlib-macos-universal-shared": "1.0",
             "other": "3",
         }
         wheels = [Path("natpy_compiler-1.0-py3-none-any.whl"), Path("natpy_stdlib-1.0-py3-none-any.whl"),
-                  Path("natpy_stdlib_macos_universal_o0-1.0-py3-none-any.whl")]
-        assert stale_packages(installed, wheels) == ["natpy-stdlib-macos-universal-o3-lto"]
+                  Path("natpy_stdlib_macos_universal-1.0-py3-none-any.whl")]
+        assert stale_packages(installed, wheels) == ["natpy-stdlib-macos-universal-lto"]
         command = install_command(Path("/v"), [Path("/w/a.whl")])
         assert command[-1] == "/w/a.whl" and "--no-deps" in command and "--no-index" in command
+        plan = {"variants": [{"name": "a", "dist": "x"}, {"name": "b", "dist": "x"}, {"name": "c", "dist": "y"}]}
+        assert one_per_payload(["b", "a", "c", "typo"], plan) == ["b", "c", "typo"]
     print("local_wheels self-test passed")
     return 0
 
@@ -242,7 +264,7 @@ def main() -> int:
     p_build.add_argument("--mode", default="retail", choices=["local_debug", "testing", "retail"],
                          help="how the compiler is built (default retail: a project's builds run it a lot)")
     p_build.add_argument("--stdlib-variant", action="append", default=[], metavar="VARIANT",
-                         help="build only this stdlib variant (macos-os-lto; `natpy --project runtime/python/natpy_stdlib "
+                         help="build only the payload of this stdlib variant (macos-os-lto; `natpy --project runtime/python/natpy_stdlib "
                               "--list-variants` names them; repeatable) instead of the whole matrix")
     p_install = sub.add_parser("install", help="install locally built wheels into a project's environment")
     p_install.add_argument("project", help="the project directory (or its virtual environment)")

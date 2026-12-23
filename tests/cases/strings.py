@@ -239,6 +239,14 @@ def test_strings_repeat() -> None:
     assert doubled == [7, 7]
 
 
+def test_source_cpython_only_warns_about() -> None:
+    assert len("\d") == 2
+    assert "\d\w" == "\\d\\w"
+    assert len(b"\q") == 2
+    n: int = 3
+    assert (1if n > 2else 0) == 1
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_strings, test_strings.__name__)
     registry.add_test_method(test_strings_concat_chain, test_strings_concat_chain.__name__)
@@ -248,3 +256,6 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_strings_control_bytes, test_strings_control_bytes.__name__)
     registry.add_test_method(test_strings_ascii_and_mixed_indexing, test_strings_ascii_and_mixed_indexing.__name__)
     registry.add_test_method(test_strings_repeat, test_strings_repeat.__name__)
+    registry.add_test_method(
+        test_source_cpython_only_warns_about, test_source_cpython_only_warns_about.__name__
+    )

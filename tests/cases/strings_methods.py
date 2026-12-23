@@ -265,6 +265,28 @@ def test_partition() -> None:
     assert "hello".rpartition("=") == ("", "", "hello")
 
 
+# ---- repetition ----
+
+def test_repetition() -> None:
+    for n in range(-1, 70):
+        k = max(n, 0)
+        for piece in ["a", "ab", "\u00f1", "a\u4e2d", "\U0001f600x", "a text longer than a few bytes "]:
+            r = piece * n
+            assert len(r) == len(piece) * k and r.count(piece) == k and n * piece == r
+            if k > 0:
+                assert r[-1] == piece[-1] and r.startswith(piece)
+    assert "" * (1 << 62) == ""
+    s = "\u00e9-"
+    s *= 3
+    assert s == "\u00e9-\u00e9-\u00e9-" and len(s) == 6
+    message = ""
+    try:
+        s * (1 << 62)
+    except OverflowError as e:
+        message = str(e)
+    assert message == "repeated string is too long"
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_find_rfind, test_find_rfind.__name__)
     registry.add_test_method(test_index_rindex, test_index_rindex.__name__)
@@ -282,3 +304,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_splitlines, test_splitlines.__name__)
     registry.add_test_method(test_join, test_join.__name__)
     registry.add_test_method(test_partition, test_partition.__name__)
+    registry.add_test_method(test_repetition, test_repetition.__name__)

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <list>
 #include <mutex>
@@ -29,115 +30,50 @@
 namespace NatPy {
 namespace rt {
 
-// Canonical trampoline for a bound method's `Callable` value (emit_bound_method): a genuine
-// function TEMPLATE instantiated per (member-function pointer, Recv, R, Args...) -- keyed on
-// `MemberPtr` as a C++20 non-type template parameter -- rather than a per-call-site lambda.
-// `c.method` written at two different call sites for the same class/method must produce the SAME
-// function pointer for BoundMethodThunk's identity comparison (below) to see them as equal
-// (CPython: `c.method == c.method` is True even though each access builds a fresh bound-method
-// object), and only a template instantiation gives that: it is merged/deduplicated the same way
-// any other `inline`/template function's address is guaranteed consistent across every reference
-// (the one-definition rule), whereas a hand-written non-capturing lambda's closure type is unique
-// to its own source location -- two syntactically-identical `+[](...){...}` literals emitted at
-// two different call sites decay to two DIFFERENT function pointers even though they compile to
-// identical code. Confirmed the hard way: an earlier per-call-site-lambda version of
-// emit_bound_method compiled fine but failed `c.method == c.method` at runtime for exactly this
-// reason.
-template <auto MemberPtr, typename Recv, typename R, typename... Args>
-R natpy_bound_method_trampoline(const Recv& recv, Args... args) {
-    if constexpr (std::is_member_function_pointer_v<decltype(MemberPtr)>) {
+// A bound method (`c.method`, emit_source.cpp's emit_bound_method) as a callable: the receiver, called through a
+// method known at compile time, so it is one word for a `Ref` receiver and fits a std::function's inline buffer.
+// `Recv` is an owning `Ref<Class>`, a `@value_type` copy, or the raw `Class*` of a callable that stays within the
+// frame of the method that made it.
+template <auto Method, typename Recv, typename R, typename... Args>
+struct BoundMethod {
+    mutable Recv recv;  // a `@value_type` method is not const
+
+    R operator()(Args... args) const {
         if constexpr (std::is_pointer_v<Recv>) {
-            return (recv->*MemberPtr)(std::forward<Args>(args)...);
+            return (recv->*Method)(std::forward<Args>(args)...);
+        } else if constexpr (is_ref<Recv>::value) {
+            return (recv.operator->()->*Method)(std::forward<Args>(args)...);
         } else {
-            return (recv.operator->()->*MemberPtr)(std::forward<Args>(args)...);
-        }
-    } else {
-        // A `@staticmethod`/`@classmethod` compiles to a plain (non-member) C++ function
-        // (emit_bound_method): `MemberPtr` names its address directly, and the receiver -- kept
-        // only to give this trampoline the same `(const Recv&, Args...)` shape every other bound
-        // method uses -- is unused.
-        (void)recv;
-        return MemberPtr(std::forward<Args>(args)...);
-    }
-}
-
-// A bound method (`c.method`, checker.cpp's bound_method_value) lowered to a `std::function`
-// keeps its identity through this small functor instead of an opaque capturing lambda, so two
-// `Callable` values built from the *same* (receiver, method) pair compare equal via `==`, the way
-// CPython's own bound-method equality works (`a.method == a.method` is True; `a.method ==
-// b.method` is False for `a is not b`) -- the (receiver identity, underlying function) pair,
-// mirroring `instancemethod.__self__`/`__func__`.
-//
-// Deliberately templated on `<R, Args...>` only, NOT the receiver's own C++ type (`Recv` -- a raw
-// `Class*` for `self`/`this`, a `Ref<Class>` for any other receiver expression): the receiver's
-// address and the trampoline (one per compiled method) are erased into the Callable identity
-// (natpy_identity, function.h) at construction, while the typed invocation path (`call_`) still
-// knows `Recv`.
-template <typename R, typename... Args>
-class BoundMethodThunk {
-public:
-    template <typename Recv>
-    BoundMethodThunk(Recv recv, R (*trampoline)(const Recv&, Args...))
-        : recv_id_(identity_ptr(recv)),
-          trampoline_id_(reinterpret_cast<const void*>(trampoline)),
-          call_([recv = std::move(recv), trampoline](Args... args) -> R {
-              return trampoline(recv, std::forward<Args>(args)...);
-          }) {}
-
-    R operator()(Args... args) const { return call_(std::forward<Args>(args)...); }
-
-    // Identity, not full equality: same underlying receiver object (by address) and same
-    // trampoline (so the exact same compiled method) -- mirrors CPython's `instancemethod.__eq__`,
-    // not a deep comparison of the receiver's own contents.
-    bool operator==(const BoundMethodThunk& other) const noexcept {
-        return recv_id_ == other.recv_id_ && trampoline_id_ == other.trampoline_id_;
-    }
-
-    // Hash over exactly the two fields `operator==` compares, so equal thunks (same receiver,
-    // same trampoline) always hash equal -- required by PythonHasher's Callable overload below.
-    size_t natpy_identity_hash() const noexcept {
-        size_t h = std::hash<const void*>()(recv_id_);
-        h ^= std::hash<const void*>()(trampoline_id_) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
-        return h;
-    }
-
-private:
-    template <typename Recv>
-    static const void* identity_ptr(const Recv& r) {
-        if constexpr (std::is_pointer_v<Recv>) {
-            return static_cast<const void*>(r);
-        } else {
-            return static_cast<const void*>(r.operator->());
+            return (recv.*Method)(std::forward<Args>(args)...);
         }
     }
-
-public:
-    // The (receiver, trampoline) pair as a Callable identity (function.h).
-    NatpyCallableIdentity natpy_identity() const noexcept {
-        NatpyCallableIdentity id;
-        id.kind = NatpyCallableIdentity::Kind::Bound;
-        id.a = reinterpret_cast<uintptr_t>(recv_id_);
-        id.b = reinterpret_cast<uintptr_t>(trampoline_id_);
-        return id;
-    }
-
-private:
-    const void* recv_id_;
-    const void* trampoline_id_;
-    std::function<R(Args...)> call_;
 };
 
-// Builds the `std::function<R(Args...)>` a bound-method `Callable` value lowers to
-// (emit_bound_method), wrapping a `BoundMethodThunk` instead of a raw capturing lambda so the
-// callable keeps a comparable identity (see BoundMethodThunk's own comment above). `Recv`/`R`/
-// `Args...` are all deduced from the two arguments -- codegen passes `recv` plus a
-// `&natpy_bound_method_trampoline<&Class::method, Recv, R, Args...>` (a plain function pointer once
-// instantiated), so no explicit template argument list is needed here.
-template <typename Recv, typename R, typename... Args>
-Function<R(Args...)> natpy_make_bound_method_thunk(Recv recv, R (*trampoline)(const Recv&, Args...)) {
-    BoundMethodThunk<R, Args...> thunk(std::move(recv), trampoline);
-    NatpyCallableIdentity id = thunk.natpy_identity();
-    return Function<R(Args...)>::natpy_with_identity(std::function<R(Args...)>(std::move(thunk)), id);
+// The `Callable` of a bound method. Its identity (function.h) is the receiver object and `NameHash`, the
+// natpy_type_hash of the method's name: one object has one method of a name, whichever class it is read through, and
+// a hash is the same in every image of the process (shared-libraries.md I2). It stands for CPython's
+// `__self__`/`__func__` pair; a `@value_type` receiver is a copy with no identity, so neither has the callable.
+// A `@staticmethod`/`@classmethod` is a plain C++ function, the same callable through any receiver.
+template <uint64_t NameHash, auto Method, typename Recv, typename R, typename... Args>
+Function<R(Args...)> natpy_make_bound_method(Recv recv) {
+    if constexpr (!std::is_member_function_pointer_v<decltype(Method)>) {
+        return Function<R(Args...)>(Method);
+    } else {
+        NatpyCallableIdentity id;
+        if constexpr (std::is_pointer_v<Recv> || is_ref<Recv>::value) {
+            id.kind = NatpyCallableIdentity::Kind::Bound;
+            const object* self;  // the same address whichever base the receiver is typed as
+            if constexpr (std::is_pointer_v<Recv>) {
+                self = recv;
+            } else {
+                self = recv.operator->();
+            }
+            id.a = reinterpret_cast<uintptr_t>(self);
+            id.b = NameHash;
+        }
+        return Function<R(Args...)>::natpy_with_identity(
+            std::function<R(Args...)>(BoundMethod<Method, Recv, R, Args...>{std::move(recv)}), id);
+    }
 }
 
 // Unified hash dispatcher managed by the compiler.
@@ -279,7 +215,7 @@ struct PythonHasher {
         if (!fn) return static_cast<size_t>(0);
         if (fn.natpy_identity().kind != NatpyCallableIdentity::Kind::None) return fn.natpy_identity().hash();
         natpy_throw_value_error(
-            "callable hashing is only supported for plain functions and bound methods, not lambdas or closures");
+            "callable hashing is only supported for plain functions and bound methods of class instances, not lambdas, closures or methods of a value type");
         return 0;
     }
 
@@ -416,7 +352,7 @@ struct PythonEquator {
         const NatpyCallableIdentity& r = rhs.natpy_identity();
         if (l.kind != NatpyCallableIdentity::Kind::None || r.kind != NatpyCallableIdentity::Kind::None) return l == r;
         natpy_throw_value_error(
-            "callable equality is only supported for plain functions and bound methods, not lambdas or closures");
+            "callable equality is only supported for plain functions and bound methods of class instances, not lambdas, closures or methods of a value type");
         return false;
     }
 
@@ -748,6 +684,16 @@ std::optional<K> natpy_key_from_object(const NullableRef<object>& o) {
     }
 }
 
+// True for a handle to a `tuple[T, ...]` (`builtins._VarTuple<T>`), the class a fixed-shape tuple converts to.
+template <typename H>
+inline constexpr bool natpy_is_var_tuple_handle_v = [] {
+    if constexpr (natpy_is_handle_v<H> && requires { typename H::element_type; }) {
+        return requires { H::element_type::natpy_from_fixed(std::tuple<>{}); };
+    } else {
+        return false;
+    }
+}();
+
 // The `K`-typed key a lookup for `x` must use: `x` itself when it already is a `K` or
 // widens to one without changing its value (an upcast, `int` into `int | None`), else
 // whatever `K` it holds at runtime -- nullopt when it holds none, in which case only a
@@ -781,6 +727,27 @@ std::optional<K> natpy_lookup_key(const X& x) {
                 return K(*std::get<I>(parts)...);
             }(std::make_index_sequence<std::tuple_size_v<K>>{});
         }
+    } else if constexpr (natpy_is_var_tuple_handle_v<K> && natpy_is_std_tuple_v<X>) {
+        using E = std::decay_t<decltype(*std::declval<const K&>()->begin())>;
+        return std::apply([](const auto&... e) -> std::optional<K> {
+            auto parts = std::make_tuple(natpy_lookup_key<E>(e)...);
+            return std::apply([](const auto&... p) -> std::optional<K> {
+                if (!(p.has_value() && ...)) return std::nullopt;
+                return K(K::element_type::natpy_from_fixed(std::tie(*p...)));
+            }, parts);
+        }, x);
+    } else if constexpr (natpy_is_std_tuple_v<K> && natpy_is_var_tuple_handle_v<X>) {
+        if constexpr (is_nullable_ref<X>::value) {
+            if (x.is_none()) return std::nullopt;
+        }
+        if (x->len() != std::tuple_size_v<K>) return std::nullopt;
+        return [&]<size_t... I>(std::index_sequence<I...>) -> std::optional<K> {
+            [[maybe_unused]] auto items = x->begin();
+            std::tuple<std::optional<std::tuple_element_t<I, K>>...> parts{
+                natpy_lookup_key<std::tuple_element_t<I, K>>(items[I])...};
+            if (!(std::get<I>(parts).has_value() && ...)) return std::nullopt;
+            return K(*std::get<I>(parts)...);
+        }(std::make_index_sequence<std::tuple_size_v<K>>{});
     } else if constexpr (!std::is_arithmetic_v<X> &&
                          (!std::is_pointer_v<X> || std::is_function_v<std::remove_pointer_t<X>>) &&
                          std::is_convertible_v<const X&, K>) {
@@ -835,6 +802,28 @@ bool natpy_py_eq(const A& a, const B& b) {
 // (unordered: a NaN pair, where every ordering is False).
 template <typename A, typename B>
 int natpy_value_compare(const A& a, const B& b);
+template <typename A, typename B>
+int natpy_seq_compare(const A& a, const B& b);
+template <typename A, typename B>
+bool natpy_seq_equal(const A& a, const B& b);
+template <typename A, typename B>
+bool natpy_dict_equal(const A& a, const B& b);
+
+// What a handle's class is as a container, by its own C++ surface: two instantiations of one compare by value.
+template <typename T>
+concept NatpyDictHandle = natpy_is_handle_v<T> && requires(const T& t) {
+    t->contains_key(t->begin()->first);
+    t->getitem(t->begin()->first);
+};
+template <typename T>
+concept NatpyListHandle = natpy_is_handle_v<T> && requires(const T& t) {
+    t->append(*t->begin());
+    t->getitem(int64_t{0});
+};
+template <typename A, typename B>
+inline constexpr bool natpy_seq_pair_v =
+    !std::is_same_v<A, B> && ((NatpyListHandle<A> && NatpyListHandle<B>) ||
+                              (natpy_is_var_tuple_handle_v<A> && natpy_is_var_tuple_handle_v<B>));
 
 template <size_t I = 0, typename... A, typename... B>
 int natpy_tuple_compare(const std::tuple<A...>& a, const std::tuple<B...>& b) {
@@ -853,6 +842,17 @@ int natpy_value_compare(const A& a, const B& b) {
         return natpy_tuple_compare(a, b);
     } else if constexpr (natpy_both_integral_v<A, B>) {
         return natpy_int_eq(a, b) ? 0 : (natpy_int_lt(a, b) ? -1 : 1);
+    } else if constexpr (natpy_seq_pair_v<A, B>) {
+        if (a.operator->() == nullptr || b.operator->() == nullptr) {
+            return a.operator->() == nullptr && b.operator->() == nullptr ? 0 : 2;
+        }
+        return natpy_seq_compare(a, b);
+    } else if constexpr (!std::is_same_v<A, B> && natpy_is_handle_v<A> && natpy_is_handle_v<B> &&
+                         std::is_convertible_v<const A&, B>) {
+        return natpy_value_compare(static_cast<B>(a), b);
+    } else if constexpr (!std::is_same_v<A, B> && natpy_is_handle_v<A> && natpy_is_handle_v<B> &&
+                         std::is_convertible_v<const B&, A>) {
+        return natpy_value_compare(a, static_cast<A>(b));
     } else {
         if (natpy_py_eq(a, b)) return 0;
         if constexpr (requires { a < b; b < a; }) {
@@ -877,8 +877,36 @@ bool natpy_value_equal(const A& a, const B& b) {
         }
     } else if constexpr (natpy_both_integral_v<A, B>) {
         return natpy_int_eq(a, b);
+    } else if constexpr ((natpy_is_optional_v<A> || natpy_is_optional_v<B>) && !natpy_is_handle_v<A> &&
+                         !natpy_is_handle_v<B>) {
+        auto held = [](const auto& x) {
+            if constexpr (natpy_is_optional_v<std::decay_t<decltype(x)>>) return x;
+            else return std::optional(x);
+        };
+        const auto x = held(a);
+        const auto y = held(b);
+        if (!x.has_value() || !y.has_value()) return x.has_value() == y.has_value();
+        return natpy_value_equal(*x, *y);
+    } else if constexpr (natpy_seq_pair_v<A, B> ||
+                         (!std::is_same_v<A, B> && NatpyDictHandle<A> && NatpyDictHandle<B>)) {
+        if (a.operator->() == nullptr || b.operator->() == nullptr) {
+            return a.operator->() == nullptr && b.operator->() == nullptr;
+        }
+        if constexpr (natpy_seq_pair_v<A, B>) return natpy_seq_equal(a, b);
+        else return natpy_dict_equal(a, b);
     } else {
         return natpy_py_eq(a, b);
+    }
+}
+
+// An element as its own type: a `list[bool]` hands out proxies of its packed bits.
+template <typename X>
+decltype(auto) natpy_element_value(const X& x) {
+    if constexpr (std::is_same_v<X, std::vector<bool>::reference> ||
+                  std::is_same_v<X, std::vector<bool>::const_reference>) {
+        return static_cast<bool>(x);
+    } else {
+        return (x);
     }
 }
 
@@ -888,7 +916,7 @@ int natpy_seq_compare(const A& a, const B& b) {
     auto ai = a->begin();
     auto bi = b->begin();
     for (; ai != a->end() && bi != b->end(); ++ai, ++bi) {
-        int c = natpy_value_compare(*ai, *bi);
+        int c = natpy_value_compare(natpy_element_value(*ai), natpy_element_value(*bi));
         if (c != 0) return c;
     }
     if (ai == a->end()) return bi == b->end() ? 0 : -1;
@@ -900,7 +928,7 @@ bool natpy_seq_equal(const A& a, const B& b) {
     auto ai = a->begin();
     auto bi = b->begin();
     for (; ai != a->end() && bi != b->end(); ++ai, ++bi) {
-        if (!natpy_value_equal(*ai, *bi)) return false;
+        if (!natpy_value_equal(natpy_element_value(*ai), natpy_element_value(*bi))) return false;
     }
     return ai == a->end() && bi == b->end();
 }
@@ -908,21 +936,53 @@ bool natpy_seq_equal(const A& a, const B& b) {
 // Two sets of different element types: equal when they hold the same values.
 template <typename A, typename B>
 bool natpy_set_equal(const A& a, const B& b) {
-    size_t na = 0;
+    if (a->len() != b->len()) return false;
     for (auto&& x : *a) {
-        ++na;
-        bool found = false;
-        for (auto&& y : *b) {
-            if (natpy_value_equal(x, y)) {
-                found = true;
-                break;
-            }
-        }
-        if (!found) return false;
+        if (!b->natpy_contains(x)) return false;
     }
-    size_t nb = 0;
-    for (auto it = b->begin(); it != b->end(); ++it) ++nb;
-    return na == nb;
+    return true;
+}
+
+// `a <= b` (Subset) or `a >= b`, proper when Strict, between sets of different element types.
+template <bool Subset, bool Strict, typename A, typename B>
+bool natpy_set_order(const A& a, const B& b) {
+    if constexpr (!Subset) {
+        return natpy_set_order<true, Strict>(b, a);
+    } else {
+        if (a->len() > b->len() || (Strict && a->len() == b->len())) return false;
+        for (auto&& x : *a) {
+            if (!b->natpy_contains(x)) return false;
+        }
+        return true;
+    }
+}
+
+// An `OrderedDict`'s mapping is its `_data`; a `dict` is its own.
+template <typename D>
+decltype(auto) natpy_dict_of(const D& d) {
+    if constexpr (requires { d->_data; }) return (d->_data);
+    else return (d);
+}
+
+// Two dicts of different key or value types: the same keys, each with an equal value.
+template <typename X, typename Y>
+bool natpy_dict_equal(const X& x, const Y& y) {
+    const auto& a = natpy_dict_of(x);
+    const auto& b = natpy_dict_of(y);
+    using KeyB = std::decay_t<decltype(b->begin()->first)>;
+    if (a->len() != b->len()) return false;
+    for (const auto& entry : *a) {
+        const std::optional<KeyB> key = natpy_lookup_key<KeyB>(entry.first);
+        if (!key.has_value() || !b->contains_key(*key)) return false;
+        if (!natpy_value_equal(entry.second, b->getitem(*key))) return false;
+    }
+    return true;
+}
+
+// Two `OrderedDict`s: their keys in the same order as well.
+template <typename A, typename B>
+bool natpy_ordered_dict_equal(const A& a, const B& b) {
+    return natpy_seq_equal(a->_keys, b->_keys) && natpy_dict_equal(a, b);
 }
 
 // Python `hash(v)`, consistent with an `object` holding `v`.
@@ -946,8 +1006,11 @@ struct NatpyEqMatcher {
     const X& x;
     std::optional<T> key;
 
+    // A fixed-shape tuple against `tuple[E, ...]` elements compares in place: no key is built.
+    static constexpr bool kFixedAgainstVarTuple = natpy_is_var_tuple_handle_v<T> && natpy_is_std_tuple_v<X>;
+
     bool possible() const {
-        if constexpr (std::is_same_v<X, T> || (natpy_is_handle_v<T> && natpy_is_handle_v<X>)) {
+        if constexpr (std::is_same_v<X, T> || kFixedAgainstVarTuple || (natpy_is_handle_v<T> && natpy_is_handle_v<X>)) {
             return true;
         } else {
             return key.has_value();
@@ -957,6 +1020,11 @@ struct NatpyEqMatcher {
     bool operator()(const T& e) const {
         if constexpr (std::is_same_v<X, T>) {
             return PythonEquator{}(e, x);
+        } else if constexpr (kFixedAgainstVarTuple) {
+            if constexpr (is_nullable_ref<T>::value) {
+                if (e.is_none()) return false;
+            }
+            return e->natpy_equals_fixed(x);
         } else {
             if (key.has_value()) return PythonEquator{}(e, *key);
             if constexpr (natpy_is_handle_v<T> && natpy_is_handle_v<X>) return natpy_py_eq(e, x);
@@ -967,16 +1035,23 @@ struct NatpyEqMatcher {
 
 template <typename T, typename X>
 NatpyEqMatcher<T, X> natpy_eq_matcher(const X& x) {
-    if constexpr (std::is_same_v<X, T>) {
+    if constexpr (std::is_same_v<X, T> || NatpyEqMatcher<T, X>::kFixedAgainstVarTuple) {
         return NatpyEqMatcher<T, X>{x, std::nullopt};
     } else {
         return NatpyEqMatcher<T, X>{x, natpy_lookup_key<T>(x)};
     }
 }
 
+// A fixed-shape tuple searched among `T` handles that are no `tuple[E, ...]` (`Sequence[int]`, `object`) is boxed
+// once, before the search, and compared as the object it is.
+template <typename T, typename X>
+inline constexpr bool natpy_search_boxes_tuple_v =
+    natpy_is_std_tuple_v<X> && natpy_is_handle_v<T> && !natpy_is_var_tuple_handle_v<T>;
+
 // Offset of the first element in [first, last) equal to `x`, or -1.
 template <typename T, typename It, typename X>
 int64_t natpy_scan_index(It first, It last, const X& x) {
+    if constexpr (natpy_search_boxes_tuple_v<T, X>) return natpy_scan_index<T>(first, last, natpy_as_object(x));
     NatpyEqMatcher<T, X> match = natpy_eq_matcher<T>(x);
     if (!match.possible()) return -1;
     int64_t i = 0;
@@ -989,6 +1064,7 @@ int64_t natpy_scan_index(It first, It last, const X& x) {
 // How many elements in [first, last) equal `x`.
 template <typename T, typename It, typename X>
 int64_t natpy_scan_count(It first, It last, const X& x) {
+    if constexpr (natpy_search_boxes_tuple_v<T, X>) return natpy_scan_count<T>(first, last, natpy_as_object(x));
     NatpyEqMatcher<T, X> match = natpy_eq_matcher<T>(x);
     if (!match.possible()) return 0;
     int64_t n = 0;
@@ -1023,7 +1099,9 @@ bool natpy_int_container_contains(C c, const X& x) {
 // handles, see NatpyEqMatcher).
 template <typename K, typename It, typename X, typename Proj>
 bool natpy_hashed_cross_contains(It first, It last, const X& x, Proj proj) {
-    if constexpr (natpy_is_handle_v<K> && natpy_is_handle_v<X>) {
+    if constexpr (natpy_search_boxes_tuple_v<K, X>) {
+        return natpy_hashed_cross_contains<K>(first, last, natpy_as_object(x), proj);
+    } else if constexpr (natpy_is_handle_v<K> && natpy_is_handle_v<X>) {
         NullableRef<object> ox = natpy_as_object(x);
         if (ox.is_none()) return false;
         size_t hx = ox->natpy_dynamic_hash();
@@ -1379,6 +1457,76 @@ template <typename T>
 using SetStorage = sgcl::unordered_map<T, natpy_rt_detail::GcSetMarker, PythonHasher, PythonEquator>;
 
 #endif
+
+// Room for `n` entries in a MapStorage/SetStorage, where the backend's map can reserve (sgcl's cannot).
+template <typename Storage>
+void natpy_hashed_reserve(Storage& storage, size_t n) {
+    if constexpr (requires { storage.reserve(n); }) storage.reserve(n);
+}
+
+// Room in a list for the items a comprehension will append, one for each of `[start, stop)`. Only a hint: the loop may
+// end early or its source may change, so what it reserves is bounded, and past the bound growing costs little per item.
+template <typename List>
+void natpy_reserve_items(List& out, int64_t start, int64_t stop) {
+    constexpr uint64_t kMost = 1024;
+    if (start >= stop) return;
+    out.natpy_reserve(static_cast<size_t>(std::min(static_cast<uint64_t>(stop) - static_cast<uint64_t>(start), kMost)));
+}
+
+// Appends `item` `times` times to `out`, growing it once.
+template <typename Storage>
+void natpy_append_filled(Storage& out, const typename Storage::value_type& item, size_t times) {
+    using T = typename Storage::value_type;
+    if (times == 0) return;
+#if defined(NATPY_RT_NO_GC)
+    if constexpr (requires { out.append_repeated_slot(item, times); }) {
+        out.reserve(out.size() + times);  // may throw: before any reference is counted
+        natpy_retain_repeats(item, times);
+        out.append_repeated_slot(item, times);
+        return;
+    }
+#endif
+    if constexpr (std::is_default_constructible_v<T>) {  // resize() needs it, even with a value to copy
+        out.resize(out.size() + times, item);
+    } else {
+        out.reserve(out.size() + times);
+        for (size_t i = 0; i < times; ++i) out.push_back(item);
+    }
+}
+
+// Appends the items of `src` `times` times to `out`, which may be `src` itself (`xs *= n`), growing it once: the
+// core of sequence repetition. The caller has checked the total with natpy_repeated_len.
+template <typename Storage>
+void natpy_append_repeated(Storage& out, const Storage& src, size_t times) {
+    using T = typename Storage::value_type;
+    const size_t k = src.size();
+    if (k == 0 || times == 0) return;
+    if (k == 1) {
+        const T item = src[0];
+        natpy_append_filled(out, item, times);
+        return;
+    }
+    const size_t at = out.size();
+    const size_t total = at + k * times;
+#if defined(NATPY_RT_NO_GC)
+    if constexpr (requires { out.append_repeated_slots(src, times); }) {
+        out.reserve(total);  // may throw: before any reference is counted
+        for (const T& item : src) natpy_retain_repeats(item, times);
+        out.append_repeated_slots(src, times);
+        return;
+    }
+#endif
+    if constexpr (std::is_trivially_copyable_v<T> && std::is_default_constructible_v<T> && !std::is_same_v<T, bool>) {
+        out.resize(total);
+        std::memcpy(static_cast<void*>(out.data() + at), src.data(), k * sizeof(T));
+        natpy_fill_repeated(out.data() + at, k, total - at);
+    } else {
+        out.reserve(total);
+        for (size_t r = 0; r < times; ++r) {
+            for (size_t i = 0; i < k; ++i) out.push_back(src[i]);
+        }
+    }
+}
 
 // `list.buffer_info()`'s address: the first element of a ListStorage, contiguous on both backends.
 // `list[bool]` raises on both, since the no-GC `std::vector<bool>` is bit-packed and has no data().

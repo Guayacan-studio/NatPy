@@ -774,6 +774,12 @@ def read_stdlib_plan(pyproject: Path = STDLIB_PROJECT_DIR / "pyproject.toml") ->
         if settings.get("linkage") == "shared" or emit == "shared":
             flavor += "-shared"
         extra = normalize_name(settings["target"])
+        # `wheel-group`: the variants of a target that share it are packed together, the shared twins apart.
+        group = settings.get("wheel-group") if settings.get("publish", True) else None
+        if group is None:
+            payload = flavor
+        else:
+            payload = "-".join(part for part in (group, "shared" if flavor.endswith("-shared") else "") if part)
         variants.append(
             {
                 "name": name,
@@ -784,7 +790,7 @@ def read_stdlib_plan(pyproject: Path = STDLIB_PROJECT_DIR / "pyproject.toml") ->
                 "flavor": flavor,
                 "publish": bool(settings.get("publish", True)),
                 "ci_label": settings.get("ci-label", ""),
-                "dist": normalize_name(f"{dist}-{extra}-{flavor}"),
+                "dist": normalize_name("-".join(part for part in (dist, extra, payload) if part)),
                 "recipe": recipe_name,
             }
         )
@@ -856,6 +862,19 @@ def stdlib_variants_for_leg(listing: Mapping, host: str) -> list[str]:
     """The names of the published variants in a `natpy --list-variants` document that the leg of `host` builds."""
     targets = stdlib_leg_targets(host)
     return [variant["name"] for variant in listing["variants"] if variant["publish"] and variant["target"] in targets]
+
+
+def stdlib_payload_groups(
+    listing: Mapping, names: Sequence[str], selected: Sequence[str]
+) -> list[tuple[list[str], bool]]:
+    """The `selected` variants by the payload that packs them, in the order of `names` (all the variants the leg
+    builds), each with whether they are everything the payload holds."""
+    dist_of = {variant["name"]: variant["dist"] for variant in listing["variants"]}
+    groups: dict[str, list[str]] = {}
+    for name in names:
+        groups.setdefault(dist_of[name], []).append(name)
+    chosen = [([name for name in members if name in selected], members) for members in groups.values()]
+    return [(some, some == members) for some, members in chosen if some]
 
 
 def natpy_list_variants(natpy: str | Path, project_dir: Path = STDLIB_PROJECT_DIR) -> dict:
@@ -1781,7 +1800,7 @@ _S2_BASE_ONLY = {
     "plain-dependencies",
     "recipes",
 }
-_S2_VARIANT_ONLY = {"inherits", "recipe", "ci-label", "publish"}
+_S2_VARIANT_ONLY = {"inherits", "recipe", "ci-label", "publish", "wheel-group"}
 # Section 4.9: the keys of a `[tool.natpy.recipes.<name>]` table (the last four are producer-local).
 _S2_RECIPE = {
     "inherits",
@@ -1908,6 +1927,7 @@ _S2_STRINGS = {
     "inherits",
     "recipe",
     "ci-label",
+    "wheel-group",
     "lib-name",
     "version-source",
     "out-dir",
@@ -2016,8 +2036,12 @@ def _selftest_stdlib_project(t: _Checks) -> None:
     static_only_prefixes = ("web",)
     static_only_extras = ("web-wasm32",)
 
+    def payload_of(target: str, flavor: str) -> str:
+        """One payload per target, but for macOS, whose four static flavors exceed PyPI's 100 MB together."""
+        return f"natpy-stdlib-{target}" + ("-lto" if target == "macos-universal" and flavor.endswith("-lto") else "")
+
     published = {
-        f"{prefix}-{flavor}": (target, flavor, f"natpy-stdlib-{target}-{flavor}", prefix)
+        f"{prefix}-{flavor}": (target, flavor, payload_of(target, flavor), prefix)
         for prefix, target in (
             ("windows-gnu", "windows-x86_64-gnu"),
             ("macos", "macos-universal"),
@@ -2039,6 +2063,22 @@ def _selftest_stdlib_project(t: _Checks) -> None:
             (target, flavor, dist, True, prefix),
             f"published stdlib variant {name} (built on the recipe of its platform)",
         )
+    t.eq(
+        sorted({variant["dist"] for variant in plan["variants"] if variant["publish"]}),
+        [
+            "natpy-stdlib-ios-arm64",
+            "natpy-stdlib-ios-arm64-shared",
+            "natpy-stdlib-ios-simulator-arm64",
+            "natpy-stdlib-ios-simulator-arm64-shared",
+            "natpy-stdlib-macos-universal",
+            "natpy-stdlib-macos-universal-lto",
+            "natpy-stdlib-macos-universal-shared",
+            "natpy-stdlib-web-wasm32",
+            "natpy-stdlib-windows-x86-64-gnu",
+            "natpy-stdlib-windows-x86-64-gnu-shared",
+        ],
+        "the payload projects (each new one needs a PyPI trusted publisher: builder/BUILDER.md)",
+    )
     t.eq(
         plan["extras"],
         [

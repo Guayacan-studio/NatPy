@@ -166,7 +166,15 @@ LockReport check_lock(std::string_view toml_text, std::string_view file_label, s
         for (const auto& [extra, group] : *extras) {
             const toml::array* members = group.as_array();
             if (members == nullptr) continue;
-            const std::string payload_prefix = umbrella.name + "-" + package::normalize_extra(extra.str()) + "-";
+            // `<umbrella>-<extra>-<flavor>`, or `<umbrella>-<extra>[-<group>]` for a `wheel-group`. Packages that are no
+            // NatPy library use the bare `<name>-<extra>` as well; an umbrella's extra also requires the stdlib.
+            const bool umbrella_extra = std::any_of(members->begin(), members->end(), [](const toml::node& member) {
+                const toml::table* dependency = member.as_table();
+                const std::optional<std::string> name =
+                    dependency != nullptr ? string_of(*dependency, "name") : std::nullopt;
+                return name.has_value() && package::normalize_name(*name) == "natpy-stdlib";
+            });
+            const std::string payload_base = umbrella.name + "-" + package::normalize_extra(extra.str());
             for (const toml::node& member : *members) {
                 const toml::table* dependency = member.as_table();
                 if (dependency == nullptr) continue;
@@ -174,7 +182,8 @@ LockReport check_lock(std::string_view toml_text, std::string_view file_label, s
                 if (!raw_name.has_value()) continue;
                 const std::string name = package::normalize_name(*raw_name);
                 // The NatPy distributions are tier 1's.
-                if (name.rfind(payload_prefix, 0) != 0 || is_natpy_family(name)) continue;
+                const bool payload = name.rfind(payload_base + "-", 0) == 0 || (umbrella_extra && name == payload_base);
+                if (!payload || is_natpy_family(name)) continue;
                 // An entry that names its version is that version; otherwise some locked entry of the name must
                 // be the umbrella's (a package locked once per fork has several).
                 if (const std::optional<std::string> pinned = string_of(*dependency, "version")) {

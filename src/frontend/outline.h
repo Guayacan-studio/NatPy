@@ -403,6 +403,7 @@ struct ClassDecl {
     std::vector<TypeExpr> bases;  // unresolved type expressions, in `bases` order
     bool is_value_type = false;   // @value_type present
     bool is_final = false;        // @final (typing.final) -- no subclass may inherit this class
+    bool enum_unique = false;     // @enum.unique -- no member may repeat an earlier member's value
     // @__cpp_include__("header.h"[, undef_capture={...}]) -- a compiler-
     // primitive class decorator that causes the generated header for this
     // class to emit `#include "header.h"` (or `#include <header.h>` if the

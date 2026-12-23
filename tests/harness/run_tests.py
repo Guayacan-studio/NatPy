@@ -77,6 +77,8 @@ LIBRARY_BUNDLE_E2E_SCRIPTS = [
     # No natpy run: the runtime headers define no mutable per-image state (shared-libraries.md I1).
     HARNESS_DIR / "test_runtime_state_lint_e2e.py",
     HARNESS_DIR / "test_no_rtti_lint_e2e.py",
+    # No natpy run: every macro of the host toolchain's prelude is a name the code generator renames.
+    HARNESS_DIR / "test_reserved_macros_e2e.py",
     # Shared libraries end to end: two shared bundles and the shared stdlib linked into a program (shared-libraries.md).
     HARNESS_DIR / "test_library_bundle_shared_e2e.py",
     # C and C++ hosts of shared libraries: their entry points, entry function and --host-flags (shared-libraries.md §3d).
@@ -117,6 +119,9 @@ LIBRARY_BUNDLE_E2E_SCRIPTS = [
     # Same shape again: the exact set of static type-check (S5) diagnostics --
     # ill-typed flows/expressions/names rejected, the well-typed ones silent.
     HARNESS_DIR / "test_type_check_e2e.py",
+    # Every source type into every target type through every kind of slot: S5 reports exactly the ill-typed flows,
+    # and the well-typed ones compile.
+    HARNESS_DIR / "test_assignability_matrix_e2e.py",
     # Project mode (pyproject.toml variants, wheels, libraries consumed from a
     # venv tree): one aggregated script, and one that links a stdlib flavor, so
     # it gets the mode flags like the bundle scripts do.

@@ -166,7 +166,9 @@ field. In a `@value_type` method, `replace(self, ...)` reads the fields through
 A field's default (`x: int = 0`) or `field(...)` options (`x: list[int] =
 field(default_factory=list)`, recognized by S2 on the class-body annotated
 assignment -- outline.cpp's `interpret_dataclass_field_call`) shape the
-synthesized constructor and dunders:
+synthesized constructor and dunders. The call is `dataclasses.field` by its import, under any name
+(`dataclasses.field(...)`, `from dataclasses import field as f`); a user's own function called `field` is an
+ordinary default.
 
 - `default=` -- the same as a plain `= value`.
 - `default_factory=` -- a class, a function or a no-parameter lambda, called

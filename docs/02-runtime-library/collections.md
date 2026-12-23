@@ -146,6 +146,14 @@ key-only iterator adapter (`natpy_rt_detail::GcSetIterator`, in
 `natpy_set_storage_begin()`/`natpy_set_storage_end()` wrappers in `collections.h` unify
 the iteration interface across both backends.
 
+**Repetition.** `xs * n`, `n * xs` and `xs *= n` size the result once and copy in bulk
+(`natpy_append_repeated`, `natpy_rt/collections.h`, which `tuple[T, ...]`, `bytes`, `bytearray` and
+`array` share); under `--no-gc` each repeated object's count is raised once by `n`. `xs *= n` changes
+`xs` itself, as in CPython. Codegen emits `[a, b] * n` as `list<T>::Repeated<2>{{a, b}, n}.make()`,
+with no short list first; the braces keep Python's evaluation order. A result beyond the address space
+raises what CPython raises: `MemoryError` for `list`, `tuple`, `bytearray` and `array`, `OverflowError`
+for `bytes` and `str`.
+
 ## 2. Collections of nullable reference types — flat arrays of pointers
 
 When a user declares a collection of nullable reference types, such as
@@ -518,7 +526,8 @@ storage.
   ([classes-inheritance.md §5a](../01-type-system/classes-inheritance.md)).
 - **Callables** (`Callable[...]`, `NatPy::rt::Function`): hashed and compared by
   their recorded identity — a plain function by its address, a bound method
-  by its (receiver, method) pair; a lambda or closure has none, so hashing or
+  by its (receiver, method) pair; a lambda, a closure or a bound method of a
+  `@value_type` has none, so hashing or
   comparing two of them raises `ValueError`
   ([operators-dunders.md §9](../03-semantics/operators-dunders.md),
   [runtime-type-info.md §8](../01-type-system/runtime-type-info.md)).
@@ -597,6 +606,10 @@ Ref<dict<Ref<builtins::str>, NullableRef<Account>>> lookup_table =
     natpy_make_ref<dict<Ref<builtins::str>, NullableRef<Account>>>();
 ```
 
+`dict(x)` over a mapping (a `dict` or any `Mapping[K, V]`) copies its entries: it is the `{**x}` display (§10), and
+either of them alone, over a `dict` of the same types, is that dict's direct copy (`_natpy_copy`, what `.copy()`
+runs). Any other `x` is an iterable of `(key, value)` pairs. `dict(a=1)` is not supported.
+
 ## 6a. Membership and search take an operand of any type
 
 CPython's `__contains__(self, key: object)` accepts anything: `x in c`,
@@ -609,7 +622,8 @@ change the operand's value:
   (`natpy_lookup_key`, collections.h): a reference upcast, an NTI downcast back down,
   an unboxed value, or a number the element type can represent exactly. `1.0 in {1}` is
   `True`, `1.5 in {1}` is `False` (never a silent truncation to `1`), `True in {1}` is
-  `True`.
+  `True`. A fixed-shape tuple and a `tuple[T, ...]` convert into each other element by element under the same
+  rule; a linear search among `tuple[T, ...]` elements compares the fixed tuple in place, without building one.
 - When it holds no such element (a `Base` that is not the `Node` the set stores), only a
   cross-type `__eq__` can still match, so the container falls back to Python `==` against
   same-hash elements (`natpy_py_eq`, which dispatches both operands' runtime `__eq__`,
@@ -652,6 +666,10 @@ in-place operators) exist only on `set[T]`.
   `intersection`, `difference`, `symmetric_difference`, their `*_update` counterparts,
   `isdisjoint`, `issubset`, `issuperset`) and the operators (`|`, `&`, `-`, `^` and the
   in-place forms).
+
+`set(x)`/`frozenset(x)` adds each element of `x`. A fixed tuple is unrolled slot by slot and a `range` counted, both
+with no intermediate container and with room reserved for the elements where the backend's map can reserve; the
+element type is the join of the tuple's slots, or the use site's (`x: set[object] = set((1, "a"))`).
 
 ### Storage semantics
 

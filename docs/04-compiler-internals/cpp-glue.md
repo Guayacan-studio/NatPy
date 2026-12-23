@@ -35,26 +35,16 @@ use as undefined.
   puts `<name>` in scope as one of these primitives. Importing any other
   name from `natpy` (there is nothing else to import) is itself a compile
   error.
-- Import aliasing (`from natpy import __emit_cpp__ as ec`) is not
-  recognized -- the six primitives are matched by their exact literal
-  spelling wherever they're used (decorators, the class-body/method-body
-  `__emit_cpp__` call), the same restriction bare-name decorator matching
-  (`decorator_name_is`) already has for every other decorator in this
-  codebase. Import them under their real names. The branch hints are
-  ordinary call sites resolved through the import, so `from natpy import
-  unlikely as cold` works.
-- Module-qualified usage (`natpy.__emit_cpp__(...)`) is not recognized as an
-  alternative spelling of the mandatory-import rule. There is precedent
-  elsewhere in the checker for a real `<module>.<function>(...)` call shape
-  (e.g. `math.floor(...)`, `cython.cast(...)`), but those modules are real
-  compiled modules with a real dotted name in scope; `natpy` resolves no
-  attributes at all (it is a no-op import, not a real module object), so
-  there is nothing for `natpy.__emit_cpp__` to be an attribute *of*. Only
-  the imported bare name form is recognized.
-- Enforced in two places, matching where each primitive is recognized:
-  `src/frontend/outline.cpp`'s `validate_natpy_glue_imports` (decorators and
-  class-body `__emit_cpp__`, checked once per module right after outline
-  extraction) and `src/sema/checker.cpp`'s `BodyChecker` (method-body
+- The decorators follow their import like every compiler-recognized decorator
+  ([function-decorators.md §2](../03-semantics/function-decorators.md)): `from natpy import __inline__ as inl`
+  and `import natpy` + `@natpy.__inline__` work. The branch hints are ordinary call sites resolved through the
+  import too (`from natpy import unlikely as cold`).
+- The `__emit_cpp__` and module-level `__cpp_include__` *calls* are matched by their literal spelling: import
+  them under their real names; `natpy.__emit_cpp__(...)` is not recognized.
+- Enforced where each primitive is recognized:
+  `src/frontend/canonical_markers.cpp` (decorators),
+  `src/frontend/outline.cpp`'s `validate_natpy_glue_imports` (class-body
+  `__emit_cpp__`, right after outline extraction) and `src/sema/checker.cpp`'s `BodyChecker` (method-body
   `__emit_cpp__`, both the statement and `[T]` expression forms below).
   Both read the same `ModuleOutline::natpy_symbol_imports` map, populated by
   `extract_import_from` when it sees `from natpy import ...` (a side-channel

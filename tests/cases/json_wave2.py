@@ -375,6 +375,218 @@ def test_dump_appends_to_existing_stream_position() -> None:
     assert buf.getvalue() == "prefix:5"
 
 
+def failure(doc: str) -> str:
+    """The error of a malformed document, "" for a valid one."""
+    try:
+        json.loads(doc)
+    except json.JSONDecodeError as e:
+        assert str(e) == e.msg + ": line " + str(e.lineno) + " column " + str(e.colno) + " (char " + str(e.pos) + ")"
+        return e.msg + " " + str(e.lineno) + ":" + str(e.colno) + ":" + str(e.pos)
+    return ""
+
+
+# ---- the message and position of every error, as the C scanner reports them ----
+
+def test_error_messages() -> None:
+    assert failure("") == "Expecting value 1:1:0"
+    assert failure(" \n ") == "Expecting value 2:2:3"
+    assert failure("\ufeff1") == "Unexpected UTF-8 BOM (decode using utf-8-sig) 1:1:0"
+    assert failure("[1,]") == "Illegal trailing comma before end of array 1:3:2"
+    assert failure("[1,,2]") == "Expecting value 1:4:3"
+    assert failure("[1 2]") == "Expecting ',' delimiter 1:4:3"
+    assert failure("[1") == "Expecting ',' delimiter 1:3:2"
+    assert failure("[") == "Expecting value 1:2:1"
+    assert failure('{"a":1,}') == "Illegal trailing comma before end of object 1:7:6"
+    assert failure('{"a":1,\n') == "Expecting property name enclosed in double quotes 2:1:8"
+    assert failure("{a:1}") == "Expecting property name enclosed in double quotes 1:2:1"
+    assert failure('{"a" 1}') == "Expecting ':' delimiter 1:6:5"
+    assert failure('{"a":}') == "Expecting value 1:6:5"
+    assert failure('{"a":1 "b"}') == "Expecting ',' delimiter 1:8:7"
+    assert failure("1 x") == "Extra data 1:3:2"
+    assert failure("nul") == "Expecting value 1:1:0"
+    assert failure("truex") == "Extra data 1:5:4"
+
+
+def test_number_errors() -> None:
+    for doc in ["-", "+1", ".5", "-Inf", "\u0663"]:
+        assert failure(doc) == "Expecting value 1:1:0"
+    for doc in ["1.", "1e", "1e+", "01", "1.e5", "1\u0663"]:
+        assert failure(doc) == "Extra data 1:2:1"
+    assert failure("-01") == "Extra data 1:3:2"
+
+
+def test_string_errors() -> None:
+    assert failure('["abc') == "Unterminated string starting at 1:2:1"
+    assert failure('["abc\\') == "Unterminated string starting at 1:2:1"
+    assert failure('"a\nb"') == "Invalid control character at 1:3:2"
+    assert failure('"\x1f"') == "Invalid control character at 1:2:1"
+    assert failure('"a\\xb"') == "Invalid \\escape 1:3:2"
+    for doc in ['"\\u12"', '"\\u12g4"', '"\\u 123"', '"\\u+123"', '"\\u']:
+        assert failure(doc) == "Invalid \\uXXXX escape 1:3:2"
+    # CPython before 3.14.11 may still blame the complete escape that ends the text.
+    assert failure('"\\u1234') in ["Unterminated string starting at 1:1:0", "Invalid \\uXXXX escape 1:3:2"]
+    assert failure('"\\ud800\\uzzzz"') == "Invalid \\uXXXX escape 1:9:8"
+    assert failure('"' + "a" * 40 + '\\n' + "b" * 40 + "\x01") == "Invalid control character at 1:84:83"
+
+
+def test_error_positions_count_characters() -> None:
+    assert failure('["\u00e9\u20ac\U0001f600",\n"\\q"]') == "Invalid \\escape 2:2:9"
+    assert failure('{"\u00f1": "\u4e2d",\r\n "\u00f1\u00f1" 1}') == "Expecting ':' delimiter 2:7:18"
+    assert failure('"' + "\u00f1" * 700 + '\n"') == "Invalid control character at 1:702:701"
+    assert failure("[" + '"\u00f1",\n' * 500 + "x]") == "Expecting value 501:1:2501"
+
+
+# ---- strings ----
+
+def test_strings_round_trip() -> None:
+    alphabet = "ab\"\\/\b\f\n\r\t\x00\x1f\x7f\u0080\u00f1\u07ff\u0800\u2028\uffff\U00010000\U0010ffff"
+    for start in range(len(alphabet)):
+        for n in [1, 2, 7, 8, 9, 40, 200]:
+            s = (alphabet[start:] + "plain text " + alphabet[:start]) * (n // 20 + 1)
+            s = s[:n]
+            for ascii_only in [True, False]:
+                back = json.loads(json.dumps(s, ensure_ascii=ascii_only))
+                assert isinstance(back, str) and back == s and len(back) == n
+
+
+def test_escapes_written() -> None:
+    assert json.dumps("\x00\x1f\x7f/\u0080") == '"\\u0000\\u001f\\u007f/\\u0080"'
+    assert json.dumps("\x00\x1f\x7f/\u0080", ensure_ascii=False) == '"\\u0000\\u001f\x7f/\u0080"'
+    assert json.dumps("\U0001f600\uabcd") == '"\\ud83d\\ude00\\uabcd"'
+    plain = "x" * 100
+    assert json.dumps(plain + "\n" + plain) == '"' + plain + "\\n" + plain + '"'
+    items: list[object | None] = ["\u4e2d", 1]
+    record: dict[str, object | None] = {"\u00f1": items}
+    mixed = json.dumps(record, ensure_ascii=False)
+    assert mixed == '{"\u00f1": ["\u4e2d", 1]}' and len(mixed) == 15
+
+
+def test_surrogates() -> None:
+    lone = json.loads('"\\ud800x\\udc00\\ud83d\\ud83d\\ude00"')
+    assert isinstance(lone, str) and len(lone) == 5
+    assert [ord(c) for c in lone][0] == 0xD800 and ord(lone[2]) == 0xDC00 and ord(lone[4]) == 0x1F600
+    assert json.dumps(lone) == '"\\ud800x\\udc00\\ud83d\\ud83d\\ude00"'
+
+
+# ---- numbers ----
+
+def int_of(doc: str) -> int:
+    v = json.loads(doc)
+    assert isinstance(v, int)
+    return v
+
+
+def float_of(doc: str) -> float:
+    v = json.loads(doc)
+    assert isinstance(v, float)
+    return v
+
+
+def test_numbers() -> None:
+    assert int_of("9223372036854775807") == (1 << 63) - 1 and int_of("-9223372036854775808") == -(1 << 63)
+    assert int_of("999999999999999999") == 999999999999999999 and int_of("-0") == 0
+    assert repr(float_of("-0.0")) == "-0.0" and repr(float_of("-0e5")) == "-0.0"
+    assert float_of("1E2") == 100.0 and float_of("1e+2") == 100.0 and float_of("25e-1") == 2.5
+    assert repr(float_of("1E400")) == "inf" and float_of("1e-400") == 0.0
+    assert float_of("0e99999999999999999999") == 0.0 and repr(float_of("-1e99999999999999999999")) == "-inf"
+    for text in ["0.1", "3.14159", "8.5e-07", "1e+22", "1e+23", "5e-324", "1.7976931348623157e+308",
+                 "9007199254740993.0", "0.30000000000000004", "123456.789012345678", "2.2250738585072014e-308"]:
+        assert float_of(text) == float(text) and float_of("-" + text) == -float(text)
+    floats: list[object | None] = [1e16, 1e-7, 100.0, -0.0]
+    assert json.dumps(floats) == "[1e+16, 1e-07, 100.0, -0.0]"
+
+
+# ---- containers ----
+
+def test_objects() -> None:
+    d = json.loads('{"a": 1, "b": 2, "a": 3}')
+    assert json.dumps(d, sort_keys=True) == '{"a": 3, "b": 2}'
+    keys = ["\U0001f600", "\uffff", "b", "", "\u00f1", "ab", "a"]
+    many: dict[str, object | None] = {}
+    for i in range(len(keys)):
+        many[keys[i]] = i
+    ordered = ", ".join([json.dumps(k) + ": " + str(keys.index(k)) for k in sorted(keys)])
+    assert json.dumps(many, sort_keys=True) == "{" + ordered + "}"
+    long_key = "k" * 100
+    twice = json.loads('[{"' + long_key + '": 1}, {"' + long_key + '": 2}]')
+    assert json.dumps(twice) == '[{"' + long_key + '": 1}, {"' + long_key + '": 2}]'
+
+
+def test_empty_containers_and_indent() -> None:
+    no_items: list[object | None] = []
+    no_keys: dict[str, object | None] = {}
+    v: list[object | None] = [no_items, no_keys, 1]
+    assert json.dumps(v, indent="  ") == "[\n  [],\n  {},\n  1\n]"
+    assert json.dumps(v, indent="") == "[\n[],\n{},\n1\n]"
+    assert json.dumps(v, indent="\u00f1", ensure_ascii=False) == "[\n\u00f1[],\n\u00f1{},\n\u00f11\n]"
+    two: list[object | None] = [1, 2]
+    assert json.dumps(two, separators=("\u20ac", ":")) == "[1\u20ac2]"
+
+
+def test_nesting() -> None:
+    depth = 400
+    text = "[" * depth + "]" * depth
+    v = json.loads(text)
+    assert json.dumps(v) == text
+    wide = '{"a": ' * 100 + "null" + "}" * 100
+    assert json.dumps(json.loads(wide)) == wide
+
+
+def test_circular_at_any_depth() -> None:
+    for depth in [0, 1, 31, 32, 33, 100]:
+        inner: list[object | None] = [1]
+        outer: list[object | None] = inner
+        for _ in range(depth):
+            outer = [outer, 2]
+        shared: list[object | None] = [outer, outer]
+        assert len(json.dumps(shared)) > 0  # the same list twice is no cycle
+        inner.append(outer)
+        message = ""
+        try:
+            json.dumps(outer)
+        except ValueError as e:
+            message = str(e)
+        assert message == "Circular reference detected"
+
+
+def grow(o: object) -> object:
+    GROWING.append(7)
+    return "grown"
+
+
+class Opaque:
+    pass
+
+
+def test_not_serializable_names_the_type() -> None:
+    message = ""
+    data: dict[str, object | None] = {"a": Opaque()}
+    try:
+        json.dumps(data)
+    except TypeError as e:
+        message = str(e)
+    assert message == "Object of type Opaque is not JSON serializable"
+
+
+GROWING: list[object | None] = []
+
+
+def test_default_may_change_the_list() -> None:
+    GROWING.append(Opaque())
+    assert json.dumps(GROWING, default=grow) == '["grown", 7]'
+
+
+def test_nan_is_refused() -> None:
+    values = [float("nan"), float("inf"), float("-inf")]
+    for i in range(3):
+        message = ""
+        try:
+            json.dumps(values[i], allow_nan=False)
+        except ValueError as e:
+            message = str(e)
+        assert message == "Out of range float values are not JSON compliant: " + ["nan", "inf", "-inf"][i]
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_dumps_primitives, test_dumps_primitives.__name__)
     registry.add_test_method(test_loads_primitives, test_loads_primitives.__name__)
@@ -397,3 +609,18 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_dump_load_stream, test_dump_load_stream.__name__)
     registry.add_test_method(test_dump_load_stream_kwargs_forwarded, test_dump_load_stream_kwargs_forwarded.__name__)
     registry.add_test_method(test_dump_appends_to_existing_stream_position, test_dump_appends_to_existing_stream_position.__name__)
+    registry.add_test_method(test_not_serializable_names_the_type, test_not_serializable_names_the_type.__name__)
+    registry.add_test_method(test_error_messages, test_error_messages.__name__)
+    registry.add_test_method(test_number_errors, test_number_errors.__name__)
+    registry.add_test_method(test_string_errors, test_string_errors.__name__)
+    registry.add_test_method(test_error_positions_count_characters, test_error_positions_count_characters.__name__)
+    registry.add_test_method(test_strings_round_trip, test_strings_round_trip.__name__)
+    registry.add_test_method(test_escapes_written, test_escapes_written.__name__)
+    registry.add_test_method(test_surrogates, test_surrogates.__name__)
+    registry.add_test_method(test_numbers, test_numbers.__name__)
+    registry.add_test_method(test_objects, test_objects.__name__)
+    registry.add_test_method(test_empty_containers_and_indent, test_empty_containers_and_indent.__name__)
+    registry.add_test_method(test_nesting, test_nesting.__name__)
+    registry.add_test_method(test_circular_at_any_depth, test_circular_at_any_depth.__name__)
+    registry.add_test_method(test_default_may_change_the_list, test_default_may_change_the_list.__name__)
+    registry.add_test_method(test_nan_is_refused, test_nan_is_refused.__name__)

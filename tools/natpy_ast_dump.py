@@ -49,6 +49,7 @@ import ast
 import json
 import math
 import sys
+import warnings
 
 
 def _serialize(node: object) -> object:
@@ -125,8 +126,18 @@ def main(argv: list[str]) -> int:
         sys.stderr.write(f"natpy_ast_dump: could not read {path!r}: {exc}\n")
         return 2
 
+    # The parser's SyntaxWarnings would reach stderr, which natpy reads together with the JSON.
+    warnings.simplefilter("ignore")
     try:
         tree = ast.parse(source, filename=path)
+        serialized = _serialize(tree)
+    except (MemoryError, RecursionError, ValueError) as exc:
+        text = str(exc)
+        name = type(exc).__name__
+        message = f"{name}: {text}" if text else name
+        json.dump({"error": "SyntaxError", "message": message, "lineno": None, "col_offset": None}, sys.stdout)
+        sys.stdout.write("\n")
+        return 3
     except SyntaxError as exc:
         json.dump(
             {
@@ -161,7 +172,7 @@ def main(argv: list[str]) -> int:
         sys.stdout.write("\n")
         return 3
 
-    json.dump(_serialize(tree), sys.stdout)
+    json.dump(serialized, sys.stdout)
     sys.stdout.write("\n")
     return 0
 

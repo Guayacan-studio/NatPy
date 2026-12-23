@@ -1,9 +1,11 @@
 # natpy-test: kind=case expect=run
 # summary: homogeneous variable-length `tuple[T, ...]` -- construction from displays/tuple(),
-#   indexing, slicing, len/in/count/index, ==/</hash against fixed-shape tuples, +, *, dict keys,
+#   indexing, slicing, len/in/count/index, ==/</hash against fixed-shape tuples, +, *, dict keys, borrowed parameters,
 #   runtime-checked unpacking, iteration, container-literal elements, isinstance/type name, and
-#   object-typed equality/hash of boxed values.
+#   object-typed equality/hash of boxed values; every kind of slot (nested tuple, display, comprehension, ternary
+#   branch, field, nullable, `object`) converts a fixed tuple.
 from __future__ import annotations
+from typing import Iterable, Sequence
 from test_registry import ITestRegistry
 
 
@@ -80,8 +82,107 @@ def test_identity_and_object_equality() -> None:
     assert str(maybe) == "q" and f"{maybe}" == "q"
 
 
+def count_all(xs: tuple[int, ...], names: Sequence[str] | None = None) -> int:
+    return len(xs) + (0 if names is None else len(names))
+
+
+class Tally:
+    @staticmethod
+    def of(xs: Sequence[int]) -> int:
+        return len(xs)
+
+
+def test_fixed_tuples_into_borrowed_parameters() -> None:
+    pair = (1, 2)
+    assert count_all((1,)) == 1 and count_all(pair) == 2 and count_all(()) == 0
+    assert count_all(xs=(1, 2, 3), names=("a", "b")) == 5
+    assert Tally.of((4, 5)) == 2 and Tally.of(pair) == 2 and Tally.of(range(3)) == 3
+
+
+class Trail:
+    points: tuple[tuple[int, ...], int]
+    held: tuple[int, ...]
+
+    def __init__(self, wide: bool) -> None:
+        self.points = ((1, 2) if wide else (), 7)
+        self.held = (1, 2) if wide else ()
+
+
+def nested(wide: bool) -> tuple[int, tuple[int, ...]]:
+    return (1, (2, 3)) if wide else (4, ())
+
+
+def maybe_pair(some: bool) -> tuple[int, int] | None:
+    return (1, 2) if some else None
+
+
+def as_floats(wide: bool) -> tuple[float, ...]:
+    return (1, 2) if wide else (0.5,)
+
+
+def widths(rows: Iterable[tuple[int, ...]]) -> int:
+    n = 0
+    for row in rows:
+        n += len(row)
+    return n
+
+
+def test_every_slot_converts_a_fixed_tuple() -> None:
+    assert nested(True) == (1, (2, 3)) and nested(False) == (4, ())
+    assert Trail(True).points == ((1, 2), 7) and Trail(False).held == ()
+    same_shape: dict[str, tuple[int, ...]] = {"a": (1, 2), "b": (3, 4)}
+    assert same_shape["a"] == (1, 2) and same_shape == {"a": (1, 2), "b": (3, 4)}
+    rows: list[tuple[int, ...]] = [(i, i) for i in range(2)]
+    assert rows == [(0, 0), (1, 1)] and rows != [(0, 0), (1,)]
+    by_key: dict[int, tuple[int, ...]] = {i: (i,) for i in range(3)}
+    assert by_key[2] == (2,)
+    deep: tuple[tuple[int, ...], ...] = ((1, 2), (3,), ())
+    assert deep[1] == (3,) and len(deep[2]) == 0
+    seqs: list[Sequence[int]] = [(1, 2), [3]]
+    assert seqs[0][1] == 2 and seqs[1][0] == 3
+    seen: set[tuple[int, ...]] = {(3,)}
+    assert seen == {(3,)}
+    built: tuple[tuple[int, ...], ...] = tuple([(i, i) for i in range(2)])
+    assert built == ((0, 0), (1, 1))
+    assert widths([(1, 2), (3,)]) == 3 and widths((i, i) for i in range(2)) == 4
+
+
+def test_numbers_and_none_convert_on_the_way() -> None:
+    assert as_floats(True)[1] == 2.0 and as_floats(False) == (0.5,)
+    ints = (1, 2)
+    floats: tuple[float, ...] = ints
+    assert floats[0] / 2 == 0.5
+    assert maybe_pair(False) is None
+    held: tuple[int, ...] | None = maybe_pair(True)
+    assert held is not None and len(held) == 2
+    held = maybe_pair(False)
+    assert held is None
+    boxed: object | None = maybe_pair(False)
+    assert boxed is None
+    boxed = maybe_pair(True)
+    assert boxed == (1, 2)
+
+
+def test_branches_of_different_shapes_join() -> None:
+    for wide in [True, False]:
+        t = (1, 2) if wide else ()
+        assert len(t) == (2 if wide else 0)
+        n = 0
+        for x in (1, 2) if wide else (5,):
+            n += x
+        assert n == (3 if wide else 5)
+        u = (1, None) if wide else (2, 3)
+        assert u[0] == (1 if wide else 2) and (u[1] is None) == wide
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_basics, test_basics.__name__)
     registry.add_test_method(test_operators, test_operators.__name__)
     registry.add_test_method(test_containers_and_unpacking, test_containers_and_unpacking.__name__)
     registry.add_test_method(test_identity_and_object_equality, test_identity_and_object_equality.__name__)
+    registry.add_test_method(test_fixed_tuples_into_borrowed_parameters,
+                             test_fixed_tuples_into_borrowed_parameters.__name__)
+    registry.add_test_method(test_every_slot_converts_a_fixed_tuple, test_every_slot_converts_a_fixed_tuple.__name__)
+    registry.add_test_method(test_numbers_and_none_convert_on_the_way,
+                             test_numbers_and_none_convert_on_the_way.__name__)
+    registry.add_test_method(test_branches_of_different_shapes_join, test_branches_of_different_shapes_join.__name__)

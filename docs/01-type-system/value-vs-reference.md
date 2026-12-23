@@ -408,8 +408,16 @@ explicit — real `typing.cast(T, o)` (type first, matching CPython's own
 argument order — recognized by the compiler as a bare-name intrinsic
 regardless of which module it was imported from, checker.cpp's
 `type_of_call`) — and is type-checked at runtime so a wrong cast surfaces as
-a `TypeError` rather than undefined memory access. However, note that
+a `ValueError` rather than undefined memory access. However, note that
 `typing.cast` can be used to cast between reference types too.
+
+**A nullable value boxes what it holds.** An `int | None`, `tuple[...] | None`,
+`Callable[...] | None` or nullable `@value_type` is a `std::optional` in C++; into
+an `object | None` slot a present value is boxed as its own type and `None`
+becomes the null handle, so `o is None` answers as in CPython. The optional itself
+is never boxed (`natpy_box` refuses one at compile time). `cast(T | None, o)` is
+the reverse: `None` stays `None`, anything else is checked as `cast(T, o)`. A
+literal `None` cast to a non-nullable `T` is a compile error.
 
 **Sequence-shaped values are boxed as the sequence they are.** A fixed tuple
 held as `object` becomes the `tuple[J, ...]` it converts to in any `Iterable`
@@ -544,7 +552,8 @@ It is also boxed when flowing into an `object`-typed slot, and unboxed via `cast
 Calling the class with a member's value (`Color("my_red")`, or `Priority(2)` for an int-valued
 `Enum`) looks the member up and raises `ValueError` for a value no member carries. Members are
 singletons, so `is` between two members compares the members. A member that repeats an earlier
-member's value -- an alias in CPython -- is not supported on a plain `Enum` and is rejected.
+member's value -- an alias in CPython -- is not supported on a plain `Enum` and is rejected;
+`@enum.unique` rejects it on an `IntEnum` or `StrEnum` too.
 
 Lowering an enum type happens like this:
 

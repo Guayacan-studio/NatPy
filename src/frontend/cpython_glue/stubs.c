@@ -33,6 +33,7 @@
 #include "pycore_tracemalloc.h"   // _PyTraceMalloc_Init()
 #include "pycore_typeobject.h"    // _PyTypes_InitTypes()
 #include "pycore_unicodeobject.h" // _PyUnicode_InitTypes()
+#include "pycore_warnings.h"      // struct _warnings_runtime_state
 
 /*
  * Interpreter bootstrap used by the linktest and by the native AST bridge.
@@ -159,6 +160,22 @@ natpy_search_no_codec(PyObject *Py_UNUSED(self), PyObject *encoding)
     return NULL;
 }
 
+/*
+ * The parser issues a SyntaxWarning for source CPython accepts (`"\d"`, `1if x`), and with no `warnings` filters it
+ * raises SystemError instead. This installs the filter `ignore`: a warning is advice to CPython's users, and the
+ * source means the same with or without it.
+ */
+static int
+natpy_ignore_warnings(PyInterpreterState *interp)
+{
+    PyObject *filters = Py_BuildValue("[(sOOOi)]", "ignore", Py_None, PyExc_Warning, Py_None, 0);
+    if (filters == NULL) {
+        return -1;
+    }
+    Py_XSETREF(interp->warnings.filters, filters);
+    return 0;
+}
+
 static struct {
     const char *name;
     PyMethodDef def;
@@ -177,7 +194,7 @@ static PyMethodDef natpy_codec_search = {
     "natpy_search_no_codec", natpy_search_no_codec, METH_O, NULL};
 
 int
-natpy_cpython_init_codecs(void)
+natpy_cpython_init_interpreter(void)
 {
     PyInterpreterState *interp = _PyInterpreterState_GET();
     struct codecs_state *codecs = &interp->codecs;
@@ -185,6 +202,9 @@ natpy_cpython_init_codecs(void)
         return 0;
     }
 
+    if (natpy_ignore_warnings(interp) < 0) {
+        return -1;
+    }
     codecs->search_path = PyList_New(0);
     codecs->search_cache = PyDict_New();
     codecs->error_registry = PyDict_New();

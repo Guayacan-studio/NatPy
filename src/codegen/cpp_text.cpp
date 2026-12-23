@@ -126,4 +126,48 @@ std::string strip_capture_default(std::string text) {
     return text;
 }
 
+bool retarget_this(std::string& text, const std::string& handle) {
+    static const std::string kSelfRef = "NatPy::rt::natpy_self_ref(this)";
+    const std::string code = blank_comments_and_literals(text);
+    std::string out;
+    size_t copied = 0;
+    for (size_t i = code.find("this"); i != std::string::npos; i = code.find("this", i + 4)) {
+        const size_t end = i + 4;
+        if ((i != 0 && is_ident_char(code[i - 1])) || (end < code.size() && is_ident_char(code[end]))) continue;
+        const size_t call = kSelfRef.size() - 5;  // up to and including the `(` of `natpy_self_ref(`
+        if (i >= copied + call && code.compare(i - call, kSelfRef.size(), kSelfRef) == 0) {
+            out.append(text, copied, i - call - copied).append(handle);
+            copied = end + 1;
+        } else {
+            out.append(text, copied, i - copied).append(handle);
+            if (code.compare(end, 2, "->") != 0) out += ".operator->()";
+            copied = end;
+        }
+    }
+    if (copied == 0) return false;
+    out.append(text, copied, std::string::npos);
+    text = std::move(out);
+    return true;
+}
+
+bool is_name_path(const std::string& text) {
+    static const std::string kGet = "std::get<";
+    static const std::string kValue = ".value()";
+    if (text.size() > kValue.size() && text.compare(text.size() - kValue.size(), kValue.size(), kValue) == 0) {
+        return is_name_path(text.substr(0, text.size() - kValue.size()));
+    }
+    if (text.rfind(kGet, 0) == 0 && text.back() == ')') {
+        size_t i = kGet.size();
+        while (i < text.size() && std::isdigit(static_cast<unsigned char>(text[i])) != 0) ++i;
+        if (text.compare(i, 2, ">(") != 0) return false;
+        return is_name_path(text.substr(i + 2, text.size() - i - 3));
+    }
+    for (size_t i = 0; i < text.size(); ++i) {
+        const bool arrow = text[i] == '-' && i + 1 < text.size() && text[i + 1] == '>';
+        if (arrow) ++i;
+        if (!arrow && !is_ident_char(text[i]) && text[i] != '.' && text[i] != ':') return false;
+    }
+    return !text.empty() && std::isdigit(static_cast<unsigned char>(text[0])) == 0;
+}
+
 }  // namespace natpy::codegen

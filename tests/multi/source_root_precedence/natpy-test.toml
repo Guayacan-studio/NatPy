@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["overlay", "src"]
+summary = "a dotted name several source roots have means the earliest root's file, and within one root a package's __init__.py wins over a module of the same name"
+exercises = ["04-compiler-internals/cli.md", "05-stdlib/module-resolution.md"]

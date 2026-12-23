@@ -31,8 +31,8 @@ uint64_t hash_file_contents(const std::string& path);
 std::string dotted_name_to_path(const std::string& dotted_name, const std::string& source_root);
 
 // Given a .py file path and the source root it was found under, returns its
-// dotted module name: "src/a/b/c.py" under root "src" -> "a.b.c". Returns an
-// empty string if `file_path` is not actually under `source_root`.
+// dotted module name: "src/a/b/c.py" under root "src" -> "a.b.c", and a package's
+// "src/a/b/__init__.py" -> "a.b". Returns an empty string if `file_path` is not actually under `source_root`.
 std::string path_to_dotted_name(const std::string& file_path, const std::string& source_root);
 
 // Discovers the full module set. `source_roots` are the -I directories.
@@ -40,8 +40,10 @@ std::string path_to_dotted_name(const std::string& file_path, const std::string&
 // path, a directory (walked recursively for all .py files under it, each
 // becoming a module relative to whichever source_root contains it -- or
 // relative to the directory itself if it is not under any source_root), or
-// a dotted module name (resolved against source_roots via
-// dotted_name_to_path). Returns a map keyed by dotted module name so lookups
+// a dotted module name (resolved against source_roots). When several files
+// have one dotted name, the earliest source root wins, then the earliest
+// input outside every root; within one root a package wins over a module
+// (docs/04-compiler-internals/cli.md §1). Returns a map keyed by dotted module name so lookups
 // are simple; iteration order is therefore alphabetical by dotted name,
 // which is fine since S3 computes the real build order later.
 std::map<std::string, ModuleEntry> discover_modules(

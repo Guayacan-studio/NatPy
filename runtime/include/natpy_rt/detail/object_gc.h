@@ -439,8 +439,8 @@ template <typename T>
 bool natpy_boxed_percent_tuple(const T& v, std::vector<NatpyPercentArg>& out);
 
 // Defined in object.h: one element converted to a slot type (boxing into `object`).
-template <typename T, typename U>
-T natpy_convert_elem(const U& v);
+template <typename T, typename Arg>
+T natpy_convert_elem(Arg&& v);
 
 // A boxed primitive's class, declared again in object.h and defined by the `builtins` owner.
 NATPY_RT_API Ref<type> natpy_int_class();
@@ -518,6 +518,7 @@ void natpy_rt_destroy(D*) noexcept {}
 // Ref<object>'s sgcl::unique_ptr<T>&& constructor above.
 template <typename T>
 Ref<object> natpy_box(const T& v) {
+    static_assert(!natpy_is_std_optional_v<T>, "NatPy: box what a `T | None` holds, never the optional (None is null)");
     return Ref<object>(sgcl::make_tracked<Boxed<T>>(v));
 }
 

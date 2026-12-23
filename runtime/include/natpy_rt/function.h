@@ -18,12 +18,12 @@ struct NatpyCallableIdentity {
     enum class Kind : uint8_t { None, Plain, Bound };
     Kind kind = Kind::None;
     uintptr_t a = 0;  // the function, or the bound method's receiver object
-    uintptr_t b = 0;  // the bound method's trampoline (one per compiled method)
+    uint64_t b = 0;   // the hash of the bound method's name (natpy_make_bound_method)
 
     bool operator==(const NatpyCallableIdentity&) const noexcept = default;
     size_t hash() const noexcept {
         size_t h = std::hash<uintptr_t>()(a);
-        h ^= std::hash<uintptr_t>()(b) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+        h ^= std::hash<uint64_t>()(b) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
         return h;
     }
 };
@@ -66,7 +66,7 @@ public:
                  std::is_invocable_r_v<R, std::decay_t<F>&, A...>)
     Function(F&& f) : fn_(std::forward<F>(f)) {}
 
-    // A callable with an identity of its own (a bound method, natpy_make_bound_method_thunk).
+    // A callable with an identity of its own (a bound method, natpy_make_bound_method).
     static Function natpy_with_identity(std::function<R(A...)> fn, NatpyCallableIdentity id) {
         Function out;
         out.fn_ = std::move(fn);

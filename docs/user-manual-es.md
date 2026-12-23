@@ -187,7 +187,9 @@ uv run --no-sync natpy --variant ps5  # natpy encuentra .venv por sí mismo; no 
 sabor, agregue el sabor al extra: `mylib[ps5-os]` descarga únicamente el payload
 `os` de `mylib`, de las bibliotecas de las que depende y de la stdlib (todas
 deben publicar `os` para `ps5`; de lo contrario `natpy` se detiene con un
-mensaje que indica los sabores que sí publican). Un proyecto que declara
+mensaje que indica los sabores que sí publican). Una biblioteca puede reunir varios
+sabores de un destino en un mismo payload, como hace la stdlib; en ese caso
+también se instalan los demás que contiene. Un proyecto que declara
 `ps5-os` entre sus extras recibe `--extra ps5-os` de `--list-variants` para una
 variante compilada con `os`.
 

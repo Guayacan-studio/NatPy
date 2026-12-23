@@ -25,6 +25,16 @@ module, a dotted name is resolved against the `-I` roots. `-I` only tells
 an imported module that is not among the inputs is an `unknown module` error.
 The usual invocation is therefore `natpy -I src src`.
 
+When several files have the same dotted name, one is compiled and the others are
+ignored, chosen as `sys.path` chooses: the file under the **earliest `-I`** root
+wins (a file under no root ranks after all of them, in input order), and within one
+root the package `a/b/__init__.py` wins over the module `a/b.py`. The order of the
+inputs under `-I` roots and of the entries of a directory never matters, so an overlay
+goes first: `natpy -I overlay -I src overlay src`. The choice is made per module:
+unlike CPython, where the first root with a package hides that package in the others,
+`overlay/pkg/a.py` and `src/pkg/b.py` are both compiled. A package's `__init__.py` is the module
+`a.b` itself ([modules.md §2a](../03-semantics/modules.md)).
+
 **Project mode.** Instead of inputs and flags, a project can describe its
 builds in `pyproject.toml` (`[tool.natpy]` and per-target
 `[tool.natpy.variants.<name>]` tables) and run `natpy` with no inputs. The mode
@@ -184,7 +194,7 @@ without the precompiled header. The groups are not part of the flavor id.
 
 | Option | Argument | Meaning |
 |---|---|---|
-| `--ast-bridge` | `native\|python` | Which parser bridge drives stage S1. `native` (the default; glued `--ast-bridge=native` also accepted) parses in-process by linking the curated CPython 3.14.6 parser/AST subset (`natpy_cpython_ast`); `python` shells out to a host `python3`'s `ast` module via `tools/natpy_ast_dump.py`, found next to the install or at `tools/` relative to the working directory. See [architecture.md](../00-overview/architecture.md). |
+| `--ast-bridge` | `native\|python` | Which parser bridge drives stage S1. `native` (the default; glued `--ast-bridge=native` also accepted) parses in-process by linking the curated CPython 3.14.6 parser/AST subset (`natpy_cpython_ast`); `python` shells out to a host `python3`'s (`python`'s on Windows) `ast` module via `tools/natpy_ast_dump.py`, found next to the install or at `tools/` relative to the working directory. See [architecture.md](../00-overview/architecture.md). |
 
 ### Backend (external C++ compilation, stage S7)
 
@@ -234,7 +244,7 @@ without the precompiled header. The groups are not part of the flavor id.
 | `--list-docs-json` | — | `--list-docs` as one JSON object: `{"schema_version":1,"venv":<path or null>,"distributions":[{"dist","version" (null without a marker),"docs_dir","docs":[...],"assets_dir","assets":[...],"payloads":[{"dist","target","flavor","docs_dir","docs","assets_dir","assets"}]}]}`, NatPy (`"dist":"natpy"`) first, then by name; a directory that is absent is `null`, file lists are sorted relative paths. |
 | `--host-flags` | — | A distinct mode: prints what a C++ host of the bundles the other options select (`--lib`, `--lib-search`, `--venv`, the stdlib) needs, for the build `--target`, `--no-gc`, `--linkage`, `--windows-toolchain`, `-D`, `--ccflags`, `--cxxflags`, `--include-dir` and `--ldflags` describe, and builds nothing ([shared-libraries.md §3d](shared-libraries.md)): three lines on stdout, `compile: ...` (the language flags, defines and include directories), `link: ...` (the libraries and link flags; MSVC's go after `/link`) and `runtime: ...` (with `--linkage shared`, the files to place beside the host), each argument quoted for the host's shell when it would split or expand it (POSIX single quotes; on Windows the C runtime's double quotes). Diagnostics go to stderr. Exit 0, 1 when a bundle cannot be found, loaded or linked (one without a compiled slot for the target included), 2 for a mix with a build (an input, `--emit`/`-c`, `--check`, `--clean`, `--bundle-merge`, `--check-lock`, project mode, `--list-docs`) or with `--host-flags-json`. |
 | `--host-flags-json` | — | `--host-flags` as one JSON object on stdout: `{"compile": [...], "link": [...], "runtime": [...]}`, each an array of arguments. |
-| `--emit wheel`, `--emit umbrella-wheel` | — | Build the selected library variant and write its payload wheel, or write the metadata-only umbrella wheel, into the directory given by `-o` (default the project's `wheel-dir`). See [wheel-distribution.md](wheel-distribution.md). |
+| `--emit wheel`, `--emit umbrella-wheel` | — | Build the selected library variant (with a `wheel-group`, every variant of its group) and write its payload wheel, or write the metadata-only umbrella wheel, into the directory given by `-o` (default the project's `wheel-dir`). See [wheel-distribution.md](wheel-distribution.md). |
 
 In project mode every other option overrides the recipe as the last layer (so
 `natpy --variant ps5-release -O 0 -g` builds that recipe unoptimized, and

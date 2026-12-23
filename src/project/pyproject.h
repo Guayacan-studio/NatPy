@@ -186,6 +186,7 @@ struct VariantDecl {
     Setting<std::string> recipe;                 // `recipe = "<recipe>"` or `"<dist>:<recipe>"`, as written; "" clears
     Setting<std::string> ci_label;               // Jenkins label
     Setting<bool> publish;                       // default true
+    Setting<std::string> wheel_group;            // `wheel-group`: the payload wheel shared with other variants
     std::vector<AssetEntry> docs, assets;        // shipped in this variant's payload wheel, never in the umbrella
     AssetFiles files;                            // the `docs`/`assets` of the `inherits` chain, expanded at load
 };
@@ -350,7 +351,9 @@ struct ResolvedVariant {
     std::string lib_name;               // the bundle name (`--lib-name`)
     std::string dist;                   // the umbrella distribution (package::normalize_name of the project)
     std::string version;                // canonical, public PEP 440 version of the library
-    std::string payload_dist;           // package::normalize_name(dist-extra-flavor); libraries only
+    std::optional<std::string> wheel_group;   // `wheel-group` of a published variant; unset = a payload of its own
+    std::string payload_dist;           // package::normalize_name(dist-extra-flavor), or dist-extra[-group][-shared] for
+                                        // a variant with a `wheel_group`; libraries only
     std::string flavor_extra;           // package::normalize_name(extra-flavor): the umbrella extra that selects this one
                                         // payload (`ps5-o3-lto`); libraries only
     std::string payload_wheel;          // payload_dist's wheel file name; libraries only

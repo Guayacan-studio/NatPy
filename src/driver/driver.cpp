@@ -734,7 +734,7 @@ std::size_t resolve_job_count(int configured_jobs) {
 // shares one epoch; the day a triple's epoch first needs to diverge from
 // another's, this becomes a per-triple table instead of one constant, not
 // a redesign of the numbering scheme itself.
-constexpr int kNatpyAbiEpoch = 7;
+constexpr int kNatpyAbiEpoch = 8;
 
 // The manifest `schema_version` this compiler reads and writes (library-bundles.md §6, "Manifest compatibility"). A
 // manifest is written at 2 unless a slot carries one of the compile exports (`ccflags`, `defines`, `include_dirs`),
@@ -2914,7 +2914,7 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
             natpy::frontend::parse_module(entry.file_path, r.module_diagnostics,
                                           config.ast_bridge == "python" ? natpy::frontend::AstBridge::Python
                                                                         : natpy::frontend::AstBridge::Native,
-                                          config.verbose, resolve_ast_dump_script(executable_path), "python3",
+                                          config.verbose, resolve_ast_dump_script(executable_path), natpy::frontend::kHostPython,
                                           entry.display_path);
         if (!ast.has_value()) {
             r.parse_failed = true;
@@ -3031,7 +3031,8 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
                 for (const auto& f : o.functions) if (f.name == name) return true;
                 for (const auto& v : o.variables) if (v.name == name) return true;
                 for (const auto& imp : o.imports) {
-                    if (imp.kind != natpy::frontend::ImportKind::FromImport) continue;
+                    // What a package imports from itself (`from . import b`) are its submodules, not symbols.
+                    if (imp.kind != natpy::frontend::ImportKind::FromImport || imp.module == module) continue;
                     for (const auto& sym : imp.symbols) {
                         if (sym.alias.value_or(sym.name) == name) return true;
                     }

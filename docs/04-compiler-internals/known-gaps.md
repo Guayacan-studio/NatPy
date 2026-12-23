@@ -72,7 +72,7 @@ def use_list(items: list[Base]) -> int:
     return len(items)
 
 xs: list[Concrete] = [Concrete(), Concrete()]
-use_list(xs)  # C++ error: no known conversion from Ref<list<Ref<Concrete>>> to Ref<list<Ref<Base>>>
+use_list(xs)  # error: type parameter 'T' of 'list' is invariant
 ```
 
 This is **generic invariance working as designed**, not a compiler gap -- real Python's own static
@@ -212,6 +212,62 @@ propagates and leaves the container unchanged, as with `--no-gc`.
 
 Covered by `tests/cases/gc_container_exceptions.py`.
 
+
+## 8. Containers of different element types compare unequal through `object`
+
+```python
+def same(a: object, b: object) -> bool:
+    return a == b
+
+xs: list[int] = []
+same([], xs)  # False; True in CPython
+```
+
+`==` between two `object`s dispatches on the left operand's class, and `list[object]` and `list[int]`
+are two classes: only containers with the same type arguments compare by content there. (Tuples do
+compare across element types.) Comparing the rest would need every `list`/`dict`/`set` instantiation to
+expose its elements as `object` through a virtual method.
+
+**Workaround**: compare with the static types in place (`xs == []`), or build both sides with the same
+annotated type.
+
+## 11. A fixed tuple has no `+` and no `*`
+
+`tuple[int, int]` is a `std::tuple` whose arity is part of its type
+([tuple.md](../02-runtime-library/tuple.md)), and neither operator is implemented for it, with a constant
+count either:
+
+```python
+row = (0,) * 3                       # error
+pair = (1, 2) + (3,)                 # error
+cells: tuple[int, ...] = (0,) * 3    # error: the right side is still a fixed tuple
+```
+
+The homogeneous `tuple[T, ...]` has both, with itself on the left.
+
+**Workaround**: write the elements out, start from a `tuple[T, ...]`, or build it from a list.
+
+```python
+zero: tuple[int, ...] = (0,)
+cells = zero * 3
+more = zero + (1, 2)
+filled = tuple([0] * 3)
+```
+
+## 12. `type(x) is C` does not narrow `x`
+
+`type(x) is C` (or `==`) compares the exact class at run time, but in the branch it guards `x` keeps its
+declared type, where mypy narrows it to `C`:
+
+```python
+def area(shape: Shape) -> int:
+    if type(shape) is Square:
+        return shape.side            # error: 'Shape' has no 'side'
+    return 0
+```
+
+**Workaround**: `isinstance`, which narrows, adding the exact test where a subclass must not match:
+`if isinstance(shape, Square) and type(shape) is Square:`.
 
 ## See also
 

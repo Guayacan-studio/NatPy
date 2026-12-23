@@ -203,7 +203,7 @@ std::string innermost_wrapper_callable_name(const DecoratorSchema& schema) {
 }
 
 std::optional<DecoratorSchema> validate_decorator_definition(
-    const AstNode& template_def, bool wraps_imported, DiagnosticSink& diagnostics) {
+    const AstNode& template_def, DiagnosticSink& diagnostics) {
     std::string deco_name = template_def.string_field("name").value_or("");
     const AstNode* args_node = template_def.child("args");
     if (args_node == nullptr) {
@@ -530,16 +530,6 @@ std::optional<DecoratorSchema> validate_decorator_definition(
         }
     }
 
-    if (!wraps_imported) {
-        diagnostics.emplace_back(
-            Severity::Error, Stage::Resolve,
-            "decorator '" + deco_name +
-                "' uses '@wraps(...)' but 'from functools import wraps' is missing "
-                "(function-decorators.md §10)",
-            template_def.span());
-        return std::nullopt;
-    }
-
     return schema;
 }
 
@@ -550,17 +540,6 @@ bool decorator_is_bare_name(const AstNode& decorator, const std::string& name) {
     if (decorator.kind() == "Call") {
         const AstNode* func = decorator.child("func");
         return func != nullptr && func->kind() == "Name" && get_id(*func) == name;
-    }
-    return false;
-}
-
-bool module_imports_symbol(const natpy::frontend::ModuleOutline& outline, const std::string& module,
-                           const std::string& symbol) {
-    for (const natpy::frontend::ImportDecl& imp : outline.imports) {
-        if (imp.kind != natpy::frontend::ImportKind::FromImport || imp.module != module) continue;
-        for (const natpy::frontend::ImportedSymbol& s : imp.symbols) {
-            if (s.name == symbol) return true;
-        }
     }
     return false;
 }

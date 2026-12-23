@@ -765,6 +765,16 @@ an `object` against a flat value type still needs an explicit narrowing.
 Ordering (`<` ...) between a number and a non-number, or a `str` and a
 non-`str`, is rejected unless one side's class defines the ordering dunder.
 
+Two containers of one kind but different element types (`list[object] ==
+list[str]`, `dict[str, int] == dict[str, float]`, `set[int] <= set[object]`,
+`OrderedDict` against `dict`, fixed tuples of different slots) are unrelated
+C++ classes, so they compare by value, element by element, with Python's `==`
+(`natpy_seq_equal`, `natpy_dict_equal`, `natpy_set_equal`,
+`natpy_value_equal`). A sequence orders the same way when its paired elements
+can be ordered (numbers, or classes sharing an ancestor that defines
+`__lt__`); any other ordering, and any between two dicts of different types,
+is a compile-time error.
+
 See `dunder_concepts.h`'s `NatpyHasDunderEq`/`NatpyHasDunderLt`/
 `NatpyHasDunderLe`/`NatpyHasDunderGt`/`NatpyHasDunderGe` concepts and the
 generic `Ref<T>` comparison operators built on them for the runtime side;
@@ -790,11 +800,15 @@ identity-based callable equality:
   CPython's own `instancemethod.__self__`/`__func__` equality: `c.method == c.method` is `True`
   (same receiver, same method) even though each read builds a logically fresh bound-method value;
   `a.method == b.method` is `False` for `a is not b`. `emit_bound_method` builds this through
-  `natpy_make_bound_method_thunk` (`collections.h`), which wraps the receiver plus a canonical
-  trampoline in a `BoundMethodThunk` and records the pair as the `Function`'s identity. The
-  trampoline is `&natpy_bound_method_trampoline<&Class::method, Recv, R, Args...>`, a function
-  **template** instantiation (not a per-call-site lambda), so `c.method` written at two different
-  source locations still yields the identical function-pointer value.
+  `natpy_make_bound_method<name hash, &Class::method, Recv, R, Args...>` (`collections.h`), which
+  records the receiver object's address and a compile-time hash of the method's name as the
+  `Function`'s identity. An object has one method of a given name, so `c.method` yields the same
+  identity wherever it is written: at two source locations, as `self.method` inside the class, or
+  through a base of a subclass that overrides it. No address of the method takes part, so the
+  identity is also the same in every shared-library image.
+- **A bound method of a `@value_type`** holds a copy of its receiver, which has no identity, so
+  neither has the callable: comparing or hashing two raises `ValueError`, like closures below.
+- **A `@staticmethod` or `@classmethod`** read through an instance is the plain function.
 - **A lambda or other closure** has no identity; comparing two of those raises `ValueError` at
   runtime rather than silently answering `False` for what may actually be the same callable. When
   only one side has an identity the answer is known (`False`).
@@ -830,7 +844,8 @@ operand) that decided them, never a synthetic `bool` (a chain read only for its
 truth is a condition, [dunder-methods.md §3](dunder-methods.md) `__bool__`). Their static type is the **join** of the
 branches (checker.cpp's `join_types`, tuple.md §4): the branches' shared type, their
 nearest common class, a number both hold when one of them is a `cython.*` native
-scalar ([primitives.md §2.1a](../01-type-system/primitives.md)), else `object`, into
+scalar ([primitives.md §2.1a](../01-type-system/primitives.md)), a `tuple[T, ...]` for fixed tuples of
+different shapes ([tuple.md §6](../02-runtime-library/tuple.md)), else `object`, into
 which each selected branch is boxed as it is -- `n or 2.5` is the `int` itself or `2.5`,
 and prints as CPython does. A `None` branch makes the join nullable (`n or None`); a
 chain of nothing but `None`s is None. An `or`/`and` operand with no type of its own (a
@@ -840,7 +855,7 @@ Into a typed slot -- a return, an annotated local or field, an argument -- each
 branch must fit the slot on its own (a ternary of an `int` and a `str` into an `int`
 slot is rejected at the `str`). When the slot is a number or a fixed tuple and the
 branches join to something else (`x: float = n if c else 0.5`, `(1, 2) if c else
-(0.5, 1.5)` into `tuple[float, float]`), the expression takes the slot's type and every
+(0.5, 1.5)` into `tuple[float, float]`, `(1, 2) if c else ()` into `Sequence[int]`), the expression takes the slot's type and every
 branch converts to it, exactly as it would on its own (`adopt_slot_number_type`): no
 `object` is built for a slot that holds a number. Each branch is converted explicitly
 (`static_cast<T>`), never left to C++'s `?:`, whose usual arithmetic conversions would

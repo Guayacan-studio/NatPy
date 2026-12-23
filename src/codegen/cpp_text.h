@@ -17,4 +17,12 @@ std::string blank_comments_and_literals(std::string code);
 // read the outer lambda's locals (an evaluation-order lambda in a comprehension's element reading its loop variable).
 std::string strip_capture_default(std::string text);
 
+// Rewrites every use of `this` in `text`, a rendered closure body, to go through `handle`, a captured `Ref` to the
+// same object. Returns whether there was one.
+bool retarget_this(std::string& text, const std::string& handle);
+
+// Whether `text` only names an object through variables and members (`x`, `this->a.b`, `__held.value()`,
+// `std::get<0>(x)`), so that a reference to it is no more short-lived than what it names.
+bool is_name_path(const std::string& text);
+
 }  // namespace natpy::codegen

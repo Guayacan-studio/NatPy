@@ -19,6 +19,7 @@
 # `native-only` builds and runs the NatPy binary only, self-checked via
 # assert/exit code, no oracle comparison.
 from __future__ import annotations
+from typing_extensions import final
 
 
 # ---- with_traceback_always_none ----
@@ -53,6 +54,17 @@ def test_with_traceback_always_none() -> None:
     assert probe.saw_traceback_none_on_exception
 
 
+# ---- typing_extensions ----
+
+@final
+class FinalByExtensions:
+    """`typing_extensions`, which CPython's library lacks, exports the same `final` as `typing`."""
+
+    def value(self) -> int:
+        return 3
+
+
 def __main__() -> int:
+    assert FinalByExtensions().value() == 3
     test_with_traceback_always_none()
     return 0

@@ -10,6 +10,7 @@
 
 #include "../diagnostics/diagnostic.h"
 #include "ast.h"
+#include "parser_subprocess.h"
 
 namespace natpy::frontend {
 
@@ -50,7 +51,7 @@ std::optional<AstNode> parse_module(const std::string& source_path,
                                      AstBridge bridge = AstBridge::Native,
                                      bool verbose = false,
                                      const std::string& dump_ast_json_path = "tools/natpy_ast_dump.py",
-                                     const std::string& python_executable = "python3",
+                                     const std::string& python_executable = kHostPython,
                                      const std::string& display_path = "");
 
 }  // namespace natpy::frontend

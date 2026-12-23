@@ -506,43 +506,44 @@ def build_stdlib_wheels(
     process_env: dict[str, str],
     only: list[str] | None = None,
 ) -> list[str]:
-    """Build the payload wheel of every stdlib variant this toolchain builds, into `dist/natpy-stdlib`: those whose
-    target is its host triple and that leg's aliases (`wheel_support.STDLIB_LEG_ALIASES`: the browser for LLVM-mingw,
-    iOS for macOS; an MSVC or clang-cl build has none, because nothing it could build is published): `natpy --project runtime/python/natpy_stdlib --variant <v> --emit wheel -o <dir> --cxx <cxx> --ar <ar>` with
-    the SCons toolchain's environment. A clang-cl build (`backend=clang-cl`) passes neither `--cxx` nor `--ar`: its
-    recipes say `windows-toolchain = "clang-cl"`, which natpy autodetects, and the SCons toolchain is the one natpy
-    itself was built with. A browser variant
-    (`wheel_support.EMSCRIPTEN_TARGETS`) takes neither `--cxx` nor `--ar`: its recipe names `em++` and `emar`, found on
-    the PATH of `emscripten_environment`. `only` (the `stdlib_variants` SCons
-    argument: fnmatch patterns) restricts them to the variants whose name matches one, which is how a change request
-    checks the iOS payloads at `o0` without building all twelve of the leg. Returns the variant names it built."""
+    """Build the stdlib payload wheels of this toolchain into `dist/natpy-stdlib`: those of the variants whose target is
+    its host triple or one of that leg's aliases (`wheel_support.STDLIB_LEG_ALIASES`: the browser for LLVM-mingw, iOS for
+    macOS; an MSVC or clang-cl build has none, because nothing it could build is published). One `natpy --project
+    runtime/python/natpy_stdlib --variant <v> --emit wheel` per payload builds every variant packed in it (`wheel-group`,
+    docs/04-compiler-internals/project-config.md section 4.6), with the SCons toolchain's environment. A clang-cl build
+    (`backend=clang-cl`) passes neither `--cxx` nor `--ar`: its recipes say `windows-toolchain = "clang-cl"`, which natpy
+    autodetects, and the SCons toolchain is the one natpy itself was built with. Neither does a browser variant
+    (`wheel_support.EMSCRIPTEN_TARGETS`): its recipe names `em++` and `emar`, found on the PATH of
+    `emscripten_environment`. `only` (the `stdlib_variants` SCons argument: fnmatch patterns) restricts the build to the
+    variants whose name matches one; those that are only a part of their payload are built as bundles and no wheel is
+    written, which is how a change request checks iOS at `o0`. Returns the variant names it built."""
     natpy = plan.directories.executable_file
     listing = list_stdlib_variants(natpy, repo_root, process_env)
     host = stdlib_host_triple(plan.request)
     names = wheel_support.stdlib_variants_for_leg(listing, host)
     if not names:
         raise RuntimeError(f"the stdlib project publishes no variant that a build for {host} makes")
-    if only:
-        names = [name for name in names if any(fnmatch.fnmatchcase(name, pattern) for pattern in only)]
-        if not names:
-            raise RuntimeError(f"no variant of the target {host} matches stdlib_variants={','.join(only)}")
+    selected = [name for name in names if not only or any(fnmatch.fnmatchcase(name, pattern) for pattern in only)]
+    if not selected:
+        raise RuntimeError(f"no variant of the target {host} matches stdlib_variants={','.join(only or [])}")
     wheel_dir = stdlib_wheel_dir(dist_dir)
     wheel_dir.mkdir(parents=True, exist_ok=True)
     targets = {variant["name"]: variant["target"] for variant in listing["variants"]}
-    for name in names:
-        argv = [
-            str(natpy), "--project", str(stdlib_project_dir(repo_root)), "--variant", name,
-            "--emit", "wheel", "-o", str(wheel_dir),
-        ]
-        if targets[name] in wheel_support.EMSCRIPTEN_TARGETS:
-            variant_env = emscripten_environment(process_env)
-        elif plan.request.backend == BackendKind.CLANG_CL:
-            variant_env = process_env
-        else:
-            argv += ["--cxx", cxx, "--ar", ar]
-            variant_env = apple_sdk_environment(targets[name], process_env)
-        run_cmd(argv, cwd=repo_root, env=variant_env)
-    return names
+    for members, complete in wheel_support.stdlib_payload_groups(listing, names, selected):
+        emit = ["--emit", "wheel", "-o", str(wheel_dir)] if complete else []
+        if not complete:
+            logging.info(f"{', '.join(members)}: a part of its payload, so only the bundles are built")
+        for name in members[:1] if complete else members:
+            argv = [str(natpy), "--project", str(stdlib_project_dir(repo_root)), "--variant", name, *emit]
+            if targets[name] in wheel_support.EMSCRIPTEN_TARGETS:
+                variant_env = emscripten_environment(process_env)
+            elif plan.request.backend == BackendKind.CLANG_CL:
+                variant_env = process_env
+            else:
+                argv += ["--cxx", cxx, "--ar", ar]
+                variant_env = apple_sdk_environment(targets[name], process_env)
+            run_cmd(argv, cwd=repo_root, env=variant_env)
+    return selected
 
 
 def emscripten_environment(process_env: dict[str, str]) -> dict[str, str]:
@@ -556,7 +557,7 @@ WEB_SMOKE_SENTINEL = "web smoke: ok"
 
 
 def run_web_smoke(plan: NativeBuildPlan, repo_root: Path, process_env: dict[str, str]) -> None:
-    """Build the `web-o0` stdlib payload, compile tests/web/smoke.py against it for the browser and run the result
+    """Build the `web-o0` stdlib bundle, compile tests/web/smoke.py against it for the browser and run the result
     under the Node of the Emscripten SDK. No other check runs a WebAssembly program: the fixture battery runs host
     binaries. The program is built from the command line with the settings of the stdlib project's `web` recipe, read
     from its pyproject, so the two cannot drift. Raises RuntimeError when the program does not end with its sentinel
@@ -572,14 +573,9 @@ def run_web_smoke(plan: NativeBuildPlan, repo_root: Path, process_env: dict[str,
     shutil.rmtree(work_dir, ignore_errors=True)
     work_dir.mkdir(parents=True)
     run_cmd(
-        [
-            str(natpy), "--project", str(project_dir), "--variant", WEB_SMOKE_VARIANT,
-            "--emit", "wheel", "-o", str(work_dir / "wheels"),
-        ],
-        cwd=repo_root,
-        env=environment,
+        [str(natpy), "--project", str(project_dir), "--variant", WEB_SMOKE_VARIANT], cwd=repo_root, env=environment
     )
-    # The bundle the wheel was packed from, in the variant's tree under the project's `out-dir`.
+    # The bundle, in the variant's tree under the project's `out-dir`.
     bundles = sorted(
         (repo_root / "build" / "natpy-stdlib" / WEB_SMOKE_VARIANT).glob("natpy_stdlib-*.natpylib"),
         key=lambda bundle: bundle.stat().st_mtime,

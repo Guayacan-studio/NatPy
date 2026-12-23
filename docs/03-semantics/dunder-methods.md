@@ -322,7 +322,8 @@ CPython's "return the value or raise `StopIteration`". This trades a
 CPython-identical protocol for avoiding exception-based control flow on the
 single most common loop shape in the language — a real performance decision,
 not an oversight. See [control-flow.md §1, §3](control-flow.md) for the full
-protocol shape and the generator (`yield`) lowering built on it.
+protocol shape and the generator (`yield`) lowering built on it. A class defining `__next__` with no
+`__value__` is a compile error.
 
 **The one place `StopIteration` is still raised: `next(it)` with no default.** The divergence above is about the
 *protocol*: a `for` loop, a comprehension, `list(it)` and every other consumer advance with `__next__() -> bool` and

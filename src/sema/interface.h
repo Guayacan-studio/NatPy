@@ -248,6 +248,9 @@ struct ResolvedFunction {
     // parameter defaults are the implementation's (a stub's `= ...` only says
     // the parameter is optional).
     std::vector<ResolvedFunction> overloads;
+    // Checker-local, never serialized: this copy's types already carry the receiver's type arguments, so
+    // substituting them again would capture a type parameter those arguments mention.
+    bool receiver_substituted = false;
     // On an overload itself (is_overload): its index in the implementation
     // entry's `overloads`, i.e. the suffix of its body's overload_body_key.
     size_t overload_index = 0;
@@ -649,6 +652,9 @@ size_t super_base_index(const ClassInterface& ci, const std::string& name, const
 
 // Where `ci`'s MRO sends a `super().<name>` call made in one of its ancestors somewhere other than the class NatPy's
 // static super() resolution reaches (the cooperative diamond): the diagnostic text, or nullopt.
+// `id`'s C3 linearization, `object` excluded; empty when its bases admit no consistent order.
+std::vector<TypeId> class_mro(const TypeId& id, const ClassLookup& lookup);
+
 std::optional<std::string> super_call_mro_divergence(const ClassInterface& ci, const ClassLookup& lookup);
 
 // `'A', 'B'`, for a diagnostic naming classes.

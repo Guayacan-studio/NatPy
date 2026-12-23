@@ -155,6 +155,7 @@ NatPy/
 │   │   ├── unsupported_syntax.{h,cpp} # rejects syntax NatPy has no lowering for (right after S1)
 │   │   ├── desugar_tstring / desugar_with / desugar_yield_from.{h,cpp}
 │   │   │                        #   AST-level lowerings of t-strings, `with` and `yield from`
+│   │   ├── canonical_markers.{h,cpp} # compiler decorators and dataclasses.field resolved through the imports
 │   │   └── outline.{h,cpp}      #   ModuleOutline extraction + FP_out
 │   ├── graph/                   # S2.6 + S3
 │   │   ├── conditional_imports.{h,cpp} # S2.6 conditional-import selection (modules.md §9)
@@ -285,6 +286,7 @@ NatPy/
 │
 ├── tools/                       # dev utilities
 │   ├── check_installed_wheels.py # installs a release's wheels and builds with them (release.yml)
+│   ├── gen_reserved_macros.py   # refreshes src/codegen/reserved_macros.inc from a toolchain's prelude
 │   └── natpy_ast_dump.py        # exists — stdlib-only ast.parse()→JSON dump script,
 │                                 #   the python-fallback bridge's script, invoked as a
 │                                 #   subprocess by parser_subprocess (--ast-bridge python)
@@ -636,7 +638,7 @@ GitHub Actions runs `scons` directly on hosted runners (`.github/workflows/ci.ym
 | Job | Runner | Toolchain | `scons test` arguments | Compiled besides |
 |---|---|---|---|---|
 | Windows x64 | `windows-2025` | LLVM-mingw clang | `target_platform=windows-desktop toolchain=mingw` | `web_smoke`: the browser payload, and a program run under Node |
-| macOS arm64 | `macos-15` | Apple Clang | `target_platform=macos-desktop toolchain=clang` | the `ios-*-o0` stdlib payloads |
+| macOS arm64 | `macos-15` | Apple Clang | `target_platform=macos-desktop toolchain=clang` | the `ios-*-o0` stdlib bundles |
 | Linux x64 (does not gate) | `ubuntu-24.04` | Clang 19 | `target_platform=linux-desktop` | - |
 
 Every job builds with `mode=testing` for the host architecture alone; only the release's macOS package passes

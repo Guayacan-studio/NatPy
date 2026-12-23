@@ -3,7 +3,6 @@
 #include <filesystem>
 
 #include "json.h"
-#include "parser_subprocess.h"
 #ifdef NATPY_NATIVE_AST
 #include "parser_native.h"
 #endif

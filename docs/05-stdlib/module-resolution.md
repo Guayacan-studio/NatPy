@@ -58,7 +58,8 @@ mirrors how a C++ toolchain's
 standard-library include path is searched last, and lets a project (or
 another bundle) shadow a stdlib module by name on purpose: when a project
 module has the same dotted name as a bundled one, the project's interface
-replaces the bundle's.
+replaces the bundle's. Among the project's own roots the earliest one that has the
+module wins ([cli.md §1](../04-compiler-internals/cli.md#1-synopsis)).
 
 ```
 $ natpy --check -I src/ --lib engine.natpylib --venv .venv mypackage/main.py

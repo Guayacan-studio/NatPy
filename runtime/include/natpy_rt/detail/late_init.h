@@ -1,11 +1,17 @@
 #pragma once
 
+#include <optional>
 #include <tuple>
 #include <type_traits>
 #include <utility>
 
 namespace NatPy {
 namespace rt {
+
+template <typename T>
+inline constexpr bool natpy_is_std_optional_v = false;
+template <typename U>
+inline constexpr bool natpy_is_std_optional_v<std::optional<U>> = true;
 
 // Tag selecting a storage type's *empty state* -- the value a class field
 // holds between the C++ constructor's member-initializer list and the

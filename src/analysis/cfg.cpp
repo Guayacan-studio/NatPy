@@ -79,22 +79,10 @@ bool is_deref_only_builtin_call(const AstNode* func, const AstNode* call) {
     return call->list("args").size() == 1 && call->list("keywords").empty();
 }
 
-// Stdlib higher-order functions that call their callable argument
-// synchronously and never retain it -- a lambda/def passed here does not
-// outlive the call.
-bool is_synchronous_hof(const AstNode* func) {
-    if (func == nullptr) {
-        return false;
-    }
-    if (func->kind() == "Attribute") {
-        return func->string_field("attr").value_or("") == "sort";  // list.sort(key=...)
-    }
-    if (func->kind() != "Name") {
-        return false;
-    }
-    const std::string n = func->string_field("id").value_or("");
-    return n == "sorted" || n == "min" || n == "max" || n == "map" || n == "filter" || n == "any" ||
-           n == "all" || n == "reduce";
+// The builtins that call their `key=` argument before they return and never retain it. `map` and `filter` are
+// not among them: they are lazy, and the iterator they return keeps the callable.
+bool takes_synchronous_key(const std::string& builtin) {
+    return builtin == "sorted" || builtin == "min" || builtin == "max";
 }
 
 // Decides, structurally, which nested Lambda/FunctionDef literals in a
@@ -102,8 +90,8 @@ bool is_synchronous_hof(const AstNode* func) {
 // helper"). Captures by value (control-flow.md §2), so the only question is
 // the closure value's own lifetime: it stays inside the frame when it is
 // (1) immediately invoked, (2) bound to a local that is only ever called, or
-// (3) a key=/predicate argument to a synchronous stdlib HOF. Everything else
-// -- returned, stored, passed as any other call argument, captured by
+// (3) the `key=` argument of `sorted`/`min`/`max` or of `list.sort`. Everything
+// else -- returned, stored, passed as any other call argument, captured by
 // another closure -- is assumed to outlive the frame.
 class ClosureEscapeScan {
 public:
@@ -120,7 +108,7 @@ public:
 
     std::unordered_set<const AstNode*> run(const std::vector<natpy::ir::TypedNode>& stmts) {
         for (const natpy::ir::TypedNode& s : stmts) {
-            collect_rebound_calls(s);
+            collect_key_calls(s);
             if (s.ast != nullptr) {
                 collect(*s.ast);
             }
@@ -138,18 +126,33 @@ public:
         return std::move(non_escaping_);
     }
 
+    // After run(): non_escaping_ plus the closures and bound methods inside a nested closure that die within that
+    // closure's own call, and so within the frame `self` belongs to.
+    std::unordered_set<const AstNode*> take_within_frame() { return std::move(within_frame_); }
+
 private:
     std::unordered_map<std::string, std::vector<const AstNode*>> bound_;  // name -> closure literals
     std::unordered_set<std::string> unsafe_;    // name also holds a non-closure / is another target
     std::unordered_set<std::string> escaping_;  // name has a load use that is not a Call callee
     std::unordered_set<const AstNode*> non_escaping_;
-    // Calls whose callee name is rebound by a local or at module level (TypedAnnotations::callee_name_rebound):
-    // `sorted(...)` there is the user's function, which may keep the closure it is handed.
-    std::unordered_set<const AstNode*> rebound_calls_;
+    std::unordered_set<const AstNode*> within_frame_;
+    // The calls that use their `key=` argument synchronously: one of the builtins, its name not rebound
+    // (TypedAnnotations::callee_name_rebound), or `.sort` of a `list`. A user function or method of either name
+    // may keep the closure it is handed.
+    std::unordered_set<const AstNode*> key_calls_;
 
-    void collect_rebound_calls(const natpy::ir::TypedNode& n) {
-        if (n.annotations.callee_name_rebound && n.ast != nullptr) rebound_calls_.insert(n.ast);
-        for (const natpy::ir::TypedNode& c : n.children) collect_rebound_calls(c);
+    void collect_key_calls(const natpy::ir::TypedNode& n) {
+        const AstNode* f = n.ast != nullptr && n.ast->kind() == "Call" ? n.ast->child("func") : nullptr;
+        if (f != nullptr && f->kind() == "Name") {
+            if (!n.annotations.callee_name_rebound && takes_synchronous_key(f->string_field("id").value_or(""))) {
+                key_calls_.insert(n.ast);
+            }
+        } else if (f != nullptr && f->kind() == "Attribute" && f->string_field("attr").value_or("") == "sort" &&
+                   !n.children.empty() && n.children[0].ast == f->child("value") && n.children[0].type.has_value()) {
+            const natpy::sema::TypeId& recv = n.children[0].type->id;
+            if (recv.name == "list" && (recv.module.empty() || recv.module == "builtins")) key_calls_.insert(n.ast);
+        }
+        for (const natpy::ir::TypedNode& c : n.children) collect_key_calls(c);
     }
 
     static const AstNode* lambda_value(const AstNode& n) {
@@ -367,28 +370,26 @@ private:
     // Pass 3: record the closure literals that do NOT outlive the frame.
     void classify(const AstNode& n, int depth) {
         const std::string& k = n.kind();
+        auto found = [&](const AstNode* closure) {
+            within_frame_.insert(closure);
+            if (depth == 0) non_escaping_.insert(closure);
+        };
+        if (k == "Call") {
+            const AstNode* f = n.child("func");
+            if (f != nullptr && f->kind() == "Lambda") {
+                found(f);  // (1) immediately invoked
+            }
+            if (key_calls_.count(&n) != 0) {  // (3) a synchronous `key=`
+                for (const AstValue& kv : n.list("keywords")) {
+                    if (!kv.is_node() || kv.as_node().string_field("arg").value_or("") != "key") continue;
+                    const AstNode* v = kv.as_node().child("value");
+                    if (v != nullptr && v->kind() == "Lambda") found(v);
+                    if (v != nullptr && v->kind() == "Attribute") within_frame_.insert(v);  // a bound method
+                }
+            }
+        }
         if (depth == 0) {
-            if (k == "Call") {
-                const AstNode* f = n.child("func");
-                if (f != nullptr && f->kind() == "Lambda") {
-                    non_escaping_.insert(f);  // (1) immediately invoked
-                }
-                if (is_synchronous_hof(f) && rebound_calls_.count(&n) == 0) {  // (3) synchronous-HOF argument
-                    for (const AstValue& av : n.list("args")) {
-                        if (av.is_node() && av.as_node().kind() == "Lambda") {
-                            non_escaping_.insert(&av.as_node());
-                        }
-                    }
-                    for (const AstValue& kv : n.list("keywords")) {
-                        if (kv.is_node()) {
-                            if (const AstNode* v = kv.as_node().child("value");
-                                v != nullptr && v->kind() == "Lambda") {
-                                non_escaping_.insert(v);
-                            }
-                        }
-                    }
-                }
-            } else if ((k == "Assign" || k == "AnnAssign") && lambda_value(n) != nullptr) {
+            if ((k == "Assign" || k == "AnnAssign") && lambda_value(n) != nullptr) {
                 std::string id;
                 if (k == "Assign") {
                     id = sole_name_target(n);
@@ -396,12 +397,12 @@ private:
                     id = t->string_field("id").value_or("");
                 }
                 if (!id.empty() && call_only(id)) {
-                    non_escaping_.insert(lambda_value(n));  // (2) bound to a call-only local
+                    found(lambda_value(n));  // (2) bound to a call-only local
                 }
             } else if (k == "FunctionDef" || k == "AsyncFunctionDef") {
                 if (std::optional<std::string> nm = n.string_field("name");
-                    nm && !nm->empty() && call_only(*nm)) {
-                    non_escaping_.insert(&n);  // (2) bound to a call-only local
+                    nm && !nm->empty() && call_only(*nm) && n.list("decorator_list").empty()) {
+                    found(&n);  // (2) bound to a call-only local
                 }
             }
         }
@@ -1435,6 +1436,13 @@ std::string FunctionCfg::dump(const LivenessResult* live) const {
         }
     }
     return os.str();
+}
+
+std::unordered_set<const AstNode*> closures_within_frame(const TypedFunctionBody& body, const ResolvedFunction* rf,
+                                                         const std::string& receiver_name) {
+    ClosureEscapeScan scan(rf, receiver_name);
+    scan.run(body.body.children);
+    return scan.take_within_frame();
 }
 
 FunctionCfg build_function_cfg(const TypedFunctionBody& body, const ResolvedFunction* rf,

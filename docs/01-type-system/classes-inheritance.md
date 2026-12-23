@@ -170,6 +170,16 @@ the C++ compiler can inline.
 `bytes`, `bytearray` and `array.array` are final
 ([collections.md §4a](../02-runtime-library/collections.md)).
 
+## 2b. Abstract classes
+
+A class with an `@abstractmethod` (or an abstract property) it neither implements nor inherits an implementation of
+cannot be constructed: `cannot instantiate abstract class 'Q': it does not implement the abstract method 'f'`, where
+CPython raises `TypeError` at run time. Methods are looked up in C3 order, so in `class Button(Named, Drawn)` the
+`draw` of `Drawn` implements the one `Named` leaves abstract. A base that does not derive from the abstract class does
+not implement its methods: `class C(Mixin, Shape)` must define `draw` itself and call `Mixin.draw(self)` (a compile
+error says so), because the two are separate C++ virtual functions. As in CPython, deriving from `ABC` without one
+leaves a class constructible.
+
 ## 3. Smart pointer casting (`Ref<T>`)
 
 Because interfaces use C++ multiple inheritance, the physical memory address of the
@@ -449,6 +459,10 @@ class Counter:
   never reach the replacement CPython calls. Both are compile errors (`the static method
   'f' of class 'B' replaces the instance method 'f' of base class 'A'`).
 - dataclasses can be frozen with `@dataclass(frozen=True)` to make them immutable.
+- The class decorators are `@dataclass`, `@value_type`, `@final`, `@enum.unique`, `@runtime_checkable` and the
+  cpp-glue `@__cpp_include__` / `@__instantiate__`, each under whatever name it is imported
+  ([function-decorators.md §2](../03-semantics/function-decorators.md)). Any other class decorator is a compile
+  error: a class has no run-time object it could replace or register.
 
 ### `dataclass` signature
 
@@ -681,9 +695,21 @@ a bound-method value and `super().make()`. A chain of narrowings numbers its slo
 repeats its base's narrow type overrides the same hidden slot. The forwarder is declared in the class and
 defined in the module's `.cpp`, because the narrow class may be declared after the owner in the header and
 the `Ref<Sub>` to `Ref<Base>` (or `NullableRef`) conversion needs both complete; an `X | None` return and an
-interface or ABC base work the same way. Scope: non-generic classes, ordinary instance
-methods with no keyword-only parameters, no `@overload`, no property accessors (generic arguments are covered
+interface or ABC base work the same way. A property getter narrows like a method. A generic
+base's return type is taken as the subclass instantiates it: over `G[int]`, `def p(self) -> int` narrows a
+`-> T | None`. Scope: non-generic classes,
+instance methods with no keyword-only parameters and no `@overload` (generic arguments are covered
 by [generic-variance.md](../03-semantics/generic-variance.md) §8).
+
+A return type the base's cannot hold (`-> str` over `-> int`, `-> A | None` over `-> A`) is a compile error:
+`'C.p' overrides a method that returns 'int' and cannot return 'str'`. So is narrowing one in a generic class. The
+forwarder boxes a value or adapts a callable when the base returns `object`, `Callable[..., object]` or a `Sequence`
+(for a `range`). A generator method is overridden by another generator, never by a method returning an iterator.
+
+A `-> None` override of a method or getter returning `T | None` is such a narrowing too: its C++ `void` method takes
+a hidden slot, and the forwarder runs it and returns the base slot's None. Outside the scope above, over a base
+returning a non-nullable type, or when a value-returning override replaces a `-> None` method, it is a compile error
+(`override 'C.m' returns None where 'A.m' returns 'int'`), where CPython accepts any result.
 
 ## 5b. Compiler-native interfaces: `Iterable[T]`/`Sequence[T]`/`Mapping[K,V]`
 

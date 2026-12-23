@@ -91,6 +91,11 @@ Consequences:
   for. When `main` returns it may be terminated mid-execution with no
   unwinding — the same hazard CPython documents for daemon threads. Do not
   rely on a daemon thread's cleanup code running.
+- `Thread.join()` waits for the thread, daemon or not, through the same
+  completion record, and may be called from several threads at once. As in
+  CPython it raises `RuntimeError` for a thread that was never started and for
+  the calling thread itself, and `run()` releases the `target` once it returns
+  or raises, so a finished `Thread` keeps nothing the target captured alive.
 - `Thread.join(timeout=...)` waits on a completion signal the thread sets
   when `run()` returns (`std::thread` itself has no timed join): on timeout it
   returns with the thread still running, exactly as CPython does — check

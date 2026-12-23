@@ -1,10 +1,13 @@
 # natpy-test: kind=case expect=run
-# summary: function defaults, by-value closures, lambdas, nested defs, mutable-default hoisting, and static/class methods
+# summary: function defaults, by-value closures, lambdas, nested defs, mutable-default hoisting, and static/class methods;
+#   what a closure or bound method over `self` keeps alive
 # exercises: functions-and-calls.md, control-flow.md, control-flow.md §2, value-vs-reference.md, functions-and-calls.md §6, modules.md, classes-inheritance.md
 
 from __future__ import annotations
 from test_registry import ITestRegistry
-from typing import Callable
+from dataclasses import dataclass
+from typing import Callable, Iterable
+from natpy import __emit_cpp__, value_type
 
 
 # ---- functions_defaults ----
@@ -358,6 +361,214 @@ def test_staticmethod_classmethod() -> None:
     assert NetworkClient.create_default().timeout == 30
 
 
+# ---- a closure or bound method that outlives the call that made it keeps `self` alive ----
+
+_dead: list[int] = []
+
+
+def _collect() -> None:
+    # Several cycles: an object's fields can become unreachable one collection after their owner.
+    __emit_cpp__("#if !defined(NATPY_RT_NO_GC)\n    for (int i = 0; i < 4; ++i) sgcl::collector::force_collect(true);\n#endif")
+
+
+class Owned:
+    tag: int
+    cb: Callable[[], int] | None
+
+    def __init__(self, tag: int) -> None:
+        self.tag = tag
+        self.cb = None
+
+    def __del__(self) -> None:
+        _dead.append(self.tag)
+
+    def read(self) -> int:
+        return self.tag
+
+    def as_lambda(self) -> Callable[[], int]:
+        return lambda: self.tag
+
+    def as_nested(self) -> Callable[[], int]:
+        def inner() -> int:
+            """`this` in a string is not the receiver: this->tag"""
+            note = "this->tag"
+            return self.tag + len(note) - 9
+        return inner
+
+    def as_inner_of_nested(self) -> Callable[[], int]:
+        def outer() -> int:
+            k: Callable[[], int] = lambda: self.read()
+            return k()
+        return outer
+
+    def as_bound(self) -> Callable[[], int]:
+        return self.read
+
+    def as_self(self) -> Callable[[], Owned]:
+        return lambda: self
+
+    def into_table(self, table: dict[str, Callable[[], int]]) -> None:
+        table["f"] = lambda: self.tag
+
+    def lazy_map(self, xs: list[int]) -> Iterable[int]:
+        return map(lambda x: x + self.tag, xs)
+
+    def lazy_filter(self, xs: list[int]) -> Iterable[int]:
+        return filter(lambda x: x > self.tag, xs)
+
+    def distance(self, x: int) -> int:
+        return abs(x - self.tag)
+
+    def by_distance(self, xs: list[int]) -> list[int]:
+        out = sorted(xs, key=lambda x: abs(x - self.tag))
+        out.sort(key=self.distance)
+        return out
+
+    def later_by_distance(self) -> Callable[[list[int]], list[int]]:
+        return lambda xs: sorted(xs, key=lambda x: abs(x - self.tag))
+
+    def on_the_spot(self) -> int:
+        add = lambda y: self.tag + y
+        return add(1) + (lambda: self.tag)()
+
+    def arm(self) -> None:
+        self.cb = lambda: self.disarm()
+
+    def disarm(self) -> int:
+        self.cb = None
+        return self.tag
+
+
+def _alive(tag: int) -> bool:
+    _collect()
+    return tag not in _dead
+
+
+def _check_kept(tag: int, f: Callable[[], int]) -> None:
+    assert _alive(tag)
+    assert f() == tag
+
+
+def test_lambda_keeps_self() -> None:
+    f = Owned(1).as_lambda()
+    _check_kept(1, f)
+
+
+def test_nested_def_keeps_self() -> None:
+    f = Owned(2).as_nested()
+    _check_kept(2, f)
+    g = Owned(3).as_inner_of_nested()
+    _check_kept(3, g)
+
+
+def test_bound_method_of_self_keeps_it() -> None:
+    f = Owned(4).as_bound()
+    _check_kept(4, f)
+
+
+def test_lambda_returning_self_keeps_it() -> None:
+    f = Owned(5).as_self()
+    assert _alive(5)
+    assert f().tag == 5
+
+
+def test_stored_closure_keeps_self() -> None:
+    table: dict[str, Callable[[], int]] = {}
+    Owned(6).into_table(table)
+    f = table["f"]
+    _check_kept(6, f)
+
+
+def test_lazy_map_and_filter_keep_what_their_closure_reads() -> None:
+    m = Owned(7).lazy_map([1, 2])
+    assert _alive(7)
+    assert list(m) == [8, 9]
+    f = Owned(8).lazy_filter([1, 9])
+    assert _alive(8)
+    assert list(f) == [9]
+    p = _map_over_param(Owned(9), [1, 2])
+    assert _alive(9)
+    assert list(p) == [10, 11]
+
+
+def _map_over_param(b: Owned, xs: list[int]) -> Iterable[int]:
+    return map(lambda x: x + b.tag, xs)
+
+
+def test_closures_within_the_call_read_self() -> None:
+    assert Owned(10).by_distance([1, 9, 12, 30]) == [9, 12, 1, 30]
+    later = Owned(11).later_by_distance()
+    assert _alive(11)
+    assert later([1, 10, 13, 30]) == [10, 13, 1, 30]
+    assert Owned(12).on_the_spot() == 25
+
+
+def _drop_closure() -> None:
+    f = Owned(13).as_lambda()
+    assert f() == 13
+
+
+def _break_cycle() -> None:
+    o = Owned(14)
+    o.arm()
+    o.cb = None
+
+
+def _break_cycle_from_inside() -> None:
+    o = Owned(15)
+    o.arm()
+    if o.cb is not None:
+        assert o.cb() == 15
+
+
+def test_dropping_the_closure_frees_self() -> None:
+    _drop_closure()
+    assert not _alive(13)
+    _break_cycle()
+    assert not _alive(14)
+    _break_cycle_from_inside()
+    assert not _alive(15)
+
+
+@value_type
+@dataclass(frozen=True)
+class Pair:
+    x: int
+    y: int
+
+    def total(self) -> int:
+        return self.x + self.y
+
+    def as_lambda(self) -> Callable[[], int]:
+        return lambda: self.x + self.y
+
+    def as_nested(self) -> Callable[[], int]:
+        def inner() -> int:
+            return self.total()
+        return inner
+
+    def as_bound(self) -> Callable[[], int]:
+        return self.total
+
+
+def _churn(n: int) -> int:
+    a = n * 7
+    b = n * 9
+    return a + b if n == 0 else _churn(n - 1) + a - b
+
+
+def _pair_closures(i: int) -> list[Callable[[], int]]:
+    p = Pair(i, 5)
+    return [p.as_lambda(), p.as_nested(), p.as_bound(), p.total]
+
+
+def test_value_type_closure_and_bound_method_hold_a_copy() -> None:
+    fs = _pair_closures(37)
+    _churn(50)
+    for f in fs:
+        assert f() == 42
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_functions_defaults, test_functions_defaults.__name__)
     registry.add_test_method(test_closures, test_closures.__name__)
@@ -368,3 +579,12 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_function_values, test_function_values.__name__)
     registry.add_test_method(test_mutable_default_hoisting, test_mutable_default_hoisting.__name__)
     registry.add_test_method(test_staticmethod_classmethod, test_staticmethod_classmethod.__name__)
+    registry.add_test_method(test_lambda_keeps_self, test_lambda_keeps_self.__name__)
+    registry.add_test_method(test_nested_def_keeps_self, test_nested_def_keeps_self.__name__)
+    registry.add_test_method(test_bound_method_of_self_keeps_it, test_bound_method_of_self_keeps_it.__name__)
+    registry.add_test_method(test_lambda_returning_self_keeps_it, test_lambda_returning_self_keeps_it.__name__)
+    registry.add_test_method(test_stored_closure_keeps_self, test_stored_closure_keeps_self.__name__)
+    registry.add_test_method(test_lazy_map_and_filter_keep_what_their_closure_reads, test_lazy_map_and_filter_keep_what_their_closure_reads.__name__)
+    registry.add_test_method(test_closures_within_the_call_read_self, test_closures_within_the_call_read_self.__name__)
+    registry.add_test_method(test_dropping_the_closure_frees_self, test_dropping_the_closure_frees_self.__name__)
+    registry.add_test_method(test_value_type_closure_and_bound_method_hold_a_copy, test_value_type_closure_and_bound_method_hold_a_copy.__name__)

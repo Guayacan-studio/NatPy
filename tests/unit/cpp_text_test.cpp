@@ -1,5 +1,5 @@
-// cpp_text_test.cpp -- unit tests of src/codegen/cpp_text.{h,cpp}: blanking comments and literals, and which lambdas
-// of a rendered expression lose their capture-default.
+// cpp_text_test.cpp -- unit tests of src/codegen/cpp_text.{h,cpp}: blanking comments and literals, which lambdas
+// of a rendered expression lose their capture-default, and sending a closure body's `this` through a handle.
 //
 // Registered directly as its own SCons-built/run executable (builder/scons_main.py, test_cpp), like the other unit
 // tests; tests/cases/module_init_comprehension_captures.py covers real emitted code.
@@ -10,6 +10,8 @@
 #include "test_check.h"
 
 using natpy::codegen::blank_comments_and_literals;
+using natpy::codegen::is_name_path;
+using natpy::codegen::retarget_this;
 using natpy::codegen::strip_capture_default;
 
 namespace {
@@ -33,6 +35,16 @@ void test_outermost_lambdas_lose_the_default() {
                    std::string("[__p0 = f(1)](auto p) { return g(__p0, p); }"));
     // An explicit by-reference capture is not a capture-default.
     NATPY_CHECK_EQ(strip_capture_default("[&x] { return x; }()"), std::string("[&x] { return x; }()"));
+}
+
+void test_name_paths() {
+    for (const char* path : {"x", "this->a.b", "m::x", "__held.value()", "std::get<0>(x->t)", "std::get<1>(h.value())"}) {
+        NATPY_CHECK(is_name_path(path));
+    }
+    for (const char* other : {"", "1", "make()->n", "std::get<0>(f())", "std::get<0>(a) + std::get<1>(b)", "xs[0]",
+                              "std::move(x)", "f().value()"}) {
+        NATPY_CHECK(!is_name_path(other));
+    }
 }
 
 void test_nested_lambdas_keep_the_default() {
@@ -70,13 +82,32 @@ void test_literals_and_comments_are_not_code() {
                    std::string("/* { [&] */ [] { // it's }\n return [&] { return 0; }(); }()"));
 }
 
+void test_retarget_this() {
+    std::string text = "return this->x + f(NatPy::rt::natpy_self_ref(this), g(this));";
+    NATPY_CHECK(retarget_this(text, "s"));
+    NATPY_CHECK_EQ(text, std::string("return s->x + f(s, g(s.operator->()));"));
+    // An inner closure captures its handle from the outer one's.
+    text = "return [=, s = NatPy::rt::natpy_self_ref(this)]() { return s->x; };";
+    NATPY_CHECK(retarget_this(text, "s"));
+    NATPY_CHECK_EQ(text, std::string("return [=, s = s]() { return s->x; };"));
+    text = "this_ + x.this1 + athis + s(\"this->x\") /* this */ + R\"(this)\"";
+    const std::string unchanged = text;
+    NATPY_CHECK(!retarget_this(text, "s"));
+    NATPY_CHECK_EQ(text, unchanged);
+    text = "this";
+    NATPY_CHECK(retarget_this(text, "s"));
+    NATPY_CHECK_EQ(text, std::string("s.operator->()"));
+}
+
 }  // namespace
 
 int main() {
     test_blanking();
     test_outermost_lambdas_lose_the_default();
+    test_name_paths();
     test_nested_lambdas_keep_the_default();
     test_brackets_that_open_no_lambda();
     test_literals_and_comments_are_not_code();
+    test_retarget_this();
     return natpy::test::finish("cpp_text_test");
 }
