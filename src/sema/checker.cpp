@@ -4186,6 +4186,16 @@ private:
                find_property_in_class_or_bases(*ci, member) != nullptr;
     }
 
+    // Whether two `arg`s have the operator of `dunder`: by that member, or for an ordering by the one the other operand
+    // reflects it to (`a < b` is `b.__gt__(a)`, operators-dunders.md §8).
+    bool type_orders_by(const TypeId& arg, const std::string& dunder) {
+        static const std::map<std::string, std::string> kReflected = {
+            {"__lt__", "__gt__"}, {"__gt__", "__lt__"}, {"__le__", "__ge__"}, {"__ge__", "__le__"}};
+        if (type_provides_member(arg, dunder)) return true;
+        auto it = kReflected.find(dunder);
+        return it != kReflected.end() && type_provides_member(arg, it->second);
+    }
+
     // A Protocol bound is satisfied *structurally*: `arg` must have every
     // member the protocol declares, whatever `arg` is -- a primitive, a
     // @value_type struct or a reference class, with no inheritance in sight
@@ -4193,7 +4203,7 @@ private:
     std::optional<std::string> protocol_conformance_missing(const TypeId& arg, const ClassInterface& proto) {
         for (const ResolvedFunction& m : proto.methods) {
             if (m.name == "__init__") continue;
-            if (!type_provides_member(arg, m.name)) return m.name;
+            if (!type_orders_by(arg, m.name)) return m.name;
         }
         for (const ResolvedField& f : proto.fields) {
             if (!type_provides_member(arg, f.name)) return f.name;
@@ -4302,7 +4312,7 @@ private:
         }
         const ClassInterface* ci = find_class_interface(t);
         if (ci == nullptr || !ci->is_value_type || ci->enum_kind != EnumKind::None) return std::nullopt;
-        if (type_provides_member(t, "__lt__")) return std::nullopt;
+        if (type_orders_by(t, "__lt__")) return std::nullopt;
         return ci->name;
     }
 
@@ -12976,6 +12986,23 @@ private:
                 diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                           "'" + python_symbol_for_compare(opkind) + "' not supported between '" +
                                               type_identity_display(*lt) + "' and '" + type_identity_display(*rt) + "'",
+                                          expr.span());
+                return;
+            }
+        }
+
+        static const std::map<std::string, std::string> kOrderings = {
+            {"Lt", "__lt__"}, {"LtE", "__le__"}, {"Gt", "__gt__"}, {"GtE", "__ge__"}};
+        if (auto ordering = kOrderings.find(opkind); ordering != kOrderings.end() && same_type_identity(*lt, *rt)) {
+            // Two values have no address to fall back to.
+            const ClassInterface* ci = lt->category == TypeCategory::Value ? find_class_interface(lt->id) : nullptr;
+            if (ci != nullptr && ci->is_value_type && ci->enum_kind == EnumKind::None && ci->emit_cpp.empty() &&
+                !type_orders_by(lt->id, ordering->second)) {
+                diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                          "'" + python_symbol_for_compare(opkind) + "' not supported between '" +
+                                              type_identity_display(*lt) + "' and '" + type_identity_display(*rt) +
+                                              "': the @value_type '" + ci->name + "' defines no '" + ordering->second +
+                                              "', nor the reflected one",
                                           expr.span());
                 return;
             }

@@ -435,6 +435,14 @@ class Counter:
 - It needs a value, a type (`ClassVar[T]`, not a bare `ClassVar`), and neither
   may mention a type parameter (one value serves every parametrization).
 
+## 4d. Other names of a method
+
+`__rmul__ = __mul__` or `length = size` in a class body, the right side a method defined above it in the same body,
+gives the method a second name: it is lowered to a second `def` with the same signature and body
+(`frontend/desugar_method_alias.cpp`), so, as in CPython, a subclass that overrides `size` leaves `length` as it was. A
+property is aliased with the accessors it has so far. Any other unannotated assignment in the body of a class that is
+not an Enum is a compile error, except a dunder bound to a plain value (`__slots__ = ("x",)`).
+
 ## 5. `@dataclass`, `@classmethod`, `@staticmethod`
 
 - A plain `class` or `@dataclass` is a **reference type** (inherits

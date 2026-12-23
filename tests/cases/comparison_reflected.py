@@ -55,6 +55,15 @@ class Money:
         return self.n >= o.n
 
 
+@value_type
+@dataclass
+class Depth:
+    n: int
+
+    def __gt__(self, o: Depth) -> bool:
+        return self.n > o.n
+
+
 class Ranked(ABC):
     @abstractmethod
     def key(self) -> int: ...
@@ -123,6 +132,11 @@ def test_value_types() -> None:
     assert not b <= a
     assert max(a, b).n == 2
     assert [m.n for m in sorted([b, a])] == [1, 2]
+    p, q = Depth(1), Depth(2)
+    assert p < q
+    assert [d.n for d in sorted([q, p])] == [1, 2]
+    assert max(p, q).n == 2
+    assert min([q, p]).n == 1
 
 
 def test_self_operands() -> None:

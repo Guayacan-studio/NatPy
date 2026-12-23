@@ -559,6 +559,10 @@ and `io.TextIOWrapper`, `pickle` and `zipfile` call these methods rather than
 carrying UTF-8 code of their own. Other codecs raise `LookupError: unknown encoding`.
 A `bytes(n)`/`bytearray(n)` size the allocator refuses raises `MemoryError`.
 
+A function, a lambda or a bound method formats as `<function at 0x...>`, `<function <lambda>>` or `<bound method at
+0x...>`: what it is and where, without the name CPython writes, which a C++ function does not carry. A class method
+named through its class is a function here.
+
 ## 9. Template strings (`t"..."`, PEP 750)
 
 A t-string evaluates to a `string.templatelib.Template` (a stdlib module,

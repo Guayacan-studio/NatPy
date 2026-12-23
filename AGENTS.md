@@ -113,8 +113,8 @@ The document map:
   `T | None` nullability algebra (`Nullable<T>`, collapse).
 - [`docs/01-type-system/dataclasses.md`](docs/01-type-system/dataclasses.md) —
   the `dataclasses` functions beyond `@dataclass` itself (`is_dataclass`,
-  `astuple`, `asdict`, `replace`), the shared field-order walk, and field
-  defaults (`dataclasses.field(...)`).
+  `astuple`, `asdict`, `replace`), the shared field-order walk, field
+  defaults (`dataclasses.field(...)`), `__post_init__` and `init=False` fields.
 - [`docs/01-type-system/primitives.md`](docs/01-type-system/primitives.md) —
   the Cython-style escape hatch: `cython.*`/`cython.libcpp.*` types mapped
   straight to raw C++ primitives and `std::` containers, with no wrapper.

@@ -32,6 +32,7 @@
 #include "../discovery/module_map.h"
 #include "../frontend/desugar_with.h"
 #include "../frontend/desugar_yield_from.h"
+#include "../frontend/desugar_method_alias.h"
 #include "../frontend/desugar_tstring.h"
 #include "../frontend/unsupported_syntax.h"
 #include "../frontend/json.h"
@@ -2937,6 +2938,7 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
         // t-strings lower to plain `Template(...)` calls before the outline, so the
         // synthesized `import string.templatelib` joins the import graph (strings.md §9).
         natpy::frontend::desugar_template_strings(*ast);
+        natpy::frontend::desugar_method_aliases(*ast);
         verbose_log(config, "  S2: extracting outline for " + dotted_name);
 
         ModuleOutline outline = natpy::frontend::extract_outline(std::move(*ast), dotted_name,

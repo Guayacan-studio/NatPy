@@ -705,7 +705,8 @@ address ordering, where CPython raises `TypeError`. The generic `Ref<T>` operato
 it at compile time; a `@value_type` struct gets the missing member (`bool operator>(const
 M& other) const { return other < *this; }`), and, for a comparison declared on `other:
 object`, one that takes the class itself and boxes it, which is what containers compare
-with. `!=` is the one derived case, mirroring
+with. Ordering a `@value_type` that has neither dunder is a compile error: a value has no
+address to order by. `!=` is the one derived case, mirroring
 CPython's own default `object.__ne__` (`not __eq__`) — a class with no
 `__ne__` override still gets `!=` from `__eq__`'s negation.
 

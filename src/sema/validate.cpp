@@ -1113,6 +1113,23 @@ void check_field_shadows_base_property(const ClassDecl& cls, const ClassInterfac
     }
 }
 
+// Rule: `name = value` in the body of a class that is no Enum declares nothing here -- a field and a class variable are
+// annotated, and an alias of a method above it is a method by now (desugar_method_alias.h). A dunder bound to a plain
+// value (`__slots__ = (...)`, `__hash__ = None`) is left alone.
+void check_class_body_assignments(const ClassDecl& cls, const ClassInterface& ci, DiagnosticSink& diagnostics) {
+    if (ci.enum_kind != natpy::sema::EnumKind::None) return;
+    for (const ClassDecl::EnumMember& m : cls.enum_members) {
+        const std::string kind = m.value != nullptr ? m.value->kind() : "";
+        const bool names_function = kind == "Name" || kind == "Attribute" || kind == "Lambda";
+        if (m.name.rfind("__", 0) == 0 && !names_function) continue;
+        diagnostics.emplace_back(Severity::Error, Stage::Resolve,
+                                 "'" + m.name + "' in the body of class '" + cls.name +
+                                     "' is not supported: only a method defined above it in the class can be given "
+                                     "another name; annotate a value ('" + m.name + ": ClassVar[T] = ...')",
+                                 m.span);
+    }
+}
+
 void validate_dataclasses(const ModuleOutline& outline, const ResolvedInterface& own,
                           const std::map<std::string, ResolvedInterface>& already_resolved_imports,
                           DiagnosticSink& diagnostics) {
@@ -1124,6 +1141,7 @@ void validate_dataclasses(const ModuleOutline& outline, const ResolvedInterface&
         auto ci_it = own.classes.find(cls.name);
         if (ci_it != own.classes.end()) {
             check_field_shadows_base_property(cls, ci_it->second, own, already_resolved_imports, diagnostics);
+            check_class_body_assignments(cls, ci_it->second, diagnostics);
         }
         // The dunders CPython calls implicitly from its class-creation, attribute-lookup and pickle machinery
         // (dunder-methods.md §11-12): NatPy has none of that machinery, so a definition would never be called
