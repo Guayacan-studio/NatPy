@@ -287,6 +287,7 @@ NatPy/
 ├── tests/                       # the test battery + harness (testing.md)
 │   ├── cases/  errors/  multi/  harness/  unit/  README.md
 │
+├── bench/                       # programs measured against CPython (testing.md §10)
 ├── tools/                       # dev utilities
 │   ├── check_installed_wheels.py # installs a release's wheels and builds with them (release.yml)
 │   ├── gen_reserved_macros.py   # refreshes src/codegen/reserved_macros.inc from a toolchain's prelude

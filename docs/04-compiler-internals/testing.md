@@ -862,6 +862,22 @@ the full harness both still pass under the normal (non-tsan) build.
 is what TSan wants, and MSVC's sanitizer story is a different, unrelated
 mechanism this project hasn't wired up.
 
+## 10. Benchmarks against CPython
+
+`bench/compare.py` builds each program of `bench/programs/` at `-O 3` and runs
+it next to CPython, checking that both print the same. For each it reports the
+speedup, the C++ compile time, and what the emitted C++ is like to read: lines
+per line of Python, immediately invoked lambdas, casts and the longest line.
+
+```bash
+python3 bench/compare.py --natpy build/scons/<cache_key>/bin/natpy --json before.json
+python3 bench/compare.py --natpy build/scons/<cache_key>/bin/natpy --baseline before.json
+```
+
+It is no part of the battery: its numbers depend on the machine. A change to
+code generation or to the runtime is measured with it before and after, on both
+backends (`--no-gc`), and a program slower than CPython is a finding.
+
 ## Open design questions
 
 (none remaining in this document)

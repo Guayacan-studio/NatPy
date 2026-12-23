@@ -58,6 +58,7 @@ NatPy/
 ├── third_party/    # vendored dependencies -- the sgcl/ and tomlplusplus/ git submodules
 │                   #   + the build-time-fetched, gitignored cpython-3.14.6/ source
 ├── tests/          # the fixture battery + harness (see testing.md)
+├── bench/          # programs measured against CPython (testing.md §10)
 ├── tools/          # dev utilities (natpy_ast_dump.py -- the python-fallback bridge script)
 ├── builder/        # the SCons build system (model.py/scons_main.py + toolchain/stdlib/packaging support)
 └── .git/           # git metadata
