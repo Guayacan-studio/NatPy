@@ -519,6 +519,10 @@ T natpy_convert_elem(Arg&& v) {
         return v.is_none() ? T() : natpy_convert_elem<T>(v.unwrap());
     } else if constexpr (is_std_optional<U>::value) {
         return v.has_value() ? natpy_convert_elem<T>(v.value()) : T();  // a nullable value: None or the value
+    } else if constexpr (natpy_is_std_tuple_v<T> && natpy_is_std_tuple_v<U>) {
+        return [&]<size_t... I>(std::index_sequence<I...>) {
+            return T(natpy_convert_elem<std::tuple_element_t<I, T>>(std::get<I>(v))...);
+        }(std::make_index_sequence<std::tuple_size_v<T>>{});
     } else {
         return T(natpy_box(v));
     }
@@ -582,11 +586,24 @@ natpy_some_t<std::decay_t<F>> natpy_some(F&& value) {
 // type parameter it binds (generics.md §7a), or `natpy_none_t` for a `Callable[..., T | None]` slot, which converts
 // to the slot's nullable result (nullability.md §4).
 template <typename R, typename F>
-auto natpy_returning(F f) {
-    return [f = std::move(f)](auto&&... args) mutable -> R {
-        f(std::forward<decltype(args)>(args)...);
+struct NatpyReturning {
+    F f;
+    template <typename... A>
+        requires std::is_invocable_v<const F&, A...>
+    R operator()(A&&... args) const {
+        f(std::forward<A>(args)...);
         return R{};
-    };
+    }
+    // Still the callable it runs (operators-dunders.md §9).
+    NatpyCallableIdentity natpy_identity() const noexcept {
+        if constexpr (std::is_pointer_v<F>) return natpy_function_identity(f);
+        else if constexpr (requires { f.natpy_identity(); }) return f.natpy_identity();
+        else return {};
+    }
+};
+template <typename R, typename F>
+NatpyReturning<R, F> natpy_returning(F f) {
+    return {std::move(f)};
 }
 
 // One element of a container display built up statement by statement (a PEP

@@ -28,6 +28,13 @@ struct NatpyCallableIdentity {
     }
 };
 
+// A plain function's: its address.
+template <class P>
+NatpyCallableIdentity natpy_function_identity(P f) noexcept {
+    if (f == nullptr) return {};
+    return {NatpyCallableIdentity::Kind::Plain, reinterpret_cast<uintptr_t>(f), 0};
+}
+
 template <class Sig>
 class Function;
 
@@ -47,10 +54,10 @@ public:
     // A plain function, `noexcept` or not (noexcept-inference.md): its address is its identity.
     template <class R2, class... A2>
         requires std::is_invocable_r_v<R, R2 (*)(A2...), A...>
-    Function(R2 (*f)(A2...)) : fn_(f), id_(plain(f)) {}
+    Function(R2 (*f)(A2...)) : fn_(f), id_(natpy_function_identity(f)) {}
     template <class R2, class... A2>
         requires std::is_invocable_r_v<R, R2 (*)(A2...) noexcept, A...>
-    Function(R2 (*f)(A2...) noexcept) : fn_(f), id_(plain(f)) {}
+    Function(R2 (*f)(A2...) noexcept) : fn_(f), id_(natpy_function_identity(f)) {}
 
     // Another signature (a variance conversion) keeps the identity of what it wraps.
     template <class R2, class... A2>
@@ -59,12 +66,15 @@ public:
         if (other) fn_ = other;
     }
 
-    // Any other callable (a lambda, a closure, a `std::function`): no identity.
+    // Any other callable: the identity it says it has (NatpyReturning), or none (a lambda, a closure, a `std::function`).
     template <class F>
         requires(!std::is_same_v<std::decay_t<F>, Function> && !natpy_is_function_v<std::decay_t<F>> &&
                  !std::is_pointer_v<std::decay_t<F>> && !std::is_same_v<std::decay_t<F>, std::nullptr_t> &&
                  std::is_invocable_r_v<R, std::decay_t<F>&, A...>)
-    Function(F&& f) : fn_(std::forward<F>(f)) {}
+    Function(F&& f) {
+        if constexpr (requires { f.natpy_identity(); }) id_ = f.natpy_identity();
+        fn_ = std::forward<F>(f);
+    }
 
     // A callable with an identity of its own (a bound method, natpy_make_bound_method).
     static Function natpy_with_identity(std::function<R(A...)> fn, NatpyCallableIdentity id) {
@@ -83,16 +93,6 @@ public:
     friend bool operator==(const Function& f, std::nullptr_t) noexcept { return !f; }
 
 private:
-    template <class P>
-    static NatpyCallableIdentity plain(P f) noexcept {
-        NatpyCallableIdentity id;
-        if (f != nullptr) {
-            id.kind = NatpyCallableIdentity::Kind::Plain;
-            id.a = reinterpret_cast<uintptr_t>(f);
-        }
-        return id;
-    }
-
     std::function<R(A...)> fn_;
     NatpyCallableIdentity id_;
 };

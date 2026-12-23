@@ -4281,6 +4281,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                         break;
                     }
                     if (emit_extend_display(out, node.children[0], indent)) break;
+                    if (emit_chain_statement(out, node.children[0], indent)) break;
                     discarded_value_node_ = &node.children[0];
                     const Led e = led(node.children[0], Lifetime::Block, [&] { return emit_expr(node.children[0]); });
                     discarded_value_node_ = nullptr;
@@ -9952,7 +9953,10 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             // self-wrap could unmask a lower-precedence op (e.g. a ternary)
             // and change what the surrounding `&&`/`||` actually binds to.
             const TypedNode& operand = node.children[i];
+            const bool none = operand.type.has_value() && operand.type->is_none_marker;
+            if (none) discarded_value_node_ = &operand;
             out += truthy_expr(emit_expr(operand), operand.type);
+            if (none) discarded_value_node_ = nullptr;
         }
         out += ")";
         return out;
@@ -9980,6 +9984,36 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // `explicit operator bool()`), a compiled class dispatches to its `__bool__`, and a builtin
     // container/str consults its own length. Returns `text` unchanged when C++'s own contextual
     // conversion already matches Python's answer (a plain numeric/bool, a non-nullable handle).
+    // `value` once `text`, a None-typed expression, ran, where it is a call rather than the literal or a name.
+    static std::string after_running(std::string text, const std::string& value) {
+        static const std::string kNone = void_result_value("").substr(1);
+        if (text.find('(') == std::string::npos) return value;
+        if (text.starts_with("(") && text.ends_with(kNone)) text = text.substr(1, text.size() - 1 - kNone.size());
+        return "((void)" + text + ", " + value + ")";
+    }
+
+    // `verbose and log(x)` as a statement: the last operand runs where the others let it.
+    bool emit_chain_statement(std::ostream& out, const TypedNode& chain, int indent) {
+        if (chain.kind != TypedNodeKind::BoolOp || chain.children.size() < 2 || is_or_never(chain)) return false;
+        const AstNode* op = chain.ast->child("op");
+        const bool is_or = op != nullptr && op->kind() == "Or";
+        std::string test;
+        for (size_t i = 0; i + 1 < chain.children.size(); ++i) {
+            const std::string truthy = truthy_expr(emit_expr(chain.children[i]), chain.children[i].type);
+            test += (i == 0 ? "" : " && ") + (is_or ? "!(" + truthy + ")" : chain.children.size() == 2 ? truthy : "(" + truthy + ")");
+        }
+        const TypedNode& last = chain.children.back();
+        out << ind(indent) << "if (" << test << ") {\n";
+        if (!is_pure_literal_expression(last) && !emit_chain_statement(out, last, indent + 1)) {
+            discarded_value_node_ = &last;
+            const std::string text = emit_expr(last);
+            discarded_value_node_ = nullptr;
+            out << ind(indent + 1) << text << ";\n";
+        }
+        out << ind(indent) << "}\n";
+        return true;
+    }
+
     std::string truthy_expr(const std::string& text, const std::optional<ResolvedType>& type) {
         if (!type.has_value()) return text;
         // A bare `self` is the raw `this` of a reference class.
@@ -9988,7 +10022,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // A type parameter may stand for a primitive, a value struct or a handle: Python truthiness
         // for each is natpy_truthy's overload set, never the handle's non-null test.
         if (t.is_type_param) return "NatPy::rt::natpy_truthy(" + local + ")";
-        if (t.is_none_marker) return "false";
+        if (t.is_none_marker) return after_running(text, "false");
         // A cython.* native C++ scalar/pointer (bint, int8_t, size_t, a raw pointer, ...) has no
         // __bool__ and isn't std::optional-wrapped -- it's a plain C++ primitive whose own
         // contextual bool conversion already matches Python's answer (mirrors is_native_cpp's use
@@ -10011,7 +10045,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                                        const ResolvedType& result_type) {
         // A `None` operand is the result storage's own empty value (std::optional has no constructor from nullptr).
         if (operand.type.has_value() && operand.type->is_none_marker) {
-            return cpp_storage_type(result_type, own_.dotted_name, &ctx_) + "()";
+            const std::string none = cpp_storage_type(result_type, own_.dotted_name, &ctx_) + "()";
+            return after_running(local, none);
         }
         return joined(operand, local);
     }
@@ -14028,6 +14063,7 @@ private:
                     for (size_t i = 0; i < npos; ++i) call += ", " + emit_printed_arg(node.children[i]);
                     return call + ")";
                 }
+                if (bname == "str" && node.children.empty()) return render_str_literal("");
                 std::string prefix = bname == "print" ? "NatPy::rt::natpy_print" : (bname == "str" ? "NatPy::rt::natpy_str" : "NatPy::rt::natpy_repr");
                 std::string args;
                 for (size_t i = 0; i < node.children.size(); ++i) {
@@ -14103,6 +14139,9 @@ private:
                 return flag ? "static_cast<int64_t>(" + operand + ")" : "NatPy::rt::natpy_abs(" + operand + ")";
             }
 
+            if (node.children.empty() && bname == "int") return "INT64_C(0)";
+            if (node.children.empty() && bname == "float") return "0.0";
+            if (node.children.empty() && bname == "bool") return "false";
             if (bname == "int" && node.children.size() == 2) {
                 return "NatPy::rt::natpy_parse_int_base(" + emit_expr(node.children[0]) + "->bytes(), " +
                        emit_expr(node.children[1]) + ")";
@@ -16648,8 +16687,11 @@ private:
             // `nullptr`, nor for a value and `std::nullopt`. A `None` branch is the storage's own empty value.
             const std::string cpp_type = cpp_storage_type(*node.type, own_.dotted_name, &ctx_);
             const std::string none = is_optional_storage(*node.type) ? "std::nullopt" : cpp_type + "()";
-            for (std::string* text : {&true_expr, &false_expr}) {
-                *text = *text == "nullptr" ? none : cpp_type + "(" + *text + ")";
+            for (auto [arm, text] : {std::pair{&node.children[1], &true_expr}, std::pair{&node.children[2], &false_expr}}) {
+                const bool runs = *text != "nullptr" && arm->type.has_value() && arm->type->is_none_marker;
+                *text = *text == "nullptr" ? none
+                        : runs             ? after_running(*text, cpp_type + "()")
+                                           : cpp_type + "(" + *text + ")";
             }
         }
         return "(" + test + " ? " + true_expr + " : " + false_expr + ")";

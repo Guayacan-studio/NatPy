@@ -1101,13 +1101,16 @@ private:
             }
         }
     }
-    // The function's names assigned more than once.
+    // The function's names assigned more than once or given another name.
     std::set<std::string> function_rebound_names_;
     void collect_rebound_names(const AstNode& func_def) {
         function_rebound_names_.clear();
         std::set<std::string> bound;
         auto visit = [&](auto& self, const AstNode& node) -> void {
             if (node.kind() == "Assign") {
+                // `h = g` shares what `g` holds.
+                const AstNode* value = node.child("value");
+                if (value != nullptr && value->kind() == "Name") function_rebound_names_.insert(get_id(*value));
                 for (const AstValue& target : node.list("targets")) {
                     if (!target.is_node() || target.as_node().kind() != "Name") continue;
                     const std::string name = get_id(target.as_node());
@@ -2194,8 +2197,15 @@ private:
                 if (none_x && none_y) continue;
                 const bool nullable = x.nullable || y.nullable || none_x || none_y;
                 x.nullable = y.nullable = false;
-                if (!none_x && !none_y && !(x == y)) return join_types(a, b);
-                out.id.args[i] = none_x ? y : x;
+                TypeId joined = none_x ? y : x;
+                if (!none_x && !none_y && !(x == y)) {
+                    const std::optional<ResolvedType> tx = is_fixed_tuple_id(x) ? type_from_id(x) : std::nullopt;
+                    const std::optional<ResolvedType> ty = is_fixed_tuple_id(y) ? type_from_id(y) : std::nullopt;
+                    if (!tx.has_value() || !ty.has_value()) return join_types(a, b);
+                    joined = join_elements(*tx, *ty)->id;
+                    if (!is_fixed_tuple_id(joined)) return join_types(a, b);
+                }
+                out.id.args[i] = joined;
                 out.id.args[i].nullable = nullable;
             }
             return out;
@@ -7564,10 +7574,13 @@ private:
         if (target.kind() == "Name") {
             if (std::optional<ResolvedType> local = lookup_local(get_id(target))) declared = local;
         }
+        const auto held = narrow_env_.find(get_id(target));
+        const bool held_number =
+            target.kind() == "Name" && held != narrow_env_.end() && (held->second.is_number || is_numeric_primitive(held->second));
         bind_narrow_target(target, declared, elem_type, value_is_none_literal);
-        if (target.kind() == "Name" && elem_type.has_value() && elem_type->is_number && !elem_type->nullable &&
-            declared.has_value() && is_plain_object(*declared)) {
-            narrow_env_[get_id(target)] = number_type();
+        if (target.kind() == "Name" && elem_type.has_value() && !elem_type->nullable && declared.has_value() &&
+            is_plain_object(*declared) && (elem_type->is_number || (held_number && is_numeric_primitive(*elem_type)))) {
+            narrow_env_[get_id(target)] = elem_type->is_number ? number_type() : *elem_type;
         }
     }
 
@@ -9102,11 +9115,15 @@ private:
         bool has_other = std::any_of(children.begin(), children.end(),
                                      [&](const TypedNode& c) { return !is_empty_literal(c); });
         std::optional<ResolvedType> base;
+        bool empty_display = false;  // left out of the join, which its elements then follow
         // The operand `base` still is, while it is a single one: a numeric literal there may adopt a
         // native partner's type (native_numeric_join).
         TypedNode* base_node = nullptr;
         for (TypedNode& child : children) {
-            if (has_other && is_empty_literal(child)) continue;
+            if (has_other && is_empty_literal(child)) {
+                empty_display = true;
+                continue;
+            }
             ResolvedType t = *child.type;
             if (t.is_none_marker) continue;  // makes the result nullable, below
             t.set_nullable(false);
@@ -9158,6 +9175,8 @@ private:
         }
         if (!base.has_value()) return make_none_marker();  // every operand is None
         ResolvedType result = *base;
+        // `it or []`: a display is no `Iterator`.
+        if (empty_display && result.id.module == "builtins" && result.id.name == "_Iterator") result.id.name = "_Iterable";
         result.is_final = false;
         result.set_nullable(result_nullability());
         // A plain non-nullable `bool` result is left on the old bool-typed codegen path
@@ -10396,7 +10415,6 @@ private:
     std::optional<ResolvedType> tuple_display_element_type(const TypedNode& iter_node) {
         if (iter_node.kind != TypedNodeKind::TupleExpr || !iter_node.type.has_value() || iter_node.children.empty()) return std::nullopt;
         const std::vector<TypeId>& slots = iter_node.type->id.args;
-        const auto lacks_types = [](const TypeId& slot) { return is_fixed_tuple_id(slot) && slot.args.empty(); };
         if (!slots.empty() && std::none_of(slots.begin(), slots.end(), lacks_types)) return std::nullopt;
         std::optional<ResolvedType> acc;
         for (const TypedNode& c : iter_node.children) {
@@ -11873,6 +11891,8 @@ private:
             if (!node.children.empty() && usable_as_inferred_arg(node.children.back().type)) {
                 node.type->id.args = {node.children.back().type->id};
                 node.type->id.args[0].nullable = node.children.back().type->nullable;
+            } else if (!node.children.empty()) {
+                if (std::optional<TypeId> held = hold_generator_item(node.children.back())) node.type->id.args = {*held};
             }
             if (k == "GeneratorExp") node.type->is_genexpr = true;
         } else if (k == "DictComp") {
@@ -11897,9 +11917,10 @@ private:
             // args filled in here, that rendered as a bare, template-argument-less `dict`.
             if (node.children.size() >= 2) {
                 const TypedNode& key_node = node.children[node.children.size() - 2];
-                const TypedNode& value_node = node.children.back();
-                if (usable_as_inferred_arg(key_node.type) && usable_as_inferred_arg(value_node.type)) {
-                    node.type->id.args = {key_node.type->id, value_node.type->id};
+                TypedNode& value_node = node.children.back();
+                const std::optional<TypeId> held = hold_generator_item(value_node);
+                if (usable_as_inferred_arg(key_node.type) && (held.has_value() || usable_as_inferred_arg(value_node.type))) {
+                    node.type->id.args = {key_node.type->id, held.value_or(value_node.type->id)};
                 }
             }
         } else if (k == "Lambda") {
@@ -13039,8 +13060,8 @@ private:
         // setter's value parameter (`c->__natpy_set_age(v)`).
         if (const PropertyInfo* prop = find_property_in_class_or_bases(*ci, attr)) {
             note_property_callee(node, *ci, *prop, is_store, /*static_dispatch=*/false, ci);
-            return substitute_via_receiver(is_store ? prop->setter_value_type : prop->value_type, *ci,
-                                           base_type->id);
+            return substitute_via_declaring_class(is_store ? prop->setter_value_type : prop->value_type, *ci, base_type->id,
+                                                  "__natpy_get_" + attr);
         }
         // Bound-method-as-value (`c.method` -- or a property descriptor's
         // bound `__get__`, `MyClass.age.__get__` -- used as a VALUE, not
@@ -13625,6 +13646,14 @@ private:
     }
 
     // Whether `n` is a conditional or an `and`/`or` whose arms are an int here and a float there.
+    // A comprehension's generator item (`[nums(k) for k in ks]`), its last child, as the `Iterator` a container holds.
+    std::optional<TypeId> hold_generator_item(TypedNode& item) {
+        if (!item.type.has_value() || !item.type->is_generator) return std::nullopt;
+        ResolvedType iterator = make_reference_with_module("builtins", "_Iterator");
+        iterator.id.args = {item.type->id};
+        maybe_mark_box(item, iterator);
+        return iterator.id;
+    }
     // Whether iterating `n` yields ints and floats, as `(1, 2.5)` does.
     static bool displays_numbers(const TypedNode& n) {
         if (n.kind != TypedNodeKind::TupleExpr && n.kind != TypedNodeKind::ListExpr) return false;
@@ -15109,6 +15138,10 @@ private:
 
     // The type `arg` binds a type parameter with. A tuple display with a `None` item has no type of its own until a slot
     // gives it one: it binds its items' types, None among them.
+    // A tuple display somewhere in which a None left its tuple without types.
+    static bool lacks_types(const TypeId& slot) {
+        return is_fixed_tuple_id(slot) && (slot.args.empty() || std::any_of(slot.args.begin(), slot.args.end(), lacks_types));
+    }
     ResolvedType display_binding_type(const TypedNode& arg) {
         ResolvedType type = *arg.type;
         if (type.is_genexpr && type.id.args.size() == 1) {
@@ -15122,7 +15155,9 @@ private:
             iterable.id.args = {type.id};
             return iterable;
         }
-        if (arg.kind != TypedNodeKind::TupleExpr || type.id.args.size() == arg.children.size() || display_has_unpack(arg)) {
+        if (arg.kind != TypedNodeKind::TupleExpr || display_has_unpack(arg) ||
+            (type.id.args.size() == arg.children.size() &&
+             std::none_of(type.id.args.begin(), type.id.args.end(), lacks_types))) {
             return type;
         }
         std::vector<TypeId> items;
@@ -16271,7 +16306,8 @@ private:
             return;
         }
         std::optional<TypeId> base = find_base_instantiation(have.id, slot.id.module, slot.id.name);
-        if (base.has_value() && base->args == slot.id.args) {
+        const bool exception = is_runtime_exception_id(slot.id) && class_derives_from(have.id, slot.id);
+        if (exception || (base.has_value() && base->args == slot.id.args)) {
             value.annotations.conversions.set(ConversionKind::NullableUpcast, slot);
             value.annotations.slot = slot;
         }
@@ -18941,6 +18977,10 @@ private:
                 }
                 return result_type;
             }
+            if (!builtin_shadowed && pos_ast.empty() && kw_args.empty() && resolver_.find_own_class(fname) == nullptr &&
+                (fname == "int" || fname == "float" || fname == "bool" || fname == "str")) {
+                return fname == "str" ? make_reference_with_module("builtins", "str") : make_primitive(fname);
+            }
             if (!builtin_shadowed && (fname == "int" || fname == "float") && pos_ast.size() == 1 && kw_args.empty()) {
                 // int(x)/float(x) (dunder-methods.md §3): a numeric-
                 // primitive argument stays a direct primitive-to-primitive
@@ -21465,6 +21505,19 @@ private:
     }
     std::set<const AstNode*> order_keys_;
 
+    // A literal, or a display of literals: the same value each time it is evaluated.
+    static bool is_constant_display(const AstNode& n) {
+        if (n.kind() == "Constant") return true;
+        if (n.kind() != "List" && n.kind() != "Tuple" && n.kind() != "Set" && n.kind() != "Dict") return false;
+        for (const char* items : {"elts", "keys", "values"}) {
+            if (n.get(items) == nullptr) continue;
+            for (const AstValue& item : n.list(items)) {
+                if (!item.is_node() || !is_constant_display(item.as_node())) return false;
+            }
+        }
+        return true;
+    }
+
     // What an adapter calls for the method value `a` in a slot of `arity` parameters: the method itself where the slot
     // has none for its defaulted ones (`f: Callable[[str], int | None] = d.get`). Null where `a` fits as it is.
     std::shared_ptr<const AstNode> method_value_callee(const AstNode& a, size_t arity) {
@@ -21473,14 +21526,14 @@ private:
         while (root != nullptr && root->kind() == "Attribute") root = root->child("value");
         const bool orders = order_keys_.count(&a) != 0;
         // Evaluated again by each call, so it must be a value nothing rebinds meanwhile.
-        if (root == nullptr || root->kind() != "Name" || (!orders && root != receiver)) return nullptr;
+        if (root == nullptr || !(root->kind() == "Name" || is_constant_display(*root)) || (!orders && root != receiver)) return nullptr;
         const size_t mark = diagnostics_.size();
         const std::optional<ResolvedType> type = type_expr(*receiver).type;
         diagnostics_.erase(diagnostics_.begin() + static_cast<std::ptrdiff_t>(mark), diagnostics_.end());
         if (!type.has_value() || type->nullable || type->is_type_param || type->is_generator) return nullptr;
         const ClassInterface* ci = find_class_interface(type->id);
         const ResolvedFunction* m = ci != nullptr ? find_method_in_class_or_bases(*ci, a.string_field("attr").value_or("")) : nullptr;
-        if (m == nullptr || !m->overloads.empty() || !m->type_params.empty() || m->is_static || m->params.size() <= arity) return nullptr;
+        if (m == nullptr || !m->overloads.empty() || m->is_static || m->params.size() <= arity) return nullptr;
         for (size_t i = 0; i < m->params.size(); ++i) {
             if (m->params[i].kind == natpy::frontend::ParamKind::VarArg || m->params[i].kind == natpy::frontend::ParamKind::KwArg ||
                 (i >= arity && !m->params[i].has_default)) {
@@ -21668,8 +21721,13 @@ private:
         const ResolvedFunction* generic = a.kind() == "Name" ? referenced_function(&a) : nullptr;
         if (generic != nullptr && (generic->type_params.empty() || generic->is_generator || generic->returns_none)) generic = nullptr;
         const std::shared_ptr<const AstNode> method = method_value_callee(a, slot.id.args.size() - 1);
-        if (intrinsic ? slot.id.args.size() != 2
-                      : generic == nullptr && method == nullptr && !names_constructible_class(a)) {
+        static const std::set<std::string> kMakesEmpty = {"int", "float", "bool", "str"};
+        static const std::set<std::string> kContainers = {"list", "dict", "set", "frozenset"};
+        const bool container = kContainers.count(id) != 0 && slot.id.args.size() == 1 && !lookup_local(id).has_value() &&
+                               !builtin_name_rebound_by_module(id);
+        const bool makes_empty = intrinsic && kMakesEmpty.count(id) != 0 && slot.id.args.size() == 1;
+        if (intrinsic ? slot.id.args.size() != 2 && !makes_empty
+                      : !container && generic == nullptr && method == nullptr && !names_constructible_class(a)) {
             return std::nullopt;
         }
         const std::string shown = intrinsic            ? "the builtin '" + id + "'"
@@ -21704,8 +21762,12 @@ private:
         std::vector<std::optional<ResolvedType>> saved;
         saved.swap(pending_lambda_param_types_);
         pending_lambda_param_types_ = std::move(params);
+        // `list()` says nothing of its items.
+        std::optional<ResolvedType> saved_result = std::exchange(
+            pending_lambda_return_type_, container ? type_from_id(slot.id.args.back()) : std::nullopt);
         TypedNode typed = type_expr(*owned);
         pending_lambda_param_types_ = std::move(saved);
+        pending_lambda_return_type_ = std::move(saved_result);
         // The body is the adapted call: its own checked type is the adapter's
         // return type, and an argument the callee rejects (`abs` over a
         // `str`, a constructor of a different arity, ...) has already produced
