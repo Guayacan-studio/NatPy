@@ -7996,8 +7996,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                    bare_reference_inner_type(view, own_.dotted_name, &ctx_) + ">(" + expr_text + "))";
         }
         if (t.has_value() && t->category == TypeCategory::Value) {
-            if (t->id.module.empty() && t->id.name == "int") return "NatPy::rt::natpy_box(static_cast<int64_t>(" + expr_text + "))";
-            if (t->id.module.empty() && t->id.name == "float") return "NatPy::rt::natpy_box(static_cast<double>(" + expr_text + "))";
+            if (t->id.module.empty() && t->id.name == "int") return "NatPy::rt::natpy_box<int64_t>(" + expr_text + ")";
+            if (t->id.module.empty() && t->id.name == "float") return "NatPy::rt::natpy_box<double>(" + expr_text + ")";
             // Other value types (bool, @value_type dataclasses): box as-is.
             return "NatPy::rt::natpy_box(" + expr_text + ")";
         }
@@ -12184,8 +12184,11 @@ private:
             if (params != nullptr && i < params->size() && arg_node.type.has_value()) {
                 const ResolvedType effective_arg_type = *type_after_tuple_step(arg_node);
                 arg_text = upcast_into_marked_slot(arg_text, arg_node);
-                arg_text = maybe_upcast_arg(arg_text, effective_arg_type, (*params)[i].type,
-                                             already_at_slot_type(arg_node));
+                if (needs_spelled_upcast(node, (*params)[i].type)) {
+                    arg_text = maybe_upcast_arg(arg_text, effective_arg_type, (*params)[i].type,
+                                                 already_at_slot_type(arg_node));
+                }
+                if (!cpp_deduces_from(node, (*params)[i].type)) arg_text = without_optional(arg_node, std::move(arg_text));
             }
             // A non-`None` value bound to a generic `std::optional<T>` parameter
             // (a locally-nullable bracketed type parameter, e.g. `first_or`'s
@@ -12258,6 +12261,34 @@ private:
         return args;
     }
 
+    // Whether an argument of a subclass has to be spelled as `slot`'s class: where C++ deduces a type argument from it,
+    // picks an overload by it, or would need a second conversion to make it nullable. Elsewhere the handle converts itself.
+    static bool needs_spelled_upcast(const TypedNode& call, const ResolvedType& slot) {
+        return slot.nullable || cpp_deduces_from(call, slot);
+    }
+
+    // Whether the C++ type of `call`'s argument for `slot` decides what is called.
+    static bool cpp_deduces_from(const TypedNode& call, const ResolvedType& slot) {
+        if (call.annotations.selected_overload.has_value()) return true;
+        return !call.annotations.explicit_call_type_args.has_value() &&
+               (slot.is_type_param || type_id_mentions_type_param(slot.id));
+    }
+
+    // `text`, the value `arg` for a `Callable | None` slot, without the `std::optional` the slot makes of it by itself.
+    std::string without_optional(const TypedNode& arg, std::string text) const {
+        const ResolvedType* to = arg.annotations.conversions.target(ConversionKind::Variance);
+        if (to == nullptr || !to->nullable || to->id.name != "Callable") return text;
+        const std::string open = cpp_storage_type(*to, own_.dotted_name, &ctx_) + "(";
+        if (!text.starts_with(open) || !text.ends_with(")")) return text;
+        const std::string code = natpy::codegen::blank_comments_and_literals(text);
+        int depth = 0;
+        for (size_t i = open.size() - 1; i < code.size(); ++i) {
+            if (code[i] == '(') ++depth;
+            if (code[i] == ')' && --depth == 0) return i + 1 == code.size() ? text.substr(open.size(), i - open.size()) : text;
+        }
+        return text;
+    }
+
     // Whether a call spells the bundle: it gives a keyword-only argument, or one is required. Otherwise the bundle's own
     // default, the empty one, does.
     static bool needs_kwonly_bundle(const CallBindingPlan& plan, const std::vector<ResolvedParam>& params) {
@@ -12324,7 +12355,7 @@ private:
                                                         already_at_slot_type(*it->second));
                         }
                     }
-                    field_inits += kw_text;
+                    field_inits += without_optional(*it->second, std::move(kw_text));
                 } else {
                     field_inits += "{}";
                 }
