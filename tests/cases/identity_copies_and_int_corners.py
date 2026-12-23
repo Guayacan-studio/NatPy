@@ -110,6 +110,17 @@ def optional_items() -> Iterator[Node | None]:
     yield None
 
 
+def first_flag(flags: list[bool]) -> str:
+    v = [f for f in flags]
+    return repr(v[0]) + str(v[1]) + f"{v[0]}"
+
+
+def test_flags_are_bools() -> None:
+    assert first_flag([False, True]) == "FalseTrueFalse"
+    w = [n > 1 for n in range(3)]
+    assert repr(w[2]) == "True" and [w[1]] == [False]
+
+
 def maybe_numbers() -> Iterator[int | None]:
     yield 1
     yield None
@@ -145,4 +156,5 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_deepcopy_and_replace, test_deepcopy_and_replace.__name__)
     registry.add_test_method(test_generator_given_twice, test_generator_given_twice.__name__)
     registry.add_test_method(test_numbers, test_numbers.__name__)
+    registry.add_test_method(test_flags_are_bools, test_flags_are_bools.__name__)
     registry.add_test_method(test_displays_and_calls, test_displays_and_calls.__name__)

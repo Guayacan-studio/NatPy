@@ -560,7 +560,9 @@ void natpy_put_tuple_items(NatpyItemSink& sink, const std::tuple<Ts...>& v) {
 // A `None` literal bound to a still-generic `T` slot: converts to whichever
 // nullable storage `T` turns out to be (`std::optional<U>` or `NullableRef<U>`).
 struct natpy_none_t {
+    // Not for `builtins._NoneType`, which takes a None as its value.
     template <typename U>
+        requires(!requires { typename U::natpy_none_value; })
     operator std::optional<U>() const { return std::nullopt; }
     template <typename U>
     operator NullableRef<U>() const { return NullableRef<U>(); }

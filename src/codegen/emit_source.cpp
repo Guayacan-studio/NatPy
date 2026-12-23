@@ -8461,7 +8461,11 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // dropped in favor of the generic hoist above) but stays as a no-op default param rather than threading a
     // signature change through every recursive call site for no behavioral gain.
     void hoist_walrus_targets(std::ostream& out, int indent, const TypedNode& node, const TypedNode* skip = nullptr) {
-        if (node.kind == TypedNodeKind::Lambda) return;
+        if (node.kind == TypedNodeKind::Lambda) {
+            // What `partial(f, (x := 1))` binds is evaluated here, unlike its body.
+            for (size_t i = 1; i < node.children.size(); ++i) hoist_walrus_targets(out, indent, node.children[i], skip);
+            return;
+        }
         if (node.kind == TypedNodeKind::NamedExpr && &node != skip) {
             std::string target;
             if (node.ast != nullptr) {
@@ -14293,6 +14297,9 @@ private:
             }
 
             if (bname == "bool" && !node.children.empty()) {
+                if (node.children[0].type.has_value() && node.children[0].type->is_none_marker) {
+                    return after_running(emit_expr(node.children[0]), "false");
+                }
                 // bool(x) (dunder-methods.md §3): a numeric primitive
                 // (int/float/bool) converts the ordinary C++ way -- no
                 // helper call, zero overhead, matching every other already-
@@ -15554,7 +15561,7 @@ private:
         }
         // Converts to either nullable storage, where `nullptr` is no std::optional.
         if (arg_node.ast != nullptr && is_none_literal(*arg_node.ast)) return "NatPy::rt::natpy_none";
-        return emit_expr(arg_node);
+        return upcast_into_marked_slot(emit_expr(arg_node), arg_node);
     }
 
     // The holder of the default of parameter `param` of the nested def numbered `id` (TypedAnnotations::

@@ -8008,6 +8008,10 @@ private:
                 }
                 std::optional<ResolvedType> given = value_node.has_value() ? value_node->type : std::nullopt;
                 if (given.has_value()) given->is_number = mixes_numbers(*value_node);
+                // `f = twice`: called and passed on as the `Callable` it is.
+                if (!given.has_value() && !existing.has_value()) {
+                    if (const ResolvedFunction* fn = referenced_function(value)) given = function_value_type(*fn);
+                }
                 check_single_assign_target(target, target_node, given, value_is_none_literal);
                 if (shared_generator) target_node.type = existing;
             } else {
@@ -11606,6 +11610,7 @@ private:
                 if (sig.params[i].type.has_value() && *bound[i] < node.children.size()) {
                     retarget_value_to_target(node.children[*bound[i]], *sig.params[i].type);
                     maybe_mark_box(node.children[*bound[i]], *sig.params[i].type);
+                    mark_upcast_into_nullable(node.children[*bound[i]], *sig.params[i].type);
                 }
             } else if (!sig.params[i].has_default) {
                 return fail("nested def '" + name + "' is missing the argument '" + sig.params[i].name + "'",
@@ -11657,6 +11662,7 @@ private:
                 param.has_value() && !param->is_type_param && !contains_type_param(callable.id.args[i])) {
                 retarget_value_to_target(node.children[i], *param);
                 maybe_mark_box(node.children[i], *param);
+                mark_upcast_into_nullable(node.children[i], *param);
             }
         }
     }

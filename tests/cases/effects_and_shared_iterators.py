@@ -5,8 +5,9 @@
 # exercises: 02-runtime-library/tuple.md, 03-semantics/control-flow.md, 03-semantics/functions-and-calls.md, 03-semantics/operators-dunders.md
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from collections.abc import Callable as Action
+from functools import partial
 from typing import Optional as Maybe
 
 from test_registry import ITestRegistry
@@ -178,6 +179,22 @@ def test_renamed_special_forms() -> None:
     assert run(LOG.clear) == 1 and run(LOG.clear, 3) == 3 and f(1) == 2
 
 
+def described_size(xs: Sequence[str | None] | None = None) -> str:
+    return "none" if xs is None else str(len(xs))
+
+
+def doubled(n: int) -> int:
+    return n * 2
+
+
+def test_functions_in_variables() -> None:
+    f = described_size
+    g = doubled
+    kept = partial(doubled, (w := 4))
+    assert f(["a", None]) == "2" and f(None) == "none" and g(3) == 6 and g == doubled and kept() == 8 and w == 4
+    assert [g, doubled][0](1) == 2 and sorted([3, 1], key=g) == [1, 3] and not bool(None)
+
+
 def test_converted_callables_stay_themselves() -> None:
     h = Heard()
     a: Callable[[str], object | None] = h.on
@@ -194,4 +211,5 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_builtins_as_callables, test_builtins_as_callables.__name__)
     registry.add_test_method(test_types_that_reach_their_slot, test_types_that_reach_their_slot.__name__)
     registry.add_test_method(test_renamed_special_forms, test_renamed_special_forms.__name__)
+    registry.add_test_method(test_functions_in_variables, test_functions_in_variables.__name__)
     registry.add_test_method(test_converted_callables_stay_themselves, test_converted_callables_stay_themselves.__name__)

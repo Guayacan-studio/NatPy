@@ -1147,6 +1147,17 @@ int64_t natpy_scan_count(It first, It last, const X& x) {
     return n;
 }
 
+// A `list[bool]` read by index as `bool`s: `std::vector<bool>` gives a proxy, which no template takes for one.
+template <typename It>
+struct NatpyBitCursor {
+    It at;
+    bool operator[](int64_t i) const { return at[i]; }
+};
+template <typename It>
+NatpyBitCursor<It> natpy_bit_cursor(It at) {
+    return {at};
+}
+
 // `x in seq` over anything with `begin()`/`end()` reached through `->` (a `Ref` or a
 // bare `this`); `seq` is evaluated once.
 template <typename P, typename X>

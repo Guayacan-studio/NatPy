@@ -1989,7 +1989,10 @@ class list[T](_MutableSequence[T]):
     }
     // A read-only cursor at the first element, for a loop whose body cannot change the list (refcount-elision.md,
     // frozen list loops): read once, then indexed below the length read with it.
-    public: auto natpy_cbegin() const { return _storage.cbegin(); }
+    public: auto natpy_cbegin() const {
+        if constexpr (std::is_same_v<T, bool>) return NatPy::rt::natpy_bit_cursor(_storage.cbegin());
+        else return _storage.cbegin();
+    }
     """)
 
     def __init__(self, iterable: _Iterable[T] | None = None) -> None:

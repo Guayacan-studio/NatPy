@@ -129,13 +129,17 @@ def is_none[T](a: T | None) -> bool:
     return a is None
 
 
+def count_of[T](xs: list[T | None]) -> int:
+    return len(xs)
+
+
 def inc(i: int) -> int:
     return i + 1
 
 
 def test_generics_and_lambdas() -> None:
     text: str | None = None
-    assert calls_a_default(3) == 5 and Box(1).asks() and is_none(None) and is_none(text) and not is_none("a")
+    assert count_of([None]) == 1 and calls_a_default(3) == 5 and Box(1).asks() and is_none(None) and is_none(text) and not is_none("a")
     long: Callable[[str], int] = lambda s: n if (n := len(s)) > 2 else 0
     assert long("abc") == 3 and long("a") == 0 and Box(inc).v(1) == 2
 
