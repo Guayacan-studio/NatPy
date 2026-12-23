@@ -269,6 +269,37 @@ def area(shape: Shape) -> int:
 **Workaround**: `isinstance`, which narrows, adding the exact test where a subclass must not match:
 `if isinstance(shape, Square) and type(shape) is Square:`.
 
+## 13. A value of a type parameter where only the instantiation knows its storage
+
+These emit C++ that does not compile for some or every type argument, instead of being checked and
+converted:
+
+```python
+class Box[T]:
+    items: list[T]
+    def first(self, x: T | None) -> T:
+        return x or self.items[0]       # fails for Box[int]
+    def pick(self, b: bool, x: T) -> object:
+        return x if b else "z"          # fails for Box[int]
+    def same(self, x: T, o: object) -> bool:
+        return x == o                   # fails for Box[int]
+```
+
+**Workaround**: `x if x is not None else self.items[0]`; an `if` statement that returns each branch; a
+parameter of type `T` on both sides of the comparison.
+
+## 14. `self` as the right side of `+=`, and None probed in an `object` container class
+
+Two more programs the checker accepts and the C++ compiler rejects:
+
+```python
+total += self           # `total`'s class defines `__iadd__(self, o: Node)`
+None in bag             # `bag`'s class defines `__contains__(self, o: object)`
+```
+
+**Workaround**: `total = total + self`, or bind `self` to a local first; declare the parameter
+`object | None`.
+
 ## See also
 
 - [`cpp-glue.md`](cpp-glue.md) — the `__emit_cpp__`/`__cpp_include__`

@@ -621,11 +621,21 @@ private:
             const std::string op = ops->as_list()[i].is_node() ? ops->as_list()[i].as_node().kind() : "";
             const std::optional<ResolvedType>& l = n.children[i].type;
             const std::optional<ResolvedType>& r = n.children[i + 1].type;
-            if (i < n.annotations.compare_py_eq.size() && n.annotations.compare_py_eq[i]) {
+            if (i < n.annotations.compare_pairs.size() &&
+                n.annotations.compare_pairs[i].rule == natpy::ir::TypedAnnotations::ComparePair::Rule::DynamicEq) {
                 e.raise("py-eq@" + span_text(n));
                 continue;
             }
             if (op == "Is" || op == "IsNot") continue;
+            if (i < n.annotations.compare_pairs.size() && (op == "Eq" || op == "NotEq")) {
+                using Rule = natpy::ir::TypedAnnotations::ComparePair::Rule;
+                const Rule rule = n.annotations.compare_pairs[i].rule;
+                if (rule == Rule::IsNone) continue;
+                if (rule == Rule::Dunder) {
+                    e.raise("eq-none@" + span_text(n));
+                    continue;
+                }
+            }
             if (!l.has_value() || !r.has_value()) {
                 e.raise("compare@" + span_text(n));
                 continue;

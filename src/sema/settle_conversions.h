@@ -1,5 +1,5 @@
-// settle_conversions.h -- the conversions of a display's elements, decided once its type is final
-// (docs/04-compiler-internals/conversion-ir.md §3).
+// settle_conversions.h -- the conversions decided once the type of a whole expression is final: a display's elements
+// and the branches of a conditional value (docs/04-compiler-internals/conversion-ir.md §3).
 #pragma once
 
 #include <functional>
@@ -9,10 +9,19 @@
 
 namespace natpy::sema {
 
+// The steps that take a value of type `from` to exactly `to`, one a join, a tuple slot or a display slot holds it as.
+// Empty when it is of that type already, when C++ gets there by the implicit conversion the slot allows (a value into
+// its nullable form), and for a type parameter, which only an instantiation judges.
+natpy::ir::ConversionChain conversion_steps(const ResolvedType& from, const ResolvedType& to);
+
+// The type a value of type `have` is of after `chain`.
+ResolvedType type_after(const natpy::ir::ConversionChain& chain, ResolvedType have);
+
 // Gives each element of every list, set and dict display in `module` its slot -- the display's own element, key or
-// value type -- and the `Box` step an `object` slot needs. Runs after the bodies are checked: until then a display
-// may still be retargeted to the slot it flows into. `type_of` resolves a type argument.
-void settle_display_elements(natpy::ir::TypedModule& module,
-                             const std::function<std::optional<ResolvedType>(const TypeId&)>& type_of);
+// value type -- with the `Box` or `Number` step it needs, and each branch of every conditional expression and
+// value-preserving `and`/`or` its `join`. Runs after the bodies are checked: until then a display or a conditional may
+// still be retargeted to the slot it flows into. `type_of` resolves a type argument.
+void settle_conversions(natpy::ir::TypedModule& module,
+                        const std::function<std::optional<ResolvedType>(const TypeId&)>& type_of);
 
 }  // namespace natpy::sema

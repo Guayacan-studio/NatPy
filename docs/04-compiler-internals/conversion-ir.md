@@ -6,8 +6,8 @@
 
 Source: `src/ir/conversion.{h,cpp}` (the chain), `src/sema/checker.cpp`
 (`maybe_mark_box`, which decides it), `src/sema/settle_conversions.{h,cpp}`
-(displays), `src/analysis/conversion_verify.{h,cpp}` (the check),
-`src/codegen/emit_source.cpp` (`apply_expr_conversions`, which spells it).
+(displays and branches, once every body is checked), `src/analysis/conversion_verify.{h,cpp}` (the check),
+`src/codegen/emit_source.cpp` (`apply_steps`, which spells it).
 
 ## 1. Values and slots
 
@@ -28,6 +28,19 @@ checker, the analyses and codegen address operands by position and by node
 kind, and the refcount pass's `std::move` applies to the value inside every
 step.
 
+A value that flows into more than one place has a `Flow` (a chain and its
+slot) for each:
+
+- `join` — a branch of a conditional value (`a if c else b`, `a or b`) into the
+  type of the whole, after the branch's own steps.
+- `compare_pairs` — one entry for each pair of a comparison, with the flow of
+  its left and of its right operand. In `1 < 2 in xs`, with `xs` a
+  `list[object]`, the 2 is a number for the first pair and a box for the second.
+  The entry's `rule` says how the pair is then compared: C++'s own operator, two
+  references at the class they share, two containers by value, Python's
+  dynamic `==`, `==` against None as `is`, or a comparison dunder with its parameter's type and passing
+  ([operators-dunders.md §8](../03-semantics/operators-dunders.md)).
+
 An empty chain means that C++ takes the value as it is: the types are the same,
 or C++ converts implicitly between them (§4 lists the cases).
 
@@ -38,9 +51,12 @@ A chain holds at most one step of each kind, always in this order:
 | Step | From → to | Specified in |
 |---|---|---|
 | `Unbox` | `object` → the target of a `cast` | [value-vs-reference.md §6](../01-type-system/value-vs-reference.md) |
+| `Unwrap` | a `T \| None` → `T`, where the value is known not to be None: an `or`'s operand that tested true | [nullability.md](../01-type-system/nullability.md) |
 | `Tuple` | a fixed tuple → `tuple[T, ...]` or a fixed tuple of other slots; a `range` → its sequence view | [tuple.md §6](../02-runtime-library/tuple.md) |
 | `Variance` | one instantiation of a generic class or `Callable` → another that its variance licenses; `from` is the instantiation of the target's class the value derives from | [generic-variance.md §6](../03-semantics/generic-variance.md) |
+| `Number` | a number → a wider one, where C++ would not convert it by itself: a display's element, a branch | [value-vs-reference.md](../01-type-system/value-vs-reference.md) |
 | `Box` | any value → `object`, None staying None | [value-vs-reference.md §6](../01-type-system/value-vs-reference.md) |
+| `Upcast` | a `Sub` → `Base`, where C++ needs both sides at one type: a branch | [classes-inheritance.md](../01-type-system/classes-inheritance.md) |
 | `NullableUpcast` | a non-null `Sub` → `Base \| None`, two C++ conversions that do not chain implicitly | [nullability.md](../01-type-system/nullability.md) |
 | `ExactCast` | an argument → exactly the selected overload's parameter type | [functions-and-calls.md §11](../03-semantics/functions-and-calls.md) |
 | `NoneResult` | a `-> None` callable → one whose result is a value | [generics.md §7a](../01-type-system/generics.md) |
@@ -48,7 +64,7 @@ A chain holds at most one step of each kind, always in this order:
 
 ## 3. Who decides
 
-`maybe_mark_box(value, slot)` is the one function a flow goes through. It
+`maybe_mark_box(value, slot)` is the one function a flow into a slot goes through. It
 rejects the flow or records the slot and the steps.
 
 A **display** (`[1, "a"]`, `{"k": v}`) has no type of its own until its slot is
@@ -58,8 +74,19 @@ known, and that slot can change while an enclosing call is resolved. So:
    display is built with those types, and they are its `type`
    (`build_display_as`). `xs: list[str | None] = ["a"]` is a
    `list[str | None]`, never a `list[str]` that something converts later.
-2. When every body of the module is checked, `settle_display_elements` gives
-   each element its final slot, and the `Box` step an `object` slot needs.
+2. When every body of the module is checked, `settle_conversions` gives each
+   element its final slot and the `Box` or `Number` step it needs, and each
+   branch of a conditional value its `join`.
+
+`conversion_steps(from, to)` is the one function that turns two types into
+steps for those flows, and codegen uses it for the slots of a tuple it takes
+apart.
+
+The operand of a binary dunder (`a + b`, `a += b`, `divmod(a, b)`) is the
+argument of a call whose overload is already chosen: `dunder_argument_flow`
+gives it the parameter as its slot, and a display is built with that slot's
+types (`floats + [3]`). An operand compared by a dunder or probed by `in` goes
+through `maybe_mark_box`, into its pair's `Flow` (`operand_flow`).
 
 ## 4. The check
 
@@ -73,9 +100,9 @@ requires the result to be a type C++ holds in the slot unaided:
 - a class into a base it derives from at that very instantiation;
 - a fixed tuple into another, slot by slot.
 
-A conditional value (`a if c else b`, `a or b`) that does not reach the slot as
-a whole is checked branch by branch, an `or`'s operands before the last without
-their None.
+A branch is judged against the type of the whole, and an operand of a comparison
+against the slot of its pair. An `Unwrap` is accepted only on an `or`'s operand
+before the last.
 
 Anything else is an `internal error` diagnostic that names the value's type, the
 slot and the steps: the checker let through a flow that codegen would have to
@@ -92,16 +119,13 @@ fails the battery even where the emitted C++ happens to compile.
 These conversions are not steps yet; codegen derives them from the types
 around the value:
 
-- the operand of a dunder method called through an operator
-  (`dunder_other_cast`, `dunder_other_to_var_tuple`) and the operands of a
-  comparison (`compare_*`);
-- a branch of a conditional value into the type of the whole;
-- a numeric literal at its slot's native type (`literal_native_type`), and a
-  number into a wider one inside a display;
 - an element of a type parameter's type in an `object` display, boxed by what
   the instantiation makes of it;
 - a value narrowed from a nullable or a wider static type (`narrowed_from`,
   `unpacked_from`), which is a fact about a read and not about a slot.
+
+A numeric literal at a `cython.*` slot (`literal_native_type`) is not one of
+them: the literal itself is written in that type.
 
 A migration of one of them moves the decision to the checker and leaves the
 emitted C++ alone; a difference in it is a finding to explain, not noise.

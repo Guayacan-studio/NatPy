@@ -412,12 +412,6 @@ struct TypedAnnotations {
     // flips at emission -- operators-dunders.md §3).
     std::optional<std::string> resolved_dunder;
     bool dunder_reflected = false;
-    // A BinOp/AugAssign whose resolved dunder is `@overload`-declared
-    // (functions-and-calls.md §11): the selected overload's parameter type,
-    // when the other operand must be converted to it for C++ overload
-    // resolution to pick that same overload (see ConversionKind::ExactCast).
-    std::optional<natpy::sema::ResolvedType> dunder_other_cast;
-
     // A Call bound to an `@overload`-declared function/method
     // (functions-and-calls.md §11): the index into ResolvedFunction::overloads
     // of the overload the checker selected (the first, in declaration order,
@@ -755,26 +749,6 @@ struct TypedAnnotations {
     // runtime representation at all, exactly like a module-level one).
     std::optional<natpy::sema::TypeId> class_type_alias_access;
 
-    // Set on a `[...]`/`{...}` container-literal node whose TARGET type is
-    // statically known (a call argument bound to a `list[Base]` parameter,
-    // or an annotated assignment) and is a real supertype of what
-    // bottom-up, first-element inference would otherwise have produced:
-    // the element type the literal must actually be constructed with.
-    // Generics are invariant, so `[Left(), Right()]` inferred as
-    // `list[Left]` does not convert to `list[Base]` in C++ -- this is what
-    // lets the literal be BUILT as `list[Base]` directly instead of forcing
-    // the source to spell `[cast(Base, x), ...]` per element
-    // (checker.cpp's retarget_container_literal; emit_source.cpp's
-    // literal_element_type consults it ahead of every other rule). Unset
-    // for every literal whose own bottom-up inference already agrees, so no
-    // pre-existing literal changes shape.
-    std::optional<natpy::sema::ResolvedType> literal_target_element_type;
-
-    // Dict-literal counterpart of literal_target_element_type: the key / value type a `{k: v, ...}` literal must be
-    // built with to satisfy its use site's `dict[K, V]`/`Mapping[K, V]` (each unset when that slot already agrees).
-    std::optional<natpy::sema::ResolvedType> literal_target_key_type;
-    std::optional<natpy::sema::ResolvedType> literal_target_value_type;
-
     // Set on an `isinstance(x, y)` `Call` node (checker.cpp's type_of_call)
     // when `y` is not a literal class-name reference (a bare class `Name`,
     // `mod.Class` `Attribute`, `Generic[Args]` `Subscript`, or `(A, B, ...)`
@@ -800,41 +774,42 @@ struct TypedAnnotations {
     // renders the parameter name directly, with no runtime attribute access.
     std::optional<std::string> decorator_metadata_attr = std::nullopt;
 
-    // Set on a `Compare` node's `==`/`!=`/`<`/`<=`/`>`/`>=` pairs when both
-    // operands of that pair are reference-class-identity-comparable
-    // (classes-inheritance.md: reference classes compare by identity unless
-    // they define the relevant dunder; `type[C]` values too) -- the common
-    // ancestor `ResolvedType` (the wider of the two along the single-
-    // inheritance chain, or either side verbatim if they're the same
-    // concrete type) both operands should be viewed as before invoking
-    // `PythonEquator`/`PythonLess` (dunder_concepts.h), so a base class's
-    // real `__eq__`/`__lt__` is honored via C++'s normal (non-virtual,
-    // resolved-at-this-common-type) member lookup, falling back to pointer
-    // identity when neither side declares one. checker.cpp's
-    // type_of_compare rejects the comparison outright (a compile-time
-    // error) when no such common ancestor exists.
-    //
-    // One entry per pairwise comparison in the (possibly chained) `Compare`
-    // node -- index i covers `(children[i], ops[i], children[i+1])`, so a
-    // plain two-operand comparison has exactly one entry and a chain
-    // `a < b < c` has two, each independently possibly-unset (`nullopt`
-    // when that particular pair didn't take the identity-comparable path).
-    std::vector<std::optional<natpy::sema::ResolvedType>> compare_common_type;
-    // Pairs compared with Python's dynamic `==` (NatPy::rt::natpy_py_eq): an `object` operand against a
-    // value with no identity-comparable common class, e.g. `str`.
-    std::vector<bool> compare_py_eq;
-    // An ordering pair decided by a class's own comparison dunder against an operand of another type
-    // (`a < 3` through `a.__lt__`, `3 < a` through the reflected `a.__gt__`, operators-dunders.md §8):
-    // the dunder, whether its receiver is the pair's right operand, and the parameter the other operand
-    // binds (value-vs-reference.md §4a). Emitted as a call by name -- no C++ operator of `Ref<A>` and an
-    // `int` exists. One entry per pair, like compare_common_type.
-    struct CompareDunder {
-        std::string name;
+    // How one pair `(children[i], ops[i], children[i+1])` of a `Compare` is decided and what each operand converts to
+    // for it. An operand between two pairs is evaluated once and converted for each.
+    struct ComparePair {
+        enum class Rule : uint8_t {
+            // By the operands' own C++ types, `is` and `in` included.
+            Operands,
+            // Two containers of one kind whose C++ classes differ, `list[int] == list[object]`: element by element with
+            // Python's `==` or `<`, as `container` says.
+            ByValue,
+            // `==`, `!=` or an ordering of two references at the class both derive from, `left.slot`: its `__eq__` /
+            // `__lt__`, else identity (operators-dunders.md §8).
+            CommonClass,
+            // Python's dynamic `==`: an `object` against a reference with no common class to compare at.
+            DynamicEq,
+            // `==` or `!=` against None, answered as `is` answers it.
+            IsNone,
+            // An ordering decided by a class's own dunder against another type, or `==` against None by an `__eq__`
+            // that takes it: a call by name, since no C++ operator of `Ref<A>` and an `int` exists.
+            Dunder,
+        };
+        enum class Container : uint8_t { Tuple, Sequence, Set, Dict, OrderedDict };
+        Rule rule = Rule::Operands;
+        Container container = Container::Tuple;
+        Flow left;
+        Flow right;
+        // Rule::Dunder: the dunder, whether its receiver is the right operand (`3 < a` through `a.__gt__`), and the
+        // parameter the other operand binds (value-vs-reference.md §4a).
+        std::string dunder;
         bool reflected = false;
         natpy::sema::ResolvedType param_type;
         natpy::sema::ParamPassing param_passing = natpy::sema::ParamPassing::ByValue;
     };
-    std::vector<std::optional<CompareDunder>> compare_dunder;
+    std::vector<ComparePair> compare_pairs;
+    // On a branch of a conditional expression or an operand of a value-preserving `and`/`or`: from its value, after
+    // its own conversions, to the type of the whole.
+    std::optional<Flow> join;
 
     // Set on a `Call` node whose callee is a call-site explicit generic
     // instantiation (`f[T1, ...](args)` / `obj.method[T1, ...](args)`,
@@ -1010,9 +985,6 @@ struct TypedAnnotations {
     std::vector<std::string> print_keywords;
     // `round(x, ndigits)`: children are (x, ndigits).
     bool round_ndigits = false;
-    // A BinOp dispatched to a `tuple[T, ...]` dunder whose other operand is a
-    // fixed-shape tuple: that operand is converted to this type.
-    std::optional<natpy::sema::ResolvedType> dunder_other_to_var_tuple;
     // `e.args` on an exception (exceptions.md §5): a `tuple[object | None, ...]`.
     bool exception_args_access = false;
     // Owns the synthetic `lambda __np_adapter_arg0, ...: <callee>(__np_adapter_arg0, ...)`

@@ -719,6 +719,10 @@ A declared dunder that accepts neither operand is a compile error naming the pai
 (checker.cpp's `resolve_compare_dunder`); an aggregate operand is bound as an
 ordinary call's argument is (value-vs-reference.md §4a).
 
+**Against None.** `x == None` calls the class's `__eq__` when its parameter admits None
+(`other: object | None`), and is what `x is None` answers otherwise: an `__eq__(self, other:
+object)` has no way to receive None, where CPython would pass it. `!=` negates either.
+
 **Compile-time "incompatible types" error.** The two operands must share a
 common ancestor along the single-inheritance chain (either direction is
 fine — `Circle <: Shape` makes `some_shape == some_circle` legal, common

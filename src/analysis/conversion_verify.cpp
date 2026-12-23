@@ -4,12 +4,14 @@
 #include <string>
 #include <vector>
 
+#include "../sema/settle_conversions.h"
 #include "../sema/variance.h"
 
 namespace natpy::analysis {
 namespace {
 
 using natpy::ir::Conversion;
+using natpy::ir::ConversionChain;
 using natpy::ir::ConversionKind;
 using natpy::ir::TypedNode;
 using natpy::ir::TypedNodeKind;
@@ -47,7 +49,14 @@ public:
         : interfaces_(interfaces), sink_(sink) {}
 
     void visit(const TypedNode& n) {
-        if (n.annotations.slot.has_value()) check(n, *n.annotations.slot);
+        if (n.annotations.slot.has_value() && n.type.has_value()) {
+            check(n, *n.type, n.annotations.conversions, *n.annotations.slot);
+        }
+        for (size_t i = 0; i < n.children.size(); ++i) check_join(n, i);
+        for (size_t i = 0; i < n.annotations.compare_pairs.size() && i + 1 < n.children.size(); ++i) {
+            check_operand(n.children[i], n.annotations.compare_pairs[i].left);
+            check_operand(n.children[i + 1], n.annotations.compare_pairs[i].right);
+        }
         for (const TypedNode& c : n.children) visit(c);
     }
     bool ok() const { return ok_; }
@@ -93,10 +102,32 @@ private:
         return t.is_native_cpp || t.is_generator || names_type_param(t.id) || t.is_type_param;
     }
 
-    void check(const TypedNode& n, const ResolvedType& slot) {
-        if (!n.type.has_value() || unjudged(slot)) return;
-        ResolvedType have = *n.type;
-        for (const Conversion& step : n.annotations.conversions.steps()) {
+    // An operand of a comparison, converted for one pair.
+    void check_operand(const TypedNode& n, const natpy::ir::Flow& flow) {
+        if (flow.slot.has_value() && n.type.has_value()) check(n, *n.type, flow.conversions, *flow.slot);
+    }
+
+    // Child `i` of a conditional value, brought to the type of the whole. An `or` yields an operand before its last
+    // only when it tested true, so never its None: no other branch may be unwrapped.
+    void check_join(const TypedNode& whole, size_t i) {
+        const TypedNode& branch = whole.children[i];
+        if (!branch.annotations.join.has_value() || !branch.type.has_value()) return;
+        const natpy::ir::Flow& join = *branch.annotations.join;
+        const ResolvedType have = natpy::sema::type_after(branch.annotations.conversions, *branch.type);
+        const natpy::frontend::AstNode* op =
+            whole.kind == TypedNodeKind::BoolOp && whole.ast != nullptr ? whole.ast->child("op") : nullptr;
+        const bool chosen_by_truth = op != nullptr && op->kind() == "Or" && i + 1 < whole.children.size();
+        if (join.conversions.has(ConversionKind::Unwrap) && !chosen_by_truth) {
+            report(branch, have, join.conversions, *join.slot);
+            return;
+        }
+        check(branch, have, join.conversions, *join.slot);
+    }
+
+    // `n`, a value of type `have`, through `chain` into `slot`.
+    void check(const TypedNode& n, ResolvedType have, const ConversionChain& chain, const ResolvedType& slot) {
+        if (unjudged(slot)) return;
+        for (const Conversion& step : chain.steps()) {
             switch (step.kind) {
                 case ConversionKind::Unbox:
                 case ConversionKind::NoneToSlot:
@@ -109,8 +140,9 @@ private:
                     break;
                 }
                 case ConversionKind::Variance:
-                    if (!unjudged(have) && !unjudged(*step.from) && !holds(nullable_as(have, *step.from), step.from->id)) {
-                        report(n, have, slot);
+                    if (step.from.has_value() && !unjudged(have) && !unjudged(*step.from) &&
+                        !holds(nullable_as(have, *step.from), step.from->id)) {
+                        report(n, have, chain, slot);
                         return;
                     }
                     have = *step.to;
@@ -122,7 +154,16 @@ private:
                     have.id.args.back() = result;
                     break;
                 }
+                case ConversionKind::Upcast:
+                    if (!unjudged(have) && !unjudged(*step.to) && !holds(have.id, step.to->id)) {
+                        report(n, have, chain, slot);
+                        return;
+                    }
+                    have = *step.to;
+                    break;
+                case ConversionKind::Unwrap:
                 case ConversionKind::Tuple:
+                case ConversionKind::Number:
                 case ConversionKind::NullableUpcast:
                 case ConversionKind::ExactCast:
                     have = *step.to;
@@ -135,9 +176,7 @@ private:
         TypeId to = slot.id;
         to.nullable = slot.nullable;
         if (holds(from, to)) return;
-        // A conditional value is one of its branches, each converted on its own.
-        if (n.annotations.conversions.empty() && check_branches(n, slot)) return;
-        report(n, have, slot);
+        report(n, have, chain, slot);
     }
 
     static TypeId nullable_as(const ResolvedType& have, const ResolvedType& like) {
@@ -146,28 +185,10 @@ private:
         return id;
     }
 
-    // Checks the branches of a conditional value in its place; false for any other value. An `or` yields an operand
-    // before the last only when it tested true, so never its None.
-    bool check_branches(const TypedNode& n, const ResolvedType& slot) {
-        if (n.kind == TypedNodeKind::IfExp) {
-            for (size_t i = 1; i < n.children.size(); ++i) check(n.children[i], slot);
-            return true;
-        }
-        if (n.kind != TypedNodeKind::BoolOp) return false;
-        const natpy::frontend::AstNode* op = n.ast != nullptr ? n.ast->child("op") : nullptr;
-        const bool is_or = op != nullptr && op->kind() == "Or";
-        ResolvedType truthy = slot;
-        truthy.set_nullable(true);
-        for (size_t i = 0; i < n.children.size(); ++i) {
-            check(n.children[i], is_or && i + 1 < n.children.size() ? truthy : slot);
-        }
-        return true;
-    }
-
-    void report(const TypedNode& n, const ResolvedType& have, const ResolvedType& slot) {
+    void report(const TypedNode& n, const ResolvedType& have, const ConversionChain& chain, const ResolvedType& slot) {
         ok_ = false;
         std::string steps;
-        for (const Conversion& c : n.annotations.conversions.steps()) {
+        for (const Conversion& c : chain.steps()) {
             steps += std::string(steps.empty() ? "" : ", ") + natpy::ir::conversion_name(c.kind);
         }
         auto shown = [](const ResolvedType& t) {

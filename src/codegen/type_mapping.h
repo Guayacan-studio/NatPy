@@ -326,7 +326,7 @@ std::string cpp_constructible_type(const natpy::frontend::AstNode* annotation, c
 bool is_value_type_annotation(const natpy::frontend::AstNode* annotation, const AnnotationContext& ctx);
 
 // For emit_source.cpp's list/dict/set-literal codegen (literal_element_type
-// and emit_dict_literal): resolves `annotation` through the FULL alias chain
+// and display_slot_types): resolves `annotation` through the FULL alias chain
 // -- own-module `type` alias chain-walking AND cross-module alias
 // substitution (type-aliases.md) -- and, if what it ultimately names is a
 // `base_name`-shaped container ("list"/"set"/"frozenset"/"dict") with

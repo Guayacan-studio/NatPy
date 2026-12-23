@@ -996,6 +996,11 @@ private:
     Eff conversions(const TypedNode& n) {
         Eff e;
         if (n.annotations.conversions.has(natpy::ir::ConversionKind::Box)) release_of(n.type, e);
+        for (size_t i = 0; i < n.annotations.compare_pairs.size() && i + 1 < n.children.size(); ++i) {
+            const natpy::ir::TypedAnnotations::ComparePair& pair = n.annotations.compare_pairs[i];
+            if (pair.left.conversions.has(natpy::ir::ConversionKind::Box)) release_of(n.children[i].type, e);
+            if (pair.right.conversions.has(natpy::ir::ConversionKind::Box)) release_of(n.children[i + 1].type, e);
+        }
         return e;
     }
 

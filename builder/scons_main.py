@@ -1262,7 +1262,7 @@ def main() -> None:
     conversion_verify_test = _compile_and_link_cpp_test(
         "conversion_verify_test",
         [_src("analysis", "conversion_verify.cpp"), _src("ir", "conversion.cpp"), _src("sema", "variance.cpp"),
-         _src("sema", "types.cpp")],
+         _src("sema", "types.cpp"), _src("sema", "settle_conversions.cpp")],
     )
     cpp_text_test = _compile_and_link_cpp_test("cpp_text_test", [_src("codegen", "cpp_text.cpp")])
 

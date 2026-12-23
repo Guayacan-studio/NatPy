@@ -18,14 +18,23 @@ namespace natpy::ir {
 enum class ConversionKind : uint8_t {
     // `object` to the target of a `cast`. The call that casts emits it; the analyses read it as a raising read.
     Unbox,
+    // A nullable value where it cannot be None to what it holds: an `or` operand chosen because it tested true.
+    Unwrap,
     // A fixed tuple to `tuple[T, ...]` or to a fixed tuple of other slots, a `range` to its sequence view (tuple.md §6).
     Tuple,
     // One instantiation of a generic class or Callable to another its variance licenses (generic-variance.md §6).
     // `from` is the instantiation of the target's class the value derives from, never the value's own class: the
-    // runtime's natpy_variance_convert deduces its arguments from exactly that type.
+    // runtime's natpy_variance_convert deduces its arguments from exactly that type. An operand of a comparison takes
+    // the same step to the common class (operators-dunders.md §8), an upcast included; there `from` is its own type,
+    // or unset when that names no type arguments yet.
     Variance,
+    // A number to another numeric type. C++'s own conversions would decide by both branches of a `?:`, not by the
+    // result (`int32_t` next to `uint32_t`).
+    Number,
     // Any value to `object` (value-vs-reference.md §6).
     Box,
+    // A handle to a base class, for a `?:` whose two branches must be one C++ type.
+    Upcast,
     // A non-null subclass value to `Base | None`: C++ chains no Ref<Derived> -> Ref<Base> -> NullableRef<Base>.
     NullableUpcast,
     // An argument to exactly the selected overload's parameter type, so that C++ picks that overload as well
@@ -84,6 +93,13 @@ public:
 
 private:
     std::vector<Conversion> steps_;
+};
+
+// The way of a value into one slot, for a value that has several (the middle operand of `a < b < c`) or whose slot takes
+// it only after reading it as it is (an `or` operand, tested first). Its consumer converts it.
+struct Flow {
+    ConversionChain conversions;
+    std::optional<natpy::sema::ResolvedType> slot;
 };
 
 }  // namespace natpy::ir

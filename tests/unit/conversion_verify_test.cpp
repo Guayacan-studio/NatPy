@@ -1,10 +1,12 @@
 // conversion_verify_test.cpp -- unit tests of src/analysis/conversion_verify.{h,cpp}: which chains reach their slot
 // and which are reported (conversion-ir.md §4). The harness runs the check over every fixture, where it stays silent.
+#include <initializer_list>
 #include <map>
 #include <string>
 #include <utility>
 
 #include "../../src/analysis/conversion_verify.h"
+#include "../../src/sema/settle_conversions.h"
 #include "test_check.h"
 
 using natpy::ir::ConversionKind;
@@ -84,16 +86,41 @@ void test_steps() {
     NATPY_CHECK(!verify(nullable).empty());
 }
 
+natpy::ir::Flow flow(const ResolvedType& slot, std::initializer_list<ConversionKind> steps) {
+    natpy::ir::Flow f;
+    for (ConversionKind k : steps) f.conversions.set(k);
+    f.slot = slot;
+    return f;
+}
+
 void test_branches() {
     TypedNode cond;
     cond.kind = TypedNodeKind::IfExp;
-    cond.type = type(kBase, true);
-    cond.annotations.slot = type(kBase);
-    cond.children = {TypedNode{}, value(type(kBase), type(kBase)), value(type(kSub), type(kBase))};
+    cond.type = type(kObject);
+    cond.children = {TypedNode{}, value(type(kInt), type(kInt)), value(type(kSub), type(kSub))};
+    cond.children[1].annotations.join = flow(type(kObject), {ConversionKind::Box});
+    cond.children[2].annotations.join = {natpy::sema::conversion_steps(type(kSub), type(kObject)), type(kObject)};
     NATPY_CHECK_EQ(verify(cond), std::string());
-    cond.children[2].type = type(kInt);
-    cond.children[2].annotations.slot.reset();
+    cond.children[1].annotations.join = flow(type(kObject), {});
     NATPY_CHECK(!verify(cond).empty());
+    // Nothing says that this branch is not None.
+    cond.type = type(kBase);
+    cond.children[1] = value(type(kSub, true), type(kSub, true));
+    cond.children[1].annotations.join = flow(type(kBase), {ConversionKind::Unwrap});
+    NATPY_CHECK(verify(cond).find("conversions: unwrap") != std::string::npos);
+}
+
+void test_comparison_operands() {
+    TypedNode compare;
+    compare.kind = TypedNodeKind::Compare;
+    compare.children = {value(type(kInt), type(kInt)), value(type(kInt), type(kInt)), value(type(kObject), type(kObject))};
+    natpy::ir::TypedAnnotations::ComparePair first;
+    natpy::ir::TypedAnnotations::ComparePair second;
+    second.left = flow(type(kObject), {ConversionKind::Box});
+    compare.annotations.compare_pairs = {first, second};
+    NATPY_CHECK_EQ(verify(compare), std::string());
+    compare.annotations.compare_pairs[1].left = flow(type(kObject), {});
+    NATPY_CHECK(!verify(compare).empty());
 }
 
 }  // namespace
@@ -102,5 +129,6 @@ int main() {
     test_implicit_flows();
     test_steps();
     test_branches();
+    test_comparison_operands();
     return natpy::test::finish("conversion_verify_test");
 }
