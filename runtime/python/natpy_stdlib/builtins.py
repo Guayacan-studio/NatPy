@@ -1583,6 +1583,7 @@ class _NoneType:
         // A None-typed value's storage (`x = None`, a `-> None` call's value) is an always-null `object | None`.
         _NoneType(const NatPy::rt::NullableRef<NatPy::rt::object>&) {}
         template <typename U>
+            requires (!std::is_same_v<U, _NoneType>)
         operator std::optional<U>() const { return std::nullopt; }
         template <typename U>
         operator NatPy::rt::NullableRef<U>() const { return NatPy::rt::NullableRef<U>(); }

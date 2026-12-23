@@ -1136,9 +1136,18 @@ private:
                 // `h = g` shares what `g` holds.
                 const AstNode* value = node.child("value");
                 if (value != nullptr && value->kind() == "Name") function_rebound_names_.insert(get_id(*value));
+                std::vector<const AstNode*> targets;
                 for (const AstValue& target : node.list("targets")) {
-                    if (!target.is_node() || target.as_node().kind() != "Name") continue;
-                    const std::string name = get_id(target.as_node());
+                    if (target.is_node()) targets.push_back(&target.as_node());
+                }
+                for (size_t t = 0; t < targets.size(); ++t) {
+                    if (targets[t]->kind() == "Tuple" || targets[t]->kind() == "List") {
+                        for (const AstValue& part : targets[t]->list("elts")) {
+                            if (part.is_node()) targets.push_back(&part.as_node());
+                        }
+                    }
+                    if (targets[t]->kind() != "Name") continue;
+                    const std::string name = get_id(*targets[t]);
                     if (!bound.insert(name).second) function_rebound_names_.insert(name);
                 }
             }
@@ -19005,7 +19014,7 @@ private:
                 const bool generic_function = !a0.type.has_value() && referenced_function(pos_ast[1]) != nullptr;
                 if (target.has_value() && !target->is_type_param &&
                     (cast_kind == "Tuple" || cast_kind == "GeneratorExp" || cast_kind == "IfExp" || cast_kind == "Lambda" ||
-                     generic_function) &&
+                     generic_function || (a0.type.has_value() && (is_range_type(*a0.type) || awaits_type_args(a0.type->id)))) &&
                     !(a0.type.has_value() && (a0.type->nullable || is_plain_object(*a0.type)))) {
                     const size_t mark = diagnostics_.size();
                     TypedNode placed = is_callable_type(*target) ? type_callable_slot_arg(*pos_ast[1], *target) : type_expr(*pos_ast[1]);
@@ -20465,6 +20474,13 @@ private:
                 return r;
             }
 
+            // A ternary of lambdas or generic functions takes its types from the callee's parameter.
+            if (const std::optional<ResolvedType> called = lookup_local(fname); is_callable_type(called)) {
+                for (size_t i = 0; i < pos_ast.size() && i + 1 < called->id.args.size(); ++i) {
+                    const std::optional<ResolvedType> slot = pos_ast[i]->kind() == "IfExp" ? type_from_id(called->id.args[i]) : std::nullopt;
+                    if (slot.has_value()) expect_lambdas(*pos_ast[i], *slot);
+                }
+            }
             for (const AstNode* a : pos_ast) node.children.push_back(type_expr(*a));
             for (const CallKeywordArg& k : kw_args) {
                 if (k.value != nullptr) node.children.push_back(type_expr(*k.value));

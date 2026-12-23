@@ -337,6 +337,33 @@ def test_optional_values() -> None:
     assert v is not None and list(v) == [0, 1, 2] and w is None and str(next(iter(errors), Oops("m"))) == "m"
 
 
+def or_default[T](x: T | None, d: T) -> T:
+    return d if x is None else x
+
+
+def defaults[T](a: T, z: T | None) -> bool:
+    return or_default(None, z) == z and or_default(z, a) is not None
+
+
+def through_a_branch[T](a: T) -> list[str]:
+    def shown(f: Callable[[T], T] | None = None) -> str:
+        return "none" if f is None else str(f(a))
+
+    return [shown(ident if flag() else (lambda v: v)), shown()]
+
+
+def counted(n: int) -> Iterator[int]:
+    yield from range(n)
+
+
+def test_nones_branches_and_swaps() -> None:
+    assert defaults(1, None) and defaults(1, 2) and through_a_branch("a") == ["a", "none"] and through_a_branch(2) == ["2", "none"]
+    first = counted(3)
+    second = iter([7])
+    first, second = second, first
+    assert list(first) == [7] and list(second) == [0, 1, 2]
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_same_named_parameters, test_same_named_parameters.__name__)
     registry.add_test_method(test_none_alone_binds_a_parameter, test_none_alone_binds_a_parameter.__name__)
@@ -350,3 +377,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_items_of_next_and_yield, test_items_of_next_and_yield.__name__)
     registry.add_test_method(test_starred_targets_take_displays, test_starred_targets_take_displays.__name__)
     registry.add_test_method(test_optional_values, test_optional_values.__name__)
+    registry.add_test_method(test_nones_branches_and_swaps, test_nones_branches_and_swaps.__name__)
