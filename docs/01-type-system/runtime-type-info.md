@@ -299,12 +299,12 @@ The builtin classes with no compiled descriptor lower to the runtime's singleton
 
 | Python | C++ |
 |---|---|
-| `isinstance(x, C)`, `isinstance(x, Iterable[int])` | `NatPy::rt::natpy_isa<C>(x.operator->())` (`this` / `&(e)` for a receiver / caught name) |
+| `isinstance(x, C)`, `isinstance(x, Iterable[int])` | `NatPy::rt::natpy_isa<C>(x.get())` (`this` / `&(e)` for a receiver / caught name) |
 | `isinstance(o, float)` (and `bool`, a `@value_type`) | `natpy_isa<NatPy::rt::Boxed<double>>(...)` |
 | `isinstance(o, int)` | `natpy_is_int(...)`: a boxed `int` or `bool`, either of which then narrows to its `int64_t` |
 | `isinstance(o, (A, B))` | `(natpy_isa<A>(p) \|\| natpy_isa<B>(p))` |
-| `isinstance(x, t)` with `t: type[T]` | `NatPy::rt::natpy_isinstance_type(t.operator->(), p)`; for a value operand, `natpy_isinstance_type_value<V>(t.operator->())` |
-| `issubclass(a, b)` with `a`, `b` class values | `NatPy::rt::natpy_issubclass(a.operator->(), b.operator->())` (§5a); two bare class names fold to `true`/`false` |
+| `isinstance(x, t)` with `t: type[T]` | `NatPy::rt::natpy_isinstance_type(t.get(), p)`; for a value operand, `natpy_isinstance_type_value<V>(t.get())` |
+| `issubclass(a, b)` with `a`, `b` class values | `NatPy::rt::natpy_issubclass(a.get(), b.get())` (§5a); two bare class names fold to `true`/`false` |
 | a narrowed read of a handle | `natpy_downcast_ref<D>(x)` / `natpy_downcast_nullable_ref<D>(x)` |
 | a narrowed `self` / caught `e` | `natpy_unchecked_cast<D>(this)` / `(*natpy_unchecked_cast<D>(&(e)))` |
 | `cast(int, o)`, an unbox | `natpy_unbox<int64_t>(o)`: `natpy_try_cast<Boxed<int64_t>>` |

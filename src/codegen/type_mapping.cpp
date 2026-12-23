@@ -286,18 +286,6 @@ std::string module_namespace(const std::string& dotted_name) {
     return out;
 }
 
-std::string escape_line_directive_path(const std::string& path) {
-    std::string out;
-    out.reserve(path.size());
-    for (char c : path) {
-        if (c == '\\' || c == '"') out += '\\';
-        out += c;
-    }
-    return out;
-}
-
-const char* const kLineDirectiveResetSentinel = "/*__natpy_line_reset__*/\n";
-
 std::string with_short_module_names(std::string text, const natpy::sema::ResolvedInterface& iface,
                                     const std::map<std::string, natpy::sema::ResolvedInterface>& all_interfaces) {
     std::set<std::string> roots{"rt"};
@@ -323,30 +311,7 @@ std::string with_short_module_names(std::string text, const natpy::sema::Resolve
     split(iface.dotted_name);
     for (const auto& [module, _] : all_interfaces) split(module);
     for (const std::string& name : nested) roots.erase(name);
-    return shorten_module_names(text, roots);
-}
-
-std::string resolve_line_directive_resets(const std::string& content, const std::string& generated_filename) {
-    if (content.find(kLineDirectiveResetSentinel) == std::string::npos) return content;
-    std::string result;
-    result.reserve(content.size());
-    size_t line_no = 1;
-    size_t pos = 0;
-    const size_t sentinel_len = std::char_traits<char>::length(kLineDirectiveResetSentinel);
-    while (pos < content.size()) {
-        if (content.compare(pos, sentinel_len, kLineDirectiveResetSentinel) == 0) {
-            result += "#line " + std::to_string(line_no + 1) + " \"" + escape_line_directive_path(generated_filename) +
-                      "\"\n";
-            ++line_no;  // the sentinel's own embedded '\n' must still count toward later resets
-            pos += sentinel_len;
-            continue;
-        }
-        char c = content[pos];
-        result += c;
-        if (c == '\n') ++line_no;
-        ++pos;
-    }
-    return result;
+    return drop_redundant_parens(shorten_module_names(text, roots));
 }
 
 std::optional<std::string> imported_class_alias(const std::string& module, const std::string& name,
@@ -354,20 +319,13 @@ std::optional<std::string> imported_class_alias(const std::string& module, const
 
 std::string namespace_open(const std::string& dotted_name) {
     std::ostringstream out;
-    out << "namespace NatPy {\n";
-    for (const std::string& part : split_dotted(dotted_name)) {
-        out << "namespace " << cpp_namespace_part(part) << " {\n";
-    }
+    out << "namespace " << module_namespace(dotted_name) << " {\n";
     return out.str();
 }
 
 std::string namespace_close(const std::string& dotted_name) {
     std::ostringstream out;
-    std::vector<std::string> parts = split_dotted(dotted_name);
-    for (auto it = parts.rbegin(); it != parts.rend(); ++it) {
-        out << "}  // namespace " << cpp_namespace_part(*it) << "\n";
-    }
-    out << "}  // namespace NatPy\n";
+    out << "}  // namespace " << module_namespace(dotted_name) << "\n";
     return out.str();
 }
 
@@ -2196,12 +2154,8 @@ std::string render_static_str_literal(const std::string& value) {
 constexpr size_t kMostNamed = 48;
 
 std::string render_shared_str_literal(const std::string& value, const std::string& str_type) {
-    if (value.size() <= kMostNamed) {
-        return "NatPy::rt::natpy_literal<" + str_type + ", " + render_string_literal(value) + ">()";
-    }
-    return "[]() -> const NatPy::rt::Ref<" + str_type + ">& { static const auto* const __s = new NatPy::rt::Ref<" +
-           str_type + ">(NatPy::rt::natpy_make_ref<" + str_type + ">(" + render_static_str_literal(value) +
-           ")); return *__s; }()";
+    if (value.size() <= kMostNamed) return render_string_literal(value) + "_s";
+    return "NatPy::rt::natpy_long_literal<" + str_type + ">([] { return " + render_static_str_literal(value) + "; })";
 }
 
 std::string render_bytes_literal_expr(const std::string& raw, const std::string& bytes_type) {
@@ -2221,6 +2175,19 @@ std::string render_bytes_literal_expr(const std::string& raw, const std::string&
            ">(NatPy::rt::natpy_make_ref<" + bytes_type + ">()); ";
     if (!raw.empty()) out += "(*b)->natpy_assign_bytes(__d, " + std::to_string(raw.size()) + "); ";
     return out + "return b; }(); return *__b; }()";
+}
+
+std::string render_empty_state(const std::string& storage) {
+    if (storage.starts_with("NatPy::rt::Ref<") || storage.starts_with("NatPy::rt::NullableRef<")) return "NatPy::rt::LateInit{}";
+    if (storage == "double") return "0.0";
+    if (storage == "int64_t") return "0";
+    if (storage == "bool") return "false";
+    return "NatPy::rt::natpy_late_init_value<" + storage + ">()";
+}
+
+std::string render_enum_member(const std::string& enum_class, const std::string& member) {
+    const std::string name = cpp_safe_identifier(member);
+    return name == "Value" ? enum_class + "(" + enum_class + "::Value::Value)" : enum_class + "::" + name;
 }
 
 std::string render_int_literal(int64_t value) {

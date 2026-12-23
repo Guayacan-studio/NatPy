@@ -44,6 +44,12 @@ struct natpy_format_dependent_str {
     using type = NatPy::builtins::str;
 };
 
+// The pieces of an f-string or of a sum of strings as one `str`. `D` only makes its class a dependent name.
+template <typename D = void>
+Ref<typename natpy_format_dependent_str<D>::type> natpy_concat(std::initializer_list<std::string_view> parts) {
+    return natpy_make_ref<typename natpy_format_dependent_str<D>::type>(natpy_str_concat(parts));
+}
+
 struct NatpyFormatSpec {
     std::string fill = " ";  // one UTF-8 codepoint
     char align = 0;          // '<' '>' '^' '=' or 0 (type default)

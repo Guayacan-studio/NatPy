@@ -604,6 +604,19 @@ template <typename E, typename... A>
     natpy_raise(natpy_make_ref<E>(natpy_exception_args(a...)));
 }
 
+// `except E as e:`: the handled exception, which the clause's test found to be an `E`.
+template <typename E>
+Ref<E> natpy_caught(const NullableRef<Exception>& handled) {
+    return natpy_self_ref(natpy_unchecked_cast<E>(handled.get()));
+}
+
+// `assert test` with no message.
+[[noreturn]] NATPY_RT_COLD_NOINLINE inline void natpy_assertion_failed() { natpy_raise_new<AssertionError>(); }
+template <typename Test>
+NATPY_RT_FORCE_INLINE inline void natpy_assert(const Test& test) {
+    if (!test) [[unlikely]] natpy_assertion_failed();
+}
+
 // `raise E("literal")`: the same for one string-literal argument. `S` is `builtins::str` (the caller names it, so
 // the runtime never spells the stdlib type).
 template <typename E, typename S>

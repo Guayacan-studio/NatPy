@@ -31,6 +31,7 @@
 #include <string>
 #include <vector>
 
+#include "cpp_text.h"
 #include "../frontend/ast.h"
 #include "../frontend/outline.h"
 #include "../ir/typed_ir.h"
@@ -110,33 +111,15 @@ std::string module_namespace(const std::string& dotted_name);
 // classes/functions (generics.md §4, emit_source.h's render_generic_definition).
 // ---------------------------------------------------------------------- //
 
-// Backslash-escapes `\` and `"` for a path spelled inside a `#line N "..."`
-// directive's string literal -- matters for Windows paths (`C:\foo\bar.py`).
-std::string escape_line_directive_path(const std::string& path);
+// What a field of the C++ type `storage` holds until `__init__` assigns it (natpy_rt/detail/late_init.h), as the operand
+// of its member initializer.
+std::string render_empty_state(const std::string& storage);
 
-// Placed at the end of a whole function/method/constructor/property-accessor
-// body's rendered text (never after a nested if/for/while/try block, which
-// stays inside the same body and is followed by the next Python statement's
-// own #line directive). A later call to resolve_line_directive_resets
-// rewrites every occurrence into a real `#line <n> "<generated_filename>"`
-// directive once the position within the fully-assembled output is known --
-// emitting the reset directly at render time isn't possible, since the text
-// is still sitting in a per-function buffer, concatenated into the final
-// file (with unknown preceding line count) only later.
-extern const char* const kLineDirectiveResetSentinel;
+// The member `member` of the plain enum whose class is written `enum_class`: a static constant of that class, except one
+// named like its nested `Value`.
+std::string render_enum_member(const std::string& enum_class, const std::string& member);
 
-// Second pass over fully-assembled generated text: replaces every reset
-// sentinel with a real `#line <n> "<generated_filename>"` directive naming
-// the line immediately following it, so debugger/backtrace attribution
-// returns to the generated file for the boilerplate between one spliced
-// Python-attributed body and the next.
-std::string resolve_line_directive_resets(const std::string& content, const std::string& generated_filename);
-
-// Opening/closing brace text for `namespace NatPy::<dotted> { ... }`
-// (one nested `namespace X {` per dotted segment, per modules.md §1's
-// worked example -- easier to compare-and-swap diff than the C++17
-// `namespace a::b::c {` single-line form, and matches the doc's own
-// skeleton rendering).
+// Opening/closing text for `namespace NatPy::<dotted> { ... }`.
 std::string namespace_open(const std::string& dotted_name);
 std::string namespace_close(const std::string& dotted_name);
 

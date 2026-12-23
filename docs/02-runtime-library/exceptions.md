@@ -166,11 +166,10 @@ try {
 }
 if (__natpy_exc0) {
     NatPy::rt::NatpyHandlingScope __natpy_handling0(__natpy_exc0);
-    if (NatPy::rt::natpy_isa<NatPy::rt::KeyError>(__natpy_exc0.operator->())) {
+    if (NatPy::rt::natpy_isa<NatPy::rt::KeyError>(__natpy_exc0.get())) {
         print(/* "Key not found" */);
-    } else if (NatPy::rt::natpy_isa<NatPy::rt::ValueError>(__natpy_exc0.operator->())) {
-        NatPy::rt::Ref<NatPy::rt::ValueError> e =
-            NatPy::rt::natpy_self_ref(NatPy::rt::natpy_unchecked_cast<NatPy::rt::ValueError>(__natpy_exc0.operator->()));
+    } else if (NatPy::rt::natpy_isa<NatPy::rt::ValueError>(__natpy_exc0.get())) {
+        auto e = NatPy::rt::natpy_caught<NatPy::rt::ValueError>(__natpy_exc0);
         log(e);
     } else {
         NatPy::rt::natpy_reraise(__natpy_exc0);

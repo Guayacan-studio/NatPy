@@ -35,7 +35,7 @@ The design is two-tiered:
   {
       auto __iter_src = <iterable expr>;      // or `auto&&` for an unrebound local, below
       auto __it = __iter_src->__iter__();
-      for (; __it->__next__(); ) {
+      while (__it->__next__()) {
           <ElemType> x = __it->__value__();
           ... loop body ...
       }
@@ -124,8 +124,8 @@ the length on every iteration and reads each element through `getitem`:
 
 ```cpp
 auto&& __list_src = items;
-for (size_t __li = 0; __li < __list_src->len(); ++__li) {
-    int64_t item = __list_src->getitem(static_cast<int64_t>(__li));
+for (int64_t __li = 0; __li < NatPy::rt::natpy_len(__list_src); ++__li) {
+    int64_t item = __list_src->getitem(__li);
     ...
 }
 ```
@@ -160,7 +160,7 @@ for (Enemy e : *items) {
 ```
 
 A reference-element loop whose target is only dereferenced is additionally a
-*loop cursor* (`T* x = __e.operator->();`, no handle copy per element).
+*loop cursor* (`T* x = __e.get();`, no handle copy per element).
 `-fno-refcount-opt` disables both, leaving the general shape.
 
 The same reasoning covers **index loops**. A `for` over `range(...)` (or over a list) whose body cannot change any
@@ -187,9 +187,9 @@ int64_t n = static_cast<int64_t>(bodies->len());
     const auto __lb_bodies = bodies->natpy_cbegin();
     [[maybe_unused]] const size_t __ln_bodies = bodies->len();
     for (int64_t i = 0; i < n; ++i) {
-        Body* bi = __lb_bodies[i].operator->();
+        Body* bi = __lb_bodies[i].get();
         for (int64_t j = i + 1; j < n; ++j) {
-            Body* bj = __lb_bodies[j].operator->();
+            Body* bj = __lb_bodies[j].get();
             bj->vx = bj->vx + (bi->x - bj->x) * bi->mass;
         }
     }
@@ -232,7 +232,7 @@ for k, v in d.items():
 {
     auto&& __iter_src = d->items();
     auto& __it = __iter_src;
-    for (; __it->__next__(); ) {
+    while (__it->__next__()) {
         std::tuple<Ref<builtins::str>, int64_t> __item0 = __it->__value__();
         auto __unpack1 = __item0;
         Ref<str> k = std::get<0>(__unpack1);
@@ -1031,7 +1031,7 @@ is ever kept to a member of a temporary (`f().field`), which would dangle. The
 one exception is a handle (`Ref<T>`) read out of a field or a module variable:
 its local follows the store-effects decision ([store-effects.md](../04-compiler-internals/store-effects.md)
 §3) instead of always copying the handle, an owning `auto x = natpy_copy(read)`
-when the read is pinned, else the borrowed pointer `auto x = (read).operator->()`
+when the read is pinned, else the borrowed pointer `auto x = (read).get()`
 (also under `-fno-store-effect-pins`), which the lowering dereferences, so the
 hoist retains nothing unless something the expression runs may release the
 read. A

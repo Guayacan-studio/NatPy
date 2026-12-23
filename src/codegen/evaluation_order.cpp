@@ -244,6 +244,7 @@ EvalFacts EvaluationOrder::facts(const TypedNode& n, const std::set<std::string>
         case TypedNodeKind::Attribute:
             // A property runs its getter; a plain field (or a module/class attribute) is a read.
             if (n.annotations.callee.has_value()) return kEffectful;
+            if (n.annotations.enum_member_access) return children();  // a constant
             return children(kObserving);
         case TypedNodeKind::BinOp: {
             if (n.annotations.resolved_dunder.has_value() || any_user_operand()) return kEffectful;

@@ -1,6 +1,9 @@
 #include "cpp_text.h"
 
+#include <algorithm>
 #include <cctype>
+#include <map>
+#include <optional>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -44,7 +47,7 @@ bool opens_lambda(const std::string& code, size_t i) {
 
 std::string shorten_module_names(const std::string& text, const std::set<std::string>& names) {
     static const std::string kRoot = "NatPy::";
-    static const std::string_view kOpen = "namespace NatPy {";
+    static const std::string_view kOpen = "namespace NatPy::";
     static const std::string_view kClose = "}  // namespace NatPy";
     const std::string code = blank_comments_and_literals(text);
     std::string out;
@@ -58,7 +61,6 @@ std::string shorten_module_names(const std::string& text, const std::set<std::st
             from = end + 1;
             continue;
         }
-        if (line == kOpen) inside = true;
         if (line.starts_with(kClose)) inside = false;
         directive = line.starts_with("#") || directive;
         size_t at = from;
@@ -77,7 +79,115 @@ std::string shorten_module_names(const std::string& text, const std::set<std::st
         out.append(text, at, end - at);
         if (end < text.size()) out += '\n';
         directive = directive && line.ends_with("\\");
+        if (line.starts_with(kOpen)) inside = true;
         from = end + 1;
+    }
+    return out;
+}
+
+namespace {
+
+// How tightly the operators of a C++ expression bind; codegen writes a space on each side of a binary one.
+enum Precedence { kAssignment, kConditional, kOr, kAnd, kBitwise, kEquality, kRelational, kArithmetic, kUnary, kPostfix };
+
+// The loosest operator of `code` (literals blanked) outside brackets, or nullopt for what is no single expression.
+std::optional<Precedence> loosest_operator(std::string_view code) {
+    if (code.empty() || code.find("...") != std::string_view::npos) return std::nullopt;
+    static const std::map<std::string_view, Precedence> kBinary = {
+        {"=", kAssignment}, {"?", kConditional}, {":", kConditional}, {"||", kOr},         {"&&", kAnd},
+        {"|", kBitwise},    {"^", kBitwise},     {"&", kBitwise},     {"==", kEquality},   {"!=", kEquality},
+        {"<", kRelational}, {"<=", kRelational}, {">", kRelational},  {">=", kRelational}, {"<=>", kRelational},
+        {"<<", kBitwise},   {">>", kBitwise},    {"+", kArithmetic},  {"-", kArithmetic},  {"*", kArithmetic},
+        {"/", kArithmetic}, {"%", kArithmetic},
+    };
+    Precedence loosest = std::string_view("!-+*&~(").find(code[0]) != std::string_view::npos ? kUnary : kPostfix;
+    size_t depth = 0;
+    size_t angles = 0;  // of template argument lists: a `<` right after a name
+    for (size_t i = 0; i < code.size(); ++i) {
+        const char c = code[i];
+        if (c == '(' || c == '[' || c == '{') ++depth;
+        if (c == ')' || c == ']' || c == '}') --depth;
+        if (depth != 0) continue;
+        if (c == '<' && i > 0 && is_ident_char(code[i - 1])) ++angles;
+        if (c == '>' && angles > 0 && code[i - 1] != '-') --angles;
+        if (angles != 0) continue;
+        if (c == ',' || c == ';' || c == '\n') return std::nullopt;
+        if (c != ' ') continue;
+        size_t end = i + 1;
+        while (end < code.size() && code[end] != ' ' && !is_ident_char(code[end]) && code[end] != '(') ++end;
+        const auto op = kBinary.find(code.substr(i + 1, end - i - 1));
+        if (op == kBinary.end() || end >= code.size() || code[end] != ' ') return std::nullopt;  // `new T`, a lambda, ...
+        loosest = std::min(loosest, op->second);
+        i = end;
+    }
+    return loosest;
+}
+
+}  // namespace
+
+std::string drop_redundant_parens(const std::string& text) {
+    const std::string code = blank_comments_and_literals(text);
+    std::vector<size_t> close_of(code.size(), 0);
+    std::vector<size_t> open;
+    for (size_t i = 0; i < code.size(); ++i) {
+        if (code[i] == '(') open.push_back(i);
+        if (code[i] == ')' && !open.empty()) {
+            close_of[open.back()] = i;
+            open.pop_back();
+        }
+    }
+    std::vector<bool> dropped(code.size(), false);
+    // What stands before `i`: a bracket, a separator, or an operator or keyword that takes an operand there.
+    auto before = [&](size_t i) -> std::string_view {
+        while (i > 0 && (dropped[i - 1] || code[i - 1] == '\n')) --i;
+        if (i == 0) return {};
+        if (code[i - 1] != ' ') {  // `operator==(x)` and `operator!(x)` are names
+            const bool token = code[i - 1] == '(' || code[i - 1] == '{' ||
+                               (code[i - 1] == '!' && (i == 1 || !is_ident_char(code[i - 2])));
+            return token ? std::string_view(code).substr(i - 1, 1) : std::string_view{};
+        }
+        const size_t end = i - 1;
+        size_t begin = end;
+        while (begin > 0 && code[begin - 1] != ' ' && code[begin - 1] != '\n') --begin;
+        return std::string_view(code).substr(begin, end - begin);
+    };
+    size_t line = 0;
+    for (size_t i = 0; i < code.size(); ++i) {
+        if (code[i] == '\n') line = i + 1;
+        if (code[line] == '#' || code[i] != '(' || close_of[i] == 0) continue;
+        const size_t end = close_of[i];
+        const std::string_view inner = std::string_view(code).substr(i + 1, end - i - 1);
+        const std::string_view left = before(i);
+        const char next = end + 1 < code.size() ? code[end + 1] : '\0';
+        const std::string_view after = std::string_view(code).substr(end + 1, 4);
+        const bool opens = left == "(" || left == "{" || left == "=" || left == "return" || left == "co_return" ||
+                           left == "co_yield" || left.ends_with(",");
+        const bool logical = left == "&&" || left == "||";
+        const bool branch = left == "?" || left == ":";
+        if (!opens && !logical && !branch && left != "!") continue;
+        const std::optional<Precedence> binds = loosest_operator(inner);
+        if (!binds.has_value() || *binds == kAssignment) continue;
+        bool redundant = false;
+        if (next == '.' || after.starts_with("->")) {
+            redundant = *binds == kPostfix;
+        } else if (left == "!") {
+            redundant = *binds == kPostfix;
+        } else {
+            const bool ends = next == ')' || next == ',' || next == ';' || next == '}';
+            const bool joined = after.starts_with(" && ") || after.starts_with(" || ");
+            const bool chosen = after.starts_with(" ? ") || after.starts_with(" : ");
+            if (!ends && !joined && !chosen) continue;
+            const Precedence needed = logical || joined ? kEquality : branch || chosen ? kOr : kConditional;
+            redundant = *binds >= needed;
+            // `T x((U(y)))` without the inner pair would declare a function.
+            if (left == "(" && next == ')' && *binds == kPostfix) redundant = false;
+        }
+        if (redundant) dropped[i] = dropped[end] = true;
+    }
+    std::string out;
+    out.reserve(text.size());
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (!dropped[i]) out += text[i];
     }
     return out;
 }
@@ -121,6 +231,68 @@ std::string blank_comments_and_literals(std::string code) {
         }
     }
     return code;
+}
+
+std::string escape_line_directive_path(const std::string& path) {
+    std::string out;
+    out.reserve(path.size());
+    for (char c : path) {
+        if (c == '\\' || c == '"') out += '\\';
+        out += c;
+    }
+    return out;
+}
+
+const char* const kLineDirectiveResetSentinel = "/*__natpy_line_reset__*/\n";
+
+std::string resolve_line_directive_resets(const std::string& content, const std::string& generated_filename) {
+    const std::string_view sentinel(kLineDirectiveResetSentinel, std::char_traits<char>::length(kLineDirectiveResetSentinel) - 1);
+    const std::string generated = "\"" + escape_line_directive_path(generated_filename) + "\"";
+    std::string out;
+    out.reserve(content.size());
+    size_t own_line = 1;  // of the next line of `out`
+    // Where the compiler takes the next line of `out` to be, and where it belongs.
+    std::string file = generated;
+    size_t line = 1;
+    std::string wanted_file = file;
+    size_t wanted_line = 1;
+    bool resets = false;
+    for (size_t from = 0; from < content.size();) {
+        const size_t end = std::min(content.find('\n', from), content.size());
+        const std::string_view text(content.data() + from, end - from);
+        from = end + 1;
+        if (text == sentinel) {
+            resets = true;
+            continue;
+        }
+        if (text.starts_with("#line ")) {
+            const size_t name = text.find('"');
+            if (name != std::string_view::npos) {
+                wanted_line = std::stoull(std::string(text.substr(6, name - 7)));
+                wanted_file = text.substr(name);
+                resets = false;
+                continue;
+            }
+        }
+        if (resets) {
+            wanted_file = generated;
+            wanted_line = own_line;
+        }
+        if (wanted_file != file || wanted_line != line) {
+            if (resets) ++wanted_line;  // the directive takes a line itself
+            out += "#line " + std::to_string(wanted_line) + (wanted_file != file ? " " + wanted_file : "") + "\n";
+            ++own_line;
+            file = wanted_file;
+            line = wanted_line;
+        }
+        resets = false;
+        out += text;
+        if (end < content.size()) out += '\n';
+        ++own_line;
+        // The lines after a statement's first one belong to it until the next directive.
+        wanted_line = ++line;
+    }
+    return out;
 }
 
 std::string strip_capture_default(std::string text) {
@@ -180,7 +352,7 @@ bool retarget_this(std::string& text, const std::string& handle) {
             copied = end + 1;
         } else {
             out.append(text, copied, i - copied).append(handle);
-            if (code.compare(end, 2, "->") != 0) out += ".operator->()";
+            if (code.compare(end, 2, "->") != 0) out += ".get()";
             copied = end;
         }
     }

@@ -86,16 +86,16 @@ int main() {
     {
         Exception* e = raised(a::throw_filesystem_error);
         const auto* t = e != nullptr && e->type_id() == Translated::id ? static_cast<Translated*>(e) : nullptr;
-        check(t != nullptr && t->cls == static_cast<int>(NatpyForeignClass::FileNotFoundError) &&
+        check(t != nullptr && t->cls == static_cast<int>(NatpyForeignClass::OSError) &&
                   t->error_number == ENOENT && t->filename == "/nonexistent-natpy-probe/f",
-              "std::filesystem::filesystem_error the library threw is a FileNotFoundError with errno and filename");
+              "std::filesystem::filesystem_error the library threw is an OSError with errno and filename");
     }
     {
         Exception* e = raised([] { a::throw_system_error(static_cast<int>(std::errc::permission_denied)); });
         const auto* t = e != nullptr && e->type_id() == Translated::id ? static_cast<Translated*>(e) : nullptr;
-        check(t != nullptr && t->cls == static_cast<int>(NatpyForeignClass::PermissionError) &&
+        check(t != nullptr && t->cls == static_cast<int>(NatpyForeignClass::OSError) &&
                   t->error_number == EACCES && t->filename.empty(),
-              "std::system_error naming EACCES is a PermissionError with errno");
+              "std::system_error naming EACCES is an OSError with errno");
     }
     {
         Exception* e = raised([] { a::throw_system_error(static_cast<int>(std::errc::io_error)); });

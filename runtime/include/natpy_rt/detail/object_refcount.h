@@ -130,6 +130,7 @@ public:
     }
 
     NATPY_RT_FORCE_INLINE T* operator->() const noexcept { return ptr_; }
+    NATPY_RT_FORCE_INLINE T* get() const noexcept { return ptr_; }
     NATPY_RT_FORCE_INLINE T& operator*()  const noexcept { return *ptr_; }
     NATPY_RT_FORCE_INLINE explicit operator bool() const noexcept { return ptr_ != nullptr; }
 
@@ -352,6 +353,7 @@ public:
     NATPY_RT_FORCE_INLINE explicit operator bool() const noexcept { return ptr_ != nullptr; }
 
     NATPY_RT_FORCE_INLINE T* operator->() const noexcept { return ptr_; }
+    NATPY_RT_FORCE_INLINE T* get() const noexcept { return ptr_; }
 };
 
 // A list's bulk count updates (detail/ref_list_storage.h, natpy_append_repeated) for a handle that may be null:

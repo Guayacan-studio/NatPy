@@ -80,7 +80,7 @@ def main() -> int:
             failures.append(f"{msg}; got:\n{body}")
 
     body = fn(cpp_on, "Tracker::differs")
-    want("(src)->natpy_kind()" in body and "switch (__tk_src)" in body and
+    want("src->natpy_kind()" in body and "switch (__tk_src)" in body and
          "natpy_raw_load<int32_t>(__lb_src, " in body and "natpy_raw_load<int64_t>(__lb_src, " in body and
          body.count("natpy_index_box_ok<1>") == 2 and "default: {" in body,
          "differs: the array is hoisted, dispatched on its kind and its affine indexes guarded once", body)
@@ -88,7 +88,7 @@ def main() -> int:
     want("natpy_raw_store<" in body and "natpy_range_status_for<" in body and "_range_error(" in body,
          "remember: an array store in a dispatched region writes the raw storage after its range check", body)
     body = fn(cpp_on, "Tracker::total")
-    want(re.search(r"const auto __lb_self_items_f\d+ = \(this->items\)->natpy_cbegin\(\);", body) is not None and
+    want(re.search(r"const auto __lb_self_items_f\d+ = this->items->natpy_cbegin\(\);", body) is not None and
          "while (" in body and
          "this->items->getitem(" not in body,
          "total: the field list of a `while` region is hoisted", body)
@@ -97,7 +97,7 @@ def main() -> int:
          "blended: the loop-safe calls keep the region, whose guarded read is unchecked", body)
     body = fn(cpp_on, "grow")
     want("natpy_index_box_ok<2>" in body and "__lb_pixels[at] = static_cast<uint8_t>(" in body and
-         "byte must be in range(0, 256)" in body and "(source)->natpy_cdata()" in body,
+         "byte must be in range(0, 256)" in body and "source->natpy_cdata()" in body,
          "grow: two-variable box guards; the bytearray stores go through the hoisted storage", body)
     body = fn(cpp_on, "mirror")
     want("natpy_index_box_ok<1>" in body, "mirror: `n - 1 - i` is guarded once", body)

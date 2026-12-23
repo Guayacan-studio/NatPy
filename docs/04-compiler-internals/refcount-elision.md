@@ -172,7 +172,7 @@ reassigned, never moved-from, never narrowed, does not escape
 (Phase 1e — a capture into a synchronous-HOF `key=` lambda is not an
 escape), and every read of which is a bare `->`
 dereference (roles `MethodReceiver` / `AttrBase` / `SubscriptBase`). S6b
-emits `T* c = p.operator->();` (or `T* c = this;` for `self`) — no handle, no
+emits `T* c = p.get();` (or `T* c = this;` for `self`) — no handle, no
 counter traffic; every `c->...` read is unchanged. Disabled in generator
 bodies (a borrow into the coroutine frame can dangle after suspension).
 
@@ -193,7 +193,7 @@ sums at the speed of a C array.
 
 **Loop cursor.** A frozen loop's target that is bound nowhere else, read only
 through `->` inside the body (never after the loop, never escaping except as
-below), reads the element in place: S6b emits `T* x = __e.operator->();`
+below), reads the element in place: S6b emits `T* x = __e.get();`
 — no handle copy and no bounds check per element. "Cannot change the list" is
 a conservative allowlist over the body (`LoopBodyScan`): operators, comparisons
 and truth tests only on `int`/`float`/`bool`/`str`; field (not property) reads
@@ -335,7 +335,7 @@ own normalization and `IndexError`:
 parameter, never narrowed), bound by that one statement in the whole function, not pre-declared by the local
 declaration plan, and every read of it is inside the region and a `->` dereference (the Phase 3 roles: field
 reads and stores, method receivers, subscripts, iteration). The Phase 3 emission does the rest:
-`Body* bj = __lb_bodies[j].operator->();` — no handle and no counter traffic. A read of `x` after the loop, an
+`Body* bj = __lb_bodies[j].get();` — no handle and no counter traffic. A read of `x` after the loop, an
 escape (a store to a field or container, a `return`, an argument), or a second binding keeps `x` owning; the
 hoisted read stays.
 

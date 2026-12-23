@@ -161,7 +161,7 @@ result = a + ", " + b
 
 ```cpp
 // C++ (emitted) -- one buffer, one allocation
-auto result = rt::natpy_make_ref<str>(rt::natpy_str_concat({a->bytes(), rt::natpy_text(", "), b->bytes()}));
+auto result = rt::natpy_concat({a->bytes(), rt::natpy_text(", "), b->bytes()});
 ```
 
 A plain 2-operand `a + b`, where this buys nothing, keeps the direct lowering, as does a sum with an operand that is not
@@ -400,9 +400,10 @@ NatPy::rt::StaticStr{"caf\303\251", 5, 4}
   bytes but takes the codepoint count straight from the descriptor,
   skipping the O(n) decode walk `str(std::string)` would otherwise pay.
   Every evaluation of a literal yields the one object built the first time, as
-  in CPython: `natpy_literal<str, "paid">()` returns it from a function-local
-  static that nothing destroys (equal literals of an image share it). A literal
-  longer than 48 bytes is held by a static of its own at the place it is written.
+  in CPython: a literal is written `"paid"_s`, whose operator (`natpy_rt/string.h`)
+  returns it from a function-local static that nothing destroys (equal literals of
+  an image share it). A literal longer than 48 bytes has a static of its own at the
+  place it is written (`natpy_long_literal`).
   `bytes` literals are shared the same way.
 
 **Escaping rule**, normative: every byte `< 0x20`, `0x7f`, or `>= 0x80` (when
@@ -477,8 +478,7 @@ return "{0.x:>4}|{name!r}".format(p, name=get_name())
 
 ```cpp
 auto __v0 = get_name();
-return rt::natpy_make_ref<str>(rt::natpy_str_concat({
-    rt::natpy_format_utf8(p->x, ">4"), "|", rt::natpy_format_repr_utf8(__v0, "")}));
+return rt::natpy_concat({rt::natpy_format_utf8(p->x, ">4"), "|", rt::natpy_format_repr_utf8(__v0, "")});
 ```
 
 A malformed literal template, an out-of-range index, a missing keyword, or

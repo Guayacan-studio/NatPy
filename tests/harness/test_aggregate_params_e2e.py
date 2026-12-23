@@ -110,7 +110,7 @@ def main() -> int:
          "module globals are passed as copies")
     want("observe(this, rt::natpy_copy(this->sun), rt::natpy_copy(this->span))" in cpp,
          "fields are passed as copies")
-    want("outgrow(rt::natpy_copy(xs->getitem(INT64_C(0))), " in cpp, "a list element is passed as a copy")
+    want("outgrow(rt::natpy_copy(xs->getitem(0)), " in cpp, "a list element is passed as a copy")
     want("s->weigh(aggregate_param_passing::body(3.0), t)" in cpp,
          "a temporary and a local are passed as they are")
     want("natpy_copy(natpy_copy" not in cpp.replace("rt::", ""), "a pinned read is not copied twice")
@@ -118,7 +118,7 @@ def main() -> int:
     # ---- the caller's copy on the operator paths (a user dunder's `const T&` parameter) ----
     ops = (odir / OPERATORS / "__init__.cpp").read_text(encoding="utf-8")
     for text, what in (("(a + rt::natpy_copy(G))", "a binary operator's global operand"),
-                       ("(a + rt::natpy_copy(a->pts->getitem(INT64_C(0))))", "a binary operator's list element"),
+                       ("(a + rt::natpy_copy(a->pts->getitem(0)))", "a binary operator's list element"),
                        ("(rt::natpy_copy(SPAN) + a)", "a reflected operator's global operand"),
                        ("a->__iadd__(rt::natpy_copy(a->held))", "an in-place dunder's field operand"),
                        ("a->operator<(rt::natpy_copy(G))", "an ordering dunder, called by name"),

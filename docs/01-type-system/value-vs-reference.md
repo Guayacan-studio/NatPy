@@ -682,21 +682,14 @@ private:
 };
 ```
 
-**`Color.RED`/`Color.__members__` go through `s__class__()`, uniformly with
-every other class-level attribute.** Unlike a general `@property` (whose
-class-level read gives back the `_Property<I, V, S>` descriptor object itself,
-classes-inheritance.md §7), `RED`/`GREEN`/`BLUE`/`__members__` are plain
-fields on the `type` singleton, so reading them at class level gives back the
-*value* directly: `base->attr`, where `base` is whatever the receiver
-expression evaluated to. A bare class name (`Color`) already lowers to
-`Color::s__class__()` (the same singleton `.__class__`/`type(x)` use), so
-`Color.RED` becomes `Color::s__class__()->RED`; a `type[Color]`-typed
-variable lowers to itself, so `typ.RED` becomes `typ->RED`. No special-casing
-of the receiver expression is needed, and no bypass of `s__class__()` --
-which is exactly what makes the two agree *by construction*:
+**`Color.RED` is a static constant of the class** (`inline constexpr Color Color::RED(Value::RED);` in the header), so
+reading one costs nothing, through a `type[Color]` variable too: every `type[Color]` is `Color`, since an enum is final.
+A member named `Value`, like the nested discriminant, is written `Color(Color::Value::Value)` where it is read.
+`Color.__members__` is a field of the `type` singleton (`s__class__()`, classes-inheritance.md §7), a plain value rather
+than a `_Property<I, V, S>` descriptor:
 
 ```python
-c = Color.RED               # Color::s__class__()->RED
+c = Color.RED               # Color::RED
 print(c.value)               # c.__natpy_get_value() -> "my_red"
 print(c.name)                 # c.__natpy_get_name()  -> "RED"
 Color.__members__             # Color::s__class__()->__members__ -- attribute, not a call

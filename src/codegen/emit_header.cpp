@@ -1272,7 +1272,7 @@ std::string render_default_value_expr(const ResolvedParam& p, const std::string&
     // `x: SomeEnum | None = SomeEnum.MEMBER`): `render_default_literal` has no
     // branch for an `Attribute` node and would fall through to `{}`, an
     // invalid C++ default for a value-type enum. Spell the member the same way
-    // emit_source.cpp does -- `<qualified-enum>::s__class__()->MEMBER`.
+    // emit_source.cpp does -- `<qualified-enum>::MEMBER`.
     if (d->kind() == "Attribute" && ctx != nullptr) {
         const AstNode* base = d->child("value");
         std::string member = d->string_field("attr").value_or("");
@@ -1294,14 +1294,7 @@ std::string render_default_value_expr(const ResolvedParam& p, const std::string&
                     }
                     return render_int_literal(0);
                 }
-                // A plain (non-erased) Enum still has a real `s__class__()` singleton. Not
-                // bare_reference_inner_type(p.type, ...): for an erased kind that returns the
-                // erased primitive, which doesn't apply here, but using it on principle would
-                // still be wrong for the same reason -- qualify by p.type.id directly instead,
-                // the same way the Call-default branch above does for a cross-module value-type
-                // constructor call.
-                return qualified_class_name(p.type.id, current_module, ctx) +
-                       render_generic_args(p.type.id, current_module, ctx) + "::s__class__()->" + member;
+                return render_enum_member(qualified_class_name(p.type.id, current_module, ctx), member);
             }
         }
     }
@@ -2254,7 +2247,7 @@ void emit_type_descriptor(std::ostringstream& out, const ClassInterface& ci, con
                                ctx.export_api, cpp_out, ci.name + "::type_npy7");
     }
     // `__tp<TP, TS>` is a local shorthand for this class's own `_Property<I, TP, TS>`
-    def_out << "        template <typename __natpy_TP, typename __natpy_TS> using __tp = NatPy::builtins::_Property<"
+    if (!ci.properties.empty()) def_out << "        template <typename __natpy_TP, typename __natpy_TS> using __tp = NatPy::builtins::_Property<"
             << instance_ref << ", __natpy_TP, __natpy_TS>;\n";
     // What a `type[T]` parameter's `T` stands for once deduced from this descriptor (natpy_rt/object.h's type_instance).
     def_out << "        using natpy_instance = " << (is_value_type ? class_cpp_name : instance_ref) << ";\n";
@@ -2571,8 +2564,8 @@ void emit_value_struct(std::ostringstream& out, const ClassInterface& ci, const 
         }
         for (const ResolvedField& f : ci.fields) {
             if (base_holds_field(ci, f.name, ctx)) continue;
-            late_parts.push_back(cpp_safe_identifier(f.name) + "(NatPy::rt::natpy_late_init_value<" +
-                                  cpp_storage_type(f.type, current_module, &ctx) + ">())");
+            late_parts.push_back(cpp_safe_identifier(f.name) + "(" +
+                                  render_empty_state(cpp_storage_type(f.type, current_module, &ctx)) + ")");
         }
         if (!late_parts.empty()) {
             out << " : ";
@@ -2853,15 +2846,8 @@ std::string render_python_str_repr(const std::string& value) {
 // nested `type` singleton, initialized once in its own constructor
 // (`emit_type_descriptor`'s `extra_ctor_init` splice); a member constant is a
 // plain value, so it needs no `_Property<I, V, S>` descriptor.
-// `Color.RED` therefore reaches it through the exact same `s__class__()`
-// singleton every other class-level attribute already uses
-// (`emit_source.cpp`'s `emit_attribute`: `base + "->" + attr`, where `base`
-// is whatever the receiver expression evaluated to -- the literal class name
-// `Color`, already lowered to `Color::s__class__()` by `emit_name`, or a
-// `type[Color]`-typed variable, lowered to itself). This is deliberately
-// uniform rather than special-cased: it is what makes `typ = Color; typ.RED`
-// agree with `Color.RED` by construction (both read the same field off the
-// same singleton instance), not by coincidence of enums being final.
+// `Color.RED` itself is a static constant of the class, so reading one costs nothing; the descriptor's fields are what
+// iterating a `type[E]` value reads.
 //
 // One deliberate deviation from the doc's worked C++ example, forced by C++
 // rather than chosen:
@@ -3209,8 +3195,16 @@ void emit_enum_struct(std::ostringstream& out, const ClassInterface& ci, const A
     emit_type_descriptor(out, ci, ctx, current_module, /*is_value_type=*/true, rt_base, extra_decls.str(),
                           extra_ctor_init.str(), &out_of_line, cpp_out);  // an enum is never generic
 
+    // `Color.RED` is a constant of the class, defined once the class is complete.
+    std::string constants;
+    for (const ResolvedEnumMember& em : ci.enum_members) {
+        const std::string member = cpp_safe_identifier(em.name);
+        if (member == "Value") continue;  // render_enum_member
+        out << "    static const " << ci.name << " " << member << ";\n";
+        constants += "inline constexpr " + ci.name + " " + ci.name + "::" + member + "(Value::" + member + ");\n";
+    }
     out << "\nprivate:\n    Value _value;\n";
-    out << "};\n\n";
+    out << "};\n" << constants << "\n";
     out << out_of_line.str();
     out << "\n";
     out << "static_assert(std::is_standard_layout_v<" << ci.name
@@ -3494,9 +3488,9 @@ void emit_ref_dataclass_dunders(std::ostringstream& out, const ClassInterface& c
     if (ci.dataclass.eq && !has_own_method(ci, "__eq__")) {
         out << "    virtual bool operator==(" << dataclass_dunder_param_type(ci, "__eq__", ctx) << " other)"
             << (ancestor_has_dunder(ci, "__eq__", ctx) ? " override" : "") << " {\n"
-            << "        if (static_cast<NatPy::rt::object*>(this) == static_cast<NatPy::rt::object*>(other.operator->())) "
+            << "        if (static_cast<NatPy::rt::object*>(this) == static_cast<NatPy::rt::object*>(other.get())) "
                "return true;\n"
-            << "        auto* peer = NatPy::rt::natpy_dataclass_peer(this, other.operator->());\n"
+            << "        auto* peer = NatPy::rt::natpy_dataclass_peer(this, other.get());\n"
             << "        return peer != nullptr";
         for (const std::string& name : compared) {
             out << " && NatPy::rt::natpy_dataclass_field_eq(this->" << name << ", peer->" << name << ")";
@@ -3526,7 +3520,7 @@ void emit_ref_dataclass_dunders(std::ostringstream& out, const ClassInterface& c
         if (has_own_method(ci, d.name)) continue;
         out << "    virtual bool operator" << d.op << "(" << dataclass_dunder_param_type(ci, d.name, ctx) << " other)"
             << (ancestor_has_dunder(ci, d.name, ctx) ? " override" : "") << " {\n"
-            << "        auto* peer = NatPy::rt::natpy_dataclass_peer(this, other.operator->());\n"
+            << "        auto* peer = NatPy::rt::natpy_dataclass_peer(this, other.get());\n"
             << "        if (peer == nullptr) NatPy::rt::natpy_throw_type_error(\"'" << d.op
             << "' not supported between instances of '" << ci.name << "' and another class\");\n"
             << "        return NatPy::rt::natpy_dataclass_order(NatPy::rt::NatpyOrderOp::" << d.kind << ", std::tie("
@@ -3678,8 +3672,8 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
                 continue;
             }
             if (base_holds_field(ci, f.name, ctx)) continue;
-            trivial_parts.push_back(cpp_safe_identifier(f.name) + "(NatPy::rt::natpy_late_init_value<" +
-                                     cpp_storage_type(f.type, current_module, &ctx) + ">())");
+            trivial_parts.push_back(cpp_safe_identifier(f.name) + "(" +
+                                     render_empty_state(cpp_storage_type(f.type, current_module, &ctx)) + ")");
         }
         std::string init_list;
         for (size_t i = 0; i < trivial_parts.size(); ++i) init_list += (i == 0 ? " : " : ", ") + trivial_parts[i];

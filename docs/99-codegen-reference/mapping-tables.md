@@ -108,7 +108,7 @@ Arithmetic on native scalars ([primitives.md §2.1](../01-type-system/primitives
 | Primitives | `x: int` | `int64_t x` | Passed in CPU registers. |
 | Standard reference types | `obj: MyClass` | `Ref<MyClass> obj` | 8-byte handle; bumps atomic refcount. |
 | Nullable reference types | `obj: MyClass \| None` | `NullableRef<MyClass> obj` | 8-byte handle, may be null. |
-| Borrowed reference parameter | `obj: MyClass` (free fn or `@staticmethod`, only read) | `MyClass* obj` | Non-owning; caller passes `handle.operator->()` / `&x` / `this`, **no +1/−1**. Chosen by the S5.5 ownership analysis ([refcount-elision.md](../04-compiler-internals/refcount-elision.md)); `-fno-refcount-opt` disables it. |
+| Borrowed reference parameter | `obj: MyClass` (free fn or `@staticmethod`, only read) | `MyClass* obj` | Non-owning; caller passes `handle.get()` / `&x` / `this`, **no +1/−1**. Chosen by the S5.5 ownership analysis ([refcount-elision.md](../04-compiler-internals/refcount-elision.md)); `-fno-refcount-opt` disables it. |
 | `@value_type` dataclasses | `token: UserToken` | `const UserToken& token` | Zero-copy const reference, whatever the size. |
 | Fixed tuples | `t: tuple[float, float, float]` | `const std::tuple<double, double, double>& t` | Zero-copy const reference, whatever the size. |
 | Fixed tuple / `@value_type` of a generator, or of an override of a generic base's `T` slot | `b: Body` | `Body b` | By value: a generator's frame outlives the call; the base's `T v` is by value. |
@@ -235,7 +235,7 @@ excN = natpy_translate_foreign(); }` (a foreign C++ exception becomes the NatPy 
 | `try: ... finally: F` | `{ std::exception_ptr __natpy_fin_excN; try { ... } catch (...) { __natpy_fin_excN = std::current_exception(); } F; if (__natpy_fin_excN) std::rethrow_exception(__natpy_fin_excN); }` |
 | `return v` / `break` / `continue` through a `finally` | `__natpy_ret.emplace(v); __natpy_fin_jumpN = k; goto __natpy_fin_labelN;` then an `if (__natpy_fin_jumpN == k)` chain after `F` |
 | function with a `return` crossing a `finally` | `NatPy::rt::ReturnSlot<R> __natpy_ret;` at the top of the body |
-| `except E as e:` | `if (natpy_isa<E>(excN.operator->())) { Ref<E> e = natpy_self_ref(natpy_unchecked_cast<E>(...)); ... }` |
+| `except E as e:` | `if (natpy_isa<E>(excN.get())) { auto e = natpy_caught<E>(excN); ... }` |
 | `except (A, B) as e:` | `if (natpy_isa<A>(...) \|\| natpy_isa<B>(...)) { Ref<Common> e = ...; ... }` -- one body |
 | `except Exception:` / bare `except:` | `{ ... }` -- matches everything, ends the chain |
 | no handler matches | `else { natpy_reraise(excN); }` -- the same object |
@@ -328,7 +328,7 @@ A `cython.int64_t` annotation is a type, not a name, and is not affected.
 | `Ref<T>::operator=(Ref&&)` | Move-assignment (`--no-gc`): release old, steal, null the source — zero traffic. `NullableRef<T>` and the GC backend already had it. |
 | `natpy_borrow_to_owned<T>(T*)` / `natpy_borrow_to_nullable<T>(T*)` | Reconstruct an owning `Ref<T>` / `NullableRef<T>` from a borrowed raw pointer at a `T*` → owning-slot boundary (S5.5, [refcount-elision.md](../04-compiler-internals/refcount-elision.md)). |
 | `std::move(handle)` at a true last use | The S5.5 pass steals instead of retaining where a value's live range ends into an ownership sink and moving cannot change observable destruction. |
-| `T* c = p.operator->();` | A cursor: a local that only borrows a parameter through `->` — no handle, no retain, no release (S5.5 Phase 3). |
+| `T* c = p.get();` | A cursor: a local that only borrows a parameter through `->` — no handle, no retain, no release (S5.5 Phase 3). |
 | `x.natpy_deref()->m()` | A frame-bound `NullableRef<T>` local (deferred loop target, narrowed `T \| None` local/parameter) read only through `->` or as a borrowed `T*` argument: a null check and a raw pointer — no `unwrap()` retain/release pair (S5.5 Phase 5, [refcount-elision.md](../04-compiler-internals/refcount-elision.md)). Fields and module variables keep `x.unwrap()->m()`. |
 | `virtual public object` | On interfaces, so multi-interface classes keep one shared counter. |
 | `Boxed<T>`, `natpy_box(const T&)`, `natpy_unbox<T>(const Ref<object>&)` | Wrap a value type into a reference-counted `object`; `box` is implicit when the destination is `object`; a box's NTI id is `T`'s, and `unbox` is an exact NTI test that raises `ValueError` when the object is not a `Boxed<T>` (see value-vs-reference.md §6, memory-model.md §5). |
@@ -447,12 +447,12 @@ or `typeid`, and it compiles with `-fno-rtti` / `/GR-`.
 
 | Python | C++ |
 |---|---|
-| `isinstance(x, C)`, `isinstance(x, Iterable[int])` | `NatPy::rt::natpy_isa<C>(x.operator->())` (`this` for `self`, `&(e)` for a caught `e`) |
+| `isinstance(x, C)`, `isinstance(x, Iterable[int])` | `NatPy::rt::natpy_isa<C>(x.get())` (`this` for `self`, `&(e)` for a caught `e`) |
 | `isinstance(o, int)` / `float` / `bool` / a `@value_type` `V` | `natpy_is_int(...)` (a `bool` too) / `Boxed<double>` / `Boxed<bool>` / `Boxed<V>` |
 | `isinstance(o, (A, B))` | `(natpy_isa<A>(p) \|\| natpy_isa<B>(p))` |
-| `isinstance(x, t)`, `t: type` / `type[T]` | `NatPy::rt::natpy_isinstance_type(t.operator->(), p)`; a value operand `natpy_isinstance_type_value<V>(t.operator->())` |
+| `isinstance(x, t)`, `t: type` / `type[T]` | `NatPy::rt::natpy_isinstance_type(t.get(), p)`; a value operand `natpy_isinstance_type_value<V>(t.get())` |
 | `issubclass(A, B)`, both bare class names | `true` / `false`, folded (`class_derives_from`) |
-| `issubclass(a, b)`, `a`/`b` `type` values (a class name included) | `NatPy::rt::natpy_issubclass(a.operator->(), b.operator->())`: an id-only test on the two descriptors' `natpy_described` |
+| `issubclass(a, b)`, `a`/`b` `type` values (a class name included) | `NatPy::rt::natpy_issubclass(a.get(), b.get())`: an id-only test on the two descriptors' `natpy_described` |
 | a narrowed read of a handle | `natpy_downcast_ref<D>(x)` / `natpy_downcast_nullable_ref<D>(x)` |
 | a narrowed `self` / caught `e` | `natpy_unchecked_cast<D>(this)` / `(*natpy_unchecked_cast<D>(&(e)))` |
 | `cast(T, o)` from `object` | `natpy_cast_object<T>(o)`; an unbox is `natpy_unbox<T>(o)` |

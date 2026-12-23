@@ -824,8 +824,8 @@ def main() -> int:
 
     # ---- Phase 3: cursor lowered to a bare T* alias ----
     cur_on = cpp_fn(cpp_on, "cursor_case")
-    want(re.search(r"\bNode ?\* ?v ?= ?cfg\.operator->\(\);", cur_on) is not None,
-         f"cursor_case (opt on): expected `Node* v = cfg.operator->();`; got:\n{cur_on}")
+    want(re.search(r"\bNode ?\* ?v ?= ?cfg\.get\(\);", cur_on) is not None,
+         f"cursor_case (opt on): expected `Node* v = cfg.get();`; got:\n{cur_on}")
     want("operator->()" not in cpp_fn(cpp_off, "cursor_case"),
          "cursor_case (opt off): -fno-refcount-opt must not create a cursor")
 
@@ -969,8 +969,8 @@ def main() -> int:
          f"PlainScaler::scale (opt on): non-@final class must keep the owning Ref<FinalBox>; "
          f"got: {sig(cpp_on, 'PlainScaler::scale')!r}")
     # the borrowed param is passed straight through at the call site (no copy)
-    want(re.search(r"scale\(fb\.operator->\(\)\)", cpp_fn(cpp_on, "__main__")) is not None,
-         f"__main__ (opt on): `fs.scale(fb)` should pass `fb.operator->()`; "
+    want(re.search(r"scale\(fb\.get\(\)\)", cpp_fn(cpp_on, "__main__")) is not None,
+         f"__main__ (opt on): `fs.scale(fb)` should pass `fb.get()`; "
          f"got:\n{cpp_fn(cpp_on, '__main__')}")
 
     def fn_body(cpp: str, name: str) -> str:
@@ -979,7 +979,7 @@ def main() -> int:
 
     ls = fn_body(cpp_on, "loop_sum")
     want("list<rt::Ref<Node>>* items" in ls, "loop_sum: iterated param 'items' should be borrowed")
-    want("Node* n = __e.operator->();" in ls and "for (const auto& __e : *" in ls,
+    want("Node* n = __e.get();" in ls and "for (const auto& __e : *" in ls,
          "loop_sum: 'n' should be a loop cursor of a frozen loop")
     lf = fn_body(cpp_on, "loop_floats")
     want(re.search(r"for \((?:auto|double) v : \*\w+\)", lf) is not None and
@@ -989,12 +989,12 @@ def main() -> int:
          "if (last__natpy_borrow != nullptr) last = rt::natpy_borrow_to_owned(last__natpy_borrow);" in kl,
          "loop_keep_last: 'last' should be a raw shadow re-owned once after the loop")
     lm = fn_body(cpp_on, "loop_mutating")
-    want("for (size_t __li = 0;" in lm and "__li < items->len()" in lm and "getitem(" in lm,
+    want("for (int64_t __li = 0;" in lm and "__li < rt::natpy_len(items)" in lm and "getitem(" in lm,
          "loop_mutating: a mutating body must keep the live length and getitem")
     lp = fn_body(cpp_on, "loop_reads_prev")
     want("operator->();" not in lp and "prev = std::move(n);" in lp,
          "loop_reads_prev: 'prev' read in the loop -> no cursor, but the loop variable moves at its last use")
-    want("__e.operator->()" not in cpp_off, "-fno-refcount-opt must not emit loop cursors or frozen loops")
+    want("__e.get()" not in cpp_off, "-fno-refcount-opt must not emit loop cursors or frozen loops")
 
     # ---- Phase 5: frame-bound NullableRef locals dereference in place (`natpy_deref`), both directions ----
     dl = cpp_fn(cpp_on, "deref_loop")

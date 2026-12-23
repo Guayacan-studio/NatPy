@@ -115,6 +115,14 @@ const Ref<S>& natpy_literal() {
     return *value;
 }
 
+// The same for a text too long to name its instantiation: `text()` gives it, one closure type per literal.
+template <typename S, typename Text>
+const Ref<S>& natpy_long_literal(Text text) {
+    // natpy-state: an immutable object; CPython promises nothing about a literal's identity
+    static const auto* const value = new Ref<S>(natpy_make_ref<S>(text()));
+    return *value;
+}
+
 // The same for a `bytes` literal (`B`).
 template <typename B, StrLiteral Data>
 const Ref<B>& natpy_bytes_literal() {
@@ -471,5 +479,15 @@ inline std::strong_ordering StaticStr::compare(const StringStorage& other) const
 inline bool StaticStr::contains(const StringStorage& sub) const noexcept { return view().find(sub.bytes()) != std::string_view::npos; }
 
 } // namespace rt
+
+namespace builtins {
+class str;
+}
+
+// `"paid"_s`: natpy_literal<str, "paid">(), as generated code writes a `str` literal.
+template <rt::StrLiteral Text>
+const rt::Ref<builtins::str>& operator""_s() {
+    return rt::natpy_literal<builtins::str, Text>();
+}
 } // namespace NatPy
 

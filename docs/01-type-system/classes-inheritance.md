@@ -670,8 +670,8 @@ public:
     Ref<builtins::str> language;
     Ref<builtins::str> value;
     virtual bool operator==(Ref<object> other) {
-        if (this == other.operator->()) return true;
-        auto* peer = NatPy::rt::natpy_dataclass_peer(this, other.operator->());
+        if (this == other.get()) return true;
+        auto* peer = NatPy::rt::natpy_dataclass_peer(this, other.get());
         return peer != nullptr && natpy_dataclass_field_eq(this->language, peer->language) &&
                natpy_dataclass_field_eq(this->value, peer->value);
     }

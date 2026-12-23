@@ -118,8 +118,8 @@ def main() -> int:
     # ---- fixed tuples: the length is part of the type ----
     tup = emit([], "tuples", TUPLES)
     p = fn(tup, "pairs")
-    want("Body* bi = rt::natpy_tuple_slot<rt::Ref<Body>>(bs, static_cast<size_t>(i)).operator->();" in p and
-         "Body* bj = rt::natpy_tuple_slot<rt::Ref<Body>>(bs, static_cast<size_t>(j)).operator->();" in p and
+    want("Body* bi = rt::natpy_tuple_slot<rt::Ref<Body>>(bs, static_cast<size_t>(i)).get();" in p and
+         "Body* bj = rt::natpy_tuple_slot<rt::Ref<Body>>(bs, static_cast<size_t>(j)).get();" in p and
          p.count("NATPY_UNROLL_FULL") == 2 and "natpy_tuple_getitem" not in p,
          "pairs: in-place slots, borrowed bodies, `range(n)` / `range(i + 1, n)` unrolled", p)
     t = fn(tup, "total")

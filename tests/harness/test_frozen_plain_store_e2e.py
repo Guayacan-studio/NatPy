@@ -115,8 +115,8 @@ def main() -> int:
     # ---- native numeric scalars are inert: the same lowering with `from cython import double as float` ----
     nat = emit([], "native", NATIVE)
     adv = fn(nat, "advance")
-    want("Body* bi = __lb_bodies[i].operator->();" in adv and "Body* bj = __lb_bodies[j].operator->();" in adv and
-         "Body* b = __e.operator->();" in adv and "getitem(" not in adv and "natpy_truediv" not in adv,
+    want("Body* bi = __lb_bodies[i].get();" in adv and "Body* bj = __lb_bodies[j].get();" in adv and
+         "Body* b = __e.get();" in adv and "getitem(" not in adv and "natpy_truediv" not in adv,
          "advance (native double): borrowed elements, a frozen `for b in bodies` and IEEE `/`", adv)
     ir = fn(nat, "ieee_ratio")
     want("__lb_xs[i]" in ir and "natpy_truediv" not in ir, "ieee_ratio: hoisted reads and IEEE `/`", ir)

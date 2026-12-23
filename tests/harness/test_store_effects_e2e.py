@@ -312,7 +312,7 @@ def main() -> int:
                    body("pin_arg_rebinds")) is not None,
          "a pinned hoisted receiver must be `auto x = natpy_copy(...)`: one retain")
     hu = body("hoist_unpinned")
-    want(re.search(r"auto (__v\d+) = \(this->hero\)\.operator->\(\);\s+(?:#line [^\n]*\n\s+)?(?:return )?\1->advance\(this->calm_dt\(\)\)", hu) is not None,
+    want(re.search(r"auto (__v\d+) = this->hero\.get\(\);\s+(?:#line [^\n]*\n\s+)?(?:return )?\1->advance\(this->calm_dt\(\)\)", hu) is not None,
          f"an unpinned hoisted receiver must be a borrowed pointer:\n{hu}")
     want("natpy_copy" not in hu and re.search(r"auto __v\d+ = this->hero;", hu) is None,
          f"an unpinned hoisted receiver must not retain:\n{hu}")
@@ -326,7 +326,7 @@ def main() -> int:
          "a method that replaces the field it is called through must pin it")
     want(pinned(body("pin_global"), r"(?:NatPy::sfmod::)?_current", "advance"),
          "a module variable an argument rebinds must pin it")
-    want(re.search(r"auto (__v\d+) = this->hero;\s+(?:#line [^\n]*\n\s+)?return [\w:]*borrow_two\(\1\.operator->\(\)", body("pin_borrowed")) is not None,
+    want(re.search(r"auto (__v\d+) = this->hero;\s+(?:#line [^\n]*\n\s+)?return [\w:]*borrow_two\(\1\.get\(\)", body("pin_borrowed")) is not None,
          "a borrowed argument read out of a field an argument replaces must come from a copy")
     want(pinned(body("pin_other_module"), r"this->slot->payload", "size"),
          "a call into another module that replaces the field must pin it")
@@ -368,7 +368,7 @@ def main() -> int:
              f"{flag}: no natpy_copy in the header")
         # The argument has effects, so control-flow.md §5 hoists the operands into locals, left to right: the receiver
         # local is the borrowed pointer of the inline form, never a retaining `auto` copy of the handle nor a pin.
-        want(re.search(r"auto (__v\d+) = \(this->hero\)\.operator->\(\);\s+(?:#line [^\n]*\n\s+)?(?:return )?\1->advance\(this->swap_dt\(\)\)", cpp_off) is not None,
+        want(re.search(r"auto (__v\d+) = this->hero\.get\(\);\s+(?:#line [^\n]*\n\s+)?(?:return )?\1->advance\(this->swap_dt\(\)\)", cpp_off) is not None,
              f"{flag}: the receiver is read into the evaluation-order local without a retain")
         want(re.search(r"auto __v\d+ = (?:this->hero|this->slot->payload|_current|NatPy::sfmod::_current);",
                        cpp_off) is None,

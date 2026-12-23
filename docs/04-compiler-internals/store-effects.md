@@ -22,7 +22,7 @@ NatPy:
 | `self.part.merge(self.take(b))` | `this->part->merge(this->take(b))` | the raw `this` read out of the field |
 | `self.part.detach()` (the body replaces `owner.part`) | `this->part->detach()` | the same raw `this` |
 | `_g.m(rebind())`, or `m` rebinds `_g` | `_g->m(...)` | the module variable itself |
-| `helper(self.part, self.take(b))`, `helper` borrowed (refcount-elision.md Phase 4) | `helper(this->part.operator->(), ...)` | a raw `Part*` |
+| `helper(self.part, self.take(b))`, `helper` borrowed (refcount-elision.md Phase 4) | `helper(this->part.get(), ...)` | a raw `Part*` |
 | `self.part + h` (`__add__` replaces `h.part`) | `operator+(this->part, h)` | a `const Ref<Part>&` bound to the field |
 | `self.items[0] = self.reset()` | `this->items->setitem(0, this->reset())` | the raw receiver, evaluated first |
 | `self.on_done()` (the callback replaces `self.on_done`) | `this->on_done()` | the `std::function` in the field, and the closure it holds |
@@ -160,7 +160,7 @@ fixed in place instead of pinned:
 - **`x.f op= v` / `x[k] op= v`** evaluates any non-name receiver into a local first. The receiver is held from
   before `v` runs until the store, so it is a candidate like any other: pinned (an owning copy) when the statement
   -- `v`, the read, an in-place dunder or a property setter, the store -- may store one of its chain's fields, else
-  a raw pointer into the field (`auto* __aug_part0 = (this->ui).operator->();` for `self.ui.revision += 1`). A
+  a raw pointer into the field (`auto* __aug_part0 = this->ui.get();` for `self.ui.revision += 1`). A
   module variable whose statement may rebind it is copied first too.
 
 A call of a `Callable` held in a field or a module variable that may replace
@@ -201,7 +201,7 @@ The evaluation-order hoists of control-flow.md §5 follow the same decision. A c
 or module-variable read and whose other arguments have effects is emitted through locals evaluated left to right,
 and a handle read among them is held as the analysis says: pinned, the local owns one copy
 (`auto __v0 = NatPy::rt::natpy_copy(this->hero);`, a single retain); not pinned, or with the flag, it
-borrows the pointer the inline form passes around (`auto __v0 = (this->hero).operator->();`, no retain)
+borrows the pointer the inline form passes around (`auto __v0 = this->hero.get();`, no retain)
 and the lowering's `__v0->advance(...)` dereferences it. The pointer is taken when the operand is
 evaluated, so the evaluation order is the same, and the object it names is kept alive by the field exactly as
 long as the inline form relies on. The borrow applies to a `Ref<T>` / interface read out of a field chain rooted at

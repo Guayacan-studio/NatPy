@@ -72,7 +72,7 @@ slot. (A capture into a `key=` / predicate lambda for a synchronous stdlib
 HOF — `sorted` / `min` / `max` / `map` / `filter` / `any` / `all` /
 `reduce` / `list.sort` — does not count as a capture: that callable runs
 inline.) The signature becomes `R f(MyClass* obj)`, and every call site
-passes the pointer directly (`f(handle.operator->())`, `f(&local)`,
+passes the pointer directly (`f(handle.get())`, `f(&local)`,
 `f(this)`) with **no `retain`/`release` and no `std::move`**. A parameter
 that escapes stays the owning `Ref<T>`; `-fno-refcount-opt` disables the
 rewrite entirely. Instance methods, `@classmethod`s and constructors keep

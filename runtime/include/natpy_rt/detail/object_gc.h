@@ -134,6 +134,7 @@ public:
     NATPY_RT_FORCE_INLINE Ref(const Ref<U>& other) noexcept : ptr_(other.ptr_) {}
 
     NATPY_RT_FORCE_INLINE T* operator->() const noexcept { return ptr_.get(); }
+    NATPY_RT_FORCE_INLINE T* get() const noexcept { return ptr_.get(); }
     NATPY_RT_FORCE_INLINE T& operator*()  const noexcept { return *ptr_; }
     NATPY_RT_FORCE_INLINE explicit operator bool() const noexcept { return static_cast<bool>(ptr_); }
 
@@ -311,6 +312,7 @@ public:
     NATPY_RT_FORCE_INLINE explicit operator bool() const noexcept { return static_cast<bool>(ptr_); }
 
     NATPY_RT_FORCE_INLINE T* operator->() const noexcept { return ptr_.get(); }
+    NATPY_RT_FORCE_INLINE T* get() const noexcept { return ptr_.get(); }
 };
 
 // Nullable companion of natpy_borrow_to_owned -- see detail/object_refcount.h.

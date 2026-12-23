@@ -27,11 +27,38 @@ bool retarget_this(std::string& text, const std::string& handle);
 // lines in a row become one.
 std::string shorten_module_names(const std::string& text, const std::set<std::string>& names);
 
+// `text`, a whole generated file, without the parentheses that group nothing: around an argument, an initializer, a
+// returned value, an operand of `&&` or `||` that binds tighter, or the object of a member access.
+std::string drop_redundant_parens(const std::string& text);
+
 // `text` with every use of `this` written as one of the local `object`.
 std::string with_this(const std::string& text, const std::string& object);
 
 // Whether `text` only names an object through variables and members (`x`, `this->a.b`, `__held.value()`,
 // `std::get<0>(x)`), so that a reference to it is no more short-lived than what it names.
 bool is_name_path(const std::string& text);
+
+// Backslash-escapes `\` and `"` for a path spelled inside a `#line N "..."`
+// directive's string literal -- matters for Windows paths (`C:\foo\bar.py`).
+std::string escape_line_directive_path(const std::string& path);
+
+// Placed at the end of a whole function/method/constructor/property-accessor
+// body's rendered text (never after a nested if/for/while/try block, which
+// stays inside the same body and is followed by the next Python statement's
+// own #line directive). A later call to resolve_line_directive_resets
+// rewrites every occurrence into a real `#line <n> "<generated_filename>"`
+// directive once the position within the fully-assembled output is known --
+// emitting the reset directly at render time isn't possible, since the text
+// is still sitting in a per-function buffer, concatenated into the final
+// file (with unknown preceding line count) only later.
+extern const char* const kLineDirectiveResetSentinel;
+
+// Second pass over fully-assembled generated text: replaces every reset
+// sentinel with a real `#line <n> "<generated_filename>"` directive naming
+// the line immediately following it, so debugger/backtrace attribution
+// returns to the generated file for the boilerplate between one spliced
+// Python-attributed body and the next. A directive that says what the compiler counts to anyway is left out, and one that
+// stays in its file names only the line.
+std::string resolve_line_directive_resets(const std::string& content, const std::string& generated_filename);
 
 }  // namespace natpy::codegen

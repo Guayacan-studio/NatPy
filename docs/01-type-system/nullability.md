@@ -166,7 +166,7 @@ void process(NullableRef<A> a, Ref<Base> b) {
     if (a.is_none()) { natpy_raise(natpy_make_ref<AssertionError>(natpy_exception_args())); }
     a.unwrap()->mtd(1.0);
 
-    if (NatPy::rt::natpy_isa<Derived>(b.operator->()) && natpy_downcast_ref<Derived>(b)->flag) {
+    if (NatPy::rt::natpy_isa<Derived>(b.get()) && natpy_downcast_ref<Derived>(b)->flag) {
         natpy_downcast_ref<Derived>(b)->derived_only();
     }
 }

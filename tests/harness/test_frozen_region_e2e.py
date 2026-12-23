@@ -83,18 +83,18 @@ def main() -> int:
     adv = fn(cpp_on, "advance")
     want("const auto __lb_bodies = bodies->natpy_cbegin();" in adv and
          "const size_t __ln_bodies = bodies->len();" in adv and
-         "Body* bi = __lb_bodies[i].operator->();" in adv and "Body* bj = __lb_bodies[j].operator->();" in adv and
+         "Body* bi = __lb_bodies[i].get();" in adv and "Body* bj = __lb_bodies[j].get();" in adv and
          "getitem(" not in adv and "natpy_normalize_and_check_index" not in adv,
          "advance: both pair-loop locals should be raw pointers into storage hoisted once, with no bounds check", adv)
     want(adv.find("__lb_bodies = ") < adv.find("< steps;"),
          "advance: the hoist belongs before the outermost frozen loop (the `steps` loop)", adv)
-    want("Body* b = __e.operator->();" in adv,
+    want("Body* b = __e.get();" in adv,
          "advance: `for b in bodies` (field `+=` of floats) should be a frozen loop with a cursor", adv)
     en = fn(cpp_on, "energy")
-    want("Body* bi = __lb_bodies[i].operator->();" in en and "Body* bj = __lb_bodies[j].operator->();" in en and
+    want("Body* bi = __lb_bodies[i].get();" in en and "Body* bj = __lb_bodies[j].get();" in en and
          "getitem(" not in en, "energy: `math.sqrt` in the body keeps the region frozen", en)
-    for name, line in (("direct_len", "Body* b = __lb_bodies[i].operator->();"),
-                       ("final_cells", "Cell* c = __lb_cells[i].operator->();")):
+    for name, line in (("direct_len", "Body* b = __lb_bodies[i].get();"),
+                       ("final_cells", "Cell* c = __lb_cells[i].get();")):
         body = fn(cpp_on, name)
         want(line in body and "getitem(" not in body, f"{name}: expected `{line}`", body)
     fd = fn(cpp_on, "float_dot")
@@ -106,7 +106,7 @@ def main() -> int:
     for name in ("fixed_count", "from_end", "negative", "rebound_index", "stale_length", "start_unknown"):
         body = fn(cpp_on, name)
         want(re.search(r"Body\* b = __lb_bodies\[rt::natpy_normalize_and_check_index\(.*, __ln_bodies, "
-                       r"\"list index out of range\"\)\]\.operator->\(\);", body) is not None and "getitem(" not in body,
+                       r"\"list index out of range\"\)\]\.get\(\);", body) is not None and "getitem(" not in body,
              f"{name}: the read must stay checked (against the hoisted length) and the local borrowed", body)
 
     # ---- negative: no region (owning local, live getitem) ----
