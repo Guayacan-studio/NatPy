@@ -174,7 +174,20 @@ def noted(log: list[str], n: int) -> int:
     return n
 
 
+def noted_twice(x: int) -> int:
+    return x * 2
+
+
+class Shop:
+    @property
+    def discount(self) -> Callable[[float], float]:
+        return lambda price: price * 0.5
+
+
 def test_calls_of_values() -> None:
+    assert Shop().discount(3.0) == 1.5
+    fs: list[Callable[[int], int]] = [noted_twice]
+    assert fs[0](5) == 10
     assert Adder(1)(2) == 3 and Adder(1)(y=2, x=3) == 7
     log: list[str] = []
     assert pick(log, 2)(noted(log, 5)) == [5, 5] and log == ["pick 2", "arg 5"]

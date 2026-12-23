@@ -852,8 +852,13 @@ private:
             emit_reads(b, expr->child("slice"), ReadRole::Plain);
             return;
         }
+        if (k == "comprehension") {  // a clause: its source is iterated where it is, as a `for` statement's
+            emit_reads(b, expr->child("iter"), ReadRole::IterSource);
+            emit_reads_value(b, *expr->get("ifs"), ReadRole::Plain);
+            return;
+        }
         // BinOp / BoolOp / UnaryOp / Compare / JoinedStr / FormattedValue /
-        // comprehensions / everything else: sub-expressions are plain reads.
+        // everything else: sub-expressions are plain reads.
         for (const auto& [fname, val] : expr->fields()) {
             (void)fname;
             emit_reads_value(b, val, ReadRole::Plain);

@@ -548,7 +548,9 @@ public:
 ```
 
 The callee may also be an attribute: `obj.attr(x)` dispatches `__call__` when `attr` is a property or a
-non-`Callable` field whose class defines `__call__`.
+non-`Callable` field whose class defines `__call__`. And it may be any expression with a
+value -- `table["max"](a, b)`, `make(1)(2)`, a property that returns a `Callable` -- which is evaluated before the
+arguments (`TypedAnnotations::calls_value`) and called through its own `__call__` when it is an object.
 
 ## 8. Variadic parameters (`*args`, `**kwargs`) and markers (`*`, `/`)
 

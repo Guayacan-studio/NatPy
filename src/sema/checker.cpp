@@ -18709,18 +18709,17 @@ private:
                     }
                     const bool is_callable = member_type.has_value() && member_type->id.module.empty() &&
                                              member_type->id.name == "Callable";
-                    if (member_type.has_value() && (member_kind == "property" || !is_callable)) {
+                    if (is_callable && member_kind == "property") {
+                        node.children.clear();
+                        return type_of_value_call(expr, node, pos_ast, kw_args);
+                    }
+                    if (member_type.has_value() && !is_callable) {
                         diagnostics_.emplace_back(
                             Severity::Error, Stage::Check,
-                            is_callable && member_kind == "property"
-                                ? "'" + attr + "' is a property of '" + type_identity_display(*base_type) +
-                                      "' returning a Callable: calling it directly is not supported -- read it "
-                                      "into a local first ('f = obj." + attr + "'), then call that"
-                                : "'" + attr + "' is a " + member_kind + " of '" + type_identity_display(*base_type) +
-                                      "' of type '" + type_identity_display(*member_type) +
-                                      "', not a method: '" + type_identity_display(*member_type) +
-                                      "' object is not callable" +
-                                      (member_kind == "property" ? " (read it without the parentheses)" : ""),
+                            "'" + attr + "' is a " + member_kind + " of '" + type_identity_display(*base_type) +
+                                "' of type '" + type_identity_display(*member_type) + "', not a method: '" +
+                                type_identity_display(*member_type) + "' object is not callable" +
+                                (member_kind == "property" ? " (read it without the parentheses)" : ""),
                             expr.span());
                     }
                 }

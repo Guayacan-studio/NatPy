@@ -1038,7 +1038,7 @@ def main() -> int:
     wrc = cpp_fn(cpp_on, "walrus_receiver_call")
     # Python evaluates the receiver before the argument's walrus: the receiver is copied first, in order
     # (control-flow.md §5, "Evaluation order"), so the old `c` stays alive for the call.
-    want(re.search(r"auto (__v\d+) = c;\s+return \1->merge\(rt::natpy_walrus_rebind\(c, b\)\);", wrc) is not None,
+    want(re.search(r"auto (__v\d+) = c;\s+(?:#line [^\n]*\n\s+)?return \1->merge\(rt::natpy_walrus_rebind\(c, b\)\);", wrc) is not None,
          f"walrus_receiver_call (opt on): `c.merge(c := b)` must keep the old `c` alive; got:\n{wrc}")
 
     if failures:
