@@ -3176,12 +3176,15 @@ std::pair<int, int> insert_frozen_loops(TypedFunctionBody& tfb, const ResolvedFu
 AddressTaken collect_address_taken(const TypedModule& module) {
     std::unordered_set<std::string> methods;
     std::unordered_set<std::string> free_functions;
-    for (const auto& [qname, tfb] : module.functions) {
-        collect_address_taken_methods(tfb.body, methods);
+    auto collect = [&](const TypedNode& code) {
+        collect_address_taken_methods(code, methods);
         std::unordered_set<const AstNode*> callees;
-        collect_call_callee_nodes(tfb.body, callees);
-        collect_referenced_names(tfb.body, callees, free_functions);
-    }
+        collect_call_callee_nodes(code, callees);
+        collect_referenced_names(code, callees, free_functions);
+    };
+    for (const auto& [_, body] : module.functions) collect(body.body);
+    collect(module.top_level);
+    for (const auto& [_, value] : module.default_values) collect(value.value);
     return AddressTaken{std::set<std::string>(methods.begin(), methods.end()),
                         std::set<std::string>(free_functions.begin(), free_functions.end())};
 }

@@ -33,7 +33,7 @@ not distinguished, both 4 bytes, matching CPython's standard-size mode),
 that many bytes", the one CPython repeat-count special case -- every
 other format character's repeat count means "N separate values").
 Also provided: `pack_into` (into a `bytearray`), `iter_unpack` (an iterator of
-`list[object]` records, length-checked up front) and the `Struct` class
+`tuple[object, ...]` records, length-checked up front) and the `Struct` class
 (`format`/`size` plus the same five operations as methods).
 Not implemented, no known consumer: `c`, `n`/`N` (native ssize_t/size_t),
 `e` (half float), `p` (Pascal string), struct-of-structs via `(`/`)`
@@ -64,7 +64,7 @@ Rather than hand-writing a fixed menu of concrete-arity overloads (which
 would only ever cover the shapes anticipated ahead of time and silently
 fail to extend to a new call site's format string), this module leans
 into the one variadic mechanism NatPy does have: `pack(fmt, *values)`
-takes `*values: object`, and `unpack`/`unpack_from` return `list[object]`.
+takes `*values: object`, and `unpack`/`unpack_from` return `tuple[object, ...]`.
 Each element is boxed/unboxed via ordinary implicit-box-on-append
 (value-vs-reference.md §6) and explicit `typing.cast` at the call site --
 exactly the pattern the game framing use case already exercises
@@ -342,10 +342,10 @@ def pack(fmt: str, *values: object) -> bytes:
     return bytes(buf)
 
 
-def unpack_from(fmt: str, buffer: bytes | bytearray, offset: int = 0) -> list[object]:
+def unpack_from(fmt: str, buffer: bytes | bytearray, offset: int = 0) -> tuple[object, ...]:
     """Unpack from *buffer* starting at *offset*, per *fmt*.
 
-    Returns a `list[object]`, one boxed element per unpacked value (`s`
+    Returns a `tuple[object, ...]`, one boxed element per unpacked value (`s`
     fields excluded, since a `s` field yields a single `bytes` value for
     its whole repeat count) -- see the module docstring for why a fixed
     tuple-typed return isn't available here.
@@ -394,10 +394,10 @@ def unpack_from(fmt: str, buffer: bytes | bytearray, offset: int = 0) -> list[ob
                     result.append(_unpack_uint(buffer, pos, width, little, is_signed))
                 pos += width
                 i += 1
-    return result
+    return tuple(result)
 
 
-def unpack(fmt: str, data: bytes | bytearray) -> list[object]:
+def unpack(fmt: str, data: bytes | bytearray) -> tuple[object, ...]:
     """Unpack the whole of *data* per *fmt* -- *data* must be exactly `calcsize(fmt)` bytes."""
     if calcsize(fmt) != len(data):
         raise error(f"unpack requires a buffer of {calcsize(fmt)} bytes")
@@ -427,14 +427,14 @@ def pack_into(fmt: str, buffer: bytearray, offset: int, *values: object) -> None
         i += 1
 
 
-def _iter_unpack_records(fmt: str, buffer: bytes | bytearray, size: int) -> Iterator[list[object]]:
+def _iter_unpack_records(fmt: str, buffer: bytes | bytearray, size: int) -> Iterator[tuple[object, ...]]:
     offset: int = 0
     while offset < len(buffer):
         yield unpack_from(fmt, buffer, offset)
         offset += size
 
 
-def iter_unpack(fmt: str, buffer: bytes | bytearray) -> Iterator[list[object]]:
+def iter_unpack(fmt: str, buffer: bytes | bytearray) -> Iterator[tuple[object, ...]]:
     """Iterate over the consecutive `calcsize(fmt)`-byte records of *buffer*; its length is checked up front."""
     size: int = calcsize(fmt)
     if size == 0:
@@ -460,11 +460,11 @@ class Struct:
     def pack_into(self, buffer: bytearray, offset: int, *values: object) -> None:
         pack_into(self.format, buffer, offset, *values)
 
-    def unpack(self, buffer: bytes | bytearray) -> list[object]:
+    def unpack(self, buffer: bytes | bytearray) -> tuple[object, ...]:
         return unpack(self.format, buffer)
 
-    def unpack_from(self, buffer: bytes | bytearray, offset: int = 0) -> list[object]:
+    def unpack_from(self, buffer: bytes | bytearray, offset: int = 0) -> tuple[object, ...]:
         return unpack_from(self.format, buffer, offset)
 
-    def iter_unpack(self, buffer: bytes | bytearray) -> Iterator[list[object]]:
+    def iter_unpack(self, buffer: bytes | bytearray) -> Iterator[tuple[object, ...]]:
         return iter_unpack(self.format, buffer)

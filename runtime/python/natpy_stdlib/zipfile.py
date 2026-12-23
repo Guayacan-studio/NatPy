@@ -336,7 +336,7 @@ class ZipFile:
         if len(eocd) != _SZ_END_ARCH:
             raise BadZipFile("File is not a zip file")
 
-        fields: list[object] = struct.unpack(_EOCD_FMT, eocd)
+        fields: tuple[object, ...] = struct.unpack(_EOCD_FMT, eocd)
         if cast(bytes, fields[0]) != _SIG_END_ARCH:
             raise BadZipFile("File is not a zip file (or has a trailing comment, unsupported)")
         entry_count: int = cast(int, fields[4])
@@ -352,7 +352,7 @@ class ZipFile:
             if pos + _SZ_CENT_DIR > len(cd_bytes):
                 raise BadZipFile("Truncated central directory")
 
-            header: list[object] = struct.unpack_from(_CENT_DIR_FMT, cd_bytes, pos)
+            header: tuple[object, ...] = struct.unpack_from(_CENT_DIR_FMT, cd_bytes, pos)
             if cast(bytes, header[0]) != _SIG_CENT_DIR:
                 raise BadZipFile("Bad magic number for central directory")
 
@@ -395,7 +395,7 @@ class ZipFile:
         if len(lfh) != _SZ_FILE_HDR:
             raise BadZipFile("Bad magic number for file header")
 
-        fields: list[object] = struct.unpack(_FILE_HDR_FMT, lfh)
+        fields: tuple[object, ...] = struct.unpack(_FILE_HDR_FMT, lfh)
         if cast(bytes, fields[0]) != _SIG_FILE_HDR:
             raise BadZipFile("Bad magic number for file header")
         fname_len: int = cast(int, fields[9])

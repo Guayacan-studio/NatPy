@@ -1490,7 +1490,7 @@ void walk_module_body(const AstNode& module_node, ModuleOutline& outline, Diagno
             diagnostics.emplace_back(
                 Severity::Error, Stage::Outline,
                 "module-level variable must have a type annotation (`name: Type = ...`); "
-                "bare assignment is not allowed at module top level",
+                "bare assignment is not allowed at module top level (a type alias is `type name = ...`)",
                 stmt.span());
         } else {
             diagnostics.emplace_back(

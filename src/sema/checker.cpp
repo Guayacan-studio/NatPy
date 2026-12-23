@@ -2133,11 +2133,16 @@ private:
         if (same_length && !a.is_generator && !b.is_generator) {
             ResolvedType out = a;
             for (size_t i = 0; i < a.id.args.size(); ++i) {
-                const bool none_a = is_none_type_id(a.id.args[i]);
-                const bool none_b = is_none_type_id(b.id.args[i]);
-                if (!none_a && !none_b && !(a.id.args[i] == b.id.args[i])) return join_types(a, b);
-                if (none_a) out.id.args[i] = b.id.args[i];
-                if (none_a != none_b) out.id.args[i].nullable = true;
+                TypeId x = a.id.args[i];
+                TypeId y = b.id.args[i];
+                const bool none_x = is_none_type_id(x);
+                const bool none_y = is_none_type_id(y);
+                if (none_x && none_y) continue;
+                const bool nullable = x.nullable || y.nullable || none_x || none_y;
+                x.nullable = y.nullable = false;
+                if (!none_x && !none_y && !(x == y)) return join_types(a, b);
+                out.id.args[i] = none_x ? y : x;
+                out.id.args[i].nullable = nullable;
             }
             return out;
         }
@@ -3644,7 +3649,11 @@ private:
             std::optional<TypeId> as_want = generic_base_instantiation(node.type->id, want.id);
             if (as_want.has_value() && as_want->args == node.type->id.args) slots = want.id.args;
         }
-        if (!slots.has_value() || node.type->id.args.size() != slots->size() || node.children.size() < slots->size()) return;
+        // Without arguments of its own: `{n: None for n in names}`, whose value says nothing.
+        if (!slots.has_value() || (!node.type->id.args.empty() && node.type->id.args.size() != slots->size()) ||
+            node.children.size() < slots->size()) {
+            return;
+        }
         const size_t first = node.children.size() - slots->size();
         std::vector<ResolvedType> wanted;
         for (const TypeId& a : *slots) {
@@ -10250,7 +10259,7 @@ private:
         for (const TypeId& slot : id.args) {
             std::optional<ResolvedType> st = type_from_id(slot);
             if (!st.has_value()) return make_reference("object");
-            acc = acc.has_value() ? join_types(*acc, *st) : *st;
+            acc = acc.has_value() ? join_elements(*acc, *st) : st;
         }
         return acc.has_value() ? *acc : make_reference("object");
     }
@@ -10259,14 +10268,19 @@ private:
     // has no slot types of its own -- a `None` element (`(1, None)`) leaves it without one --
     // joined from the elements themselves (`int | None` there). nullopt for anything else.
     std::optional<ResolvedType> tuple_display_element_type(const TypedNode& iter_node) {
-        if (iter_node.kind != TypedNodeKind::TupleExpr || !iter_node.type.has_value() ||
-            !iter_node.type->id.args.empty() || iter_node.children.empty()) {
-            return std::nullopt;
-        }
+        if (iter_node.kind != TypedNodeKind::TupleExpr || !iter_node.type.has_value() || iter_node.children.empty()) return std::nullopt;
+        const std::vector<TypeId>& slots = iter_node.type->id.args;
+        const auto lacks_types = [](const TypeId& slot) { return is_fixed_tuple_id(slot) && slot.args.empty(); };
+        if (!slots.empty() && std::none_of(slots.begin(), slots.end(), lacks_types)) return std::nullopt;
         std::optional<ResolvedType> acc;
         for (const TypedNode& c : iter_node.children) {
             if (!c.type.has_value() || c.type->is_generator) return std::nullopt;
-            acc = acc.has_value() ? join_types(*acc, *c.type) : *c.type;
+            const ResolvedType item = c.kind == TypedNodeKind::TupleExpr ? display_binding_type(c) : *c.type;
+            acc = acc.has_value() ? join_elements(*acc, item) : item;
+        }
+        if (acc.has_value() && is_fixed_tuple_id(acc->id) &&
+            std::any_of(acc->id.args.begin(), acc->id.args.end(), is_none_type_id)) {
+            return std::nullopt;
         }
         if (acc.has_value() && acc->is_none_marker) {
             ResolvedType obj = make_reference("object");
@@ -17788,7 +17802,8 @@ private:
         auto bound_value = [&](const AstNode& arg, const std::string& hoist_name) -> std::unique_ptr<AstNode> {
             const AstNode* inner = &arg;
             if (inner->kind() == "UnaryOp" && inner->child("operand") != nullptr) inner = inner->child("operand");
-            const bool inline_it = inner->kind() == "Constant" || plain_capturable_local(arg);
+            // A lambda is made anew by each call, which nobody can tell: it has no effect of its own.
+            const bool inline_it = inner->kind() == "Constant" || arg.kind() == "Lambda" || plain_capturable_local(arg);
             if (inline_it) {
                 // Typed too, so the enclosing analyses see the read (a constant has no effect on them).
                 if (arg.kind() == "Name") local_reads.push_back(type_call_arg(arg));
@@ -20048,6 +20063,16 @@ private:
 
         const size_t base_diag_mark = diagnostics_.size();
         TypedNode base_node = type_expr(*base);
+        // `set().union(*groups)`: a set of what it is given.
+        if (attr == "union" && !pos_ast.empty() && constructs_unbound(base_node) && base_node.type->id.name == "set") {
+            const size_t mark = diagnostics_.size();
+            const AstNode* given = pos_ast[0]->kind() == "Starred" ? pos_ast[0]->child("value") : pos_ast[0];
+            std::optional<ResolvedType> items = given != nullptr ? type_expr(*given).type : std::nullopt;
+            if (pos_ast[0]->kind() == "Starred") items = element_type_of_iterable(items);
+            const std::optional<ResolvedType> item = element_type_of_iterable(items);
+            diagnostics_.erase(diagnostics_.begin() + static_cast<std::ptrdiff_t>(mark), diagnostics_.end());
+            if (item.has_value()) base_node.type->id.args = {item->id};
+        }
         settle_empty_display(base_node);
         require_non_null_receiver(base_node, "call method '" + attr + "' on", base->span());
         std::optional<ResolvedType> base_type = base_node.type;

@@ -1253,6 +1253,10 @@ ResolvedFunction resolve_function(const FunctionSig& fn, bool is_method, TypeRes
             resolved = ResolvedType{TypeId{"", "object", {}}, TypeCategory::Reference, false, false};
             resolved->set_nullable(nullable);
         }
+        // `with` gives `__exit__` three Nones when nothing was raised, which `tb: object` takes in Python.
+        if (fn.name == "__exit__" && resolved.has_value() && resolved->id.module.empty() && resolved->id.name == "object") {
+            resolved->set_nullable(true);
+        }
         if (p.kind == natpy::frontend::ParamKind::VarArg) {
             // `*args: T` -> `list[T]` (functions-and-calls.md §8). The
             // annotation on a vararg parameter names the *element* type, not
