@@ -356,6 +356,40 @@ def test_default_narrowed_to_a_subclass() -> None:
     assert prices.get("a", 1.5) == 1.5 and pick(None, 4) + 1 == 5
 
 
+class PQ[P, T]:
+    items: list[tuple[P, int, T]]
+    opt: list[tuple[P, T | None]]
+
+    def __init__(self) -> None:
+        self.items = []
+        self.opt = []
+
+    def push(self, prio: P, item: T) -> None:
+        self.items.insert(0, (prio, 1, item))
+        self.opt.insert(0, (prio, None))
+        self.opt.insert(0, (prio, item))
+
+
+def test_tuples_into_an_overloaded_parameter() -> None:
+    q: PQ[float, str] = PQ()
+    q.push(1.0, "a")
+    assert q.items == [(1.0, 1, "a")] and q.opt == [(1.0, "a"), (1.0, None)]
+    a: list[tuple[float, object]] = []
+    a.insert(0, (1, "x"))
+    b: list[tuple[str, int | None]] = []
+    b.insert(0, ("x", None))
+    b.insert(0, ("y", 2))
+    c: list[tuple[Ty, list[float]]] = []
+    c.insert(0, (TVar(), [1, 2]))
+    d: list[tuple[int, tuple[float, str | None]]] = []
+    d.insert(0, (1, (2, None)))
+    pair = (3, 4)
+    e: list[tuple[float, float]] = []
+    e.insert(0, pair)
+    assert a == [(1.0, "x")] and b == [("y", 2), ("x", None)] and c[0][1] == [1.0, 2.0] and c[0][0].name() == "tvar"
+    assert d == [(1, (2.0, None))] and e == [(3.0, 4.0)]
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_constructions_in_generic_bodies, test_constructions_in_generic_bodies.__name__)
     registry.add_test_method(test_generic_bases_of_other_arguments, test_generic_bases_of_other_arguments.__name__)
@@ -365,3 +399,4 @@ def test_discovery(registry: ITestRegistry) -> None:
                              test_keyword_only_constructor_of_a_dependent_class.__name__)
     registry.add_test_method(test_class_argument_next_to_its_instances, test_class_argument_next_to_its_instances.__name__)
     registry.add_test_method(test_default_narrowed_to_a_subclass, test_default_narrowed_to_a_subclass.__name__)
+    registry.add_test_method(test_tuples_into_an_overloaded_parameter, test_tuples_into_an_overloaded_parameter.__name__)

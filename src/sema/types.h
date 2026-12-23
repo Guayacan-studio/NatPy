@@ -445,6 +445,9 @@ struct ExternalClassInfo {
 struct GenericAliasInfo {
     std::vector<std::string> type_param_names;
     const natpy::frontend::AstNode* value = nullptr;
+    // `value` resolved in the defining module, its type parameters left as such: what an importer substitutes, whose own
+    // scope need not have the names `value` mentions.
+    std::optional<ResolvedType> resolved;
 };
 
 struct ExternalModuleView {

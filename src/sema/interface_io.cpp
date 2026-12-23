@@ -83,7 +83,8 @@ namespace {
 //      interface written before it describes other C++ signatures.
 //  35: ResolvedFunction::loop_safe (refcount-elision.md Phase 3g): a frozen region keeps a call of it.
 //  36: ResolvedField::init (`field(init=False)`): an importer's constructor call passes no such field.
-constexpr uint64_t kNtpiFormatVersion = 36;
+//  37: GenericAliasInfo::resolved (the alias's value resolved where it is defined).
+constexpr uint64_t kNtpiFormatVersion = 37;
 
 // A netstring-token writer: every atomic value is emitted as
 // "<byte-length>:<bytes>", so no delimiter character anywhere in a name,
@@ -811,6 +812,7 @@ void write_generic_alias(Writer& w, const GenericAliasInfo& a) {
     w.vec(a.type_param_names, [](Writer& w2, const std::string& s) { w2.str(s); });
     w.boolean(a.value != nullptr);
     if (a.value != nullptr) write_ast_node(w, *a.value);
+    write_opt_resolved_type(w, a.resolved);
 }
 
 GenericAliasInfo read_generic_alias(Reader& r) {
@@ -819,6 +821,7 @@ GenericAliasInfo read_generic_alias(Reader& r) {
     if (r.boolean()) {
         a.value = read_ast_node(r, natpy::diagnostics::SourceSpan{}).release();
     }
+    a.resolved = read_opt_resolved_type(r);
     return a;
 }
 

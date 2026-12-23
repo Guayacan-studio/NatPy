@@ -1044,21 +1044,38 @@ struct GenericAliasLookupResult {
     const natpy::frontend::AstNode* value = nullptr;
     std::vector<std::string> type_param_names;
     bool found = false;
+    // An imported alias's value, resolved where it is defined: this module need not know the names in `value`.
+    const ResolvedType* resolved = nullptr;
 };
+
+// The module and name `<prefix>.<name>` is declared under: the module `prefix` binds (`import m`, `import m as x`), or
+// where that module re-exports it from (modules.md §1a).
+std::pair<std::string, std::string> qualified_name_origin(const std::string& prefix, const std::string& name,
+                                                          const AnnotationContext& ctx) {
+    const std::map<std::string, std::string> bindings = module_bindings_of(ctx.outline);
+    auto bound = bindings.find(prefix);
+    const std::string module = bound != bindings.end() ? bound->second : prefix;
+    if (ctx.all_interfaces != nullptr) {
+        if (auto iface = ctx.all_interfaces->find(module); iface != ctx.all_interfaces->end()) {
+            auto rx = iface->second.reexports.find(name);
+            if (rx != iface->second.reexports.end()) return {rx->second.module, rx->second.name};
+        }
+    }
+    return {module, name};
+}
 
 GenericAliasLookupResult lookup_generic_alias(const std::string& base_name, const AnnotationContext& ctx,
                                               const std::string& base_prefix = std::string()) {
     // `m.Alias[...]`: the generic alias of the module `m` names (`import m`, `import m as x`).
     if (!base_prefix.empty()) {
         if (ctx.all_interfaces == nullptr) return {nullptr, {}, false};
-        std::map<std::string, std::string> bindings = module_bindings_of(ctx.outline);
-        auto bit = bindings.find(base_prefix);
-        if (bit == bindings.end()) return {nullptr, {}, false};
-        auto mit = ctx.all_interfaces->find(bit->second);
+        const auto [module, name] = qualified_name_origin(base_prefix, base_name, ctx);
+        auto mit = ctx.all_interfaces->find(module);
         if (mit == ctx.all_interfaces->end()) return {nullptr, {}, false};
-        auto git = mit->second.generic_type_aliases.find(base_name);
+        auto git = mit->second.generic_type_aliases.find(name);
         if (git == mit->second.generic_type_aliases.end()) return {nullptr, {}, false};
-        return {git->second.value, git->second.type_param_names, true};
+        return {git->second.value, git->second.type_param_names, true,
+                            git->second.resolved.has_value() ? &*git->second.resolved : nullptr};
     }
     // Same-module check
     if (ctx.outline != nullptr) {
@@ -1080,7 +1097,8 @@ GenericAliasLookupResult lookup_generic_alias(const std::string& base_name, cons
             if (mit != ctx.all_interfaces->end()) {
                 auto git = mit->second.generic_type_aliases.find(se.name);
                 if (git != mit->second.generic_type_aliases.end()) {
-                    return {git->second.value, git->second.type_param_names, true};
+                    return {git->second.value, git->second.type_param_names, true,
+                            git->second.resolved.has_value() ? &*git->second.resolved : nullptr};
                 }
             }
         }
@@ -1334,6 +1352,25 @@ const natpy::sema::ClassInterface* erased_enum_of_annotation(const AstNode& expr
 // `Callable`, a native C++ type), which wrap_nullable then makes `std::optional`, as it does for them.
 // `ctx` classifies the nested arguments (`Vec` in `tuple[Vec, Vec, Vec]`), which the alias's TypeId
 // carries without a category.
+// `text`, a C++ type, with each unqualified identifier `subst` names replaced.
+std::string substitute_type_names(const std::string& text, const std::map<std::string, std::string>& subst) {
+    auto part_of_name = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_'; };
+    std::string out;
+    for (size_t i = 0; i < text.size();) {
+        size_t end = i;
+        while (end < text.size() && part_of_name(text[end])) ++end;
+        if (end == i) {
+            out += text[i++];
+            continue;
+        }
+        const std::string name = text.substr(i, end - i);
+        auto it = i > 0 && text[i - 1] == ':' ? subst.end() : subst.find(name);
+        out += it != subst.end() ? it->second : name;
+        i = end;
+    }
+    return out;
+}
+
 BareType bare_of_cross_module_alias(ResolvedType rt, const AnnotationContext& ctx) {
     rt.set_nullable(false);
     std::string current_module = ctx.own_interface != nullptr ? ctx.own_interface->dotted_name : "";
@@ -1470,16 +1507,14 @@ BareType bare_type_of(const AstNode& expr, const AnnotationContext& ctx) {
             return {nti->cpp_type, true};
         }
 
-        std::map<std::string, std::string> bindings = module_bindings_of(ctx.outline);
-        auto bit = bindings.find(prefix_leaf->first);
-        std::string module = bit != bindings.end() ? bit->second : prefix_leaf->first;
-        const natpy::sema::ClassInterface* ci = find_class_interface_anywhere(module, prefix_leaf->second, ctx);
+        const auto [module, name] = qualified_name_origin(prefix_leaf->first, prefix_leaf->second, ctx);
+        const natpy::sema::ClassInterface* ci = find_class_interface_anywhere(module, name, ctx);
         std::string qualified;
-        if (std::optional<std::string> alias = local_import_alias(module, prefix_leaf->second, &ctx)) {
+        if (std::optional<std::string> alias = local_import_alias(module, name, &ctx)) {
             qualified = *alias;
         } else {
-            qualified = (ctx.own_interface && module == ctx.own_interface->dotted_name) ? prefix_leaf->second
-                                                                                          : module_namespace(module) + "::" + prefix_leaf->second;
+            qualified = (ctx.own_interface && module == ctx.own_interface->dotted_name) ? name
+                                                                                          : module_namespace(module) + "::" + name;
         }
         return {qualified, ci != nullptr && ci->is_value_type, ci != nullptr};
     }
@@ -1680,6 +1715,10 @@ BareType bare_type_of(const AstNode& expr, const AnnotationContext& ctx) {
         // already established for type aliases).
         if (!base_name.empty()) {
             ClassOrigin origin = resolve_class_name(base_name, ctx);
+            if (!base_module.empty()) {
+                std::tie(origin.module, origin.name) = qualified_name_origin(base_module, base_name, ctx);
+                origin.found = true;
+            }
             const natpy::sema::ClassInterface* ci =
                 origin.found ? find_class_interface_anywhere(origin.module, origin.name, ctx) : nullptr;
             if (ci != nullptr && !ci->type_params.empty()) {
@@ -1733,6 +1772,11 @@ BareType bare_type_of(const AstNode& expr, const AnnotationContext& ctx) {
                     std::map<std::string, std::string> param_subst;
                     for (size_t i = 0; i < gar.type_param_names.size() && i < arg_ts.size(); ++i) {
                         param_subst[gar.type_param_names[i]] = arg_ts[i];
+                    }
+                    if (gar.resolved != nullptr && !gar.resolved->is_type_param) {
+                        BareType bare = bare_of_cross_module_alias(*gar.resolved, ctx);
+                        bare.inner = substitute_type_names(bare.inner, param_subst);
+                        return bare;
                     }
                     return bare_type_from_alias_value(gar.value, param_subst, ctx);
                 }

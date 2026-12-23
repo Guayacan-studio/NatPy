@@ -8649,7 +8649,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 return emit_function_value_adapter(*fn, call_prefix, false, node.annotations.function_value_arity);
             }
         }
-        if (node.type.has_value() && node.type->id.name == "Callable") {
+        if ((node.type.has_value() && node.type->id.name == "Callable") ||
+            node.annotations.conversions.has(ConversionKind::Variance) ||
+            node.annotations.conversions.has(ConversionKind::NoneResult)) {
             if (std::optional<std::string> function = stored_function(node)) return *function;
         }
         // A local held as deferred storage (Scope::deferred) reads through its unwrap.
@@ -11810,7 +11812,10 @@ private:
     }
 
     std::string emit_stored_value_expr(const TypedNode& n) {
-        if (std::optional<std::string> function = stored_function(n)) return *function;
+        // One the checker converts (`f` returning a `str` into a `Callable[..., object | None]`) goes through emit_expr.
+        if (n.annotations.conversions.empty()) {
+            if (std::optional<std::string> function = stored_function(n)) return *function;
+        }
         if (!is_bare_self_or_cls_name(n) || !n.type.has_value()) return emit_expr(n);
         std::string text = n.type->category == TypeCategory::Value ? "(*this)" : "NatPy::rt::natpy_self_ref(this)";
         if (n.annotations.conversions.has(ConversionKind::Box)) text = wrap_box(text, n.type);

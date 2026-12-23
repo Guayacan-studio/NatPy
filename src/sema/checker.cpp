@@ -882,6 +882,30 @@ private:
         }
         return nullptr;
     }
+    // The parameter types its calls give each such lambda of the function being walked, nullopt where they disagree: its
+    // body is typed with them (`split = lambda s: [c.strip() for c in s.split(",")]` builds a `list[str]`), while its
+    // C++ parameters stay `auto`.
+    std::map<const AstNode*, std::vector<std::optional<ResolvedType>>> called_lambda_params_;
+    std::set<std::pair<const AstNode*, size_t>> mixed_lambda_params_;
+    void note_lambda_call(const AstNode& lambda, const std::vector<TypedNode>& args) {
+        std::vector<std::optional<ResolvedType>>& known = called_lambda_params_[&lambda];
+        known.resize(std::max(known.size(), args.size()));
+        for (size_t i = 0; i < args.size(); ++i) {
+            const std::optional<ResolvedType>& type = args[i].type;
+            // An argument with no type yet, as one inside another such lambda, says nothing.
+            if (!type.has_value() || mixed_lambda_params_.count({&lambda, i}) != 0) continue;
+            const bool usable = !type->is_none_marker && !type->is_generator && !type->is_genexpr &&
+                                !awaits_type_args(type->id) && !contains_out_of_scope_type_param(type->id);
+            if (usable && known[i].has_value() && known[i]->id == type->id) continue;
+            if (usable && !known[i].has_value()) {
+                known[i] = type;
+            } else {
+                known[i].reset();
+                mixed_lambda_params_.insert({&lambda, i});
+            }
+            if (!partial_none_frames_.empty()) partial_none_frames_.back().changed = true;
+        }
+    }
     std::optional<ResolvedType> untyped_lambda_result(const AstNode& lambda, const std::vector<TypedNode>& args) {
         std::vector<std::optional<ResolvedType>> params;
         for (const TypedNode& a : args) params.push_back(a.type);
@@ -1135,6 +1159,8 @@ private:
         const size_t diagnostics_mark = diagnostics_.size();
         const std::map<std::string, std::optional<ResolvedType>> entry_scope = scopes_.back();
         const NarrowFacts entry_narrow = narrow_env_;
+        called_lambda_params_.clear();
+        mixed_lambda_params_.clear();
         PartialNoneFrame frame;
         frame.scope_index = scopes_.size() - 1;
         partial_none_frames_.push_back(std::move(frame));
@@ -15898,6 +15924,22 @@ private:
         if (is_fixed_tuple_type(have) && !is_fixed_tuple_type(want) && !want.id.args.empty()) {
             if (fixed_tuple_conversion_target(have, want, {}, /*quiet=*/true).has_value()) return true;
         }
+        // A fixed tuple goes slot by slot, as into a plain parameter: a display's items each as an argument of their own.
+        if (is_fixed_tuple_type(want) && is_fixed_tuple_type(have)) {
+            const bool display = arg_node != nullptr && arg_node->kind == TypedNodeKind::TupleExpr && !display_has_unpack(*arg_node);
+            if (!display) return !assignability_mismatch(have, want).has_value();
+            if (arg_node->children.size() != want.id.args.size()) return false;
+            for (size_t i = 0; i < want.id.args.size(); ++i) {
+                const TypedNode& item = arg_node->children[i];
+                const std::optional<ResolvedType> slot = type_from_id(want.id.args[i]);
+                if (slot.has_value() && !(slot->is_type_param && item.type.has_value() && item.type->is_type_param
+                                              ? item.type->id.name == slot->id.name
+                                              : overload_param_accepts(*slot, item.type, item.ast, &item))) {
+                    return false;
+                }
+            }
+            return true;
+        }
         if (std::optional<ResolvedType> as_prim = enum_implicit_primitive(have)) {
             if (want.category == TypeCategory::Value && want.id.module.empty()) have = *as_prim;
         }
@@ -16032,7 +16074,10 @@ private:
         }
         diagnostics_.erase(diagnostics_.begin() + static_cast<std::ptrdiff_t>(diagnostics_mark), diagnostics_.end());
         auto param_type = [&](const ResolvedType& t) {
-            if (receiver_ci != nullptr && receiver_id != nullptr) return substitute_via_receiver(t, *receiver_ci, *receiver_id);
+            // Not twice: a type argument may itself name a parameter of the same name (`list[T]` inside `class PQ[T]`).
+            if (receiver_ci != nullptr && receiver_id != nullptr && !fn.receiver_substituted) {
+                return substitute_via_receiver(t, *receiver_ci, *receiver_id);
+            }
             return t;
         };
         auto arg_ok = [&](const ResolvedType& want, const AstNode* a) {
@@ -19421,8 +19466,13 @@ private:
             for (const CallKeywordArg& k : kw_args) {
                 if (k.value != nullptr) node.children.push_back(type_expr(*k.value));
             }
-            if (const AstNode* lambda = untyped_lambda(fname)) return untyped_lambda_result(*lambda, node.children);
-            if (std::optional<ResolvedType> lt = lookup_local(fname)) {
+            if (const AstNode* lambda = untyped_lambda(fname)) {
+                note_lambda_call(*lambda, node.children);
+                return untyped_lambda_result(*lambda, node.children);
+            }
+            std::optional<ResolvedType> lt = lookup_local(fname);
+            if (auto global = own_.variables.find(fname); !lt.has_value() && global != own_.variables.end()) lt = global->second;
+            if (lt.has_value()) {
                 if (lt->id.name == "Callable" && !lt->id.args.empty()) {
                     mark_narrowed_callee(expr, node, *lt);
                     if (LocalDefSig* sig = local_def_sig(fname)) {
@@ -21536,6 +21586,12 @@ private:
             for (size_t i = 0; i + 1 < signature.size(); ++i) param_types.push_back(type_from_id(signature[i]));
             target_return_type = type_from_id(signature.back());
         }
+        bool typed_by_calls = false;
+        if (auto called = called_lambda_params_.find(&expr);
+            called != called_lambda_params_.end() && param_types.empty() && !target_return_type.has_value()) {
+            param_types = called->second;
+            typed_by_calls = true;
+        }
         push_scope();
         self_type_stack_.emplace_back(std::nullopt);
         receiver_name_stack_.emplace_back();
@@ -21604,7 +21660,7 @@ private:
         // error even though the very same call with a named function (a `Callable`-typed `Name`
         // argument, already handled via referenced_function/collect_callable_bindings above)
         // compiles fine.
-        bool all_params_typed = types_match_arity;
+        bool all_params_typed = types_match_arity && !typed_by_calls;
         for (size_t i = 0; all_params_typed && i < param_types.size(); ++i) {
             if (!param_types[i].has_value()) all_params_typed = false;
         }

@@ -684,9 +684,11 @@ private:
         e.var = id;
         e.role = role;
         e.statement = statement_;
+        e.repeated = per_item_;
         cfg_.blocks[b].events.push_back(std::move(e));
     }
     const AstNode* statement_ = nullptr;
+    bool per_item_ = false;  // inside what a comprehension evaluates for each item
 
     // S5.7's verdict on this node's own operation (noexcept-inference.md §6) when it classified it, the
     // coarse kind rule otherwise.
@@ -876,6 +878,20 @@ private:
         if (k == "Subscript") {
             emit_reads(b, expr->child("value"), ReadRole::SubscriptBase);
             emit_reads(b, expr->child("slice"), ReadRole::Plain);
+            return;
+        }
+        if (k == "ListComp" || k == "SetComp" || k == "DictComp" || k == "GeneratorExp") {
+            const bool outer = per_item_;
+            const std::vector<AstValue>& clauses = expr->list("generators");
+            for (size_t i = 0; i < clauses.size(); ++i) {
+                if (!clauses[i].is_node()) continue;
+                // Only the first clause's source is evaluated once.
+                emit_reads(b, clauses[i].as_node().child("iter"), ReadRole::IterSource);
+                per_item_ = true;
+                emit_reads_value(b, *clauses[i].as_node().get("ifs"), ReadRole::Plain);
+            }
+            for (const char* part : {"key", "value", "elt"}) emit_reads(b, expr->child(part), ReadRole::Plain);
+            per_item_ = outer;
             return;
         }
         if (k == "comprehension") {  // a clause: its source is iterated where it is, as a `for` statement's
