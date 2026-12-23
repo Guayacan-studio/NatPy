@@ -8009,7 +8009,13 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         Led l = led(value, lifetime, render);
         write_prelude(out, l.prelude, indent);
         restate_line(out, l.prelude);
-        return l.text;
+        if (l.text.find('\n') == std::string::npos) return l.text;
+        // A closure's lines stand under the statement they belong to.
+        std::string text;
+        for (const std::string& line : indented_lines(l.text, indent)) text += line;
+        text.erase(0, std::min(ind(indent).size(), text.find_first_not_of(' ')));
+        if (text.ends_with('\n')) text.pop_back();
+        return text;
     }
     // The test of the `if` statement `node`, in its parentheses. One that is a branch hint (`if unlikely(x < 0):`,
     // cpp-glue.md) puts the standard C++20 attribute on the branch, which every backend honors -- MSVC has no
