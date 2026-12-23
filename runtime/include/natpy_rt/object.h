@@ -507,6 +507,30 @@ T natpy_convert_elem(Arg&& v) {
     }
 }
 
+// One item of a builtin container, into `sink` (NatpyItemSink).
+template <typename T>
+void natpy_put_item(NatpyItemSink& sink, const T& v) {
+    if constexpr (std::is_same_v<T, bool>) {
+        sink.natpy_put(v);
+    } else if constexpr (std::is_floating_point_v<T>) {
+        sink.natpy_put(static_cast<double>(v));
+    } else if constexpr (std::is_integral_v<T>) {
+        sink.natpy_put(static_cast<int64_t>(v));
+    } else if constexpr (natpy_is_std_tuple_v<T>) {
+        sink.natpy_put_tuple(
+            [](NatpyItemSink& to, const void* tuple) { natpy_put_tuple_items(to, *static_cast<const T*>(tuple)); }, &v);
+    } else if constexpr (is_std_optional<T>::value) {
+        if (v.has_value()) natpy_put_item(sink, *v);
+        else sink.natpy_put(NullableRef<object>());
+    } else {
+        sink.natpy_put(NullableRef<object>(natpy_to_object(v)));
+    }
+}
+template <typename... Ts>
+void natpy_put_tuple_items(NatpyItemSink& sink, const std::tuple<Ts...>& v) {
+    std::apply([&](const auto&... item) { (natpy_put_item(sink, item), ...); }, v);
+}
+
 // A `None` literal bound to a still-generic `T` slot: converts to whichever
 // nullable storage `T` turns out to be (`std::optional<U>` or `NullableRef<U>`).
 struct natpy_none_t {

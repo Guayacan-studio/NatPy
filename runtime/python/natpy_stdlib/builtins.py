@@ -1976,9 +1976,8 @@ class list[T](_MutableSequence[T]):
     public: auto end() { return _storage.end(); }
     public: auto begin() const { return _storage.begin(); }
     public: auto end() const { return _storage.end(); }
-    public: NatPy::rt::NatpyItems natpy_visit_items(NatPy::rt::NatpyItemVisitor& v) const {
-        v.natpy_visit_size(_storage.size());
-        for (const T& item : _storage) v.natpy_visit_item(NatPy::rt::natpy_convert_elem<NatPy::rt::NullableRef<NatPy::rt::object>>(item));
+    public: NatPy::rt::NatpyItems natpy_put_items(NatPy::rt::NatpyItemSink& sink) const {
+        for (const T& item : _storage) NatPy::rt::natpy_put_item(sink, item);
         return NatPy::rt::NatpyItems::Sequence;
     }
     // A read-only cursor at the first element, for a loop whose body cannot change the list (refcount-elision.md,
@@ -2367,13 +2366,13 @@ class _VarTuple[T](_Sequence[T]):
     public: size_t len() const { return _storage.size(); }
     public: void natpy_push(const T& item) { _storage.push_back(item); }
     public: bool natpy_is_tuple() const override { return true; }
-    public: bool natpy_tuple_visit(NatPy::rt::NatpyItemVisitor& v) override {
-        v.natpy_visit_size(_storage.size());
-        for (const T& item : _storage) v.natpy_visit_item(NatPy::rt::natpy_convert_elem<NatPy::rt::NullableRef<NatPy::rt::object>>(item));
+    public: bool natpy_tuple_visit(NatPy::rt::NatpyTupleVisitor& v) override {
+        v.natpy_tuple_size(_storage.size());
+        for (const T& item : _storage) v.natpy_tuple_item(NatPy::rt::natpy_convert_elem<NatPy::rt::NullableRef<NatPy::rt::object>>(item));
         return true;
     }
-    public: NatPy::rt::NatpyItems natpy_visit_items(NatPy::rt::NatpyItemVisitor& v) {
-        natpy_tuple_visit(v);
+    public: NatPy::rt::NatpyItems natpy_put_items(NatPy::rt::NatpyItemSink& sink) const {
+        for (const T& item : _storage) NatPy::rt::natpy_put_item(sink, item);
         return NatPy::rt::NatpyItems::Sequence;
     }
 
@@ -2603,11 +2602,10 @@ class dict[K, V](_MutableMapping[K, V]):
 
     public: bool erase_key(const K& key) { return _storage.erase(key) > 0; }
 
-    public: NatPy::rt::NatpyItems natpy_visit_items(NatPy::rt::NatpyItemVisitor& v) const {
-        v.natpy_visit_size(_storage.size());
-        for (const auto& [key, value] : _storage) {
-            v.natpy_visit_item(NatPy::rt::natpy_convert_elem<NatPy::rt::NullableRef<NatPy::rt::object>>(key));
-            v.natpy_visit_item(NatPy::rt::natpy_convert_elem<NatPy::rt::NullableRef<NatPy::rt::object>>(value));
+    public: NatPy::rt::NatpyItems natpy_put_items(NatPy::rt::NatpyItemSink& sink) const {
+        for (const auto& entry : _storage) {
+            NatPy::rt::natpy_put_item(sink, entry.first);
+            NatPy::rt::natpy_put_item(sink, entry.second);
         }
         return NatPy::rt::NatpyItems::Mapping;
     }
@@ -2846,11 +2844,10 @@ class _OrderedDict[K, V](_MutableMapping[K, V]):
 
     __emit_cpp__("""
     public: template <typename X> bool natpy_contains(const X& x) { return this->_data->natpy_contains(x); }
-    public: NatPy::rt::NatpyItems natpy_visit_items(NatPy::rt::NatpyItemVisitor& v) const {
-        v.natpy_visit_size(this->_keys->len());
+    public: NatPy::rt::NatpyItems natpy_put_items(NatPy::rt::NatpyItemSink& sink) const {
         for (const K& key : *this->_keys) {
-            v.natpy_visit_item(NatPy::rt::natpy_convert_elem<NatPy::rt::NullableRef<NatPy::rt::object>>(key));
-            v.natpy_visit_item(NatPy::rt::natpy_convert_elem<NatPy::rt::NullableRef<NatPy::rt::object>>(this->_data->getitem(key)));
+            NatPy::rt::natpy_put_item(sink, key);
+            NatPy::rt::natpy_put_item(sink, this->_data->getitem(key));
         }
         return NatPy::rt::NatpyItems::Mapping;
     }

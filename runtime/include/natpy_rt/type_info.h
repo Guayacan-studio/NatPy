@@ -40,7 +40,7 @@ namespace NatPy {
 namespace rt {
 
 class type;
-struct NatpyItemVisitor;
+struct NatpyItemSink;
 enum class NatpyItems : unsigned char;
 
 inline constexpr size_t kNatpyDisplaySize = 8;
@@ -68,7 +68,7 @@ struct NatpyDynOps {
     bool (*eq)(void* self, object* other);
     size_t (*hash)(void* self);
     bool (*truthy)(void* self);  // null: every instance is true
-    NatpyItems (*items)(void* self, NatpyItemVisitor& v);  // null: no builtin container
+    NatpyItems (*items)(void* self, NatpyItemSink& sink);  // null: no builtin container
 };
 
 struct alignas(64) TypeInfo {
@@ -412,11 +412,14 @@ struct dyn_entries {
         else return d(self)->__len__() != 0;
     }
     static constexpr bool has_truthy = own || requires(D& x) { x.__bool__(); } || requires(D& x) { x.__len__(); };
-    static NatpyItems items(void* self, NatpyItemVisitor& v) {
-        if constexpr (own) return d(self)->natpy_own_items(v);
-        else return d(self)->natpy_visit_items(v);
+    static NatpyItems items(void* self, NatpyItemSink& sink) {
+        if constexpr (own) return d(self)->natpy_own_items(sink);
+        else return d(self)->natpy_put_items(sink);
     }
-    static constexpr bool has_items = own || requires(D& x, NatpyItemVisitor& v) { x.natpy_visit_items(v); };
+    static constexpr bool has_items = [] {
+        if constexpr (own) return requires(D& x, NatpyItemSink& sink) { x.natpy_own_items(sink); };
+        else return requires(D& x, NatpyItemSink& sink) { x.natpy_put_items(sink); };
+    }();
 };
 
 // An entry most classes lack: null, and never compiled, without it.
@@ -763,10 +766,10 @@ inline bool object::natpy_dynamic_truthy() {
     __natpy_ti__(NATPY_TI_OP_NONE, &t);
     return t.ops->truthy == nullptr || t.ops->truthy(t.self);
 }
-inline NatpyItems object::natpy_dynamic_items(NatpyItemVisitor& v) {
+inline NatpyItems object::natpy_dynamic_items(NatpyItemSink& sink) {
     NatpyDynTarget t;
     __natpy_ti__(NATPY_TI_OP_NONE, &t);
-    return t.ops->items != nullptr ? t.ops->items(t.self, v) : NatpyItems::None;
+    return t.ops->items != nullptr ? t.ops->items(t.self, sink) : NatpyItems::None;
 }
 inline size_t object::natpy_dynamic_hash() {
     NatpyDynTarget t;

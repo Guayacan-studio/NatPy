@@ -396,11 +396,11 @@ template <typename T>
 T natpy_cast_object(const NullableRef<object>& src);
 
 namespace detail {
-// A tuple's items, as `object | None` (NatpyItemVisitor).
-struct NatpyTupleCollect : NatpyItemVisitor {
+// A tuple's items, as `object | None` (NatpyTupleVisitor).
+struct NatpyTupleCollect : NatpyTupleVisitor {
     std::vector<NullableRef<object>> items;
-    void natpy_visit_size(size_t n) override { items.reserve(n); }
-    void natpy_visit_item(const NullableRef<object>& item) override { items.push_back(item); }
+    void natpy_tuple_size(size_t n) override { items.reserve(n); }
+    void natpy_tuple_item(const NullableRef<object>& item) override { items.push_back(item); }
 };
 
 template <typename Tup, size_t... I>
@@ -504,15 +504,15 @@ namespace detail {
 template <typename Tup>
 struct NatpyTupleHolds;
 template <typename... Ts>
-struct NatpyTupleHolds<std::tuple<Ts...>> : NatpyItemVisitor {
+struct NatpyTupleHolds<std::tuple<Ts...>> : NatpyTupleVisitor {
     size_t size = 0;
     size_t index = 0;
     bool ok = true;
-    void natpy_visit_size(size_t n) override {
+    void natpy_tuple_size(size_t n) override {
         size = n;
         ok = ok && n == sizeof...(Ts);
     }
-    void natpy_visit_item(const NullableRef<object>& item) override {
+    void natpy_tuple_item(const NullableRef<object>& item) override {
         static constexpr bool (*kChecks[])(const NullableRef<object>&) = {&natpy_object_holds<Ts>...};
         if (ok && index < sizeof...(Ts)) ok = kChecks[index](item);
         ++index;

@@ -382,14 +382,25 @@ NullableRef<T> natpy_borrow_to_nullable(T* borrowed) {
 class type;
 
 // Every reference type in NatPy implicitly inherits this base.
-// Receives a container's items as `object | None`: a tuple's, for isinstance()/cast() against a `tuple[...]` of an
-// `object`-typed value (a boxed fixed tuple, or the `tuple[T, ...]` it was boxed as), or what natpy_dynamic_items feeds.
-struct NatpyItemVisitor {
-    virtual ~NatpyItemVisitor() = default;
-    virtual void natpy_visit_size(size_t n) = 0;
-    virtual void natpy_visit_item(const NullableRef<object>& item) = 0;
+// Receives a tuple's items as `object | None`, for isinstance()/cast() against a `tuple[...]` of
+// an `object`-typed value (a boxed fixed tuple, or the `tuple[T, ...]` it was boxed as).
+struct NatpyTupleVisitor {
+    virtual ~NatpyTupleVisitor() = default;
+    virtual void natpy_tuple_size(size_t n) = 0;
+    virtual void natpy_tuple_item(const NullableRef<object>& item) = 0;
 };
 enum class NatpyItems : unsigned char { None, Sequence, Mapping };
+// Receives a builtin container's items (natpy_put_item), a number or a tuple as it is: boxing it here would compile a
+// box of every element type wherever a container of it is.
+struct NatpyItemSink {
+    virtual ~NatpyItemSink() = default;
+    virtual void natpy_put(int64_t v) = 0;
+    virtual void natpy_put(double v) = 0;
+    virtual void natpy_put(bool v) = 0;
+    virtual void natpy_put(const NullableRef<object>& v) = 0;
+    // `feed(sink, tuple)` puts the items of a fixed tuple into `sink`.
+    virtual void natpy_put_tuple(void (*feed)(NatpyItemSink& sink, const void* tuple), const void* tuple) = 0;
+};
 
 class object {
 private:
@@ -490,13 +501,13 @@ public:
     std::string natpy_dynamic_format_utf8(std::string_view spec);
     bool natpy_dynamic_eq(object* other);
     bool natpy_dynamic_truthy();
-    // Feeds the items of a builtin list, tuple or dict (a key, then its value) to `v`, and says which it is.
-    NatpyItems natpy_dynamic_items(NatpyItemVisitor& v);
+    // Puts the items of a builtin list, tuple or dict (a key, then its value) into `sink`, and says which it is.
+    NatpyItems natpy_dynamic_items(NatpyItemSink& sink);
     size_t natpy_dynamic_hash();
     // `isinstance(x, tuple)` at runtime: a boxed fixed tuple or a `tuple[T, ...]`.
     virtual bool natpy_is_tuple() const { return false; }
     // Feeds this tuple's items to `v`; false when this is no tuple.
-    virtual bool natpy_tuple_visit(NatpyItemVisitor&) { return false; }
+    virtual bool natpy_tuple_visit(NatpyTupleVisitor&) { return false; }
     // `object`'s own behavior (CPython's `object.__repr__` & co.), for a class with no dunder of its own.
     std::string natpy_default_repr_utf8();
     std::string natpy_default_str_utf8() { return natpy_default_repr_utf8(); }
@@ -562,6 +573,8 @@ template <typename T>
 size_t natpy_boxed_hash(const T& v);
 template <typename T>
 bool natpy_boxed_truthy(const T& v);
+template <typename... Ts>
+void natpy_put_tuple_items(NatpyItemSink& sink, const std::tuple<Ts...>& v);
 template <typename T>
 bool natpy_boxed_percent_tuple(const T& v, std::vector<NatpyPercentArg>& out);
 
@@ -625,14 +638,17 @@ public:
     }
     bool natpy_own_eq(object* other) { return natpy_boxed_eq(value, other); }
     bool natpy_own_truthy() { return natpy_boxed_truthy(value); }
-    NatpyItems natpy_own_items(NatpyItemVisitor& v) {
-        return natpy_tuple_visit(v) ? NatpyItems::Sequence : NatpyItems::None;
+    NatpyItems natpy_own_items(NatpyItemSink& sink)
+        requires natpy_is_std_tuple_v<T>
+    {
+        natpy_put_tuple_items(sink, value);
+        return NatpyItems::Sequence;
     }
     bool natpy_is_tuple() const override { return natpy_is_std_tuple_v<T>; }
-    bool natpy_tuple_visit(NatpyItemVisitor& v) override {
+    bool natpy_tuple_visit(NatpyTupleVisitor& v) override {
         if constexpr (natpy_is_std_tuple_v<T>) {
-            v.natpy_visit_size(std::tuple_size_v<T>);
-            std::apply([&](const auto&... e) { (v.natpy_visit_item(natpy_convert_elem<NullableRef<object>>(e)), ...); },
+            v.natpy_tuple_size(std::tuple_size_v<T>);
+            std::apply([&](const auto&... e) { (v.natpy_tuple_item(natpy_convert_elem<NullableRef<object>>(e)), ...); },
                        value);
             return true;
         } else {

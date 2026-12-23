@@ -435,7 +435,7 @@ public:
     bool natpy_own_eq(object* other);
     size_t natpy_own_hash();
     bool natpy_own_truthy();
-    NatpyItems natpy_own_items(NatpyItemVisitor& v);
+    NatpyItems natpy_own_items(NatpyItemSink& sink);
 };
 ```
 

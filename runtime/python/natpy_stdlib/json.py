@@ -227,10 +227,22 @@ def _collect_items(v: object, items: list[object | None]) -> int:
     """
     kind: int = 0
     __emit_cpp__("""
-    struct Collector : NatPy::rt::NatpyItemVisitor {
-        NatPy::builtins::list<NatPy::rt::NullableRef<NatPy::rt::object>>* items;
-        void natpy_visit_size(size_t) override {}
-        void natpy_visit_item(const NatPy::rt::NullableRef<NatPy::rt::object>& item) override { items->append(item); }
+    using Items = NatPy::builtins::list<NatPy::rt::NullableRef<NatPy::rt::object>>;
+    struct Collector : NatPy::rt::NatpyItemSink {
+        Items* items;
+        void natpy_put(int64_t v) override { items->append(NatPy::rt::natpy_box(v)); }
+        void natpy_put(double v) override { items->append(NatPy::rt::natpy_box(v)); }
+        void natpy_put(bool v) override { items->append(NatPy::rt::natpy_box(v)); }
+        void natpy_put(const NatPy::rt::NullableRef<NatPy::rt::object>& v) override { items->append(v); }
+        void natpy_put_tuple(void (*feed)(NatPy::rt::NatpyItemSink&, const void*), const void* tuple) override {
+            auto inner = NatPy::rt::natpy_make_init<Items>();
+            Collector to;
+            to.items = inner.operator->();
+            feed(to, tuple);
+            auto held = NatPy::rt::natpy_make_init<NatPy::builtins::_VarTuple<NatPy::rt::NullableRef<NatPy::rt::object>>>();
+            for (const auto& item : *inner) held->natpy_push(item);
+            items->append(NatPy::rt::Ref<NatPy::rt::object>(held));
+        }
     } collector;
     collector.items = &*items;
     kind = static_cast<int64_t>(v->natpy_dynamic_items(collector));

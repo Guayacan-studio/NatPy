@@ -4281,8 +4281,8 @@ void emit_variance_view(std::ostringstream& out, const ClassInterface& ci, const
            "!= nullptr ? other->__natpy_view_target__() : other); }\n";
     out << "    size_t natpy_own_hash() { return __inner->natpy_dynamic_hash(); }\n";
     out << "    bool natpy_own_truthy() { return __inner->natpy_dynamic_truthy(); }\n";
-    out << "    NatPy::rt::NatpyItems natpy_own_items(NatPy::rt::NatpyItemVisitor& v) { return "
-           "__inner->natpy_dynamic_items(v); }\n";
+    out << "    NatPy::rt::NatpyItems natpy_own_items(NatPy::rt::NatpyItemSink& sink) { return "
+           "__inner->natpy_dynamic_items(sink); }\n";
     out << "};\n\n";
 
     // `natpy_variance_traits<G<F...>>::wrap<T...>` (runtime/include/natpy_rt/detail/variance.h's

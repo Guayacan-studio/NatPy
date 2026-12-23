@@ -174,7 +174,7 @@ struct NatpyDynOps {
     bool (*eq)(void* self, object* other);
     size_t (*hash)(void* self);
     bool (*truthy)(void* self);  // null: every instance is true
-    NatpyItems (*items)(void* self, NatpyItemVisitor& v);  // null: no builtin container
+    NatpyItems (*items)(void* self, NatpyItemSink& sink);  // null: no builtin container
 };
 ```
 
@@ -192,8 +192,8 @@ which only `D`'s `__natpy_ti__` names, so its entries are compiled where `D`'s v
   else `object`'s defaults, `natpy_default_repr_utf8`/`str_utf8`/`format_utf8`/`eq`/`hash` (CPython's `object`
   behavior, called statically).
 - **`truthy` and `items` are null for most classes**: a class with neither `__bool__` nor `__len__` is always true, and
-  only `list`, `tuple[T, ...]`, `dict` and `OrderedDict` hand out their items as `object | None`, whatever their element
-  types (`natpy_visit_items`; `json.dumps` reads every container but its own `object | None` ones through it).
+  only `list`, `tuple[T, ...]`, `dict` and `OrderedDict` hand out their items, whatever their element types, numbers
+  unboxed so that no element type gets a box of its own (`natpy_put_items`, `NatpyItemSink`; `json.dumps` reads every container but its own `object | None` ones through it).
 
 Every class object (a `type` subclass such as `C::type_npy7`) shares `type`'s table. `object`'s and `type`'s tables are
 explicit specializations defined once by the `builtins` owner (`detail/state_impl.h`).
