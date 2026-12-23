@@ -4677,9 +4677,8 @@ std::string emit_header(const ResolvedInterface& iface, const ModuleOutline& out
         }
     }
 
-    out << namespace_open(iface.dotted_name);
-    out << "\n";
     if (!captured_symbols.empty()) {
+        out << namespace_open(iface.dotted_name) << "\n";
         out << "// synthetic captures\n";
         for (const natpy::frontend::CppIncludeSpec* spec : ordered_cpp_includes) {
             for (const natpy::frontend::CppIncludeCapture& cap : spec->undef_capture) {
@@ -4692,8 +4691,8 @@ std::string emit_header(const ResolvedInterface& iface, const ModuleOutline& out
             }
         }
         out << "\n";
+        out << namespace_close(iface.dotted_name);
     }
-    out << namespace_close(iface.dotted_name);
 
     // Every symbol captured above is genuinely undefined for the rest of
     // this header's own declarations (so this module's own subsequent
@@ -4802,10 +4801,11 @@ std::string emit_header(const ResolvedInterface& iface, const ModuleOutline& out
     // declared function is excluded: `fn.params` here is the implementation signature, not any
     // one of its callable stubs (`fn.overloads`), so this single-signature declaration would be
     // wrong for it -- the real per-overload declarations below cover it instead.
+    std::set<std::string> functions_declared_early;
     for (const auto& [name, fn] : iface.functions) {
-        (void)name;
         if (!fn.type_params.empty() || has_keyword_only_params(fn.params) || !fn.overloads.empty()) continue;
         if (signature_mentions_undeclared_class(fn, iface)) continue;
+        functions_declared_early.insert(name);
         out << (function_defined_in_header(fn) ? std::string("inline ") : ctx.export_api)
             << render_return_type(fn, iface.dotted_name, &ctx) << " " << cpp_safe_identifier(fn.name)
             << "(" << render_params(fn.params, iface.dotted_name, false, &ctx) << ")"
@@ -5032,11 +5032,10 @@ std::string emit_header(const ResolvedInterface& iface, const ModuleOutline& out
         return std::any_of(fn.params.begin(), fn.params.end(), [](const ResolvedParam& p) { return p.has_default; });
     };
     for (const auto& [name, fn] : iface.functions) {
-        (void)name;
         if (!fn.type_params.empty() || !fn.overloads.empty()) continue;
         std::string kw_struct_type = has_keyword_only_params(fn.params)
                                           ? kwonly_struct_usage_name(fn.name, fn.type_params, fn.params) : "";
-        out << (function_defined_in_header(fn) ? std::string("inline ") : ctx.export_api)
+        if (functions_declared_early.count(name) == 0) out << (function_defined_in_header(fn) ? std::string("inline ") : ctx.export_api)
             << render_return_type(fn, iface.dotted_name, &ctx) << " " << cpp_safe_identifier(fn.name)
             << "(" << render_params(fn.params, iface.dotted_name, false, &ctx, kw_struct_type) << ")"
             << (emits_noexcept(fn) ? " noexcept" : "") << ";\n";

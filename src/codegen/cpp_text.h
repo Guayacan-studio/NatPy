@@ -23,7 +23,8 @@ std::string strip_capture_default(std::string text);
 bool retarget_this(std::string& text, const std::string& handle);
 
 // `text`, a whole generated file, with `NatPy::m::` written `m::` for each `m` of `names` where it stands inside
-// `namespace NatPy`, which finds the same namespace there. Preprocessor lines, literals and comments keep theirs.
+// `namespace NatPy`, which finds the same namespace there. Preprocessor lines, literals and comments keep theirs. Several blank
+// lines in a row become one.
 std::string shorten_module_names(const std::string& text, const std::set<std::string>& names);
 
 // Whether `text` only names an object through variables and members (`x`, `this->a.b`, `__held.value()`,

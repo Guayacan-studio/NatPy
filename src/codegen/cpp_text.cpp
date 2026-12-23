@@ -54,6 +54,10 @@ std::string shorten_module_names(const std::string& text, const std::set<std::st
     for (size_t from = 0; from < text.size();) {
         const size_t end = std::min(text.find('\n', from), text.size());
         const std::string_view line(text.data() + from, end - from);
+        if (line.empty() && out.ends_with("\n\n")) {  // one blank line separates as well as several
+            from = end + 1;
+            continue;
+        }
         if (line == kOpen) inside = true;
         if (line.starts_with(kClose)) inside = false;
         directive = line.starts_with("#") || directive;
