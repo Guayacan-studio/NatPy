@@ -7,6 +7,7 @@
 
 #include "b.h"
 #include "natpy_rt/detail/foreign.h"
+#include "natpy_rt/os_error.h"
 
 namespace {
 
@@ -15,6 +16,12 @@ int failures = 0;
 void check(bool ok, const char* what) {
     std::printf("%s: %s\n", ok ? "PASS" : "FAIL", what);
     if (!ok) ++failures;
+}
+
+// Whether `t` is an OSError whose errno names the subclass `cls`, which the owner then builds.
+bool names_os_error(const probe::Translated& t, const std::string& cls) {
+    return t.cls == static_cast<int>(NatPy::rt::detail::NatpyForeignClass::OSError) &&
+           NatPy::rt::natpy_os_error_class_name(t.error_number) == cls;
 }
 
 // What `fn` raised, through the carrier or translated by the runtime owner (exceptions.md §2, §7).
@@ -86,14 +93,14 @@ int main() {
     {
         Exception* e = raised(a::throw_filesystem_error);
         const auto* t = e != nullptr && e->type_id() == Translated::id ? static_cast<Translated*>(e) : nullptr;
-        check(t != nullptr && t->cls == static_cast<int>(NatpyForeignClass::FileNotFoundError) &&
+        check(t != nullptr && names_os_error(*t, "FileNotFoundError") &&
                   t->error_number == ENOENT && t->filename == "/nonexistent-natpy-probe/f",
               "std::filesystem::filesystem_error the library threw is a FileNotFoundError with errno and filename");
     }
     {
         Exception* e = raised([] { a::throw_system_error(static_cast<int>(std::errc::permission_denied)); });
         const auto* t = e != nullptr && e->type_id() == Translated::id ? static_cast<Translated*>(e) : nullptr;
-        check(t != nullptr && t->cls == static_cast<int>(NatpyForeignClass::PermissionError) &&
+        check(t != nullptr && names_os_error(*t, "PermissionError") &&
                   t->error_number == EACCES && t->filename.empty(),
               "std::system_error naming EACCES is a PermissionError with errno");
     }
