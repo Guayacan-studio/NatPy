@@ -781,8 +781,9 @@ def main() -> int:
         return best
 
     pick_on = cpp_fn(cpp_on, "pick")
-    want(pick_on.count("std::move(") == 3,
-         f"pick (opt on): expected 3 std::move (c=a, c=b, return c); got {pick_on.count('std::move(')}")
+    # `return c` moves a local without being told to.
+    want(pick_on.count("std::move(") == 2 and "return c;" in pick_on,
+         f"pick (opt on): expected 2 std::move (c=a, c=b) and a plain `return c`; got {pick_on}")
     want("std::move" not in cpp_fn(cpp_off, "pick"),
          "pick (opt off): -fno-refcount-opt must emit no std::move")
     # alias_escape: `c = a` (AssignRHS) and `[c]` (ContainerElement, Node has
@@ -793,8 +794,9 @@ def main() -> int:
     tr_on = cpp_fn(cpp_on, "trying")
     want(tr_on.count("std::move(x)") == 1,
          f"trying (opt on): exactly one std::move(x) (`z = x` in finally); got {tr_on.count('std::move(x)')}")
-    # Sink.give_back returns its param -> moved; read_only only reads .val -> not.
-    want("std::move" in cpp_fn(cpp_on, "give_back"), "give_back (opt on): `return n` should move")
+    # Sink.give_back returns its by-value param, which moves by itself; read_only only reads .val.
+    gb_on = cpp_fn(cpp_on, "give_back")
+    want("return n;" in gb_on and "Ref<Node> n)" in gb_on, f"give_back (opt on): a plain `return n` of an owning param; got {gb_on}")
     want("std::move" not in cpp_fn(cpp_on, "read_only"), "read_only (opt on): must not move (only reads .val)")
     # A name declared `global` is a module variable that outlives the frame: no move from it at its last use.
     for fn, name in (("global_return", "shared_node"), ("global_assign", "shared_text")):
@@ -987,7 +989,7 @@ def main() -> int:
          "if (last__natpy_borrow != nullptr) last = NatPy::rt::natpy_borrow_to_owned(last__natpy_borrow);" in kl,
          "loop_keep_last: 'last' should be a raw shadow re-owned once after the loop")
     lm = fn_body(cpp_on, "loop_mutating")
-    want("__lb[" not in lm and "__li < __list_src->len()" in lm and "getitem(" in lm,
+    want("__lb[" not in lm and "__li < items->len()" in lm and "getitem(" in lm,
          "loop_mutating: a mutating body must keep the live length and getitem")
     lp = fn_body(cpp_on, "loop_reads_prev")
     want("operator->();" not in lp and "prev = std::move(n);" in lp,

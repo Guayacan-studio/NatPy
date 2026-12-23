@@ -98,7 +98,7 @@ def main() -> int:
         body = fn(cpp_on, name)
         want(line in body and "getitem(" not in body, f"{name}: expected `{line}`", body)
     fd = fn(cpp_on, "float_dot")
-    want(" = __lb_xs[i];" in fd and
+    want("(__lb_xs[i] * " in fd and
          "__lb_ys[NatPy::rt::natpy_normalize_and_check_index(i, __ln_ys, \"list index out of range\")]" in fd,
          "float_dot: xs[i] (bounded by len(xs)) unchecked, ys[i] checked against ys's hoisted length", fd)
 
