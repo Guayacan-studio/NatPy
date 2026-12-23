@@ -2371,7 +2371,7 @@ struct FrozenRegions {
                 }
             }
             for (TypedNode& s : fbody.children) mark_frozen_accesses(s, l, length);
-            if (length.has_value() && *length > 0 && lt->id.args.size() == 1 &&
+            if (length.has_value() && *length > 0 && lt->id.args.size() == 1 && !lt->id.args[0].nullable &&
                 is_builtin_named(lt->id.args[0], {"int", "float", "bool"})) {
                 bool only_subscripts = true;
                 for (const TypedNode& s : fbody.children) {

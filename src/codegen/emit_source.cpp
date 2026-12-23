@@ -12667,9 +12667,10 @@ private:
                 // An `Iterator[T]` parameter (or `Iterator[T] | None`) takes the wrapper as
                 // `Ref<_Iterator<T>>` -- `_Iterator` derives from `_Iterable`, never the reverse, so the
                 // `Ref<_Iterable<T>>` every other slot gets has no conversion down to it.
-                const bool into_iterator = params != nullptr && i < params->size() &&
-                                           (*params)[i].type.id.module == "builtins" &&
-                                           (*params)[i].type.id.name == "_Iterator";
+                const auto is_iterator = [](const TypeId& t) { return t.module == "builtins" && t.name == "_Iterator"; };
+                const std::optional<ResolvedType>& slot = arg_node.annotations.slot;
+                const bool into_iterator = (params != nullptr && i < params->size() && is_iterator((*params)[i].type.id)) ||
+                                           (slot.has_value() && is_iterator(slot->id));
                 arg_text = generator_as(into_iterator ? "_Iterator" : "_Iterable", arg_text);
             }
             // Upcast derived-to-base when param is a base class/interface
