@@ -202,6 +202,9 @@ std::string cpp_safe_identifier(const std::string& name) {
         "__FUNCSIG__", "__FUNCDNAME__", "__LINE__", "__FILE__", "__DATE__", "__TIME__", "__COUNTER__",
         "__cplusplus", "__STDC__", "__VA_ARGS__", "__VA_OPT__", "__has_include", "__has_cpp_attribute",
         "__has_attribute", "__has_builtin", "__has_feature",
+        // Locals that emitted loops and comprehensions declare around the program's own expressions
+        "__result", "__list_src", "__gen_src", "__iter_src", "__it", "__i", "__li", "__lb", "__ln", "__e",
+        "__rstart", "__rstop", "__rend", "__rstep",
     };
     // The C type names emitted code spells unqualified: a variable or a field of that name would hide the type from
     // the rest of its scope (`int64_t int64_t = ...; int64_t x = ...;`).

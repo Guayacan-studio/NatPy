@@ -267,6 +267,43 @@ inline double natpy_round_ndigits(double x, int64_t ndigits) {
     return y == 0.0 ? std::copysign(0.0, x) : y;
 }
 
+// `a + b`, `a - b`, `a * b` and `-a` on Python ints: modulo 2**64 like a native integer, never undefined
+// (primitives.md §4.1). Forced inline, so that an unoptimized build pays no call.
+NATPY_RT_FORCE_INLINE constexpr int64_t natpy_iadd(int64_t a, int64_t b) {
+    return static_cast<int64_t>(static_cast<uint64_t>(a) + static_cast<uint64_t>(b));
+}
+NATPY_RT_FORCE_INLINE constexpr int64_t natpy_isub(int64_t a, int64_t b) {
+    return static_cast<int64_t>(static_cast<uint64_t>(a) - static_cast<uint64_t>(b));
+}
+NATPY_RT_FORCE_INLINE constexpr int64_t natpy_imul(int64_t a, int64_t b) {
+    return static_cast<int64_t>(static_cast<uint64_t>(a) * static_cast<uint64_t>(b));
+}
+NATPY_RT_FORCE_INLINE constexpr int64_t natpy_ineg(int64_t a) {
+    return static_cast<int64_t>(0 - static_cast<uint64_t>(a));
+}
+
+// `max(a, b)` / `min(a, b)`: the first of two equal ones, as Python keeps it.
+template <typename T>
+constexpr T natpy_max(T a, T b) {
+    return a < b ? b : a;
+}
+template <typename T>
+constexpr T natpy_min(T a, T b) {
+    return b < a ? b : a;
+}
+
+// `x in (a, b, ...)` over literals of `x`'s own type.
+template <typename T, typename... Literals>
+constexpr bool natpy_is_one_of(const T& x, const Literals&... literals) {
+    return (static_cast<bool>(x == literals) || ...);
+}
+
+// `len(x)` of a builtin container or a `str`.
+template <typename Handle>
+NATPY_RT_FORCE_INLINE int64_t natpy_len(const Handle& x) {
+    return static_cast<int64_t>(x->len());
+}
+
 // Raises the stdlib-layer `builtins.ZeroDivisionError`, which this header can't name: `builtins` defines it
 // (emit_runtime_owner.cpp).
 [[noreturn]] NATPY_RT_API void natpy_throw_zero_division();
