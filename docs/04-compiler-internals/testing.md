@@ -916,6 +916,8 @@ What would make two runs differ is kept out:
 - the fuzzer runs but is not measured: its seed is the time, and a fixed seed would still give other mutants whenever a
   fixture is added;
 - the harness starts without the build states and the compile cache of earlier runs, which skip work of natpy;
+- a condition that only two builds racing on the compile cache would reach has a test of its own
+  (`check_compile_cache` in `test_incremental_e2e.py`); give the next one that comes and goes the same;
 - the counters are atomic, because the count of one side of a condition is a difference of two counters.
 
 A baseline belongs to one platform, which it names: the sources have code for each, and the scripts skip what a
