@@ -67,13 +67,14 @@ detail in the type-system and runtime-library sections:
    operator overloads and (where polymorphism is required) a single vtable
    lookup (~1–2 ns). There is no per-call dictionary lookup. See
    [operators-dunders.md](../03-semantics/operators-dunders.md).
-4. **Deterministic deallocation, under `--no-gc`.** Object lifetimes are tied
-   to C++ scopes; destructors run on scope exit with no garbage-collection
-   pause. The default SGCL-backed backend instead destroys unreachable
-   objects on a background collector thread at a non-deterministic time —
-   the trade-off for collecting reference cycles; code that needs precise
-   destructor timing should compile with `--no-gc`. See
-   [memory-model.md](../01-type-system/memory-model.md).
+4. **Lifetimes end at the last use.** An object may be destroyed as soon as the
+   program can no longer use it, whatever its destructor does, so the compiler
+   moves and borrows handles instead of counting them. Code that needs a
+   resource alive until, or released at, a precise point says so with `with`.
+   `--no-gc` frees an object when its last handle goes, with no
+   garbage-collection pause; the default SGCL backend does it on a background
+   collector thread, the trade-off for collecting reference cycles. See
+   [memory-model.md §4](../01-type-system/memory-model.md).
 
 ## Target audience of this documentation
 

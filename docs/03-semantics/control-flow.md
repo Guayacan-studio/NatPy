@@ -1027,7 +1027,7 @@ to have run are a *prelude*, and an expression can hand its own to the expressio
 which nothing is evaluated that shows. The statement writes the prelude it is left with before itself. An expression that
 is not a leading operand -- evaluated only sometimes, or after something that shows -- keeps its prelude in an immediately
 invoked lambda around itself. So does the value of a declaration, an `if` or a `for` whose prelude holds an object other
-than a number or a string: in the enclosing block it would live longer than Python lets it, and its `__del__` would show;
+than a number or a string: in the enclosing block it would hold memory longer than its use needs;
 any other statement gets a block of its own instead.
 
 Each operand is classified as *inert* (a literal, a lambda, `self`, a local
@@ -1062,8 +1062,8 @@ always runs, in a local).
 Augmented assignment reads the current `x[k]`/`x.a` before evaluating the
 right-hand side when that has effects.
 
-Known deviations (memory-safe, but the value or the timing differs from
-CPython):
+Known deviations (memory-safe, but the value differs from CPython, or a release comes at another moment, which
+[memory-model.md §4](../01-type-system/memory-model.md) leaves open):
 
 - *Release timing.* The old object lives until the end of the
   full-expression, not just as long as something evaluated from it (CPython

@@ -68,7 +68,7 @@ struct Config {
   bool flto = false;                  // -flto (clang: -flto=thin, gcc: -flto)
   std::string lto_cache;              // --lto-cache (empty = "<cache-dir>/lto" resolved by driver)
   bool no_lto_cache = false;          // --no-lto-cache (never pass the host-spelled LTO-cache link flag)
-  bool no_gc = false;                 // --no-gc (deterministic intrusive refcounting)
+  bool no_gc = false;                 // --no-gc (intrusive refcounting)
   bool no_stdlib = false;             // --no-stdlib (omit the implicit stdlib source root)
   bool rebuild_pch = false;           // --rebuild-pch (force PCH regeneration)
   bool no_pch = false;                // --no-pch (skip PCH entirely; needed for ccache+MSVC, which can't cache /Yc-/Yu objects)

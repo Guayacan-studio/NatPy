@@ -35,14 +35,21 @@ to.
 
 ## Soundness bar
 
-Every transform must be sound under `--no-gc`, where destruction is
-synchronous and observable: `__del__` runs (through `natpy_finalize()`, before
-the destructors) when the refcount hits zero; `with`-blocks and `threading.Lock` depend on
-that timing. Moving a release earlier, or aliasing instead of retaining, is
-only allowed when it cannot change *when* an observably-destructible object
-is torn down. The `gc` backend's destruction is already non-deterministic,
-so anything sound under `--no-gc` is trivially sound under `gc`; judging
-everything at the strict bar is what lets one emission path serve both.
+**When an object dies is not part of the bar.** An object may be destroyed at any moment after its last use, whatever
+its destructor does ([memory-model.md §4](../01-type-system/memory-model.md), "Object lifetime"). A transform may
+therefore make a release earlier or later, or drop it, without asking whether the type has a `__del__`, is a lock or a
+file, or has hand-written C++. What it must keep:
+
+- **No use after free.** Nothing the program can still reach is destroyed, and no raw pointer the lowering keeps (a
+  cursor, a borrowed parameter, a hoisted storage) outlives what it points into.
+- **A release may run user code.** Under `--no-gc` it runs `__del__` on the spot, and that code may store to a field,
+  rebind a module variable or clear a list. A transform that relies on nothing changing such state over a region must
+  know that no release inside the region can change it (`release_safe`, Phase 3c; [store-effects.md](store-effects.md)).
+  That is a question about memory, not about timing, and it stays.
+- **`with` holds its resource.** The context manager stays owned until `__exit__` has returned.
+
+`--no-gc` is the strict case, since it destroys synchronously; what is sound there is sound under `gc`, which is what
+lets one emission path serve both.
 
 There is no GIL ([concurrency.md](../03-semantics/concurrency.md)): the
 atomic counter is what makes an object safe to share across threads. A
@@ -158,20 +165,10 @@ A read moves only when it is its statement's one read of the name: `f(p.name, p)
 a reference after C++ has built the later argument. The value stored by `obj.f = x` is a sink too, and `__emit_cpp__` glue
 counts as a read of every name its text mentions.
 
-The `__del__`-ordering gate (`src/analysis/type_facts.cpp`'s
-`has_observable_dtor`, judged at the `--no-gc` bar): NatPy locals are
-function-scoped, so an `AssignRHS` is always a same-frame handle rename and a
-`ReturnValue` hands ownership to the caller — both sound for any destructor.
-A `CallArg` / `ContainerElement` can drop an object before the frame exits,
-so an *observable* destructor (a `__del__`, a lock / file, a hand-written C++
-body — transitively through bases and reference fields) forces the copy to
-stay. A reference **parameter** in a `CallArg` position is left un-moved for
-Phase 4 to borrow instead (a better lowering); a local there still moves.
-
-One `CallArg` passes the gate whatever the items' destructors do: the list `xs` of `return tuple(xs)`
-(`is_returned_tuple_source`). The tuple keeps every item and leaves the frame with them, so no item dies early, and the
-tuple can take the list's storage ([tuple.md](../02-runtime-library/tuple.md) §6). With `t = tuple(xs)`, `t` may be
-dropped before the frame ends, while CPython's `xs` still holds the items: there the gate stands.
+The type of the value does not matter: a `CallArg` or a `ContainerElement` may drop the object before the frame exits,
+and an object with a `__del__` moves like any other (Soundness bar). So the list of any `tuple(xs)` that is the last
+use of `xs` gives the tuple its storage ([tuple.md](../02-runtime-library/tuple.md) §6). A reference **parameter** in a
+`CallArg` position is left un-moved for Phase 4 to borrow instead (a better lowering); a local there still moves.
 
 ### Phase 3 — cursor inference
 
@@ -235,8 +232,8 @@ A frozen loop's target that is no cursor but is bound nowhere else is a `const a
 handle or a tuple of handles and numbers: copying it is left to the uses that keep it. A `@value_type` element is
 copied, since the body may store to the copy's fields.
 
-**Releases are judged strictly**, as in Phase 3c: by `release_safe` of the value a store *drops*, never by
-`has_observable_dtor` of a static type. Under `--no-gc` the drop runs the old value's `__del__` on the spot, and
+**Releases are judged strictly**, as in Phase 3c: by `release_safe` of the value a store *drops*, never by the
+static type's own members. Under `--no-gc` the drop runs the old value's `__del__` on the spot, and
 that value's dynamic class may be any subclass of the declared one, declared in a module this compilation never
 sees: a `__del__` that empties the iterated list (a module-level list, say) would leave `__lb` and the cursor
 pointing into freed storage. So a field store (`h.slot = spare`) needs the field's declared type, and a store to a
@@ -263,8 +260,7 @@ the loop's block (so the source list is alive):
 — one retain instead of one per iteration. The conversion covers the normal
 exit and `break` (both leave through the same point); an exception exit
 needs none, since `X` dies with the frame. Dropping `X`'s previous value is
-delayed to that conversion, so `X`'s type must have no observable
-destructor; a loop with an `else:` clause is excluded.
+delayed to that conversion, whatever `X`'s type; a loop with an `else:` clause is excluded.
 
 **Loop-carried liveness.** A read is a true last use unless another read of
 the *same dynamic value* can follow it: a later read reached only by passing
@@ -297,7 +293,7 @@ recognized by the call's resolved callee, `math::<name>`). A `cython.*` numeric 
 Python `float` (`is_native_numeric_id`): a module that writes `from cython import double as float` -- every `float`
 a native `double`, `/` plain IEEE division (primitives.md §1) -- keeps its frozen loops, regions and borrows.
 
-*Strict mode* judges every release by `release_safe` instead of `has_observable_dtor`: a store may release its
+*Strict mode* judges every release by `release_safe`: a store may release its
 old value only when that value's type is a builtin scalar, a builtin container of such values, or a class
 nothing can subclass (`@final`, `@value_type`) with no `__del__`, no hand-written C++ and only such fields. The
 type that counts is the *old* value's — a field's declared type, not the stored value's. A subclass declared in
@@ -607,12 +603,12 @@ temporary array per row that a buffer kept between frames would replace.
 - `tests/cases/refcount_nullable_deref.py` (Phase 5): deferred loop targets, narrowed locals and parameters,
   nested calls on one local, a method that clears its owner's field while called through a local alias, a
   module global the callee rebinds, a walrus rebinding the receiver, loops that rebind the local, early
-  return / exception while the local is borrowed, and exact `__del__` counts. `test_refcount_analysis_e2e.py`
+  return / exception while the local is borrowed, and how many times each `__del__` runs. `test_refcount_analysis_e2e.py`
   asserts `natpy_deref` in those shapes and its absence for fields, module variables, walrus-rebound locals,
   generators and `-fno-refcount-opt`; `runtime_tests.cpp` checks `natpy_deref()` returns the pointee and throws
   `unwrap()`'s exception. It also pins the text of an ordinary receiver call (`c->merge(b)`, no copy, no walrus
   helper) and of `c.merge(c := b)` (`natpy_walrus_rebind`); `tests/cases/walrus_receiver_lifetime.py` checks
-  the walrus shapes' `__del__` order on both backends.
+  that no walrus shape uses a freed receiver, on both backends.
 - `tests/cases/refcount_frozen_regions.py` (Phase 3c): n-body pair loops, `range(len(L))`, float lists, checked
   reads that raise CPython's `IndexError` (an unprovable bound, a negative or rebound index, a length read before
   a `pop`), and every negative shape (a method call, a subscript store, escapes, a rebound list, a read after the
@@ -653,9 +649,11 @@ temporary array per row that a buffer kept between frames would replace.
 - `tests/cases/comprehension_live_sources.py` and `tests/cases/loops_filling_containers.py` (Phases 3b and 3h):
   clauses and bodies that change what they iterate, through a field, an alias, a dunder or a walrus, next to the
   shapes read in place.
-- Behavior fixtures (`tests/cases/`, dual-backend + CPython oracle): a
-  `__del__`-ordering fixture under `--no-gc` is the primary soundness
-  tripwire; plus aliasing, thread-escape, loops with `break`/`continue`,
+- Behavior fixtures (`tests/cases/`, dual-backend + CPython oracle): objects
+  with a `__del__` moved and borrowed under `--no-gc`, where each one must run
+  exactly once and never before the object's last use, are the primary
+  soundness tripwire (a fixture must not assert *when* after that use it runs);
+  plus aliasing, thread-escape, loops with `break`/`continue`,
   exceptions crossing a would-be move, generators, and
   `refcount_elision_closures.py` (a value captured into a
   `threading.Thread` target stays owning).

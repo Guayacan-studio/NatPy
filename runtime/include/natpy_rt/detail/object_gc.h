@@ -40,7 +40,7 @@ struct NatpyPercentArg;
 // One consequence worth flagging here (documented in full in memory-model.md
 // section on `--no-gc`): destructors under this backend run on SGCL's
 // background collector thread at a non-deterministic time, not synchronously
-// at scope exit the way the refcounted backend guarantees.
+// with the release of the last handle.
 
 class object; // Forward declaration -- natpy_downcast_ref/natpy_downcast_nullable_ref below name
               // `object*` (the __natpy_view_target__() unwrap target) ahead of the full

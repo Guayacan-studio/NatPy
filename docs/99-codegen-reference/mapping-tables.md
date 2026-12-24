@@ -327,7 +327,7 @@ A `cython.int64_t` annotation is a type, not a name, and is not affected.
 | `natpy_is_none(x)` / `natpy_unwrap(x)` | Storage-agnostic `x is None` test and narrowing unwrap for a type-parameter-typed value; both have a non-nullable overload, so a body compiles for every substitution. |
 | `Ref<T>::operator=(Ref&&)` | Move-assignment (`--no-gc`): release old, steal, null the source — zero traffic. `NullableRef<T>` and the GC backend already had it. |
 | `natpy_borrow_to_owned<T>(T*)` / `natpy_borrow_to_nullable<T>(T*)` | Reconstruct an owning `Ref<T>` / `NullableRef<T>` from a borrowed raw pointer at a `T*` → owning-slot boundary (S5.5, [refcount-elision.md](../04-compiler-internals/refcount-elision.md)). |
-| `std::move(handle)` at a true last use | The S5.5 pass steals instead of retaining where a value's live range ends into an ownership sink and moving cannot change observable destruction. |
+| `std::move(handle)` at a true last use | The S5.5 pass steals instead of retaining where a value's live range ends into an ownership sink, whatever its destructor does ([memory-model.md §4](../01-type-system/memory-model.md)). |
 | `T* c = p.get();` | A cursor: a local that only borrows a parameter through `->` — no handle, no retain, no release (S5.5 Phase 3). |
 | `x.natpy_deref()->m()` | A frame-bound `NullableRef<T>` local (deferred loop target, narrowed `T \| None` local/parameter) read only through `->` or as a borrowed `T*` argument: a null check and a raw pointer — no `unwrap()` retain/release pair (S5.5 Phase 5, [refcount-elision.md](../04-compiler-internals/refcount-elision.md)). Fields and module variables keep `x.unwrap()->m()`. |
 | `virtual public object` | On interfaces, so multi-interface classes keep one shared counter. |

@@ -1,4 +1,4 @@
-# Memory Model — SGCL by default, deterministic refcounting via `--no-gc`
+# Memory Model — SGCL by default, refcounting via `--no-gc`
 
 > The memory-management foundation every NatPy reference type is built on:
 > `object`, the `Ref<T>` handle, and `natpy_make_ref`. By default these are backed
@@ -49,10 +49,11 @@ it is the default rather than an opt-in: it is strictly more capable at
 comparable or lower per-assignment cost. The trade-off, and the reason to
 use `--no-gc`, is **destructor timing**: SGCL's collector runs on a
 background thread and destroys unreachable objects at a non-deterministic
-time, never synchronously at scope exit. Code that needs deterministic
-cleanup (a file handle, a lock, anything a Python `with`-block would close
-at a precise point) should be compiled with `--no-gc`, which restores
-scope-exit-synchronous destruction at the cost of leaking local cycles again.
+time, never synchronously with the release of the last reference. `--no-gc` destroys
+an object, on the releasing thread, as soon as its count reaches zero, at the
+cost of leaking local cycles again. Neither backend promises *when* that is:
+a resource that must live until, or be released at, a precise point belongs in
+a `with` block (§4, "Object lifetime").
 
 Both backends were validated against the same hand-written runtime unit
 tests (`runtime/tests/runtime_tests.cpp`, built as two CTest targets) and the
@@ -317,17 +318,30 @@ int main() {
 
 What happens when `main()` returns differs by backend:
 
-- **`--no-gc`:** deterministic. `my_dog` and `generic_animal` point to the
-  same allocation; the refcount is exactly 2. Both destruct at scope exit in
-  reverse declaration order, the count hits 0, and the allocation is freed
-  synchronously — no garbage-collection pause, ever.
+- **`--no-gc`:** the allocation is freed synchronously when the last handle to
+  it goes away — no garbage-collection pause, ever. Here that is at the latest
+  at scope exit; the compiler may move or drop a handle earlier (below).
 - **Default (SGCL):** the `Dog` becomes unreachable once both `Ref` handles
   go out of scope, but its destructor runs on SGCL's background collector
   thread at a non-deterministic later time, not synchronously at the closing
-  brace. A program relying on `Dog`'s destructor firing at a precise point
-  (e.g. releasing a file handle a Python `with`-block would close) needs
-  `--no-gc`, or must not rely on destructor timing at all (prefer an
-  explicit `close()`-style method).
+  brace.
+
+**Object lifetime.** This is the contract on both backends, and the optimizer relies on it:
+
+- An object is alive for as long as the program can still use it: until the last read of any name, field, element or
+  capture that reaches it. No optimization frees an object the program goes on to use.
+- After that last use the object may be destroyed at any moment: at once, at the end of the statement, when the
+  function returns, or later. A local that is never read again keeps nothing alive. The moment, and the order in
+  which several objects die, may differ from CPython's, between the two backends, with `-fno-refcount-opt`, and from
+  one version of NatPy to the next. Having a `__del__`, being a lock or a file, or having hand-written C++ changes
+  none of this.
+- **A resource whose lifetime matters is held with `with`**, and its class implements `__enter__` and `__exit__`. The
+  statement owns the context manager from before `__enter__` until `__exit__` has returned, whatever the body does with
+  the name it binds, and `__exit__` runs at the end of the block on every path out of it (dunder-methods.md §9).
+  `try`/`finally` with an explicit `close()` serves as well: the `finally` is a use.
+
+A `__del__` is thus a last-resort cleanup, as Python's own language reference has it, which does not say when, or
+whether, it runs. A program must not use one to mark a point in its execution.
 
 `__del__` is an ordinary virtual method; the topmost class of a `__del__`
 hierarchy adds a once-only `natpy_finalize()` that runs the most-derived
