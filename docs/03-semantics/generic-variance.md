@@ -126,7 +126,7 @@ For each type parameter `T` of a class `C`, every occurrence of `T` across
 | A method's parameter type (`def f(self, x: T)`) | Contravariant (an "input") |
 | An ordinary instance field's declared type (`x: T`) | Invariant -- a field is both readable and assignable through the class's own static type |
 | A base clause's own argument (`class Sub[T](Base[T]):`) | Covariant root, then multiplied by `Base`'s own already-inferred slot variance exactly like any other nested occurrence below -- this is what lets an inherited member's own use of `T` (a `Base.put(x: T)` that `Sub` never re-mentions at all) still force `Sub`'s own `T` to the correct variance |
-| `__init__`/`__new__`'s own parameters | Not counted at all -- see §5 |
+| `__init__`/`__new__`'s own parameters | Not counted at all: a constructor is never reached through a widened view |
 
 A union member can never be a type parameter (unions.md: rejected at the
 point a union parameter would expand into overloads) -- a class's own type
