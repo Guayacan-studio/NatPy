@@ -4016,6 +4016,14 @@ private:
         mark_display_elements_into(node.children.begin() + n, node.children.end(), *value);
     }
 
+    // The class `mod.Class` names, through this module's `import mod`.
+    std::optional<TypeId> class_type_id_of(const AstNode& attribute) {
+        DiagnosticSink scratch;
+        const std::optional<ResolvedType> type = resolver_.resolve(&attribute, scratch);
+        if (!type.has_value() || find_class_interface(type->id) == nullptr) return std::nullopt;
+        return type->id;
+    }
+
     std::optional<TypeId> class_type_id_by_name(const std::string& name) {
         if (resolver_.find_own_class(name) != nullptr) {
             return TypeId{outline_.dotted_name, name, {}};
@@ -6096,6 +6104,39 @@ private:
     // from. A tuple of targets is true if any is, false if all are. This is
     // what lets a statically dead branch go unchecked (check_if), which an
     // overload's body relies on (functions-and-calls.md §11).
+    // Holds each class an `isinstance` names to having a runtime type of its own: a generic one has it per instantiation,
+    // an erased IntEnum/StrEnum is the int/str it holds (value-vs-reference.md §7). check_bare_container_isinstance judges
+    // the builtin containers, which take their type arguments from the operand.
+    void check_isinstance_class(const AstNode& target) {
+        if (target.kind() == "Tuple") {
+            for (const AstValue& v : target.list("elts")) check_isinstance_class(v.as_node());
+            return;
+        }
+        if (target.kind() != "Name" && target.kind() != "Attribute") return;
+        const std::optional<TypeId> id = isinstance_class_target(target);
+        const ClassInterface* ci = id.has_value() ? find_class_interface(*id) : nullptr;
+        if (ci == nullptr) return;
+        const std::string name = target.kind() == "Name" ? get_id(target) : target.string_field("attr").value_or("");
+        if (is_erased_enum_kind(ci->enum_kind)) {
+            diagnostics_.emplace_back(
+                Severity::Error, Stage::Check,
+                "isinstance() against '" + name + "' is not available: an IntEnum/StrEnum erases to '" +
+                    (ci->enum_kind == EnumKind::IntEnum ? "int" : "str") +
+                    "' and carries no runtime type of its own -- compare against a member instead, e.g. 'x == " + name +
+                    ".<MEMBER>'",
+                target.span());
+        }
+        const bool container = id->module == "builtins" && (id->name == "list" || id->name == "dict" || id->name == "set" ||
+                                                            id->name == "frozenset");
+        if (!ci->type_params.empty() && !container) {
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "isinstance() against bare generic class '" + name +
+                                          "' is not meaningful in a monomorphized world -- specify a type argument, e.g. '" +
+                                          name + "[T]'",
+                                      target.span());
+        }
+    }
+
     // `isinstance(x, list)` (and `dict`/`set`/`frozenset`, bare or inside a class tuple) is lowered by
     // casting to the operand's own already-resolved container type, which is only possible when the operand
     // is that container (or a set/frozenset sibling): the C++ class is a template whose arguments a bare
@@ -6174,9 +6215,7 @@ private:
             }
             if (target.kind() == "Name") {
                 name = get_id(target);
-            } else if (target.kind() == "Attribute") {
-                name = target.string_field("attr").value_or("");
-            } else {
+            } else if (target.kind() != "Attribute") {
                 return std::nullopt;
             }
             if (name == "object") return true;
@@ -6225,7 +6264,7 @@ private:
                 }
                 return std::nullopt;
             }
-            std::optional<TypeId> tid = class_type_id_by_name(name);
+            std::optional<TypeId> tid = target.kind() == "Name" ? class_type_id_by_name(name) : class_type_id_of(target);
             if (!tid.has_value()) return std::nullopt;
             const ClassInterface* tci = find_class_interface(*tid);
             if (tci == nullptr || !tci->type_params.empty()) return std::nullopt;
@@ -9648,17 +9687,12 @@ private:
             if (!resolved.has_value()) return std::nullopt;
             return resolved->id;
         }
-        std::string cls_name;
-        if (cls_node.kind() == "Name") {
-            cls_name = get_id(cls_node);
-        } else if (cls_node.kind() == "Attribute") {
-            cls_name = cls_node.string_field("attr").value_or("");
-        } else {
-            return std::nullopt;
-        }
+        if (cls_node.kind() == "Attribute") return class_type_id_of(cls_node);
+        if (cls_node.kind() != "Name") return std::nullopt;
+        const std::string cls_name = get_id(cls_node);
         // int/float/bool have no ClassInterface of their own (unless a user class shadows the
         // name), so class_type_id_by_name below would never resolve them as a target otherwise.
-        if (cls_node.kind() == "Name" && resolver_.find_own_class(cls_name) == nullptr &&
+        if (resolver_.find_own_class(cls_name) == nullptr &&
             (cls_name == "int" || cls_name == "float" || cls_name == "bool")) {
             return TypeId{"", cls_name, {}};
         }
@@ -9666,10 +9700,30 @@ private:
         if (kBareContainerNames.count(cls_name) != 0) return std::nullopt;
         std::optional<TypeId> cls = class_type_id_by_name(cls_name);
         // The runtime's own exception classes have no ClassInterface either.
-        if (!cls.has_value() && cls_node.kind() == "Name" && !builtin_name_rebound_by_module(cls_name)) {
+        if (!cls.has_value() && !builtin_name_rebound_by_module(cls_name)) {
             return exception_type_id_by_name(cls_name);
         }
         return cls;
+    }
+
+    // TypedAnnotations::isinstance_targets of an isinstance() second argument.
+    std::vector<TypeId> isinstance_targets(const AstNode& target) {
+        std::vector<TypeId> ids;
+        if (target.kind() == "Tuple") {
+            for (const AstValue& v : target.list("elts")) {
+                for (TypeId& id : isinstance_targets(v.as_node())) ids.push_back(std::move(id));
+            }
+            return ids;
+        }
+        const size_t mark = diagnostics_.size();
+        std::optional<TypeId> id = isinstance_class_target(target);
+        diagnostics_.erase(diagnostics_.begin() + static_cast<std::ptrdiff_t>(mark), diagnostics_.end());
+        if (!id.has_value() && target.kind() == "Name") {
+            const std::string name = get_id(target);
+            id = name == "tuple" || name == "type" ? TypeId{"", name, {}} : class_type_id_by_name(name);
+        }
+        if (id.has_value()) ids.push_back(*id);
+        return ids;
     }
 
     // Whether `cur`'s own static type already licenses a sound, statically-checked variance
@@ -18905,21 +18959,6 @@ private:
                 // not walked into a typed child here (codegen re-derives the
                 // class name from raw AST -- see emit_source.cpp's emit_call
                 // isinstance branch).
-                //
-                // Any real *generic* class (one or more type parameters) is
-                // a monomorphized C++ class template, so a bare reference
-                // with no `[T]` (`isinstance(x, Box)`, or `isinstance(x,
-                // Sequence)` -- `Iterable`/`Iterator`/`Sequence`/
-                // `Mapping` are ordinary compiled generic classes, not
-                // special-cased-by-name interfaces, generics.md) is
-                // not meaningful in a monomorphized world -- there is no
-                // single concrete C++ type (no NTI id) `isinstance()` could
-                // test against. Diagnosed here rather than left to fail as
-                // malformed C++ at the codegen stage. General by class
-                // shape (`ci->type_params` non-empty), not by a hardcoded
-                // name list, so any user-declared generic class is covered
-                // the same way (`class_type_id_by_name` finds them all
-                // uniformly).
                 // A bare `Name` second argument is a literal class-name
                 // reference only when nothing in scope shadows it (a local/
                 // parameter/module variable of that name) -- mirroring
@@ -18934,45 +18973,9 @@ private:
                 const bool reads_value = pos_ast[1]->kind() != "Name" && reads_object(*pos_ast[1]);  // `r.kind`, `kinds["v"]`
                 node.children.push_back(type_expr(*pos_ast[0]));
                 const std::optional<ResolvedType> operand_type = node.children[0].type;
-                if (pos_ast[1]->kind() == "Name" && !name_is_shadowed) {
-                    std::string cls_id = get_id(*pos_ast[1]);
-                    // `list`/`dict`/`set`/`frozenset` keep a dedicated,
-                    // pre-existing bare-isinstance codegen path (emit_source
-                    // .cpp's `is_container_kw` handling), casting against
-                    // the *operand's* own already-resolved concrete type
-                    // rather than needing an explicit `[T]` on the
-                    // isinstance target -- excluded from this diagnostic
-                    // even though `list` now also resolves to a real,
-                    // generic `ClassInterface` (same identity, different
-                    // codegen treatment than an arbitrary user generic).
-                    static const std::set<std::string> kContainerKeywordNames = {
-                        "list", "dict", "set", "frozenset",
-                    };
-                    std::optional<TypeId> cls_tid = class_type_id_by_name(cls_id);
-                    const ClassInterface* cls_ci = cls_tid.has_value() ? find_class_interface(*cls_tid) : nullptr;
-                    if (cls_ci != nullptr && is_erased_enum_kind(cls_ci->enum_kind)) {
-                        // An erased IntEnum/StrEnum has no runtime type to
-                        // NTI-test against -- it IS an int/str
-                        // (value-vs-reference.md §7).
-                        std::string underlying = cls_ci->enum_kind == EnumKind::IntEnum ? "int" : "str";
-                        diagnostics_.emplace_back(
-                            Severity::Error, Stage::Check,
-                            "isinstance() against '" + cls_id + "' is not available: an IntEnum/StrEnum erases to '" +
-                                underlying + "' and carries no runtime type of its own -- compare against a member "
-                                "instead, e.g. 'x == " + cls_id + ".<MEMBER>'",
-                            pos_ast[1]->span());
-                    }
-                    if (cls_ci != nullptr && !cls_ci->type_params.empty() &&
-                               kContainerKeywordNames.count(cls_id) == 0) {
-                        diagnostics_.emplace_back(
-                            Severity::Error, Stage::Check,
-                            "isinstance() against bare generic class '" + cls_id +
-                                "' is not meaningful in a monomorphized world -- specify a type argument, e.g. '" +
-                                cls_id + "[T]'",
-                            pos_ast[1]->span());
-                    }
-                }
                 if (!name_is_shadowed && !reads_value) {
+                    check_isinstance_class(*pos_ast[1]);
+                    node.annotations.isinstance_targets = isinstance_targets(*pos_ast[1]);
                     note_protocol_isinstance(operand_type, *pos_ast[1]);
                     node.annotations.constant_bool =
                         static_isinstance_outcome(*pos_ast[0], operand_type, *pos_ast[1]);

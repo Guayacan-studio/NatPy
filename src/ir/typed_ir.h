@@ -787,6 +787,10 @@ struct TypedAnnotations {
     // spelled from a class name, which would be nonsense here since the
     // "name" isn't a type at all.
     bool isinstance_dynamic_target = false;
+    // The classes any other `isinstance(x, ...)` names, one per element of a tuple: `int`, `float`, `bool`, `tuple`,
+    // `type` and the runtime's exceptions with no module; a builtin container named bare has no arguments, and takes the
+    // operand's.
+    std::vector<natpy::sema::TypeId> isinstance_targets;
 
     // Set on an `Attribute` read node recognized as a decorator wrapper's
     // metadata read `func.__name__`/`.__qualname__`/`.__module__`/

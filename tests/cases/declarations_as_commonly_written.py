@@ -10,7 +10,7 @@ import collections
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import Enum, IntEnum
 from typing import Literal
 
 from test_registry import ITestRegistry
@@ -114,6 +114,48 @@ def test_names_of_an_inner_comprehension() -> None:
         assert g() == [0, 1, 2, 3]
 
 
+def statements(d: dict[str, int], xs: list[int]) -> int:
+    (1, 2)
+    [1, "a"]
+    {1: 2}
+    {3}
+    ...
+    d["a"]: int = 3
+    xs[+1]: int = 4
+    return d["a"] + xs[+1]
+
+
+def bools(a: bool, b: bool, o: object) -> list[bool]:
+    return [a & b, a | b, a ^ b, True is o, o is not False, False is not o]
+
+
+class Compass(IntEnum):
+    N = 1
+    S = 2
+
+
+def loops(names: list[str], start: int) -> str:
+    out = ""
+    for i, name in enumerate(names, start):
+        out += f"{i}{name}"
+    for i, name in enumerate(names, start + 1):
+        out += f"{i}{name}"
+    d = Direction.SOUTH
+    for d in Direction:
+        out += d.name[0]
+    for c in Compass:
+        out += str(c)
+    return out + d.name
+
+
+def test_statements_and_loops() -> None:
+    assert statements({}, [1, 2]) == 7
+    assert bools(True, False, True) == [False, True, True, True, True, True]
+    assert loops(["a", "b"], 2) == "2a3b3a4bNS12SOUTH"
+    pair = (1, 2)
+    assert type(pair).__name__ == "tuple"
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_enum_classmethods, test_enum_classmethods.__name__)
     registry.add_test_method(test_literal_annotations, test_literal_annotations.__name__)
@@ -121,3 +163,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_qualified_factories, test_qualified_factories.__name__)
     registry.add_test_method(test_update_with_a_display, test_update_with_a_display.__name__)
     registry.add_test_method(test_names_of_an_inner_comprehension, test_names_of_an_inner_comprehension.__name__)
+    registry.add_test_method(test_statements_and_loops, test_statements_and_loops.__name__)

@@ -168,6 +168,24 @@ def test_dunders_called_by_name() -> None:
     assert not lo > hi and hi > lo and not lo > lo and not (off and (lo.__lt__(hi) or lo.same(hi)))
 
 
+class Doubler:
+    def m(self, x: int) -> int:
+        return x * 2
+
+
+class SuperInClosures(Doubler):
+    def m(self, x: int) -> int:
+        return sum([super().m(y) for y in (x, 1)])
+
+
+def test_lambdas_and_nested_generators() -> None:
+    k: Callable[[int], int] = lambda x, /: x + 1
+    assert k(3) == 4 and SuperInClosures().m(4) == 10
+    a = [0, 1]
+    b = [0, 2]
+    assert any(x == y for x in a for y in b) and not all(x == y for x in a for y in b)
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_isinstance_number_keeps_the_value, test_isinstance_number_keeps_the_value.__name__)
     registry.add_test_method(test_int_or_float_operands, test_int_or_float_operands.__name__)
@@ -176,3 +194,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_callables, test_callables.__name__)
     registry.add_test_method(test_repr_of_what_contains_itself, test_repr_of_what_contains_itself.__name__)
     registry.add_test_method(test_dunders_called_by_name, test_dunders_called_by_name.__name__)
+    registry.add_test_method(test_lambdas_and_nested_generators, test_lambdas_and_nested_generators.__name__)

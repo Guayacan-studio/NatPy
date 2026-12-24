@@ -5,12 +5,29 @@
 #          bare reference is not meaningful in a monomorphized world, the
 #          same documented rule generics.md states for a user-defined
 #          generic class (`isinstance(x, Box)` bare).
-# expect-error: not meaningful in a monomorphized world
+# expect-error: isinstance() against bare generic class 'Sequence' is not meaningful in a monomorphized world
+# expect-error: isinstance() against bare generic class 'Box' is not meaningful in a monomorphized world
+# expect-error: isinstance() against 'Level' is not available
 from __future__ import annotations
 
+from enum import IntEnum
 from typing import Sequence
 
 nums: list[int] = [1, 2, 3]
+
+
+class Box[T]:
+    def __init__(self) -> None:
+        pass
+
+
+class Level(IntEnum):
+    LOW = 1
+
+
+def kinds(o: object) -> bool:
+    return isinstance(o, (int, Box)) or isinstance(o, (str, Level))
+
 
 def __main__() -> int:
     assert isinstance(nums, Sequence)

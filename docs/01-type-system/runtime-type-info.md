@@ -321,12 +321,16 @@ stdlib modules and `int`, `float` and `bool` are not looked at: only a class tha
 
 ## 6. Lowering
 
+S5 records the classes a test names (`TypedAnnotations::isinstance_targets`), so `mod.C` is `mod`'s class whatever `C` is
+in this module, and holds each to having a runtime type: a bare generic class and an `IntEnum`/`StrEnum` have none.
+
 | Python | C++ |
 |---|---|
 | `isinstance(x, C)`, `isinstance(x, Iterable[int])` | `NatPy::rt::natpy_isa<C>(x.get())` (`this` / `&(e)` for a receiver / caught name) |
 | `isinstance(o, float)` (and `bool`, a `@value_type`) | `natpy_isa<NatPy::rt::Boxed<double>>(...)` |
 | `isinstance(o, int)` | `natpy_is_int(...)`: a boxed `int` or `bool`, either of which then narrows to its `int64_t` |
 | `isinstance(o, (A, B))` | `(natpy_isa<A>(p) \|\| natpy_isa<B>(p))` |
+| `isinstance(o, tuple)` of an `object` or an abstract type (`Sequence[int]`) | `(p != nullptr && p->natpy_is_tuple())` |
 | `isinstance(x, t)` with `t: type[T]` | `NatPy::rt::natpy_isinstance_type(t.get(), p)`; for a value operand, `natpy_isinstance_type_value<V>(t.get())` |
 | `issubclass(a, b)` with `a`, `b` class values | `NatPy::rt::natpy_issubclass(a.get(), b.get())` (§5a); two bare class names fold to `true`/`false` |
 | a narrowed read of a handle | `natpy_downcast_ref<D>(x)` / `natpy_downcast_nullable_ref<D>(x)` |

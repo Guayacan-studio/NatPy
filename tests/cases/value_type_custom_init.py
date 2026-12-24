@@ -266,6 +266,38 @@ def test_generic() -> None:
     assert Sized[int](3, 4).n == 4 and Sized[int](3, "abc").n == 3
 
 
+# ---- __del__ is the struct's destructor; how many copies of a value it runs for is unspecified ----
+dropped: list[int] = []
+
+
+@value_type
+class Guard:
+    a: int
+
+    def __init__(self, a: int) -> None:
+        self.a = a
+
+    def __del__(self) -> None:
+        dropped.append(self.a)
+
+
+@value_type
+class GenericGuard[T]:
+    a: T
+    n: int
+
+    def __init__(self, a: T) -> None:
+        self.a = a
+        self.n = 1
+
+    def __del__(self) -> None:
+        dropped.append(self.n)
+
+
+def test_destructor() -> None:
+    assert Guard(3).a == 3 and GenericGuard[str]("x").n == 1
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_duration_all_defaults, test_duration_all_defaults.__name__)
     registry.add_test_method(test_duration_positional, test_duration_positional.__name__)
@@ -282,3 +314,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_keyword_only_parameters, test_keyword_only_parameters.__name__)
     registry.add_test_method(test_union_parameter, test_union_parameter.__name__)
     registry.add_test_method(test_generic, test_generic.__name__)
+    registry.add_test_method(test_destructor, test_destructor.__name__)

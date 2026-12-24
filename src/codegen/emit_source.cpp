@@ -10517,6 +10517,86 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return TypeId{"", "", {}};
     }
 
+    // The kind of enum a value of type `t` is known to be a member of.
+    EnumKind enum_kind_of(const ResolvedType& t) {
+        if (t.is_type_param) {
+            auto bound = ctx_.active_type_param_enum_bounds.find(t.id.name);
+            return bound != ctx_.active_type_param_enum_bounds.end() ? bound->second : EnumKind::None;
+        }
+        if (t.id.module.empty() && t.id.name == "IntEnum") return EnumKind::IntEnum;
+        if (t.id.module.empty() && t.id.name == "StrEnum") return EnumKind::StrEnum;
+        const ClassInterface* ci = find_class_interface(t.id, ctx_);
+        return ci != nullptr ? ci->enum_kind : EnumKind::None;
+    }
+
+    // Whether `operand`, of type `have` and with the raw pointer `ptr`, is an instance of `target`
+    // (TypedAnnotations::isinstance_targets): "true"/"false" where its static type decides, an NTI test
+    // (runtime-type-info.md §5) otherwise.
+    std::string isinstance_test(const TypeId& target, const ResolvedType& have, const std::string& operand,
+                                const std::string& ptr) {
+        auto answer = [](bool b) { return std::string(b ? "true" : "false"); };
+        auto isa = [&](const std::string& cls) { return "NatPy::rt::natpy_isa<" + cls + ">(" + ptr + ")"; };
+        const bool object = have.id.module.empty() && have.id.name == "object";
+        const bool is_int = target.module.empty() && target.name == "int";
+        const bool is_str = is_builtins_module(target.module) && target.name == "str";
+        const bool fixed = target.module.empty() && target.name == "tuple";
+        const bool homogeneous = target.module == "builtins" && target.name == "_VarTuple";
+        // An `object` holds a boxed fixed tuple or the `tuple[T, ...]` it was boxed as (tuple.md); a `Sequence[T]` may be one.
+        const ClassInterface* have_ci = find_class_interface(have.id, ctx_);
+        if (fixed && target.args.empty()) {
+            if ((have.id.module.empty() && have.id.name == "tuple") || (have.id.module == "builtins" && have.id.name == "_VarTuple")) {
+                return "true";
+            }
+            if (!object && (have_ci == nullptr || !have_ci->is_interface)) return "false";
+            return "(" + ptr + " != nullptr && " + ptr + "->natpy_is_tuple())";
+        }
+        if (fixed || (homogeneous && (object || have_ci == nullptr))) {
+            const std::string storage = cpp_storage_type(classify_nested_type_id(target, ctx_), own_.dotted_name, &ctx_);
+            return object ? "NatPy::rt::natpy_object_holds<" + storage + ">(" + operand + ")"
+                          : "std::is_same_v<std::remove_cvref_t<decltype(" + operand + ")>, " + storage + ">";
+        }
+        // An IntEnum/StrEnum member is an int/str, and no other enum's is (value-vs-reference.md §7).
+        if (const EnumKind kind = enum_kind_of(have); kind != EnumKind::None && (is_int || is_str)) {
+            return answer(kind == (is_int ? EnumKind::IntEnum : EnumKind::StrEnum));
+        }
+        // A value held as itself, and not boxed in an `object`, is exactly of its static type.
+        if (have.category == TypeCategory::Value && !have.is_type_param) {
+            return answer((target.module == have.id.module && target.name == have.id.name) ||
+                          (is_int && have.id.module.empty() && have.id.name == "bool"));
+        }
+        if (is_int || is_str) {
+            const std::string test = is_int ? "NatPy::rt::natpy_is_int(" + ptr + ")" : isa(render_class_name(target));
+            if (!object) return test;
+            // A boxed enum member's kind is on its class descriptor, which None has not.
+            const std::string marker = std::string("NatPy::rt::natpy_isa<NatPy::rt::") + (is_int ? "IntEnumType" : "StrEnumType") +
+                                       ">(" + operand + "->__class__().get())";
+            return "(" + test + " || (" + (have.nullable ? ptr + " != nullptr && " : "") + marker + "))";
+        }
+        if (target.module.empty()) {
+            if (target.name == "float") return isa("NatPy::rt::Boxed<double>");
+            if (target.name == "bool") return isa("NatPy::rt::Boxed<bool>");
+            return isa("NatPy::rt::" + target.name);  // the runtime's own classes: `type`, its exceptions
+        }
+        if (is_value_type_id(target)) {
+            // Only a boxed one reaches an `object`; a `range` is held there as its sequence view (builtins.md §3a).
+            const std::string boxed = isa("NatPy::rt::Boxed<" + render_class_name(target) + ">");
+            if (target.module != "builtins" || target.name != "range") return boxed;
+            return "(" + boxed + " || " + isa(render_class_name(TypeId{"builtins", "_RangeSequence", {}})) + ")";
+        }
+        ResolvedType cls{target};
+        // A bare `list`/`dict`/`set`/`frozenset` has the operand's type arguments (checker.cpp's
+        // check_bare_container_isinstance); an operand of another container is none.
+        const ClassInterface* ci = find_class_interface(target, ctx_);
+        if (target.args.empty() && ci != nullptr && !ci->type_params.empty()) {
+            const bool sets = target.name != "list" && target.name != "dict";
+            if (have.id.name != target.name && !(sets && (have.id.name == "set" || have.id.name == "frozenset" || have.id.name == "_BaseSet"))) {
+                return "false";
+            }
+            cls.id.args = have.id.args;
+        }
+        return isa(bare_reference_inner_type(cls, own_.dotted_name, &ctx_));
+    }
+
     // `class_id_for_name` only sees bare-name imports (`from json import
     // JSONDecodeError`) and same-module/builtins classes -- a *qualified*
     // reference (`io.RawIOBase`, an `Attribute` node whose base is a plain
@@ -12833,333 +12913,20 @@ private:
                            operand_raw_ptr_text + ")";
                 }
 
-                // Resolves a single class-reference AST node (a `Name` or
-                // `Attribute`, e.g. one element of an `isinstance(x, (A, B))`
-                // tuple) to a full boolean-check expression. Most shapes
-                // lower to an NTI test (`natpy_isa<T>`); `tuple` (tuple.md)
-                // is backed by a flat `std::tuple<...>` with no NTI identity,
-                // so it is decided from the operand's own resolved type, or
-                // for an `object` operand by `natpy_is_tuple()`/`natpy_object_holds`.
-                auto resolve_check = [&](const AstNode& cls_node,
-                                          bool skip_unmatched_container) -> std::optional<std::string> {
-                    if (cls_node.kind() == "Subscript") {
-                        // `isinstance(x, SomeGeneric[Args])`: an NTI test
-                        // against the concrete monomorphized instantiation.
-                        // `typing.Iterable[T]`/`Iterator[T]`/`Sequence[T]`/
-                        // `Mapping[K, V]` are real, ordinary compiled-Python
-                        // generic classes (natpy_stdlib/builtins.py),
-                        // resolved through the exact same `class_id_for_name`
-                        // path any other user-defined generic class
-                        // (`Box[T]`) already uses here, so this works
-                        // uniformly for any resolvable generic class.
-                        const AstNode* sub_base = cls_node.child("value");
-                        const AstNode* sub_slice = cls_node.child("slice");
-                        TypeId sub_cid;
-                        if (sub_base != nullptr && sub_base->kind() == "Name") {
-                            sub_cid = class_id_for_name(sub_base->string_field("id").value_or(""));
-                        } else if (sub_base != nullptr && sub_base->kind() == "Attribute") {
-                            // `isinstance(x, mod.Generic[Args])` (e.g.
-                            // `io.IOBase[bytes]`): same qualified-import
-                            // fallback the bare-Name/Attribute cases below
-                            // use, since `class_id_for_name` only sees
-                            // bare-name imports.
-                            sub_cid = class_id_for_qualified_attr(*sub_base);
-                        }
-                        // `isinstance(x, tuple[A, B])` / `tuple[A, ...]`: an `object` operand is tested at
-                        // runtime against the target's storage type (natpy_object_holds -- a boxed
-                        // fixed tuple, or the `tuple[T, ...]` it was boxed as, item by item); any other
-                        // operand's static type already decides it.
-                        if (sub_base != nullptr && sub_base->kind() == "Name" &&
-                            sub_base->string_field("id").value_or("") == "tuple" && !is_declared("tuple")) {
-                            std::string storage = render_type_annotation(&cls_node, ctx_, false);
-                            bool dynamic = operand_type.has_value() && operand_type->id.module.empty() &&
-                                           operand_type->id.name == "object";
-                            if (dynamic) {
-                                return "NatPy::rt::natpy_object_holds<" + storage + ">(" + operand_text + ")";
-                            }
-                            return "std::is_same_v<std::remove_cvref_t<decltype(" + operand_text + ")>, " + storage +
-                                   ">";
-                        }
-                        if (sub_cid.name.empty()) return std::nullopt;
-                        std::vector<std::string> arg_ts;
-                        if (sub_slice != nullptr) {
-                            if (sub_slice->kind() == "Tuple") {
-                                for (const AstValue& v : sub_slice->list("elts")) {
-                                    if (v.is_node()) arg_ts.push_back(render_type_annotation(&v.as_node(), ctx_, false));
-                                }
-                            } else {
-                                arg_ts.push_back(render_type_annotation(sub_slice, ctx_, false));
-                            }
-                        }
-                        std::string joined;
-                        for (size_t i = 0; i < arg_ts.size(); ++i) {
-                            if (i != 0) joined += ", ";
-                            joined += arg_ts[i];
-                        }
-                        std::string tmpl = render_class_name(sub_cid) +
-                                            (arg_ts.empty() ? "" : "<" + joined + ">");
-                        return "NatPy::rt::natpy_isa<" + tmpl + ">(" + operand_ptr_text + ")";
-                    }
-                    std::string cls_name;
-                    if (cls_node.kind() == "Name") {
-                        cls_name = cls_node.string_field("id").value_or("");
-                    } else if (cls_node.kind() == "Attribute") {
-                        cls_name = cls_node.string_field("attr").value_or("");
-                    } else {
-                        return std::nullopt;
-                    }
-                    if (cls_name == "tuple") {
-                        bool is_tuple = operand_type.has_value() &&
-                                        ((operand_type->id.module.empty() && operand_type->id.name == "tuple") ||
-                                         (operand_type->id.module == "builtins" && operand_type->id.name == "_VarTuple"));
-                        bool dynamic = operand_type.has_value() && operand_type->id.module.empty() &&
-                                       operand_type->id.name == "object";
-                        if (!is_tuple && dynamic) {
-                            return "(" + operand_ptr_text + " != nullptr && " + operand_ptr_text + "->natpy_is_tuple())";
-                        }
-                        if (!is_tuple && skip_unmatched_container) return std::nullopt;
-                        return std::string(is_tuple ? "true" : "false");
-                    }
-                    // `isinstance(x, int)`/`isinstance(x, str)` where an enum
-                    // is involved (value-vs-reference.md §7, "IntEnum/StrEnum
-                    // and isinstance"). NatPy's IntEnum/StrEnum members are
-                    // flat structs that do not physically inherit from
-                    // int64_t/builtins::str, so neither the `Boxed<int64_t>`
-                    // nor the `builtins::str` downcast below can ever see one.
-                    //
-                    // A statically enum-typed operand needs no runtime check
-                    // at all: a value type's own static type is its runtime
-                    // type, so the answer is a compile-time constant.
-                    if ((cls_name == "int" || cls_name == "str") && operand_type.has_value()) {
-                        if (const ClassInterface* eci = find_class_interface(operand_type->id, ctx_)) {
-                            if (eci->enum_kind != natpy::sema::EnumKind::None) {
-                                bool matches =
-                                    (cls_name == "int" && eci->enum_kind == natpy::sema::EnumKind::IntEnum) ||
-                                    (cls_name == "str" && eci->enum_kind == natpy::sema::EnumKind::StrEnum);
-                                if (!matches && skip_unmatched_container) return std::nullopt;
-                                return std::string(matches ? "true" : "false");
-                            }
-                        }
-                    }
-                    // A bare `IntEnum`/`StrEnum`-typed operand: erased, so it
-                    // IS an int/str (value-vs-reference.md §7).
-                    if ((cls_name == "int" || cls_name == "str") && operand_type.has_value() &&
-                        operand_type->id.module.empty() &&
-                        (operand_type->id.name == "IntEnum" || operand_type->id.name == "StrEnum")) {
-                        bool matches = (cls_name == "int" && operand_type->id.name == "IntEnum") ||
-                                       (cls_name == "str" && operand_type->id.name == "StrEnum");
-                        if (!matches && skip_unmatched_container) return std::nullopt;
-                        return std::string(matches ? "true" : "false");
-                    }
-                    if ((cls_name == "int" || cls_name == "str") && operand_type.has_value() &&
-                        operand_type->is_type_param) {
-                        auto bit = ctx_.active_type_param_enum_bounds.find(operand_type->id.name);
-                        if (bit != ctx_.active_type_param_enum_bounds.end()) {
-                            bool matches = (cls_name == "int" && bit->second == natpy::sema::EnumKind::IntEnum) ||
-                                           (cls_name == "str" && bit->second == natpy::sema::EnumKind::StrEnum);
-                            if (!matches && skip_unmatched_container) return std::nullopt;
-                            return std::string(matches ? "true" : "false");
-                        }
-                    }
-                    if (operand_type.has_value() && operand_type->category == TypeCategory::Value &&
-                        !operand_type->is_type_param) {
-                        // A statically value-typed operand is a flat value,
-                        // never a `Boxed<T>` inside an `object` slot, so there
-                        // is no runtime type tag to test at all (and no
-                        // `.operator->()` to test it through): the answer is
-                        // decided statically from the operand's own type.
-                        // Identity, not spelling -- the tested name is
-                        // resolved to a TypeId (so an imported or shadowed
-                        // `Point` compares as the class it actually names).
-                        TypeId target_cid = class_id_for_name(cls_name);
-                        bool names_match =
-                            (cls_name == "int" && (operand_type->id.name == "int" || operand_type->id.name == "bool")) ||
-                            (cls_name == "float" && operand_type->id.name == "float") ||
-                            (cls_name == "bool" && operand_type->id.name == "bool") ||
-                            (!target_cid.name.empty() && target_cid.module == operand_type->id.module &&
-                             target_cid.name == operand_type->id.name);
-                        if (names_match) return "true";
-                        if (skip_unmatched_container) return std::nullopt;
-                        return "false";
-                    }
-
-                    // A statically `object`-typed (boxed) operand's concrete
-                    // enum kind is only knowable at runtime, and is recorded
-                    // on its *type descriptor* rather than its own layout --
-                    // so the marker-base downcast targets `__class__()`, which
-                    // `Boxed<T>` forwards to `T::s__class__()` (object.h). ORed
-                    // with the ordinary int/str downcast, since the same
-                    // erased operand may equally hold a genuine boxed int/str.
-                    std::string enum_marker;
-                    if ((cls_name == "int" || cls_name == "str") &&
-                        operand_type.has_value() && operand_type->category != TypeCategory::Value &&
-                        operand_type->id.name == "object") {
-                        // Unlike the plain `natpy_isa<T>(ptr)` tests this is ORed with
-                        // (null-safe, and simply `false`, on a null pointer), reading the
-                        // operand's type descriptor DEREFERENCES the handle -- a nullable
-                        // operand holding `None` (`isinstance(x, str)` where `x: object | None`
-                        // is None) would segfault on `__class__()`. `None` is an instance of neither `int` nor
-                        // `str`, so short-circuit the whole marker on a null handle.
-                        std::string marker_test = std::string("NatPy::rt::natpy_isa<NatPy::rt::") +
-                                                  (cls_name == "int" ? "IntEnumType" : "StrEnumType") + ">(" +
-                                                  operand_text + "->__class__().get())";
-                        enum_marker = operand_type->nullable
-                                          ? ("(" + operand_ptr_text + " != nullptr && " + marker_test + ")")
-                                          : ("(" + marker_test + ")");
-                    }
-                    auto or_enum_marker = [&](const std::string& check) {
-                        return enum_marker.empty() ? check : ("(" + check + " || " + enum_marker + ")");
-                    };
-                    if (cls_name == "str" && !enum_marker.empty()) {
-                        return or_enum_marker("NatPy::rt::natpy_isa<" + render_class_name(class_id_for_name("str")) + ">(" + operand_ptr_text + ")");
-                    }
-                    if (cls_name == "int") {
-                        return or_enum_marker("NatPy::rt::natpy_is_int(" + operand_ptr_text + ")");
-                    }
-                    if (cls_name == "float") {
-                        return "NatPy::rt::natpy_isa<NatPy::rt::Boxed<double>>(" + operand_ptr_text + ")";
-                    }
-                    if (cls_name == "bool") {
-                        return "NatPy::rt::natpy_isa<NatPy::rt::Boxed<bool>>(" + operand_ptr_text + ")";
-                    }
-                    // `cls_name == "list"`/`"dict"`/`"set"`/`"frozenset"`
-                    // are excluded here even though `class_id_for_name` finds
-                    // them (real, generic stdlib classes): `class_id_for_name`
-                    // never carries type arguments (see its own definition --
-                    // `TypeId{module, name, {}}`), and all four are class
-                    // *templates*, so `natpy_isa<NatPy::builtins::
-                    // list>`/`<dict>`/`<set>`/`<frozenset>` (no
-                    // `<T>`/`<K, V>`) would be ill-formed C++. A bare
-                    // `isinstance(x, list)`/`dict`/`set`/`frozenset` (no
-                    // subscript to recover the type arguments from) falls
-                    // through instead to the `is_container_kw` handling
-                    // below, which casts against the *operand's own*
-                    // already-resolved concrete type instead of the
-                    // isinstance target's bare name.
-                    static const std::set<std::string> kBareContainerCtorNames = {"list", "dict", "set", "frozenset"};
-                    TypeId cid =
-                        kBareContainerCtorNames.count(cls_name) != 0 ? TypeId{} : class_id_for_name(cls_name);
-                    // `isinstance(x, mod.Cls)` (`cls_node` an Attribute over
-                    // a plain `import mod` alias, e.g. `io.RawIOBase`):
-                    // `class_id_for_name` only sees bare-name imports, so a
-                    // qualified reference falls back to the same
-                    // `outline_.imports` lookup `except mod.Exc as e:` uses.
-                    if (cid.name.empty() && cls_node.kind() == "Attribute") {
-                        cid = class_id_for_qualified_attr(cls_node);
-                    }
-                    if (!cid.name.empty()) {
-                        if (is_value_type_id(cid)) {
-                            // A `@value_type` class is a flat, non-polymorphic
-                            // struct with no `object` base and no NTI identity,
-                            // so `natpy_isa<Point>` is ill-formed. The only
-                            // way such a value reaches an `object`-typed
-                            // operand is wrapped by natpy_box() in a `Boxed<T>`
-                            // (value-vs-reference.md §6) -- which *is*
-                            // polymorphic -- so that wrapper is what the
-                            // runtime test looks for, exactly like the
-                            // `int`/`float`/`bool` branches above.
-                            std::string boxed_test = "NatPy::rt::natpy_isa<NatPy::rt::Boxed<" + render_class_name(cid) +
-                                                     ">>(" + operand_ptr_text + ")";
-                            // A `range` held as `object` is its `_RangeSequence` view (builtins.md §3a).
-                            if ((cid.module.empty() || cid.module == "builtins") && cid.name == "range") {
-                                return "(" + boxed_test + " || NatPy::rt::natpy_isa<" + render_class_name(TypeId{"builtins", "_RangeSequence", {}}) + ">(" + operand_ptr_text + "))";
-                            }
-                            return boxed_test;
-                        }
-                        return "NatPy::rt::natpy_isa<" + render_class_name(cid) + ">(" + operand_ptr_text + ")";
-                    }
-
-                    // Seven runtime-library exception classes (`exceptions.md` §5
-                    // -- hardcoded-by-spelling, like `str`, with no symbol-table
-                    // entry). Identity-first: a user module declaring its own
-                    // `class ValueError(...)` would have been picked up by the
-                    // `class_id_for_name` branch above; this branch only fires
-                    // for the real builtin (AGENTS.md's "identity, not spelling"
-                    // rule for compiler-hardcoded type names).
-                    if (is_builtin_exception_name(cls_name)) {
-                        return "NatPy::rt::natpy_isa<NatPy::rt::" + cls_name + ">(" + operand_ptr_text + ")";
-                    }
-                    // The runtime's root of the hierarchy (exceptions.md §1).
-                    if (cls_name == "BaseException") {
-                        return "NatPy::rt::natpy_isa<NatPy::rt::Exception>(" + operand_ptr_text + ")";
-                    }
-                    // `type` is a runtime-library class too (object.h): every class object derives from it.
-                    if (cls_name == "type") return "NatPy::rt::natpy_isa<NatPy::rt::type>(" + operand_ptr_text + ")";
-                    bool is_container_kw =
-                        cls_name == "list" || cls_name == "dict" || cls_name == "set" || cls_name == "frozenset";
-                    // `set`/`frozenset` are siblings over one element type
-                    // (collections.md §7): testing one against a value typed
-                    // as the other is a real runtime check on the same `T`.
-                    bool set_kinds = (cls_name == "set" || cls_name == "frozenset") && operand_type.has_value() &&
-                                     is_builtins_module(operand_type->id.module) &&
-                                     (operand_type->id.name == "set" || operand_type->id.name == "frozenset" ||
-                                      operand_type->id.name == "_BaseSet");
-                    if (set_kinds && operand_type->id.name != cls_name) {
-                        ResolvedType target = *operand_type;
-                        target.id.name = cls_name;
-                        target.nullable = false;
-                        target.id.nullable = false;
-                        return "NatPy::rt::natpy_isa<" + bare_reference_inner_type(target, own_.dotted_name, &ctx_) + ">(" + operand_ptr_text + ")";
-                    }
-                    if (is_container_kw && operand_type.has_value() && operand_type->id.name == cls_name) {
-                        // Same problem as `str`, for the four generic
-                        // containers: the runtime class is the templated
-                        // ListCollection<T>/DictCollection<K,V>/
-                        // SetCollection<T> (collections.md), not a class
-                        // literally named `list`/`dict`/`set`/`frozenset`.
-                        // The operand's own already-resolved type carries
-                        // the concrete element type(s) whenever its static
-                        // type already names the same container kind being
-                        // tested -- the only shape any fixture needs (a
-                        // fully dynamic isinstance check against an operand
-                        // whose static type is unrelated to the tested
-                        // container isn't modeled anywhere else in this
-                        // checker either, so it keeps the pre-existing,
-                        // undocumented bare-name fallback below).
-                        return "NatPy::rt::natpy_isa<" + bare_reference_inner_type(*operand_type, own_.dotted_name, &ctx_) + ">(" + operand_ptr_text + ")";
-                    }
-                    if (is_container_kw && skip_unmatched_container) {
-                        // Inside an `isinstance(x, (A, B, ...))` tuple, a
-                        // container keyword whose kind doesn't match the
-                        // operand's own static kind has no valid NTI test
-                        // spelling at all (list/dict/set/frozenset aren't
-                        // real C++ type names, and there's no runtime kind
-                        // tag to test generically -- see the branch above).
-                        // Rather than emit invalid C++, drop it from the
-                        // OR-chain: it statically can never match.
-                        return std::nullopt;
-                    }
-                    return "NatPy::rt::natpy_isa<" + cls_name + ">(" + operand_ptr_text + ")";
-                };
-                if (raw_args.size() == 2 && raw_args[1].is_node()) {
-                    const AstNode& cls_node = raw_args[1].as_node();
-                    if (cls_node.kind() == "Tuple") {
-                        // `isinstance(x, (A, B, C))`: no single downcast
-                        // target, so checker.cpp's compute_narrowing already
-                        // declines to narrow here -- lower straight to an
-                        // OR-chain of the same per-element check used for the
-                        // single-class shape below.
-                        std::vector<std::string> checks;
-                        for (const AstValue& elt : cls_node.list("elts")) {
-                            if (!elt.is_node()) continue;
-                            std::optional<std::string> check = resolve_check(elt.as_node(), true);
-                            if (!check.has_value()) continue;
-                            checks.push_back(*check);
-                        }
-                        const bool is_value = operand_type.has_value() && operand_type->category == TypeCategory::Value;
-                        if (checks.empty()) return is_value ? decided(false) : "false";
-                        if (is_value && std::find(checks.begin(), checks.end(), "true") != checks.end()) return decided(true);
-                        std::string joined = checks[0];
-                        for (size_t i = 1; i < checks.size(); ++i) joined += " || " + checks[i];
-                        return "(" + joined + ")";
-                    }
-                    std::optional<std::string> check = resolve_check(cls_node, false);
-                    if (check.has_value()) {
-                        const bool folded = *check == "true" || *check == "false";
-                        const bool is_value = operand_type.has_value() && operand_type->category == TypeCategory::Value;
-                        return folded && is_value ? decided(*check == "true") : *check;
-                    }
+                const std::vector<TypeId>& targets = node.annotations.isinstance_targets;
+                std::vector<std::string> checks;
+                for (const TypeId& target : targets) {
+                    std::string check = isinstance_test(target, *operand_type, operand_text, operand_ptr_text);
+                    // One that cannot hold drops out of the chain of a tuple.
+                    if (targets.size() == 1 || check != "false") checks.push_back(std::move(check));
                 }
+                const bool is_value = operand_type->category == TypeCategory::Value;
+                if (checks.empty()) return is_value ? decided(false) : "false";
+                if (is_value && std::find(checks.begin(), checks.end(), "true") != checks.end()) return decided(true);
+                if (checks.size() == 1 && checks[0] == "false") return is_value ? decided(false) : "false";
+                std::string joined = checks[0];
+                for (size_t i = 1; i < checks.size(); ++i) joined += " || " + checks[i];
+                return call_ast.list("args")[1].as_node().kind() == "Tuple" ? "(" + joined + ")" : joined;
             }
 
             if ((bname == "print" || bname == "str" || bname == "repr")) {
