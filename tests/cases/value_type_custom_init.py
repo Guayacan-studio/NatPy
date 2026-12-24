@@ -298,6 +298,25 @@ def test_destructor() -> None:
     assert Guard(3).a == 3 and GenericGuard[str]("x").n == 1
 
 
+@value_type
+class Offset:
+    x: int
+
+    def __init__(self, x: int, by: int = 3) -> None:
+        self.x = x + by
+
+
+@value_type
+class Doubling(Offset):
+    def twice(self) -> int:
+        return self.x * 2
+
+
+def test_inherited_init() -> None:
+    assert Doubling(1).twice() == 8
+    assert Doubling(1, by=5).x == 6
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_duration_all_defaults, test_duration_all_defaults.__name__)
     registry.add_test_method(test_duration_positional, test_duration_positional.__name__)
@@ -315,3 +334,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_union_parameter, test_union_parameter.__name__)
     registry.add_test_method(test_generic, test_generic.__name__)
     registry.add_test_method(test_destructor, test_destructor.__name__)
+    registry.add_test_method(test_inherited_init, test_inherited_init.__name__)

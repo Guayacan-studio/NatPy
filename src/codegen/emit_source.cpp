@@ -10444,12 +10444,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                           (is_int && have.id.module.empty() && have.id.name == "bool"));
         }
         if (is_int || is_str) {
-            const std::string test = is_int ? "NatPy::rt::natpy_is_int(" + ptr + ")" : isa(render_class_name(target));
-            if (!object) return test;
-            // A boxed enum member's kind is on its class descriptor, which None has not.
-            const std::string marker = std::string("NatPy::rt::natpy_isa<NatPy::rt::") + (is_int ? "IntEnumType" : "StrEnumType") +
-                                       ">(" + operand + "->__class__().get())";
-            return "(" + test + " || (" + (have.nullable ? ptr + " != nullptr && " : "") + marker + "))";
+            return is_int ? "NatPy::rt::natpy_is_int(" + ptr + ")" : isa(render_class_name(target));
         }
         if (target.module.empty()) {
             if (target.name == "float") return isa("NatPy::rt::Boxed<double>");

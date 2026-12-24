@@ -116,6 +116,34 @@ class class_const__Tagged:
         self.tag = tag
 
 
+@value_type
+@dataclass(frozen=True)
+class class_const__Line:
+    a: class_const__Point
+    b: class_const__Point
+
+
+_class_const_calls: list[int] = []
+
+
+def _class_const_compute(x: int) -> int:
+    _class_const_calls.append(x)
+    return x * 10
+
+
+class class_const__Computed:
+    plus: Final[int] = +5
+    line: Final[class_const__Line] = class_const__Line(class_const__Point(1, 2), class_const__Point(-3, +4))
+    computed: Final[int] = _class_const_compute(3)
+
+
+def test_signed_nested_and_computed_values() -> None:
+    assert class_const__Computed.plus == 5
+    assert class_const__Computed.line.a.y == 2 and class_const__Computed.line.b == class_const__Point(-3, 4)
+    assert class_const__Computed.computed == 30 and class_const__Computed().computed == 30
+    assert _class_const_calls == [3]
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_class_constant_value_type_read, test_class_constant_value_type_read.__name__)
     registry.add_test_method(test_class_constant_scalar_read, test_class_constant_scalar_read.__name__)
@@ -126,3 +154,4 @@ def test_discovery(registry: ITestRegistry) -> None:
         test_final_field_without_initializer_is_still_a_field,
         test_final_field_without_initializer_is_still_a_field.__name__,
     )
+    registry.add_test_method(test_signed_nested_and_computed_values, test_signed_nested_and_computed_values.__name__)

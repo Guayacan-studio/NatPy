@@ -715,8 +715,7 @@ namespace {
 // different value.
 constexpr const char* kUnsupportedDefaultExpression = "__natpy_unsupported_default_expression";
 
-// Renders a default from its syntax alone: None, primitive literals, constructor calls with constant arguments and
-// the empty tuple -- the fallback for a default without a typed tree (render_default_value_expr).
+// Renders a default from its syntax alone: None, primitive literals and the empty tuple -- the fallback for a default without a typed tree (render_default_value_expr).
 std::string render_default_literal(const AstNode& expr);
 
 std::string render_default_call_args(const AstNode& call) {
@@ -742,12 +741,6 @@ std::string render_default_literal(const AstNode& expr) {
         if (v->is_bytes()) return render_bytes_literal_expr(v->as_bytes(), "NatPy::builtins::bytes");
         return kUnsupportedDefaultExpression;
     }
-    if (expr.kind() == "Call") {
-        const AstNode* func = expr.child("func");
-        std::string name = func != nullptr ? func->string_field("id").value_or("") : "";
-        if (!name.empty()) return name + "(" + render_default_call_args(expr) + ")";
-        return kUnsupportedDefaultExpression;
-    }
     if (expr.kind() == "UnaryOp") {
         const AstNode* op = expr.child("op");
         const AstNode* operand = expr.child("operand");
@@ -757,6 +750,21 @@ std::string render_default_literal(const AstNode& expr) {
     }
     if (expr.kind() == "Tuple") return "{}";
     return kUnsupportedDefaultExpression;
+}
+
+// A number/bool/str/None literal, or a negated one: nothing inside it to retarget, and the shapes
+// render_default_literal renders from syntax. Any other unary operator and a bytes literal go through
+// the typed tree.
+bool is_bare_literal_default(const AstNode& d) {
+    const AstNode* leaf = &d;
+    if (d.kind() == "UnaryOp") {
+        const AstNode* op = d.child("op");
+        if (op == nullptr || op->kind() != "USub") return false;
+        leaf = d.child("operand");
+    }
+    if (leaf == nullptr || leaf->kind() != "Constant") return false;
+    const AstValue* v = leaf->get("value");
+    return v == nullptr || !v->is_bytes();
 }
 
 // One class-body `Final[T]` constant, as a real C++ `static inline const`
@@ -770,34 +778,20 @@ std::string render_default_literal(const AstNode& expr) {
 // deliberately omitted -- see frontend::Field::is_final -- because a
 // hand-written `__init__` assigns it in the body).
 //
-// The initializer is rendered from raw syntax, not from typed IR: S6a never
-// sees a class body's expressions. A constructor call is spelled with the
-// field's OWN resolved type rather than the syntactic callee name, so a
-// cross-module constant (`Color` imported from another module) gets its
-// fully-qualified C++ name instead of the bare `Color` the source wrote.
-// interface.cpp's class_constant_initializer_is_pure already guarantees the
-// shape is a literal or a literal-argument constructor call, so
-// render_default_literal's `{}` fallback is unreachable here.
 std::string render_class_constant_decl(const ResolvedField& f, const std::string& current_module,
                                        const AnnotationContext& ctx) {
-    std::string type_text = cpp_storage_type(f.type, current_module, &ctx);
-    std::string init;
-    if (f.default_expr != nullptr && f.default_expr->kind() == "Call") {
-        init = type_text + "(" + render_default_call_args(*f.default_expr) + ")";
-    } else if (f.default_expr != nullptr) {
-        init = render_default_literal(*f.default_expr);
-    } else {
-        init = type_text + "{}";
-    }
+    const std::string type_text = cpp_storage_type(f.type, current_module, &ctx);
+    const AstNode& value = *f.default_expr;
+    const std::string init =
+        is_bare_literal_default(value)
+            ? render_default_literal(value)
+            : *render_typed_default_value(*ctx.typed, *ctx.own_interface, *ctx.outline, *ctx.all_interfaces, value, f.type,
+                                          ctx.active_type_params, ctx.active_type_param_enum_bounds);
     // A per-image copy is harmless: a class constant is an immutable value (is_class_constant_field), with no
     // identity Python can observe.
     return "    static inline const " + type_text + " " + cpp_safe_identifier(f.name) + " = " + init + ";\n";
 }
 
-// Stands in for a default display this syntax-only renderer does not support: an undeclared identifier, so the
-// shape is a C++ compile error rather than a silently different value. It only renders another module's display
-// default (a call skipping that parameter before a later keyword argument); the module's own defaults are emitted
-// from their typed IR.
 }  // namespace
 
 std::string render_dataclass_default_call(const natpy::sema::TypeId& owner, const std::string& field_name,
@@ -818,25 +812,6 @@ const ClassInterface* inherited_dataclass_ctor_owner(const ClassInterface& ci, c
     }
     return nullptr;
 }
-
-namespace {
-
-// A number/bool/str/None literal, or a negated one: nothing inside it to retarget, and the shapes
-// render_default_literal renders from syntax. Any other unary operator and a bytes literal go through
-// the typed tree.
-bool is_bare_literal_default(const AstNode& d) {
-    const AstNode* leaf = &d;
-    if (d.kind() == "UnaryOp") {
-        const AstNode* op = d.child("op");
-        if (op == nullptr || op->kind() != "USub") return false;
-        leaf = d.child("operand");
-    }
-    if (leaf == nullptr || leaf->kind() != "Constant") return false;
-    const AstValue* v = leaf->get("value");
-    return v == nullptr || !v->is_bytes();
-}
-
-}  // namespace
 
 std::vector<const ResolvedParam*> own_default_cells(const ResolvedFunction& fn, const std::string& current_module) {
     std::vector<const ResolvedParam*> cells;
@@ -1882,11 +1857,8 @@ std::string process_static_descriptor(const std::string& descriptor) {
 // emission path (classes-inheritance.md §7).
 // `rt_base` is the runtime-library base the nested `type` falls back to when
 // the outer class has no compiled, non-interface base of its own. It is
-// `NatPy::rt::type` for every ordinary class; an enum passes the matching
-// `NatPy::rt::EnumType`/`IntEnumType`/`StrEnumType` marker instead, which is
-// what makes `isinstance(boxed, int)`/`(boxed, str)` recognizable at runtime
-// for IntEnum/StrEnum (value-vs-reference.md §7, "IntEnum/StrEnum and
-// isinstance"). `extra_body` is spliced verbatim just before the nested
+// `NatPy::rt::type` for every ordinary class; an enum passes the
+// `NatPy::rt::EnumType` marker instead (value-vs-reference.md §7). `extra_body` is spliced verbatim just before the nested
 // class's closing brace -- an enum's bare `const <Class> <MEMBER>;` /
 // `const Ref<dict<...>> __members__;` field declarations (§7). `extra_ctor_init`
 // is spliced into the constructor's own member-initializer-list, before its
@@ -2393,14 +2365,12 @@ std::string dataclass_repr_call(const std::vector<ResolvedField>& fields, const 
 
 // A member of a class template, or a member template, is declared in the class body and defined after every class of
 // the module (ctx.deferred_header_definitions): the class order only accounts for bases, so a body inside the class
-// could use a class of this module that is still incomplete there (generics.md §2). False when it stays in-class.
+// could use a class of this module that is still incomplete there (generics.md §2). False for a method of its own
+// that is no template, or that has no body.
 static bool defer_member_template(std::ostringstream& out, const TypedModule& typed, const ClassInterface& ci,
                                   const ResolvedFunction& m, const AnnotationContext& ctx, const std::string& prefix,
                                   bool add_override = false) {
-    if ((m.type_params.empty() && ci.type_params.empty()) || m.is_lru_cached ||
-        ctx.deferred_header_definitions == nullptr) {
-        return false;
-    }
+    if (m.type_params.empty() && ci.type_params.empty()) return false;
     const std::string& current_module = ctx.own_interface->dotted_name;
     std::string key = method_body_key(ci, m);
     std::string decl = render_generic_definition(typed, *ctx.own_interface, *ctx.outline, *ctx.all_interfaces, key,
@@ -2676,25 +2646,7 @@ void emit_value_struct(std::ostringstream& out, const ClassInterface& ci, const 
         if (m.name == "__init__" || m.name == "__del__") continue;  // value types don't get a user-authored ctor in this battery
         bool method_is_generic = !m.type_params.empty();
         if (is_generic || method_is_generic) {
-            // A C++ template's methods can't be declared in the header and
-            // defined out-of-line in the .cpp the way every non-generic
-            // class's methods are (generics.md §4) -- the whole in-class
-            // definition (signature + body) is spliced in here instead,
-            // reusing S6b's own body-rendering logic (emit_source.cpp's
-            // SourceEmitter) rather than duplicating a statement/expression
-            // emitter in this file.
             if (defer_member_template(out, typed, ci, m, ctx, m.is_static || m.is_classmethod ? "static " : "")) continue;
-            std::string def = render_generic_definition(typed, *ctx.own_interface, *ctx.outline, *ctx.all_interfaces,
-                                                          method_body_key(ci, m), /*add_override=*/false,
-                                                          ctx.emit_line_directives);
-            if (!def.empty()) {
-                if (method_is_generic) {
-                    out << "    " << render_template_params(m.type_params, ctx, current_module, true, &m.params)
-                        << "\n";
-                }
-                out << "    " << (m.is_static || m.is_classmethod ? "static " : "") << def;
-                continue;
-            }
         }
         std::string cpp_name = cpp_method_name(m.name, /*is_value_type=*/true);
         bool is_static_like = m.is_static || m.is_classmethod;
@@ -3003,7 +2955,7 @@ void emit_enum_struct(std::ostringstream& out, const ClassInterface& ci, const A
     // an all-str/mixed enum the discriminant is purely internal (the real
     // values come out of `__natpy_get_value()`), so implicit 0,1,2,... is
     // both correct and what the doc specifies.
-    bool int_valued = ci.enum_value_shape == EnumValueShape::AllInt || ci.enum_kind == EnumKind::IntEnum;
+    bool int_valued = ci.enum_value_shape == EnumValueShape::AllInt;
 
     // Enums are never generic and never subclassable (validate.cpp rejects
     // both), so no template header and an unconditional `final`.
@@ -3021,14 +2973,10 @@ void emit_enum_struct(std::ostringstream& out, const ClassInterface& ci, const A
         out << (i + 1 == ci.enum_members.size() ? "\n" : ",\n");
     }
     out << "    };\n\n";
-    // The compile-time enum-kind tag the `IsAnyEnum`
-    // concepts key on (object.h), which constrain the implicit type parameter
-    // a bare `Enum`/`IntEnum`/`StrEnum` parameter annotation desugars to. A
-    // `static constexpr` member affects neither standard layout nor
-    // polymorphism, so the static_asserts at the tail of this function hold.
-    out << "    static constexpr NatPy::rt::EnumTag __natpy_enum_tag = NatPy::rt::EnumTag::"
-        << (ci.enum_kind == EnumKind::IntEnum ? "Int" : ci.enum_kind == EnumKind::StrEnum ? "Str" : "Plain")
-        << ";\n\n";
+    // The tag the `IsAnyEnum` concept keys on (object.h), which constrains the implicit type parameter
+    // a bare `Enum` parameter annotation desugars to. A `static constexpr` member affects neither
+    // standard layout nor polymorphism, so the static_asserts at the tail of this function hold.
+    out << "    static constexpr NatPy::rt::EnumTag __natpy_enum_tag = NatPy::rt::EnumTag::Plain;\n\n";
     out << "    constexpr " << ci.name << "(Value value) : _value(value) {}\n";
 
     // Empty-state constructor (runtime/include/natpy_rt/detail/late_init.h):
@@ -3106,10 +3054,8 @@ void emit_enum_struct(std::ostringstream& out, const ClassInterface& ci, const A
             if (em.str_value.has_value()) {
                 out << "NatPy::rt::natpy_make_ref<" << str_cls << ">("
                     << render_static_str_literal(*em.str_value) << ")";
-            } else if (em.int_value.has_value()) {
-                out << "NatPy::rt::natpy_box<int64_t>(" << render_int_literal(*em.int_value) << ")";
             } else {
-                out << "NatPy::rt::natpy_make_ref<" << str_cls << ">(\"\")";
+                out << "NatPy::rt::natpy_box<int64_t>(" << render_int_literal(em.int_value.value_or(0)) << ")";
             }
             out << ";\n";
         }
@@ -3130,10 +3076,8 @@ void emit_enum_struct(std::ostringstream& out, const ClassInterface& ci, const A
         << " discriminant\");\n";
     out << "    }\n";
 
-    // `__repr__`/`__str__`: CPython's own enum spellings -- `repr` is always
-    // `<Class.NAME: <value repr>>`, while `str` is `Class.NAME` for a plain
-    // `Enum` and the bare value for `IntEnum`/`StrEnum` (which inherit
-    // `int.__str__`/`str.__str__`). Both are fully determined per member at
+    // `__repr__`/`__str__`: CPython's own enum spellings, `<Class.NAME: <value repr>>`
+    // and `Class.NAME`. Both are fully determined per member at
     // compile time, so each is a switch over precomputed literals. These are
     // not optional niceties: repr.h dispatches `print`/`str`/`repr` through
     // these dunders, and a `dict[str, <Enum>]` (every enum's own
@@ -3149,16 +3093,7 @@ void emit_enum_struct(std::ostringstream& out, const ClassInterface& ci, const A
         for (const ResolvedEnumMember& em : ci.enum_members) {
             std::string value_repr = em.str_value.has_value() ? render_python_str_repr(*em.str_value)
                                                              : std::to_string(em.int_value.value_or(0));
-            std::string text;
-            if (pass == 0) {
-                text = "<" + ci.name + "." + em.name + ": " + value_repr + ">";
-            } else if (ci.enum_kind == EnumKind::IntEnum) {
-                text = std::to_string(em.int_value.value_or(0));
-            } else if (ci.enum_kind == EnumKind::StrEnum) {
-                text = em.str_value.value_or("");
-            } else {
-                text = ci.name + "." + em.name;
-            }
+            const std::string text = pass == 0 ? "<" + ci.name + "." + em.name + ": " + value_repr + ">" : ci.name + "." + em.name;
             out << "            case Value::" << cpp_safe_identifier(em.name) << ": return NatPy::rt::natpy_make_ref<"
                 << str_cls << ">("
                 << render_static_str_literal(text) << ");\n";
@@ -3179,14 +3114,6 @@ void emit_enum_struct(std::ostringstream& out, const ClassInterface& ci, const A
     // (C3615, "constexpr function cannot result in a constant expression").
     if (std::none_of(ci.methods.begin(), ci.methods.end(), [](const ResolvedFunction& m) { return m.name == "__hash__"; })) {
         out << "    int64_t __hash__() const { return static_cast<int64_t>(std::hash<Value>()(_value)); }\n";
-    }
-    // Implicit conversions (§7's special cases 2 and 4): IntEnum members
-    // participate in arithmetic/comparison as ints, StrEnum members in string
-    // expressions as `str`. A plain `Enum` gets neither.
-    if (ci.enum_kind == EnumKind::IntEnum) {
-        out << "    constexpr operator int64_t() const { return static_cast<int64_t>(_value); }\n";
-    } else if (ci.enum_kind == EnumKind::StrEnum) {
-        out << "    operator " << str_t << "() const { return __natpy_get_value(); }\n";
     }
 
     // User-declared methods, declaration-only (bodies land in the .cpp) --
@@ -3239,9 +3166,6 @@ void emit_enum_struct(std::ostringstream& out, const ClassInterface& ci, const A
     }
     extra_ctor_init << "}))";
 
-    const char* rt_base = "NatPy::rt::EnumType";
-    if (ci.enum_kind == EnumKind::IntEnum) rt_base = "NatPy::rt::IntEnumType";
-    else if (ci.enum_kind == EnumKind::StrEnum) rt_base = "NatPy::rt::StrEnumType";
     // Split declaration/definition (emit_type_descriptor's `out_of_line`
     // mode): the nested `type` singleton holds non-static fields of `Color`
     // itself (`const Color RED;`), which requires `Color` complete at the
@@ -3250,7 +3174,7 @@ void emit_enum_struct(std::ostringstream& out, const ClassInterface& ci, const A
     // forward declaration; the real definition is built into `out_of_line`
     // and spliced in below, after `Color`'s own closing `};`.
     std::ostringstream out_of_line;
-    emit_type_descriptor(out, ci, ctx, current_module, /*is_value_type=*/true, rt_base, extra_decls.str(),
+    emit_type_descriptor(out, ci, ctx, current_module, /*is_value_type=*/true, "NatPy::rt::EnumType", extra_decls.str(),
                           extra_ctor_init.str(), &out_of_line, cpp_out);  // an enum is never generic
 
     // `Color.RED` is a constant of the class, defined once the class is complete.
@@ -3673,17 +3597,9 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
 
     const ResolvedFunction* init = own_init;
     if (init != nullptr && is_generic) {
-        // See the methods loop below's matching comment: a template's
-        // members, `__init__` included, must be fully defined in-class.
-        // An overloaded (or union-parameter) `__init__` is one expanded method per signature, each
-        // with its own body key.
+        // An overloaded (or union-parameter) `__init__` is one expanded method per signature, each with its own body key.
         for (const ResolvedFunction& m : ci.methods) {
-            if (m.name != "__init__") continue;
-            if (defer_member_template(out, typed, ci, m, ctx, "")) continue;
-            std::string def = render_generic_definition(typed, *ctx.own_interface, *ctx.outline,
-                                                          *ctx.all_interfaces, method_body_key(ci, m),
-                                                          /*add_override=*/false, ctx.emit_line_directives);
-            if (!def.empty()) out << "    " << def;
+            if (m.name == "__init__") defer_member_template(out, typed, ci, m, ctx, "");
         }
     } else if (init != nullptr) {
         // `__init__` is a plain, NON-VIRTUAL method (classes-inheritance.md
@@ -3883,25 +3799,6 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
             std::string member_prefix =
                 is_static_like ? "static " : (method_is_generic || ci.is_final || final_root ? "" : "virtual ");
             if (defer_member_template(out, typed, ci, m, ctx, member_prefix, generic_overrides)) {
-                if (!method_is_generic && generator_hides_base_method(ci, m, ctx)) {
-                    emit_generator_adapter(out, ci, m, slot_name, generator_override_cpp_name(cpp_name), current_module, ctx,
-                                           covariant.depth == 0 || covariant.overrides);
-                }
-                emit_forwarders();
-                continue;
-            }
-            std::string def = render_generic_definition(typed, *ctx.own_interface, *ctx.outline, *ctx.all_interfaces,
-                                                          method_body_key(ci, m), generic_overrides,
-                                                          ctx.emit_line_directives);
-            if (!def.empty()) {
-                if (method_is_generic) {
-                    out << "    " << render_template_params(m.type_params, ctx, current_module, true, &m.params)
-                        << "\n";
-                }
-                // A member function template cannot be virtual (C++ constraint), and a final
-                // class adds no vtable slot of its own.
-                std::string prefix = is_static_like ? "static " : (method_is_generic || ci.is_final || final_root ? "" : "virtual ");
-                out << "    " << prefix << def;
                 if (!method_is_generic && generator_hides_base_method(ci, m, ctx)) {
                     emit_generator_adapter(out, ci, m, slot_name, generator_override_cpp_name(cpp_name), current_module, ctx,
                                            covariant.depth == 0 || covariant.overrides);

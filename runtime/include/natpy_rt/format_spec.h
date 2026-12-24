@@ -584,18 +584,14 @@ concept NatpyHasDunderFormat = requires(T& t) {
     { t.__format__(std::declval<Ref<NatPy::builtins::str>>()) } -> std::convertible_to<Ref<NatPy::builtins::str>>;
 };
 
-// A value type: its own `__format__`, else an enum's CPython rule (IntEnum/StrEnum
-// format their value, Enum its str()), else str() for "" only.
+// A value type: its own `__format__`, else an enum's str(), else str() for "" only.
 template <typename T>
     requires NatpyCompiledValueType<T>
 std::string natpy_format_utf8(const T& v, std::string_view spec) {
-    using Desc = typename T::type_npy7;
     if constexpr (NatpyHasDunderFormat<T>) {
         using S = typename natpy_format_dependent_str<T>::type;
         return natpy_str_utf8(const_cast<T&>(v).__format__(natpy_make_ref<S>(std::string(spec))));
-    } else if constexpr (std::is_base_of_v<IntEnumType, Desc> || std::is_base_of_v<StrEnumType, Desc>) {
-        return natpy_format_utf8(v.__natpy_get_value(), spec);
-    } else if constexpr (std::is_base_of_v<EnumType, Desc>) {
+    } else if constexpr (std::is_base_of_v<EnumType, typename T::type_npy7>) {
         return natpy_format_str(natpy_str_utf8(v), spec);
     } else {
         if (!spec.empty()) natpy_format_unsupported(std::string(T::s__class__()->__name__));
@@ -839,11 +835,6 @@ NatpyPercentArg natpy_percent_arg(const T& v) {
             a.type_name = "float";
         } else if constexpr (NatpyCompiledValueType<T>) {
             a.type_name = std::string(T::s__class__()->__name__);
-            if constexpr (std::is_base_of_v<IntEnumType, typename T::type_npy7>) {
-                a.kind = NatpyPercentKind::Int;
-                a.i = v.__natpy_get_value();
-                a.f = static_cast<double>(a.i);
-            }
         } else if constexpr (is_std_tuple<T>::value) {
             a.type_name = "tuple";
         }

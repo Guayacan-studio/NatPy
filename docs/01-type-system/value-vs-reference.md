@@ -646,9 +646,7 @@ public:
     }
     
     // Enum's nested `type_npy7` descriptor derives from the RT marker base
-    // `NatPy::rt::EnumType` instead of the bare `NatPy::rt::type` -- see
-    // "IntEnum/StrEnum and isinstance" below for why IntEnum/StrEnum use their
-    // own IntEnumType/StrEnumType marker instead.
+    // `NatPy::rt::EnumType` instead of the bare `NatPy::rt::type`.
     //
     // RED/GREEN/BLUE and __members__ are ordinary, non-static fields of this
     // singleton -- constructed once, in declaration order, the first time
@@ -879,9 +877,8 @@ namespace NatPy::rt {
 }
 ```
 
-`IntEnumType` / `StrEnumType` remain declared beside it but are no longer
-reachable from generated code: nothing emits a descriptor for an erased enum,
-and a boxed `IntEnum`/`StrEnum` is a genuine `Boxed<int64_t>` / `Ref<str>` that
+Nothing emits a descriptor for an erased enum:
+a boxed `IntEnum`/`StrEnum` is a genuine `Boxed<int64_t>` / `Ref<str>` that
 the ordinary downcast already answers for.
 
 The compile-time `EnumTag` tag and the `IsAnyEnum`

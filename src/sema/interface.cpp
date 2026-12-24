@@ -1846,15 +1846,12 @@ bool is_inplace_dunder_name(const std::string& name) {
 // A class-constant initializer must be a genuine compile-time-shaped pure
 // construction, evaluated once with no dependency on anything outside itself:
 // a numeric/bool literal (optionally negated), or a constructor call whose
-// every argument is itself such a literal. Nothing here can read another
+// every argument is itself one. Nothing here can read another
 // translation unit's global, so the resulting C++ `static inline const`
 // member has no static-initialization-order hazard even though its
 // initializer is not formally constexpr (a generated @value_type constructor
-// is an ordinary inline member-init constructor). A keyword argument is
-// deliberately rejected -- C++ has no keyword arguments, and the class
-// constant's declaration is rendered from raw syntax (emit_header.cpp's
-// render_default_literal family), with no bound-argument machinery available.
-bool class_constant_initializer_is_pure(const AstNode& expr) {
+// is an ordinary inline member-init constructor).
+bool class_constant_initializer_is_pure(const AstNode& expr, TypeResolver& resolver) {
     if (expr.kind() == "Constant") {
         const AstValue* v = expr.get("value");
         if (v == nullptr) return false;
@@ -1865,15 +1862,19 @@ bool class_constant_initializer_is_pure(const AstNode& expr) {
         const AstNode* operand = expr.child("operand");
         if (op == nullptr || operand == nullptr) return false;
         if (op->kind() != "USub" && op->kind() != "UAdd") return false;
-        return class_constant_initializer_is_pure(*operand);
+        return class_constant_initializer_is_pure(*operand, resolver);
     }
     if (expr.kind() == "Call") {
         const AstNode* func = expr.child("func");
-        if (func == nullptr || func->kind() != "Name") return false;
+        // A function runs when the class body does, once: its result is no constant.
+        if (func == nullptr || func->kind() != "Name" ||
+            !resolver.classify_class_by_name(func->string_field("id").value_or("")).has_value()) {
+            return false;
+        }
         if (!expr.list("keywords").empty()) return false;
         for (const AstValue& a : expr.list("args")) {
             if (!a.is_node()) return false;
-            if (!class_constant_initializer_is_pure(a.as_node())) return false;
+            if (!class_constant_initializer_is_pure(a.as_node(), resolver)) return false;
         }
         return true;
     }
@@ -1908,7 +1909,7 @@ std::optional<const AstNode*> classvar_inner_impl(const AstNode* ann) {
     return std::nullopt;
 }
 
-bool is_class_constant_field(const ClassInterface& ci, const ResolvedField& f) {
+bool is_class_constant_field(const ClassInterface& ci, const ResolvedField& f, TypeResolver& resolver) {
     if (!f.is_final || !f.has_default || f.default_expr == nullptr) return false;
     // A dataclass field's class-body default is its synthesized
     // constructor's parameter default, and an enum member's is the member
@@ -1921,7 +1922,7 @@ bool is_class_constant_field(const ClassInterface& ci, const ResolvedField& f) {
     // field, unchanged.
     if (f.type.category != TypeCategory::Value) return false;
     if (f.type.is_type_param) return false;
-    return class_constant_initializer_is_pure(*f.default_expr);
+    return class_constant_initializer_is_pure(*f.default_expr, resolver);
 }
 
 // The int value of an enum member's right-hand side when it is a compile-time int expression, as CPython's class
@@ -2026,8 +2027,7 @@ ClassInterface resolve_class(const ClassDecl& cls, const std::string& own_module
     // families makes this class an enum -- it always also gets
     // category/is_value_type == Value (classify_class_by_name already
     // classified it that way above), enum_kind just selects the extra
-    // codegen layered on top (Value enum class, implicit conversion
-    // operators, EnumType/IntEnumType/StrEnumType marker base).
+    // codegen layered on top (Value enum class, EnumType marker base).
     for (TypeExpr base : cls.bases) {
         std::optional<std::string> base_name = simple_type_expr_name(base);
         if (!base_name.has_value()) continue;
@@ -2282,7 +2282,7 @@ ClassInterface resolve_class(const ClassDecl& cls, const std::string& own_module
             ci.fields.push_back(std::move(rfield));
             continue;
         }
-        if (is_class_constant_field(ci, rfield)) {
+        if (is_class_constant_field(ci, rfield, resolver)) {
             ci.class_constants.push_back(std::move(rfield));
             continue;
         }
@@ -3437,7 +3437,7 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
                 continue;
             }
             it->type = *inferred;
-            if (is_class_constant_field(ci, *it)) {
+            if (is_class_constant_field(ci, *it, resolver)) {
                 ci.class_constants.push_back(std::move(*it));
                 ci.fields.erase(it);
             }

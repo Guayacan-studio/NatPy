@@ -6724,8 +6724,10 @@ private:
             check_reflected_result(ci);
             // A class-body value is typed like a default: CPython evaluates it once, when the class body runs, and
             // every instance starts from it (ResolvedField::default_cell).
-            for (const ResolvedField& cv : ci.class_vars) {
-                if (cv.default_expr != nullptr) check_default_value(*cv.default_expr, cv.type, cv.span, mod);
+            for (const std::vector<ResolvedField>* attrs : {&ci.class_vars, &ci.class_constants}) {
+                for (const ResolvedField& f : *attrs) {
+                    if (f.default_expr != nullptr) check_default_value(*f.default_expr, f.type, f.span, mod);
+                }
             }
             if (!ci.dataclass.present && !ci.is_protocol && ci.enum_kind == EnumKind::None) {
                 for (const ResolvedField& f : ci.fields) {

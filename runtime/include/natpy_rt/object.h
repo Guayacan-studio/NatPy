@@ -191,41 +191,9 @@ public:
     NATPY_RT_API void __natpy_key_function__() override;  // shared-libraries.md I3, defined by the owner
 };
 
-// Marker bases for `IntEnum`/`StrEnum`: their nested `type` descriptor
-// derives from these instead of the bare `EnumType`. NatPy's IntEnum/StrEnum
-// values stay flat structs -- they do not physically inherit from int64_t or
-// builtins::str -- so `isinstance(x, int)`/`isinstance(x, str)` against a
-// boxed enum value is resolved via `natpy_isa<IntEnumType>`/
-// `natpy_isa<StrEnumType>` on the value's type descriptor rather than
-// falling out of the object's own layout (value-vs-reference.md §7,
-// "IntEnum/StrEnum and isinstance").
-class IntEnumType : public virtual EnumType {
-public:
-    NATPY_RT_TYPE_INFO(IntEnumType)
-    static constexpr uint64_t natpy_type_id = natpy_type_hash("enum.IntEnumType");
-    static constexpr bool natpy_primary = true;
-    static constexpr const char* natpy_qualname = "type";
-    using natpy_bases = natpy_type_list<EnumType>;
-    IntEnumType() : type("IntEnum", "enum") {}
-    NATPY_RT_API void __natpy_key_function__() override;  // shared-libraries.md I3, defined by the owner
-};
-class StrEnumType : public virtual EnumType {
-public:
-    NATPY_RT_TYPE_INFO(StrEnumType)
-    static constexpr uint64_t natpy_type_id = natpy_type_hash("enum.StrEnumType");
-    static constexpr bool natpy_primary = true;
-    static constexpr const char* natpy_qualname = "type";
-    using natpy_bases = natpy_type_list<EnumType>;
-    StrEnumType() : type("StrEnum", "enum") {}
-    NATPY_RT_API void __natpy_key_function__() override;  // shared-libraries.md I3, defined by the owner
-};
-
-// The compile-time counterpart of the three marker descriptors above. They
-// answer "is this boxed object an IntEnum?" at runtime, through the value's
-// type descriptor; this answers "may this type argument bind an
-// `IntEnum`-annotated parameter?" at compile time, for the implicit
-// enum-kind-bounded type parameter a bare `Enum`/`IntEnum`/`StrEnum`
-// parameter annotation desugars to (value-vs-reference.md §7).
+// The compile-time counterpart of the marker descriptor above: "may this type argument bind an `Enum`-annotated
+// parameter?", for the implicit enum-kind-bounded type parameter such an annotation desugars to
+// (value-vs-reference.md §7). An IntEnum/StrEnum is its int/str, which no template argument tells apart.
 //
 // Keyed on a `static constexpr` tag emitted into every enum struct
 // (emit_header.cpp's emit_enum_struct) rather than on the nested `type`
@@ -233,10 +201,7 @@ public:
 // holds complete-type members, so a concept naming it would be ill-formed at
 // the point these constraints are checked. A `static constexpr` member is
 // complete as soon as the enum struct itself is.
-//
-// `IsAnyEnum` is the `Enum` bound and admits IntEnum/StrEnum too, matching
-// CPython's own subclass relation.
-enum class EnumTag : int { Plain = 0, Int = 1, Str = 2 };
+enum class EnumTag : int { Plain = 0 };
 
 template <class T>
 concept IsAnyEnum = requires {

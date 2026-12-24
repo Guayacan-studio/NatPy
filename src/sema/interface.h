@@ -384,8 +384,7 @@ struct ClassInterface {
     // always also has category == TypeCategory::Value and is_value_type ==
     // true -- it rides the ordinary value-type box/unbox/pass-by-const-ref
     // machinery; enum_kind only selects the extra codegen (Value enum
-    // class, implicit conversion operators, EnumType/IntEnumType/
-    // StrEnumType marker base) layered on top.
+    // class, EnumType marker base) layered on top.
     EnumKind enum_kind = EnumKind::None;
     EnumValueShape enum_value_shape = EnumValueShape::AllStr;
     std::vector<ResolvedEnumMember> enum_members;
