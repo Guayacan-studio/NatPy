@@ -946,7 +946,7 @@ bool is_natpy_glue_symbol(const std::string& name) {
            name == "likely" || name == "unlikely";
 }
 
-void extract_import(const AstNode& import_node, ModuleOutline& outline, std::vector<ImportDecl>& out) {
+void extract_import(const AstNode& import_node, std::vector<ImportDecl>& out) {
     for (const AstValue& alias_value : import_node.list("names")) {
         if (!alias_value.is_node()) continue;
         const AstNode& alias = alias_value.as_node();
@@ -1239,7 +1239,7 @@ void walk_module_body(const AstNode& module_node, ModuleOutline& outline, Diagno
                 continue;
             }
             if (kind == "Import") {
-                extract_import(stmt, outline, outline.imports);
+                extract_import(stmt, outline.imports);
             } else {
                 extract_import_from(stmt, outline, outline.imports, diagnostics);
             }
@@ -1511,7 +1511,7 @@ ModuleOutline extract_outline(AstNode module_ast, const std::string& dotted_name
 
 void extract_import_statement(const AstNode& stmt, ModuleOutline& outline, DiagnosticSink& diagnostics) {
     if (stmt.kind() == "Import") {
-        extract_import(stmt, outline, outline.imports);
+        extract_import(stmt, outline.imports);
     } else if (stmt.kind() == "ImportFrom") {
         extract_import_from(stmt, outline, outline.imports, diagnostics);
     }

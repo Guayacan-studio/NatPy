@@ -13029,7 +13029,6 @@ private:
                 // distinct also matches std::string_view/std::string's own
                 // `length()` convention it wraps.
                 const std::optional<ResolvedType>& arg_type = node.children[0].type;
-                bool arg_is_str = arg_type.has_value() && is_builtins_module(arg_type->id.module) && arg_type->id.name == "str";
                 // `range` is a @value_type struct (natpy_stdlib/builtins.py,
                 // category Value), not a NatPy::rt::Ref<T>-wrapped runtime-library
                 // collection like list/dict/set/str -- its own `len()`

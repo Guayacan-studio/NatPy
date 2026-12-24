@@ -652,7 +652,6 @@ private:
     // value expression, and substituting the concrete args into the result.
     // Returns nullopt when `base_name` does not name a generic alias.
     std::optional<ResolvedType> resolve_generic_alias_subscript(const std::string& base_name,
-                                                                  const natpy::frontend::AstNode& node,
                                                                   std::vector<TypeId> concrete_args,
                                                                   natpy::diagnostics::DiagnosticSink& diagnostics,
                                                                   const std::string& base_prefix = std::string());

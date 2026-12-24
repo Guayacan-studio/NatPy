@@ -1111,7 +1111,6 @@ void TypeResolver::substitute_type_params_in_place(TypeId& type,
 }
 
 std::optional<ResolvedType> TypeResolver::resolve_generic_alias_subscript(const std::string& base_name,
-                                                                             const AstNode& node,
                                                                              std::vector<TypeId> concrete_args,
                                                                              DiagnosticSink& diagnostics,
                                                                              const std::string& base_prefix) {
@@ -1426,7 +1425,7 @@ std::optional<ResolvedType> TypeResolver::resolve_subscript(const AstNode& node,
     // own type params (the generic-class branch above already handled that).
     if (!args.empty()) {
         std::optional<ResolvedType> alias_result =
-            resolve_generic_alias_subscript(base_name, node, args, diagnostics, base_module);
+            resolve_generic_alias_subscript(base_name, args, diagnostics, base_module);
         if (alias_result.has_value()) return alias_result;
     }
 

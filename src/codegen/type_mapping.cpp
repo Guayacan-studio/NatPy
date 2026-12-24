@@ -94,14 +94,6 @@ std::vector<std::string> split_dotted(const std::string& dotted_name) {
 // just below).
 std::string cpp_namespace_part(const std::string& part) { return cpp_safe_identifier(part); }
 
-bool is_none_literal_ast(const AstNode& node) {
-    if (node.kind() != "Constant") return false;
-    const AstValue* v = node.get("value");
-    return v != nullptr && v->is_null();
-}
-
-std::string get_id(const AstNode& node) { return node.string_field("id").value_or(""); }
-
 // The macros some supported toolchain defines in the prelude every generated translation unit includes. The
 // preprocessor knows no scope, so a name spelled like one is renamed wherever it is declared, and on every host, so
 // that emitted C++ does not depend on the machine it was emitted on.

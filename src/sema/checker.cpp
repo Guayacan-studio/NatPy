@@ -6703,7 +6703,6 @@ private:
                     find_chain_substituted_method(ResolvedType{b.id, b.category}, m.name);
                 if (!bm_subst.has_value() || (m.overloads.empty() && bm_subst->overloads.empty())) continue;
                 if (overload_sets_identical(m, *bm_subst)) continue;
-                const ResolvedFunction* bm = &*bm_subst;
                 diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                           "'" + ci.name + "." + m.name + "' overrides '" + bci->name + "." + m.name +
                                               "', and an overloaded method may only override one whose overload set "
@@ -16120,9 +16119,7 @@ private:
     // Type a method call on a native C++ type (cython.* / cython.libcpp.*).
     // These types have no ClassInterface, so the normal method lookup cannot
     // resolve them. Returns the return type based on the known method surface.
-    std::optional<ResolvedType> type_of_native_call(const TypeId& tid, const std::string& method,
-                                                      const std::optional<ResolvedType>& base_type,
-                                                      TypedNode& node) {
+    std::optional<ResolvedType> type_of_native_call(const TypeId& tid, const std::string& method) {
         // Helper to make a native type from a module + name + optional args
         auto make_native = [&](const std::string& module, const std::string& name,
                                 std::vector<TypeId> args = {}) -> ResolvedType {
@@ -20478,7 +20475,7 @@ private:
                     // For libcpp containers/iterators and pointers, return
                     // the appropriate return type based on the method.
                     if (native_op_needs_mutable(tid, attr)) note_native_mutable_use(base, "'" + attr + "()'");
-                    return type_of_native_call(tid, attr, base_type, node);
+                    return type_of_native_call(tid, attr);
                 }
             }
 
@@ -21059,7 +21056,7 @@ private:
             if (native_op_needs_mutable(base_type->id, store ? "__setitem__" : "__getitem__")) {
                 note_native_mutable_use(base, store ? "an item assignment" : "'[]' (C++ operator[], which inserts)");
             }
-            return type_of_native_call(base_type->id, "__getitem__", base_type, node);
+            return type_of_native_call(base_type->id, "__getitem__");
         }
 
         // A slice key: slice syntax, or any other `slice`-typed expression (`lst[key]`).

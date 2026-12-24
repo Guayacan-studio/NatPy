@@ -460,7 +460,7 @@ void check_enum_kind_method_params(const ModuleOutline& outline, TypeResolver& r
     }
 }
 
-void check_enum_declaration(const ModuleOutline& outline, TypeResolver& resolver, DiagnosticSink& diagnostics) {
+void check_enum_declaration(const ModuleOutline& outline, DiagnosticSink& diagnostics) {
     auto find_own_class_decl = [&](const std::string& name) -> const ClassDecl* {
         for (const ClassDecl& c : outline.classes) {
             if (c.name == name) return &c;
@@ -565,8 +565,7 @@ bool has_method(const ClassInterface& ci, const std::string& name) {
                        [&](const ResolvedFunction& m) { return m.name == name; });
 }
 
-void check_field_call(const ClassDecl& cls, const Field& field, const ResolvedInterface& own,
-                      DiagnosticSink& diagnostics) {
+void check_field_call(const ClassDecl& cls, const Field& field, DiagnosticSink& diagnostics) {
     const AstNode& call = *field.field_call;
     auto error = [&](const std::string& message) {
         diagnostics.emplace_back(Severity::Error, Stage::Resolve, message, field.span);
@@ -987,7 +986,7 @@ void validate_dataclasses(const ModuleOutline& outline, const ResolvedInterface&
     check_default_values(outline, own, already_resolved_imports, diagnostics);
     for (const ClassDecl& cls : outline.classes) {
         for (const Field& field : cls.fields) {
-            if (field.field_call != nullptr) check_field_call(cls, field, own, diagnostics);
+            if (field.field_call != nullptr) check_field_call(cls, field, diagnostics);
         }
         auto ci_it = own.classes.find(cls.name);
         if (ci_it != own.classes.end()) {
@@ -1098,7 +1097,7 @@ void validate_module(const ModuleOutline& outline, TypeResolver& resolver,
     check_value_type_no_override(outline, resolver, already_resolved_imports, diagnostics);
     check_value_type_init_false(outline, diagnostics);
     check_value_type_property_getter_only(outline, diagnostics);
-    check_enum_declaration(outline, resolver, diagnostics);
+    check_enum_declaration(outline, diagnostics);
     check_enum_kind_method_params(outline, resolver, diagnostics);
     check_final_fields_not_violated(outline, diagnostics);
     check_root_super_init_args(outline, diagnostics);

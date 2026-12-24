@@ -506,7 +506,7 @@ class Planner {
 public:
     Planner(const ResolvedInterface& iface, const natpy::frontend::ModuleOutline& outline,
             const natpy::ir::TypedModule& typed, const AllInterfaces& all)
-        : iface_(iface), outline_(outline), typed_(typed), all_(all),
+        : iface_(iface), typed_(typed),
           ctx_{&outline, &iface, &all, {}, nullptr, nullptr, true},
           closure_(ctx_, iface.dotted_name, all) {}
 
@@ -665,9 +665,7 @@ private:
     }
 
     const ResolvedInterface& iface_;
-    const natpy::frontend::ModuleOutline& outline_;
     const natpy::ir::TypedModule& typed_;
-    const AllInterfaces& all_;
     AnnotationContext ctx_;
     TypeClosure closure_;
     HeaderDepsPlan plan_;
