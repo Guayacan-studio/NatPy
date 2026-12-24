@@ -64,6 +64,7 @@ EscapeResult compute_escape(const FunctionCfg& cfg, const SsaResult& ssa) {
                     case ReadRole::AttrBase:
                     case ReadRole::SubscriptBase:
                     case ReadRole::IterSource:
+                    case ReadRole::Identity:
                         pending_rhs.clear();
                         saw_def = false;
                         break;

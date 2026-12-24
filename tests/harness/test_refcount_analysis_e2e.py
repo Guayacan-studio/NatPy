@@ -457,6 +457,14 @@ def deref_loop(lamps: list[Lamp]) -> int:
     return total
 
 
+def deref_kept(lp: Lamp | None, out: list[Lamp]) -> int:
+    if lp is not None:
+        n = lp.glow + lp.power            # narrowed, and owned: the list below takes it
+        out.append(lp)
+        return n
+    return 0
+
+
 def deref_narrowed(lp: Lamp | None) -> int:
     if lp is not None:
         return lp.glow + lp.power
@@ -501,6 +509,143 @@ def deref_generator(lamps: list[Lamp]) -> Iterator[int]:
     lamp: Lamp
     for lamp in lamps:
         yield lamp.glow                   # generator frame: keeps its retain
+
+
+def loud_argument() -> int:
+    x = Loud()
+    return hold_loud(x)                   # its `__del__` does not keep it here
+
+
+def hold_loud(x: Loud) -> int:
+    x = Loud()
+    return 1
+
+
+def forwarded(out: list[Node], n: Node) -> Node:
+    take(n)
+    return take(n)                        # `take` keeps its parameter owning, so n's last use gives it up
+
+
+def yielded(items: list[Node]) -> Iterator[Node]:
+    for n in items:
+        yield n
+
+
+def found_node(items: list[Node], v: int) -> Node:
+    best: Node | None = None
+    for n in items:
+        if n.val == v:
+            best = n
+    if best is None:
+        raise ValueError("none")
+    return best
+
+
+def two_deferred(items: list[Node]) -> int:
+    low = Node(1)
+    high = Node(2)
+    for n in items:
+        if n.val < 3:
+            low = n
+        if n.val > 3:
+            high = n
+    return low.val + high.val
+
+
+def given_up_in_its_loop() -> int:
+    t = (Node(1), Node(2), Node(3))
+    for i in range(3):
+        x = t[i]
+        if x.val == 2:
+            hold = [t]
+            hold.clear()
+            return x.val
+    return 0
+
+
+def evaluated_ahead(v: int) -> tuple[Node, Node]:
+    return (take_checked(Node(v)), take_checked(Node(v + 1)))
+
+
+def same_node(a: Node, b: Node) -> bool:
+    return a is b
+
+
+@final
+class Dim:
+    level: int
+    next: Dim | None
+    def __init__(self, level: int) -> None:
+        self.level = level
+        self.next = None
+    def raise_by(self, n: int) -> int:
+        self.level += n
+        return self.level
+
+
+def dim_total(d: Dim | None) -> int:
+    if d is None:
+        return 0
+    return d.level + dim_total(d.next)
+
+
+@final
+class Rig:
+    dim: Dim
+    spare: Dim | None
+    lock: threading.Lock
+    def __init__(self) -> None:
+        self.dim = Dim(1)
+        self.spare = None
+        self.lock = threading.Lock()
+    def change(self) -> None:
+        self.dim = Dim(2)
+    def cursor_read(self) -> int:
+        d = self.dim
+        d.level = 3
+        return d.raise_by(1) + dim_total(d)
+    def cursor_nullable(self) -> int:
+        d = self.spare
+        if d is None:
+            return 0
+        return d.level
+    def cursor_walk(self) -> int:
+        n = 0
+        d = self.spare
+        while d is not None:
+            n += d.level
+            d = d.next
+        return n
+    def cursor_stored(self) -> int:
+        d = self.dim
+        self.change()
+        return d.level
+    def cursor_locked(self) -> int:
+        with self.lock:
+            d = self.dim
+            n = d.level
+        return n + d.level
+    def cursor_unlocked(self) -> int:
+        with self.lock:
+            d = self.dim
+        self.lock.acquire()
+        self.lock.release()
+        return d.level
+    def cursor_escapes(self) -> Dim:
+        d = self.dim
+        d.level = 0
+        return d
+    def spare_read(self) -> int:
+        if self.spare is not None:
+            return self.spare.raise_by(1)     # nothing here can store `spare`: read through the pointer
+        return 0
+    def drop_spare(self, d: Dim) -> int:
+        self.spare = None
+        return d.level
+    def spare_dropped(self) -> int:
+        if self.spare is not None:
+            return self.spare.raise_by(self.drop_spare(self.dim))
+        return 0
 
 
 def plain_receiver_call(a: Lamp, b: Lamp) -> int:
@@ -820,14 +965,43 @@ def main() -> int:
     # alias_escape: `c = a` (AssignRHS) and `[c]` (ContainerElement, Node has
     # no __del__) are last uses -> both moved.
     want("std::move" in cpp_fn(cpp_on, "alias_escape"), "alias_escape (opt on): expected a std::move")
-    # `tuple(xs)` of a list: `natpy_from_list` takes the storage of a list given up. In `return tuple(xs)` that holds
-    # for any item type, since the tuple keeps the items; elsewhere an item's `__del__` keeps the list to its frame's end.
-    for fn, moved in (("tuple_objects", True), ("tuple_louds", True), ("tuple_louds_kept", False), ("tuple_reread", False)):
+    # `tuple(xs)` of a list: `natpy_from_list` takes the storage of a list given up, in `return tuple(xs)`
+    # and everywhere else, whatever an item's `__del__` does (memory-model.md §4).
+    for fn, moved in (("tuple_objects", True), ("tuple_louds", True), ("tuple_louds_kept", True), ("tuple_reread", False)):
         body = cpp_fn(cpp_on, fn)
         want("::natpy_from_list(" in body and ("natpy_from_list(std::move(held))" in body) == moved,
              f"{fn} (opt on): natpy_from_list {'must' if moved else 'must not'} take std::move(held); got: {body}")
     want("natpy_from_list(std::move(__result" in cpp_fn(cpp_on, "tuple_of_comprehension"),
          f"tuple_of_comprehension: got {cpp_fn(cpp_on, 'tuple_of_comprehension')}")
+    want("hold_loud(std::move(x))" in cpp_fn(cpp_on, "loud_argument"),
+         f"loud_argument (opt on): a `__del__` keeps no argument from moving; got: {cpp_fn(cpp_on, 'loud_argument')}")
+    fw = cpp_fn(cpp_on, "forwarded")
+    want(fw.count("std::move(n)") == 1 and "return rcmod::take(std::move(n));" in fw and "take(n);" in fw,
+         f"forwarded (opt on): only the last use of an owning parameter moves; got: {fw}")
+    want("co_yield std::move(n);" in cpp_fn(cpp_on, "yielded"),
+         f"yielded (opt on): a yielded last use moves; got: {cpp_fn(cpp_on, 'yielded')}")
+    want("return std::move(best).unwrap();" in cpp_fn(cpp_on, "found_node"),
+         f"found_node (opt on): a narrowed local gives its reference up; got: {cpp_fn(cpp_on, 'found_node')}")
+    td = cpp_fn(cpp_on, "two_deferred")
+    want(re.search(r"auto high\w*_own = [^\n]*\n\s*auto low\w*_own = [^\n]*\n\s*if \(", td) is not None,
+         f"two_deferred (opt on): both locals are owned before the first is stored; got: {td}")
+    gl = cpp_fn(cpp_on, "given_up_in_its_loop")
+    want("Node* x = " in gl and "std::move(t)" not in gl,
+         f"given_up_in_its_loop (opt on): a loop's own tuple does not move inside it; got: {gl}")
+    ea = cpp_fn(cpp_on, "evaluated_ahead")
+    want(re.search(r"auto (__v\d+) = .*\n(?:.*\n)*?.*std::move\(\1\)", ea) is not None and "[&]" not in ea,
+         f"evaluated_ahead (opt on): the first element's local is given up, with no lambda; got: {ea}")
+    for name in ("Rig::cursor_read", "Rig::cursor_stored"):
+        want(cpp_fn(cpp_off, name) != "" and ".get();" not in cpp_fn(cpp_off, name),
+             f"{name} (opt off): no cursor; got: {cpp_fn(cpp_off, name)}")
+    # Phase 3i: a local bound to a field borrows what it holds, in both directions.
+    for name, decl in (("cursor_read", "Dim* d = this->dim.get();"), ("cursor_nullable", "Dim* d = this->spare.get();"),
+                       ("cursor_walk", "Dim* d = this->spare.get();"), ("cursor_walk", "d = d->next.get();"),
+                       ("cursor_stored", "rt::Ref<Dim> d = this->dim;"), ("cursor_unlocked", "d = this->dim;"),
+                       ("cursor_locked", "d = this->dim;"), ("cursor_escapes", "rt::Ref<Dim> d = this->dim;"),
+                       ("spare_read", "this->spare.natpy_deref()->raise_by("), ("spare_dropped", "this->spare.unwrap()")):
+        body = cpp_fn(cpp_on, f"Rig::{name}")
+        want(decl in body, f"Rig.{name} (opt on): expected `{decl}`; got: {body}")
     # trying: `z = x` in the finally is x's last use -> AssignRHS move; the
     # earlier `x.val` reads are Plain (not moved).
     tr_on = cpp_fn(cpp_on, "trying")
@@ -1041,13 +1215,20 @@ def main() -> int:
          re.search(r"\blamp\.natpy_deref\(\)->__natpy_get_glow\(", dl) is not None and
          re.search(r"\blamp\.natpy_deref\(\)->power\b", dl) is not None and "lamp.unwrap()" not in dl,
          f"deref_loop (opt on): the deferred loop local must be read through natpy_deref(); got:\n{dl}")
+    dk = cpp_fn(cpp_on, "deref_kept")
+    want(re.search(r"\blp\.natpy_deref\(\)->__natpy_get_glow\(", dk) is not None and
+         re.search(r"\blp\.natpy_deref\(\)->power\b", dk) is not None and "append(std::move(lp).unwrap())" in dk,
+         f"deref_kept (opt on): an owned narrowed parameter is read through natpy_deref(), then given up; got:\n{dk}")
     dn = cpp_fn(cpp_on, "deref_narrowed")
-    want(re.search(r"\blp\.natpy_deref\(\)->__natpy_get_glow\(", dn) is not None and
-         re.search(r"\blp\.natpy_deref\(\)->power\b", dn) is not None and "lp.unwrap()" not in dn,
-         f"deref_narrowed (opt on): a narrowed parameter must be read through natpy_deref(); got:\n{dn}")
+    want("(Lamp* lp)" in dn and "if (lp != nullptr)" in dn and "lp->__natpy_get_glow(" in dn and "lp->power" in dn,
+         f"deref_narrowed (opt on): a `T | None` parameter only read is a `Lamp*`; got:\n{dn}")
     dba = cpp_fn(cpp_on, "deref_borrowed_arg")
-    want("glow_of(lp.natpy_deref())" in dba,
-         f"deref_borrowed_arg (opt on): a narrowed argument of a borrowed `T*` slot passes natpy_deref(); got:\n{dba}")
+    want("glow_of(lp)" in dba,
+         f"deref_borrowed_arg (opt on): a borrowed parameter is lent on as it is; got:\n{dba}")
+    want(re.search(r"\bsame_node\(Node ?\* ?a, ?Node ?\* ?b\)", cpp_fn(cpp_on, "same_node")) is not None,
+         f"same_node (opt on): `is` only compares pointers; got: {cpp_fn(cpp_on, 'same_node')}")
+    want("dim_total(d->next.get())" in cpp_fn(cpp_on, "dim_total"),
+         f"dim_total (opt on): a nullable field is lent without a copy; got: {cpp_fn(cpp_on, 'dim_total')}")
     want(re.search(r"\bglow_of\(Lamp ?\* ?lp\)", sig(cpp_on, "glow_of")) is not None,
          f"glow_of (opt on): expected a borrowed `Lamp* lp`; got {sig(cpp_on, 'glow_of')!r}")
     # negatives: nothing a callee could rebind or drop out from under the pointer may borrow
@@ -1067,7 +1248,7 @@ def main() -> int:
     # The hot path is untouched: an ordinary call on a local / borrowed receiver stays the bare `->` call, with no
     # copy of the receiver and no walrus helper, exactly as before the fix.
     prc = cpp_fn(cpp_on, "plain_receiver_call")
-    want(" = c->merge(b);\n" in prc and "a->merge(b)" in prc and "natpy_walrus_rebind" not in prc and
+    want(" = c->merge(b);\n" in prc and "a->merge(std::move(b))" in prc and "natpy_walrus_rebind" not in prc and
          "natpy_copy" not in prc and re.search(r"\b__v\d", prc) is None,
          f"plain_receiver_call (opt on): an ordinary receiver call must be the bare `c->merge(b)`; got:\n{prc}")
     want(re.search(r"\bplain_receiver_call\(Lamp ?\* ?a,", sig(cpp_on, "plain_receiver_call")) is not None,

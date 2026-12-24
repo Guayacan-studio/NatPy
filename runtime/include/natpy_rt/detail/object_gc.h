@@ -40,7 +40,7 @@ struct NatpyPercentArg;
 // One consequence worth flagging here (documented in full in memory-model.md
 // section on `--no-gc`): destructors under this backend run on SGCL's
 // background collector thread at a non-deterministic time, not synchronously
-// at scope exit the way the refcounted backend guarantees.
+// with the release of the last handle.
 
 class object; // Forward declaration -- natpy_downcast_ref/natpy_downcast_nullable_ref below name
               // `object*` (the __natpy_view_target__() unwrap target) ahead of the full
@@ -133,6 +133,10 @@ public:
               typename = std::enable_if_t<std::is_convertible_v<U*, T*>>>
     NATPY_RT_FORCE_INLINE Ref(const Ref<U>& other) noexcept : ptr_(other.ptr_) {}
 
+    template <typename U,
+              typename = std::enable_if_t<std::is_convertible_v<U*, T*>>>
+    NATPY_RT_FORCE_INLINE Ref(Ref<U>&& other) noexcept : ptr_(std::move(other.ptr_)) {}
+
     NATPY_RT_FORCE_INLINE T* operator->() const noexcept { return ptr_.get(); }
     NATPY_RT_FORCE_INLINE T* get() const noexcept { return ptr_.get(); }
     NATPY_RT_FORCE_INLINE T& operator*()  const noexcept { return *ptr_; }
@@ -193,6 +197,12 @@ Ref<T> natpy_make_init(Args&&... args) {
 // The --no-gc companion counts handles (detail/object_refcount.h); a traced heap cannot tell, so contents are copied.
 template <typename T>
 bool natpy_sole_handle(const Ref<T>&) noexcept {
+    return false;
+}
+template <typename T>
+class NullableRef;
+template <typename T>
+bool natpy_sole_handle(const NullableRef<T>&) noexcept {
     return false;
 }
 
@@ -273,6 +283,9 @@ public:
     template <typename U, typename = std::enable_if_t<std::is_convertible_v<U*, T*>>>
     NATPY_RT_FORCE_INLINE NullableRef(const NullableRef<U>& other) noexcept : ptr_(other.ptr_) {}
 
+    template <typename U, typename = std::enable_if_t<std::is_convertible_v<U*, T*>>>
+    NATPY_RT_FORCE_INLINE NullableRef(NullableRef<U>&& other) noexcept : ptr_(std::move(other.ptr_)) {}
+
     NATPY_RT_FORCE_INLINE ~NullableRef() = default;
 
     // tracked_ptr already has correct copy/move semantics (a single atomic
@@ -293,15 +306,28 @@ public:
         return *this;
     }
 
-    Ref<T> unwrap() const {
+    NATPY_RT_FORCE_INLINE NullableRef& operator=(Ref<T>&& non_null) noexcept {
+        ptr_ = std::move(non_null.ptr_);
+        return *this;
+    }
+
+    Ref<T> unwrap() const& {
         if (!ptr_) natpy_throw_null_pointer_exception("Attempted to unwrap None.");
         return Ref<T>(ptr_, typename Ref<T>::TrackedTag{});
     }
 
+    NATPY_RT_FORCE_INLINE Ref<T> unwrap() && {
+        if (!ptr_) natpy_throw_null_pointer_exception("Attempted to unwrap None.");
+        return Ref<T>(std::move(ptr_), typename Ref<T>::TrackedTag{});
+    }
+
     // Unchecked companion of unwrap(), for a use the compiler's own
     // control-flow narrowing (nullability.md §4) has already proven non-null.
-    NATPY_RT_FORCE_INLINE Ref<T> unwrap_unchecked() const noexcept {
+    NATPY_RT_FORCE_INLINE Ref<T> unwrap_unchecked() const& noexcept {
         return Ref<T>(ptr_, typename Ref<T>::TrackedTag{});
+    }
+    NATPY_RT_FORCE_INLINE Ref<T> unwrap_unchecked() && noexcept {
+        return Ref<T>(std::move(ptr_), typename Ref<T>::TrackedTag{});
     }
 
     // Borrowing dereference (refcount-elision.md, Phase 5): the checked, non-owning companion of unwrap() for

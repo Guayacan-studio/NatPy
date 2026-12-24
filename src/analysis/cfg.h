@@ -13,7 +13,7 @@
 // values (ints, value types, control predicates) produce no events; they are
 // irrelevant to refcount lowering. Edges model structured control flow
 // (If/While/For/Try/Break/Continue/Return/Raise) plus the exception edges
-// that make backward liveness sound in the presence of `try`/`__del__`
+// that make backward liveness sound in the presence of `try`
 // (refcount-elision.md, "Exception edges are load-bearing").
 #pragma once
 
@@ -54,13 +54,14 @@ enum class ReadRole : uint8_t {
     ClosureCapture,   // captured by value into a nested def/lambda (an escape)
     IterSource,       // the iterable of a `for` statement -- only ever read through
                       // `->len()`/`->getitem()`/`->__iter__()`, never retained
+    Identity,         // an operand of `is` / `is not`: only the pointer is compared
 };
 
-// A read position that only ever dereferences the handle (`x->...`), so a
+// A read position that only ever dereferences the handle (`x->...`) or compares its pointer, so a
 // bare `T*` is a drop-in for the owning `Ref<T>` there.
 inline bool is_deref_only_role(ReadRole r) {
     return r == ReadRole::MethodReceiver || r == ReadRole::AttrBase || r == ReadRole::SubscriptBase ||
-           r == ReadRole::IterSource;
+           r == ReadRole::IterSource || r == ReadRole::Identity;
 }
 
 // A read or a (re)definition of a named reference value at one AST site.

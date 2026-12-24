@@ -180,7 +180,7 @@ NatPy/
 │   ├── analysis/                # S5 flow analyses over the typed IR
 │   │   ├── definite_assign / definite_init.{h,cpp} # definite assignment of locals (control-flow.md §5)
 │   │   │                        #   and of fields in `__init__` (classes-inheritance.md §4a)
-│   │   ├── cfg / ssa / liveness / escape / type_facts.{h,cpp}
+│   │   ├── cfg / ssa / liveness / escape.{h,cpp}
 │   │   │                        #   the S5.5 refcount-elision machinery (refcount-elision.md)
 │   │   ├── refcount_elision.{h,cpp} # S5.5
 │   │   ├── conversion_verify.{h,cpp} # every value reaches its slot's type (conversion-ir.md §4)

@@ -2498,7 +2498,8 @@ std::string canonical_decorator_default(const AstNode* node) {
 }
 
 std::string canonical_store_summary(const StoreSummary& s) {
-    std::string out = std::string(s.top ? "T" : "") + (s.type_callbacks ? "C" : "") + (s.receiver_callbacks ? "R" : "") + "[";
+    std::string out = std::string(s.top ? "T" : "") + (s.type_callbacks ? "C" : "") + (s.receiver_callbacks ? "R" : "") +
+                      (s.synchronizes ? "S" : "") + "[";
     for (const std::string& n : s.fields) out += n + ",";
     out += "|";
     for (const std::string& n : s.self_fields) out += n + ",";

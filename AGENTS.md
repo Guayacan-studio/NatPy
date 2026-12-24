@@ -851,6 +851,11 @@ files; this list exists so agents can spot them quickly:
   declares the property cannot raise, every override must not raise either (a compile error
   otherwise); `@__noexcept__(False)` on that root getter lifts it (classes-inheritance.md §7,
   noexcept-inference.md §4)
+- **When an object is destroyed is unspecified after its last use** -- on both
+  backends, whatever its `__del__`; the optimizer moves, borrows and drops
+  handles freely. A resource with a lifetime that matters is held with `with`
+  (`__enter__`/`__exit__`), and no test may assert `__del__` timing beyond
+  "once, and not before the last use" (memory-model.md §4)
 - **A module-level object's `__del__` does not run at process exit** -- the
   collector's final cycles at shutdown finalize only objects nothing reaches,
   and a module variable is a root (memory-model.md §4)

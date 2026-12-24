@@ -344,6 +344,47 @@ void test_ref_move_assignment() {
     std::cout << "test_ref_move_assignment: OK\n";
 }
 
+// Every conversion of a handle given up takes its reference over and leaves it empty (refcount-elision.md Phase 2):
+// upcasts, Ref into NullableRef, built or assigned, and unwrap().
+void test_moved_handles_convert() {
+    const auto empty = [](const auto& h) { return h.get() == nullptr; };
+    Ref<Cat> cat = natpy_make_ref<Cat>();
+    Cat* const obj = cat.get();
+    Ref<Animal> animal = std::move(cat);
+    NATPY_CHECK(animal.get() == obj && empty(cat));
+
+    NullableRef<Cat> maybe_cat = natpy_make_ref<Cat>();
+    Cat* const second = maybe_cat.get();
+    NullableRef<Animal> maybe = std::move(maybe_cat);
+    NATPY_CHECK(maybe.get() == second && maybe_cat.is_none());
+
+    maybe = std::move(animal);
+    NATPY_CHECK(maybe.get() == obj && empty(animal));
+    Ref<Animal> out = std::move(maybe).unwrap();
+    NATPY_CHECK(out.get() == obj && maybe.is_none());
+    NATPY_CHECK(natpy_test_raises<NullPointerException>([&] { (void)std::move(maybe).unwrap(); }));
+
+    // A copy still copies.
+    NullableRef<Animal> kept = out;
+    Ref<Animal> again = kept.unwrap();
+    NATPY_CHECK(again.get() == obj && kept.get() == obj && out.get() == obj);
+
+#if defined(NATPY_RT_NO_GC)
+    Counted::g_live = 0;
+    {
+        NullableRef<Counted> slot = natpy_make_ref<Counted>(1);
+        NATPY_CHECK(slot.get()->natpy_unshared());
+        slot = natpy_make_ref<Counted>(2);  // releases the first one now
+        NATPY_CHECK(Counted::g_live == 1 && slot.get()->id == 2 && slot.get()->natpy_unshared());
+        Ref<Counted> taken = natpy_unwrap(std::move(slot));
+        NATPY_CHECK(taken->natpy_unshared() && taken->id == 2);
+    }
+    NATPY_CHECK(Counted::g_live == 0);
+#endif
+
+    std::cout << "test_moved_handles_convert: OK\n";
+}
+
 // natpy_borrow_to_owned / natpy_borrow_to_nullable (refcount-elision.md
 // Phases 3-4): reconstruct an owning handle from a borrowed raw `T*` at a
 // boundary that needs ownership. Same "adopt an already-live pointer"
@@ -1197,6 +1238,7 @@ int main() {
     NatPy::rt::natpy_rt_process_init(0, nullptr);
     test_object_and_ref_lifecycle();
     test_ref_move_assignment();
+    test_moved_handles_convert();
     test_borrow_to_owned();
     test_self_ref_adoption();
     test_nullable_ref_narrowing();

@@ -16,7 +16,7 @@
 // references. `--no-gc` at the natpy CLI (threaded through by the driver as
 // -DNATPY_RT_NO_GC on the backend compile) selects the original intrusive
 // atomic-refcounting backend (detail/object_refcount.h) instead, for
-// deterministic destruction at the cost of leaking local ownership cycles.
+// destruction with the last handle, at the cost of leaking local ownership cycles.
 //
 // Both backends expose the exact same public surface -- object, Ref<T>,
 // NullableRef<T>, natpy_make_ref, natpy_downcast_ref, Boxed<T>/box, None -- so codegen
@@ -388,6 +388,8 @@ template <typename U>
 constexpr const U& natpy_unwrap(const std::optional<U>& v) noexcept { return *v; }
 template <typename U>
 Ref<U> natpy_unwrap(const NullableRef<U>& v) noexcept { return v.unwrap_unchecked(); }
+template <typename U>
+Ref<U> natpy_unwrap(NullableRef<U>&& v) noexcept { return std::move(v).unwrap_unchecked(); }
 template <typename T>
 constexpr const T& natpy_unwrap(const T& v) noexcept { return v; }
 

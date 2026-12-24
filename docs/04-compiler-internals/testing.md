@@ -699,7 +699,7 @@ flows its own small relation forbids, and every flow it allows must compile).
 A new kind of type or slot belongs in that matrix. Behavioural coverage of the passes lives in
 `tests/cases/refcount_elision_{moves,cursors,borrow,closures}.py` and
 `tests/cases/noexcept_inference.py` (dual-backend, differential vs CPython —
-including a `__del__`-ordering tripwire and a `threading.Thread`-capture
+including objects with a `__del__` that must run once and never before their last use, and a `threading.Thread`-capture
 escape). Codegen itself rejects a `noexcept` definition whose emitted body
 may throw, on every build (noexcept-inference.md §8), so the whole battery
 exercises that check. The harness also sets `NATPY_VERIFY_IR` for every natpy

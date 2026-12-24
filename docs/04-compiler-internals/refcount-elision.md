@@ -8,7 +8,8 @@
 > are read once and a local bound as `x = L[k]` holds the element's raw pointer; byte sequences, arrays (dispatched on
 > their typecode once) and sequences read through fields are hoisted the same way, and an affine index is proven with
 > one guard at the loop's entry. A frame-bound `NullableRef` local read only through `->` is
-> dereferenced in place instead of through a retaining `unwrap()`. The same lowering serves both
+> dereferenced in place instead of through a retaining `unwrap()`, and so is a field nothing can store meanwhile; a local
+> bound to such a field borrows what it holds. The same lowering serves both
 > memory-model backends ([memory-model.md](../01-type-system/memory-model.md));
 > the emitted `.h`/`.cpp` stay byte-identical across them.
 
@@ -35,14 +36,21 @@ to.
 
 ## Soundness bar
 
-Every transform must be sound under `--no-gc`, where destruction is
-synchronous and observable: `__del__` runs (through `natpy_finalize()`, before
-the destructors) when the refcount hits zero; `with`-blocks and `threading.Lock` depend on
-that timing. Moving a release earlier, or aliasing instead of retaining, is
-only allowed when it cannot change *when* an observably-destructible object
-is torn down. The `gc` backend's destruction is already non-deterministic,
-so anything sound under `--no-gc` is trivially sound under `gc`; judging
-everything at the strict bar is what lets one emission path serve both.
+**When an object dies is not part of the bar.** An object may be destroyed at any moment after its last use, whatever
+its destructor does ([memory-model.md §4](../01-type-system/memory-model.md), "Object lifetime"). A transform may
+therefore make a release earlier or later, or drop it, without asking whether the type has a `__del__`, is a lock or a
+file, or has hand-written C++. What it must keep:
+
+- **No use after free.** Nothing the program can still reach is destroyed, and no raw pointer the lowering keeps (a
+  cursor, a borrowed parameter, a hoisted storage) outlives what it points into.
+- **A release may run user code.** Under `--no-gc` it runs `__del__` on the spot, and that code may store to a field,
+  rebind a module variable or clear a list. A transform that relies on nothing changing such state over a region must
+  know that no release inside the region can change it (`release_safe`, Phase 3c; [store-effects.md](store-effects.md)).
+  That is a question about memory, not about timing, and it stays.
+- **`with` holds its resource.** The context manager stays owned until `__exit__` has returned.
+
+`--no-gc` is the strict case, since it destroys synchronously; what is sound there is sound under `gc`, which is what
+lets one emission path serve both.
 
 There is no GIL ([concurrency.md](../03-semantics/concurrency.md)): the
 atomic counter is what makes an object safe to share across threads. A
@@ -95,9 +103,8 @@ separate dominator pass; blocks seal in a single structured walk, loop
 headers get incomplete φs filled on seal) restricted to `Ref<T>` /
 `NullableRef<T>` values. Primitives, value types and control predicates are
 never versioned, so φ population stays small. Output: every reference-typed
-read node maps to an SSA value with a single def and an ordered use list. A local with a
-narrowed read (nullability.md §4) converts its own storage at that read, so it
-is excluded from both transforms rather than versioned as a separate value.
+read node maps to an SSA value with a single def and an ordered use list. A narrowed read (nullability.md §4) is a read
+of the same value, converted where it is read.
 
 ### Liveness / last use
 
@@ -155,23 +162,31 @@ an assignment / decl-init (`AssignRHS`), a by-value call argument (`CallArg`),
 move-assignment operator.
 
 A read moves only when it is its statement's one read of the name: `f(p.name, p)` and `print(p, [p])` may read `p` through
-a reference after C++ has built the later argument. The value stored by `obj.f = x` is a sink too, and `__emit_cpp__` glue
-counts as a read of every name its text mentions.
+a reference after C++ has built the later argument. The value stored by `obj.f = x` and the one a `yield` hands out are
+sinks too, and `__emit_cpp__` glue counts as a read of every name its text mentions.
 
-The `__del__`-ordering gate (`src/analysis/type_facts.cpp`'s
-`has_observable_dtor`, judged at the `--no-gc` bar): NatPy locals are
-function-scoped, so an `AssignRHS` is always a same-frame handle rename and a
-`ReturnValue` hands ownership to the caller — both sound for any destructor.
-A `CallArg` / `ContainerElement` can drop an object before the frame exits,
-so an *observable* destructor (a `__del__`, a lock / file, a hand-written C++
-body — transitively through bases and reference fields) forces the copy to
-stay. A reference **parameter** in a `CallArg` position is left un-moved for
-Phase 4 to borrow instead (a better lowering); a local there still moves.
+**A loop holds what it reads through.** The last use of a name on a way out of a loop -- before a `break`, in a
+`return` -- is no move when the loop, without binding the name itself, iterates it or subscripts it
+(`collect_loop_held_reads`): a cursor, a hoisted storage or a borrowed element (Phases 3b to 3f) may still be read after
+it, when `hold = [t]` has already died with everything in `t`.
 
-One `CallArg` passes the gate whatever the items' destructors do: the list `xs` of `return tuple(xs)`
-(`is_returned_tuple_source`). The tuple keeps every item and leaves the frame with them, so no item dies early, and the
-tuple can take the list's storage ([tuple.md](../02-runtime-library/tuple.md) §6). With `t = tuple(xs)`, `t` may be
-dropped before the frame ends, while CPython's `xs` still holds the items: there the gate stands.
+**Narrowed and deferred locals** move like any other. Their read is `x.unwrap()`, and the move goes inside it:
+`return std::move(best).unwrap()` takes the reference out of the `NullableRef`.
+
+**Arguments evaluated ahead.** An operand that control-flow.md §5 evaluates into a local before its expression is given
+up where the expression reads it, once and whole: `make_init<Tree>(std::move(__v0), build(d - 1))`. The local is empty
+afterwards, so it needs no block or lambda to end its life. S6 decides this by itself, so `-fno-refcount-opt` keeps it.
+
+**The handles do their part** (`natpy_rt/detail/object_refcount.h`): an upcast, `Ref<T>` into `NullableRef<T>`, an
+assignment and `unwrap()` each have a form for a temporary or a moved handle that takes its reference over, so
+`self.next = Node()` or `return Square()` from a function that returns a `Shape` counts nothing.
+
+The type of the value does not matter: a `CallArg` or a `ContainerElement` may drop the object before the frame exits,
+and an object with a `__del__` moves like any other (Soundness bar). So the list of any `tuple(xs)` that is the last
+use of `xs` gives the tuple its storage ([tuple.md](../02-runtime-library/tuple.md) §6), and so does `list(xs)`, `sorted(xs)`
+included ([collections.md](../02-runtime-library/collections.md) §4). A reference **parameter** in a
+`CallArg` position is left for Phase 4 to borrow (a better lowering); once Phase 4 has settled that the parameter stays
+owning, its last use there moves (`ParamMove`), unless a cursor reads through it.
 
 ### Phase 3 — cursor inference
 
@@ -180,7 +195,8 @@ single binding is a bare reference **parameter** (`c = p`) that is never
 reassigned, never moved-from, never narrowed, does not escape
 (Phase 1e — a capture into a synchronous-HOF `key=` lambda is not an
 escape), and every read of which is a bare `->`
-dereference (roles `MethodReceiver` / `AttrBase` / `SubscriptBase`). S6b
+dereference (roles `MethodReceiver` / `AttrBase` / `SubscriptBase` / `IterSource`) or an operand of `is` / `is not`
+(`Identity`), which compares the pointer. S6b
 emits `T* c = p.get();` (or `T* c = this;` for `self`) — no handle, no
 counter traffic; every `c->...` read is unchanged. Disabled in generator
 bodies (a borrow into the coroutine frame can dangle after suspension).
@@ -235,8 +251,8 @@ A frozen loop's target that is no cursor but is bound nowhere else is a `const a
 handle or a tuple of handles and numbers: copying it is left to the uses that keep it. A `@value_type` element is
 copied, since the body may store to the copy's fields.
 
-**Releases are judged strictly**, as in Phase 3c: by `release_safe` of the value a store *drops*, never by
-`has_observable_dtor` of a static type. Under `--no-gc` the drop runs the old value's `__del__` on the spot, and
+**Releases are judged strictly**, as in Phase 3c: by `release_safe` of the value a store *drops*, never by the
+static type's own members. Under `--no-gc` the drop runs the old value's `__del__` on the spot, and
 that value's dynamic class may be any subclass of the declared one, declared in a module this compilation never
 sees: a `__del__` that empties the iterated list (a module-level list, say) would leave `__lb` and the cursor
 pointing into freed storage. So a field store (`h.slot = spare`) needs the field's declared type, and a store to a
@@ -263,8 +279,9 @@ the loop's block (so the source list is alive):
 — one retain instead of one per iteration. The conversion covers the normal
 exit and `break` (both leave through the same point); an exception exit
 needs none, since `X` dies with the frame. Dropping `X`'s previous value is
-delayed to that conversion, so `X`'s type must have no observable
-destructor; a loop with an `else:` clause is excluded.
+delayed to that conversion, whatever `X`'s type; a loop with an `else:` clause is excluded. With several such locals
+every shadow is owned before the first is stored: the store releases an old value, whose `__del__` may empty the list
+that alone keeps the others.
 
 **Loop-carried liveness.** A read is a true last use unless another read of
 the *same dynamic value* can follow it: a later read reached only by passing
@@ -297,7 +314,7 @@ recognized by the call's resolved callee, `math::<name>`). A `cython.*` numeric 
 Python `float` (`is_native_numeric_id`): a module that writes `from cython import double as float` -- every `float`
 a native `double`, `/` plain IEEE division (primitives.md §1) -- keeps its frozen loops, regions and borrows.
 
-*Strict mode* judges every release by `release_safe` instead of `has_observable_dtor`: a store may release its
+*Strict mode* judges every release by `release_safe`: a store may release its
 old value only when that value's type is a builtin scalar, a builtin container of such values, or a class
 nothing can subclass (`@final`, `@value_type`) with no `__del__`, no hand-written C++ and only such fields. The
 type that counts is the *old* value's — a field's declared type, not the stored value's. A subclass declared in
@@ -582,6 +599,50 @@ return a temporary, which the loop owns). Any other clause over a list reads it 
   body that can change no container but another one, it iterates the entries themselves, with no iterator object and no
   `tuple` per item. A target bound nowhere else is a reference to the key or the value.
 
+### Phase 3i — field cursors
+
+`body = self.body` paid a retain and a release for a local that only reads through the object. A local bound to a chain
+of plain, non-nullable field reads (`c = a.b.f`; the last field may be `T | None`) holds the raw pointer instead,
+`Body* body = this->body.get();`, when the field keeps the object for as long as the local reads it. Two passes decide:
+
+- **S5.5** (`FieldCursors`) finds the candidates and sets `TypedAnnotations::field_cursor`: `c` is a local declared by
+  that statement, every read of it is in a later statement of the same block, outside any closure, and is a `->`, an
+  `is`, or an argument Phase 4 borrowed. The chain starts at `self`, a parameter or a reference local that those
+  statements neither bind again nor move. When it starts at another cursor, the names that one was read through count too.
+  The other bindings of `c`, if any, are chains from `c` itself or from the same start: `cur = self.head` ... `cur = cur.next`.
+- **S5.8** (`collect_field_cursors`) knows what code may store. The cursor becomes a `Storage::Borrow` when the
+  statements from the binding to the last use, all together, store none of the chain's field names, run nothing it
+  cannot name, and do not synchronize with another thread ([store-effects.md](store-effects.md) §2). Otherwise it stays
+  owning.
+
+**Soundness.** The root is held by the frame, or by the caller for the whole call; each field holds the next object, and
+no statement of the region can store it, a `__del__` included, since a release that may run one is part of the effect. A
+store by another thread that is not ordered after the last use is a data race of the program: ordering it takes a lock or
+the like, which the region may not contain. `with self.lock: p = self.part` followed by a use of `p` thus owns `p`.
+Generators are out.
+
+### Phase 4 — borrowed parameters
+
+A parameter that is a reference to a class, with no default, is a raw `T*` (`ParamOwnership::Borrowed`) when the function
+only dereferences it, compares it with `is` or passes it to a borrowed parameter: a greatest fixpoint over the build's
+functions. Only a function whose every caller sees one signature qualifies: a free function, a static method, a method of
+a `@final` class that overrides nothing, not one used as a value. The caller keeps the object alive for the call: its
+local does, or S5.8 pins the field it was read from.
+
+A `T | None` parameter qualifies as well: `x is None` is `x == nullptr`, and a narrowed read is the pointer itself. A read
+narrowed to another class (`isinstance`) keeps the parameter owning, and so does a truth test. `total(t: Tree | None)`
+walks a tree without touching a count.
+
+### Phase 5 — nullable dereferences
+
+A frame-bound `NullableRef` local or parameter read through `->`, or lent to a borrowed parameter, is
+`x.natpy_deref()->m()`: `unwrap()`'s check without its copy. The frame alone binds the name (no `global`, no walrus, no
+generator), so nothing the expression runs can release it.
+
+A narrowed **field**, `if self.left is not None: self.left.count()`, reads the same way when S5.8 finds that nothing the
+expression runs while it holds the object may store the field ([store-effects.md](store-effects.md) §3); otherwise
+`this->left.unwrap()` keeps its own reference.
+
 ### Allocations
 
 Three shapes allocate a list only to consume it at once; S6b builds them without it:
@@ -604,15 +665,23 @@ temporary array per row that a buffer kept between frames would replace.
 
 ## Testing
 
+- `tests/cases/refcount_last_use.py` (Phases 2, 3b, 4): objects with a `__del__` given up as arguments, by a forwarding
+  method, into displays, fields, generators, closures and threads, on exception edges, inside the loop that reads them,
+  through nullable locals and parameters; each dies once and never before its last use.
+- `tests/cases/refcount_field_cursors.py` (Phase 3i): the borrowed shapes, and every way the field may change instead: a
+  store, an alias, a callee, a `__del__`, an override, a callback, the root bound again or given away, a writer behind a
+  lock.
+- `tests/cases/with_holds_its_manager.py`: a `with` whose body gives the name away, binds it again, returns, raises,
+  breaks or is closed.
 - `tests/cases/refcount_nullable_deref.py` (Phase 5): deferred loop targets, narrowed locals and parameters,
   nested calls on one local, a method that clears its owner's field while called through a local alias, a
   module global the callee rebinds, a walrus rebinding the receiver, loops that rebind the local, early
-  return / exception while the local is borrowed, and exact `__del__` counts. `test_refcount_analysis_e2e.py`
+  return / exception while the local is borrowed, and how many times each `__del__` runs. `test_refcount_analysis_e2e.py`
   asserts `natpy_deref` in those shapes and its absence for fields, module variables, walrus-rebound locals,
   generators and `-fno-refcount-opt`; `runtime_tests.cpp` checks `natpy_deref()` returns the pointee and throws
   `unwrap()`'s exception. It also pins the text of an ordinary receiver call (`c->merge(b)`, no copy, no walrus
   helper) and of `c.merge(c := b)` (`natpy_walrus_rebind`); `tests/cases/walrus_receiver_lifetime.py` checks
-  the walrus shapes' `__del__` order on both backends.
+  that no walrus shape uses a freed receiver, on both backends.
 - `tests/cases/refcount_frozen_regions.py` (Phase 3c): n-body pair loops, `range(len(L))`, float lists, checked
   reads that raise CPython's `IndexError` (an unprovable bound, a negative or rebound index, a length read before
   a `pop`), and every negative shape (a method call, a subscript store, escapes, a rebound list, a read after the
@@ -653,9 +722,11 @@ temporary array per row that a buffer kept between frames would replace.
 - `tests/cases/comprehension_live_sources.py` and `tests/cases/loops_filling_containers.py` (Phases 3b and 3h):
   clauses and bodies that change what they iterate, through a field, an alias, a dunder or a walrus, next to the
   shapes read in place.
-- Behavior fixtures (`tests/cases/`, dual-backend + CPython oracle): a
-  `__del__`-ordering fixture under `--no-gc` is the primary soundness
-  tripwire; plus aliasing, thread-escape, loops with `break`/`continue`,
+- Behavior fixtures (`tests/cases/`, dual-backend + CPython oracle): objects
+  with a `__del__` moved and borrowed under `--no-gc`, where each one must run
+  exactly once and never before the object's last use, are the primary
+  soundness tripwire (a fixture must not assert *when* after that use it runs);
+  plus aliasing, thread-escape, loops with `break`/`continue`,
   exceptions crossing a would-be move, generators, and
   `refcount_elision_closures.py` (a value captured into a
   `threading.Thread` target stays owning).
@@ -689,8 +760,10 @@ temporary array per row that a buffer kept between frames would replace.
   `Lambda`'s, so an otherwise non-escaping def-captured parameter does not
   yet earn Phase 4's borrowed `T*` (`test_refcount_analysis_e2e.py`'s
   `only_called_def`).
-- **Narrowed locals** in move/cursor (see Interaction notes).
-- **Phase 5** — replacing the ad-hoc `auto&& __list_src` / str-literal-hoist
+- **Elements outside frozen loops**: `x = xs[k]` in straight-line code owns `x`. Borrowing it takes a summary of which
+  containers a call may change, which [store-effects.md](store-effects.md) does not have.
+- **A name read twice by one statement** (`push(x.cost, x)`) is copied: moving it takes evaluating the other read first.
+- Replacing the ad-hoc `auto&& __list_src` / str-literal-hoist
   temp-lifetime workarounds with an analysis-emitted lifetime annotation.
 - **Pruned SSA** is built and used for liveness and escape; deeper uses
   (dead-store elimination, a `const T*` / immutability-aware borrowed form

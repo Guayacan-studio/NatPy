@@ -113,7 +113,7 @@ struct ParsedArgs {
                                                   // which a cross target's linker does not understand)
   bool store_effect_pins = true;                 // -f[no-]store-effect-pins (store-effects.md; off is UNSAFE)
   bool native_numbers = false;                   // -f[no-]native-numbers (primitives.md §5)
-  bool no_gc = false;                            // --no-gc (deterministic intrusive refcounting)
+  bool no_gc = false;                            // --no-gc (intrusive refcounting)
   bool no_stdlib = false;                        // --no-stdlib (omit the implicit stdlib source root)
   bool rebuild_pch = false;                      // --rebuild-pch (force PCH regeneration)
   bool no_pch = false;                           // --no-pch (skip PCH entirely; needed for ccache+MSVC, which can't cache /Yc-/Yu objects)

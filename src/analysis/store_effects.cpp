@@ -48,6 +48,7 @@ struct Eff {
     bool top = false;
     bool type_callbacks = false;
     bool receiver_callbacks = false;
+    bool synchronizes = false;
     std::set<std::string> fields;
     std::set<std::string> self_fields;
     std::set<std::string> globals;
@@ -63,6 +64,7 @@ struct Eff {
         top = top || o.top;
         type_callbacks = type_callbacks || o.type_callbacks;
         receiver_callbacks = receiver_callbacks || o.receiver_callbacks;
+        synchronizes = synchronizes || o.synchronizes;
         fields.insert(o.fields.begin(), o.fields.end());
         self_fields.insert(o.self_fields.begin(), o.self_fields.end());
         globals.insert(o.globals.begin(), o.globals.end());
@@ -71,6 +73,7 @@ struct Eff {
     // Adds a callee summary as seen through `mode`.
     void apply(const StoreSummary& s, Mode mode) {
         top = top || s.top;
+        synchronizes = synchronizes || s.synchronizes;
         fields.insert(s.fields.begin(), s.fields.end());
         globals.insert(s.globals.begin(), s.globals.end());
         if (mode == Mode::Full) fields.insert(s.self_fields.begin(), s.self_fields.end());
@@ -83,6 +86,7 @@ StoreSummary to_summary(const Eff& e) {
     s.top = e.top;
     s.type_callbacks = e.type_callbacks;
     s.receiver_callbacks = e.receiver_callbacks;
+    s.synchronizes = e.synchronizes;
     if (s.top) return s;  // the names add nothing to "may store anything"
     s.fields.assign(e.fields.begin(), e.fields.end());
     s.self_fields.assign(e.self_fields.begin(), e.self_fields.end());
@@ -115,9 +119,29 @@ bool is_builtin_container(const TypeId& id) {
     return false;
 }
 
+// The stdlib modules whose glue takes no lock a program can see; any other's may.
+bool orders_no_thread(const std::string& module) {
+    static const std::set<std::string> kModules = {
+        "abc",      "array",     "base64",    "binascii", "builtins", "collections", "collections.abc", "copy",
+        "csv",      "dataclasses", "datetime", "enum",    "functools", "html",       "itertools",       "json",
+        "math",     "random",    "re",        "statistics", "string", "struct",      "time",            "types",
+        "typing",   "typing_extensions", "uuid"};
+    return kModules.count(module) != 0;
+}
+
+// `c = a.b.f` that S5.5 found to be only dereferenced (TypedAnnotations::field_cursor): its `targets`, the binding and
+// any `c = c.next` after it, borrow the object when `effect`, what the statements up to its last use run, leaves the
+// chain's fields as they are.
+struct FieldCursor {
+    std::vector<TypedNode*> targets;
+    std::set<std::string> chain;
+    Eff effect;
+};
+
 // A pending pin decision: `node` is held while `effect` is evaluated (store-effects.md §3).
 struct PinCandidate {
     TypedNode* node;
+    bool loan = false;            // `node` reads a `T | None` field proved non-null: an owning copy unless nothing may store it
     bool callee = false;          // `node` is a call of a Callable held in the field / variable (pin_callee)
     std::set<std::string> chain;  // the field names the held value was read through
     std::string global;           // the module variable at the root of the chain, if any
@@ -159,6 +183,7 @@ private:
     std::map<std::string, TypedNode*> closures_;   // local closures called by name -> their bodies
     std::set<const TypedNode*> closures_walking_;  // recursion guard for closure bodies
     std::vector<PinCandidate> pins_;
+    std::vector<FieldCursor> cursors_;
     // This module's facts while the fixpoint runs: key -> (local effect, current summary).
     struct Fact {
         Eff local;
@@ -583,7 +608,7 @@ private:
             for (const TypedNode& ch : site->children) {
                 if (&ch == recv) continue;
                 const TypedNode& arg = ch.kind == TypedNodeKind::Keyword && ch.children.size() == 1 ? ch.children[0] : ch;
-                release_of(arg.type, e);
+                if (!lent(*site, arg, *rf)) release_of(arg.type, e);
             }
         }
         if (site != nullptr && !e.top) {
@@ -611,6 +636,16 @@ private:
                 }
             }
         }
+    }
+
+    // Whether `arg` goes into a borrowed parameter of `rf` (S5.5, Phase 4), which holds no reference to release.
+    static bool lent(const TypedNode& call, const TypedNode& arg, const ResolvedFunction& rf) {
+        if (!call.annotations.call_binding.has_value() || !rf.overloads.empty() || arg.ast == nullptr) return false;
+        const auto& slots = call.annotations.call_binding->args_in_param_order;
+        for (size_t i = 0; i < slots.size() && i < rf.params.size(); ++i) {
+            if (slots[i] == arg.ast) return rf.params[i].ownership == natpy::sema::ParamOwnership::Borrowed;
+        }
+        return false;
     }
 
     // A compound default value evaluated at the call (`def f(x=make())`, a dataclass `default_factory`).
@@ -785,6 +820,7 @@ private:
                 } else {
                     e.fields.insert(attr);
                 }
+                if (!target.children.empty()) pin(target.children[0], Eff{});  // read after the value, for the store alone
                 release_of(target.type, e);
                 return;
             }
@@ -900,6 +936,14 @@ private:
         const ClassInterface* ci = find_class(t->id);
         return ci != nullptr && ci->enum_kind == natpy::sema::EnumKind::None;
     }
+    // `x.f` of a `T | None` field, narrowed to `T` and nothing more.
+    static bool narrowed_field_read(const TypedNode& n) {
+        return n.kind == TypedNodeKind::Attribute && n.annotations.field_access && n.annotations.narrowed_from.has_value() &&
+               n.annotations.narrowed_from->category == TypeCategory::Reference && !n.annotations.narrowed_from->is_type_param &&
+               n.annotations.narrowing.steps().size() == 1 &&
+               n.annotations.narrowing.steps()[0].kind == natpy::ir::ConversionKind::Unwrap && ctx_of(n) == "Load" &&
+               !n.children.empty();
+    }
     static bool plain_field_read(const TypedNode& n) {
         return n.kind == TypedNodeKind::Attribute && n.annotations.field_access && !n.annotations.narrowed_from &&
                ctx_of(n) == "Load" && !n.children.empty();
@@ -926,10 +970,12 @@ private:
             out.global = g;
             return true;
         }
-        if (!plain_field_read(*n) || !ref_like(n->type)) return false;
+        out.loan = narrowed_field_read(*n);
+        if (!(plain_field_read(*n) || out.loan) || !ref_like(n->type)) return false;
         out.node = n;
         TypedNode* base = n;
-        while (plain_field_read(*base)) {
+        // Through a narrowed link too: it may be on loan.
+        while (plain_field_read(*base) || narrowed_field_read(*base)) {
             out.chain.insert(base->ast->string_field("attr").value_or(""));
             base = &base->children[0];
         }
@@ -948,6 +994,7 @@ private:
         }
         PinCandidate c;
         if (!candidate(held, c)) return;
+        if (at != nullptr && c.loan) return;
         c.effect = effect;
         if (at != nullptr) c.node = at;
         pins_.push_back(std::move(c));
@@ -1101,6 +1148,7 @@ private:
         case TypedNodeKind::EmitCppExpr:
             if (trusted_glue_) {
                 e.type_callbacks = true;
+                e.synchronizes = !orders_no_thread(module_);
                 // It may store its own class's fields.
                 if (const ClassInterface* ci = find_class(module_, owner_class_)) {
                     for (const natpy::sema::ResolvedField& f : ci->fields) e.self_fields.insert(f.name);
@@ -1217,6 +1265,12 @@ private:
             } else {
                 // `==`, `in`, ordering of anything but numbers and strings may dispatch to a dunder.
                 const std::vector<natpy::frontend::AstValue>* ops = n.ast != nullptr ? &n.ast->list("ops") : nullptr;
+                // `is` compares two pointers.
+                if (ops != nullptr && !ops->empty() && std::all_of(ops->begin(), ops->end(), [](const natpy::frontend::AstValue& op) {
+                        return op.is_node() && (op.as_node().kind() == "Is" || op.as_node().kind() == "IsNot");
+                    })) {
+                    return walk_children_held(n, own);
+                }
                 const bool lookup = ops != nullptr && ops->size() == 1 && (*ops)[0].is_node() &&
                                     ((*ops)[0].as_node().kind() == "In" || (*ops)[0].as_node().kind() == "NotIn") &&
                                     n.children.size() == 2 && exact_dict(n.children[1].type);
@@ -1666,6 +1720,72 @@ private:
         }
     }
 
+    // ---- field cursors (refcount-elision.md Phase 3i) ----
+
+    static bool mentions(const AstNode& n, const std::string& name) {
+        if (n.kind() == "Name" && n.string_field("id").value_or("") == name) return true;
+        for (const auto& [field, value] : n.fields()) {
+            (void)field;
+            if (value.is_node() && mentions(value.as_node(), name)) return true;
+            if (!value.is_list()) continue;
+            for (const natpy::frontend::AstValue& v : value.as_list()) {
+                if (v.is_node() && mentions(v.as_node(), name)) return true;
+            }
+        }
+        return false;
+    }
+
+    static bool cursor_binding(const TypedNode& s) {
+        return s.kind == TypedNodeKind::Assign && s.children.size() == 2 && s.children[0].annotations.field_cursor;
+    }
+    template <typename Visit>
+    static void each_binding(TypedNode& n, const std::string& name, Visit visit) {
+        if (cursor_binding(n) && name_of(n.children[0]) == name) visit(n);
+        for (TypedNode& c : n.children) each_binding(c, name, visit);
+    }
+
+    // `chains`: the fields each cursor seen so far was read through, which a cursor read out of it needs unchanged too.
+    void collect_field_cursors(TypedNode& block, std::map<std::string, std::set<std::string>>& chains) {
+        for (size_t i = 0; i < block.children.size(); ++i) {
+            TypedNode& s = block.children[i];
+            collect_field_cursors(s, chains);
+            if (!cursor_binding(s) || chains.count(name_of(s.children[0])) != 0) continue;
+            const std::string name = name_of(s.children[0]);
+            FieldCursor c;
+            bool ok = true;
+            auto bind = [&](TypedNode& binding) {
+                c.targets.push_back(&binding.children[0]);
+                const TypedNode* base = &binding.children[1];
+                while (plain_field_read(*base)) {
+                    c.chain.insert(base->ast->string_field("attr").value_or(""));
+                    base = &base->children[0];
+                }
+                if (base->kind != TypedNodeKind::Name || !global_key(*base).empty()) ok = false;
+                if (auto outer = chains.find(name_of(*base)); outer != chains.end()) {
+                    c.chain.insert(outer->second.begin(), outer->second.end());
+                }
+            };
+            bind(s);
+            for (size_t j = i + 1; j < block.children.size(); ++j) each_binding(block.children[j], name, bind);
+            if (!ok) continue;
+            chains[name] = c.chain;
+            size_t last = i;
+            for (size_t j = i + 1; j < block.children.size(); ++j) {
+                if (block.children[j].ast != nullptr && mentions(*block.children[j].ast, name)) last = j;
+            }
+            for (size_t j = i + 1; j <= last; ++j) c.effect.merge(walk_value(block.children[j]));
+            cursors_.push_back(std::move(c));
+        }
+    }
+
+    // What `e`, resolved, may do that this frame cannot name: any store, a virtual call, a handover to another thread.
+    static bool opaque(const Eff& e) { return e.top || e.receiver_callbacks || e.type_callbacks; }
+    static bool stores_any(const Eff& e, const std::set<std::string>& chain) {
+        return std::any_of(chain.begin(), chain.end(), [&](const std::string& f) {
+            return e.fields.count(f) != 0 || e.self_fields.count(f) != 0;
+        });
+    }
+
     // ---- the module ----
 
     void analyze_module(TypedModule& typed) {
@@ -1673,6 +1793,7 @@ private:
         current_typed_ = &typed;
         facts_.clear();
         pins_.clear();
+        cursors_.clear();
         trusted_glue_ = config_.no_stdlib && config_.lib_name == "natpy_stdlib";
         auto mit = interfaces_.find(module_);
         if (mit == interfaces_.end()) return;
@@ -1685,6 +1806,8 @@ private:
             begin_function(body, *rf, qname);
             Fact fact;
             fact.local = walk(body.body);
+            std::map<std::string, std::set<std::string>> chains;
+            collect_field_cursors(body.body, chains);
             // An owning parameter is released when the call returns: the call site accounts for it, with the
             // argument's own (narrower) static type -- `x: object` holds whatever the caller passed.
             if (rf->is_lru_cached || rf->is_abstract) fact.local.mark_top("L1404");
@@ -1727,16 +1850,17 @@ private:
         // candidate pinned: what retaining every field receiver costs; none: the code before this pass).
         const char* ab = std::getenv("NATPY_STORE_EFFECTS_AB");
         const std::string ab_mode = ab != nullptr ? ab : "";
+        std::map<TypedNode*, bool> loans;  // a narrowed field read -> nothing it is held for may store the field
         for (PinCandidate& c : pins_) {
             Eff r = resolve(c.effect);
             // A virtual call through this method's own `self` (receiver_callbacks) or a generic body's operation on
             // its type parameters (type_callbacks) runs code this frame cannot name: an override, a dunder of the
             // instantiation. The caller resolves both for its summary, but the hold happens here.
-            bool hit = r.top || r.receiver_callbacks || r.type_callbacks ||
-                       (!c.global.empty() && r.globals.count(c.global) != 0);
-            for (const std::string& f : c.chain) {
-                if (hit) break;
-                hit = r.fields.count(f) != 0 || r.self_fields.count(f) != 0;
+            bool hit = opaque(r) || (!c.global.empty() && r.globals.count(c.global) != 0) || stores_any(r, c.chain);
+            if (c.loan) {
+                auto it = loans.emplace(c.node, true).first;
+                it->second = it->second && !hit;
+                continue;
             }
             if (ab_mode == "all") hit = true;
             if (ab_mode == "none") hit = false;
@@ -1752,6 +1876,15 @@ private:
                 c.node->annotations.assign_value_first = true;
             } else {
                 c.node->annotations.pin_read = true;
+            }
+        }
+        for (const auto& [read, lent] : loans) {
+            if (lent && config_.refcount_opt) read->annotations.deref_borrow_read = true;
+        }
+        for (const FieldCursor& c : cursors_) {
+            const Eff r = resolve(c.effect);
+            if (!opaque(r) && !r.synchronizes && !stores_any(r, c.chain)) {
+                for (TypedNode* t : c.targets) t->annotations.storage = natpy::ir::TypedAnnotations::Storage::Borrow;
             }
         }
         if (std::getenv("NATPY_DUMP_STORE_EFFECTS") != nullptr) dump();
@@ -1779,6 +1912,7 @@ private:
                       << (s.top ? " (" + resolve(fact.local).why + ")" : std::string())
                       << (s.type_callbacks ? " callbacks" : "")
                       << (s.receiver_callbacks ? " receiver-callbacks" : "")
+                      << (s.synchronizes ? " synchronizes" : "")
                       << " fields=";
             for (const std::string& f : s.fields) std::cerr << f << ",";
             std::cerr << " self=";

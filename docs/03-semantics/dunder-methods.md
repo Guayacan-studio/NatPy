@@ -89,14 +89,11 @@ virtual dispatch and no GC, so its `__del__` is simply its C++ destructor body,
 and (having no method form) `value.__del__()` is a compile error.
 
 The timing contract is the memory-model's ([memory-model.md
-§4](../01-type-system/memory-model.md)): under `--no-gc` the automatic run is
-synchronous and deterministic when the refcount hits zero; under the default
-SGCL backend it runs on the collector's background thread at a
-non-deterministic later time, not at a Python-visible "last reference dropped"
-point. This is a real, load-bearing constraint on `__del__`'s usefulness, not
-an implementation gap — a program that needs deterministic teardown (closing a
-file handle, releasing a lock) must build with `--no-gc` or use an explicit
-`close()`-style method instead of relying on `__del__` timing. Module-level
+§4](../01-type-system/memory-model.md), "Object lifetime"): the automatic run may come at any moment after the object's
+last use, on either backend. Under `--no-gc` it is synchronous with the release that drops the count to zero, but the
+compiler is free to make that release earlier than CPython would; under the default SGCL backend it runs on the
+collector's background thread at a later time. A program that needs teardown at a precise point (closing a
+file handle, releasing a lock) uses `with`, on a class with `__enter__` and `__exit__`. Module-level
 objects are not finalized when the process exits (in either backend), unlike
 CPython's interpreter shutdown.
 

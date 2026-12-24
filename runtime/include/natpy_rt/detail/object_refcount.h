@@ -106,6 +106,11 @@ public:
         if (ptr_) refcount_detail::obj_retain(ptr_);
     }
 
+    // Its move: an upcast of a handle given up takes the reference over.
+    template <typename U,
+              typename = std::enable_if_t<std::is_convertible_v<U*, T*>>>
+    NATPY_RT_FORCE_INLINE Ref(Ref<U>&& other) noexcept : ptr_(std::exchange(other.ptr_, nullptr)) {}
+
     // Every assignment releases the old pointee last: `other` may live inside it (`cur = cur.next`), and its `__del__`
     // may read this handle.
     NATPY_RT_FORCE_INLINE Ref& operator=(const Ref& other) noexcept {
@@ -277,6 +282,9 @@ public:
         if (ptr_) refcount_detail::obj_retain(ptr_);
     }
 
+    template <typename U, typename = std::enable_if_t<std::is_convertible_v<U*, T*>>>
+    NATPY_RT_FORCE_INLINE NullableRef(NullableRef<U>&& other) noexcept : ptr_(std::exchange(other.ptr_, nullptr)) {}
+
     NATPY_RT_FORCE_INLINE ~NullableRef() { if (ptr_) refcount_detail::obj_release(ptr_); }
 
     // Copy constructor: increment reference. Without this the implicitly-
@@ -326,18 +334,33 @@ public:
         return *this;
     }
 
-    Ref<T> unwrap() const {
+    // Without it `self.next = Node()` would count the new object up and down again.
+    NATPY_RT_FORCE_INLINE NullableRef& operator=(Ref<T>&& non_null) noexcept {
+        T* const next = std::exchange(non_null.ptr_, nullptr);
+        T* const old = std::exchange(ptr_, next);
+        if (old) refcount_detail::obj_release(old);
+        return *this;
+    }
+
+    Ref<T> unwrap() const& {
         if (!ptr_) natpy_throw_null_pointer_exception("Attempted to unwrap None.");
         refcount_detail::obj_retain(ptr_);
         return Ref<T>(ptr_);
     }
 
+    // Of a temporary, or of a local given up at its last use: takes the reference over.
+    NATPY_RT_FORCE_INLINE Ref<T> unwrap() && {
+        if (!ptr_) natpy_throw_null_pointer_exception("Attempted to unwrap None.");
+        return Ref<T>(std::exchange(ptr_, nullptr));
+    }
+
     // Unchecked companion of unwrap(), for a use the compiler's own
     // control-flow narrowing (nullability.md §4) has already proven non-null.
-    NATPY_RT_FORCE_INLINE Ref<T> unwrap_unchecked() const noexcept {
+    NATPY_RT_FORCE_INLINE Ref<T> unwrap_unchecked() const& noexcept {
         refcount_detail::obj_retain(ptr_);
         return Ref<T>(ptr_);
     }
+    NATPY_RT_FORCE_INLINE Ref<T> unwrap_unchecked() && noexcept { return Ref<T>(std::exchange(ptr_, nullptr)); }
 
     // Borrowing dereference (refcount-elision.md, Phase 5): the checked, non-owning companion of unwrap() for
     // a use that only dereferences the handle (`x.natpy_deref()->m()`). Same null check, same cold throw and
@@ -576,6 +599,10 @@ inline void obj_release_n(const object* o, uint32_t n) noexcept { o->release_n(n
 // Whether `h` is the only handle of its object, whose contents may then be taken instead of copied.
 template <typename T>
 bool natpy_sole_handle(const Ref<T>& h) noexcept {
+    return h->natpy_unshared();
+}
+template <typename T>
+bool natpy_sole_handle(const NullableRef<T>& h) noexcept {
     return h->natpy_unshared();
 }
 
