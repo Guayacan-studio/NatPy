@@ -88,7 +88,7 @@ namespace {
 //  40: dropped ResolvedParam::override_vtable_type (S6 reads the inherited slots themselves, classes-inheritance.md §5d);
 //      added ResolvedFunction::has_static_slot and has_reflected_slot (§5e).
 //  41: StoreSummary::synchronizes (store-effects.md §2).
-//  42: dropped ResolvedFunction::super_init_call.
+//  42: dropped ResolvedFunction::super_init_call and ResolvedField::should_hoist_default.
 constexpr uint64_t kNtpiFormatVersion = 42;
 
 // A netstring-token writer: every atomic value is emitted as
@@ -559,7 +559,6 @@ void write_field(Writer& w, const ResolvedField& f) {
     write_resolved_type(w, f.type);
     write_span(w, f.span);
     w.boolean(f.has_default);
-    w.boolean(f.should_hoist_default);
     w.boolean(f.is_final);
     w.boolean(f.has_default_factory);
     w.boolean(f.compare);
@@ -578,7 +577,6 @@ ResolvedField read_field(Reader& r) {
     f.type = read_resolved_type(r);
     f.span = read_span(r);
     f.has_default = r.boolean();
-    f.should_hoist_default = r.boolean();
     f.is_final = r.boolean();
     f.has_default_factory = r.boolean();
     f.compare = r.boolean();

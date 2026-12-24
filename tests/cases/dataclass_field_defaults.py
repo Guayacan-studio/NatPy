@@ -13,6 +13,7 @@ from __future__ import annotations
 from test_registry import ITestRegistry
 from dataclasses import dataclass, field
 from enum import Enum
+from collections.abc import Callable
 from typing import Final, Sequence
 from natpy import value_type
 
@@ -299,6 +300,38 @@ def test_init_function_and_method_defaults() -> None:
     assert t2.names["k"] == "v"
 
 
+def three() -> int:
+    return 3
+
+
+class Factory:
+    @staticmethod
+    def make() -> list[int]:
+        return [1, 2]
+
+
+chosen: Callable[[], int] = three
+
+
+@dataclass
+class ByName:
+    a: int = field(default_factory=chosen)
+    b: list[int] = field(default_factory=Factory.make)
+    c: float = field(default_factory=float)
+    d: tuple[int, ...] = field(default_factory=tuple)
+    e: object = field(default_factory=Factory)
+    f: int | None = field(default_factory=three)
+    g: Sequence[int] = field(default_factory=list)
+
+
+def test_factories_given_by_name() -> None:
+    v = ByName()
+    assert (v.a, v.b, v.c, v.d, v.f, list(v.g)) == (3, [1, 2], 0.0, (), 3, [])
+    assert isinstance(v.e, Factory)
+    v.b.append(3)
+    assert ByName(a=5).b == [1, 2]
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_skipped_middle_sequence_defaults, test_skipped_middle_sequence_defaults.__name__)
     registry.add_test_method(test_every_default_shape, test_every_default_shape.__name__)
@@ -307,3 +340,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_value_type_and_generic, test_value_type_and_generic.__name__)
     registry.add_test_method(test_inherited_fields, test_inherited_fields.__name__)
     registry.add_test_method(test_init_function_and_method_defaults, test_init_function_and_method_defaults.__name__)
+    registry.add_test_method(test_factories_given_by_name, test_factories_given_by_name.__name__)

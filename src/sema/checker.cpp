@@ -1339,7 +1339,7 @@ private:
     // a handful of interfaces), so a linear scan over a handful of pointers
     // is cheaper than allocating/hashing a canonical-string key at every
     // node of every attribute/method/property lookup -- these three walks
-    // (plus class_derives_from/collect_dataclass_fields below) run on
+    // (plus class_derives_from/dataclass_fields_of below) run on
     // essentially every attribute access, method call, and comparison in
     // the program.
     static bool mark_visited(std::vector<const ClassInterface*>& visited, const ClassInterface* ci) {
@@ -2035,35 +2035,20 @@ private:
                                                const ClassInterface& owner, const TypeId& tid) {
         ResolvedFunction synthetic;
         synthetic.name = name;
-        std::vector<const ClassInterface*> visited;
-        std::vector<ResolvedField> fields;
-        collect_dataclass_fields(owner, fields, visited);
-        for (const ResolvedField& f : fields) {
-            if (!f.init) continue;
-            // collect_dataclass_fields returns each field's type as declared on the class body,
-            // un-substituted (still the literal type-param `T` in `a: list[T]`); substituting it through
-            // `tid`'s concrete args lets a bare `[]` argument see its element type instead of `list[object]`.
-            ResolvedType substituted_type = substitute_via_receiver(f.type, ci, tid);
-            ResolvedParam p;
-            p.name = f.name;
-            p.type = substituted_type;
-            p.passing = substituted_type.passing();
-            p.has_default = f.has_default;
-            p.default_expr = f.default_expr;
-            p.should_hoist_default = f.should_hoist_default;
-            synthetic.params.push_back(p);
+        synthetic.params = natpy::sema::dataclass_init_params(dataclass_fields_of(owner), tid);
+        // The fields' types are the class body's own: `tid`'s arguments let a bare `[]` argument see its element type
+        // instead of `list[object]`.
+        for (ResolvedParam& p : synthetic.params) {
+            p.type = substitute_via_receiver(p.type, ci, tid);
+            p.passing = p.type.passing();
         }
         return synthetic;
     }
 
-    // interface.h's dataclass_fields (CPython's field order) over this checker's own class
-    // lookup. `visited` is vestigial -- that walk carries its own cycle guard.
-    void collect_dataclass_fields(const ClassInterface& ci, std::vector<ResolvedField>& out,
-                                   std::vector<const ClassInterface*>& visited) {
-        (void)visited;
-        out = dataclass_fields(ci, [this](const TypeId& id) { return find_class_interface(id); });
+    // interface.h's dataclass_fields (CPython's field order) over this checker's own class lookup.
+    std::vector<ResolvedField> dataclass_fields_of(const ClassInterface& ci) {
+        return dataclass_fields(ci, [this](const TypeId& id) { return find_class_interface(id); });
     }
-
     // Why `cython.offsetof(target, field)` is ill-formed, or nullopt. C++ `offsetof` is only
     // well-defined on a standard-layout type (value_type_is_standard_layout).
     std::optional<std::string> offsetof_target_error(const ResolvedType& target, const std::string& field) {
@@ -2074,9 +2059,7 @@ private:
         if (!ci->type_params.empty() && target.id.args.size() != ci->type_params.size()) {
             return "offsetof() requires a concrete instantiation of generic '" + ci->name + "'";
         }
-        std::vector<ResolvedField> fields;
-        std::vector<const ClassInterface*> visited;
-        collect_dataclass_fields(*ci, fields, visited);
+        const std::vector<ResolvedField> fields = dataclass_fields_of(*ci);
         bool known = std::any_of(fields.begin(), fields.end(), [&](const ResolvedField& f) { return f.name == field; });
         if (!known) return "offsetof(): '" + ci->name + "' has no field '" + field + "'";
         if (!value_type_is_standard_layout(*ci, target.id.args,
@@ -2092,13 +2075,13 @@ private:
     // purely from `type`'s *static* shape, whether deepcopy's codegen
     // (emit_source.cpp's emit_deepcopy_value, kept in lockstep with this
     // predicate the same way collect_value_type_fields mirrors
-    // collect_dataclass_fields) knows how to recursively rebuild it.
+    // dataclass_fields_of) knows how to recursively rebuild it.
     // Supported: primitives (int/float/bool/None) and `str` (immutable,
     // 02-runtime-library/strings.md -- returned as-is, no aliasing
     // concern); list[T]/dict[K,V]/set[T]/frozenset[T]/tuple[...] (every
     // element/key/value recursively supported); and `@dataclass` instances
     // (value or reference category, every field recursively supported),
-    // reusing collect_dataclass_fields. Deliberately unsupported (a clean
+    // reusing dataclass_fields_of. Deliberately unsupported (a clean
     // compile-time error, not a silent shallow copy or a raw-C++ build
     // failure): a nullable/Optional-typed value (nested nullability isn't
     // recoverable through TypeId::args -- see type_mapping.h's own header
@@ -2146,9 +2129,7 @@ private:
         }
         if (const ClassInterface* ci = find_class_interface(id); ci != nullptr && ci->dataclass.present) {
             if (!seen.insert(canonical_type_id(id)).second) return true;  // a class that holds itself
-            std::vector<ResolvedField> fields;
-            std::vector<const ClassInterface*> visited;
-            collect_dataclass_fields(*ci, fields, visited);
+            const std::vector<ResolvedField> fields = dataclass_fields_of(*ci);
             for (const ResolvedField& f : fields) {
                 if (!deepcopy_supported(f.type, bad_type_name, seen)) return false;
             }
@@ -6667,8 +6648,8 @@ private:
         std::string name;
         ResolvedType type;
         natpy::diagnostics::SourceSpan span;
-        // A default read from its once-evaluated cell is filled by naming the cell, whatever its shape.
-        bool has_cell = false;
+        // The call names the default's once-evaluated cell, or passes the `nullptr` its callee replaces, whatever its shape.
+        bool spelled_by_name = false;
     };
     std::vector<ExplicitDefaultFill> explicit_default_fills_;
     // The `()` defaults of `Iterable[T] | None` parameters of this module: the call cannot spell them, and `nullptr`,
@@ -6698,41 +6679,7 @@ private:
             return op != nullptr && operand != nullptr && op->kind() == "USub" && is_numeric_constant_node(*operand);
         }
         if (k == "Tuple") return n.list("elts").empty();
-        if (k == "Call") {
-            const AstNode* func = n.child("func");
-            if (func == nullptr || func->kind() != "Name" || !n.list("keywords").empty()) return false;
-            for (const AstValue& a : n.list("args")) {
-                if (!a.is_node() || !is_syntax_literal_default(a.as_node())) return false;
-            }
-            return true;
-        }
         return false;
-    }
-
-    static bool is_syntax_display_element(const AstNode& n) {
-        const std::string& k = n.kind();
-        if (k == "List" || k == "Tuple" || k == "Set" || k == "Dict") return is_syntax_display(n);
-        if (k == "Constant") {
-            const AstValue* v = n.get("value");
-            return v == nullptr || v->is_null() || v->is_bool() || v->is_int() || v->is_double() || v->is_string();
-        }
-        return k == "UnaryOp" && is_syntax_literal_default(n);
-    }
-
-    static bool is_syntax_display(const AstNode& n) {
-        const std::string& k = n.kind();
-        if (k == "Dict") {
-            for (const char* field : {"keys", "values"}) {
-                for (const AstValue& v : n.list(field)) {
-                    if (!v.is_node() || !is_syntax_display_element(v.as_node())) return false;
-                }
-            }
-            return true;
-        }
-        for (const AstValue& v : n.list("elts")) {
-            if (!v.is_node() || !is_syntax_display_element(v.as_node())) return false;
-        }
-        return true;
     }
 
     bool default_renders_from_syntax(const ExplicitDefaultFill& p) {
@@ -6740,7 +6687,12 @@ private:
         const std::string& k = d.kind();
         if (is_syntax_literal_default(d)) return true;
         if (k == "Name") return true;
-        if (k == "List" || k == "Dict" || k == "Set" || k == "Tuple") return is_syntax_display(d);
+        if (k == "Call") {
+            const AstNode* func = d.child("func");
+            const std::vector<AstValue>& args = d.list("args");
+            return func->kind() == "Name" && d.list("keywords").empty() &&
+                   std::all_of(args.begin(), args.end(), [](const AstValue& a) { return is_syntax_literal_default(a.as_node()); });
+        }
         if (k == "Attribute") {
             const AstNode* base = d.child("value");
             const ClassInterface* ci = find_class_interface(p.type.id);
@@ -6749,8 +6701,9 @@ private:
         return false;
     }
 
+    // `protocol`: the Protocol that bounds the receiver's type parameter. The class behind it has defaults of its own.
     void note_explicit_default_fills(const ResolvedFunction& fn, const BindingPlan& plan,
-                                     const natpy::diagnostics::SourceSpan& span) {
+                                     const natpy::diagnostics::SourceSpan& span, const ClassInterface* protocol) {
         const size_t emitted = plan.emitted_count();
         for (size_t i = 0; i < fn.params.size() && i < plan.args_in_param_order.size(); ++i) {
             const ResolvedParam& p = fn.params[i];
@@ -6761,9 +6714,17 @@ private:
                 plan.args_in_param_order[i] != nullptr) {
                 continue;
             }
-            if (i < emitted || p.kind == natpy::frontend::ParamKind::KeywordOnly) {
-                explicit_default_fills_.push_back({p.default_expr, p.name, p.type, span, !p.default_cell.empty()});
+            if (i >= emitted) continue;
+            if (protocol != nullptr && p.kind != natpy::frontend::ParamKind::KeywordOnly) {
+                diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                          "this call leaves out parameter '" + p.name + "' of '" + protocol->name + "." + fn.name +
+                                              "' ahead of another argument: its default is the one of the class that has the "
+                                              "method, not the Protocol's -- pass it explicitly",
+                                          span);
+                continue;
             }
+            explicit_default_fills_.push_back(
+                {p.default_expr, p.name, p.type, span, !p.default_cell.empty() || p.should_hoist_default});
         }
     }
 
@@ -6771,7 +6732,7 @@ private:
     void check_explicit_default_fills(const TypedModule& mod) {
         for (const ExplicitDefaultFill& fill : explicit_default_fills_) {
             const ExplicitDefaultFill& p = fill;
-            if (p.has_cell) continue;
+            if (p.spelled_by_name) continue;
             if (p.expr == nullptr) {
                 diagnostics_.emplace_back(
                     Severity::Error, Stage::Check,
@@ -16382,7 +16343,8 @@ private:
         ir_plan.kwarg_args = plan.kwarg_args;
         ir_plan.kwarg_spreads = plan.kwarg_spreads;
         node.annotations.call_binding = ir_plan;
-        note_explicit_default_fills(fn, plan, call_expr.span());
+        const bool structural = receiver_ci != nullptr && receiver_ci->is_protocol && receiver_id != nullptr && receiver_id->is_type_param;
+        note_explicit_default_fills(fn, plan, call_expr.span(), structural ? receiver_ci : nullptr);
 
         // Built once and reused by all three "find the already-typed child
         // for this arg AST node" loops below (positional/keyword params,
@@ -18083,7 +18045,7 @@ private:
         if (fname == "astuple") {
             // astuple(x) -> tuple[T0, ..., Tn] (dataclasses.md): the
             // tuple shape is `x`'s own field list in constructor order
-            // (collect_dataclass_fields, the same field-order primitive
+            // (dataclass_fields_of, the same field-order primitive
             // constructor-argument binding already uses). No per-field
             // children are pushed -- emit_source.cpp re-derives the
             // identical field list structurally from `x`'s class
@@ -18096,9 +18058,7 @@ private:
             if (arg.type.has_value()) {
                 if (const ClassInterface* ci = find_class_interface(arg.type->id);
                     ci != nullptr && ci->dataclass.present) {
-                    std::vector<ResolvedField> fields;
-                    std::vector<const ClassInterface*> visited;
-                    collect_dataclass_fields(*ci, fields, visited);
+                    const std::vector<ResolvedField> fields = dataclass_fields_of(*ci);
                     for (const ResolvedField& f : fields) result_type.id.args.push_back(f.type.id);
                     ok = true;
                 }
@@ -18124,9 +18084,7 @@ private:
             if (arg.type.has_value()) {
                 if (const ClassInterface* ci = find_class_interface(arg.type->id); ci != nullptr && ci->dataclass.present) {
                     ok = true;
-                    std::vector<ResolvedField> fields;
-                    std::vector<const ClassInterface*> visited;
-                    collect_dataclass_fields(*ci, fields, visited);
+                    const std::vector<ResolvedField> fields = dataclass_fields_of(*ci);
                     value_id.nullable = std::any_of(fields.begin(), fields.end(),
                                                     [](const ResolvedField& f) { return f.type.nullable; });
                 }
@@ -18235,8 +18193,7 @@ private:
             std::vector<ResolvedField> fields;
             const ClassInterface* ci = instance.type.has_value() ? find_class_interface(instance.type->id) : nullptr;
             if (ci != nullptr && ci->dataclass.present) {
-                std::vector<const ClassInterface*> visited;
-                collect_dataclass_fields(*ci, fields, visited);
+                fields = dataclass_fields_of(*ci);
                 ok = true;
             }
             node.children.push_back(std::move(instance));

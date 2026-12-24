@@ -708,17 +708,11 @@ void check_field_call(const ClassDecl& cls, const Field& field, const ResolvedIn
     if (has_default && has_factory) error("cannot specify both default and default_factory");
     if (field.default_factory == nullptr) return;
     const AstNode& factory = *field.default_factory;
-    bool callable_shape = false;
-    if (factory.kind() == "Lambda") {
-        const AstNode* args = factory.child("args");
-        callable_shape = args == nullptr || (args->list("args").empty() && args->list("posonlyargs").empty() &&
-                                             args->list("kwonlyargs").empty() && args->child("vararg") == nullptr &&
-                                             args->child("kwarg") == nullptr);
-    } else if (factory.kind() == "Name") {
-        std::string name = factory.string_field("id").value_or("");
-        std::optional<SymbolEntry> sym = resolve_symbol(name, own);
-        callable_shape = sym.has_value() || is_mutable_builtin_name(name);
-    }
+    // A factory given by name arrives here as the lambda that calls it (canonical_markers.cpp).
+    const AstNode* args = factory.kind() == "Lambda" ? factory.child("args") : nullptr;
+    const bool callable_shape = args != nullptr && args->list("args").empty() && args->list("posonlyargs").empty() &&
+                                args->list("kwonlyargs").empty() && args->child("vararg") == nullptr &&
+                                args->child("kwarg") == nullptr;
     if (!callable_shape) {
         error("default_factory of '" + cls.name + "." + field.name +
               "' must name a class or a function, or be a lambda with no parameters");

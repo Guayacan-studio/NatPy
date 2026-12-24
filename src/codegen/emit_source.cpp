@@ -10736,22 +10736,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 }
             }
         }
-        std::vector<ResolvedParam> out;
-        if (dataclass_owner != nullptr) {
-            if (owning_class != nullptr) *owning_class = dataclass_owner;
-            for (const ResolvedField& f : collect_value_type_fields(*dataclass_owner, ctx_)) {
-                if (!f.init) continue;
-                ResolvedParam p;
-                p.name = f.name;
-                p.type = f.type;
-                p.passing = f.type.passing();
-                p.has_default = f.has_default;
-                p.default_expr = f.default_expr;
-                if (f.has_default) p.dataclass_default_owner = ci.id;
-                out.push_back(p);
-            }
-        }
-        return out;
+        if (dataclass_owner == nullptr) return {};
+        if (owning_class != nullptr) *owning_class = dataclass_owner;
+        return natpy::sema::dataclass_init_params(collect_value_type_fields(*dataclass_owner, ctx_), ci.id);
     }
 
     // The runtime exception's member `name`, qualified where a field of the exception's class hides it.
@@ -14773,6 +14760,9 @@ private:
             if (has_receiver) {
                 const std::optional<ResolvedType>& recv_type = node.children[0].type;
                 const ClassInterface* ci = recv_type.has_value() ? find_class_interface(recv_type->id, ctx_) : nullptr;
+                if (ci == nullptr && node.annotations.callee.has_value()) {
+                    return receiver_text + "->" + attr + "(" + render_type_param_call_args(node, by_ast) + ")";
+                }
                 const ResolvedFunction* m =
                     bound_signature(ci != nullptr ? find_method_recursive(*ci, attr, ctx_) : nullptr, node);
                 std::string cpp_name = ci != nullptr ? cpp_method_name(attr, ci->is_value_type) : attr;
@@ -14874,6 +14864,18 @@ private:
             return "(" + callee_text + ")(" + args + ")";
         }
         return "0";
+    }
+
+    // The arguments of a method called on a value of a type parameter: bound to the signature its bound declares.
+    std::string render_type_param_call_args(const TypedNode& call, const std::map<const AstNode*, const TypedNode*>& by_ast) {
+        const std::string& key = call.annotations.callee->key;
+        const size_t colons = key.find("::");
+        const size_t dot = key.rfind('.');
+        const std::string module = key.substr(0, colons);
+        const ClassInterface* declaring = find_class_interface(TypeId{module, key.substr(colons + 2, dot - colons - 2), {}}, ctx_);
+        const ResolvedFunction* m = bound_signature(find_method_recursive(*declaring, key.substr(dot + 1), ctx_), call);
+        KwBundle bundle(has_keyword_only_params(m->params) ? kwonly_struct_name(m->name) : "", /*implied=*/true);
+        return render_bound_args(call, by_ast, &m->params, bundle, &module, declaring);
     }
 
     // No ResolvedParam list exists for these callee shapes (a Callable-typed local's

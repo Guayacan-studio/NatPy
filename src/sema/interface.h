@@ -285,7 +285,6 @@ struct ResolvedField {
     const natpy::frontend::AstNode* default_expr = nullptr;
     // The field's own annotation AST: the target `default_expr`/`default_factory` is typed against and emitted for.
     const natpy::frontend::AstNode* annotation = nullptr;
-    bool should_hoist_default = false;
     // `= field(default_factory=...)`/`compare=`/`hash=` (frontend::Field). default_factory, like
     // default_expr, does not survive the .ntpi firewall; has_default_factory does.
     const natpy::frontend::AstNode* default_factory = nullptr;
@@ -723,10 +722,12 @@ bool is_aggregate_param_type(const ResolvedType& type);
 std::optional<ParamPassing> aggregate_param_passing(const ResolvedType& type, bool in_generator,
                                                     const ClassLookup& lookup);
 
+// The parameters of the `__init__` a dataclass synthesizes from its `fields` (dataclass_fields), less the `init=False`
+// ones; `owner`, the class constructed, owns each default (ResolvedParam::dataclass_default_owner).
+std::vector<ResolvedParam> dataclass_init_params(const std::vector<ResolvedField>& fields, const TypeId& owner);
+
 // The parameters a call constructing `ci` binds against, found as CPython finds `__init__`:
-// the nearest class of `ci`'s chain declaring one, or the nearest dataclass (its synthesized
-// constructor takes its dataclass_fields list, less the `init=False` ones, each defaulted field's default owned by
-// `ci` -- ResolvedParam::dataclass_default_owner). nullopt when no class in the chain declares
+// the nearest class of `ci`'s chain declaring one, or the nearest dataclass (dataclass_init_params). nullopt when no class in the chain declares
 // either (`object()`'s empty constructor).
 std::optional<std::vector<ResolvedParam>> constructor_params(const ClassInterface& ci, const ClassLookup& find_class);
 

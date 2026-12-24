@@ -2329,17 +2329,6 @@ ClassInterface resolve_class(const ClassDecl& cls, const std::string& own_module
         rfield.repr = f.repr;
         rfield.init = f.init;
         rfield.hash = f.hash;
-        // Unlike an ordinary function parameter (Param handling above,
-        // functions-and-calls.md §6), a dataclass field default never uses
-        // the identity-preserving "hoist to a shared static" treatment: real
-        // Python's dataclasses module outright rejects a bare mutable
-        // literal default (`items: list = []`) for exactly the shared-
-        // mutable-default footgun that hoisting exists to replicate for
-        // function defaults, requiring `field(default_factory=...)`
-        // instead -- i.e. a *fresh* object per omitted argument. Leaving
-        // should_hoist_default false here gives that fresh-per-call
-        // construction "for free" via ordinary re-evaluation, which is the
-        // correct dataclass behavior rather than a compromise.
         rfield.is_final = f.is_final;
         if (bare_final) {
             ci.fields.push_back(std::move(rfield));
@@ -2838,6 +2827,23 @@ std::optional<ParamPassing> aggregate_param_passing(const ResolvedType& type, bo
     return ParamPassing::ConstRef;
 }
 
+std::vector<ResolvedParam> dataclass_init_params(const std::vector<ResolvedField>& fields, const TypeId& owner) {
+    std::vector<ResolvedParam> params;
+    for (const ResolvedField& f : fields) {
+        if (!f.init) continue;
+        ResolvedParam p;
+        p.name = f.name;
+        p.type = f.type;
+        p.passing = f.type.passing();
+        p.has_default = f.has_default;
+        p.default_expr = f.default_expr;
+        if (f.has_default) p.dataclass_default_owner = owner;
+        p.span = f.span;
+        params.push_back(std::move(p));
+    }
+    return params;
+}
+
 std::optional<std::vector<ResolvedParam>> constructor_params(const ClassInterface& ci, const ClassLookup& find_class) {
     const ClassInterface* cur = &ci;
     for (int guard = 0; guard < 32 && cur != nullptr; ++guard) {
@@ -2845,20 +2851,7 @@ std::optional<std::vector<ResolvedParam>> constructor_params(const ClassInterfac
             if (m.name == "__init__") return m.params;
         }
         if (cur->dataclass.present && cur->dataclass.init) {
-            std::vector<ResolvedParam> params;
-            for (const ResolvedField& f : dataclass_fields(*cur, find_class)) {
-                if (!f.init) continue;
-                ResolvedParam p;
-                p.name = f.name;
-                p.type = f.type;
-                p.passing = f.type.passing();
-                p.has_default = f.has_default;
-                p.default_expr = f.default_expr;
-                if (f.has_default) p.dataclass_default_owner = ci.id;
-                p.span = f.span;
-                params.push_back(std::move(p));
-            }
-            return params;
+            return dataclass_init_params(dataclass_fields(*cur, find_class), ci.id);
         }
         cur = cur->bases.empty() ? nullptr : find_class(cur->bases[0].id);
     }
