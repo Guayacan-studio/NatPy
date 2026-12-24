@@ -55,10 +55,11 @@ its callees' stores included.
 | `globals` | Module variables it may rebind, `"<module>::<name>"` (a `global` declaration in it, or in a nested def it calls). |
 | `top` | It may run code the analysis cannot see, so it may store anything. |
 | `type_callbacks` | It runs the dunders and finalizers of whatever types its call site binds: a generic body's operations on `T`, the stdlib's own `__emit_cpp__` glue. The caller resolves it against its concrete types. |
+| `synchronizes` | It may take or release a lock, or otherwise order this thread with another (glue of a stdlib module outside `orders_no_thread`'s list). Only a field cursor asks: a pin guards one expression, a cursor several statements. |
 | `receiver_callbacks` | It reaches its own receiver's methods virtually (a base-class method calling `self.m()`, `key in self`); the caller resolves it against the receiver's static class. |
 
 The summaries live on the interface, cross module boundaries in `.ntpi`
-(format 31) and are folded into `FP_iface`, so an edit that changes what a
+(format 31, `synchronizes` 41) and are folded into `FP_iface`, so an edit that changes what a
 function may store rebuilds its importers (pipeline.md §7). A function the
 pass never saw (no body) keeps the default, `top`.
 
@@ -81,7 +82,7 @@ are read from their (final) interfaces.
   `default_factory` / compound defaults and `__post_init__`, are part of the call.
 - **Operators, subscripts, truth tests, iteration, formatting, `in`, hashing**
   run a dunder: the recorded callee when there is one, else the callbacks of the
-  operand types (below). A builtin container's or string's own operations run
+  operand types (below). `is` compares pointers and runs nothing. A builtin container's or string's own operations run
   nothing; `len`, `isinstance`, `range` and the numeric builtins run nothing on
   builtin operands.
 - **Reads of builtin sequences.** `x[k]` of a `list`, `tuple`, `str`, `bytes`, `bytearray` or the stdlib's `array`
@@ -96,7 +97,8 @@ are read from their (final) interfaces.
 - **Releases.** A value released inside the call can run a `__del__`, which may
   store anything: every store target, call result, temporary display, loop or
   comprehension target, caught exception, closure capture, boxed value and owning
-  parameter contributes what releasing its type may run.
+  parameter contributes what releasing its type may run. An argument lent to a borrowed parameter
+  ([refcount-elision.md](refcount-elision.md) Phase 4) is not the callee's to release.
 - **`__emit_cpp__`** is `top`, except in the stdlib's own build
   (`--no-stdlib --lib-name natpy_stdlib`), whose glue is trusted to store only its
   own class's fields and to run user code only through the types it is
@@ -130,9 +132,10 @@ are read from their (final) interfaces.
 
 A read is a candidate when it evaluates to storage the frame does not own:
 
-- a plain field read (`x.f`, not a property, not a narrowed `T | None` read --
-  that one is already an owning `unwrap()`), and the chain below it
-  (`self.a.b`: fields `a`, `b`);
+- a plain field read (`x.f`, not a property), and the chain below it
+  (`self.a.b`: fields `a`, `b`). A field narrowed from `T | None` is an owning `unwrap()` unless no hold on it can be
+  hit: then it is read through the pointer (`TypedAnnotations::deref_borrow_read`, `this->left.natpy_deref()->count()`),
+  and its name counts in the chains read through it;
 - a module-variable read (`_g`, `from m import g`), not a frame local;
 - a class variable or class-body value read (`C.items`, `self.items` for a `ClassVar`, classes-inheritance.md
   §4c): its cell is process-wide storage keyed like a module variable, which `C.items = v` rebinds;

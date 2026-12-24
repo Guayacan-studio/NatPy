@@ -140,6 +140,9 @@ struct StoreSummary {
     // `receiver_callbacks`: it may call any method of its own receiver virtually (a base-class method calling
     // `self.m()`); the caller resolves that against the receiver's class at its call site.
     bool receiver_callbacks = false;
+    // `synchronizes`: it may take or release a lock, or otherwise order this thread with another, whose stores the
+    // names below do not include.
+    bool synchronizes = false;
     std::vector<std::string> fields;
     std::vector<std::string> self_fields;
     std::vector<std::string> globals;

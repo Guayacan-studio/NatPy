@@ -1022,11 +1022,14 @@ auto __v1 = t(c);
 rt::natpy_print(f(__v0, t(b), __v1));
 ```
 
+A handle among them is given up where the expression reads it, `f(std::move(__v0), ...)`, when that is once and as a whole
+value (refcount-elision.md, Phase 2).
+
 **Statements ahead of an expression.** These locals, a comprehension's loops (§4), and whatever else an expression needs
 to have run are a *prelude*, and an expression can hand its own to the expression it is a *leading* operand of: one before
 which nothing is evaluated that shows. The statement writes the prelude it is left with before itself. An expression that
 is not a leading operand -- evaluated only sometimes, or after something that shows -- keeps its prelude in an immediately
-invoked lambda around itself. So does the value of a declaration, an `if` or a `for` whose prelude holds an object other
+invoked lambda around itself. So does the value of a declaration, an `if` or a `for` whose prelude still holds an object other
 than a number or a string: in the enclosing block it would hold memory longer than its use needs;
 any other statement gets a block of its own instead.
 

@@ -1721,8 +1721,13 @@ private:
     // (TypedAnnotations::deref_borrow_read), return `<local>.natpy_deref()` instead: the same null check and the
     // same exception, a raw `T*`, and none of the retain/release the by-value `unwrap()` temporary pays. Anything
     // else -- a field, a module variable, a wrapped/converted read, a substituted name -- keeps `text` untouched.
-    // Call it only where the result is consumed as a pointer.
+    // A narrowed read of a borrowed parameter is its raw pointer. Call it only where the result is consumed as a pointer.
     std::string deref_read(const TypedNode& base_node, const std::string& text) {
+        if (is_borrowed_name(base_node) && text == borrowed_as_handle(base_node)) return resolved_name(name_of(base_node));
+        // A narrowed `T | None` field that nothing stores while it is in use (S5.8).
+        if (base_node.kind == TypedNodeKind::Attribute && base_node.annotations.deref_borrow_read && text.ends_with(".unwrap()")) {
+            return text.substr(0, text.size() - 9) + ".natpy_deref()";
+        }
         if (!base_node.annotations.deref_borrow_read || base_node.kind != TypedNodeKind::Name ||
             base_node.ast == nullptr || current_function_is_generator_) {
             return text;
@@ -4934,6 +4939,10 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 // Refcount elision (S5.5, Phase 3): a cursor -- a fresh local
                 // that only borrows a parameter through `->`. Emit a bare
                 // `T*` alias; no handle, no retain, no release.
+                if (target_typed.annotations.storage == TypedAnnotations::Storage::Borrow && is_borrowed(name)) {
+                    out << ind(indent) << resolved_name(name) << " = " << target_value_text << ".get();\n";
+                    continue;
+                }
                 const std::optional<ResolvedType>& borrow_type =
                     target_typed.type.has_value() ? target_typed.type
                     : (value_node != nullptr ? value_node->type : std::nullopt);
@@ -7024,9 +7033,20 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             pop_scope();
             out << ind(indent) << "}\n";
             if (loop_cursor) {
-                for (const std::string& x : node.annotations.deferred_owned_locals) {
-                    out << ind(indent) << "if (" << deferred_shadow_name(x) << " != nullptr) " << resolved_name(x)
-                        << " = NatPy::rt::natpy_borrow_to_owned(" << deferred_shadow_name(x) << ");\n";
+                // Storing one releases what it held, whose `__del__` may empty the list: all are owned before the first store.
+                const std::vector<std::string>& owned = node.annotations.deferred_owned_locals;
+                if (owned.size() > 1) {
+                    for (const std::string& x : owned) {
+                        out << ind(indent) << "auto " << deferred_shadow_name(x) << "_own = NatPy::rt::natpy_borrow_to_nullable("
+                            << deferred_shadow_name(x) << ");\n";
+                    }
+                }
+                for (const std::string& x : owned) {
+                    const std::string shadow = deferred_shadow_name(x);
+                    out << ind(indent) << "if (" << shadow << " != nullptr) " << resolved_name(x) << " = "
+                        << (owned.size() > 1 ? "std::move(" + shadow + "_own).unwrap()"
+                                             : "NatPy::rt::natpy_borrow_to_owned(" + shadow + ")")
+                        << ";\n";
                 }
             }
             if (block) out << ind(indent - 1) << "}\n";
@@ -7754,14 +7774,19 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     std::string apply_expr_conversions(const TypedNode& node, std::string text) {
         // Refcount elision (S5.5): the ownership/borrow analysis proved this
         // read is a true last use of an owned handle flowing into an
-        // ownership sink where moving cannot change observable destruction
-        // (docs/04-compiler-internals/refcount-elision.md). Steal instead of
+        // ownership sink (docs/04-compiler-internals/refcount-elision.md). Steal instead of
         // retain -- rides Ref<T>'s move constructor / move-assignment. Applied
         // to the value itself, inside any conversion below: `std::move` around
         // a conversion's result would turn that prvalue into an xvalue, which
         // an `auto&&` binding no longer lifetime-extends.
         if (node.annotations.consume == TypedAnnotations::Consume::Move) {
-            text = "std::move(" + text + ")";
+            // `x.unwrap()`, a narrowed or deferred local's read, takes the reference out of `x` itself.
+            const std::string local = node.kind == TypedNodeKind::Name ? resolved_name(name_of(node)) : "";
+            if (!local.empty() && text.starts_with(local + ".")) {
+                text.replace(0, local.size(), "std::move(" + local + ")");
+            } else if (!node.annotations.narrowed_from.has_value()) {
+                text = "std::move(" + text + ")";
+            }
         }
         return apply_steps(node.annotations.conversions, &node, node.type, std::move(text));
     }
@@ -7937,6 +7962,21 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return all.empty() ? text : in_lambda(all, text);
     }
 
+    // Whether `text` reads `local`, a handle, once, as a whole value -- a call's argument, a display's element -- and not
+    // in a loop.
+    static bool given_up_by(const std::string& text, const std::string& local, const TypedNode& operand) {
+        if (operand.type->is_native_cpp || operand.type->is_type_param || operand.type->is_none_marker ||
+            operand.type->category == TypeCategory::Value || text.find("for (") != std::string::npos ||
+            text.find("while (") != std::string::npos || text.find("[=]") != std::string::npos) {
+            return false;
+        }
+        const size_t at = find_identifier(text, local, 0);
+        if (at == std::string::npos || find_identifier(text, local, at + 1) != std::string::npos || at == 0) return false;
+        const char before = text[at - 1];
+        const char after = at + local.size() < text.size() ? text[at + local.size()] : '\0';
+        return (before == '(' || before == '{' || before == ' ') && (after == ')' || after == ',' || after == '}');
+    }
+
     // The local of hoisted operand `i`, held by value: a value-producing operand is a prvalue, initialized in place (no
     // copy); a read is copied, so a later operand rebinding what it read cannot change it; and a reference is never kept
     // to a member of a temporary (`f().field`), which would dangle once that declaration ends. A handle read that S5.8
@@ -7956,9 +7996,11 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             text = replace_all(std::move(text), local + kPointer, local);
             return;
         }
-        to.add("auto " + local + " = " + group.values[i] + ";", !released_quietly(operand.type));
-        // Only a move-only generator handle is forwarded, into the one adapter that consumes it.
-        if (operand.type.has_value() && operand.type->is_generator) {
+        // A handle goes into the one place that reads it whole, which leaves the local empty; a move-only generator handle
+        // always does, into the adapter that consumes it.
+        const bool given_up = operand.type.has_value() && !operand.type->is_generator && given_up_by(text, local, operand);
+        to.add("auto " + local + " = " + group.values[i] + ";", !given_up && !released_quietly(operand.type));
+        if (given_up || (operand.type.has_value() && operand.type->is_generator)) {
             text = replace_identifier(text, local, "std::move(" + local + ")");
         }
     }
@@ -8357,6 +8399,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 // `std::optional<Color>`) instead of reading it back as-is.
                 bool is_prebound_walrus = node.kind == TypedNodeKind::Name && node.ast != nullptr &&
                     walrus_prebound_names_.count(node.ast->string_field("id").value_or("")) != 0;
+                if (is_borrowed_name(node) && node.annotations.narrowed_from.has_value()) return borrowed_as_handle(node);
                 if (!is_prebound_walrus && node.annotations.narrowed_from.has_value() && node.type.has_value()) {
                     text = apply_steps(node.annotations.narrowing, nullptr, node.annotations.narrowed_from, text);
                 }
@@ -10402,6 +10445,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                     std::string has_value_check = operand_text + ".has_value()";
                     return opkind == "IsNot" ? has_value_check : ("!" + has_value_check);
                 }
+                if (is_borrowed_name(operand_node)) {
+                    return "(" + operand_text + (opkind == "IsNot" ? " != " : " == ") + "nullptr)";
+                }
                 std::string is_none_check = operand_text + ".is_none()";
                 return opkind == "IsNot" ? ("!" + is_none_check) : is_none_check;
             }
@@ -10442,8 +10488,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             // handle -- it has no `.operator->()` member, so comparing pointer
             // identity against it must use the bare pointer directly instead
             // of unconditionally unwrapping both sides.
-            std::string lhs_ptr = is_bare_self_or_cls_name(lhs_node) ? lhs : (lhs + ".get()");
-            std::string rhs_ptr = is_bare_self_or_cls_name(rhs_node) ? rhs : (rhs + ".get()");
+            std::string lhs_ptr = identity_pointer(lhs_node, lhs);
+            std::string rhs_ptr = identity_pointer(rhs_node, rhs);
             // Unwrap through the variance-view transparency hook (generic-variance.md §6,
             // "Transparency"): a synthesized `G__variance_view` is a distinct heap allocation
             // from the object it wraps, so a bare pointer compare would see two views over the
@@ -16802,8 +16848,19 @@ private:
         return false;
     }
 
-    bool is_borrowed_name(const TypedNode& n) {
-        return n.kind == TypedNodeKind::Name && n.ast != nullptr && is_borrowed(n.ast->string_field("id").value_or(""));
+    static std::string name_of(const TypedNode& n) {
+        return n.kind == TypedNodeKind::Name && n.ast != nullptr ? n.ast->string_field("id").value_or("") : "";
+    }
+    bool is_borrowed_name(const TypedNode& n) { return !name_of(n).empty() && is_borrowed(name_of(n)); }
+    // The owning handle a `T*` parameter proved non-null is read as where a value is asked for (deref_read drops it).
+    std::string borrowed_as_handle(const TypedNode& n) {
+        return "NatPy::rt::natpy_borrow_to_owned(" + resolved_name(name_of(n)) + ")";
+    }
+    // The raw pointer of `text`, an operand of `is` that is an object.
+    std::string identity_pointer(const TypedNode& n, const std::string& text) {
+        if (is_bare_self_or_cls_name(n) || (is_borrowed_name(n) && !n.annotations.narrowed_from.has_value())) return text;
+        const std::string pointer = deref_read(n, text);
+        return pointer != text ? pointer : text + ".get()";
     }
 
     std::string emit_ifexp(const TypedNode& node) {
@@ -16842,6 +16899,7 @@ private:
         // A borrowed local is a raw pointer, an owned arm a handle: `?:` needs one type.
         for (auto [arm, text, other] : {std::tuple{&node.children[1], &true_expr, &node.children[2]},
                                         std::tuple{&node.children[2], &false_expr, &node.children[1]}}) {
+            if (*text == "NatPy::rt::natpy_borrow_to_owned(" + resolved_name(name_of(*arm)) + ")") continue;  // narrowed
             if (is_borrowed_name(*arm) && !is_borrowed_name(*other)) *text = "NatPy::rt::natpy_borrow_to_owned(" + *text + ")";
         }
         if (true_expr != "nullptr") true_expr = joined(node.children[1], std::move(true_expr));

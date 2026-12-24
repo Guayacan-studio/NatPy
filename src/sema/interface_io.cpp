@@ -89,7 +89,8 @@ namespace {
 //      class that has the members of such a Protocol derives from it, and a test that would miss a class is an error.
 //  40: dropped ResolvedParam::override_vtable_type (S6 reads the inherited slots themselves, classes-inheritance.md §5d);
 //      added ResolvedFunction::has_static_slot and has_reflected_slot (§5e).
-constexpr uint64_t kNtpiFormatVersion = 40;
+//  41: StoreSummary::synchronizes (store-effects.md §2).
+constexpr uint64_t kNtpiFormatVersion = 41;
 
 // A netstring-token writer: every atomic value is emitted as
 // "<byte-length>:<bytes>", so no delimiter character anywhere in a name,
@@ -493,6 +494,7 @@ void write_store_summary(Writer& w, const StoreSummary& s) {
     w.boolean(s.top);
     w.boolean(s.type_callbacks);
     w.boolean(s.receiver_callbacks);
+    w.boolean(s.synchronizes);  // format 41+
     auto names = [](Writer& w2, const std::string& n) { w2.str(n); };
     w.vec(s.fields, names);
     w.vec(s.self_fields, names);
@@ -504,6 +506,7 @@ StoreSummary read_store_summary(Reader& r) {
     s.top = r.boolean();
     s.type_callbacks = r.boolean();
     s.receiver_callbacks = r.boolean();
+    s.synchronizes = r.boolean();
     auto names = [](Reader& r2) { return r2.str(); };
     s.fields = r.vec<std::string>(names);
     s.self_fields = r.vec<std::string>(names);

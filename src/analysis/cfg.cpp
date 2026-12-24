@@ -880,6 +880,20 @@ private:
             emit_reads(b, expr->child("slice"), ReadRole::Plain);
             return;
         }
+        if (k == "Yield") {
+            // The consumer gets the value: a last use gives it up, and it leaves the frame.
+            emit_reads(b, expr->child("value"), ReadRole::StoreRHS);
+            return;
+        }
+        if (k == "Compare" && identity_test(*expr)) {
+            auto operand = [&](const AstNode* o) {
+                const bool name = o != nullptr && o->kind() == "Name";
+                emit_reads(b, o, name ? ReadRole::Identity : ReadRole::Plain);
+            };
+            operand(expr->child("left"));
+            for (const AstValue& o : expr->list("comparators")) operand(o.is_node() ? &o.as_node() : nullptr);
+            return;
+        }
         if (k == "ListComp" || k == "SetComp" || k == "DictComp" || k == "GeneratorExp") {
             const bool outer = per_item_;
             const std::vector<AstValue>& clauses = expr->list("generators");
@@ -905,6 +919,14 @@ private:
             (void)fname;
             emit_reads_value(b, val, ReadRole::Plain);
         }
+    }
+
+    // Every operator is `is` or `is not`.
+    static bool identity_test(const AstNode& compare) {
+        const std::vector<AstValue>& ops = compare.list("ops");
+        return !ops.empty() && std::all_of(ops.begin(), ops.end(), [](const AstValue& op) {
+            return op.is_node() && (op.as_node().kind() == "Is" || op.as_node().kind() == "IsNot");
+        });
     }
 
     void emit_reads_value(uint32_t b, const AstValue& v, ReadRole role) {

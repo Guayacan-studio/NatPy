@@ -1,7 +1,8 @@
 # natpy-test: kind=case expect=run
 # summary: `tuple(xs)` of a list takes the list's storage when nothing else holds the list (tuple.md §6), and that is
 #   never observable: a list still reachable -- by a later read, an alias, a field, a closure, an iterator, a parameter's
-#   caller, a `finally` -- keeps its items and the tuple keeps its own, and an item's `__del__` runs when CPython's does.
+#   caller, a `finally` -- keeps its items and the tuple keeps its own, and an item's `__del__` runs once, not before its
+#   last use. `list(xs)`, `sorted(xs)` and `xs.extend(ys)` follow the same rule (collections.md §4).
 from __future__ import annotations
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -201,12 +202,12 @@ def use_louds() -> int:
 def drop_the_tuple_first() -> None:
     xs = [Loud("c")]
     t = tuple(xs)
-    assert len(t) == 1
+    assert t[0].name == "c" and "del c" not in _events
     t = ()
     _events.append("tuple dropped")
 
 
-def test_items_die_when_cpython_drops_them() -> None:
+def test_items_die_once_after_their_last_use() -> None:
     _events.clear()
     assert use_louds() == 2
     _force_collect()
@@ -214,7 +215,45 @@ def test_items_die_when_cpython_drops_them() -> None:
     _events.clear()
     drop_the_tuple_first()
     _force_collect()
-    assert _events == ["tuple dropped", "del c"]
+    # The list's and the tuple's last uses are behind: `c` may die before or after the marker.
+    assert sorted(_events) == ["del c", "tuple dropped"]
+
+
+def lists() -> tuple[list[str], list[str], list[str]]:
+    xs = ["b", "a"]
+    kept = list(xs)
+    xs.append("c")
+    given = ["e", "d"]
+    ordered = sorted(given)
+    alias = ordered
+    copied = list(ordered)
+    alias.append("f")
+    return kept, copied, list(xs)
+
+
+def test_a_list_of_a_list() -> None:
+    assert lists() == (["b", "a"], ["d", "e"], ["b", "a", "c"])
+    assert list(sorted([3, 1, 2])) == [1, 2, 3]
+    grown = list(range(1000))
+    del grown[2:]
+    small = list(grown)
+    small.append(5)
+    assert small == [0, 1, 5]
+    xs = [1]
+    ys = [2, 3]
+    xs.extend(ys)
+    xs.extend(xs)
+    ys.append(4)
+    assert xs == [1, 2, 3, 1, 2, 3] and ys == [2, 3, 4]
+    flags = [True, False]
+    more = list(flags)
+    more += flags
+    flags.append(True)
+    assert more == [True, False, True, False] and len(flags) == 3
+    h = Holder()
+    mine = list(h.items)
+    mine.append(Item(9))
+    assert len(h.items) == 2 and mine[0] is h.items[0]
 
 
 def tuple_of(xs: list[int]) -> tuple[int, ...]:
@@ -238,5 +277,6 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_a_temporary_list, test_a_temporary_list.__name__)
     registry.add_test_method(test_a_list_read_again, test_a_list_read_again.__name__)
     registry.add_test_method(test_a_list_something_else_holds, test_a_list_something_else_holds.__name__)
-    registry.add_test_method(test_items_die_when_cpython_drops_them, test_items_die_when_cpython_drops_them.__name__)
+    registry.add_test_method(test_items_die_once_after_their_last_use, test_items_die_once_after_their_last_use.__name__)
+    registry.add_test_method(test_a_list_of_a_list, test_a_list_of_a_list.__name__)
     registry.add_test_method(test_a_function_named_tuple, test_a_function_named_tuple.__name__)

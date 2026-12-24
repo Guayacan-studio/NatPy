@@ -882,6 +882,10 @@ struct TypedAnnotations {
     // unchanged. Only ever set when `-frefcount-opt` is on.
     enum class Storage { Owned, Borrow };
     Storage storage = Storage::Owned;
+    // Refcount elision (S5.5, Phase 3i): the target of `c = a.b.f`, a chain of plain fields, whose every use is a
+    // dereference in a later statement of the same block. S5.8 turns it into a Borrow when nothing those statements run
+    // may store one of the chain's fields.
+    bool field_cursor = false;
 
     // Refcount elision (S5.5, Phase 5). Set on a `Name` read of a function-scoped reference
     // local or parameter whose storage is a `NullableRef<T>` (deferred or narrowed): the frame

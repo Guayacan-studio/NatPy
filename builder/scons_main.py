@@ -78,7 +78,6 @@ NATPY_SOURCES = [
     "src/analysis/ssa.cpp",
     "src/analysis/liveness.cpp",
     "src/analysis/escape.cpp",
-    "src/analysis/type_facts.cpp",
     "src/analysis/definite_init.cpp",
     "src/analysis/definite_assign.cpp",
     "src/analysis/noexcept_inference.cpp",
