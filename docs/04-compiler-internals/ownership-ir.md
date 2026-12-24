@@ -25,7 +25,7 @@ Each is an annotation on the value's own node. The order of the C++ around a val
 
 | Annotation | Values | Decided by | C++ |
 |---|---|---|---|
-| `consume` | `Copy`; `Move`: the last use of an owned local; `Return`: a `Move` that is the whole operand of a `return` | S5.5 | `x`; `std::move(x)`, or `std::move(x).unwrap()` where the read unwraps; `return x;`, which C++ moves by itself or builds in place |
+| `consume` | `Copy`; `Move`: the last use of an owned local; `Return`: a `Move` that is the whole operand of a `return` | S5.5; S5.9 for `Return` | `x`; `std::move(x)`, or `std::move(x).unwrap()` where the read unwraps; `return x;`, which C++ moves by itself or builds in place |
 | `storage` | `Owned`, `Borrow` (a cursor) | S5.5, S5.8 for a field | a handle; a `T*` |
 | `deref_borrow_read` | a nullable storage that stays put while its object is used | S5.5 (locals), S5.8 (fields) | `x.natpy_deref()` where the consumer dereferences, `x.unwrap()` elsewhere |
 | `pin_read`, `pin_callee` | something in the expression may replace what is read | S5.8 | `natpy_copy(x)` |
@@ -83,10 +83,11 @@ stops the build, and without it the expression is written again with that operan
 ## 5. Places
 
 A **place** is an expression that names storage that outlives the statement: a local, a module variable, `self`, or a
-chain of plain fields of one, read with no conversion but the unwrap of an optional. Lowerings that need a value
-twice read a place where it is and put anything else in a local, because a reference into a temporary (`make().n`) would
-dangle. `EmitContext::is_place` answers it from the node; a value that has no node (a slot of a tuple being
-converted) carries the answer with it.
+chain of plain fields or constant tuple slots of one, read with no conversion but the unwrap of an optional. Lowerings
+that need a value twice read a place where it is and put anything else in a local, because a reference into a temporary
+(`make().n`) would dangle. `SourceEmitter::is_place` answers it from the node; a value that has no node (a slot of a
+tuple being converted) carries the answer with it, and so does the source of an unpacking (`BoundFrom`: a variable, a
+loop's item, a slot of one, or any other value).
 
 The value of a container or a fold built by statements is in a local of its own (`Prelude::result`), which nothing
 else reads. The code that renders it says so, and its one consumer moves it out.
@@ -96,7 +97,8 @@ else reads. The code that renders it says so, and its one consumer moves it out.
 1. S5 records the callees, the binding of arguments to parameters and the conversions.
 2. S5.5 sets `consume`, `storage`, `deref_borrow_read` on locals, `closure_within_frame` and `ParamOwnership`.
 3. S5.8 sets `pin_read`, `pin_callee`, `assign_value_first`, and the borrows that depend on what a call may store.
-4. S5.9 sets `use` and `closure_reads_self`. It is last because `use` reads `ParamOwnership`.
+4. S5.9 sets `use`, `closure_reads_self` and `Return`, and takes back a move into a borrowed parameter, which takes
+   nothing over. It is last because it reads `ParamOwnership` and the moves.
 5. S6b asks `EvaluationOrder` for the temporaries and writes.
 
 ## 7. The check
@@ -109,7 +111,7 @@ With `NATPY_VERIFY_IR` set, S5.9 is followed by `verify_ownership`. It reports a
 - a `use` other than `Value` on a node whose parent cannot have it, or on a value that is not a handle (`Object`);
 - a `deref_borrow_read` that is also pinned.
 
-The writer checks §4's one spelling.
+The writer checks two more things: §4's one spelling, and that a closure which captures no receiver reads none.
 
 ## 8. The owner of an address
 
@@ -131,6 +133,10 @@ These are spelling, not ownership: they never decide who owns a value or whether
 - `this`: a bare receiver is rendered as the raw pointer, and a consumer that needs a handle or a value asks whether it
   got one. In a closure that owns its receiver, `retarget_this` writes the captured handle in its place;
   `closure_reads_self` decided the capture.
+- The test for `(` that tells a None-valued call, which must still run, from a literal None (`after_running`), and for a
+  leading `(void)` in the test of an `assert`.
+- The C++ spelling of a *type* (`cpp_storage_type`), asked whether it is a handle or a `std::optional`: a loop binds an item
+  of such a type by reference. That is a property of the type, not of code already written.
 - Module names, `#line` directives and unused aliases of a whole file (`cpp_text.h`).
 
 ## See also

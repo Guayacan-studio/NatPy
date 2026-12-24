@@ -224,7 +224,7 @@ standard exception (`ArithmeticError`, `ZeroDivisionError`, `AttributeError`,
 inheriting one of these; see 05-stdlib/scope-triage.md.
 
 `raise E(...)` → `NatPy::rt::natpy_raise(...)` (a builtin exception takes the out-of-line
-`natpy_raise_new` / `natpy_raise_lit` / `natpy_raise_built` / `natpy_raise_from` forms, see the table below), which throws the `NatpyThrown` carrier and chains the handled
+`natpy_raise_new` / `natpy_raise_built` / `natpy_raise_from` forms, see the table below), which throws the `NatpyThrown` carrier and chains the handled
 exception as `__context__`. `try` / `except` → `try { ... } catch (NatpyThrown&) { excN = carrier's } catch (...) {
 excN = natpy_translate_foreign(); }` (a foreign C++ exception becomes the NatPy one CPython would raise, exceptions.md
 §7), then the handlers as NTI tests in source order inside a `NatpyHandlingScope`. See:
@@ -241,7 +241,7 @@ excN = natpy_translate_foreign(); }` (a foreign C++ exception becomes the NatPy 
 | no handler matches | `else { natpy_reraise(excN); }` -- the same object |
 | bare `raise` in a handler | `natpy_reraise(excN)` (`natpy_reraise(excN, signalN)` in a generator's bare `except:`) |
 | bare `raise` outside any handler of the function | `natpy_reraise` of `natpy_handled_exception()`, else `RuntimeError` |
-| `raise E(...)` / `assert c, m`, `E` a builtin-ctor exception, every argument a name or literal | `natpy_raise_new<E>(a, b)` -- out of line (`NATPY_RT_COLD_NOINLINE`, `[[noreturn]]`); one string literal: `natpy_raise_lit<E, str>(StaticStr{...})` |
+| `raise E(...)` / `assert c, m`, `E` a builtin-ctor exception, every argument a name or literal | `natpy_raise_new<E>(a, b)` -- out of line (`NATPY_RT_COLD_NOINLINE`, `[[noreturn]]`) |
 | the same with a concatenated / formatted / call argument, or a `*spread` | `natpy_raise_built<E>([&]() { return natpy_exception_args(...); })` -- the arguments are built inside the cold function |
 | `raise E(...) from Y`, `E` a builtin-ctor exception | `natpy_raise_from<E>([&]() { return natpy_exception_args(...); }, [&]() { return Y; })` -- builds `E`, then evaluates `Y`, sets `cause` and `suppress_context`, raises |
 | `raise X from Y`, other `X` (user `__init__`, a variable) | `{ auto __exc = X; __exc->cause = Y; __exc->suppress_context = true; natpy_raise(std::move(__exc)); }` |

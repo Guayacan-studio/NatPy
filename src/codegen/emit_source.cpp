@@ -1743,15 +1743,20 @@ private:
     }
     // The pointers of the lent reads written so far, by the node that reads.
     std::map<const TypedNode*, std::string> lent_;
+    // The pointer of `n`, just written as a value of its own, if it is lent.
+    const std::string* lent_to_consumer(const TypedNode& n) const {
+        if (temporary_of(n) != Operand::Temporary::None || hoisted_expr_text_.count(&n) != 0 ||
+            reaches_member_by_shape(n.type) || converts(n)) {
+            return nullptr;
+        }
+        auto lent = lent_.find(&n);
+        return lent != lent_.end() ? &lent->second : nullptr;
+    }
     // What a consumer that only dereferences writes for `n`, whose value is `text`. Call it only where the result is
     // consumed as a pointer.
     std::string object_of(const TypedNode& n, const std::string& text) const {
-        if (temporary_of(n) != Operand::Temporary::None || hoisted_expr_text_.count(&n) != 0 || reaches_member_by_shape(n.type)) {
-            return text;
-        }
-        if (converts(n)) return text;
-        auto lent = lent_.find(&n);
-        return lent != lent_.end() ? lent->second : text;
+        const std::string* pointer = lent_to_consumer(n);
+        return pointer != nullptr ? *pointer : text;
     }
     bool is_substituted(const std::string& name) const {
         return std::any_of(scopes_.begin(), scopes_.end(), [&](const Scope& s) { return s.substitutions.count(name) != 0; });
@@ -4950,13 +4955,14 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                  (target_typed.type->is_type_param || is_optional_storage(*target_typed.type)))
                     ? none_literal_for(*target_typed.type)
                     : value_text;
-            if (!chain_value.empty() && i + 1 == n_targets &&
-                target_typed.annotations.storage != TypedAnnotations::Storage::Borrow) {
+            const bool takes_chain = !chain_value.empty() && i + 1 == n_targets &&
+                                     target_typed.annotations.storage != TypedAnnotations::Storage::Borrow;
+            if (takes_chain) {
                 target_value_text = "std::move(" + chain_value + ")";
             }
             if (!target_typed.annotations.chained.empty() && value_node != nullptr) {
                 target_value_text = apply_steps(target_typed.annotations.chained, value_node, value_node->type, target_value_text,
-                                                !chain_value.empty() && target_value_text == chain_value);
+                                                /*place=*/!chain_value.empty() && !takes_chain);
             }
             if (target_ast.kind() == "Name") {
                 std::string name = target_ast.string_field("id").value_or("");
@@ -11579,8 +11585,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     }
 
     // The out-of-line raise of a builtin exception `E` built from `args[first..]`, as one call at the raise site:
-    // `natpy_raise_lit<E, str>("text")` for one string-literal argument; `natpy_raise_new<E>(a, b)` when every
-    // argument is a plain read; otherwise (concatenation, formatting, calls, a `*spread`)
+    // `natpy_raise_new<E>(a, b)` when every argument is a plain read; otherwise (concatenation, formatting, calls, a `*spread`)
     // `natpy_raise_built<E>([&] { return natpy_exception_args(...); })`, which builds the arguments inside the
     // cold function. `cls` is the exception's rendered C++ class.
     std::string builtin_exception_raise_text(const BuiltinExceptionConstruction& ctor,
@@ -11591,19 +11596,6 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             if (args[i].annotations.is_spread_arg || !is_trivial_exception_arg(args[i])) trivial = false;
         }
         if (!trivial) return "NatPy::rt::natpy_raise_built<" + cls + ">(" + exception_args_lambda(args, first) + ")";
-        if (args.size() == first + 1) {
-            if (std::optional<std::string> lit = str_literal_view_text(args[first])) {
-                std::string arg = emit_expr(args[first]);
-                std::string prefix = "NatPy::rt::natpy_make_ref<";
-                std::string suffix = ">(" + *lit + ")";
-                if (arg.size() > prefix.size() + suffix.size() && arg.compare(0, prefix.size(), prefix) == 0 &&
-                    arg.compare(arg.size() - suffix.size(), suffix.size(), suffix) == 0) {
-                    std::string str_cls = arg.substr(prefix.size(), arg.size() - prefix.size() - suffix.size());
-                    return "NatPy::rt::natpy_raise_lit<" + cls + ", " + str_cls + ">(" + *lit + ")";
-                }
-                return "NatPy::rt::natpy_raise_new<" + cls + ">(" + arg + ")";
-            }
-        }
         std::string out = "NatPy::rt::natpy_raise_new<" + cls + ">(";
         for (size_t i = first; i < args.size(); ++i) {
             if (i != first) out += ", ";
@@ -16909,8 +16901,8 @@ private:
     // The raw pointer of `text`, an operand of `is` that is an object.
     std::string identity_pointer(const TypedNode& n, const std::string& text) {
         if (is_bare_self_or_cls_name(n) || (is_borrowed_name(n) && !n.annotations.narrowed_from.has_value())) return text;
-        const std::string pointer = object_of(n, text);
-        return lent_.count(&n) != 0 && pointer == lent_.at(&n) ? pointer : text + ".get()";
+        const std::string* pointer = lent_to_consumer(n);
+        return pointer != nullptr ? *pointer : text + ".get()";
     }
 
     std::string emit_ifexp(const TypedNode& node) {
@@ -16994,14 +16986,13 @@ private:
     // `parts` (literal text, or C++ convertible to std::string_view) concatenated into one std::string. The pieces form
     // a braced list, so they evaluate left to right as in Python, and a literal with an embedded NUL carries its length.
     std::string concat_string_parts(const std::vector<std::pair<bool, std::string>>& parts) {
-        bool all_literal = true;
+        if (!all_literal(parts)) return "NatPy::rt::natpy_str_concat(" + string_parts_list(parts) + ")";
         std::string literal;
-        for (const auto& [is_literal, text] : parts) {
-            if (!is_literal) all_literal = false;
-            else literal += text;
-        }
-        if (all_literal) return "std::string(" + string_view_literal(literal) + ")";
-        return "NatPy::rt::natpy_str_concat(" + string_parts_list(parts) + ")";
+        for (const auto& [is_literal, text] : parts) literal += text;
+        return "std::string(" + string_view_literal(literal) + ")";
+    }
+    static bool all_literal(const std::vector<std::pair<bool, std::string>>& parts) {
+        return std::all_of(parts.begin(), parts.end(), [](const auto& part) { return part.first; });
     }
 
     // The pieces as the elements of a `std::initializer_list<std::string_view>`.
@@ -17053,9 +17044,10 @@ private:
     // never `std::format`, whose machinery would otherwise be instantiated in every TU holding one (generic stdlib
     // bodies put f-strings in nearly every TU).
     std::string emit_joined_str(const TypedNode& node) {
-        static const std::string kConcat = "NatPy::rt::natpy_str_concat(";
-        const std::string text = node.ast != nullptr ? concat_string_parts(joined_str_parts(node)) : "std::string()";
-        if (text.starts_with(kConcat)) return "NatPy::rt::natpy_concat(" + text.substr(kConcat.size());
+        const auto parts = node.ast != nullptr ? joined_str_parts(node) : std::vector<std::pair<bool, std::string>>{};
+        // Straight into the new string, without a `std::string` between.
+        if (!all_literal(parts)) return "NatPy::rt::natpy_concat(" + string_parts_list(parts) + ")";
+        const std::string text = node.ast != nullptr ? concat_string_parts(parts) : "std::string()";
         return "NatPy::rt::natpy_make_ref<" + render_imported_name("builtins", "str") + ">(" + text + ")";
     }
 

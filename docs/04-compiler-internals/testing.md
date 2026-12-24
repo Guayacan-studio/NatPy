@@ -704,7 +704,8 @@ escape). Codegen itself rejects a `noexcept` definition whose emitted body
 may throw, on every build (noexcept-inference.md §8), so the whole battery
 exercises that check. The harness also sets `NATPY_VERIFY_IR` for every natpy
 run, so the whole battery checks that each value reaches its slot's type
-([conversion-ir.md §4](conversion-ir.md)).
+([conversion-ir.md §4](conversion-ir.md)) and that the facts on who owns it
+agree ([ownership-ir.md §7](ownership-ir.md)).
 
 The harness forwards `--mode-flags` (the optimization/LTO flavor of its
 `--mode`) only to the scripts whose name contains `bundle`, `project` or
@@ -760,6 +761,7 @@ wiring):
 | `natpy_noexcept_check_test` | `src/codegen/noexcept_check.cpp`: what codegen's check finds in an emitted `noexcept` definition and what it leaves to S5.7 ([noexcept-inference.md §8](noexcept-inference.md)) |
 | `natpy_cpp_text_test` | `src/codegen/cpp_text.cpp`: blanking comments and literals in rendered C++, and which lambdas of a value rendered where no block scope encloses it (a default argument) lose their capture-default: the outermost ones, not those nested in another lambda's body |
 | `natpy_conversion_verify_test` | `src/analysis/conversion_verify.cpp`: which conversion chains reach their slot and which are reported ([conversion-ir.md §4](conversion-ir.md)) |
+| `natpy_ownership_verify_test` | `src/analysis/operand_use.cpp` and `ownership_verify.cpp`: what an expression does with its operands, and which moves, borrows and uses are reported as contradictory ([ownership-ir.md](ownership-ir.md)) |
 | `natpy_terminal_test` | `src/cli/terminal.cpp` and the styled diagnostic rendering (`src/diagnostics/render.cpp`): when `--color` styles output, the plain and styled text, and a `-v` log line's icon |
 | `natpy_runtime_process_test_gc` / `_no_gc` | `natpy_rt/process.h` ([shared-libraries.md §3](shared-libraries.md)): `natpy_rt_intern` makes once per 64-bit key, `natpy_process_static` is one object per tag and is reached through the registry by the tag's `natpy_registry_key()`, the import lock is recursive and excludes other threads, and only the last of several `natpy_rt_process_shutdown`s runs the `atexit` callbacks, while the first `argv` given stays `sys.argv`. Every runtime test executable links `tests/unit/rt_state_tu.cpp`, the state's owner where no `builtins` is linked |
 | `natpy_type_info_test_gc` / `_no_gc` | NTI (`natpy_rt/type_info.h`, [runtime-type-info.md](../01-type-system/runtime-type-info.md)): primary-chain and secondary-table lookups return the subobject C++'s own `static_cast` gives, through diamonds, stateless mixins, colliding secondary slots, a stateless type over a primary base, a primary chain deeper than the inline display, variance views (which answer only for their target) and run-time targets; eight threads binding one type at once all see it bound; the type-argument ids (`Ref`, `NullableRef`/`optional`, tuples, scalars) are distinct |

@@ -246,6 +246,14 @@ int insert_moves(const FunctionCfg& cfg, const LivenessResult& live, const Typed
             if (tit == types.end() || tit->second == nullptr || !tit->second->type.has_value()) {
                 continue;
             }
+            // The checker may have made another expression of the name (`return self` as a `Callable`), and a value type's
+            // variable holds no reference.
+            const std::optional<natpy::sema::ResolvedType>& stored =
+                tit->second->annotations.narrowed_from.has_value() ? tit->second->annotations.narrowed_from : tit->second->type;
+            if (tit->second->kind != natpy::ir::TypedNodeKind::Name ||
+                (stored->category == natpy::sema::TypeCategory::Value && !stored->is_generator)) {
+                continue;
+            }
             // A reference *parameter* passed as a call argument is left for
             // Phase 4 to borrow -- moving it here would preclude the (better)
             // `T*` borrowed-parameter lowering. A local in the same position
@@ -1640,6 +1648,8 @@ int insert_loop_cursors(TypedNode& tn, const FunctionCfg& cfg, const SsaResult& 
     for (auto& [rhs, copy] : copies) {
         (void)rhs;
         copy.stmt->annotations.deferred_borrow_store = true;
+        // The cursor owns nothing to give up.
+        copy.stmt->children.back().annotations.consume = TypedAnnotations::Consume::Copy;
     }
     return marked + 1;
 }

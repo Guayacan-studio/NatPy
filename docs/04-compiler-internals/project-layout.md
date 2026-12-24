@@ -184,6 +184,8 @@ NatPy/
 │   │   │                        #   the S5.5 refcount-elision machinery (refcount-elision.md)
 │   │   ├── refcount_elision.{h,cpp} # S5.5
 │   │   ├── conversion_verify.{h,cpp} # every value reaches its slot's type (conversion-ir.md §4)
+│   │   ├── operand_use.{h,cpp}  #   S5.9, what an expression does with its operands (ownership-ir.md)
+│   │   ├── ownership_verify.{h,cpp} # moves, borrows and uses agree (ownership-ir.md §7)
 │   │   └── noexcept_inference.{h,cpp} # S5.7 (noexcept-inference.md)
 │   ├── ir/                      # typed IR (S5 output, S6 input)
 │   │   ├── conversion.{h,cpp}   #   the conversion chain of a value (conversion-ir.md)

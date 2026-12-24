@@ -44,6 +44,7 @@
 #include "../analysis/noexcept_inference.h"
 #include "../analysis/refcount_elision.h"
 #include "../analysis/operand_use.h"
+#include "../analysis/ownership_verify.h"
 #include "../analysis/store_effects.h"
 #include "../graph/conditional_imports.h"
 #include "../graph/import_graph.h"
@@ -3524,6 +3525,17 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
         // S5.9 -- operand uses (docs/04-compiler-internals/ownership-ir.md): what each expression does with its operands'
         // values, which decides the form of the temporaries S6b writes. After S5.5's borrowed parameters.
         for (auto& [dotted_name, typed] : typed_modules) natpy::analysis::run_operand_use(typed, resolved_interfaces);
+        if (natpy::ir::verify_requested()) {
+            bool verified = true;
+            for (const auto& [dotted_name, typed] : typed_modules) {
+                if (!natpy::analysis::verify_ownership(typed, result.diagnostics)) verified = false;
+            }
+            if (!verified) {
+                verbose_log(config, "S5.9: ownership check FAILED");
+                result.exit_code = 1;
+                return false;
+            }
+        }
 
         // S5.7 stamped the noexcept facts and S5.5 ResolvedParam::ownership on the in-memory interfaces --
         // recompute every module's FP_iface (in wave order, so an importer picks up its imports' updated
@@ -3695,7 +3707,11 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
             natpy::analysis::run_refcount_elision(wave_typed, resolved_interfaces, config, &recorded_address_taken,
                                                   &settled);
             natpy::analysis::run_store_effects(wave_typed, resolved_interfaces, import_graph.waves, config);
-            for (auto& [dotted_name, typed] : wave_typed) natpy::analysis::run_operand_use(typed, resolved_interfaces);
+            for (auto& [dotted_name, typed] : wave_typed) {
+                natpy::analysis::run_operand_use(typed, resolved_interfaces);
+                natpy::diagnostics::DiagnosticSink sink;
+                if (natpy::ir::verify_requested() && !natpy::analysis::verify_ownership(typed, sink)) return false;
+            }
             for (auto& [dotted_name, typed] : wave_typed) {
                 natpy::sema::recompute_fp_iface(resolved_interfaces.at(dotted_name), outlines.at(dotted_name),
                                                 resolved_interfaces);

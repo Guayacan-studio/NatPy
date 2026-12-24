@@ -489,6 +489,16 @@ summaries are recorded on the interfaces (`.ntpi`, `FP_iface`, recomputed with
 S5.5's facts). Always on, never fails; skipped by `--check`, which emits
 nothing.
 
+### S5.9 — Operand uses (per module, after S5.8)
+
+[ownership-ir.md](ownership-ir.md): what each expression does with the value
+of its operands (reach the object, take the value whole, or anything), from
+which S6b picks the form of a temporary before it writes the expression, and
+which closures read their receiver. Always on; it reads S5.5's
+`ParamOwnership` and changes no interface. With `NATPY_VERIFY_IR` set, a check
+that the moves, borrows, pins and uses of the typed IR agree follows
+([ownership-ir.md §7](ownership-ir.md)).
+
 ### S6a — Header emission (per module, parallel)
 
 - **Inputs:** the module's ResolvedInterface + its import/alias list.
