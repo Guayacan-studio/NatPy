@@ -156,6 +156,7 @@ NatPy/
 │   │   ├── desugar_enum_cls / desugar_literal / desugar_method_alias / desugar_tstring / desugar_with / desugar_yield_from.{h,cpp}
 │   │   │                        #   AST-level lowerings of t-strings, `with` and `yield from`
 │   │   ├── canonical_markers.{h,cpp} # compiler decorators and dataclasses.field resolved through the imports
+│   │   ├── glue_call.{h,cpp}    #   the shape of an `__emit_cpp__` call
 │   │   └── outline.{h,cpp}      #   ModuleOutline extraction + FP_out
 │   ├── graph/                   # S2.6 + S3
 │   │   ├── conditional_imports.{h,cpp} # S2.6 conditional-import selection (modules.md §9)

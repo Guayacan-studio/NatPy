@@ -117,7 +117,9 @@ The writer checks two more things: §4's one spelling, and that a closure which 
 
 `addr = data.buffer_info()[0]` followed by `__emit_cpp__('...addr...')` never names `data` again, and nothing in the IR
 links the two. It is safe because a local lives to the end of its C++ block and `buffer_info()` is no ownership sink:
-its receiver is an `Object` use, so the read of `data` is not a move.
+its receiver is an `Object` use, so the read of `data` is not a move. Glue that is given the buffer itself as an argument
+(`data=data`, [cpp-glue.md](cpp-glue.md)) has no such gap: the argument is a child of the glue's node, and its owner is
+held until the C++ has run.
 
 **Constraint.** If a pass ever destroys a local right after its last read, instead of letting it live to the end
 of its block, the owner of an address must stay alive as long as the address: a local on which `buffer_info()`,

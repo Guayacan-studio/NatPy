@@ -137,7 +137,8 @@ must be undecorated. A `Callable` parameter or value may throw.
 The classifier is a whitelist: a node may throw unless a rule below proves it
 cannot, and the rules mirror codegen's lowering.
 
-- **Never nothrow:** `raise`; a bare `raise`; `__emit_cpp__`; `assert` (unless its test is literally `True`); a stub
+- **Never nothrow:** `raise`; a bare `raise`; `__emit_cpp__` not declared `nothrow=True`
+  ([cpp-glue.md](cpp-glue.md)); `assert` (unless its test is literally `True`); a stub
   body of a value-returning function (`NotImplementedError`); `next(it)` with **no default** (it raises
   `StopIteration` on an exhausted iterator; a caller that must stay `noexcept` writes the first element as `next(it,
   default)` or as a `for` loop with an early `return`/`break`, see the Iteration bullet); sequence indexing and `d[k]`; `%`-formatting; a call through a `Callable`.

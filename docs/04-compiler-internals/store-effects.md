@@ -99,7 +99,8 @@ are read from their (final) interfaces.
   comprehension target, caught exception, closure capture, boxed value and owning
   parameter contributes what releasing its type may run. An argument lent to a borrowed parameter
   ([refcount-elision.md](refcount-elision.md) Phase 4) is not the callee's to release.
-- **`__emit_cpp__`** is `top`, except in the stdlib's own build
+- **`__emit_cpp__`** declared `stores=False` ([cpp-glue.md](cpp-glue.md)) stores nothing and does not synchronize. Its
+  arguments count like a call's, and are pinned like a call's by glue that may store. Any other is `top`, except in the stdlib's own build
   (`--no-stdlib --lib-name natpy_stdlib`), whose glue is trusted to store only its
   own class's fields and to run user code only through the types it is
   instantiated with (`type_callbacks`). Its classes carry
