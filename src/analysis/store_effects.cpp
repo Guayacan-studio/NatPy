@@ -859,11 +859,7 @@ private:
     }
     static bool int_key(const TypedNode& k) {
         if (!k.type.has_value() || k.type->nullable) return false;
-        if (k.type->is_native_cpp) {
-            const natpy::sema::NativeTypeInfo* info = natpy::sema::find_native_type(k.type->id.module, k.type->id.name);
-            return info != nullptr && !info->is_pointer && !info->is_libcpp_container && !info->is_libcpp_iterator &&
-                   !info->is_function && info->cpp_type != "void";
-        }
+        if (k.type->is_native_cpp) return natpy::sema::find_native_scalar(k.type->id) != nullptr;
         return is_builtin_named(k.type->id, "int") || is_builtin_named(k.type->id, "bool");
     }
     // `x[k]` (a load) of a list, tuple, str, bytes, bytearray or the stdlib's array at an int index or a slice.

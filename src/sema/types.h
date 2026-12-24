@@ -341,19 +341,15 @@ bool is_rejected_enum_base_name(const std::string& name);
 // (tuple.md §7); empty for any other name.
 std::string unsupported_tuple_class_hint(const std::string& name);
 
-// Metadata for a known native C++ type from the `cython.*` family.
-// All fields reflect the spec matrix at docs/01-type-system/primitives.md.
+// A known native C++ type of the `cython.*` family (docs/01-type-system/primitives.md). Its category is always Value.
+enum class NativeKind { Scalar, Void, Pointer, Container, Iterator };
 struct NativeTypeInfo {
-    std::string cpp_type;       // C++ spelling ("int", "unsigned long long", "uint8_t", ...)
-    TypeCategory category;      // always Value for primitives
-    bool auto_to_int;           // Auto -> int column
-    bool from_int;              // From int column
-    bool from_float;            // From float column
-    bool from_bool;             // From bool column
-    bool is_pointer = false;    // cython.pointer[T]
-    bool is_libcpp_container = false;  // vector, unordered_map, unordered_set
-    bool is_libcpp_iterator = false;   // vector_iterator, etc.
-    bool is_function = false;   // cast, sizeof, offsetof, likely, unlikely, address
+    std::string cpp_type;  // C++ spelling ("int", "unsigned long long", "uint8_t", ...)
+    NativeKind kind = NativeKind::Scalar;
+    // Written with type arguments: a pointer, or a `cython.libcpp` container or iterator.
+    bool is_template() const {
+        return kind == NativeKind::Pointer || kind == NativeKind::Container || kind == NativeKind::Iterator;
+    }
 };
 
 // True for "cython" / "cython.libcpp" / "cython.libc.stdint" etc.
@@ -362,6 +358,10 @@ bool is_virtual_module(const std::string& module);
 
 // Look up NativeTypeInfo by (module, name). Returns nullptr if unknown.
 const NativeTypeInfo* find_native_type(const std::string& module, const std::string& name);
+
+// The `cython.*` numeric scalar `id` names (`cython.double`, `cython.libc.stdint.uint32_t`, `cython.bint`, ...); nullptr
+// for anything else.
+const NativeTypeInfo* find_native_scalar(const TypeId& id);
 
 // True for a TypeId whose module identifies it as a native C++ primitive/
 // pointer/libcpp type from the `cython.*` family.
@@ -380,11 +380,6 @@ bool is_cython_libcpp_iterator_name(const std::string& name);
 // True iff `name` is one of the cython native functions (cast/sizeof/offsetof/likely/
 // unlikely/address).
 bool is_cython_native_function_name(const std::string& name);
-
-// The ResolvedType category for a native C++ type.
-// All cython.* and cython.libcpp.* types are treated as Value category
-// (they're not Ref<T>-managed reference types).
-TypeCategory native_cpp_category();
 
 // Returns the C++ expression for a cython.libcpp.* method call given the
 // receiver type name, method name, and the bound receiver expression text.

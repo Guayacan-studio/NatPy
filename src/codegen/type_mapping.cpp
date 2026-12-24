@@ -53,7 +53,6 @@ using natpy::sema::TypeCategory;
 using natpy::sema::TypeId;
 using natpy::sema::is_native_cpp_module;
 using natpy::sema::is_cython_libcpp_iterator_name;
-using natpy::sema::find_native_type;
 using natpy::sema::is_virtual_module;
 
 namespace {
@@ -541,14 +540,14 @@ std::string cpp_native_storage_type(const ResolvedType& type, const std::string&
     if (nti == nullptr) return "NatPy::rt::object";
 
     // pointer[T] -> T*
-    if (nti->is_pointer) {
+    if (nti->kind == sema::NativeKind::Pointer) {
         if (!id.args.empty()) {
             return cpp_storage_type(nested_resolved_type(id.args[0], ctx), current_module, ctx) + "*";
         }
         return "void*";
     }
     // libcpp containers and iterators: render args in template brackets
-    if (nti->is_libcpp_container || nti->is_libcpp_iterator) {
+    if (nti->is_template()) {
         auto render_args = [&]() -> std::string {
             if (id.args.empty()) return "";
             std::string joined;
@@ -1084,13 +1083,9 @@ std::optional<bool> integer_signedness(const std::optional<ResolvedType>& type) 
 }
 
 std::string native_scalar_cpp_type(const std::optional<ResolvedType>& type) {
-    if (!type.has_value() || type->nullable || !type->id.args.empty()) return "";
-    const sema::NativeTypeInfo* nti = find_native_type(type->id.module, type->id.name);
-    if (nti == nullptr || nti->is_pointer || nti->is_libcpp_container || nti->is_libcpp_iterator || nti->is_function ||
-        nti->cpp_type == "void") {
-        return "";
-    }
-    return nti->cpp_type;
+    if (!type.has_value() || type->nullable) return "";
+    const sema::NativeTypeInfo* nti = sema::find_native_scalar(type->id);
+    return nti != nullptr ? nti->cpp_type : "";
 }
 
 std::string render_native_numeric_literal(const natpy::frontend::AstValue& value, const std::string& cpp_type) {

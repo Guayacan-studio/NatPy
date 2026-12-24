@@ -259,10 +259,7 @@ ResolvedType make_none_marker() {
 // A `cython.*` numeric scalar (`cython.size_t`, `cython.float`, `cython.libc.stdint.uint32_t`, ...):
 // what int()/float() convert explicitly, as they do a Python numeric primitive.
 bool is_native_scalar(const ResolvedType& t) {
-    if (!is_native_cpp(t) || !t.id.args.empty()) return false;
-    const NativeTypeInfo* info = find_native_type(t.id.module, t.id.name);
-    return info != nullptr && !info->is_pointer && !info->is_libcpp_container && !info->is_libcpp_iterator &&
-           !info->is_function && info->cpp_type != "void";
+    return natpy::sema::find_native_scalar(t.id) != nullptr;
 }
 
 bool is_numeric_primitive(const ResolvedType& t) {
@@ -317,7 +314,7 @@ ResolvedType promoted_native_int(const ResolvedType& t) {
     if (!shape.has_value() || shape->bits >= 32) return t;
     ResolvedType r;
     r.id = TypeId{"cython.libc.stdint", "int32_t", {}};
-    r.category = native_cpp_category();
+    r.category = TypeCategory::Value;
     r.is_native_cpp = true;
     return r;
 }
@@ -4221,7 +4218,7 @@ private:
         // A `cython.*` type argument (`list[uint8_t]`'s element) is the same raw native value it is
         // anywhere else.
         if (is_native_cpp_module(id.module)) {
-            rt.category = native_cpp_category();
+            rt.category = TypeCategory::Value;
             rt.is_native_cpp = true;
             return rt;
         }
@@ -4474,7 +4471,7 @@ private:
         if (is_native_cpp_module(arg.module) && arg.args.empty()) {
             ResolvedType native;
             native.id = arg;
-            native.category = native_cpp_category();
+            native.category = TypeCategory::Value;
             native.is_native_cpp = true;
             if (!native_scalar_cpp(native).empty()) return primitive_provides("int", member);
         }
@@ -13466,7 +13463,7 @@ private:
         if (*b == r) return rt;
         ResolvedType t;
         t.id = TypeId{"cython.libc.stdint", std::string(r.is_signed ? "int" : "uint") + std::to_string(r.bits) + "_t", {}};
-        t.category = native_cpp_category();
+        t.category = TypeCategory::Value;
         t.is_native_cpp = true;
         return t;
     }
@@ -13597,7 +13594,7 @@ private:
                 if (lp && rp && opkind == "Sub" && lt->id.args == rt->id.args) {
                     ResolvedType sizet;
                     sizet.id = TypeId{"cython", "size_t", {}};
-                    sizet.category = native_cpp_category();
+                    sizet.category = TypeCategory::Value;
                     sizet.is_native_cpp = true;
                     return sizet;
                 }
@@ -16125,7 +16122,7 @@ private:
                                 std::vector<TypeId> args = {}) -> ResolvedType {
             ResolvedType rt;
             rt.id = TypeId{module, name, std::move(args)};
-            rt.category = native_cpp_category();
+            rt.category = TypeCategory::Value;
             rt.is_native_cpp = true;
             return rt;
         };
@@ -16143,7 +16140,7 @@ private:
                 ResolvedType rt;
                 rt.id = tid.args[0];
                 rt.is_native_cpp = is_native_cpp_module(tid.args[0].module);
-                rt.category = tid.args[0].module.empty() ? TypeCategory::Value : native_cpp_category();
+                rt.category = TypeCategory::Value;
                 return rt;
             }
             return std::nullopt;
@@ -16163,7 +16160,7 @@ private:
                     ResolvedType rt;
                     rt.id = elem;
                     rt.is_native_cpp = is_native_cpp_module(elem.module);
-                    rt.category = elem.module.empty() ? TypeCategory::Value : native_cpp_category();
+                    rt.category = TypeCategory::Value;
                     return rt;
                 }
                 if (method == "__setitem__") {
@@ -16197,7 +16194,7 @@ private:
                     ResolvedType rt;
                     rt.id = val_t;
                     rt.is_native_cpp = is_native_cpp_module(val_t.module);
-                    rt.category = val_t.module.empty() ? TypeCategory::Value : native_cpp_category();
+                    rt.category = TypeCategory::Value;
                     return rt;
                 }
                 if (method == "__setitem__") {
@@ -16220,14 +16217,14 @@ private:
                     ResolvedType rt;
                     rt.id = tid.args[0];
                     rt.is_native_cpp = is_native_cpp_module(tid.args[0].module);
-                    rt.category = tid.args[0].module.empty() ? TypeCategory::Value : native_cpp_category();
+                    rt.category = TypeCategory::Value;
                     return rt;
                 }
                 if (method == "second") {
                     ResolvedType rt;
                     rt.id = tid.args[1];
                     rt.is_native_cpp = is_native_cpp_module(tid.args[1].module);
-                    rt.category = tid.args[1].module.empty() ? TypeCategory::Value : native_cpp_category();
+                    rt.category = TypeCategory::Value;
                     return rt;
                 }
             }
@@ -17237,7 +17234,7 @@ private:
         auto native = [](const std::string& name, std::vector<TypeId> args = {}) {
             ResolvedType rt;
             rt.id = TypeId{"cython", name, std::move(args)};
-            rt.category = native_cpp_category();
+            rt.category = TypeCategory::Value;
             rt.is_native_cpp = true;
             return rt;
         };

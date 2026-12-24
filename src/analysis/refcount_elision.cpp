@@ -646,10 +646,7 @@ bool builtin_name_call(const AstNode* call, const char* name,
 // C++ arithmetic value with no handle, whose operators are the C++ builtin ones (primitives.md §1). Not a pointer,
 // a libcpp container or iterator, a function or `void`.
 bool is_native_numeric_id(const natpy::sema::TypeId& id) {
-    if (!id.args.empty() || !natpy::sema::is_native_cpp_module(id.module)) return false;
-    const natpy::sema::NativeTypeInfo* info = natpy::sema::find_native_type(id.module, id.name);
-    return info != nullptr && !info->is_pointer && !info->is_libcpp_container && !info->is_libcpp_iterator &&
-           !info->is_function && info->cpp_type != "void";
+    return natpy::sema::find_native_scalar(id) != nullptr;
 }
 
 bool is_inert_value(const natpy::sema::ResolvedType& t) {
