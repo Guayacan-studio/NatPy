@@ -1788,6 +1788,7 @@ void expand_union_param_overloads(const FunctionSig& fn, ResolvedFunction& rf, b
             if (combo[k] != default_arm[idx]) {
                 ov.params[idx].has_default = false;
                 ov.params[idx].default_expr = nullptr;
+                ov.params[idx].should_hoist_default = false;
             }
         }
         rf.overloads.push_back(std::move(ov));
@@ -3062,6 +3063,24 @@ void check_unknown_decorator_applications(const ModuleOutline& outline, const st
         if (node.kind() != "FunctionDef" && node.kind() != "AsyncFunctionDef") continue;
         reject_unknown_decorators(node.list("decorator_list"), module_fn_names, imported_module_bindings, diagnostics);
     }
+}
+
+namespace {
+bool same_enum_value(const ResolvedEnumMember& a, const ResolvedEnumMember& b) {
+    return (a.int_value.has_value() && a.int_value == b.int_value) || (a.str_value.has_value() && a.str_value == b.str_value);
+}
+}  // namespace
+
+std::vector<size_t> iterated_enum_members(const ClassInterface& ci) {
+    std::vector<size_t> out;
+    for (size_t i = 0; i < ci.enum_members.size(); ++i) {
+        const auto end = ci.enum_members.begin() + static_cast<std::ptrdiff_t>(i);
+        if (std::none_of(ci.enum_members.begin(), end,
+                         [&](const ResolvedEnumMember& e) { return same_enum_value(ci.enum_members[i], e); })) {
+            out.push_back(i);
+        }
+    }
+    return out;
 }
 
 bool default_is_evaluated_once(const AstNode& d, const ResolvedInterface& own,

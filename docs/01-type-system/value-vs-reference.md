@@ -567,7 +567,7 @@ Calling the class with a member's value (`Color("my_red")`, or `Priority(2)` for
 `Enum`) looks the member up and raises `ValueError` for a value no member carries. Members are
 singletons, so `is` between two members compares the members. A member that repeats an earlier
 member's value -- an alias in CPython -- is not supported on a plain `Enum` and is rejected;
-`@enum.unique` rejects it on an `IntEnum` or `StrEnum` too.
+on an `IntEnum` or `StrEnum` it is one, which iterating the class skips, and `@enum.unique` rejects it there too.
 
 Lowering an enum type happens like this:
 

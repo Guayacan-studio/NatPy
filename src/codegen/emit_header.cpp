@@ -2925,7 +2925,7 @@ std::string render_python_str_repr(const std::string& value) {
 // underlying literal at its use site (emit_source.cpp's enum_member_access).
 // What cannot be inlined is a lookup keyed on a value only known at runtime --
 // `.name`, `repr()`, the validity check a `MyInt(v)` construction needs, and
-// the class-level `list(MyInt)`/`__members__` views. Those become free
+// the class-level `__members__` view. Those become free
 // functions, emitted `inline` in the header so no .cpp-side machinery is
 // involved and an importing module gets them for free.
 //
@@ -2976,18 +2976,8 @@ void emit_erased_enum_helpers(std::ostringstream& out, const ClassInterface& ci,
     out << "    NatPy::rt::natpy_throw_not_a_member(v, \"" << ci.name << "\");\n";
     out << "}\n";
 
-    // Class-level views: `list(MyInt)`/`sorted`/`reversed` and `__members__`.
-    // Built fresh per call -- these are cold, and a namespace-scope handle
+    // `__members__`, built fresh per call -- it is cold, and a namespace-scope handle
     // would need the GC live before static initialization runs.
-    std::string list_t = "NatPy::rt::Ref<NatPy::builtins::list<" + under + ">>";
-    out << "inline " << list_t << " " << pfx << "values() {\n";
-    out << "    return NatPy::rt::natpy_display<NatPy::builtins::list<" << under << ">>({";
-    for (size_t i = 0; i < ci.enum_members.size(); ++i) {
-        if (i != 0) out << ", ";
-        out << member_literal(ci.enum_members[i]);
-    }
-    out << "});\n}\n";
-
     std::string dict_t = "NatPy::rt::Ref<NatPy::builtins::dict<" + str_t + ", " + under + ">>";
     out << "inline " << dict_t << " " << pfx << "members() {\n";
     out << "    return NatPy::rt::natpy_display<NatPy::builtins::dict<" << str_t << ", " << under << ">>({";

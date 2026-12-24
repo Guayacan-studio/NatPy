@@ -19,6 +19,9 @@ from test_registry import ITestRegistry
 LOG: list[str] = []
 
 
+_shifts: list[int] = []
+
+
 def _reset_log() -> None:
     LOG.clear()
 
@@ -56,6 +59,35 @@ def trazar[**P, R](func: Callable[P, R] | None = None, *, tag: str = "DEBUG") ->
 
 
 # ---- mutating wrapper: drops the first positional and a "drop" keyword ----
+
+def desplazar[**P, R](func: Callable[P, R] | None = None, *, paso: int = -1, activo: bool = True) -> Callable[P, R]:
+    def decorador(func: Callable[P, R]) -> Callable[P, R]:
+        @wraps(func)
+        def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+            if activo:
+                _shifts.append(paso)
+            return func(*args, **kwargs)
+        return wrapper
+
+    if func is not None:
+        return decorador(func)
+    return decorador
+
+
+@desplazar
+def quieto(x: int) -> int:
+    return x
+
+
+@desplazar(paso=-3)
+def movido(x: int) -> int:
+    return x
+
+
+@desplazar(activo=False)
+def callado(x: int) -> int:
+    return x
+
 
 def selectivo[**P, R](func: Callable[P, R]) -> Callable[P, R]:
     @wraps(func)
@@ -266,6 +298,11 @@ def test_callable_value() -> None:
     assert LOG == ["cuadruplicar"]
 
 
+def test_negative_and_bool_custom_arguments() -> None:
+    assert quieto(1) + movido(2) + callado(3) == 6
+    assert _shifts == [-1, -3]
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_forwarding_shapes, test_forwarding_shapes.__name__)
     registry.add_test_method(test_default_parameters, test_default_parameters.__name__)
@@ -277,3 +314,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_exception_wrapper, test_exception_wrapper.__name__)
     registry.add_test_method(test_metadata_reads, test_metadata_reads.__name__)
     registry.add_test_method(test_callable_value, test_callable_value.__name__)
+    registry.add_test_method(test_negative_and_bool_custom_arguments, test_negative_and_bool_custom_arguments.__name__)

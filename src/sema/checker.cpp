@@ -19722,7 +19722,7 @@ private:
                     // The exact shape codegen builds (`std::make_tuple` of every member): one slot per member.
                     ResolvedType result_type = make_reference("tuple");
                     if (const ClassInterface* eci = find_class_interface(*enum_tid)) {
-                        result_type.id.args.assign(eci->enum_members.size(), *enum_tid);
+                        result_type.id.args.assign(natpy::sema::iterated_enum_members(*eci).size(), *enum_tid);
                     }
                     return result_type;
                 }

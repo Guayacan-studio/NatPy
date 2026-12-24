@@ -774,6 +774,10 @@ ResolvedInterface resolve_interface(const natpy::frontend::ModuleOutline& outlin
                                      const std::map<std::string, ResolvedInterface>& already_resolved_imports,
                                      natpy::diagnostics::DiagnosticSink& diagnostics);
 
+// The indices of the members iterating an enum yields: a member repeating an earlier one's value is that member's alias
+// (value-vs-reference.md §7) and is left out.
+std::vector<size_t> iterated_enum_members(const ClassInterface& ci);
+
 // Recomputes `iface.fp_iface` over its current (possibly post-S4-mutated)
 // contents -- used after S5.5 stamps `ResolvedParam::ownership`, so the
 // fingerprint and the serialized `.ntpi` reflect the borrowed-parameter

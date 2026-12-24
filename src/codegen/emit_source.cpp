@@ -5524,11 +5524,15 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return render_enum_member(qualified_class_name(eci.id, own_.dotted_name, &ctx_), name);
     }
 
-    // Every member in declaration order, for a range-for to walk.
-    std::string enum_members_list(const ClassInterface& eci, const std::string& elem_cpp_type) {
+    // The members iteration yields, in declaration order.
+    std::string enum_members_text(const ClassInterface& eci) {
         std::string out;
-        for (size_t i = 0; i < eci.enum_members.size(); ++i) out += (i == 0 ? "" : ", ") + enum_member_text(eci, i);
-        return "std::initializer_list<" + elem_cpp_type + ">{" + out + "}";
+        for (size_t i : natpy::sema::iterated_enum_members(eci)) out += (out.empty() ? "" : ", ") + enum_member_text(eci, i);
+        return out;
+    }
+
+    std::string enum_members_list(const ClassInterface& eci, const std::string& elem_cpp_type) {
+        return "std::initializer_list<" + elem_cpp_type + ">{" + enum_members_text(eci) + "}";
     }
 
     // A `for` target other than a bare name -- a `Tuple`/`List` (nested or starred at any
@@ -12155,16 +12159,9 @@ private:
         elem_type.id = enum_tid;
         elem_type.category = TypeCategory::Value;
         std::string elem_cpp = cpp_storage_type(elem_type, own_.dotted_name, &ctx_);
-        auto member_name = [&](size_t i) { return enum_member_text(*eci, i); };
+        const std::vector<size_t> members = natpy::sema::iterated_enum_members(*eci);
         if (node.annotations.enum_class_builtin_call == TypedAnnotations::EnumClassBuiltinCall::Tuple) {
-            std::ostringstream out;
-            out << "std::make_tuple(";
-            for (size_t i = 0; i < eci->enum_members.size(); ++i) {
-                if (i != 0) out << ", ";
-                out << member_name(i);
-            }
-            out << ")";
-            return out.str();
+            return "std::make_tuple(" + enum_members_text(*eci) + ")";
         }
         std::string list_t = qualified_generic_class_name("list", ctx_) + "<" + elem_cpp + ">";
         if (node.annotations.enum_class_builtin_call == TypedAnnotations::EnumClassBuiltinCall::Sorted) {
@@ -12228,11 +12225,7 @@ private:
                 node.annotations.enum_class_sorted_has_reverse ? emit_expr(node.children[next_child++]) : "";
             std::ostringstream out;
             out << "[&] { " << "std::array<" << elem_cpp << ", "
-                << eci->enum_members.size() << "> __natpy_enum_members = {";
-            for (size_t i = 0; i < eci->enum_members.size(); ++i) {
-                if (i != 0) out << ", ";
-                out << member_name(i);
-            }
+                << members.size() << "> __natpy_enum_members = {" << enum_members_text(*eci);
             out << "}; std::stable_sort(__natpy_enum_members.begin(), __natpy_enum_members.end(), "
                 << "NatPy::rt::PythonLessWithKey<" << fn_t << ">(" << fn_t << "(" << key_lambda << ")));";
             if (node.annotations.enum_class_sorted_has_reverse) {
@@ -12248,10 +12241,9 @@ private:
         std::ostringstream out;
         out << "[&] { " << "auto __natpy_enum_list = NatPy::rt::natpy_make_ref<"
             << list_t << ">();";
-        if (reverse_order) {
-            for (size_t i = eci->enum_members.size(); i-- > 0;) out << " __natpy_enum_list->append(" << member_name(i) << ");";
-        } else {
-            for (size_t i = 0; i < eci->enum_members.size(); ++i) out << " __natpy_enum_list->append(" << member_name(i) << ");";
+        for (size_t k = 0; k < members.size(); ++k) {
+            out << " __natpy_enum_list->append(" << enum_member_text(*eci, members[reverse_order ? members.size() - 1 - k : k])
+                << ");";
         }
         out << " return __natpy_enum_list; }()";
         return out.str();
@@ -13198,7 +13190,7 @@ private:
             if (bname == "len" && node.children.size() == 1 && node.children[0].type.has_value() &&
                 node.children[0].type->id.name == "type" && node.children[0].type->id.args.size() == 1) {
                 const ClassInterface* eci = find_class_interface(node.children[0].type->id.args[0], ctx_);
-                if (eci != nullptr) return render_int_literal(static_cast<int64_t>(eci->enum_members.size()));
+                if (eci != nullptr) return render_int_literal(static_cast<int64_t>(natpy::sema::iterated_enum_members(*eci).size()));
             }
             if (bname == "len" && !node.children.empty()) {
                 // builtins::str's underlying StringStorage spells its

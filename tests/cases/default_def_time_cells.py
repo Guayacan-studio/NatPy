@@ -110,8 +110,34 @@ def test_mutable_default_shared_and_none_distinct() -> None:
     assert dt_nullable([1]) == 21
 
 
+_dt_item_calls: list[str] = []
+
+
+def _dt_items() -> list[int]:
+    _dt_item_calls.append("items")
+    return [1, 2]
+
+
+def dt_either(xs: list[int] | list[str] = _dt_items()) -> int:
+    return len(xs)
+
+
+class DtEither:
+    n: int
+
+    def __init__(self, xs: list[int] | list[str] = _dt_items(), k: int = 2) -> None:
+        self.n = len(xs) + k
+
+
+def test_call_default_of_union_parameter() -> None:
+    assert dt_either() == 2 and dt_either(["a"]) == 1 and dt_either([]) == 0
+    assert DtEither().n == 4 and DtEither(["a"], 4).n == 5 and DtEither(k=9).n == 11
+    assert len(_dt_item_calls) == 2
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_defaults_evaluated_at_def_time, test_defaults_evaluated_at_def_time.__name__)
     registry.add_test_method(test_name_default_keeps_def_time_value, test_name_default_keeps_def_time_value.__name__)
     registry.add_test_method(test_mutable_default_shared_and_none_distinct,
                              test_mutable_default_shared_and_none_distinct.__name__)
+    registry.add_test_method(test_call_default_of_union_parameter, test_call_default_of_union_parameter.__name__)
