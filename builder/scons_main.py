@@ -83,6 +83,7 @@ NATPY_SOURCES = [
     "src/analysis/noexcept_inference.cpp",
     "src/analysis/refcount_elision.cpp",
     "src/analysis/store_effects.cpp",
+    "src/analysis/operand_use.cpp",
     "src/diagnostics/render.cpp",
     "src/codegen/writer.cpp",
     "src/codegen/type_mapping.cpp",

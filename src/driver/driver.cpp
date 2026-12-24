@@ -43,6 +43,7 @@
 #include "../analysis/conversion_verify.h"
 #include "../analysis/noexcept_inference.h"
 #include "../analysis/refcount_elision.h"
+#include "../analysis/operand_use.h"
 #include "../analysis/store_effects.h"
 #include "../graph/conditional_imports.h"
 #include "../graph/import_graph.h"
@@ -601,12 +602,6 @@ std::string build_config_key(const natpy::cli::Config& config, const std::string
         hash.field(value != nullptr ? std::string("=") + value : std::string("unset"));
     }
     return hash.hex();
-}
-
-// `NATPY_VERIFY_IR` (cli.md): the typed IR is checked after S5.4 (conversion-ir.md §4).
-bool verify_ir_requested() {
-    const char* v = std::getenv("NATPY_VERIFY_IR");
-    return v != nullptr && *v != '\0' && std::string(v) != "0";
 }
 
 // --clean: removes every file and directory the last recorded build of `out_dir` wrote, and its build state. Nothing
@@ -3459,7 +3454,7 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
         }
 
         // Every value reaches its slot as its slot's type (docs/04-compiler-internals/conversion-ir.md §4).
-        if (verify_ir_requested()) {
+        if (natpy::ir::verify_requested()) {
             bool verified = true;
             for (const auto& [dotted, typed] : typed_modules) {
                 if (!natpy::analysis::verify_conversions(typed, resolved_interfaces, result.diagnostics)) verified = false;
@@ -3525,6 +3520,10 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
         // whose borrowed parameters release nothing.
         verbose_log(config, "S5.8: store effects");
         natpy::analysis::run_store_effects(typed_modules, resolved_interfaces, import_graph.waves, config);
+
+        // S5.9 -- operand uses (docs/04-compiler-internals/ownership-ir.md): what each expression does with its operands'
+        // values, which decides the form of the temporaries S6b writes. After S5.5's borrowed parameters.
+        for (auto& [dotted_name, typed] : typed_modules) natpy::analysis::run_operand_use(typed, resolved_interfaces);
 
         // S5.7 stamped the noexcept facts and S5.5 ResolvedParam::ownership on the in-memory interfaces --
         // recompute every module's FP_iface (in wave order, so an importer picks up its imports' updated
@@ -3668,7 +3667,7 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
                     !natpy::analysis::check_definite_assignment(typed, resolved_interfaces, sink) || !sink.empty()) {
                     return false;
                 }
-                if (verify_ir_requested() && !natpy::analysis::verify_conversions(typed, resolved_interfaces, sink)) {
+                if (natpy::ir::verify_requested() && !natpy::analysis::verify_conversions(typed, resolved_interfaces, sink)) {
                     return false;
                 }
             }
@@ -3696,6 +3695,7 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
             natpy::analysis::run_refcount_elision(wave_typed, resolved_interfaces, config, &recorded_address_taken,
                                                   &settled);
             natpy::analysis::run_store_effects(wave_typed, resolved_interfaces, import_graph.waves, config);
+            for (auto& [dotted_name, typed] : wave_typed) natpy::analysis::run_operand_use(typed, resolved_interfaces);
             for (auto& [dotted_name, typed] : wave_typed) {
                 natpy::sema::recompute_fp_iface(resolved_interfaces.at(dotted_name), outlines.at(dotted_name),
                                                 resolved_interfaces);

@@ -48,6 +48,7 @@
 // it freely when Phase 6 discovers it needs more.
 #pragma once
 
+#include <cstdlib>
 #include <map>
 #include <memory>
 #include <optional>
@@ -401,6 +402,8 @@ struct TypedAnnotations {
     // A lambda, nested `def` or bound method proven not to outlive the function that creates it (S5.5,
     // refcount-elision.md "Escape helper"): it reads `self` through the frame's own pointer. False means it owns.
     bool closure_within_frame = false;
+    // S5.9: the body of this lambda or nested `def` reads the receiver of the method around it.
+    bool closure_reads_self = false;
     // What this value goes through to reach the slot it flows into (conversion.h).
     ConversionChain conversions;
     // The type of that slot, for a value that flows into a typed one (checker.cpp's maybe_mark_box).
@@ -869,10 +872,18 @@ struct TypedAnnotations {
     // flowing into an ownership sink (an assignment/decl RHS, a `return`
     // value, a by-value call argument, a container element) where moving it
     // cannot change when an observably-destructible object is torn down.
-    // S6b wraps the rendered expression in `std::move(...)`; the default
-    // (Copy) is today's behavior. Only ever set when `-frefcount-opt` is on.
-    enum class Consume { Copy, Move };
+    // S6b wraps the rendered expression in `std::move(...)`. Only ever set when `-frefcount-opt` is on.
+    // `Return` (S5.9) is a Move that is the whole operand of a `return`: C++ moves a returned local by itself, or
+    // builds it in place, which `std::move` would prevent.
+    enum class Consume { Copy, Move, Return };
     Consume consume = Consume::Copy;
+    bool gives_up() const { return consume != Consume::Copy; }
+
+    // S5.9 (docs/04-compiler-internals/ownership-ir.md §3): what the parent expression does with this operand's value.
+    // `Object`: it only reaches the object, so a raw pointer is enough. `Whole`: it reads the value exactly once, in one
+    // piece, so a temporary holding it may be moved from there. `Value`: anything, any number of times.
+    enum class Use : uint8_t { Value, Object, Whole };
+    Use use = Use::Value;
 
     // Refcount elision (S5.5, Phase 3). Set on an assignment/declaration node
     // whose single Name target is a fresh local that only *borrows* a
@@ -1158,5 +1169,12 @@ struct TypedModule {
     // point into.
     std::vector<std::shared_ptr<const natpy::frontend::AstNode>> arm_definitions;
 };
+
+// `NATPY_VERIFY_IR` (cli.md): natpy checks the facts of the typed IR and that S6 writes what they say (conversion-ir.md
+// §4, ownership-ir.md §7).
+inline bool verify_requested() {
+    const char* v = std::getenv("NATPY_VERIFY_IR");
+    return v != nullptr && *v != '\0' && std::string(v) != "0";
+}
 
 }  // namespace natpy::ir
