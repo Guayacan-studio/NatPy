@@ -129,7 +129,15 @@ CPython too:
   members** (frozen-ness is enforced by the absence of setters, not by
   `const`), so body assignment in the constructor is well-formed. The body
   must assign every field that has no in-struct default on every path, as a
-  reference class's does (classes-inheritance.md §4a).
+  reference class's does (classes-inheritance.md §4a);
+- calls the base's constructor where `super().__init__(...)` stands: as the
+  first statement it is the base's own initializer, `Base(args)`; anywhere else
+  (after a local, in a branch) the base starts empty and the call is a store,
+  `static_cast<Base&>(*this) = Base(args)`. The base is always a dataclass, since
+  a value type cannot override an `__init__` its base declares.
+
+An `__init__` with a union parameter or overloads is one constructor per
+signature, and a generic value type's is defined in the header.
 
 ```python
 from dataclasses import dataclass

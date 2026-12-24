@@ -352,18 +352,6 @@ bool has_own_method(const ClassInterface& ci, const std::string& name) {
     return false;
 }
 
-// value-vs-reference.md §2a: a `@value_type` class that declares its own
-// `def __init__(self, ...)` has it as the struct's C++ constructor, in place of
-// the mechanical field one. Returns the `__init__` ResolvedFunction when this
-// applies, else nullptr.
-const ResolvedFunction* value_type_custom_init(const ClassInterface& ci) {
-    if (!ci.is_value_type) return nullptr;
-    for (const ResolvedFunction& m : ci.methods) {
-        if (m.name == "__init__") return &m;
-    }
-    return nullptr;
-}
-
 bool constructs_through_init(const ClassInterface& ci, const AnnotationContext& ctx) {
     return find_method_recursive(ci, "__init__", ctx) != nullptr || dataclass_init_is_method(ci, ctx);
 }
@@ -397,27 +385,7 @@ const ResolvedFunction* find_method_recursive(const ClassInterface& ci, const st
     return find_method_recursive_impl(ci, name, ctx, visited);
 }
 
-bool base_declares_method(const ClassInterface& ci, const std::string& name, const AnnotationContext& ctx) {
-    for (const ResolvedBase& b : ci.bases) {
-        if (const ClassInterface* bci = find_class_interface(b.id, ctx)) {
-            if (find_method_recursive(*bci, name, ctx) != nullptr) return true;
-        }
-    }
-    return false;
-}
-
 namespace {
-// Like base_declares_method, but returns the base's own ResolvedFunction
-// (its declared return type is what a real covariant override must match).
-const ResolvedFunction* find_base_method(const ClassInterface& ci, const std::string& name,
-                                          const AnnotationContext& ctx) {
-    for (const ResolvedBase& b : ci.bases) {
-        if (const ClassInterface* bci = find_class_interface(b.id, ctx)) {
-            if (const ResolvedFunction* m = find_method_recursive(*bci, name, ctx)) return m;
-        }
-    }
-    return nullptr;
-}
 }  // namespace
 
 bool generator_hides_base_method(const ClassInterface& ci, const ResolvedFunction& m, const AnnotationContext& ctx) {
@@ -496,8 +464,6 @@ const ResolvedFunction* find_declaring_class(const ClassInterface& ci, const std
     return nullptr;
 }
 
-// A property getter narrows its return type like an ordinary method; a setter or deleter returns nothing.
-bool is_property_getter(const ResolvedFunction& m) { return m.name.rfind("__natpy_get_", 0) == 0; }
 }  // namespace
 
 namespace {
@@ -1602,9 +1568,7 @@ std::string render_params(const std::vector<ResolvedParam>& params, const std::s
                 // emitted_count always floors at vararg_param_index+1, so
                 // render_vararg_collection always renders an explicit -- possibly empty --
                 // collection): this default exists for callers this compiler itself never
-                // routes through CallBindingPlan, chiefly a bare `super().__init__()`
-                // (emit_source.cpp's SuperInitCallShape::is_bare) and any implicit C++
-                // base-class default-construction of a class whose only constructor has a
+                // routes through CallBindingPlan, chiefly any implicit C++ base-class default-construction of a class whose only constructor has a
                 // `*args` parameter. Without it, such a base is not C++-default-constructible
                 // at all and the derived class fails to compile. Same element/container type
                 // as param_signature_cpp_type's VarArg branch just above, so the empty literal
@@ -3134,22 +3098,22 @@ void emit_value_struct(std::ostringstream& out, const ClassInterface& ci, const 
     //      generics.md §4). The body assigns every no-default field; value-
     //      type fields are plain non-const members, so body assignment is
     //      fine and frozen-ness is still enforced by the absence of setters.
-    const ResolvedFunction* custom_init = value_type_custom_init(ci);
     std::vector<ResolvedField> all_fields = value_ctor_fields(ci, ctx);
-    if (custom_init != nullptr) {
-        if (is_generic) {
-            std::string def = render_generic_definition(typed, *ctx.own_interface, *ctx.outline, *ctx.all_interfaces,
-                                                          ci.name + ".__init__", /*add_override=*/false,
-                                                          ctx.emit_line_directives);
-            if (!def.empty()) out << "\n    " << def;
-        } else {
+    if (has_own_method(ci, "__init__")) {
+        for (const ResolvedFunction& m : ci.methods) {
+            if (m.name != "__init__") continue;
+            out << render_kwonly_struct_decl(m.params, m.name, current_module, "    ", &ctx, m.type_params, is_generic);
+            if (is_generic) {
+                out << "\n    "
+                    << render_generic_definition(typed, *ctx.own_interface, *ctx.outline, *ctx.all_interfaces,
+                                                 method_body_key(ci, m), /*add_override=*/false, ctx.emit_line_directives);
+                continue;
+            }
             std::string kw_struct_type =
-                has_keyword_only_params(custom_init->params)
-                    ? kwonly_struct_usage_name(custom_init->name, custom_init->type_params, custom_init->params)
-                    : "";
+                has_keyword_only_params(m.params) ? kwonly_struct_usage_name(m.name, m.type_params, m.params) : "";
             out << "\n    " << ctx.export_api << ci.name << "("
-                << render_params(custom_init->params, current_module, /*with_defaults=*/true, &ctx, kw_struct_type)
-                << ")" << (emits_noexcept(*custom_init) ? " noexcept" : "") << ";\n";
+                << render_params(m.params, current_module, /*with_defaults=*/true, &ctx, kw_struct_type) << ")"
+                << (emits_noexcept(m) ? " noexcept" : "") << ";\n";
         }
     } else if (value_base != nullptr && !ci.dataclass.present &&
                find_method_recursive(ci, "__init__", ctx) != nullptr) {
@@ -3248,7 +3212,7 @@ void emit_value_struct(std::ostringstream& out, const ClassInterface& ci, const 
     // perfectly ordinary nested struct, implicitly reaching the class's own
     // template parameters just by being declared inside its body.
     for (const ResolvedFunction& m : ci.methods) {
-        if (m.name == "__init__") continue;  // value types don't get a user-authored ctor in this battery
+        if (m.name == "__init__") continue;  // declared ahead of the constructor
         out << render_kwonly_struct_decl(m.params, m.name, current_module, "    ", &ctx, m.type_params, is_generic);
     }
 
@@ -3937,129 +3901,6 @@ void emit_glue_pair(std::ostringstream& out, const ClassInterface& ci, const Ann
             << "    return rhs->" << cpp_method_name(python_rop, false) << "(lhs);\n"
             << "}\n\n";
     }
-}
-
-// Defined below, after substitute_via_base_edge.
-std::optional<ResolvedFunction> find_inherited_init(const ClassInterface& ci, const AnnotationContext& ctx,
-                                                   const ClassInterface** owning_class = nullptr);
-
-// Recursive helper for substitute_via_base_edge: replaces every instance of one of
-// `base_ci`'s own type-param names in `id` (at any depth, e.g. the `T` nested inside
-// `_Iterable[T]`) with the matching `edge_args` entry -- the concrete type (or, when the
-// inheriting class is itself generic, that class's own type-param TypeId) that this
-// particular inheritance edge (`ci.bases[0].id.args`) binds it to. Mirrors sema/
-// checker.cpp's substitute_type_params_rec, which is private to that translation unit and
-// keyed off a receiver instance rather than a base edge -- re-derived here for codegen's
-// own use.
-// Best-effort classification of a concrete TypeId reached only through substitution (never
-// through a raw annotation AST) -- mirrors type_mapping.cpp's own file-local guess_category_of
-// (duplicated per TU). Needed because a bare type-param's ResolvedType carries a harmless Reference
-// default for `category` (ResolvedType::is_type_param's own comment: "never consulted for a
-// type-param type") -- once substituted to a real concrete type, that default must be replaced
-// with the substituted type's REAL category, or a Value-category substitution (e.g. `V` bound
-// to `int`) wrongly renders `Ref<int>` instead of `int64_t`.
-TypeCategory classify_substituted_type_id(const TypeId& id, const AnnotationContext& ctx) {
-    if (id.module.empty() && (id.name == "int" || id.name == "float" || id.name == "bool")) return TypeCategory::Value;
-    if (const ClassInterface* ci = find_class_interface(id, ctx)) {
-        return ci->is_value_type ? TypeCategory::Value : TypeCategory::Reference;
-    }
-    return TypeCategory::Reference;
-}
-
-TypeId substitute_type_id_via_base_edge(const TypeId& id, const ClassInterface& base_ci,
-                                        const std::vector<TypeId>& edge_args, bool& changed) {
-    TypeId out = id;
-    for (TypeId& a : out.args) a = substitute_type_id_via_base_edge(a, base_ci, edge_args, changed);
-    if (id.is_type_param) {
-        for (size_t i = 0; i < base_ci.type_params.size() && i < edge_args.size(); ++i) {
-            if (base_ci.type_params[i].name == id.name) {
-                changed = true;
-                return natpy::sema::bound_type_param(id, edge_args[i]);
-            }
-        }
-    }
-    return out;
-}
-
-// Re-expresses `raw` (one of `base_ci`'s own declared __init__ param types, spelled in
-// terms of `base_ci`'s OWN type-param names -- e.g. `T` in `list[T]`'s `iterable:
-// _Iterable[T] | None`) in terms of the inheritance edge that actually binds those names:
-// `edge_args` is `ci.bases[0].id.args`, i.e. what `ci` itself passed as `base_ci`'s type
-// arguments (`list[T]` in `class ObservableList[T](list[T])` binds `list`'s own `T` to
-// `ObservableList`'s own `T` -- same symbol, different scope). The result is safe to spell
-// inside a `__vbase_arg_*` helper declared as a member of `ci`: either a fully concrete
-// type (`ci.bases[0]` was `list[int]`), or a bare reference to one of `ci`'s own type
-// params (`ci.bases[0]` was `list[T]` for `ci`'s own `T`) -- which stays legitimately in
-// scope precisely because the helper is a member of `ci`'s own template body when `ci` is
-// itself generic. Returns `raw` unchanged when nothing needed substituting.
-ResolvedType substitute_via_base_edge(const ResolvedType& raw, const ClassInterface& base_ci,
-                                      const std::vector<TypeId>& edge_args, const AnnotationContext& ctx) {
-    if (raw.is_type_param) {
-        for (size_t i = 0; i < base_ci.type_params.size() && i < edge_args.size(); ++i) {
-            if (base_ci.type_params[i].name == raw.id.name) {
-                // `raw.category` is `raw`'s own harmless Reference default (ResolvedType::
-                // is_type_param's own comment) -- meaningless for the substituted type, which
-                // may be Value (`list[T]` bound to `int`) -- classify_substituted_type_id
-                // (above) re-derives the real category.
-                ResolvedType out = raw;
-                out.id = edge_args[i];
-                out.is_type_param = edge_args[i].is_type_param;
-                out.nullable = edge_args[i].nullable;
-                out.category = classify_substituted_type_id(edge_args[i], ctx);
-                return out;
-            }
-        }
-        return raw;
-    }
-    bool changed = false;
-    TypeId sub_id = substitute_type_id_via_base_edge(raw.id, base_ci, edge_args, changed);
-    if (!changed) return raw;
-    ResolvedType out = raw;
-    out.id = sub_id;
-    return out;
-}
-
-// The `__init__` `ci` is constructed with when it declares none of its own: its nearest
-// single-inheritance ancestor's (Python attribute-lookup semantics -- the walk goes straight
-// through any number of intermediate classes that declare none either), with every parameter type
-// re-expressed in `ci`'s own scope by substituting each generic base edge walked on the way up
-// (`class Coll(list[Elem])` inherits `list[T].__init__(iterable: _Iterable[T] | None)` as
-// `iterable: _Iterable[Elem] | None`). nullopt when no ancestor in the compiled chain declares one
-// (`ci` stays default-constructible via the implicit ctor). `owning_class`, when non-null, receives
-// the ancestor that actually declares it -- callers rendering its param defaults (a Name default's
-// home module isn't necessarily `ci`'s own, see render_default_value_expr's `owner_module` doc
-// comment) need to know which module that is.
-std::optional<ResolvedFunction> find_inherited_init(const ClassInterface& ci, const AnnotationContext& ctx,
-                                                   const ClassInterface** owning_class) {
-    if (ci.bases.empty() || ci.bases[0].category == TypeCategory::Value) return std::nullopt;
-    const ClassInterface* cur = find_class_interface(ci.bases[0].id, ctx);
-    std::vector<TypeId> edge_args = ci.bases[0].id.args;
-    for (int guard = 0; guard < 32 && cur != nullptr; ++guard) {
-        for (const ResolvedFunction& m : cur->methods) {
-            if (m.name == "__init__") {
-                if (owning_class != nullptr) *owning_class = cur;
-                ResolvedFunction out = m;
-                for (ResolvedParam& p : out.params) {
-                    p.type = substitute_via_base_edge(p.type, *cur, edge_args, ctx);
-                    if (p.variadic_element_type.has_value()) {
-                        p.variadic_element_type = substitute_via_base_edge(*p.variadic_element_type, *cur, edge_args, ctx);
-                    }
-                }
-                return out;
-            }
-        }
-        // A dataclass's synthesized `__init__` constructs it (inherited_dataclass_ctor_owner).
-        if (cur->dataclass.present && cur->dataclass.init) return std::nullopt;
-        if (cur->bases.empty() || cur->bases[0].category == TypeCategory::Value) return std::nullopt;
-        std::vector<TypeId> next_args;
-        for (const TypeId& a : cur->bases[0].id.args) {
-            bool changed = false;
-            next_args.push_back(substitute_type_id_via_base_edge(a, *cur, edge_args, changed));
-        }
-        edge_args = std::move(next_args);
-        cur = find_class_interface(cur->bases[0].id, ctx);
-    }
-    return std::nullopt;
 }
 
 // The base-class initializers a synthesized dataclass constructor (own or inherited) needs:

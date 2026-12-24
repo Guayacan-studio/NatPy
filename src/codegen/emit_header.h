@@ -93,11 +93,6 @@ bool member_defined_in_header(const natpy::sema::ClassInterface& ci, const natpy
 // True iff `ci` declares a method named `name` directly (no base recursion).
 bool has_own_method(const natpy::sema::ClassInterface& ci, const std::string& name);
 
-// value-vs-reference.md §2a: returns `ci`'s own `__init__` when `ci` is a
-// `@value_type` class that declares one -- the struct's constructor, in place
-// of the mechanical field one. Else nullptr.
-const natpy::sema::ResolvedFunction* value_type_custom_init(const natpy::sema::ClassInterface& ci);
-
 // Whether a reference `ci` is built empty and its `__init__` run on it (`natpy_make_init`), rather than by the field
 // constructor of a dataclass (`natpy_make_ref`).
 bool constructs_through_init(const natpy::sema::ClassInterface& ci, const AnnotationContext& ctx);
@@ -111,11 +106,6 @@ std::string erased_enum_helper(const natpy::sema::ClassInterface& eci, const cha
 // handful of lines) since that one is private to sema/checker.cpp.
 const natpy::sema::ResolvedFunction* find_method_recursive(const natpy::sema::ClassInterface& ci,
                                                              const std::string& name, const AnnotationContext& ctx);
-
-// True iff some base of `ci` (recursively) declares a method named `name` --
-// used to decide whether an override's C++ declaration needs `override`.
-bool base_declares_method(const natpy::sema::ClassInterface& ci, const std::string& name,
-                           const AnnotationContext& ctx);
 
 // True iff `m` is a generator-shaped method (`is_generator`, compiled to a
 // literal `GeneratorImpl<T>` return type per control-flow.md §3) that shares

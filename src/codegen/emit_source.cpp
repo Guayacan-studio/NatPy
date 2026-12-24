@@ -199,13 +199,6 @@ bool is_optional_storage(const natpy::sema::ResolvedType& t) {
     return t.id.module.empty() && (t.id.name == "Callable" || t.id.name == "tuple");
 }
 
-// The C++ spelling of a `None` literal stored into a slot of type `target`.
-// One rule, three shapes: an opaque type parameter's nullable storage isn't
-// known until instantiation, so it takes `natpy_none`, which converts to
-// whichever of the two it turns out to be; a std::optional-backed slot takes
-// `std::nullopt`; every other nullable slot is a `NullableRef<T>`, which
-// takes `nullptr`. `emit_constant` itself is context-blind (it renders a bare
-// `None` as `nullptr`), so every slot-typed position calls this instead.
 // The non-null value behind `expr`, whose pre-narrowing type is `t`. The
 // checker has already proven it non-null (nullability.md §4), so none of
 // these re-check. An opaque type parameter goes through `NatPy::rt::unwrap`,
@@ -216,20 +209,17 @@ std::string narrowed_unwrap_expr(const std::string& expr, const natpy::sema::Res
     return expr + (is_optional_storage(t) ? ".value()" : ".unwrap()");
 }
 
+// The C++ spelling of a `None` literal stored into a slot of type `target`.
+// One rule, three shapes: an opaque type parameter's nullable storage isn't
+// known until instantiation, so it takes `natpy_none`, which converts to
+// whichever of the two it turns out to be; a std::optional-backed slot takes
+// `std::nullopt`; every other nullable slot is a `NullableRef<T>`, which
+// takes `nullptr`. `emit_constant` itself is context-blind (it renders a bare
+// `None` as `nullptr`), so every slot-typed position calls this instead.
 std::string none_literal_for(const natpy::sema::ResolvedType& target) {
     if (target.is_type_param) return "NatPy::rt::natpy_none";
     if (is_optional_storage(target)) return "std::nullopt";
     return "nullptr";
-}
-
-// Whether a TypeId refers to one of the four builtin container types
-// (list, dict, set, frozenset) that the codegen has special fast paths for.  Accepts any of the module names these types can have at
-// compile time: empty (same-module reference), "builtins" (the canonical
-// module name), or "natpy_stdlib.builtins" (when the stdlib is rooted at a
-// longer prefix).
-static bool is_builtin_class_id(const natpy::sema::TypeId& id) {
-    return (id.module.empty() || id.module == "builtins" || id.module == "natpy_stdlib.builtins")
-        && (id.name == "list" || id.name == "dict" || id.name == "set" || id.name == "frozenset");
 }
 
 // Bare names out of a resolved type-parameter list, mirroring checker.cpp's
@@ -2138,7 +2128,7 @@ private:
             // constructor -- a flat struct has no base chain to defer and no
             // two-phase construction (value-vs-reference.md §2a).
             if (ci.is_value_type) {
-                if (value_type_custom_init(ci) != nullptr) emit_constructor(out, ci, body);
+                if (const ResolvedFunction* init = find_resolved_function(key)) emit_constructor(out, ci, *init, body);
                 return;
             }
             const ResolvedFunction* init_rf = find_resolved_function(key);
@@ -2962,17 +2952,7 @@ private:
                base_func->string_field("id").value_or("") == "super";
     }
 
-    // True iff `expr` contains a `Name` reference to `name` anywhere in its
-    // subtree -- used by emit_constructor's leading-`self.field = expr`-
-    // into-member-initializer-list hoist to detect an init expression that
-    // reads a keyword-only parameter (whose unpack-from-bundle local,
-    // emit_kwonly_unpack_prologue, is a body statement that doesn't exist
-    // yet at member-initializer-list time -- the member-init list always
-    // runs before the constructor body opens, C++'s own ordering rule that
-    // can't be worked around from this side). A plain recursive AST walk
-    // over every field (fields()), matching ast.walk()'s own generality
-    // (Name can appear nested arbitrarily deep, e.g. `self.total = a + b`
-    // or `self.items = [x, y]`).
+    // True iff `expr` mentions the name `name` anywhere.
     static bool ast_references_name(const AstNode& expr, const std::string& name) {
         if (expr.kind() == "Name" && expr.string_field("id").value_or("") == name) return true;
         for (const auto& [field_name, value] : expr.fields()) {
@@ -3004,6 +2984,17 @@ private:
             }
         }
         return false;
+    }
+
+    // The attribute `self.<name>` that a plain `self.<name> = value` assigns.
+    static std::optional<std::string> assigned_receiver_field(const TypedNode& stmt, const std::string& receiver_name) {
+        if (stmt.kind != TypedNodeKind::Assign || stmt.children.size() != 2) return std::nullopt;
+        const std::vector<AstValue>& targets = stmt.ast->list("targets");
+        if (targets.size() != 1) return std::nullopt;
+        const AstNode& target = targets[0].as_node();
+        const AstNode* base = target.kind() == "Attribute" ? target.child("value") : nullptr;
+        if (base == nullptr || base->kind() != "Name" || base->string_field("id") != receiver_name) return std::nullopt;
+        return target.string_field("attr");
     }
 
     // True iff every mention of the receiver (`self`) inside `expr` is a read
@@ -3039,34 +3030,6 @@ private:
             }
         }
         return true;
-    }
-
-    // Replaces every literal `this` token in `text` -- at a real identifier boundary, never a
-    // substring of some other identifier (`this_value`, `something_this`) -- with `replacement`.
-    // Used by a `__vbase_arg_*` helper's definition (emit_constructor below) to retarget a
-    // `self`-referencing sub-expression copied verbatim from an ordinary constructor's body (where
-    // bare `self` rendered as literal `this`) into the helper's own trailing self-instance
-    // parameter (type_mapping.h's vbase_arg_self_param_name doc comment) -- the helper is `static`
-    // and has no `this` of its own.
-    static std::string replace_this_token(const std::string& text, const std::string& replacement) {
-        std::string out;
-        out.reserve(text.size());
-        size_t i = 0;
-        while (i < text.size()) {
-            if (text.compare(i, 4, "this") == 0) {
-                bool left_ok = i == 0 || !(std::isalnum(static_cast<unsigned char>(text[i - 1])) || text[i - 1] == '_');
-                size_t after = i + 4;
-                bool right_ok =
-                    after >= text.size() || !(std::isalnum(static_cast<unsigned char>(text[after])) || text[after] == '_');
-                if (left_ok && right_ok) {
-                    out += replacement;
-                    i = after;
-                    continue;
-                }
-            }
-            out += text[i++];
-        }
-        return out;
     }
 
     // Recursive helper for substitute_via_base_edge: replaces every instance of one of
@@ -3116,29 +3079,6 @@ private:
         ResolvedType out = raw;
         out.id = sub_id;
         return out;
-    }
-
-    // True iff `ci` is not default-constructible: its constructor (its own
-    // `__init__`, or the nearest inherited one) has at least one required
-    // positional parameter. Such a class must be explicitly initialized by
-    // the most-derived class when it appears as a virtual base.
-    bool ctor_needs_explicit_init(const ClassInterface& ci) {
-        const ResolvedFunction* init = nullptr;
-        for (const ResolvedFunction& m : ci.methods) {
-            if (m.name == "__init__") init = &m;
-        }
-        if (init == nullptr) {
-            if (!ci.bases.empty()) {
-                const ClassInterface* b = find_class_interface(ci.bases[0].id, ctx_);
-                if (b != nullptr) return ctor_needs_explicit_init(*b);
-            }
-            return false;
-        }
-        for (const ResolvedParam& p : init->params) {
-            if (p.kind == natpy::frontend::ParamKind::VarArg || p.kind == natpy::frontend::ParamKind::KwArg) continue;
-            if (!p.has_default) return true;
-        }
-        return false;
     }
 
 
@@ -3203,24 +3143,6 @@ private:
         return out;
     }
 
-    // One text entry per element of `params`, in order, for collect_transitive_vbase_inits'
-    // own positional `cur_args` threading (which indexes straight into `cur_init->params`,
-    // unfiltered -- see its ground-truth branch above): an ordinary/vararg/kwarg param
-    // forwards as its own C++ name; a keyword-only param forwards as the field it was
-    // unpacked from on the local kwonly-bundle argument, since collect_transitive_vbase_inits
-    // itself works one declared parameter at a time, never the collapsed C++ call shape.
-    std::vector<std::string> render_positional_forward_texts(const std::vector<ResolvedParam>& params) {
-        std::vector<std::string> out;
-        for (const ResolvedParam& p : params) {
-            if (p.kind == natpy::frontend::ParamKind::KeywordOnly) {
-                out.push_back(kwonly_value(p));
-            } else {
-                out.push_back(cpp_safe_identifier(p.name));
-            }
-        }
-        return out;
-    }
-
     // The actual C++ call-argument list text for invoking a function taking `params`,
     // forwarding every argument verbatim from same-named/same-shaped local parameters --
     // every keyword-only param collapses into the single trailing bundle argument, exactly
@@ -3256,24 +3178,38 @@ public:
 private:
 
 public:
-    void emit_constructor(std::ostream& out, const ClassInterface& ci, const TypedFunctionBody& body,
-                           bool qualify = true, int body_indent = 1) {
-        MemberScope member_scope(member_scope_class_, &ci);
-        const ResolvedFunction* init = nullptr;
-        for (const ResolvedFunction& m : ci.methods) {
-            if (m.name == "__init__") init = &m;
+    std::string base_type_name(const TypeId& base) {
+        return bare_reference_inner_type(ResolvedType{base}, own_.dotted_name, &ctx_);
+    }
+
+    // `Base(args)` for the `super().__init__(args)` call of a value type. `Base` is a dataclass, whose constructor takes
+    // its fields: a value type cannot override an `__init__` its base declares (modules.md §5).
+    std::string value_base_construction(const TypeId& base, const TypedNode& call) {
+        const ClassInterface* base_ci = find_class_interface(base, ctx_);
+        std::map<const AstNode*, const TypedNode*> by_ast;
+        for (const TypedNode& c : call.children) by_ast[c.ast] = &c;
+        std::vector<ResolvedParam> params = ctor_param_types(*base_ci);
+        if (!base.args.empty()) {
+            params = substitute_params_for_explicit_generic_call(params, base_ci->type_params, base.args, ctx_);
         }
-        if (init == nullptr) return;
-        std::string kw_struct_type = has_keyword_only_params(init->params)
-                                          ? kwonly_struct_usage_name(init->name, init->type_params, init->params)
-                                          : "";
+        const std::string type = base_type_name(base);
+        return type + "(" + render_bound_args(call, by_ast, &params, {}, &base_ci->id.module, base_ci, &type) + ")";
+    }
+
+    // A `@value_type`'s `__init__`: the struct's own C++ constructor (value-vs-reference.md §2a).
+    void emit_constructor(std::ostream& out, const ClassInterface& ci, const ResolvedFunction& init,
+                          const TypedFunctionBody& body, bool qualify = true, int body_indent = 1) {
+        MemberScope member_scope(member_scope_class_, &ci);
+        const std::vector<const ResolvedParam*> kwonly = collect_keyword_only_params(init.params);
+        std::string kw_struct_type =
+            kwonly.empty() ? "" : kwonly_struct_usage_name(init.name, init.type_params, init.params, !ci.type_params.empty());
         begin_function_body(body.body);
         // Each hoisted-default parameter's shared cell (functions-and-calls.md §6) lives in its
         // own accessor ahead of the constructor -- a static member when this definition is
         // spliced into the class, a file-local function otherwise -- so the member-initializer
         // list, which runs before the body's hoist prologue, reads the very same default.
         std::map<std::string, std::string> hoisted_cells;
-        for (const ResolvedParam& p : init->params) {
+        for (const ResolvedParam& p : init.params) {
             if (!p.should_hoist_default) continue;
             if (!kw_struct_type.empty() && p.kind == natpy::frontend::ParamKind::KeywordOnly) continue;
             std::string storage_type = cpp_storage_type(p.type, own_.dotted_name, &ctx_);
@@ -3285,404 +3221,34 @@ public:
         }
         out << ci.name;
         if (qualify) out << "::" << ci.name;
-        std::string ordinary_param_defs = render_params_defs(init->params, /*with_defaults=*/!qualify, kw_struct_type);
-        out << "(" << ordinary_param_defs;
-        out << ")";
-        if (emits_noexcept(*init)) out << " noexcept";
+        out << "(" << render_params_defs(init.params, /*with_defaults=*/!qualify, kw_struct_type) << ")";
+        if (emits_noexcept(init)) out << " noexcept";
         push_scope();
         std::string saved_receiver_name = receiver_name_;
         receiver_name_ = body.receiver_name;
-        // Mirrors emit_method's own save/set/restore: a `super().<method>(...)` call inside the
-        // constructor body (any statement other than the leading super().__init__() one, which
-        // has its own separate member-initializer-list lowering below) resolves against this the
-        // same way an ordinary method body's super call does -- see that codegen branch's own
-        // comment on current_method_owner_class_.
         const ClassInterface* saved_method_owner = current_method_owner_class_;
         current_method_owner_class_ = &ci;
-        for (const ResolvedParam& p : init->params) mark_declared(p.name);
+        for (const ResolvedParam& p : init.params) mark_declared(p.name);
 
-        // A `super().__init__(...)` call, if present, is the class's *direct*
-        // base constructor invocation; the block below turns it into the
-        // member-initializer list's base entry (`base_init`) and the
-        // field-init scan further down skips over its statement.
-        std::string base_init;
-        // This class's own keyword-only parameters, needed inside the
-        // super().__init__ block below: a bare `super().__init__(x=x, ...)`
-        // argument that is itself just one of *this* constructor's own
-        // keyword-only parameters can't be read as an ordinary local (it
-        // only lives inside the trailing `__kw` bundle argument, unpacked as
-        // a body statement that runs after the member-initializer list) --
-        // see own_kwonly_arg_expr below.
-        std::vector<const ResolvedParam*> kwonly_names = collect_keyword_only_params(init->params);
-        // A keyword-only parameter's real shadow local (emit_kwonly_unpack_prologue) is a
-        // body statement that doesn't exist anywhere in the member-initializer list yet --
-        // not just when a super().__init__() argument or a hoisted field initializer reads
-        // one *directly* (own_kwonly_arg_expr / bare_kwonly below), but at any depth inside
-        // either: a super().__init__() argument can itself be an arbitrarily nested
-        // expression (button.py's `children=[..., Panel(..., children=[Image(cursor,
-        // ...)])]`, where `cursor` sits several calls deep inside the argument tree, not at
-        // that argument's own top level). Rather than hand-roll a substitution for every
-        // possible nesting shape, install a name substitution (add_substitution --
-        // resolved_name consults it before falling back to the raw identifier) for every
-        // one of this constructor's own keyword-only
-        // parameters, covering the super-init block and the field-init fold loop below
-        // uniformly through the ordinary recursive emit_expr; removed again right before the
-        // real per-parameter unpack-prologue locals it stands in for actually get declared,
-        // so the constructor body (which needs a real, potentially-reassignable local, not a
-        // repeated __kw read) is unaffected.
-        std::vector<std::pair<std::string, std::optional<std::string>>> saved_kwonly_substitutions;
+        // The member-initializer list runs before the body's prologues declare the locals of the keyword-only
+        // parameters and of the hoisted defaults: until then their names read the bundle and the cell.
+        std::vector<std::pair<std::string, std::optional<std::string>>> saved_substitutions;
         {
             std::vector<std::pair<std::string, std::string>> subs;
-            for (const ResolvedParam* p : kwonly_names) {
-                // A walrus target that shadows this constructor's own kwonly parameter name
-                // (`color=(color := color or Color())`, walrus_prebound_names_ already mapped
-                // "color" to its tuple slot above) must keep reading its rebound, already-
-                // narrowed value -- installing the raw `__kw.color` read here
-                // too would silently overwrite that substitution (install_substitutions clobbers
-                // whatever's already installed for the same name in this scope) and every
-                // later reference to "color" -- including the super-init call's own argument --
-                // would read the ORIGINAL, possibly-still-null parameter instead of the walrus-
-                // computed value.
-                if (walrus_prebound_names_.count(p->name) != 0) continue;
-                subs.emplace_back(p->name, kwonly_value(*p));
+            if (!kw_struct_type.empty()) {
+                for (const ResolvedParam* p : kwonly) subs.emplace_back(p->name, kwonly_value(*p));
             }
-            // A hoisted-default parameter is still its null ABI sentinel until the body's hoist
-            // prologue resolves it; the member-initializer list resolves it in place instead.
-            for (const ResolvedParam& p : init->params) {
+            for (const ResolvedParam& p : init.params) {
                 auto cell = hoisted_cells.find(p.name);
                 if (cell == hoisted_cells.end()) continue;
                 std::string id = cpp_safe_identifier(p.name);
                 std::string value = p.type.nullable ? id : id + ".unwrap()";
                 subs.emplace_back(p.name, "(" + id + " ? " + value + " : " + cell->second + ")");
             }
-            install_substitutions(subs, saved_kwonly_substitutions);
-        }
-        // Filled by the super().__init__ block below and consumed by the
-        // deep-inheritance virtual-base forwarding just after it.
-        const ClassInterface* direct_base_ci = nullptr;
-        std::vector<std::string> direct_base_arg_texts;
-        // Filled alongside direct_base_arg_texts (1:1, same index) so the
-        // __vbase_arg_* helper emission below (see its own comment) can pair
-        // each already-rendered argument with the real base-ctor param it
-        // fills, after the super().__init__ block's own local `base_params`
-        // has gone out of scope.
-        std::vector<ResolvedParam> direct_base_params;
-        const std::vector<TypedNode>& stmts = body.body.children;
-        // `super().__init__(...)` is a base-class initializer, so it always
-        // lowers into the member-initializer list -- C++ has no way to call a
-        // base constructor from a constructor body, wherever the Python source
-        // put the call. It may appear at any top-level position (a leading
-        // docstring, and the field assignments a base init is often written
-        // after, are ordinary statements around it); the checker
-        // (sema/validate.cpp) is what rejects the positions this can't honor,
-        // so codegen just takes the first one it finds. `SIZE_MAX` = this
-        // `__init__` has none.
-        size_t super_stmt_index = SIZE_MAX;
-        for (size_t i = 0; i < stmts.size(); ++i) {
-            if (!is_super_init_call_stmt(stmts[i])) continue;
-            super_stmt_index = i;
-            break;
-        }
-        // A root class's own `super().__init__()` reaches `object.__init__`,
-        // which does nothing: its statement is still consumed by the field
-        // scan below, it just leaves no base initializer behind.
-        if (super_stmt_index != SIZE_MAX && !ci.bases.empty()) {
-            const TypedNode& call = stmts[super_stmt_index].children[0];
-            // Every builtin exception class's constructor (Exception itself,
-            // and every one of its direct runtime-library subclasses --
-            // KeyError/TypeError/IndexError/ValueError/AssertionError/
-            // NullPointerException, exceptions.h) takes a plain std::string,
-            // not a `NatPy::rt::Ref<NatPy::builtins::str>` -- so a `super().__init__(msg)` whose
-            // *direct* base is any of these needs the same conversion below,
-            // not just a literal `Exception` base.
-            bool base_is_builtin_exception =
-                ci.bases[0].id.module.empty() && is_builtin_exception_name(ci.bases[0].id.name);
-            const ClassInterface* super_base_ci = find_class_interface(ci.bases[0].id, ctx_);
-            bool base_takes_exception_args =
-                base_is_builtin_exception || (super_base_ci != nullptr && exception_ctor_is_builtin(*super_base_ci, ctx_));
-            // `render_bound_args`'s `OptionalValue`+`None`-literal ->
-            // `std::nullopt` special-casing (its own comment: nullability
-            // .md §3, "std::nullopt, not nullptr") never runs for this
-            // call shape -- `super().__init__(...)`'s own arguments are
-            // lowered straight into a base-class initializer here, not
-            // through the ordinary bound-call machinery `render_bound_args`
-            // covers. Without this, a `None` literal passed positionally
-            // to a value-typed `T | None` base-constructor parameter
-            // (`OSError(err, ...)` where `err: int | None` and a subclass
-            // calls `super().__init__(None, msg)`) rendered a bare
-            // `nullptr`, a hard compile error against `std::optional<T>`.
-            const ClassInterface* base_ci = find_class_interface(ci.bases[0].id, ctx_);
-            // `base_params_owner` may differ from `base_ci` itself when `base_ci` has no
-            // own __init__ (ctor_param_types walks to the real declaring ancestor) -- a
-            // Name default among `base_params` resolves in THAT module (see
-            // render_default_value_expr's `owner_module` doc), not `base_ci`'s own.
-            const ClassInterface* base_params_owner = base_ci;
-            std::vector<ResolvedParam> base_params =
-                base_ci != nullptr ? ctor_param_types(*base_ci, &base_params_owner) : std::vector<ResolvedParam>();
-            direct_base_ci = base_ci;
-            direct_base_params = base_params;
-            std::string args;
-            // A bare `super().__init__(x=x, ...)` argument that is itself
-            // just one of THIS constructor's own keyword-only parameters
-            // isn't an ordinary local in scope at member-initializer-list
-            // time -- the shadow local emit_kwonly_unpack_prologue would
-            // declare for it is a body statement, which only runs after the
-            // init list. Reproduce the exact same presence-bit ternary that
-            // prologue builds, inline, instead of emitting a bare (and
-            // undeclared) identifier.
-            auto own_kwonly_arg_expr = [&](const TypedNode& arg) -> std::optional<std::string> {
-                if (kw_struct_type.empty() || arg.ast == nullptr || arg.ast->kind() != "Name") return std::nullopt;
-                std::string name = arg.ast->string_field("id").value_or("");
-                // A walrus target shadowing this constructor's own kwonly parameter name
-                // (`color=(color := color or Color())`) is desugared ahead of this point into a
-                // bare `Name` reference to the walrus target -- indistinguishable here, by name
-                // alone, from a plain `color=color` forwarding of the untouched kwonly param.
-                // Reconstructing the raw `__kw.color` read here would silently
-                // discard the walrus-computed value and read the original (possibly still-null)
-                // parameter instead -- defer to emit_expr, which resolves a prebound walrus
-                // target through its own tuple-slot substitution (walrus_prebound_names_).
-                if (walrus_prebound_names_.count(name) != 0) return std::nullopt;
-                const ResolvedParam* own_kwonly = nullptr;
-                for (const ResolvedParam* p : kwonly_names) {
-                    if (p->name == name) {
-                        own_kwonly = p;
-                        break;
-                    }
-                }
-                if (own_kwonly == nullptr) return std::nullopt;
-                return kwonly_value(*own_kwonly);
-            };
-            // Renders one base-ctor argument (the omitted-`None`->nullopt,
-            // primitive->object boxing, str->utf8, and own-kwonly-bundle
-            // special-casing that a base initializer needs because it
-            // bypasses render_bound_args), records its text for the deep-
-            // chain (>= 3 level) virtual-base forwarding below to thread
-            // further up, and returns it so the caller can route it either
-            // into the plain positional argument list or into the trailing
-            // keyword-only bundle literal.
-            auto append_arg = [&](const TypedNode& arg, size_t param_idx) -> std::string {
-                if (param_idx < base_params.size() && arg.ast != nullptr && is_none_literal(*arg.ast) &&
-                    (base_params[param_idx].passing == ParamPassing::OptionalValue ||
-                     base_params[param_idx].type.is_type_param)) {
-                    std::string none_text = none_literal_for(base_params[param_idx].type);
-                    direct_base_arg_texts.push_back(none_text);
-                    return none_text;
-                }
-                std::optional<std::string> own_kw = own_kwonly_arg_expr(arg);
-                std::string arg_text = own_kw.has_value() ? *own_kw : emit_expr(arg);
-                if (param_idx < base_params.size() && arg.type.has_value() &&
-                    arg.type->category == TypeCategory::Value) {
-                    const ResolvedType& bpt = base_params[param_idx].type;
-                    if (bpt.id.module.empty() && bpt.id.name == "object") {
-                        arg_text = wrap_box(arg_text, arg.type);
-                    }
-                }
-                // Same derived-to-base (or concrete-to-interface) upcast render_kwonly_struct_
-                // literal already applies for an ordinary call -- a base initializer's arguments
-                // never go through render_bound_args's CallBindingPlan machinery, so this hand-
-                // rolled path needs its own maybe_upcast_arg call too.
-                if (param_idx < base_params.size() && arg.type.has_value()) {
-                    arg_text = maybe_upcast_arg(arg_text, *arg.type, base_params[param_idx].type,
-                                                 already_at_slot_type(arg));
-                }
-                bool arg_is_str =
-                    arg.type.has_value() && is_builtins_module(arg.type->id.module) && arg.type->id.name == "str";
-                if (base_is_builtin_exception && arg_is_str) {
-                    arg_text = arg_text + "->utf8()";
-                }
-                direct_base_arg_texts.push_back(arg_text);
-                return arg_text;
-            };
-            // First keyword-only slot in the *base*'s own parameter list, if
-            // any. A std::optional, not a numeric sentinel: an unresolvable
-            // base (`base_params.empty()` -- a builtin exception, or any
-            // other base the checker can't model as a real ClassInterface)
-            // has no notion of "keyword-only" at all, and must never be
-            // confused with "no keyword-only parameter found among a
-            // non-empty base_params" -- both need every argument rendered
-            // positionally, but they are different reasons, and conflating
-            // them behind one size_t sentinel value (`base_params.size()`)
-            // previously made that value ambiguous with "the base has zero
-            // params total" whenever base_params was itself empty, silently
-            // dropping every argument. The two branches below are gated on
-            // `has_value()`/`!has_value()`, which can never both be false at
-            // once for any size of `base_params`, including zero.
-            std::optional<size_t> first_kwonly_idx;
-            for (size_t p = 0; p < base_params.size(); ++p) {
-                if (base_params[p].kind == natpy::frontend::ParamKind::KeywordOnly) {
-                    first_kwonly_idx = p;
-                    break;
-                }
-            }
-            // The base constructor's own `*args` parameter, if it declares one
-            // (validate.cpp allows at most one, and outline.cpp always orders
-            // it ahead of the keyword-only block). Its lowered C++ parameter
-            // takes a single `list[T]`, so every positional argument from its
-            // slot onward packs into that one value instead of each landing in
-            // its own C++ positional slot -- the same collection
-            // render_vararg_collection builds for an ordinary bound call,
-            // which this hand-rolled base-initializer path cannot reach
-            // (it has no CallBindingPlan).
-            std::optional<size_t> base_vararg_idx;
-            for (size_t p = 0; p < base_params.size(); ++p) {
-                if (base_params[p].kind == natpy::frontend::ParamKind::VarArg) {
-                    base_vararg_idx = p;
-                    break;
-                }
-            }
-            size_t n_positional_slots =
-                std::min(first_kwonly_idx.value_or(base_params.size()), base_vararg_idx.value_or(base_params.size()));
-            // Packs `call.children[first_child, end_child)` -- the call-site
-            // positional arguments that overflow the base's fixed parameters --
-            // into the vararg parameter's own `list[T]` argument, honouring a
-            // `super().__init__(*seq)` spread the same way an ordinary call
-            // does.
-            auto append_vararg_pack = [&](size_t first_child, size_t end_child) {
-                if (!base_vararg_idx.has_value()) return;
-                std::vector<std::pair<const TypedNode*, bool>> collected;
-                for (size_t i = first_child; i < end_child && i < call.children.size(); ++i) {
-                    collected.emplace_back(&call.children[i], call.children[i].annotations.is_spread_arg);
-                }
-                std::string text = render_vararg_pack(&base_params[*base_vararg_idx], std::nullopt, collected);
-                direct_base_arg_texts.push_back(text);
-                if (!args.empty()) args += ", ";
-                args += text;
-            };
-            // Builds the trailing `Base::__init____KwOnly{...}` bundle
-            // literal from `base_params[*first_kwonly_idx, base_params.size())`,
-            // using `slot[p]` (may be null, i.e. omitted at this call site)
-            // when available -- same shape render_kwonly_struct_literal
-            // builds for an ordinary call, but built by hand here since a
-            // base-ctor initializer's arguments never go through
-            // render_bound_args's CallBindingPlan machinery.
-            auto append_kwonly_struct = [&](const std::vector<const TypedNode*>* slot) {
-                if (!first_kwonly_idx.has_value()) return;
-                std::string field_inits;
-                for (size_t p = *first_kwonly_idx; p < base_params.size(); ++p) {
-                    const TypedNode* supplied = (slot != nullptr && p < slot->size()) ? (*slot)[p] : nullptr;
-                    if (supplied == nullptr) {
-                        direct_base_arg_texts.push_back(render_default_value_expr(base_params[p], own_.dotted_name, &ctx_));
-                        continue;
-                    }
-                    field_inits += (field_inits.empty() ? "." : ", .") + cpp_safe_identifier(base_params[p].name) + " = " +
-                                   append_arg(*supplied, p);
-                }
-                if (!args.empty()) args += ", ";
-                args += bare_reference_inner_type(ResolvedType{ci.bases[0].id}, own_.dotted_name, &ctx_) +
-                        "::" + kwonly_struct_name("__init__") + "{" + field_inits + "}";
-            };
-            // A `super().__init__(kw=val, ...)` call keeps only the argument
-            // *values* on `call.children` (positional first, then keyword
-            // values in source order) -- the keyword *names* live on the raw
-            // AST. When any keyword argument is present, map each value to its
-            // real parameter slot by name and fill the gaps with the base
-            // ctor's own defaults, rather than walking positionally (which
-            // would bind `kw=val` to slot 0). Falls back to the positional
-            // walk when there are no keyword args or the base params are
-            // unknown (a builtin non-class base) -- the latter can never
-            // reach a keyword-only slot (Python itself forbids a positional
-            // argument from binding one), so `append_kwonly_struct` still
-            // runs afterward whenever the base declares any, filling every
-            // field from its own default.
-            size_t n_positional =
-                call.ast != nullptr ? natpy::ir::positional_args(call).size() : (call.children.size() - 1);
-            const std::vector<AstValue>* kw_nodes = call.ast != nullptr ? &call.ast->list("keywords") : nullptr;
-            bool have_keywords = kw_nodes != nullptr && !kw_nodes->empty();
-            if (base_takes_exception_args && !have_keywords) {
-                args = exception_args_expr(call.children, 1);
-                direct_base_arg_texts.push_back(args);
-            } else if (have_keywords && !base_params.empty()) {
-                std::vector<const TypedNode*> slot(base_params.size(), nullptr);
-                size_t filled_upto = 0;
-                // A positional argument can only fill a slot ahead of the
-                // base's own `*args` parameter -- everything from there on
-                // collects into it (append_vararg_pack below), never into an
-                // individual slot.
-                size_t positional_fill_limit = base_vararg_idx.value_or(slot.size());
-                for (size_t i = 0; i < n_positional && (i + 1) < call.children.size() && i < positional_fill_limit;
-                     ++i) {
-                    slot[i] = &call.children[i + 1];
-                    filled_upto = i + 1;
-                }
-                for (size_t k = 0; k < kw_nodes->size(); ++k) {
-                    if (!(*kw_nodes)[k].is_node()) continue;
-                    std::optional<std::string> kw_name = (*kw_nodes)[k].as_node().string_field("arg");
-                    size_t value_idx = 1 + n_positional + k;
-                    if (!kw_name.has_value() || value_idx >= call.children.size()) continue;
-                    for (size_t p = 0; p < base_params.size(); ++p) {
-                        if (base_params[p].name == *kw_name) {
-                            slot[p] = &call.children[value_idx];
-                            if (p + 1 > filled_upto) filled_upto = p + 1;
-                            break;
-                        }
-                    }
-                }
-                size_t positional_filled_upto = std::min(filled_upto, n_positional_slots);
-                // owner_module: base_params[p]'s default AST lives in
-                // base_params_owner's module, not necessarily base_ci's (see above).
-                auto append_param_default = [&](size_t p) {
-                    const std::string* owner_module =
-                        base_params_owner != nullptr ? &base_params_owner->id.module : nullptr;
-                    std::string dflt =
-                        render_default_value_expr(base_params[p], own_.dotted_name, &ctx_, owner_module);
-                    if (!args.empty()) args += ", ";
-                    args += dflt;
-                    direct_base_arg_texts.push_back(dflt);
-                };
-                for (size_t p = 0; p < positional_filled_upto; ++p) {
-                    if (slot[p] != nullptr) {
-                        if (!args.empty()) args += ", ";
-                        args += append_arg(*slot[p], p);
-                    } else {
-                        append_param_default(p);
-                    }
-                }
-                if (base_vararg_idx.has_value() && n_positional > *base_vararg_idx) {
-                    // C++ has no "skip this positional argument" syntax, so
-                    // every fixed parameter ahead of the vararg must be
-                    // spelled once the vararg's own argument is.
-                    for (size_t p = positional_filled_upto; p < *base_vararg_idx; ++p) append_param_default(p);
-                    append_vararg_pack(1 + *base_vararg_idx, 1 + n_positional);
-                }
-                append_kwonly_struct(&slot);
-            } else {
-                size_t fixed_end = base_vararg_idx.has_value()
-                                       ? std::min(call.children.size(), 1 + *base_vararg_idx)
-                                       : call.children.size();
-                for (size_t i = 1; i < fixed_end; ++i) {
-                    std::string text = append_arg(call.children[i], i - 1);
-                    if (!args.empty()) args += ", ";
-                    args += text;
-                }
-                // Only when this call site actually supplies something the
-                // vararg collects: a bare `super().__init__()` stays a bare
-                // `Base()` initializer, leaving the lowered `*args` parameter
-                // to its own empty-collection C++ default (see
-                // tests/cases/vararg_init_super_bare_call.py).
-                if (base_vararg_idx.has_value() && call.children.size() > 1 + *base_vararg_idx) {
-                    for (size_t p = fixed_end - 1; p < *base_vararg_idx; ++p) {
-                        const std::string* owner_module =
-                            base_params_owner != nullptr ? &base_params_owner->id.module : nullptr;
-                        std::string dflt =
-                            render_default_value_expr(base_params[p], own_.dotted_name, &ctx_, owner_module);
-                        if (!args.empty()) args += ", ";
-                        args += dflt;
-                        direct_base_arg_texts.push_back(dflt);
-                    }
-                    append_vararg_pack(1 + *base_vararg_idx, call.children.size());
-                }
-                append_kwonly_struct(nullptr);
-            }
-            // bare_reference_inner_type (not plain qualified_class_name)
-            // -- a `super().__init__(...)` base can be one specific
-            // instantiation of a generic class too, which needs its
-            // template-argument suffix (`Container<int64_t>`, not bare
-            // `Container`) to name a complete type; see emit_header.cpp's
-            // base_class_cpp_name for the same fix on the class-header side.
-            base_init =
-                bare_reference_inner_type(ResolvedType{ci.bases[0].id}, own_.dotted_name, &ctx_) + "(" + args + ")";
+            install_substitutions(subs, saved_substitutions);
         }
 
+        const std::vector<TypedNode>& stmts = body.body.children;
         // Which of `__init__`'s field assignments become C++ member-
         // initializers, and which stay ordinary body statements over a
         // late-initialized member (classes-inheritance.md §4a).
@@ -3693,10 +3259,10 @@ public:
         // ahead of everything that precedes it in Python source order. Only a
         // leading run of assignments can therefore be hoisted, and only while
         // that run still maps onto declaration order one-for-one:
-        //   - the scan starts at the body's first statement (a docstring and
-        //     the `super().__init__()` call, which is a base initializer
-        //     rather than a field, are transparent) and stops for good at the
-        //     first statement that isn't a hoistable `self.f = expr`;
+        //   - the scan starts at the body's first statement (a docstring is
+        //     transparent, and a `super().__init__(...)` ahead of every field is
+        //     the base's own initializer) and stops for good at the first
+        //     statement that isn't a hoistable `self.f = expr`;
         //   - each hoisted field must be declared *after* the previously
         //     hoisted one, so init-list order (declaration order) and source
         //     order agree -- the first inversion, and a second assignment to
@@ -3704,372 +3270,72 @@ public:
         //   - the value expression may read `self` only as a read of a field
         //     already hoisted ahead of it; anything else (a bare `self`, a
         //     method call, a field the init list hasn't reached) would touch
-        //     storage whose lifetime hasn't begun, so it ends the run.
+        //     storage whose lifetime hasn't begun, so it ends the run;
+        //   - a walrus in the value binds a local the rest of the body can read, so it ends the run too.
         // Everything after the run -- a conditional, a loop, a local, a guard
         // clause, a second assignment, a `self`-reading value -- stays a body
         // statement in its original order, and its field is constructed in
         // the empty state first (`natpy_late_init_value`, the `parts` loop below).
-        //
-        // When `__init__` has keyword-only parameters, a hoisted `self.f =
-        // expr` that reads one is rendered against the trailing `__kw` bundle
-        // argument directly (the branches below): the bundle is an ordinary
-        // parameter, in scope in the init list, while the per-parameter
-        // unpack local (emit_kwonly_unpack_prologue) is a body statement that
-        // doesn't exist yet at that point.
+        std::string base_init;
         std::map<std::string, std::string> field_inits;
         std::set<std::string> hoisted_fields;
-        std::vector<size_t> kept_stmt_indices;
-        // Declaration index of the last hoisted field; the run only ever
-        // moves forward through `ci.fields`.
-        size_t last_hoisted_decl_idx = SIZE_MAX;
+        std::set<size_t> kept;
+        size_t next_field = 0;  // the first field of `ci.fields` the run may still hoist
         bool hoisting = true;
         for (size_t i = 0; i < stmts.size(); ++i) {
-            if (i == super_stmt_index) continue;
             const TypedNode& stmt = stmts[i];
-            // A leading docstring (or any other side-effect-free literal
-            // expression statement) neither binds anything nor runs code, so
-            // it never ends the hoistable run -- it is just emitted in place.
-            bool is_pure_literal_stmt = stmt.kind == TypedNodeKind::ExprStmt && stmt.children.size() == 1 &&
-                                         is_pure_literal_expression(stmt.children[0]);
-            if (!hoisting || is_pure_literal_stmt) {
-                kept_stmt_indices.push_back(i);
+            if (hoisting && !ci.bases.empty() && base_init.empty() && hoisted_fields.empty() && is_super_init_call_stmt(stmt) &&
+                !ast_contains_walrus(*stmt.ast) && reads_only_hoisted_self_fields(*stmt.ast, body.receiver_name, {})) {
+                base_init = value_base_construction(ci.bases[0].id, stmt.children[0]);
                 continue;
             }
-            std::string field_name;
-            bool candidate = stmt.kind == TypedNodeKind::Assign && stmt.children.size() == 2 && stmt.ast != nullptr;
-            const AstNode* rhs_ast = candidate ? stmt.children[1].ast : nullptr;
-            if (candidate) {
-                const std::vector<AstValue>& targets = stmt.ast->list("targets");
-                if (targets.size() != 1 || !targets[0].is_node()) {
-                    candidate = false;
-                } else {
-                    const AstNode& target_ast = targets[0].as_node();
-                    const AstNode* base = target_ast.kind() == "Attribute" ? target_ast.child("value") : nullptr;
-                    if (target_ast.kind() != "Attribute" || base == nullptr || base->kind() != "Name" ||
-                        body.receiver_name.empty() || base->string_field("id").value_or("") != body.receiver_name) {
-                        candidate = false;
-                    } else {
-                        field_name = target_ast.string_field("attr").value_or("");
-                        bool is_own_field = false;
-                        for (const ResolvedField& f : ci.fields) {
-                            if (f.name == field_name) is_own_field = !base_holds_field(ci, f.name, ctx_);
-                        }
-                        // `self.prefix = expr` where `prefix` is a property, not a
-                        // field itself -- still a real field-init when the setter
-                        // does nothing but assign straight through to its backing
-                        // field (see backing_field_for_simple_property_setter).
-                        // Retarget `field_name` to the backing field so the rest of
-                        // this fold (field_inits bookkeeping, the member-initializer-
-                        // list emission below) treats it exactly like a direct
-                        // `self.<backing> = expr` statement.
-                        if (!is_own_field) {
-                            if (std::optional<std::string> backing =
-                                    backing_field_for_simple_property_setter(ci, field_name)) {
-                                field_name = *backing;
-                                is_own_field = true;
-                            }
-                        }
-                        if (!is_own_field) candidate = false;
-                    }
-                }
+            // A docstring binds nothing and runs nothing, so it never ends the run.
+            const bool docstring = stmt.kind == TypedNodeKind::ExprStmt && stmt.children.size() == 1 &&
+                                   is_pure_literal_expression(stmt.children[0]);
+            const std::optional<std::string> field =
+                hoisting && !docstring ? assigned_receiver_field(stmt, body.receiver_name) : std::nullopt;
+            size_t at = ci.fields.size();
+            if (field.has_value() && !base_holds_field(ci, *field, ctx_)) {
+                for (at = next_field; at < ci.fields.size() && ci.fields[at].name != *field;) ++at;
             }
-            // Declaration order must keep up with source order: the init list
-            // evaluates its entries in `ci.fields` order no matter how they
-            // are spelled, so a field declared before one already hoisted (or
-            // a second assignment to that same field) ends the run.
-            if (candidate) {
-                size_t decl_idx = SIZE_MAX;
-                for (size_t fi = 0; fi < ci.fields.size(); ++fi) {
-                    if (ci.fields[fi].name == field_name) {
-                        decl_idx = fi;
-                        break;
-                    }
-                }
-                if (decl_idx == SIZE_MAX ||
-                    (last_hoisted_decl_idx != SIZE_MAX && decl_idx <= last_hoisted_decl_idx)) {
-                    candidate = false;
-                }
-            }
-            // A walrus in the value binds a function-scoped local the rest of the body can read, so its statement
-            // must stay in the body.
-            if (candidate && rhs_ast != nullptr && ast_contains_walrus(*rhs_ast)) candidate = false;
-            // `self` is only readable in the init list for the fields hoisted
-            // ahead of this one -- every other field's storage is still
-            // outside its lifetime there, and a method call could reach any of
-            // them.
-            if (candidate && rhs_ast != nullptr &&
-                !reads_only_hoisted_self_fields(*rhs_ast, body.receiver_name, hoisted_fields)) {
-                candidate = false;
-            }
-            // A parameter whose default is hoisted into a once-per-def static
-            // cell (emit_default_hoist_prologue) only carries its real value
-            // in the body-statement shadow local that prologue declares; the
-            // raw parameter the init list would read is the null/absent
-            // placeholder.
-            if (candidate && rhs_ast != nullptr) {
-                for (const ResolvedParam& p : init->params) {
-                    if (p.should_hoist_default && ast_references_name(*rhs_ast, p.name)) {
-                        candidate = false;
-                        break;
-                    }
-                }
-            }
-            bool folded = false;
-            if (candidate) {
-                // A `self.field = <bare keyword-only parameter name>` (the
-                // overwhelmingly common constructor shape) can still be
-                // hoisted even though the unpack prologue's own shadow local
-                // for that parameter doesn't exist yet at member-
-                // initializer-list time: the trailing `__kw` struct argument
-                // itself is an ordinary function parameter, in scope
-                // throughout the whole constructor including its init list,
-                // so the exact same presence-bit ternary
-                // emit_kwonly_unpack_prologue would build is reproduced
-                // directly here instead of going through the not-yet-
-                // declared local. Anything *other* than this bare shape
-                // (e.g. `self.total = kw_x + 1`) still can't be safely
-                // hoisted -- it is kept in place instead.
-                bool handled_kwonly = false;
-                if (!kw_struct_type.empty() && rhs_ast != nullptr) {
-                    bool reads_kwonly = false;
-                    const ResolvedParam* bare_kwonly = nullptr;
-                    if (rhs_ast->kind() == "Name") {
-                        std::string rhs_name = rhs_ast->string_field("id").value_or("");
-                        // A super-init walrus target shadowing a kwonly parameter's own name
-                        // (`color=(color := color or Color())`) is NOT that parameter any more
-                        // by the time a field initializer reads it -- it resolves through its
-                        // prebound tuple slot (walrus_prebound_names_) instead of `__kw`.
-                        if (walrus_prebound_names_.count(rhs_name) == 0) {
-                            for (size_t ki = 0; ki < kwonly_names.size(); ++ki) {
-                                if (kwonly_names[ki]->name == rhs_name) {
-                                    bare_kwonly = kwonly_names[ki];
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    for (const ResolvedParam* p : kwonly_names) {
-                        if (ast_references_name(*rhs_ast, p->name)) {
-                            reads_kwonly = true;
-                            break;
-                        }
-                    }
-                    // `self.field = <bare kwonly param> or <fallback expr>` (the common
-                    // "value or a computed default" idiom, e.g. `self.__font = font or
-                    // sys_sdl3_font(...)`): the fallback operand references no kwonly
-                    // param, so it can be emitted normally (an ordinary call/global, all
-                    // in scope at member-initializer-list time); only the *first*
-                    // operand's own kwonly read needs the same not-yet-declared-shadow-
-                    // local workaround the bare-Name case below uses. Reuses
-                    // emit_boolop_value's own short-circuit/coerce helpers so this stays
-                    // exactly the value-preserving `or` semantics (c037fee) rather than a
-                    // bespoke ternary that would silently drop back to a bare bool.
-                    const ResolvedParam* or_lhs_kwonly = nullptr;
-                    const TypedNode* or_rhs_typed = nullptr;
-                    if (bare_kwonly == nullptr && rhs_ast->kind() == "BoolOp") {
-                        const AstNode* op_node = rhs_ast->child("op");
-                        const std::vector<AstValue>& values = rhs_ast->list("values");
-                        if (op_node != nullptr && op_node->kind() == "Or" && values.size() == 2 &&
-                            values[0].is_node() && values[0].as_node().kind() == "Name" &&
-                            stmt.children[1].children.size() == 2) {
-                            std::string lhs_name = values[0].as_node().string_field("id").value_or("");
-                            const ResolvedParam* candidate_kwonly = nullptr;
-                            // Same shadowing rule as the bare-Name case above: a super-init
-                            // walrus target that reused this kwonly parameter's name reads back
-                            // its prebound tuple slot, not the raw `__kw` field.
-                            if (walrus_prebound_names_.count(lhs_name) == 0) {
-                                for (size_t ki = 0; ki < kwonly_names.size(); ++ki) {
-                                    if (kwonly_names[ki]->name == lhs_name) {
-                                        candidate_kwonly = kwonly_names[ki];
-                                        break;
-                                    }
-                                }
-                            }
-                            const TypedNode& rhs2_typed = stmt.children[1].children[1];
-                            bool rhs2_reads_kwonly =
-                                rhs2_typed.ast != nullptr &&
-                                std::any_of(kwonly_names.begin(), kwonly_names.end(), [&](const ResolvedParam* p) {
-                                    return ast_references_name(*rhs2_typed.ast, p->name);
-                                });
-                            if (candidate_kwonly != nullptr && !rhs2_reads_kwonly) {
-                                or_lhs_kwonly = candidate_kwonly;
-                                or_rhs_typed = &rhs2_typed;
-                            }
-                        }
-                    }
-                    if (or_lhs_kwonly != nullptr && or_rhs_typed != nullptr && stmt.children[1].type.has_value()) {
-                        const std::string lhs_access = kwonly_value(*or_lhs_kwonly);
-                        const ResolvedType& result_type = *stmt.children[1].type;
-                        std::string storage_type = cpp_storage_type(result_type, own_.dotted_name, &ctx_);
-                        const TypedNode& lhs_typed = stmt.children[1].children[0];
-                        std::string local0 = "__natpy_boolop" + std::to_string(temp_name_counter_++);
-                        std::string local1 = "__natpy_boolop" + std::to_string(temp_name_counter_++);
-                        std::string truthy0 = boolop_operand_truthy(local0, lhs_typed);
-                        std::string coerced0 = boolop_coerce_operand(local0, lhs_typed, result_type);
-                        std::string rhs2_text = emit_expr(*or_rhs_typed);
-                        std::string coerced1 = boolop_coerce_operand(local1, *or_rhs_typed, result_type);
-                        std::ostringstream oss;
-                        oss << "[&]() -> " << storage_type << " {\n"
-                            << "        " << hoist_decl(lhs_typed) << local0 << " = " << lhs_access << ";\n"
-                            << "        if (" << truthy0 << ") return " << coerced0 << ";\n"
-                            << "        " << hoist_decl(*or_rhs_typed) << local1 << " = " << rhs2_text << ";\n"
-                            << "        return " << coerced1 << ";\n"
-                            << "    }()";
-                        field_inits[field_name] = oss.str();
-                        folded = true;
-                        handled_kwonly = true;
-                    } else if (reads_kwonly && bare_kwonly == nullptr) {
-                        // General case: a field initializer that references one or more
-                        // keyword-only parameters somewhere inside a larger expression (a call
-                        // argument, an attribute chain, ...), not just as the RHS's whole bare
-                        // value or the head of an `x or y`. Such a field is still safe to hoist
-                        // into the member-initializer list -- it just can't read the (not-yet-
-                        // declared) unpack-prologue shadow local the way an ordinary body
-                        // statement would. Reproduce the exact same read
-                        // `bare_kwonly`'s branch below builds for a single top-level name, but
-                        // apply it uniformly to *every* kwonly parameter this expression
-                        // touches, by temporarily substituting each one in the current emitter
-                        // scope (add_substitution's mechanism) and then emitting the expression
-                        // through the ordinary recursive emit_expr -- so any shape (Call,
-                        // BoolOp, nested Attribute, ...) is handled for free instead of needing
-                        // its own hand-rolled case here -- a keyword-only parameter read
-                        // anywhere inside `self.field = <expr>` is no reason on its own to
-                        // leave a hoistable assignment in the body.
-                        // Built up-front as a plain (name, text) list, then installed via
-                        // install_substitutions/restored via restore_substitutions -- NOT by
-                        // caching a `scopes_.back().substitutions` reference across the emit_expr
-                        // call below: emit_expr recurses into arbitrary sub-expressions, including
-                        // one that itself calls push_scope() (a lambda or comprehension), which can
-                        // reallocate `scopes_`'s backing std::vector (see install_substitutions).
-                        std::vector<std::pair<std::string, std::string>> subs;
-                        for (const ResolvedParam* p : kwonly_names) {
-                            if (!ast_references_name(*rhs_ast, p->name)) continue;
-                            // A walrus target in the super().__init__() arguments that shadows
-                            // this kwonly parameter's own name (`color=(color := color or
-                            // Color())`) rebound it before any field initializer runs, so the
-                            // name must keep resolving to its prebound tuple slot
-                            // (walrus_prebound_names_ already substituted it) -- not to the raw
-                            // `__kw.color` the untouched parameter still carries.
-                            if (walrus_prebound_names_.count(p->name) != 0) continue;
-                            subs.emplace_back(p->name, kwonly_value(*p));
-                        }
-                        std::vector<std::pair<std::string, std::optional<std::string>>> saved;
-                        install_substitutions(subs, saved);
-                        field_inits[field_name] = emit_stored_value_expr(stmt.children[1]);
-                        restore_substitutions(saved);
-                        folded = true;
-                        handled_kwonly = true;
-                    } else if (bare_kwonly != nullptr) {
-                        field_inits[field_name] = kwonly_value(*bare_kwonly);
-                        folded = true;
-                        handled_kwonly = true;
-                    }
-                }
-                // Thread the field's own declared annotation through as the
-                // init expression's expected type (find_field_annotation's
-                // comment) -- otherwise an empty container literal here
-                // (`self.items = []` for a `items: list[T]` field) has no
-                // first-element type to infer from and defaults to
-                // `NatPy::rt::Ref<NatPy::rt::object>`, mismatching the
-                // field's real `list<T>` storage type the same way an
-                // un-annotated `self.items = []` inside an ordinary body
-                // statement (emit_assign) would.
-                //
-                // A `None` literal assigned into a nullable *value*-typed
-                // field (`self.gauss_next = None` promoted here into the
-                // member-initializer list, `gauss_next: float | None`) needs
-                // `std::nullopt`, not `nullptr`, exactly like emit_assign's
-                // identical special-case for the same statement shape when
-                // it stays a body statement instead of being hoisted into
-                // the init list -- emit_constant is context-blind and always
-                // renders a bare `None` literal as `nullptr`, which does not
-                // compile against `std::optional<T>` storage.
-                if (candidate && !handled_kwonly) {
-                    for (const ResolvedField& fld : ci.fields) {
-                        if (fld.name != field_name) continue;
-                        // is_optional_storage, not a bare `category == TypeCategory::Value`
-                        // check -- a `tuple[...] | None`/`Callable[...] | None` field stays
-                        // TypeCategory::Reference (type_mapping.cpp's std::optional carve-out
-                        // predates that classification) but still needs `std::nullopt` here,
-                        // same as emit_assign's identical check for the non-hoisted case; the
-                        // narrower check missed it and fell to emit_expr's context-blind
-                        // `nullptr`, which doesn't compile against `std::optional<tuple<...>>`.
-                        if (rhs_ast != nullptr && is_none_literal(*rhs_ast) &&
-                            (fld.type.is_type_param || is_optional_storage(fld.type))) {
-                            field_inits[field_name] = none_literal_for(fld.type);
-                        } else {
-                            field_inits[field_name] =
-                                emit_stored_value_expr(stmt.children[1]);
-                        }
-                        folded = true;
-                        break;
-                    }
-                }
-            }
-            if (folded) {
-                hoisted_fields.insert(field_name);
-                for (size_t fi = 0; fi < ci.fields.size(); ++fi) {
-                    if (ci.fields[fi].name == field_name) last_hoisted_decl_idx = fi;
-                }
+            if (at < ci.fields.size() && !ast_contains_walrus(*stmt.children[1].ast) &&
+                reads_only_hoisted_self_fields(*stmt.children[1].ast, body.receiver_name, hoisted_fields)) {
+                field_inits[*field] = is_none_literal(*stmt.children[1].ast) ? none_literal_for(ci.fields[at].type)
+                                                                              : emit_stored_value_expr(stmt.children[1]);
+                hoisted_fields.insert(*field);
+                next_field = at + 1;
                 continue;
             }
-
-            // The first statement that can't be hoisted ends the run: every
-            // statement after it, hoistable-looking or not, would otherwise
-            // have its value expression evaluated ahead of this one.
-            hoisting = false;
-            kept_stmt_indices.push_back(i);
+            hoisting = hoisting && docstring;
+            kept.insert(i);
         }
 
-        std::vector<std::string> parts;
-        if (!base_init.empty()) parts.push_back(base_init);
-        // A `@value_type` base whose own `__init__` this constructor never
-        // delegates to still has to reach *some* state before the body can
-        // assign its inherited fields; nothing else can construct it.
-        if (base_init.empty() && !ci.bases.empty() && ci.bases[0].category == TypeCategory::Value) {
-            parts.push_back(bare_reference_inner_type(ResolvedType{ci.bases[0].id}, own_.dotted_name, &ctx_) +
-                             "(NatPy::rt::LateInit{})");
-        }
-        // Every field the hoisted run didn't reach is constructed in its
+        // Every field the hoisted run didn't reach, and the base, is constructed in its
         // storage type's empty state (late_init.h) and assigned by its own
         // body statement -- the only way a `Ref<T>` (or any other non-default-
         // constructible storage) can be assigned from a guarded, branched or
         // otherwise late statement, and what keeps a field no statement ever
         // assigns a defined value rather than indeterminate storage.
+        std::vector<std::string> parts;
+        if (!ci.bases.empty()) {
+            if (base_init.empty()) base_init = base_type_name(ci.bases[0].id) + "(NatPy::rt::LateInit{})";
+            parts.push_back(base_init);
+        }
         for (const ResolvedField& f : ci.fields) {
             if (base_holds_field(ci, f.name, ctx_)) continue;
             auto it = field_inits.find(f.name);
             parts.push_back(cpp_safe_identifier(f.name) + "(" +
                              (it != field_inits.end() ? it->second : late_init_expr(f)) + ")");
         }
-        if (!parts.empty()) {
-            out << " : ";
-            for (size_t i = 0; i < parts.size(); ++i) {
-                if (i != 0) out << ", ";
-                out << parts[i];
-            }
-        }
+        for (size_t i = 0; i < parts.size(); ++i) out << (i == 0 ? " : " : ", ") << parts[i];
         out << " {\n";
-        // The member-initializer list text (parts/field_inits/base_init) is already fully
-        // rendered by this point, so the kwonly substitution installed above has done
-        // its job -- restore it before the real per-parameter unpack-prologue locals get
-        // declared just below, so the constructor BODY reads those real (potentially-
-        // reassignable) locals instead of a repeated __kw ternary.
-        restore_substitutions(saved_kwonly_substitutions);
-        // A parameter whose mutable/reference default is hoisted into a
-        // once-per-def static cell only holds its real value in the shadow
-        // local this prologue declares, which is a body statement -- so a
-        // field initializer that reads one is never hoisted into the member-
-        // initializer list in the first place (the fold loop's own check);
-        // the hoisted-cell substitutions installed above cover the member-
-        // initializer list for any shape that does reach it.
-        if (!kw_struct_type.empty()) emit_kwonly_unpack_prologue(out, body_indent, ci.name + "___init__", init->params);
-        emit_default_hoist_prologue(out, body_indent, ci.name + "___init__", init->params, !kw_struct_type.empty(),
+        restore_substitutions(saved_substitutions);
+        if (!kw_struct_type.empty()) emit_kwonly_unpack_prologue(out, body_indent, ci.name + "___init__", init.params);
+        emit_default_hoist_prologue(out, body_indent, ci.name + "___init__", init.params, !kw_struct_type.empty(),
                                     &hoisted_cells);
-        emit_reassigned_param_shadow_prologue(out, body_indent, init->params, body.native_mutable_params);
+        emit_reassigned_param_shadow_prologue(out, body_indent, init.params, body.native_mutable_params);
         emit_nested_default_holders(out, body_indent, body.body);
         // A statement folded into the initializer list above still owns its index's planned declarations.
-        std::set<size_t> kept(kept_stmt_indices.begin(), kept_stmt_indices.end());
         for (size_t idx = 0; idx < stmts.size(); ++idx) {
             emit_planned_decls(out, body.body, idx, body_indent);
             if (kept.count(idx) != 0) emit_stmt(out, stmts[idx], body_indent);
@@ -4191,14 +3457,6 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         out << ind(indent) << "const auto " << lb << " = " << text << (writes ? "->begin();\n" : "->natpy_cbegin();\n");
         out << ind(indent) << "[[maybe_unused]] const size_t " << ln << " = " << text << "->len();\n";
         hoisted_lists_.push_back({l, {lb, ln}});
-    }
-
-    void emit_braced_block(std::ostream& out, const TypedNode& block, int indent) {
-        out << "{\n";
-        push_scope();
-        emit_block_stmts(out, block, indent + 1);
-        pop_scope();
-        out << ind(indent) << "}";
     }
 
     void emit_stmt(std::ostream& out, const TypedNode& node, int indent) {
@@ -12318,56 +11576,6 @@ private:
         return nullptr;
     }
 
-    // An indirect constructor field-init, through a property setter (functions-
-    // and-calls.md's ordinary "constructors that validate through their own
-    // setters" idiom): `self.prefix = prefix` inside `__init__`, where `prefix`
-    // is a property whose setter's ENTIRE body is exactly one unconditional
-    // `self._prefix = value`-shaped statement, is just as much a real
-    // initialization of the backing field `_prefix` as a direct `self._prefix =
-    // prefix` would be -- the setter is inlined by construction, not by
-    // rewriting anything, just by recognizing the shape. Returns the backing
-    // field's name when `property_name` resolves to exactly this pattern (and
-    // that backing name really is one of `ci`'s own fields), so the
-    // member-initializer-list fold above can treat it as a direct field-init
-    // candidate. Deliberately narrow (mirrors the constructor-only scope this
-    // whole fold already has): only a single-statement setter body whose sole
-    // statement is `self.<backing> = <setter's own value parameter>` verbatim
-    // qualifies -- any conditional, side effect, or transformation in the
-    // setter keeps the original `self.prefix = prefix` statement in the
-    // constructor body unchanged (an ordinary, un-hoisted setter call), never
-    // silently skipping validation logic the setter might perform.
-    std::optional<std::string> backing_field_for_simple_property_setter(const ClassInterface& ci,
-                                                                         const std::string& property_name) {
-        std::vector<std::string> visited;
-        const natpy::sema::PropertyInfo* prop = find_property_in_class_or_bases(ci, property_name, visited);
-        if (prop == nullptr || !prop->setter.has_value() || *prop->setter >= ci.methods.size()) return std::nullopt;
-        const ResolvedFunction& setter_fn = ci.methods[*prop->setter];
-        if (setter_fn.params.empty()) return std::nullopt;
-        auto body_it = typed_.functions.find(ci.name + "." + setter_fn.name);
-        if (body_it == typed_.functions.end() || body_it->second.body.children.size() != 1) return std::nullopt;
-        const TypedNode& only_stmt = body_it->second.body.children[0];
-        if (only_stmt.kind != TypedNodeKind::Assign || only_stmt.ast == nullptr) return std::nullopt;
-        const std::vector<AstValue>& s_targets = only_stmt.ast->list("targets");
-        if (s_targets.size() != 1 || !s_targets[0].is_node()) return std::nullopt;
-        const AstNode& starget = s_targets[0].as_node();
-        const AstNode* sbase = starget.kind() == "Attribute" ? starget.child("value") : nullptr;
-        if (starget.kind() != "Attribute" || sbase == nullptr || sbase->kind() != "Name" ||
-            body_it->second.receiver_name.empty() ||
-            sbase->string_field("id").value_or("") != body_it->second.receiver_name) {
-            return std::nullopt;
-        }
-        const AstNode* setter_value_ast = only_stmt.ast->child("value");
-        if (setter_value_ast == nullptr || setter_value_ast->kind() != "Name" ||
-            setter_value_ast->string_field("id").value_or("") != setter_fn.params[0].name) {
-            return std::nullopt;
-        }
-        std::string backing = starget.string_field("attr").value_or("");
-        for (const ResolvedField& f : ci.fields) {
-            if (f.name == backing) return backing;
-        }
-        return std::nullopt;
-    }
-
     // The type of the bundle a call passes; `implied` when the callee is one function whose template arguments,
     // if any, the call spells: its parameter gives the braces their type.
     struct KwBundle {
@@ -15280,6 +14488,11 @@ private:
                         *current_method_owner_class_, attr, super_lookup)];
                 }
                 const ClassInterface* base_ci = find_class_interface(super_base.id, ctx_);
+                if (!unbound_call && attr == "__init__" && base_ci != nullptr && base_ci->is_value_type) {
+                    // Not folded into the member-initializer list (emit_constructor): the base is assigned here.
+                    return "static_cast<" + base_type_name(super_base.id) + "&>(*this) = " +
+                           value_base_construction(super_base.id, node);
+                }
                 // The receiver an unbound call names: `this` stays implicit; a value type is its own (only) class,
                 // so its method is reached directly.
                 std::string receiver_prefix;
@@ -15318,7 +14531,7 @@ private:
                 // A dataclass base's synthesized `__init__` shadows any inherited one and has no declaration to
                 // find: bind against its field signature, as a construction of that base would.
                 ResolvedFunction synthesized_init;
-                if (attr == "__init__" && base_ci != nullptr && !base_ci->is_value_type &&
+                if (attr == "__init__" && base_ci != nullptr &&
                     !has_own_method(*base_ci, "__init__") &&
                     ((base_ci->dataclass.present && base_ci->dataclass.init) ||
                      inherited_dataclass_ctor_owner(*base_ci, ctx_) != nullptr)) {
@@ -17281,7 +16494,9 @@ std::string render_generic_definition(const TypedModule& typed, const ResolvedIn
     if (rf != nullptr) emitter.set_active_type_param_enum_bounds(rf->type_params);
     emitter.set_enclosing_class_is_generic(!ci.type_params.empty());
     if (method_name == "__init__" && ci.is_value_type) {
-        return "";  // value types get their mechanical ctor inline elsewhere
+        if (rf != nullptr) emitter.emit_constructor(out, ci, *rf, body_it->second, /*qualify=*/false, /*body_indent=*/2);
+        check_noexcept_definition(own_interface.dotted_name, qname, rf, out.str());
+        return out.str();
     }
     if (method_name == "__del__" && ci.is_value_type) {
         // Same in-class-body splice as __init__ just above (generics.md §4: a template's members can't be split
