@@ -72,6 +72,9 @@ struct TypeId {
     bool operator<(const TypeId& other) const;  // defined in types.cpp; canonical-string order
 };
 
+// Whether `id` is a type parameter or has one among its arguments, at any depth.
+bool mentions_type_param(const TypeId& id);
+
 // What a type parameter occurrence (`T` or `T | None`) becomes when `T` is bound to `arg`: the occurrence's own
 // nullability unions with the argument's (generics.md §7).
 inline TypeId bound_type_param(const TypeId& occurrence, TypeId arg) {
@@ -393,6 +396,19 @@ std::optional<std::string> cpp_libcpp_method_expression(const std::string& libcp
                                                           const std::string& method_name,
                                                           const std::string& receiver_text,
                                                           const std::vector<std::string>& arg_texts);
+
+// The type arguments given to type parameters, by name.
+using TypeArgs = std::map<std::string, TypeId>;
+TypeArgs bind_type_args(const std::vector<ResolvedTypeParam>& params, const std::vector<TypeId>& args);
+
+// `id` with every type parameter that `args` binds replaced, at any depth; any other stays as it is.
+TypeId substitute_type_params(const TypeId& id, const TypeArgs& args);
+TypeId substitute_type_params(const TypeId& id, const std::vector<ResolvedTypeParam>& params, const std::vector<TypeId>& args);
+// The same for a type: a bare parameter becomes `type_of` its argument, nullable when either is.
+using TypeOfId = std::function<ResolvedType(const TypeId&)>;
+ResolvedType substitute_type_params(const ResolvedType& t, const TypeArgs& args, const TypeOfId& type_of);
+ResolvedType substitute_type_params(const ResolvedType& t, const std::vector<ResolvedTypeParam>& params,
+                                    const std::vector<TypeId>& args, const TypeOfId& type_of);
 
 // A minimal read-only view of one already-resolved imported module's class
 // declarations -- just enough for this module's type-expression resolver to

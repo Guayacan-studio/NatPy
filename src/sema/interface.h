@@ -84,13 +84,14 @@ struct ResolvedParam {
     // recomputing the rule twice. See emit_header.cpp/emit_source.cpp.
     bool should_hoist_default = false;
     // The default's once-evaluated cell (functions-and-calls.md §6): when non-empty, the default is not
-    // re-evaluated per call but read from `NatPy::<default_cell_module>::<default_cell>()`, an accessor
+    // re-evaluated per call but read from `NatPy::<default_module>::<default_cell>()`, an accessor
     // over a function-local static that the declaring module's `__natpy_init_module__` evaluates where the
     // `def` stands in the source -- CPython's def-time evaluation. Set by S4 (assign_default_cells) on every
     // default that is not a literal, `None` or a `Final` module constant, and carried by the `.ntpi`, so
     // another module (or a library consumer) fills a skipped default by reading the same cell.
     std::string default_cell;
-    std::string default_cell_module;
+    // The module the default is written in, whose names it uses.
+    std::string default_module;
     // True iff the Python source rebinds this exact parameter name anywhere
     // in the function/method's own body (outline.h's Param::
     // is_reassigned_in_body, copied through unchanged at S4). Only actually
@@ -721,6 +722,21 @@ bool is_aggregate_param_type(const ResolvedType& type);
 // own `passing()` then stands.
 std::optional<ParamPassing> aggregate_param_passing(const ResolvedType& type, bool in_generator,
                                                     const ClassLookup& lookup);
+
+// Replaces every type of a parameter list, or of a whole signature, by what `f` makes of it.
+template <typename F>
+void map_types(std::vector<ResolvedParam>& params, F&& f) {
+    for (ResolvedParam& p : params) {
+        p.type = f(p.type);
+        if (p.variadic_element_type.has_value()) p.variadic_element_type = f(*p.variadic_element_type);
+    }
+}
+template <typename F>
+void map_types(ResolvedFunction& fn, F&& f) {
+    map_types(fn.params, f);
+    fn.return_type = f(fn.return_type);
+    if (fn.element_type.has_value()) fn.element_type = f(*fn.element_type);
+}
 
 // The parameters of the `__init__` a dataclass synthesizes from its `fields` (dataclass_fields), less the `init=False`
 // ones; `owner`, the class constructed, owns each default (ResolvedParam::dataclass_default_owner).

@@ -315,6 +315,10 @@ bool descriptor_is_erased(const natpy::sema::ClassInterface& ci, const Annotatio
 // through an annotation AST) classified into a full ResolvedType: its category
 // from the class it names, its nullability from the TypeId itself.
 natpy::sema::ResolvedType classify_nested_type_id(const natpy::sema::TypeId& id, const AnnotationContext& ctx);
+// `t` with each of `params` replaced by its entry of `args` (sema::substitute_type_params).
+natpy::sema::ResolvedType substitute_type_params(const natpy::sema::ResolvedType& t,
+                                                 const std::vector<natpy::sema::ResolvedTypeParam>& params,
+                                                 const std::vector<natpy::sema::TypeId>& args, const AnnotationContext& ctx);
 
 // True iff `id` names natpy_stdlib/builtins.py's own `Iterator[T]` class, or
 // any class that (recursively) inherits it -- see type_mapping.cpp's fuller
@@ -474,32 +478,9 @@ struct HomogeneousTupleShape {
 };
 std::optional<HomogeneousTupleShape> constexpr_homogeneous_tuple_shape(const natpy::sema::ResolvedType& type);
 
-// Resolves a bare `Name` expression (e.g. a parameter default `= _COUNT`) to
-// a module-level `Final[int|float|bool]` constant's rendered value, when
-// `name_node` names one and that constant is itself constexpr-eligible per
-// `constexpr_eligible_final_module_vars`' own rules (walked here directly
-// over `ctx.outline`'s raw AST, since callers of this -- default-argument
-// codegen -- only ever have an AnnotationContext, not a TypedModule).
-// Returns nullopt for anything else (unknown name, non-Final, non-scalar
-// type, non-compile-time-constant initializer, or no ctx available) so
-// callers keep their pre-existing `{}` fallback unchanged in that case.
-//
-// `owner_module`, when non-null and different from `ctx`'s own module (its
-// `own_interface->dotted_name`), names the module `name_node` actually lives
-// in -- needed when the default expression being rendered was borrowed from
-// a DIFFERENT module than the one we're emitting into (a synthesized
-// delegating constructor's declaration reusing an ancestor class's own
-// Final-constant-defaulted param, emit_header.cpp's find_inherited_init: the
-// Name only resolves in the declaring module's own scope, never the
-// subclass's). In that case this consults `ctx.all_interfaces`' driver-
-// precomputed `ResolvedInterface::constexpr_final_var_text` map (built for
-// every module, not just the caller's own -- see driver.cpp) instead of
-// walking raw AST, which only ever sees `ctx.outline`'s own module. Omitted
-// (or equal to `ctx`'s own module) preserves the original same-module
-// raw-AST walk unchanged.
-std::optional<std::string> render_final_name_default(const natpy::frontend::AstNode& name_node,
-                                                       const AnnotationContext& ctx,
-                                                       const std::string* owner_module = nullptr);
+// How this module spells `name` as `module` reads it, following its imports: the text of a `Final` constant
+// (ResolvedInterface::constexpr_final_var_text), or the qualified name of a variable. nullopt when it is neither.
+std::optional<std::string> render_foreign_name(std::string name, std::string module, const AnnotationContext& ctx);
 
 // --- Keyword-only parameter struct/bitfield lowering ---------------------
 // docs/03-semantics/functions-and-calls.md's keyword-only-parameter section:
@@ -606,18 +587,6 @@ std::string kwonly_struct_usage_name(const std::string& function_or_method_name,
                                       const std::vector<natpy::sema::ResolvedTypeParam>& type_params,
                                       const std::vector<natpy::sema::ResolvedParam>& params,
                                       bool nested_in_generic_class = false);
-
-// True iff `id` (or any nested generic argument of it) is/mentions a bare
-// type parameter (`is_type_param`) -- i.e. `id`'s own C++ spelling would be
-// a dependent name were it written inside a template. Used by
-// emit_source.cpp's kwonly_call_struct_type to decide whether a call site's
-// `Class<Args>::name__KwOnly` qualifier needs a leading `typename` (only
-// required/legal when the qualifier is genuinely dependent on the
-// enclosing generic function's/method's own template parameter -- an
-// unconditional `typename` would be rejected on a manifestly non-dependent
-// qualifier, e.g. a concrete `list<int64_t>::` reached from inside some
-// unrelated generic body).
-bool type_id_references_any_type_param(const natpy::sema::TypeId& id);
 
 
 // The name of the trailing struct-typed function/method parameter that

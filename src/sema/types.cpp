@@ -212,6 +212,49 @@ std::string unsupported_tuple_class_hint(const std::string& name) {
            "when it is only unpacked (tuple.md §7)";
 }
 
+bool mentions_type_param(const TypeId& id) {
+    return id.is_type_param || std::any_of(id.args.begin(), id.args.end(), [](const TypeId& a) { return mentions_type_param(a); });
+}
+
+TypeArgs bind_type_args(const std::vector<ResolvedTypeParam>& params, const std::vector<TypeId>& args) {
+    TypeArgs bound;
+    for (size_t i = 0; i < params.size() && i < args.size(); ++i) bound[params[i].name] = args[i];
+    return bound;
+}
+
+TypeId substitute_type_params(const TypeId& id, const TypeArgs& args) {
+    if (id.is_type_param) {
+        auto it = args.find(id.name);
+        return it != args.end() ? bound_type_param(id, it->second) : id;
+    }
+    TypeId out = id;
+    for (TypeId& a : out.args) a = substitute_type_params(a, args);
+    return out;
+}
+
+TypeId substitute_type_params(const TypeId& id, const std::vector<ResolvedTypeParam>& params, const std::vector<TypeId>& args) {
+    return substitute_type_params(id, bind_type_args(params, args));
+}
+
+ResolvedType substitute_type_params(const ResolvedType& t, const TypeArgs& args, const TypeOfId& type_of) {
+    if (!t.is_type_param) {
+        ResolvedType out = t;
+        out.id = substitute_type_params(t.id, args);
+        return out;
+    }
+    auto it = args.find(t.id.name);
+    if (it == args.end()) return t;
+    ResolvedType out = type_of(it->second);
+    out.set_nullable(out.nullable || t.nullable);
+    out.is_generator = out.is_generator || t.is_generator;
+    return out;
+}
+
+ResolvedType substitute_type_params(const ResolvedType& t, const std::vector<ResolvedTypeParam>& params,
+                                    const std::vector<TypeId>& args, const TypeOfId& type_of) {
+    return substitute_type_params(t, bind_type_args(params, args), type_of);
+}
+
 // ---- cython.* native type tables (docs/01-type-system/primitives.md) ----
 
 namespace {

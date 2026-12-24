@@ -67,6 +67,21 @@ std::map<std::string, ExternalModuleView> build_external_views(
 
 namespace {
 
+// A type argument as a type of its own, classified by its class.
+TypeOfId classified_by(const ClassLookup& lookup) {
+    return [&lookup](const TypeId& id) {
+        ResolvedType t;
+        t.id = id;
+        t.nullable = id.nullable;
+        t.is_type_param = id.is_type_param;
+        if (t.is_type_param) return t;
+        const ClassInterface* ci = lookup_class_or_builtin(lookup, id);
+        const bool number = id.module.empty() && (id.name == "int" || id.name == "float" || id.name == "bool");
+        t.category = ci != nullptr ? ci->category : number ? TypeCategory::Value : TypeCategory::Reference;
+        return t;
+    };
+}
+
 // `NoReturn` / `Never` (bare, or `typing.`-qualified) as a return annotation.
 bool is_noreturn_annotation(const AstNode& ann) {
     std::string name;
@@ -84,11 +99,6 @@ bool default_builds_fresh_object(const AstNode* d) {
         if (d->kind() == fresh) return true;
     }
     return false;
-}
-
-static bool mentions_type_param(const TypeId& id) {
-    if (id.is_type_param) return true;
-    return std::any_of(id.args.begin(), id.args.end(), [](const TypeId& a) { return mentions_type_param(a); });
 }
 
 // Whether `p` takes `nullptr` for its default, which the body's prologue replaces (functions-and-calls.md §6). An empty
@@ -406,68 +416,6 @@ void infer_module_type_param_variance(const std::string& module_dotted_name,
 // has to be finalized before resolve_interface returns.
 namespace {
 
-// Substitutes every bare type-parameter leaf in `id` (at any depth) via
-// `subst`, leaving anything not found untouched -- mirrors checker.cpp's
-// own substitute_type_params (duplicated, not shared: checker.cpp is S5
-// and depends on Checker-instance state this free function doesn't have).
-TypeId subst_override_type_id(const TypeId& id, const std::map<std::string, TypeId>& subst) {
-    TypeId out = id;
-    for (TypeId& a : out.args) a = subst_override_type_id(a, subst);
-    if (id.is_type_param) {
-        auto it = subst.find(id.name);
-        if (it != subst.end()) return bound_type_param(id, it->second);
-    }
-    return out;
-}
-
-ResolvedType subst_override_resolved_type(const ResolvedType& t, const std::map<std::string, TypeId>& subst,
-                                          const ClassLookup& lookup) {
-    ResolvedType out = t;
-    if (t.is_type_param) {
-        auto it = subst.find(t.id.name);
-        if (it != subst.end()) {
-            const TypeId& concrete = it->second;
-            out.id = concrete;
-            // Nullability can enter this substitution from either side, and neither one alone is
-            // authoritative: `t.nullable` carries a *method*-level annotation on the bare type
-            // param itself (`default_value: V | None`, where the base clause's own `V` argument
-            // reference isn't itself nullable), while `concrete.nullable` carries a *class*-level
-            // one baked into the substitution value (`Sink[T]`'s `accept(value: T)`, T itself
-            // never marked nullable, substituted via `Sink[Animal | None]`'s own nullable base-
-            // clause argument). The substituted type is nullable if *either* source says so, and
-            // both `ResolvedType::nullable` and the TypeId's own mirrored bit (see TypeId::
-            // nullable's own doc comment) must agree afterwards, or a caller comparing `.id`s
-            // directly (override_find_base_method's own byte-identical fast path) could see a
-            // spurious mismatch against an otherwise-identical override.
-            out.nullable = t.nullable || concrete.nullable;
-            out.id.nullable = out.nullable;
-            out.is_type_param = concrete.is_type_param;
-            if (!out.is_type_param) {
-                const ClassInterface* cci = lookup_class_or_builtin(lookup, concrete);
-                if (cci != nullptr) {
-                    out.category = cci->category;
-                } else {
-                    out.category = (concrete.module.empty() &&
-                                    (concrete.name == "int" || concrete.name == "float" || concrete.name == "bool"))
-                                       ? TypeCategory::Value
-                                       : TypeCategory::Reference;
-                }
-            }
-        }
-        return out;
-    }
-    out.id = subst_override_type_id(t.id, subst);
-    return out;
-}
-
-bool override_contains_type_param(const TypeId& id) {
-    if (id.is_type_param) return true;
-    for (const TypeId& a : id.args) {
-        if (override_contains_type_param(a)) return true;
-    }
-    return false;
-}
-
 // Why a method cannot stand in for the base method of its name: its parameters do not take every call that one accepts,
 // or one of them is narrower than the base's (plan_conversion licenses only the base-to-override direction).
 struct OverrideParamMismatch {
@@ -520,7 +468,7 @@ const ResolvedFunction* find_declaring_base_method(const ClassInterface& ci, con
                 hop_subst[bci->type_params[i].name] = b.id.args[i];
             }
             out_args.clear();
-            for (const TypeId& a : args) out_args.push_back(subst_override_type_id(a, hop_subst));
+            for (const TypeId& a : args) out_args.push_back(substitute_type_params(a, hop_subst));
             return found;
         }
     }
@@ -577,7 +525,7 @@ const ResolvedFunction* override_find_base_method(const ClassInterface& ci, cons
     std::optional<OverrideParamMismatch> unsound;
     auto converts = [&](const ResolvedParam& bp, const ResolvedParam& p) {
         const ResolvedType from =
-            subst_override_resolved_type(bp.variadic_element_type.value_or(bp.type), hop_subst, lookup);
+            substitute_type_params(bp.variadic_element_type.value_or(bp.type), hop_subst, classified_by(lookup));
         const TypeId& to = p.variadic_element_type.has_value() ? p.variadic_element_type->id : p.type.id;
         if (from.id == to || unsound.has_value()) return;
         const bool same_container = bp.kind == natpy::frontend::ParamKind::KwArg;
@@ -765,7 +713,7 @@ void derive_from_runtime_checkable_protocols(const ModuleOutline& outline, std::
 // caller reports slot by slot, never does.
 bool override_return_mismatch(const TypeId& have, const TypeId& want, const ClassLookup& lookup) {
     auto judged = [&](const TypeId& id) {
-        if (override_contains_type_param(id) || is_native_cpp_module(id.module) || id.name == "type") return false;
+        if (mentions_type_param(id) || is_native_cpp_module(id.module) || id.name == "type") return false;
         const ClassInterface* ci = lookup_class_or_builtin(lookup, id);
         return ci == nullptr || (ci->enum_kind == EnumKind::None && !ci->is_protocol);
     };
@@ -838,7 +786,7 @@ void resolve_override_covariant_returns(const std::string& module_dotted_name,
                 continue;
             }
             if (base_m->returns_none || m.returns_none) continue;  // nothing to vary / a real mismatch elsewhere
-            ResolvedType base_return = subst_override_resolved_type(base_m->return_type, subst, lookup);
+            ResolvedType base_return = substitute_type_params(base_m->return_type, subst, classified_by(lookup));
             if (base_return.id == m.return_type.id) continue;  // already identical -- nothing to do
             const TypeId& have = m.return_type.id;
             const TypeId& want = base_return.id;
@@ -857,7 +805,7 @@ void resolve_override_covariant_returns(const std::string& module_dotted_name,
                 if (!m.is_generator || base_return.id.args.size() != 1) return;
                 ResolvedType item{TypeId{"", "T", {}, /*is_type_param=*/true}, TypeCategory::Reference};
                 item.is_type_param = true;
-                m.element_type = subst_override_resolved_type(item, {{"T", base_return.id.args[0]}}, lookup);
+                m.element_type = substitute_type_params(item, {{"T", base_return.id.args[0]}}, classified_by(lookup));
             };
             const bool slot_differs = want.args.empty() || want.module != have.module || want.name != have.name;
             const bool has_keyword_only = std::any_of(m.params.begin(), m.params.end(), [](const ResolvedParam& p) {
@@ -876,7 +824,7 @@ void resolve_override_covariant_returns(const std::string& module_dotted_name,
                                          m.span);
                 continue;
             }
-            if (override_contains_type_param(have) || override_contains_type_param(want)) continue;
+            if (mentions_type_param(have) || mentions_type_param(want)) continue;
             if (want.args.empty()) continue;  // nothing to vary -- a genuine mismatch, not this pass's job
             std::optional<TypeId> matching = find_base_instantiation(lookup, have, want.module, want.name);
             if (!matching.has_value()) continue;  // unrelated -- leave to whatever the C++ backend says
@@ -997,13 +945,13 @@ void check_methods_of_two_bases(const std::string& module_dotted_name, std::map<
                 if (bci == nullptr) continue;
                 std::map<std::string, TypeId> hop;
                 for (size_t i = 0; i < bci->type_params.size() && i < b.id.args.size(); ++i) {
-                    hop[bci->type_params[i].name] = subst_override_type_id(b.id.args[i], subst);
+                    hop[bci->type_params[i].name] = substitute_type_params(b.id.args[i], subst);
                 }
                 for (const ResolvedFunction& m : bci->methods) {
                     if (m.name != name) continue;
                     ResolvedFunction seen = m;
-                    for (ResolvedParam& p : seen.params) p.type = subst_override_resolved_type(p.type, hop, lookup);
-                    seen.return_type = subst_override_resolved_type(m.return_type, hop, lookup);
+                    for (ResolvedParam& p : seen.params) p.type = substitute_type_params(p.type, hop, classified_by(lookup));
+                    seen.return_type = substitute_type_params(m.return_type, hop, classified_by(lookup));
                     out.emplace(bci, std::move(seen));
                 }
                 collect(*bci, hop, name, out);
@@ -2703,7 +2651,14 @@ void collect_dataclass_fields_rec(const ClassInterface& ci, const ClassLookup& f
                                   std::vector<ResolvedField>& out, std::set<std::string>& visited) {
     if (!visited.insert(ci.id.module + ":" + ci.id.name).second) return;
     for (const ResolvedBase& b : ci.bases) {
-        if (const ClassInterface* bci = find_class(b.id)) collect_dataclass_fields_rec(*bci, find_class, out, visited);
+        const ClassInterface* bci = find_class(b.id);
+        if (bci == nullptr) continue;
+        const size_t first = out.size();
+        collect_dataclass_fields_rec(*bci, find_class, out, visited);
+        // `D[int]`'s field `x: T` is an `int` of the class that derives from it.
+        for (size_t i = first; i < out.size(); ++i) {
+            out[i].type = substitute_type_params(out[i].type, bci->type_params, b.id.args, classified_by(find_class));
+        }
     }
     if (!ci.is_value_type && !ci.dataclass.present) return;
     for (const ResolvedField& f : ci.fields) {
@@ -2748,22 +2703,6 @@ bool dataclass_init_is_method(const ClassInterface& ci, const ClassLookup& find_
 }
 
 namespace {
-
-TypeId substitute_type_params(const TypeId& id, const std::vector<ResolvedTypeParam>& params,
-                              const std::vector<TypeId>& args) {
-    if (id.module.empty() && id.args.empty()) {
-        for (size_t i = 0; i < params.size() && i < args.size(); ++i) {
-            if (params[i].name == id.name) {
-                TypeId out = args[i];
-                out.nullable = out.nullable || id.nullable;
-                return out;
-            }
-        }
-    }
-    TypeId out = id;
-    for (TypeId& a : out.args) a = substitute_type_params(a, params, args);
-    return out;
-}
 
 bool inline_type_is_standard_layout(const TypeId& id, const ClassLookup& find_class, int depth) {
     if (depth > 32) return true;
@@ -3291,13 +3230,17 @@ void assign_default_cells(ResolvedInterface& result, const std::map<std::string,
                           DiagnosticSink& diagnostics) {
     std::map<std::pair<int, int>, std::string> cells;  // by where the default is written
     auto assign = [&](ResolvedFunction& fn, const std::vector<std::string>& path,
-                      const std::vector<ResolvedTypeParam>& class_type_params) {
+                      const std::vector<ResolvedTypeParam>& class_type_params, bool is_protocol = false) {
         std::set<std::string> tps;
         for (const ResolvedTypeParam& tp : class_type_params) tps.insert(tp.name);
         for (const ResolvedTypeParam& tp : fn.type_params) tps.insert(tp.name);
         std::vector<ResolvedFunction*> variants;
         variants.push_back(&fn);
         for (ResolvedFunction& ov : fn.overloads) variants.push_back(&ov);
+        for (ResolvedFunction* v : variants) {
+            for (ResolvedParam& p : v->params) p.default_module = result.dotted_name;
+        }
+        if (is_protocol) return;
         for (size_t i = 0; i < fn.params.size(); ++i) {
             const ResolvedParam& p = fn.params[i];
             if (!p.has_default || p.default_expr == nullptr || p.dataclass_default_owner.has_value()) continue;
@@ -3312,13 +3255,16 @@ void assign_default_cells(ResolvedInterface& result, const std::map<std::string,
                 if (!(t.id == p.type.id) || t.nullable != p.type.nullable) type_differs = true;
             }
             if (generic || (!tps.empty() && ast_mentions_name(*p.default_expr, tps))) {
-                // Such a default is hoisted behind a `nullptr` sentinel, which a `None` argument would also hit.
-                if (evaluated_once && p.should_hoist_default && p.type.nullable) {
+                // Such a default is hoisted behind a `nullptr` sentinel, which a `None` argument would also hit, and
+                // which a fixed tuple or a Callable, held by value, has not.
+                const bool by_value = p.type.id.module.empty() && (p.type.id.name == "tuple" || p.type.id.name == "Callable");
+                if (evaluated_once && p.should_hoist_default && (p.type.nullable || by_value)) {
                     diagnostics.emplace_back(
                         Severity::Error, Stage::Resolve,
-                        "unsupported default value expression: parameter '" + p.name +
-                            "' accepts None and its default builds an object whose type depends on a type "
-                            "parameter -- default it to None and build the object in the body",
+                        "unsupported default value expression: parameter '" + p.name + "' " +
+                            (p.type.nullable ? "accepts None and its default builds an object whose type"
+                                             : "has a default that is evaluated once, whose type") +
+                            " depends on a type parameter -- default it to None and build the object in the body",
                         p.span);
                 }
                 continue;
@@ -3341,7 +3287,6 @@ void assign_default_cells(ResolvedInterface& result, const std::map<std::string,
             for (ResolvedFunction* v : variants) {
                 if (i >= v->params.size() || v->params[i].default_expr != p.default_expr) continue;
                 v->params[i].default_cell = cell;
-                v->params[i].default_cell_module = result.dotted_name;
                 // The cell already shares one object across calls: the parameter keeps its own type and its
                 // C++ default argument reads the cell, with no `nullptr` sentinel to confuse with a `None` argument.
                 v->params[i].should_hoist_default = false;
@@ -3350,8 +3295,8 @@ void assign_default_cells(ResolvedInterface& result, const std::map<std::string,
     };
     for (auto& [name, fn] : result.functions) assign(fn, {name}, {});
     for (auto& [cls_name, ci] : result.classes) {
+        for (ResolvedFunction& m : ci.methods) assign(m, {cls_name, m.name}, ci.type_params, ci.is_protocol);
         if (ci.is_protocol) continue;
-        for (ResolvedFunction& m : ci.methods) assign(m, {cls_name, m.name}, ci.type_params);
         if (ci.enum_kind != EnumKind::None) continue;
         std::set<std::string> tps;
         for (const ResolvedTypeParam& tp : ci.type_params) tps.insert(tp.name);
@@ -3445,7 +3390,7 @@ void assign_aggregate_param_passing(ResolvedInterface& result,
                 if (bp.type.is_type_param && !bp.type.nullable) {
                     const bool is_tuple = p.type.id.module.empty() && p.type.id.name == "tuple";
                     p.passing = is_tuple ? p.type.passing() : ParamPassing::ByValue;
-                } else if (subst_override_resolved_type(bp.type, subst, lookup).id == p.type.id) {
+                } else if (substitute_type_params(bp.type, subst, classified_by(lookup)).id == p.type.id) {
                     p.passing = bp.passing;
                 }
             }

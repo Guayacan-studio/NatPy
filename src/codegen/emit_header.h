@@ -188,19 +188,9 @@ std::string covariant_call_name(const natpy::sema::ClassInterface& recv, const s
 // inner type names use the .cpp emitter's local aliases (`Ref<str>` over
 // `Ref<NatPy::builtins::str>`); the header emitter leaves it null so its
 // declarations stay fully-qualified.
-// `owner_module`, when non-null, is the module `p`'s own default-value AST
-// actually lives in -- ordinarily the same as `current_module` (a param
-// default is normally rendered in the module that declares it), but not for
-// a synthesized delegating constructor's declaration (a class with no own
-// `__init__`, emit_header.cpp's find_inherited_init), which borrows an
-// ancestor class's `ResolvedParam` list verbatim while being emitted into
-// the SUBCLASS's own module -- a `Name` default referencing a `Final`
-// constant only resolves in the ancestor's own module scope. Threaded down
-// into render_final_name_default (type_mapping.cpp); every other default
-// shape ignores it. Omitted (or equal to `current_module`) is a no-op.
+// `at_call`: written at a call that leaves `p` out, whose type is the one the receiver gives it.
 std::string render_default_value_expr(const natpy::sema::ResolvedParam& p, const std::string& current_module,
-                                      const AnnotationContext* ctx = nullptr,
-                                      const std::string* owner_module = nullptr);
+                                      const AnnotationContext* ctx, bool at_call = false);
 
 // The once-evaluated default cells (ResolvedParam::default_cell, functions-and-calls.md §6) that `fn` -- with its
 // overloads -- declares in this module: one parameter per cell, the first variant that names it.

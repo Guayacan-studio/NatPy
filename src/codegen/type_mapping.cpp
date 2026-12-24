@@ -2032,6 +2032,12 @@ natpy::sema::ResolvedType classify_nested_type_id(const TypeId& id, const Annota
     return rt;
 }
 
+natpy::sema::ResolvedType substitute_type_params(const natpy::sema::ResolvedType& t,
+                                                 const std::vector<natpy::sema::ResolvedTypeParam>& params,
+                                                 const std::vector<TypeId>& args, const AnnotationContext& ctx) {
+    return natpy::sema::substitute_type_params(t, params, args, [&ctx](const TypeId& id) { return classify_nested_type_id(id, ctx); });
+}
+
 namespace {
 bool is_builtin_iterator_type_impl(const TypeId& id, const AnnotationContext& ctx, std::set<std::string>& visited) {
     if (id.module == "builtins" && id.name == "_Iterator") return true;
@@ -2652,70 +2658,20 @@ std::set<std::string> constexpr_eligible_final_module_vars(
     return names;
 }
 
-std::optional<std::string> render_final_name_default(const AstNode& name_node, const AnnotationContext& ctx,
-                                                       const std::string* owner_module) {
-    if (name_node.kind() != "Name") return std::nullopt;
-    std::optional<std::string> id = name_node.string_field("id");
-    if (!id.has_value()) return std::nullopt;
-
-    // Cross-module: `name_node` lives in `owner_module`'s own scope, not whichever module
-    // `ctx` was built for -- the raw-AST walk below over `ctx.outline` would never find it.
-    // Look it up in the driver-precomputed map instead (populated for every module; see
-    // driver.cpp / this function's own doc comment in type_mapping.h).
-    std::string own_module_name = ctx.own_interface != nullptr ? ctx.own_interface->dotted_name : std::string();
-    if (owner_module != nullptr && *owner_module != own_module_name) {
-        if (ctx.all_interfaces == nullptr) return std::nullopt;
-        auto mod_it = ctx.all_interfaces->find(*owner_module);
-        if (mod_it == ctx.all_interfaces->end()) return std::nullopt;
-        auto text_it = mod_it->second.constexpr_final_var_text.find(*id);
-        if (text_it != mod_it->second.constexpr_final_var_text.end()) return text_it->second;
-        // Not declared in `owner_module` either -- `owner_module` may itself
-        // only re-import the name (`from yet_another import THE_CONST`) and
-        // use it bare as ITS OWN param default (e.g. framework_element.py's
-        // `tab_index: int = INT_H_MAX`, imported there from limits.py).
-        // `constexpr_final_var_text` is keyed strictly by declaring module
-        // (driver.cpp never populates it for a re-exported name), but
-        // `owner_module`'s own symbol_table already resolves the name to its
-        // real declaring module -- follow that redirection one hop, exactly
-        // like the same-module branch below does for its own re-exports.
-        auto sym_it = mod_it->second.symbol_table.find(*id);
-        if (sym_it != mod_it->second.symbol_table.end() && sym_it->second.module != *owner_module) {
-            auto mod_it2 = ctx.all_interfaces->find(sym_it->second.module);
-            if (mod_it2 != ctx.all_interfaces->end()) {
-                auto text_it2 = mod_it2->second.constexpr_final_var_text.find(sym_it->second.name);
-                if (text_it2 != mod_it2->second.constexpr_final_var_text.end()) return text_it2->second;
-            }
-        }
-        return std::nullopt;
-    }
-
-    if (ctx.outline == nullptr || ctx.own_interface == nullptr) return std::nullopt;
-    auto var_it = ctx.own_interface->variables.find(*id);
-    if (var_it == ctx.own_interface->variables.end() || !is_constexpr_final_type(var_it->second)) {
-        // Not declared in this module's own `variables` -- it may still be a `Final`
-        // constant merely *imported* here (`from other import THE_CONST`) and used
-        // bare as a param default. `variables`/`constexpr_final_var_text` are keyed
-        // strictly by declaring module (driver.cpp never populates them for a
-        // re-exported/imported name), but `symbol_table` already resolves an
-        // unqualified name to its real declaring module for exactly this case.
-        auto sym_it = ctx.own_interface->symbol_table.find(*id);
-        if (sym_it != ctx.own_interface->symbol_table.end() && sym_it->second.module != own_module_name &&
-            ctx.all_interfaces != nullptr) {
-            auto mod_it2 = ctx.all_interfaces->find(sym_it->second.module);
-            if (mod_it2 != ctx.all_interfaces->end()) {
-                auto text_it2 = mod_it2->second.constexpr_final_var_text.find(sym_it->second.name);
-                if (text_it2 != mod_it2->second.constexpr_final_var_text.end()) return text_it2->second;
-            }
-        }
-        return std::nullopt;
-    }
-    // This module's own constant declarations, in source order (a constant only sees earlier ones).
-    for (const ConstexprFinalDecl& d : constexpr_final_module_decls(*ctx.outline, *ctx.own_interface, ctx.all_interfaces)) {
-        if (d.name == *id) return d.text;
+std::optional<std::string> render_foreign_name(std::string name, std::string module, const AnnotationContext& ctx) {
+    for (int hop = 0; hop < 8; ++hop) {
+        auto it = ctx.all_interfaces->find(module);
+        if (it == ctx.all_interfaces->end()) return std::nullopt;
+        const ResolvedInterface& iface = it->second;
+        if (auto text = iface.constexpr_final_var_text.find(name); text != iface.constexpr_final_var_text.end()) return text->second;
+        if (iface.variables.count(name) != 0) return module_namespace(module) + "::" + cpp_safe_identifier(name);
+        auto sym = iface.symbol_table.find(name);
+        if (sym == iface.symbol_table.end() || sym->second.module == module) return std::nullopt;
+        module = sym->second.module;
+        name = sym->second.name;
     }
     return std::nullopt;
 }
-
 
 bool has_keyword_only_params(const std::vector<natpy::sema::ResolvedParam>& params) {
     for (const auto& p : params) {
@@ -2810,14 +2766,6 @@ bool kwonly_struct_has_unsound_optional_type_param(const std::vector<natpy::sema
         for (const natpy::sema::ResolvedTypeParam& tp : type_params) {
             if (resolved_type_mentions_param(p.type, tp.name)) return true;
         }
-    }
-    return false;
-}
-
-bool type_id_references_any_type_param(const TypeId& id) {
-    if (id.is_type_param) return true;
-    for (const TypeId& arg : id.args) {
-        if (type_id_references_any_type_param(arg)) return true;
     }
     return false;
 }

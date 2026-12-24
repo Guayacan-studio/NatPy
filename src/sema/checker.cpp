@@ -1834,12 +1834,7 @@ private:
         }
         for (const ResolvedBase& b : ci.bases) {
             if (const ClassInterface* bci = find_class_interface(b.id)) {
-                std::vector<TypeId> base_args;
-                base_args.reserve(b.id.args.size());
-                for (const TypeId& a : b.id.args) {
-                    bool changed = false;
-                    base_args.push_back(substitute_type_id_with_params(a, ci.type_params, ci_args, changed));
-                }
+                const std::vector<TypeId> base_args = natpy::sema::substitute_type_params(b.id, ci.type_params, ci_args).args;
                 ChainMethodLookup r = find_method_chain_rec(*bci, base_args, name, visited);
                 if (r.method != nullptr) return r;
             }
@@ -1864,12 +1859,7 @@ private:
             for (const ResolvedBase& b : cur.bases) {
                 const ClassInterface* bci = find_class_interface(b.id);
                 if (bci == nullptr) continue;
-                std::vector<TypeId> base_args;
-                base_args.reserve(b.id.args.size());
-                for (const TypeId& a : b.id.args) {
-                    bool changed = false;
-                    base_args.push_back(substitute_type_id_with_params(a, cur.type_params, cur_args, changed));
-                }
+                const std::vector<TypeId> base_args = natpy::sema::substitute_type_params(b.id, cur.type_params, cur_args).args;
                 if (const ClassInterface* r = walk(*bci, base_args, out_args)) return r;
             }
             return nullptr;
@@ -1898,17 +1888,7 @@ private:
         }
         ResolvedFunction out = fn;
         out.receiver_substituted = true;
-        for (ResolvedParam& p : out.params) {
-            p.type = substitute_resolved_type_with_params(p.type, type_params, concrete_args);
-            if (p.variadic_element_type.has_value()) {
-                p.variadic_element_type =
-                    substitute_resolved_type_with_params(*p.variadic_element_type, type_params, concrete_args);
-            }
-        }
-        out.return_type = substitute_resolved_type_with_params(out.return_type, type_params, concrete_args);
-        if (out.element_type.has_value()) {
-            out.element_type = substitute_resolved_type_with_params(*out.element_type, type_params, concrete_args);
-        }
+        map_types(out, [&](const ResolvedType& t) { return substitute_resolved_type_with_params(t, type_params, concrete_args); });
         for (ResolvedFunction& o : out.overloads) {
             o = substitute_function_via_declaring_class(o, type_params, concrete_args);
         }
@@ -2443,7 +2423,7 @@ private:
             if (const ClassInterface* ci = find_class_interface(id)) {
                 for (const ResolvedTypeParam& tp : ci->type_params) {
                     const ClassInterface* bound =
-                        tp.bound.has_value() && !contains_type_param(tp.bound->id) ? find_class_interface(tp.bound->id) : nullptr;
+                        tp.bound.has_value() && !mentions_type_param(tp.bound->id) ? find_class_interface(tp.bound->id) : nullptr;
                     out.args.push_back(tp.default_value.has_value()          ? tp.default_value->id
                                        : !tp.constraints.empty()             ? tp.constraints.front().id
                                        : bound != nullptr && !bound->is_protocol ? tp.bound->id
@@ -4258,7 +4238,7 @@ private:
                 if (inherits_exception(base)) next = type_from_id(b.id);
             }
             // An instantiated base (`class E[T](Tagged[int])`) is one class, but not when it names `T`.
-            if (next.has_value() && !next->id.args.empty() && !contains_type_param(next->id)) return next;
+            if (next.has_value() && !next->id.args.empty() && !mentions_type_param(next->id)) return next;
             t = next;
         }
         return t;
@@ -4460,81 +4440,17 @@ private:
 
     // ---- call-site generics (`f[T1,...](args)`, generics.md §5) ----------
 
-    // Recursive helper for substitute_resolved_type_with_params: replaces
-    // every instance of one of `type_params`' names in `id` (at any depth)
-    // with the matching `concrete_args` entry, mirroring
-    // substitute_type_params_rec above but keyed by an arbitrary
-    // (type_params, concrete_args) pair -- a generic function/method's OWN
-    // type parameters and the explicitly-given concrete types for this call
-    // site -- rather than a receiver class's. Sets `changed` when any
-    // replacement fired.
-    TypeId substitute_type_id_with_params(const TypeId& id, const std::vector<ResolvedTypeParam>& type_params,
-                                           const std::vector<TypeId>& concrete_args, bool& changed) {
-        TypeId out = id;
-        for (TypeId& a : out.args) a = substitute_type_id_with_params(a, type_params, concrete_args, changed);
-        if (id.is_type_param) {
-            for (size_t i = 0; i < type_params.size() && i < concrete_args.size(); ++i) {
-                if (type_params[i].name == id.name) {
-                    changed = true;
-                    // `list[T | None]` with `T = int` is `list[int | None]`,
-                    // and with `T = int | None` it is `list[int | None]` too:
-                    // nullability unions, and a union with itself collapses
-                    // (generics.md §7).
-                    TypeId bound = concrete_args[i];
-                    bound.nullable = bound.nullable || id.nullable;
-                    return bound;
-                }
-            }
-        }
-        return out;
-    }
-
-    // Full ResolvedType substitution (category-preserving) for a generic
-    // function/method's own type parameters, given this call site's
-    // explicit concrete type arguments -- the explicit-instantiation
-    // counterpart of substitute_via_receiver (which substitutes a
-    // *receiver*'s class-level type params instead). A bare type-param type
-    // (`raw.is_type_param`) is replaced outright by the matching concrete
-    // type (re-resolved via type_from_id so the result carries the right
-    // Value/Reference/Interface category, exactly like a fresh annotation
-    // would); a type embedding the param in nested generic args (e.g. a
-    // vararg/list parameter's `list[Iterable[T]]`) keeps its own top-level
-    // category/identity and only has the nested `T` occurrences replaced --
-    // this is what keeps a generic function's
-    // vararg/list-of-T parameter rendering the literal unsubstituted `T`):
-    // codegen's cpp_storage_type/render_vararg_collection walk `id.args`
-    // recursively, so once those nested TypeIds carry the real concrete
-    // type instead of a bare type-param placeholder, they render correctly
-    // without any codegen change of their own.
+    // `raw` with each of `type_params` replaced by its entry of `concrete_args`, the type arguments of this call or
+    // receiver.
     ResolvedType substitute_resolved_type_with_params(const ResolvedType& raw,
-                                                        const std::vector<ResolvedTypeParam>& type_params,
-                                                        const std::vector<TypeId>& concrete_args) {
-        if (raw.is_type_param) {
-            for (size_t i = 0; i < type_params.size() && i < concrete_args.size(); ++i) {
-                if (type_params[i].name == raw.id.name) {
-                    if (std::optional<ResolvedType> concrete = type_from_id(concrete_args[i])) {
-                        ResolvedType out = *concrete;
-                        // `T | None` with a nullable `T` collapses to one
-                        // layer, Python's own `Optional[Optional[X]]` rule
-                        // (generics.md §7).
-                        out.set_nullable(out.nullable || raw.nullable);
-                        return out;
-                    }
-                    ResolvedType out;
-                    out.id = concrete_args[i];
-                    out.category = TypeCategory::Reference;
-                    out.set_nullable(out.id.nullable || raw.nullable);
-                    return out;
-                }
-            }
-            return raw;
-        }
-        bool changed = false;
-        TypeId sub_id = substitute_type_id_with_params(raw.id, type_params, concrete_args, changed);
-        if (!changed) return raw;
-        ResolvedType out = raw;
-        out.id = sub_id;
-        return out;
+                                                      const std::vector<ResolvedTypeParam>& type_params,
+                                                      const std::vector<TypeId>& concrete_args) {
+        return natpy::sema::substitute_type_params(raw, type_params, concrete_args, [this](const TypeId& id) {
+            if (std::optional<ResolvedType> t = type_from_id(id)) return *t;
+            ResolvedType t;
+            t.id = id;
+            return t;
+        });
     }
 
     // Builds a fully-substituted copy of `fn` for an explicit call-site
@@ -4551,17 +4467,7 @@ private:
     ResolvedFunction substitute_function_type_params(const ResolvedFunction& fn,
                                                        const std::vector<TypeId>& concrete_args) {
         ResolvedFunction out = fn;
-        for (ResolvedParam& p : out.params) {
-            p.type = substitute_resolved_type_with_params(p.type, fn.type_params, concrete_args);
-            if (p.variadic_element_type.has_value()) {
-                p.variadic_element_type =
-                    substitute_resolved_type_with_params(*p.variadic_element_type, fn.type_params, concrete_args);
-            }
-        }
-        out.return_type = substitute_resolved_type_with_params(fn.return_type, fn.type_params, concrete_args);
-        if (out.element_type.has_value()) {
-            out.element_type = substitute_resolved_type_with_params(*out.element_type, fn.type_params, concrete_args);
-        }
+        map_types(out, [&](const ResolvedType& t) { return substitute_resolved_type_with_params(t, fn.type_params, concrete_args); });
         out.type_params.clear();
         return out;
     }
@@ -4824,7 +4730,7 @@ private:
         if (proto == nullptr) return std::nullopt;
         if (arg.is_type_param) return param_bound_violation(owner, tp, arg, *proto);
         if (!proto->is_protocol) {
-            if (enum_bound_of(tp).has_value() || contains_type_param(tp.bound->id)) return std::nullopt;
+            if (enum_bound_of(tp).has_value() || mentions_type_param(tp.bound->id)) return std::nullopt;
             std::optional<ResolvedType> have = type_from_id(arg);
             if (!have.has_value() || !assignability_mismatch(*have, *tp.bound).has_value()) return std::nullopt;
             return "type argument '" + type_id_display(arg, true) + "' does not satisfy the bound '" + proto->name +
@@ -6657,7 +6563,7 @@ private:
     std::set<const AstNode*> unspellable_defaults_;
 
     bool is_unspellable_default(const AstNode& d, const ResolvedType& slot) {
-        return d.kind() == "Tuple" && slot.nullable && slot.category != TypeCategory::Value && contains_type_param(slot.id);
+        return d.kind() == "Tuple" && slot.nullable && slot.category != TypeCategory::Value && mentions_type_param(slot.id);
     }
 
     static bool is_numeric_constant_node(const AstNode& n) {
@@ -6750,13 +6656,18 @@ private:
                                           fill.span);
                 continue;
             }
-            if (is_none_literal(*p.expr) || mod.default_values.count(p.expr) != 0) continue;
+            auto typed = mod.default_values.find(p.expr);
+            // A tree in terms of the callee's type parameters means nothing at the call.
+            const bool spelled_as_typed = typed != mod.default_values.end() &&
+                                          !(typed->second.value.type.has_value() && mentions_type_param(typed->second.value.type->id));
+            if (is_none_literal(*p.expr) || spelled_as_typed) continue;
             if (default_renders_from_syntax(p)) continue;
             diagnostics_.emplace_back(
                 Severity::Error, Stage::Check,
                 "unsupported default value expression: the default of parameter '" + p.name +
-                    "' is defined in another module and is too complex to be filled in at this call -- pass the "
-                    "argument explicitly, or give the parameter a literal default",
+                    "' " + (typed == mod.default_values.end() ? "is defined in another module" : "depends on a type parameter") +
+                    " and is too complex to be filled in at this call -- pass the argument explicitly, or give the "
+                    "parameter a literal default",
                 fill.span);
         }
     }
@@ -8673,20 +8584,6 @@ private:
         return find_class_interface(id);
     }
 
-    // Replaces every bare type-parameter leaf in `id` (at any depth) with its
-    // entry in `subst`, leaving anything not found in `subst` untouched --
-    // the template-parameter-to-concrete-argument substitution find_base_
-    // instantiation needs at each base-chain hop below.
-    TypeId substitute_type_params(const TypeId& id, const std::map<std::string, TypeId>& subst) {
-        if (id.is_type_param) {
-            auto it = subst.find(id.name);
-            return it != subst.end() ? bound_type_param(id, it->second) : id;
-        }
-        TypeId out = id;
-        for (TypeId& a : out.args) a = substitute_type_params(a, subst);
-        return out;
-    }
-
     // Finds the transitively-resolved base-chain entry of `derived` that
     // names the same generic class as `(base_module, base_name)` -- e.g.
     // `Cats(_Iterable[Cat])`'s direct `_Iterable<Cat>` base, or `list<TD>`'s
@@ -8716,7 +8613,7 @@ private:
             subst[ci->type_params[i].name] = derived.args[i];
         }
         for (const ResolvedBase& b : ci->bases) {
-            TypeId substituted_base = subst.empty() ? b.id : substitute_type_params(b.id, subst);
+            TypeId substituted_base = natpy::sema::substitute_type_params(b.id, subst);
             if (std::optional<TypeId> found =
                     find_base_instantiation(substituted_base, base_module, base_name, visited)) {
                 return found;
@@ -10662,8 +10559,7 @@ private:
             const ClassInterface* ci = find_class_interface(out[i]);
             if (ci == nullptr) continue;
             for (const ResolvedBase& base : ci->bases) {
-                bool changed = false;
-                TypeId as_base = substitute_type_id_with_params(base.id, ci->type_params, out[i].args, changed);
+                TypeId as_base = natpy::sema::substitute_type_params(base.id, ci->type_params, out[i].args);
                 as_base.nullable = false;
                 if (std::find(out.begin(), out.end(), as_base) == out.end()) out.push_back(as_base);
             }
@@ -13756,11 +13652,11 @@ private:
         if (want.category == TypeCategory::Value || have.category == TypeCategory::Value) return false;
         if (is_callable_type(want) && is_callable_type(have)) {
             return want.id.args.size() == have.id.args.size() &&
-                   (contains_type_param(want.id) || !assignability_mismatch(have, want).has_value());
+                   (mentions_type_param(want.id) || !assignability_mismatch(have, want).has_value());
         }
         if (want.id.args.empty()) return class_derives_from(have.id, want.id);
         std::optional<TypeId> as_want = generic_base_instantiation(have.id, want.id);
-        return as_want.has_value() && (contains_type_param(want.id) || same_type_id_exact(*as_want, want.id));
+        return as_want.has_value() && (mentions_type_param(want.id) || same_type_id_exact(*as_want, want.id));
     }
 
     // `ci`'s binary dunder `name` (forward or reflected) taking an `other`
@@ -15298,17 +15194,6 @@ private:
         return true;
     }
 
-    // True iff `id` (or any nested arg) is a bare, unresolved type parameter
-    // -- meaning the descriptor's concrete-substitution didn't pin it, so a
-    // compatibility decision is not meaningfully decidable at this call site.
-    bool contains_type_param(const TypeId& id) {
-        if (id.is_type_param) return true;
-        for (const TypeId& a : id.args) {
-            if (contains_type_param(a)) return true;
-        }
-        return false;
-    }
-
     // True iff `id` (or any nested arg) is a bare type-param leaf whose
     // *name* is not one of the type parameters currently in scope
     // (`resolver_.active_type_params()`, set for the duration of checking a
@@ -15469,8 +15354,7 @@ private:
         const ClassInterface* ci = find_class_interface(concrete);
         if (ci == nullptr) return std::nullopt;
         for (const ResolvedBase& base : ci->bases) {
-            bool changed = false;
-            TypeId as_base = substitute_type_id_with_params(base.id, ci->type_params, concrete.args, changed);
+            TypeId as_base = natpy::sema::substitute_type_params(base.id, ci->type_params, concrete.args);
             if (as_base.name == wanted.name && as_base.module == wanted.module) return as_base;
             if (std::optional<TypeId> deeper = generic_base_instantiation(as_base, wanted, depth + 1)) return deeper;
         }
@@ -15824,7 +15708,7 @@ private:
             if (bit == out.end() || bit->second.is_type_param) continue;
             // `up([])` for a `[T: Animal]`: nothing says which subclass, so the bound itself.
             if (tp.bound.has_value() && from_awaiting.count(tp.name) != 0 && is_object_id(bit->second) &&
-                !enum_bound_of(tp).has_value() && !contains_type_param(tp.bound->id)) {
+                !enum_bound_of(tp).has_value() && !mentions_type_param(tp.bound->id)) {
                 const ClassInterface* bound = find_class_interface(tp.bound->id);
                 if (bound != nullptr && !bound->is_protocol) bit->second = tp.bound->id;
                 continue;
@@ -16031,7 +15915,7 @@ private:
     // `A[str]` never satisfies an `A[int]` instance parameter).
     bool property_descriptor_args_compatible(const ResolvedType& want, const ResolvedType& have) {
         if (want.is_type_param || have.is_type_param) return true;
-        if (contains_type_param(want.id) || contains_type_param(have.id)) return true;
+        if (mentions_type_param(want.id) || mentions_type_param(have.id)) return true;
         if (want.id.module.empty() && want.id.name == "object") return true;  // boxing target
         if (have.id.module.empty() && have.id.name == "object") return true;
         if (same_type_id_exact(want.id, have.id)) return true;
@@ -16374,7 +16258,7 @@ private:
         // to observably disagree with.
         auto variadic_concrete_type = [&](const ResolvedType& declared) -> ResolvedType {
             ResolvedType concrete = param_target(declared);
-            bool residual = concrete.is_type_param || contains_type_param(concrete.id);
+            bool residual = concrete.is_type_param || mentions_type_param(concrete.id);
             bool residual_in_scope =
                 residual && (concrete.is_type_param ? resolver_.active_type_params().count(concrete.id.name) != 0
                                                     : !contains_out_of_scope_type_param(concrete.id));
@@ -19329,7 +19213,7 @@ private:
                         // int-into-the-enum-type mismatch. A bare, unresolvable type-param TypeId
                         // still gives type_callable_slot_arg/type_expr_with_lambda_hint the
                         // Callable shape it needs to type `k`'s own parameter as `*enum_tid`; the
-                        // funnel itself no-ops on an unbound target (contains_type_param /
+                        // funnel itself no-ops on an unbound target (mentions_type_param /
                         // find_class_interface both miss).
                         ResolvedType key_slot;
                         TypeId key_result{"", "__natpy_sorted_key_result__", {}};

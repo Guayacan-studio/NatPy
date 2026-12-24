@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum, IntEnum, StrEnum
 from typing import Final
 
@@ -111,3 +111,24 @@ class Box[T]:
     def fill(self, x: T, *, pair: Pair[T] = Pair(None, 7), items: list[T] = [], last: int = 1) -> int:
         items.append(x)
         return pair.n * 100 + len(items) * 10 + last
+
+    def put(self, x: T, pair: Pair[T] = Pair(None, 7), items: list[T] = [], last: int = 1) -> int:
+        items.append(x)
+        return pair.n * 100 + len(items) * 10 + last
+
+
+@dataclass
+class Record[T]:
+    x: T
+    box: Pair[T] = field(default_factory=lambda: Pair(None, 9))
+    xs: list[T] = field(default_factory=list)
+    table: dict[str, list[T]] = field(default_factory=lambda: {"a": []})
+    seq: Sequence[T] = ()
+    n: int = LIMIT
+
+
+# The fields it inherits are those of `Record[int]`.
+@dataclass
+class IntRecord(Record[int]):
+    e: int = 3
+    names: list[str] = field(default_factory=lambda: ["q"])

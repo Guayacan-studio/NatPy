@@ -435,7 +435,7 @@ void write_param(Writer& w, const ResolvedParam& p) {
     w.boolean(p.default_expr != nullptr);  // format 24+
     if (p.default_expr != nullptr) write_ast_node(w, *p.default_expr);
     w.str(p.default_cell);  // format 30+
-    w.str(p.default_cell_module);
+    w.str(p.default_module);
 }
 
 ResolvedParam read_param(Reader& r) {
@@ -453,7 +453,7 @@ ResolvedParam read_param(Reader& r) {
         p.default_expr = read_ast_node(r, p.span).release();
     }
     p.default_cell = r.str();  // format 30+
-    p.default_cell_module = r.str();
+    p.default_module = r.str();
     p.default_elided = p.has_default && p.default_expr == nullptr;
     return p;
 }
