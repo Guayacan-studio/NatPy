@@ -1,8 +1,8 @@
 # The NatPy standard library as a NatPy library project of its own.
 #
 # `natpy --project runtime/python/natpy_stdlib --variant <name> --emit wheel` compiles the stdlib for one
-# target (both memory-model backends) at every flavor of the variant's `wheel-group` and packs them as the payload wheel
-# `natpy-stdlib-<target>[-lto][-shared]`; `--emit umbrella-wheel` writes the metadata-only `natpy-stdlib` wheel whose
+# target and flavor (both memory-model backends) and packs it as the payload wheel
+# `natpy-stdlib-<target>-<flavor>`; `--emit umbrella-wheel` writes the metadata-only `natpy-stdlib` wheel whose
 # extras select the targets and which also carries the target recipes below. `scons stdlib_wheels` and
 # `scons stdlib_umbrella_wheel` run exactly that for the toolchain of the build (builder/BUILDER.md); the release
 # pipeline publishes the results on a version tag.
@@ -22,9 +22,7 @@
 #
 # Variants are `<platform>-<flavor>`: the published flavors are o0, o3-lto, os (optimize for size) and os-lto,
 # never with `-g`. Every other flavor of a platform inherits its `-o0` sibling and changes only `optimize` and
-# `lto` (`optimize = "s"` is a string: a TOML integer stops at 3). The published flavors of a target share one wheel
-# (`wheel-group = ""`), so that PyPI holds few projects; macOS keeps its LTO flavors in a second one, because its
-# universal archives together exceed PyPI's 100 MB a file. The Xbox templates are compiled by clang-cl, whose
+# `lto` (`optimize = "s"` is a string: a TOML integer stops at 3). The Xbox templates are compiled by clang-cl, whose
 # ThinLTO archives are compact bitcode that any lld-link of the same LLVM major version links (compat.toolchain_major).
 # The MSVC templates (windows-msvc, xbox-one-msvc, xbox-series-msvc) are not published and declare only o0 and os: an
 # MSVC LTO archive holds `/GL` objects, the compiler's whole intermediate form (several times the native code, gigabytes
@@ -33,7 +31,7 @@
 [project]
 name = "natpy-stdlib"
 dynamic = ["version"]                    # the version is the compiler's own (`version-source = "compiler"`)
-description = "The NatPy standard library as precompiled .natpylib bundles, one or two wheels per target and linkage"
+description = "The NatPy standard library as precompiled .natpylib bundles, one wheel per target and flavor"
 license = "MIT"
 urls = { Repository = "https://github.com/guayacan-studio/natpy" }
 
@@ -299,7 +297,6 @@ NDK_BIN = "${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/${NDK_HOST_TAG:-linux-x8
 [tool.natpy.variants.windows-gnu-o0]
 recipe = "windows-gnu"
 ci-label = "windows11"
-wheel-group = ""
 
 [tool.natpy.variants.windows-gnu-o3-lto]
 inherits = "windows-gnu-o0"
@@ -408,13 +405,11 @@ lto = true
 [tool.natpy.variants.macos-o0]
 recipe = "macos"
 ci-label = "macos"
-wheel-group = ""
 
 [tool.natpy.variants.macos-o3-lto]
 inherits = "macos-o0"
 optimize = 3
 lto = true
-wheel-group = "lto"
 
 [tool.natpy.variants.macos-os]
 inherits = "macos-o0"
@@ -423,7 +418,6 @@ optimize = "s"
 [tool.natpy.variants.macos-os-lto]
 inherits = "macos-os"
 lto = true
-wheel-group = "lto"
 
 # -----------------------------------------------------------------------------------------------
 # iOS (built by the macOS leg).
@@ -431,7 +425,6 @@ wheel-group = "lto"
 [tool.natpy.variants.ios-arm64-o0]
 recipe = "ios-arm64"
 ci-label = "macos"
-wheel-group = ""
 
 [tool.natpy.variants.ios-arm64-o3-lto]
 inherits = "ios-arm64-o0"
@@ -449,7 +442,6 @@ lto = true
 [tool.natpy.variants.ios-simulator-arm64-o0]
 recipe = "ios-simulator-arm64"
 ci-label = "macos"
-wheel-group = ""
 
 [tool.natpy.variants.ios-simulator-arm64-o3-lto]
 inherits = "ios-simulator-arm64-o0"
@@ -472,7 +464,6 @@ lto = true
 recipe = "web"
 ci-label = "windows11"
 backends = ["no_gc"]
-wheel-group = ""
 
 [tool.natpy.variants.web-o3-lto]
 inherits = "web-o0"
@@ -694,7 +685,6 @@ linkage = "shared"
 [tool.natpy.variants.macos-o3-lto-shared]
 inherits = "macos-o3-lto"
 linkage = "shared"
-wheel-group = ""
 
 [tool.natpy.variants.macos-os-shared]
 inherits = "macos-os"
@@ -703,7 +693,6 @@ linkage = "shared"
 [tool.natpy.variants.macos-os-lto-shared]
 inherits = "macos-os-lto"
 linkage = "shared"
-wheel-group = ""
 
 [tool.natpy.variants.linux-x86_64-o0-shared]
 inherits = "linux-x86_64-o0"

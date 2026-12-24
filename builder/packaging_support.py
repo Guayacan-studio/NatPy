@@ -516,7 +516,7 @@ def build_stdlib_wheels(
     (`wheel_support.EMSCRIPTEN_TARGETS`): its recipe names `em++` and `emar`, found on the PATH of
     `emscripten_environment`. `only` (the `stdlib_variants` SCons argument: fnmatch patterns) restricts the build to the
     variants whose name matches one; those that are only a part of their payload are built as bundles and no wheel is
-    written, which is how a change request checks iOS at `o0`. Returns the variant names it built."""
+    written. Returns the variant names it built."""
     natpy = plan.directories.executable_file
     listing = list_stdlib_variants(natpy, repo_root, process_env)
     host = stdlib_host_triple(plan.request)

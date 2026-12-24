@@ -1208,14 +1208,8 @@ def stdlib_flavors(target: str) -> tuple[str, ...]:
 
 
 def stdlib_payload(variant: dict, flavor: str) -> str:
-    """The payload distribution of a stdlib variant: one per published target and linkage (`wheel-group`), macOS with
-    its static LTO flavors apart, and one per flavor for the templates."""
-    base = f"natpy-stdlib-{variant['extra']}"
-    if not variant["publish"]:
-        return norm_name(f"{base}-{flavor}")
-    if flavor.endswith("-shared"):
-        return base + "-shared"
-    return base + ("-lto" if variant["target"] == "macos-universal" and flavor.endswith("-lto") else "")
+    """The payload distribution of a stdlib variant: one per target and flavor."""
+    return norm_name(f"natpy-stdlib-{variant['extra']}-{flavor}")
 
 
 def check_13_stdlib_variants(ctx: Context) -> str:

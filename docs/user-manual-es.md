@@ -170,11 +170,17 @@ natpy = ["natpy-compiler==1.25.0"]           # el compilador (wheels para Window
 [tool.uv]
 package = false
 
+[[tool.uv.index]]                            # el compilador y la stdlib
+name = "natpy"
+url = "https://pypi.guayacan.studio/simple/"
+
 [[tool.uv.index]]                            # solo para bibliotecas de un registro propio
 name = "myregistry"
 url = "https://forgejo.example.org/api/packages/my-org/pypi/simple"
 
-[tool.uv.sources]                            # natpy-compiler y natpy-stdlib salen de PyPI
+[tool.uv.sources]
+natpy-compiler = { index = "natpy" }
+natpy-stdlib = { index = "natpy" }
 mylib = { index = "myregistry" }
 ```
 
@@ -188,7 +194,7 @@ sabor, agregue el sabor al extra: `mylib[ps5-os]` descarga únicamente el payloa
 `os` de `mylib`, de las bibliotecas de las que depende y de la stdlib (todas
 deben publicar `os` para `ps5`; de lo contrario `natpy` se detiene con un
 mensaje que indica los sabores que sí publican). Una biblioteca puede reunir varios
-sabores de un destino en un mismo payload, como hace la stdlib; en ese caso
+sabores de un destino en un mismo payload; en ese caso
 también se instalan los demás que contiene. Un proyecto que declara
 `ps5-os` entre sus extras recibe `--extra ps5-os` de `--list-variants` para una
 variante compilada con `os`.

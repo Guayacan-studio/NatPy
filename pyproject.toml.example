@@ -57,7 +57,7 @@ package = false                   # configuration and sources, not an installabl
 required-version = ">=0.6"
 environments = ["sys_platform == 'win32'", "sys_platform == 'darwin'"]   # hosts with a compiler wheel
 
-# The registry that holds your NatPy libraries (natpy-compiler and natpy-stdlib are on PyPI). Credentials are never written
+# The registry that holds your NatPy libraries. Credentials are never written
 # here: UV_INDEX_MYREGISTRY_USERNAME / UV_INDEX_MYREGISTRY_PASSWORD (read) and UV_PUBLISH_USERNAME /
 # UV_PUBLISH_PASSWORD (publish) hold a Forgejo user name and an access token.
 [[tool.uv.index]]
@@ -65,14 +65,21 @@ name = "myregistry"
 url = "https://forgejo.example.org/api/packages/my-org/pypi/simple"
 publish-url = "https://forgejo.example.org/api/packages/my-org/pypi"
 
-# Pin every library of the registry this file names to it, so a package of the same name on PyPI
+# NatPy's own index: the compiler and the stdlib.
+[[tool.uv.index]]
+name = "natpy"
+url = "https://pypi.guayacan.studio/simple/"
+
+# Pin every NatPy distribution this file names to its index, so a package of the same name on PyPI
 # can never be picked for it. Do not add `explicit = true` to the index: the per-target payload wheels
 # (`otherlib-windows-x86-64-gnu-o3-lto`, ...) are reached only through the umbrellas' extras, uv applies
 # [tool.uv.sources] to the requirements named in this file only, and an explicit index is searched for
-# pinned packages only, so the payloads would be looked up on PyPI and not found. Listed before PyPI, the
-# registry already wins for every name it serves (uv's default `first-index` strategy).
+# pinned packages only, so the payloads would be looked up on PyPI and not found. Searched before PyPI, the two
+# indexes already win for every name they serve (uv's default `first-index` strategy).
 [tool.uv.sources]
 otherlib = { index = "myregistry" }
+natpy-compiler = { index = "natpy" }
+natpy-stdlib = { index = "natpy" }
 
 # -----------------------------------------------------------------------------------------------
 # [tool.natpy]: the base recipe. Every variant starts from it.

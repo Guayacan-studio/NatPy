@@ -45,9 +45,7 @@ uv sync --locked                                       # back to the registry's 
 `build` runs `scons package wheel=1 stdlib_wheels stdlib_umbrella_wheel`
 ([BUILDER.md](../../builder/BUILDER.md) "Wheels") or, with `--stdlib-variant`, the compiler wheel and
 `natpy --project runtime/python/natpy_stdlib --variant <v> --emit wheel` for the named variants
-(`--list-variants` names them) and the umbrella. The stdlib's payloads hold several flavors (`wheel-group`,
-[project-config.md §4.6](project-config.md#46-variant-only-keys)), so one variant builds the others of its wheel too:
-`macos-o0` also `macos-os`. Use a separate worktree for it when
+(`--list-variants` names them) and the umbrella. Use a separate worktree for it when
 another build of the same checkout is running: SCons state is per checkout.
 `install` takes `--target <t>` to install only the stdlib payloads of that target
 (the compiler, the umbrella and the other wheels always go) and `--wheels <dir>`

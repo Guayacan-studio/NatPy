@@ -480,7 +480,7 @@ after expansion from the environment) change; `--rebuild-pch` forces it.
 built once (`natpy --emit library --no-stdlib --lib-name natpy_stdlib …`,
 driven by SCons per backend and merged with `natpy --bundle-merge`) into an
 ordinary `.natpylib`, one per **flavor** (`o0`, `o3-lto`, `os`, `os-lto`, …; id derived from
-`-O`/`-flto`/`-fsanitize=`/`--linkage`, `-g` excluded; a release publishes the four named ones on PyPI for Windows (LLVM-mingw), macOS, iOS and the browser; no console, clang-cl or MSVC flavor is published, their recipes are templates a team with the SDK builds itself;
+`-O`/`-flto`/`-fsanitize=`/`--linkage`, `-g` excluded; a release publishes the four named ones in NatPy's package index for Windows (LLVM-mingw), macOS, iOS and the browser; no console, clang-cl or MSVC flavor is published, their recipes are templates a team with the SDK builds itself;
 [library-bundles.md §4a](docs/04-compiler-internals/library-bundles.md)).
 natpy implicitly registers it as the lowest-priority library root, so a
 consuming build deserializes stdlib interfaces from `.ntpi` files (no S1/S2/S4

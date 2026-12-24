@@ -95,7 +95,7 @@ def wheel_identity(wheel: Path) -> tuple[str, str]:
 
 def stale_packages(installed: dict[str, str], wheels: list[Path]) -> list[str]:
     """Installed packages that belong to the family of a wheel being installed but are at another version: a payload
-    (`natpy-stdlib-macos-universal-lto`) of a distribution (`natpy-stdlib`) whose own wheel is replaced, that was not
+    (`natpy-stdlib-macos-universal-o3-lto`) of a distribution (`natpy-stdlib`) whose own wheel is replaced, that was not
     rebuilt. NatPy refuses an environment holding one library at two versions, so they are removed. The
     family is the longest installed-wheel name that is a prefix of the package (`natpy-stdlib-...` is not `natpy`'s)."""
     versions = dict(wheel_identity(w) for w in wheels)
