@@ -122,31 +122,15 @@ void lambda_param_names(const AstNode* args, std::set<std::string>& out) {
     }
 }
 
-// Every name bound anywhere inside a nested scope's own subtree (assignment/loop/walrus/with/except targets,
-// nested def/class names), which makes it local to that scope rather than a read of the enclosing one.
+// Every name bound anywhere inside a nested scope's own subtree, which makes it local to that scope rather than a read of the enclosing one.
 void stored_names_deep(const AstNode& n, std::set<std::string>& out) {
-    const std::string& k = n.kind();
-    if (k == "Name") {
-        const AstNode* ctx = n.child("ctx");
-        if (ctx != nullptr && ctx->kind() == "Store") out.insert(name_id(n));
-        return;
-    }
-    if (k == "FunctionDef" || k == "AsyncFunctionDef" || k == "ClassDef") {
-        out.insert(n.string_field("name").value_or(""));
-    } else if (k == "ExceptHandler") {
-        if (std::optional<std::string> bound = n.string_field("name")) out.insert(*bound);
-    } else if (k == "NamedExpr") {
-        target_names(n.child("target"), out);
-    }
-    for (const auto& [field, value] : n.fields()) {
-        if (value.is_node()) {
-            stored_names_deep(value.as_node(), out);
-        } else if (value.is_list()) {
-            for (const AstValue& e : value.as_list()) {
-                if (e.is_node()) stored_names_deep(e.as_node(), out);
-            }
+    natpy::frontend::visit_name_bindings(n, /*nested=*/true, [&](natpy::frontend::NameBinding kind, const std::string& name) {
+        using natpy::frontend::NameBinding;
+        if (kind == NameBinding::Store || kind == NameBinding::ComprehensionTarget || kind == NameBinding::Handler ||
+            kind == NameBinding::Definition) {
+            out.insert(name);
         }
-    }
+    });
 }
 
 // Names read inside a nested scope's subtree that the nested scope doesn't bind itself -- captured from the
@@ -278,7 +262,7 @@ private:
 
     void collect_stmt_bindings(const AstNode& s) {
         const std::string& k = s.kind();
-        if (k == "FunctionDef" || k == "AsyncFunctionDef" || k == "ClassDef") {
+        if (k == "FunctionDef") {
             // An undecorated nested def binds its name to a std::function local like an assignment does (S6b's
             // emit_nested_functiondef); anything else is not a planned local.
             bool closure_local = k == "FunctionDef" && s.list("decorator_list").empty();
@@ -294,15 +278,6 @@ private:
             }
             return;
         }
-        if (k == "Import" || k == "ImportFrom") {
-            for (const AstValue& a : s.list("names")) {
-                if (!a.is_node()) continue;
-                const AstNode& alias = a.as_node();
-                std::string bound = alias.string_field("asname").value_or(alias.string_field("name").value_or(""));
-                excluded_.insert(bound.substr(0, bound.find('.')));
-            }
-            return;
-        }
         if (k == "Assign") {
             for (const AstValue& t : s.list("targets")) {
                 if (t.is_node()) target_names(&t.as_node(), bound_);
@@ -310,9 +285,9 @@ private:
         } else if (k == "AnnAssign" || k == "AugAssign") {
             const AstNode* t = s.child("target");
             if (k == "AugAssign" || s.child("value") != nullptr) target_names(t, bound_);
-        } else if (k == "For" || k == "AsyncFor") {
+        } else if (k == "For") {
             target_names(s.child("target"), bound_);
-        } else if (k == "Try" || k == "TryStar") {
+        } else if (k == "Try") {
             for (const AstValue& h : s.list("handlers")) {
                 if (!h.is_node()) continue;
                 if (std::optional<std::string> n = h.as_node().string_field("name")) excluded_.insert(*n);

@@ -16,6 +16,7 @@ namespace natpy::analysis {
 namespace {
 
 using natpy::frontend::AstNode;
+using natpy::frontend::NameBinding;
 using natpy::ir::CalleeRef;
 using natpy::ir::TypedFunctionBody;
 using natpy::ir::TypedModule;
@@ -568,9 +569,6 @@ private:
             }
             return;
         }
-        case CalleeRef::Kind::LocalClosure:
-            e.mark_top("L449");
-            return;
         case CalleeRef::Kind::Function:
             break;
         }
@@ -732,11 +730,6 @@ private:
         }
         if (a.callee.has_value()) {
             callee_into(*a.callee, a.selected_overload, call_mode(n), e, &n);
-            return e;
-        }
-        if (a.callee_qualified_name.has_value()) {
-            callee_into(CalleeRef{CalleeRef::Kind::Function, *a.callee_qualified_name, true}, a.selected_overload,
-                        Mode::Full, e, &n);
             return e;
         }
         e.mark_top("L587");  // a Callable value, `__call__` through a value, or anything unresolved
@@ -1004,7 +997,7 @@ private:
     // std::function lives in that storage, and the closure it holds dies with it if the call replaces it.
     void callable_callee(TypedNode& call, const Eff& effect) {
         const natpy::ir::TypedAnnotations& a = call.annotations;
-        if (a.callee.has_value() || a.callee_qualified_name.has_value() || call.ast == nullptr) return;
+        if (a.callee.has_value() || call.ast == nullptr) return;
         const AstNode* func = call.ast->child("func");
         if (func == nullptr) return;
         PinCandidate c;
@@ -1362,7 +1355,7 @@ private:
             // Declarations that evaluate nothing; anything else unmodeled may do anything.
             if (n.kind == TypedNodeKind::Other && n.ast != nullptr) {
                 const std::string& k = n.ast->kind();
-                if (k == "Global" || k == "Nonlocal" || k == "Import" || k == "ImportFrom" || k == "Pass" ||
+                if (k == "Global" || k == "Nonlocal" || k == "Pass" ||
                     k == "TypeAlias") {
                     return e;
                 }
@@ -1596,41 +1589,14 @@ private:
         default:
             break;
         }
-        // Every name the source binds in this scope (except/with targets, imports), from the AST.
-        if (n.ast != nullptr && n.kind == TypedNodeKind::Block) {
-            // Blocks carry no AST of their own; statements below do.
-        }
         for (const TypedNode& c : n.children) collect_frame_names(c, names);
     }
     static void collect_ast_bindings(const AstNode& n, std::set<std::string>& names) {
-        const std::string& k = n.kind();
-        if (k == "FunctionDef" || k == "AsyncFunctionDef" || k == "ClassDef") {
-            names.insert(n.string_field("name").value_or(""));
-            return;
-        }
-        if (k == "Lambda") return;
-        if (k == "Name") {
-            const AstNode* ctx = n.child("ctx");
-            if (ctx != nullptr && ctx->kind() != "Load") names.insert(n.string_field("id").value_or(""));
-            return;
-        }
-        if (k == "ExceptHandler") {
-            if (std::optional<std::string> name = n.string_field("name")) names.insert(*name);
-        }
-        if (k == "alias") {
-            std::string bound = n.string_field("asname").value_or(n.string_field("name").value_or(""));
-            names.insert(bound.substr(0, bound.find('.')));
-        }
-        for (const auto& [field, value] : n.fields()) {
-            if (k == "comprehension" && field == "target") continue;  // the comprehension's own name
-            if (value.is_node()) {
-                collect_ast_bindings(value.as_node(), names);
-            } else if (value.is_list()) {
-                for (const natpy::frontend::AstValue& item : value.as_list()) {
-                    if (item.is_node()) collect_ast_bindings(item.as_node(), names);
-                }
+        natpy::frontend::visit_name_bindings(n, /*nested=*/false, [&](NameBinding kind, const std::string& name) {
+            if (kind != NameBinding::ComprehensionTarget && kind != NameBinding::Global && kind != NameBinding::Nonlocal) {
+                names.insert(name);
             }
-        }
+        });
     }
 
     static void collect_closures(TypedNode& n, std::map<std::string, TypedNode*>& bodies, std::map<std::string, int>& counts) {
@@ -1689,35 +1655,9 @@ private:
     }
 
     static void count_bindings(const AstNode& n, std::map<std::string, int>& counts) {
-        const std::string& k = n.kind();
-        if (k == "FunctionDef" || k == "AsyncFunctionDef" || k == "ClassDef") {
-            ++counts[n.string_field("name").value_or("")];
-            return;
-        }
-        if (k == "Lambda") return;
-        if (k == "Name") {
-            const AstNode* ctx = n.child("ctx");
-            if (ctx != nullptr && ctx->kind() != "Load") ++counts[n.string_field("id").value_or("")];
-            return;
-        }
-        if (k == "ExceptHandler") {
-            if (std::optional<std::string> name = n.string_field("name")) ++counts[*name];
-        }
-        if (k == "Global" || k == "Nonlocal") {
-            for (const natpy::frontend::AstValue& v : n.list("names")) {
-                if (v.is_string()) counts[v.as_string()] += 2;
-            }
-        }
-        for (const auto& [field, value] : n.fields()) {
-            (void)field;
-            if (value.is_node()) {
-                count_bindings(value.as_node(), counts);
-            } else if (value.is_list()) {
-                for (const natpy::frontend::AstValue& item : value.as_list()) {
-                    if (item.is_node()) count_bindings(item.as_node(), counts);
-                }
-            }
-        }
+        natpy::frontend::visit_name_bindings(n, /*nested=*/false, [&](NameBinding kind, const std::string& name) {
+            counts[name] += kind == NameBinding::Global || kind == NameBinding::Nonlocal ? 2 : 1;
+        });
     }
 
     // ---- field cursors (refcount-elision.md Phase 3i) ----

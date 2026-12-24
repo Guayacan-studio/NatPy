@@ -52,7 +52,7 @@ bool is_ref_type(const ResolvedType& t) {
 // refcount-elision.md). Over-inclusion only costs missed optimizations.
 bool kind_may_throw(const std::string& k) {
     return k == "Call" || k == "Subscript" || k == "Attribute" || k == "BinOp" || k == "Compare" ||
-           k == "Await" || k == "ListComp" || k == "SetComp" || k == "DictComp" || k == "GeneratorExp" ||
+           k == "ListComp" || k == "SetComp" || k == "DictComp" || k == "GeneratorExp" ||
            k == "FormattedValue" || k == "JoinedStr" || k == "Yield" || k == "YieldFrom";
 }
 
@@ -60,11 +60,11 @@ bool kind_may_throw(const std::string& k) {
 // enclosing function's control flow (a nested def / lambda body)? Their
 // captures matter to escape analysis, handled separately.
 bool opens_nested_scope(const std::string& k) {
-    return k == "Lambda" || k == "FunctionDef" || k == "AsyncFunctionDef" || k == "ClassDef";
+    return k == "Lambda" || k == "FunctionDef";
 }
 
 bool is_closure_literal_kind(const std::string& k) {
-    return k == "Lambda" || k == "FunctionDef" || k == "AsyncFunctionDef";
+    return k == "Lambda" || k == "FunctionDef";
 }
 
 // `len(x)`, unshadowed and with exactly one positional argument: codegen
@@ -196,10 +196,10 @@ private:
     // non-closure (never a "call-only local closure").
     void collect(const AstNode& n) {
         const std::string& k = n.kind();
-        if (k == "Lambda" || k == "ClassDef") {
+        if (k == "Lambda") {
             return;  // a nested scope -- its inner bindings are not ours
         }
-        if (k == "FunctionDef" || k == "AsyncFunctionDef") {
+        if (k == "FunctionDef") {
             if (std::optional<std::string> nm = n.string_field("name"); nm && !nm->empty()) {
                 bound_[*nm].push_back(&n);
             }
@@ -232,17 +232,9 @@ private:
             if (const AstNode* t = n.child("target")) {
                 mark_unsafe(*t);
             }
-        } else if (k == "For" || k == "AsyncFor") {
+        } else if (k == "For") {
             if (const AstNode* t = n.child("target")) {
                 mark_unsafe(*t);
-            }
-        } else if (k == "With" || k == "AsyncWith") {
-            for (const AstValue& iv : n.list("items")) {
-                if (iv.is_node()) {
-                    if (const AstNode* ov = iv.as_node().child("optional_vars")) {
-                        mark_unsafe(*ov);
-                    }
-                }
             }
         } else if (k == "Global" || k == "Nonlocal") {
             for (const AstValue& nv : n.list("names")) {
@@ -316,7 +308,7 @@ private:
             }
             return;
         }
-        if (k == "FunctionDef" || k == "AsyncFunctionDef" || k == "ClassDef") {
+        if (k == "FunctionDef") {
             for (const AstValue& sv : n.list("body")) {
                 if (sv.is_node()) {
                     uses(sv.as_node(), depth + 1, false);
@@ -340,7 +332,7 @@ private:
             }
             return;
         }
-        if (k == "For" || k == "AsyncFor") {
+        if (k == "For") {
             if (const AstNode* it = n.child("iter")) {
                 uses(*it, depth, false);
             }
@@ -400,14 +392,14 @@ private:
                 if (!id.empty() && call_only(id)) {
                     found(lambda_value(n));  // (2) bound to a call-only local
                 }
-            } else if (k == "FunctionDef" || k == "AsyncFunctionDef") {
+            } else if (k == "FunctionDef") {
                 if (std::optional<std::string> nm = n.string_field("name");
                     nm && !nm->empty() && call_only(*nm) && n.list("decorator_list").empty()) {
                     found(&n);  // (2) bound to a call-only local
                 }
             }
         }
-        const int d = (is_closure_literal_kind(k) || k == "ClassDef") ? depth + 1 : depth;
+        const int d = (is_closure_literal_kind(k)) ? depth + 1 : depth;
         for (const auto& [f, v] : n.fields()) {
             (void)f;
             classify_value(v, d);
@@ -849,7 +841,7 @@ private:
             emit_reads(b, expr->child("orelse"), role);
             return;
         }
-        if (k == "Starred" || k == "Await") {
+        if (k == "Starred") {
             emit_reads(b, expr->child("value"), role);
             return;
         }
@@ -1126,11 +1118,11 @@ private:
         statement_ = &s;
         const std::string& k = s.kind();
 
-        if (k == "FunctionDef" || k == "AsyncFunctionDef" || k == "ClassDef") {
+        if (k == "FunctionDef") {
             emit_closure_capture_reads(cur, s, closure_escapes(s));
             return cur;
         }
-        if (k == "Import" || k == "ImportFrom" || k == "Pass" || k == "Global" || k == "Nonlocal") {
+        if (k == "Pass" || k == "Global" || k == "Nonlocal") {
             return cur;
         }
         if (k == "Expr") {
@@ -1248,17 +1240,11 @@ private:
         if (k == "While") {
             return build_while(cur, s);
         }
-        if (k == "For" || k == "AsyncFor") {
+        if (k == "For") {
             return build_for(cur, s);
         }
-        if (k == "Try" || k == "TryStar") {
+        if (k == "Try") {
             return build_try(cur, s);
-        }
-        if (k == "With" || k == "AsyncWith") {
-            // desugar_with rewrites With -> Try before S5; a raw With here
-            // would be unexpected, but handle it defensively as straight-line.
-            emit_reads(cur, s.child("items"), ReadRole::Plain);
-            return build_raw_stmt_list(cur, s.list("body"));
         }
         return cur;
     }

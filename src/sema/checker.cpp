@@ -27,6 +27,7 @@ using natpy::diagnostics::SourceSpan;
 using natpy::diagnostics::Stage;
 using natpy::frontend::AstNode;
 using natpy::frontend::AstValue;
+using natpy::frontend::NameBinding;
 using natpy::frontend::is_none_literal;
 using natpy::frontend::ModuleOutline;
 using namespace natpy::ir;
@@ -538,41 +539,12 @@ void collect_referenced_names(const AstNode& node, std::set<std::string>& out) {
     }
 }
 
-// Collects every name listed in a `nonlocal` statement anywhere in `node`'s
-// subtree (control-flow.md §2's "closure mutates the outer scope through
-// `nonlocal`" case), stopping descent at any nested FunctionDef/Lambda --
-// a `nonlocal` inside a deeper closure targets *that* closure's own
-// enclosing scope, not necessarily the one this walk started from.
 // Every name `node`'s subtree binds, nested functions/lambdas/comprehensions included (an
-// over-approximation of any one scope's bindings): Store-context names, parameters, `def`/`class`
-// names, import aliases, `except ... as`, `match` captures.
+// over-approximation of any one scope's bindings).
 void collect_bound_names(const AstNode& node, std::set<std::string>& out) {
-    const std::string& k = node.kind();
-    if (k == "Name") {
-        const AstNode* ctx = node.child("ctx");
-        if (ctx != nullptr && ctx->kind() != "Load") out.insert(node.string_field("id").value_or(""));
-    } else if (k == "arg") {
-        out.insert(node.string_field("arg").value_or(""));
-    } else if (k == "FunctionDef" || k == "AsyncFunctionDef" || k == "ClassDef") {
-        out.insert(node.string_field("name").value_or(""));
-    } else if (k == "alias") {
-        std::string name = node.string_field("asname").value_or(node.string_field("name").value_or(""));
-        out.insert(name.substr(0, name.find('.')));
-    } else if (k == "ExceptHandler" || k == "MatchAs" || k == "MatchStar") {
-        if (std::optional<std::string> n = node.string_field("name")) out.insert(*n);
-    } else if (k == "MatchMapping") {
-        if (std::optional<std::string> n = node.string_field("rest")) out.insert(*n);
-    }
-    for (const auto& field : node.fields()) {
-        const AstValue& value = field.second;
-        if (value.is_node()) {
-            collect_bound_names(value.as_node(), out);
-        } else if (value.is_list()) {
-            for (const AstValue& v : value.as_list()) {
-                if (v.is_node()) collect_bound_names(v.as_node(), out);
-            }
-        }
-    }
+    natpy::frontend::visit_name_bindings(node, /*nested=*/true, [&](NameBinding kind, const std::string& name) {
+        if (kind != NameBinding::Global && kind != NameBinding::Nonlocal) out.insert(name);
+    });
 }
 
 // Whether `node` reads or deletes `name` (a Load or Del of a bare Name) anywhere in its subtree, nested
@@ -603,50 +575,12 @@ bool function_reads_name(const AstNode& func_def, const std::string& name) {
     return false;
 }
 
-void collect_nonlocal_names(const AstNode& node, std::set<std::string>& out) {
-    if (node.kind() == "Nonlocal") {
-        for (const AstValue& v : node.list("names")) {
-            if (v.is_string()) out.insert(v.as_string());
-        }
-        return;
-    }
-    if (node.kind() == "FunctionDef" || node.kind() == "AsyncFunctionDef" || node.kind() == "Lambda") return;
-    for (const auto& field : node.fields()) {
-        const AstValue& value = field.second;
-        if (value.is_node()) {
-            collect_nonlocal_names(value.as_node(), out);
-        } else if (value.is_list()) {
-            for (const AstValue& v : value.as_list()) {
-                if (v.is_node()) collect_nonlocal_names(v.as_node(), out);
-            }
-        }
-    }
-}
-
-// Collects every name listed in a `global` statement anywhere in `node`'s
-// subtree, stopping descent at any nested FunctionDef/Lambda -- mirrors
-// collect_nonlocal_names above exactly, just for `global` instead of
-// `nonlocal`. A `global` inside a deeper nested `def` targets module scope
-// just the same, but is that nested function's own concern (it gets its own
-// function_globals_stack_ entry when its own body is walked), not the
-// enclosing function's.
-void collect_global_names(const AstNode& node, std::set<std::string>& out) {
-    if (node.kind() == "Global") {
-        for (const AstValue& v : node.list("names")) {
-            if (v.is_string()) out.insert(v.as_string());
-        }
-        return;
-    }
-    if (node.kind() == "FunctionDef" || node.kind() == "AsyncFunctionDef" || node.kind() == "Lambda") return;
-    for (const auto& field : node.fields()) {
-        const AstValue& value = field.second;
-        if (value.is_node()) {
-            collect_global_names(value.as_node(), out);
-        } else if (value.is_list()) {
-            for (const AstValue& v : value.as_list()) {
-                if (v.is_node()) collect_global_names(v.as_node(), out);
-            }
-        }
+// Every name a `kind` statement (`global` or `nonlocal`) of `body` declares. One in a nested def is that def's own.
+void collect_declared_names(const std::vector<AstValue>& body, NameBinding kind, std::set<std::string>& out) {
+    for (const AstValue& v : body) {
+        natpy::frontend::visit_name_bindings(v.as_node(), /*nested=*/false, [&](NameBinding k, const std::string& name) {
+            if (k == kind) out.insert(name);
+        });
     }
 }
 
@@ -667,7 +601,7 @@ void collect_direct_rebind_targets(const AstNode& stmt, std::set<std::string>& o
         }
     } else if (k == "AugAssign" || k == "AnnAssign") {
         if (const AstNode* t = stmt.child("target"); t != nullptr && t->kind() == "Name") out.insert(get_id(*t));
-    } else if (k == "FunctionDef" || k == "AsyncFunctionDef") {
+    } else if (k == "FunctionDef") {
         out.insert(stmt.string_field("name").value_or(""));  // a nested def binds its name like an assignment
     } else if (k == "For") {
         const AstNode* t = stmt.child("target");
@@ -680,42 +614,6 @@ void collect_direct_rebind_targets(const AstNode& stmt, std::set<std::string>& o
             // as a direct rebind exactly like the bare-Name case.
             for (const AstValue& ev : t->list("elts")) {
                 if (ev.is_node() && ev.as_node().kind() == "Name") out.insert(get_id(ev.as_node()));
-            }
-        }
-    }
-}
-
-// Recursively finds every name any statement in `stmts` (or a nested If/While/For/Try block
-// within it) directly rebinds (collect_direct_rebind_targets, extended to walk into nested
-// blocks). Used by the While case below to decide whether a condition-derived narrowing is safe
-// to keep exposed for the *entire* loop body: unlike an `if`'s then-branch (executed once), a
-// `while` body can rebind the narrowed name to a fresh, possibly-nullable value mid-loop before
-// looping back to re-check the condition (`while c is not None: ...; c = c.parent`, the common
-// linked-list-walk idiom -- runtime/python/natpy_stdlib/logging.py's real `Logger.hasHandlers`/
-// `getEffectiveLevel`). Naively keeping the narrowing active there would make emit_source.cpp's
-// codegen substitute the narrowed non-nullable C++ shadow as that reassignment's OWN target too,
-// producing ill-typed C++ (assigning a nullable value/`None` into a non-nullable shadow).
-// Conservative and best-effort like this checker's other flow predicates: over-approximates by
-// naming every rebind found anywhere in the body, even one that provably never re-introduces
-// None -- narrowing is simply skipped for that name rather than proven sound in the general case.
-void collect_block_rebind_targets(const std::vector<AstValue>& stmts, std::set<std::string>& out) {
-    for (const AstValue& v : stmts) {
-        if (!v.is_node()) continue;
-        const AstNode& stmt = v.as_node();
-        collect_direct_rebind_targets(stmt, out);
-        const std::string& k = stmt.kind();
-        if (k == "If") {
-            collect_block_rebind_targets(stmt.list("body"), out);
-            collect_block_rebind_targets(stmt.list("orelse"), out);
-        } else if (k == "While" || k == "For") {
-            collect_block_rebind_targets(stmt.list("body"), out);
-            collect_block_rebind_targets(stmt.list("orelse"), out);
-        } else if (k == "Try" || k == "TryStar") {
-            collect_block_rebind_targets(stmt.list("body"), out);
-            collect_block_rebind_targets(stmt.list("orelse"), out);
-            collect_block_rebind_targets(stmt.list("finalbody"), out);
-            for (const AstValue& hv : stmt.list("handlers")) {
-                if (hv.is_node()) collect_block_rebind_targets(hv.as_node().list("body"), out);
             }
         }
     }
@@ -774,7 +672,7 @@ public:
         for (const AstValue& v : outline_.ast.list("body")) {
             if (!v.is_node()) continue;
             const AstNode& stmt = v.as_node();
-            if (stmt.kind() == "FunctionDef" || stmt.kind() == "AsyncFunctionDef") {
+            if (stmt.kind() == "FunctionDef") {
                 // A user-defined decorator template is not walked as an
                 // ordinary function: its own signature (`Callable[P, R]`) is
                 // unresolvable and erased; instead its innermost wrapper
@@ -1067,8 +965,7 @@ private:
     // produces gets checked and, where sound, view-wrapped exactly like a return value is.
     std::vector<std::optional<ResolvedType>> yield_type_stack_;
     // Names declared `global` directly in the current function/method/nested-
-    // def's own body (collect_global_names, stopping descent at a nested
-    // FunctionDef/Lambda -- mirrors collect_nonlocal_names for `nonlocal`),
+    // def's own body (collect_declared_names),
     // one per active function walk, pushed/popped alongside return_type_stack_
     // (walk_free_function, walk_method, check_nested_functiondef). Consulted
     // by check_single_assign_target's Name branch so a plain `global x; x =
@@ -6248,7 +6145,7 @@ private:
         for (const AstValue& v : stmts) {
             if (!v.is_node()) continue;
             const AstNode& stmt = v.as_node();
-            if ((stmt.kind() != "FunctionDef" && stmt.kind() != "AsyncFunctionDef") || !is_overload_stub_def(stmt)) {
+            if (stmt.kind() != "FunctionDef" || !is_overload_stub_def(stmt)) {
                 continue;
             }
             const SourceSpan where = stmt.span();
@@ -6445,9 +6342,7 @@ private:
         narrow_env_.clear();
 
         std::set<std::string> globals;
-        for (const AstValue& v : func_def.list("body")) {
-            if (v.is_node()) collect_global_names(v.as_node(), globals);
-        }
+        collect_declared_names(func_def.list("body"), NameBinding::Global, globals);
         for (const std::string& name : globals) {
             if (own_.variables.count(name) != 0 || builtin_name_rebound_by_module(name)) continue;
             diagnostics_.emplace_back(Severity::Error, Stage::Check,
@@ -6792,7 +6687,7 @@ private:
         for (const AstValue& v : class_def.list("body")) {
             if (!v.is_node()) continue;
             const AstNode& item = v.as_node();
-            if ((item.kind() == "FunctionDef" || item.kind() == "AsyncFunctionDef") && !is_overload_stub_def(item)) {
+            if (item.kind() == "FunctionDef" && !is_overload_stub_def(item)) {
                 walk_method(item, cls_name, ci, mod);
             }
         }
@@ -6941,7 +6836,7 @@ private:
         if (!value.is_node()) return nullptr;
         const AstNode& n = value.as_node();
         const std::string& kind = n.kind();
-        if (kind == "FunctionDef" || kind == "AsyncFunctionDef" || kind == "ClassDef" || kind == "Lambda") return nullptr;
+        if (kind == "FunctionDef" || kind == "Lambda") return nullptr;
         if (kind == "Name" && get_id(n) == name && n.child("ctx") != nullptr && n.child("ctx")->kind() == "Store") return &n;
         for (const auto& [_, field] : n.fields()) {
             if (const AstNode* found = store_of_name(field, name)) return found;
@@ -7016,9 +6911,7 @@ private:
         yield_type_stack_.emplace_back(rf != nullptr && rf->is_generator ? rf->element_type : std::nullopt);
         {
             std::set<std::string> globals;
-            for (const AstValue& v : func_def.list("body")) {
-                if (v.is_node()) collect_global_names(v.as_node(), globals);
-            }
+            collect_declared_names(func_def.list("body"), NameBinding::Global, globals);
             function_globals_stack_.push_back(std::move(globals));
         bound_in_.emplace_back();
         }
@@ -7097,7 +6990,7 @@ private:
             is_first_module_stmt = false;
             if (is_module_top &&
                 (stmt.kind() == "Import" || stmt.kind() == "ImportFrom" || stmt.kind() == "ClassDef" ||
-                 stmt.kind() == "FunctionDef" || stmt.kind() == "AsyncFunctionDef")) {
+                 stmt.kind() == "FunctionDef")) {
                 continue;  // walked separately by run()/walk_class/walk_free_function
             }
             // A single leading bare string-literal Expr (a module
@@ -7134,7 +7027,7 @@ private:
 
             TypedNode child = check_stmt(stmt);
 
-            if (stmt.kind() == "FunctionDef" || stmt.kind() == "AsyncFunctionDef") {
+            if (stmt.kind() == "FunctionDef") {
                 if (child.annotations.closure.has_value()) {
                     for (const std::string& n : child.annotations.closure->captured_names) {
                         captured_by_prior_closure[n] = stmt.span();
@@ -7166,7 +7059,7 @@ private:
         node.ast = &stmt;
         node.span = stmt.span();
         const std::string& k = stmt.kind();
-        if (k == "With" || k == "AsyncWith" || k == "Delete" || k == "Try" || k == "Match") ++narrow_effects_;
+        if (k == "Delete" || k == "Try") ++narrow_effects_;
 
         if (k == "Assign") {
             check_assign(stmt, node);
@@ -7453,7 +7346,7 @@ private:
                                           "exception; PEP 765)",
                                           stmt.span());
             }
-        } else if (k == "FunctionDef" || k == "AsyncFunctionDef") {
+        } else if (k == "FunctionDef") {
             node = check_nested_functiondef(stmt);
         } else if (k == "Delete") {
             // `del <target>[, <target>...]` (plan-properties.md Phase C).
@@ -9800,8 +9693,7 @@ private:
     // Every narrowing key a walrus anywhere in `expr` rebinds. A comprehension's walrus binds the
     // enclosing scope too; a lambda's binds its own.
     static void collect_walrus_keys(const AstNode& expr, std::set<std::string>& out) {
-        if (expr.kind() == "Lambda" || expr.kind() == "FunctionDef" || expr.kind() == "AsyncFunctionDef" ||
-            expr.kind() == "ClassDef") {
+        if (expr.kind() == "Lambda" || expr.kind() == "FunctionDef") {
             return;
         }
         if (expr.kind() == "NamedExpr") {
@@ -9830,15 +9722,15 @@ private:
             out.insert(*key);
         }
     }
-    // Every narrowing key a statement list (nested blocks included; nested def/class bodies are
-    // their own scope) may rebind -- the facts a loop body can't rely on at the loop head, and the
+    // Every narrowing key a statement list (nested blocks included; a nested def body is its
+    // own scope) may rebind -- the facts a loop body can't rely on at the loop head, and the
     // facts an exception handler can't rely on after a partially-run `try` body.
     static void collect_assigned_keys(const std::vector<AstValue>& stmts, std::set<std::string>& out) {
         for (const AstValue& v : stmts) {
             if (!v.is_node()) continue;
             const AstNode& stmt = v.as_node();
             const std::string& k = stmt.kind();
-            if (k == "FunctionDef" || k == "AsyncFunctionDef" || k == "ClassDef") {
+            if (k == "FunctionDef") {
                 out.insert(stmt.string_field("name").value_or(""));
                 continue;
             }
@@ -9846,18 +9738,11 @@ private:
                 for (const AstValue& tv : stmt.list("targets")) {
                     if (tv.is_node()) collect_target_keys(tv.as_node(), out);
                 }
-            } else if (k == "AugAssign" || k == "AnnAssign" || k == "For" || k == "AsyncFor") {
+            } else if (k == "AugAssign" || k == "AnnAssign" || k == "For") {
                 if (const AstNode* t = stmt.child("target")) collect_target_keys(*t, out);
             } else if (k == "Delete") {
                 for (const AstValue& tv : stmt.list("targets")) {
                     if (tv.is_node()) collect_target_keys(tv.as_node(), out);
-                }
-            } else if (k == "Import" || k == "ImportFrom") {
-                for (const AstValue& av : stmt.list("names")) {
-                    if (!av.is_node()) continue;
-                    std::string bound = av.as_node().string_field("asname").value_or("");
-                    if (bound.empty()) bound = av.as_node().string_field("name").value_or("");
-                    out.insert(bound.substr(0, bound.find('.')));
                 }
             }
             for (const auto& [field_name, value] : stmt.fields()) {
@@ -9891,8 +9776,7 @@ private:
             const AstNode& stmt = v.as_node();
             const std::string& k = stmt.kind();
             if (k == "Break") return true;
-            if (k == "For" || k == "AsyncFor" || k == "While" || k == "FunctionDef" || k == "AsyncFunctionDef" ||
-                k == "ClassDef") {
+            if (k == "For" || k == "While" || k == "FunctionDef") {
                 if (block_has_loop_break(stmt.list("orelse"))) return true;
                 continue;
             }
@@ -9934,7 +9818,7 @@ private:
     // of a type whose operators are the language's own (`builtin`); a class's `__add__` may.
     static bool may_bind_none(const AstNode& node, const std::string& name, bool builtin) {
         const std::string& k = node.kind();
-        if (k == "Lambda" || k == "FunctionDef" || k == "AsyncFunctionDef") return false;
+        if (k == "Lambda" || k == "FunctionDef") return false;
         auto is_name = [&](const AstNode* n) { return n != nullptr && n->kind() == "Name" && get_id(*n) == name; };
         auto never_none = [&](const AstNode* value) {
             static const std::set<std::string> kNeverNone = {"Compare", "List", "Dict", "Set", "Tuple",
@@ -10278,7 +10162,7 @@ private:
                 use.named_closures[value] = get_id(targets[0].as_node());
             }
         }
-        if (k == "FunctionDef" || k == "AsyncFunctionDef") use.named_closures[&n] = n.string_field("name").value_or("");
+        if (k == "FunctionDef") use.named_closures[&n] = n.string_field("name").value_or("");
         for (const auto& [field, value] : n.fields()) {
             const bool is_callee = k == "Call" && field == "func";
             if (value.is_node()) {
@@ -10309,11 +10193,11 @@ private:
             if (ctx != nullptr && ctx->kind() == "Store") out.insert(n.string_field("id").value_or(""));
             return;
         }
-        if (k == "FunctionDef" || k == "AsyncFunctionDef") {
+        if (k == "FunctionDef") {
             out.insert(n.string_field("name").value_or(""));
             return;  // its body is its own scope
         }
-        if (k == "Lambda" || k == "ClassDef") return;
+        if (k == "Lambda") return;
         for (const auto& [field, value] : n.fields()) {
             (void)field;
             if (value.is_node()) {
@@ -11394,7 +11278,7 @@ private:
     static bool nested_subtree_contains_yield(const AstNode& node) {
         const std::string& k = node.kind();
         if (k == "Yield" || k == "YieldFrom") return true;
-        if (k == "FunctionDef" || k == "AsyncFunctionDef" || k == "Lambda") return false;
+        if (k == "FunctionDef" || k == "Lambda") return false;
         for (const auto& [field_name, value] : node.fields()) {
             (void)field_name;
             if (value.is_node()) {
@@ -11679,9 +11563,7 @@ private:
         // The names this closure's own body declares `global`: codegen treats them as already bound (a
         // plain assignment writes the module variable), like TypedFunctionBody::global_names.
         std::set<std::string> nested_globals;
-        for (const AstValue& v : stmt.list("body")) {
-            if (v.is_node()) collect_global_names(v.as_node(), nested_globals);
-        }
+        collect_declared_names(stmt.list("body"), NameBinding::Global, nested_globals);
         // A name lookup inside the closure meets the enclosing function's binding before the module
         // variable, so the `global` could neither be honored nor left alone (control-flow.md §2a).
         for (const std::string& g : nested_globals) {
@@ -11720,13 +11602,15 @@ private:
         // one.
         {
             std::set<std::string> nonlocal_names;
-            for (const AstValue& v : stmt.list("body")) {
-                if (v.is_node()) collect_nonlocal_names(v.as_node(), nonlocal_names);
-            }
+            collect_declared_names(stmt.list("body"), NameBinding::Nonlocal, nonlocal_names);
             // A `nonlocal` name the body rebinds (by assignment or a `def`) mutates the enclosing variable whether
             // or not the body also reads it.
             std::set<std::string> mutated(cap.captured_names.begin(), cap.captured_names.end());
-            collect_block_rebind_targets(stmt.list("body"), mutated);
+            for (const AstValue& v : stmt.list("body")) {
+                natpy::frontend::visit_name_bindings(v.as_node(), /*nested=*/false, [&](NameBinding kind, const std::string& name) {
+                    if (kind != NameBinding::Nonlocal) mutated.insert(name);
+                });
+            }
             for (const std::string& n : mutated) {
                 if (nonlocal_names.count(n) != 0 && is_bound_in_enclosing_scope(n)) {
                     diagnostics_.emplace_back(
@@ -12632,7 +12516,11 @@ private:
             for (const AstValue& v : outline_.ast.list("body")) {
                 if (!v.is_node()) continue;
                 const AstNode& stmt = v.as_node();
-                if (stmt.kind() == "Import" || stmt.kind() == "ImportFrom") collect_bound_names(stmt, *module_import_names_);
+                if (stmt.kind() != "Import" && stmt.kind() != "ImportFrom") continue;
+                for (const AstValue& a : stmt.list("names")) {
+                    const std::string name = a.as_node().string_field("asname").value_or(a.as_node().string_field("name").value_or(""));
+                    module_import_names_->insert(name.substr(0, name.find('.')));
+                }
             }
         }
         if (module_import_names_->count(id) != 0) return true;

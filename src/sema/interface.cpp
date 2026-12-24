@@ -3054,13 +3054,13 @@ void check_unknown_decorator_applications(const ModuleOutline& outline, const st
             for (const AstValue& mv : node.list("body")) {
                 if (!mv.is_node()) continue;
                 const AstNode& member = mv.as_node();
-                if (member.kind() != "FunctionDef" && member.kind() != "AsyncFunctionDef") continue;
+                if (member.kind() != "FunctionDef") continue;
                 reject_unknown_decorators(member.list("decorator_list"), module_fn_names, imported_module_bindings,
                                           diagnostics);
             }
             continue;
         }
-        if (node.kind() != "FunctionDef" && node.kind() != "AsyncFunctionDef") continue;
+        if (node.kind() != "FunctionDef") continue;
         reject_unknown_decorators(node.list("decorator_list"), module_fn_names, imported_module_bindings, diagnostics);
     }
 }

@@ -264,7 +264,7 @@ void collect_self_final_field_writes(const AstNode& node, const std::string& rec
                                       const std::set<std::string>& final_fields,
                                       std::map<std::string, int>& counts) {
     const std::string& k = node.kind();
-    if (k == "FunctionDef" || k == "AsyncFunctionDef" || k == "Lambda") return;
+    if (k == "FunctionDef" || k == "Lambda") return;
     if (k == "Assign") {
         for (const AstValue& tv : node.list("targets")) {
             if (!tv.is_node()) continue;
@@ -318,7 +318,7 @@ void check_final_fields_not_violated(const ModuleOutline& outline, DiagnosticSin
         for (const AstValue& item : class_ast->list("body")) {
             if (!item.is_node()) continue;
             const AstNode& member = item.as_node();
-            if (member.kind() != "FunctionDef" && member.kind() != "AsyncFunctionDef") continue;
+            if (member.kind() != "FunctionDef") continue;
             std::string method_name = member.string_field("name").value_or("");
 
             // A @staticmethod has no receiver at all -- find its FunctionSig
@@ -401,7 +401,7 @@ void check_root_super_init_args(const ModuleOutline& outline, DiagnosticSink& di
         for (const AstValue& item : class_ast->list("body")) {
             if (!item.is_node()) continue;
             const AstNode& member = item.as_node();
-            if (member.kind() != "FunctionDef" && member.kind() != "AsyncFunctionDef") continue;
+            if (member.kind() != "FunctionDef") continue;
             if (member.string_field("name").value_or("") != "__init__") continue;
             for (const AstValue& stmt : member.list("body")) {
                 if (!stmt.is_node() || !is_super_init_stmt(stmt.as_node())) continue;

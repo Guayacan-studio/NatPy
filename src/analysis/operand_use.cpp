@@ -34,7 +34,7 @@ struct OperandUse {
     // The signature `call` binds its arguments to, when the checker recorded it.
     const ResolvedFunction* callee(const TypedNode& call) const {
         const TypedAnnotations& a = call.annotations;
-        const std::string key = a.callee_qualified_name.value_or(a.callee.has_value() ? a.callee->key : "");
+        const std::string key = a.callee.has_value() ? a.callee->key : "";
         const size_t sep = key.find("::");
         if (sep == std::string::npos) return nullptr;
         auto [name, arm] = natpy::sema::split_overload_body_key(key.substr(sep + 2));

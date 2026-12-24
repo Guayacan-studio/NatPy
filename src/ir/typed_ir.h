@@ -315,7 +315,7 @@ struct UnpackPlan {
 // implementation (static dispatch, a non-overridable method, or a final/value receiver) rather than whichever
 // override the receiver's dynamic class has.
 struct CalleeRef {
-    enum class Kind { Function, SynthesizedDataclassCtor, TrivialCtor, LocalClosure };
+    enum class Kind { Function, SynthesizedDataclassCtor, TrivialCtor };
     Kind kind = Kind::Function;
     std::string key;
     bool exact = false;
@@ -1129,9 +1129,8 @@ struct TypedFunctionBody {
     // reserved keyword, so this is whatever the method actually wrote).
     // Empty for a free function or a static method, which have no receiver.
     std::string receiver_name;
-    // Names declared `global` directly in this function's own body (checker
-    // .cpp's collect_global_names, stopping descent at a nested FunctionDef/
-    // Lambda -- a nested def's own `global` is that def's own concern). Used
+    // Names declared `global` directly in this function's own body (a
+    // nested def's own `global` is that def's concern). Used
     // by emit_source.cpp's emit_free_function/emit_method to mark_declared
     // these up front, exactly like a parameter, so a later plain `name =
     // value` assignment to one of them (declare_or_assign_name) emits a

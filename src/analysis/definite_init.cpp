@@ -154,7 +154,7 @@ std::optional<std::string> simple_setter_backing_field(const ClassInterface& ci,
 // the check for each of those fields rather than risking a false error.
 void collect_self_field_stores(const AstNode& n, const std::string& receiver, std::set<std::string>& out) {
     const std::string& k = n.kind();
-    if (k == "FunctionDef" || k == "AsyncFunctionDef" || k == "Lambda") {
+    if (k == "FunctionDef" || k == "Lambda") {
         return;
     }
     std::function<void(const AstNode&)> note_target = [&](const AstNode& tgt) {
@@ -305,7 +305,7 @@ private:
     void collect_loads(const AstNode& n, const std::string& receiver, std::vector<const AstNode*>& loads,
                        std::vector<std::string>& members, bool callee = false) const {
         const std::string& k = n.kind();
-        if (k == "FunctionDef" || k == "AsyncFunctionDef" || k == "Lambda" || k == "ClassDef") {
+        if (k == "FunctionDef" || k == "Lambda") {
             return;
         }
         if (k == "Attribute") {

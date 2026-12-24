@@ -25,6 +25,7 @@ namespace natpy::analysis {
 namespace {
 
 using natpy::frontend::AstNode;
+using natpy::frontend::NameBinding;
 using natpy::ir::TypedAnnotations;
 using natpy::ir::TypedFunctionBody;
 using natpy::ir::TypedModule;
@@ -928,7 +929,7 @@ struct LoopBodyScan {
         auto it = types.find(call);
         if (it == types.end() || it->second == nullptr) return false;
         const TypedAnnotations& a = it->second->annotations;
-        std::string key = a.callee.has_value() ? a.callee->key : a.callee_qualified_name.value_or("");
+        std::string key = a.callee.has_value() ? a.callee->key : "";
         if (key.rfind("math::", 0) != 0) return false;
         // The stdlib's `math`, by origin: a project's own `math.py` shadows it under the same name, and its `sqrt`
         // may do anything.
@@ -1572,7 +1573,7 @@ bool only_unaliasing_uses(const AstNode& n, const AstNode* parent, const std::st
             if (v.is_string() && v.as_string() == name) return false;
         }
     }
-    const bool scope = k == "FunctionDef" || k == "AsyncFunctionDef" || k == "Lambda" || k == "ClassDef";
+    const bool scope = k == "FunctionDef" || k == "Lambda";
     const bool returned = k == "Tuple" && parent != nullptr && parent->kind() == "Return";
     auto child = [&](const AstNode& c) {
         if (returned && c.kind() == "Name") return true;
@@ -1731,37 +1732,14 @@ void freeze_dict_loops(TypedNode& tn, const std::unordered_map<const AstNode*, T
 // ---- Phase 3c: frozen regions -- hoisted list storage and borrowed elements ----------------
 
 // Every binding of a plain name anywhere in a function's source -- a `Name` stored or deleted (assignment,
-// augmented assignment, `for` / `with` / comprehension target, walrus), an `except ... as`, a `match` capture,
-// an import alias, a nested `def` / `class` -- counted per name; a `global` / `nonlocal` declaration counts as
+// augmented assignment, `for` / `with` / comprehension target, walrus), an `except ... as`,
+// a nested `def` -- counted per name; a `global` / `nonlocal` declaration counts as
 // many. Over-counting only costs a missed optimization.
 void count_name_bindings(const AstNode& n, std::unordered_map<std::string, int>& out) {
-    const std::string& k = n.kind();
-    if (k == "Name") {
-        const AstNode* ctx = n.child("ctx");
-        if (ctx != nullptr && ctx->kind() != "Load") out[n.string_field("id").value_or("")]++;
-    } else if (k == "ExceptHandler" || k == "MatchAs" || k == "MatchStar" || k == "FunctionDef" ||
-               k == "AsyncFunctionDef" || k == "ClassDef") {
-        if (std::optional<std::string> nm = n.string_field("name")) out[*nm]++;
-    } else if (k == "MatchMapping") {
-        if (std::optional<std::string> nm = n.string_field("rest")) out[*nm]++;
-    } else if (k == "alias") {
-        std::string nm = n.string_field("asname").value_or(n.string_field("name").value_or(""));
-        out[nm.substr(0, nm.find('.'))]++;
-    } else if (k == "Global" || k == "Nonlocal") {
-        for (const natpy::frontend::AstValue& v : n.list("names")) {
-            if (v.is_string()) out[v.as_string()] += 1000;
-        }
-    }
-    for (const auto& [f, v] : n.fields()) {
-        (void)f;
-        if (v.is_node()) {
-            count_name_bindings(v.as_node(), out);
-        } else if (v.is_list()) {
-            for (const natpy::frontend::AstValue& e : v.as_list()) {
-                if (e.is_node()) count_name_bindings(e.as_node(), out);
-            }
-        }
-    }
+    natpy::frontend::visit_name_bindings(n, /*nested=*/true, [&](NameBinding kind, const std::string& name) {
+        if (kind == NameBinding::Parameter) return;
+        out[name] += kind == NameBinding::Global || kind == NameBinding::Nonlocal ? 1000 : 1;
+    });
 }
 
 // Whether any node of `n` binds `name` (the same forms count_name_bindings counts).
@@ -2160,7 +2138,7 @@ struct FrozenRegions {
 
     // The value of the one `n = <value>` statement that binds `n` in the function (nullptr when there is none).
     static const AstNode* single_binding_value(const AstNode& n, const std::string& name) {
-        if (n.kind() == "FunctionDef" || n.kind() == "Lambda" || n.kind() == "ClassDef") return nullptr;
+        if (n.kind() == "FunctionDef" || n.kind() == "Lambda") return nullptr;
         if (n.kind() == "Assign" && n.list("targets").size() == 1 && list_node(n.list("targets")[0]) != nullptr &&
             list_node(n.list("targets")[0])->kind() == "Name" &&
             list_node(n.list("targets")[0])->string_field("id").value_or("") == name) {
@@ -2280,7 +2258,7 @@ struct FrozenRegions {
             const AstNode* v = n.child("value");
             return v == nullptr || frozen_uses(*v, l, binding, stores);
         }
-        if (k == "FunctionDef" || k == "AsyncFunctionDef" || k == "Lambda" || k == "ClassDef") {
+        if (k == "FunctionDef" || k == "Lambda") {
             std::unordered_set<const AstNode*> inner;
             collect_ast_nodes(n, inner);
             for (const AstNode* x : inner) {
@@ -2575,7 +2553,7 @@ struct FrozenRegions {
     // sequence or array named by a local, or any hoistable sequence read through a field chain: the region's
     // RegionHoists.
     void collect_region_hoists(const AstNode& n, TypedNode& r, std::vector<natpy::ir::RegionHoist>& out) {
-        if (n.kind() == "FunctionDef" || n.kind() == "Lambda" || n.kind() == "ClassDef") return;
+        if (n.kind() == "FunctionDef" || n.kind() == "Lambda") return;
         if (n.kind() == "Subscript") {
             const AstNode* base = n.child("value");
             const AstNode* key = n.child("slice");
@@ -3047,8 +3025,6 @@ const ResolvedFunction* exact_callee(const TypedNode& call, const std::map<std::
     if (a.callee.has_value()) {
         if (a.callee->kind != natpy::ir::CalleeRef::Kind::Function || !a.callee->exact) return nullptr;
         key = a.callee->key;
-    } else if (a.callee_qualified_name.has_value()) {
-        key = *a.callee_qualified_name;
     } else {
         return nullptr;
     }
@@ -3164,7 +3140,7 @@ struct FieldCursors {
 
     static bool in_closure(const AstNode& n, const std::string& name, bool inside = false) {
         if (n.kind() == "Name") return inside && n.string_field("id").value_or("") == name;
-        const bool closure = inside || n.kind() == "Lambda" || n.kind() == "FunctionDef" || n.kind() == "ClassDef";
+        const bool closure = inside || n.kind() == "Lambda" || n.kind() == "FunctionDef";
         bool found = false;
         for_each_child(n, [&](const AstNode& c) { found = found || in_closure(c, name, closure); });
         return found;

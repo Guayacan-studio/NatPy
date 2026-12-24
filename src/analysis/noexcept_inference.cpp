@@ -17,6 +17,7 @@ namespace {
 
 using natpy::frontend::AstNode;
 using natpy::frontend::AstValue;
+using natpy::frontend::NameBinding;
 using natpy::frontend::NoexceptSpec;
 using natpy::ir::CalleeRef;
 using natpy::ir::TypedFunctionBody;
@@ -377,9 +378,6 @@ private:
         case CalleeRef::Kind::SynthesizedDataclassCtor:
             e.deps.insert({DepKind::Fields, c.key});
             return;
-        case CalleeRef::Kind::LocalClosure:
-            e.deps.insert({DepKind::Body, c.key});
-            return;
         case CalleeRef::Kind::Function:
             break;
         }
@@ -548,8 +546,6 @@ private:
         if (hashed_container_method_nothrow(n)) return e;
         if (a.callee.has_value()) {
             callee_into(n, e);
-        } else if (a.callee_qualified_name.has_value()) {
-            e.deps.insert({DepKind::Body, *a.callee_qualified_name});
         } else if (auto c = closures_.find(fname); !fname.empty() && c != closures_.end() &&
                                                    !a.callee_narrowed_from.has_value() &&
                                                    !a.call_binding.has_value()) {
@@ -1198,43 +1194,12 @@ private:
         return e;
     }
 
-    // Every binding of a name in a function's own scope, from the source: assignment/`for`/`with`/comprehension
-    // targets, `del`, `except ... as`, imports, nested defs and classes. Names declared global or nonlocal
-    // count twice, which disqualifies them. Nested def/lambda/class bodies are not descended into.
+    // Every binding of a name in a function's own scope, from the source. Names declared global or nonlocal
+    // count twice, which disqualifies them.
     static void count_bindings(const AstNode& n, std::map<std::string, int>& counts) {
-        const std::string& k = n.kind();
-        if (k == "FunctionDef" || k == "AsyncFunctionDef" || k == "ClassDef") {
-            ++counts[n.string_field("name").value_or("")];
-            return;
-        }
-        if (k == "Lambda") return;
-        if (k == "Name") {
-            const AstNode* ctx = n.child("ctx");
-            if (ctx != nullptr && ctx->kind() != "Load") ++counts[n.string_field("id").value_or("")];
-            return;
-        }
-        if (k == "ExceptHandler") {
-            if (std::optional<std::string> name = n.string_field("name")) ++counts[*name];
-        }
-        if (k == "alias") {
-            std::string bound = n.string_field("asname").value_or(n.string_field("name").value_or(""));
-            ++counts[bound.substr(0, bound.find('.'))];
-        }
-        if (k == "Global" || k == "Nonlocal") {
-            for (const AstValue& v : n.list("names")) {
-                if (v.is_string()) counts[v.as_string()] += 2;
-            }
-        }
-        for (const auto& [field, value] : n.fields()) {
-            (void)field;
-            if (value.is_node()) {
-                count_bindings(value.as_node(), counts);
-            } else if (value.is_list()) {
-                for (const AstValue& item : value.as_list()) {
-                    if (item.is_node()) count_bindings(item.as_node(), counts);
-                }
-            }
-        }
+        natpy::frontend::visit_name_bindings(n, /*nested=*/false, [&](NameBinding kind, const std::string& name) {
+            counts[name] += kind == NameBinding::Global || kind == NameBinding::Nonlocal ? 2 : 1;
+        });
     }
 
     // The function's undecorated nested defs and name-bound lambdas, from the typed tree (nested bodies
@@ -1251,21 +1216,9 @@ private:
 
     // Names a nested def declares `nonlocal`: it may rebind them, which count_bindings (own scope) cannot see.
     static void collect_nonlocals(const AstNode& n, std::set<std::string>& names) {
-        if (n.kind() == "Nonlocal") {
-            for (const AstValue& v : n.list("names")) {
-                if (v.is_string()) names.insert(v.as_string());
-            }
-        }
-        for (const auto& [field, value] : n.fields()) {
-            (void)field;
-            if (value.is_node()) {
-                collect_nonlocals(value.as_node(), names);
-            } else if (value.is_list()) {
-                for (const AstValue& item : value.as_list()) {
-                    if (item.is_node()) collect_nonlocals(item.as_node(), names);
-                }
-            }
-        }
+        natpy::frontend::visit_name_bindings(n, /*nested=*/true, [&](NameBinding kind, const std::string& name) {
+            if (kind == NameBinding::Nonlocal) names.insert(name);
+        });
     }
 
     static void collect_closure_bodies(TypedNode& n, std::map<std::string, TypedNode*>& bodies) {

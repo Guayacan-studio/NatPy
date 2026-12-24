@@ -13,6 +13,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -268,5 +269,23 @@ inline FinalAnnotation final_annotation_kind(const AstNode* annotation) {
     }
     return FinalAnnotation::None;
 }
+
+// How a name gets bound in a scope. A function body holds no import, class, `match` or `async` construct
+// (unsupported_syntax.h) and no `with` (desugar_with.h).
+enum class NameBinding {
+    Store,                // an assignment, `for` or walrus target
+    Delete,               // `del x`
+    ComprehensionTarget,  // a comprehension's own target
+    Handler,              // `except E as x`
+    Definition,           // a nested `def`
+    Parameter,            // a nested `def`'s or lambda's parameter
+    Global,               // declared by `global x`
+    Nonlocal,             // declared by `nonlocal x`
+};
+
+// Calls `visit` once per name binding in the subtree of `node`, a statement or an expression. What belongs to a nested
+// function or lambda (its parameters, defaults and body) is left out unless `nested`.
+void visit_name_bindings(const AstNode& node, bool nested,
+                         const std::function<void(NameBinding kind, const std::string& name)>& visit);
 
 }  // namespace natpy::frontend
