@@ -62,6 +62,7 @@ compiled `.py` projects (that is `natpy`'s own driver, see
   overlay and the Node a child process needs. Only called when a leg builds a
   variant of a `wheel_support.EMSCRIPTEN_TARGETS` target or runs `scons web_smoke`.
 - `builder/stdlib_support.py` -- the stdlib bundle build (see below).
+- `builder/coverage_support.py` -- the flags of `coverage=1` and the directory each run's profiles go to.
 - `builder/packaging_support.py` -- staging and archive logic for
   `scons package`, and the stdlib wheel commands (see below).
 - `builder/wheel_support.py` -- the compiler wheel and the release checks, in
@@ -105,6 +106,7 @@ Supported `ARGUMENTS`:
 | `toolchain` | `clang`, `mingw` or `msvc`; wins over the platform default |
 | `backend=clang-cl` | Windows desktop only: the tree's stdlib bundles and the harness use `--windows-toolchain clang-cl` (see "Toolchains"); natpy itself is still built by `toolchain`. The cache key gets `-clangcl`; natpy's objects stay in the tree without it (`compiler_key()`), so after a plain build only natpy's link runs |
 | `target_platform` | `windows-desktop`, `macos-desktop` or `linux-desktop` |
+| `coverage=1` | instruments natpy's own sources with Clang source-based coverage, in a `-coverage` tree (`mode=testing toolchain=clang` only); adds the aliases `coverage` and `coverage_baseline` (`docs/04-compiler-internals/testing.md` section 11) |
 | `universal=1` | macOS arm64+x86_64 fat build, deployment target macOS 13.3 (macOS + clang only) |
 | `version` | explicit package version (see "Packaging") |
 | `wheel=1` | `scons package` also writes the compiler wheel (see "Wheels") |
@@ -112,7 +114,7 @@ Supported `ARGUMENTS`:
 Besides `natpy`, `stdlib`, `package` and the test aliases, `stdlib_wheels` and
 `stdlib_umbrella_wheel` build the stdlib's wheels (see "Wheels").
 
-The mode, toolchain and platform (plus `-universal`/`-tsan` suffixes) are
+The mode, toolchain and platform (plus `-universal`/`-tsan`/`-coverage` suffixes) are
 folded into `BuildRequest.cache_key()`, so each combination gets its own
 `build/scons/<cache_key>/{bin,obj,...}/` tree, e.g.
 `build/scons/local_debug-macos-desktop-clang/`.
@@ -592,10 +594,22 @@ a branch that is up to date with `main`, so what was tested is what `main` becom
 For a commit that reached `main` some other way, start the workflow by hand on `main`.
 
 - **Self-tests and oracle** (Ubuntu): `python builder/wheel_support.py`, `python tools/local_wheels.py --self-test`,
-  `python tools/package_index.py self-test`, and the fixtures under CPython alone (`run_tests.py --oracle-only`). The other jobs wait for it.
+  `python tools/package_index.py self-test`, `python tools/coverage_gate.py self-test`, and the fixtures under CPython alone (`run_tests.py --oracle-only`). The other jobs wait for it.
 - **Test** on Windows x64 (LLVM-mingw), macOS arm64 (Apple Clang) and Linux x64 (Clang 19; reported, not gating):
   `scons mode=testing`, then `scons test mode=testing` (the fixture battery on both backends, the programs once more
   against the shared stdlib, the end-to-end scripts and the C++ unit tests).
+- **Coverage**, in the macOS job alone: it builds and tests with `coverage=1` instead of running the battery twice, so
+  the natpy tested there is the instrumented one (Windows and Linux test the plain one). `tools/coverage_gate.py check`
+  then compares with `tests/coverage/`, writes a table to the job summary, and fails the job when a file has more
+  untested lines or conditions (`docs/04-compiler-internals/testing.md` section 11). The artifact `coverage-baseline`
+  holds the measured `baseline.txt` and `uncovered.txt`, ready to commit, and `report.txt`, every uncovered line and
+  condition:
+
+  ```sh
+  gh run download <run id> -n coverage-baseline -D tests/coverage && rm tests/coverage/report.txt
+  ```
+
+  It needs no secret and no service, so it works the same for a fork.
 - **Cross targets**, after the tests: Windows runs `scons web_smoke` (the browser payload, and a program run under
   Node); macOS compiles the `ios-*-o0` stdlib payloads and runs nothing.
 
