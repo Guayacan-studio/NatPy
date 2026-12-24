@@ -122,7 +122,7 @@ app against it; a consumer asking for a triple the bundle lacks gets a hard erro
 Portable Windows/macOS release archives are built by `scons package
 mode=retail`; see
 [`docs/04-compiler-internals/packaging.md`](docs/04-compiler-internals/packaging.md)
-for the archive layout and how to build one locally. Releases ship as Python wheels on PyPI
+for the archive layout and how to build one locally. Releases ship as Python wheels in NatPy's own package index, <https://pypi.guayacan.studio/simple/>
 (`natpy-compiler` for the compiler, `natpy-stdlib` for the standard library) that `uv` installs into a
 project's virtual environment together with its NatPy libraries; see
 [`docs/04-compiler-internals/wheel-distribution.md`](docs/04-compiler-internals/wheel-distribution.md).

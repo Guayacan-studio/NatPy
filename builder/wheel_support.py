@@ -2036,12 +2036,8 @@ def _selftest_stdlib_project(t: _Checks) -> None:
     static_only_prefixes = ("web",)
     static_only_extras = ("web-wasm32",)
 
-    def payload_of(target: str, flavor: str) -> str:
-        """One payload per target, but for macOS, whose four static flavors exceed PyPI's 100 MB together."""
-        return f"natpy-stdlib-{target}" + ("-lto" if target == "macos-universal" and flavor.endswith("-lto") else "")
-
     published = {
-        f"{prefix}-{flavor}": (target, flavor, payload_of(target, flavor), prefix)
+        f"{prefix}-{flavor}": (target, flavor, f"natpy-stdlib-{target}-{flavor}", prefix)
         for prefix, target in (
             ("windows-gnu", "windows-x86_64-gnu"),
             ("macos", "macos-universal"),
@@ -2064,20 +2060,9 @@ def _selftest_stdlib_project(t: _Checks) -> None:
             f"published stdlib variant {name} (built on the recipe of its platform)",
         )
     t.eq(
-        sorted({variant["dist"] for variant in plan["variants"] if variant["publish"]}),
-        [
-            "natpy-stdlib-ios-arm64",
-            "natpy-stdlib-ios-arm64-shared",
-            "natpy-stdlib-ios-simulator-arm64",
-            "natpy-stdlib-ios-simulator-arm64-shared",
-            "natpy-stdlib-macos-universal",
-            "natpy-stdlib-macos-universal-lto",
-            "natpy-stdlib-macos-universal-shared",
-            "natpy-stdlib-web-wasm32",
-            "natpy-stdlib-windows-x86-64-gnu",
-            "natpy-stdlib-windows-x86-64-gnu-shared",
-        ],
-        "the payload projects (each new one needs a PyPI trusted publisher: builder/BUILDER.md)",
+        sorted(variant["dist"] for variant in plan["variants"] if variant["publish"]),
+        [f"natpy-stdlib-{flavor_extra}" for flavor_extra in plan["flavor_extras"]],
+        "a payload distribution for each published flavor, named after its extra",
     )
     t.eq(
         plan["extras"],

@@ -1,0 +1,40 @@
+name: Package index
+
+# Writes the package index from every published release and deploys it to GitHub Pages. release.yml starts it on main;
+# start it by hand after deleting a release. See builder/BUILDER.md, "CI and releases".
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy the package index
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    permissions:
+      contents: read
+      pages: write
+      id-token: write           # deploy-pages proves the run it comes from
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Write the index
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/package_index.py site --repository "$GITHUB_REPOSITORY" --out site
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

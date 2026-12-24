@@ -168,6 +168,11 @@ body — transitively through bases and reference fields) forces the copy to
 stay. A reference **parameter** in a `CallArg` position is left un-moved for
 Phase 4 to borrow instead (a better lowering); a local there still moves.
 
+One `CallArg` passes the gate whatever the items' destructors do: the list `xs` of `return tuple(xs)`
+(`is_returned_tuple_source`). The tuple keeps every item and leaves the frame with them, so no item dies early, and the
+tuple can take the list's storage ([tuple.md](../02-runtime-library/tuple.md) §6). With `t = tuple(xs)`, `t` may be
+dropped before the frame ends, while CPython's `xs` still holds the items: there the gate stands.
+
 ### Phase 3 — cursor inference
 
 `TypedAnnotations::storage = Storage::Borrow` on a local declaration whose

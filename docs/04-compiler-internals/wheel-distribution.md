@@ -2,8 +2,8 @@
 
 > How compiled NatPy output is distributed as Python wheels. A library's
 > [`.natpylib` bundles](library-bundles.md) ship as `py3-none-any` *payload*
-> wheels plus a metadata-only *umbrella* wheel on PyPI or a compatible registry
-> (Forgejo, for one); `uv` resolves, locks and installs them into the consumer's virtual
+> wheels plus a metadata-only *umbrella* wheel in a package index
+> (a Forgejo registry, for one); `uv` resolves, locks and installs them into the consumer's virtual
 > environment, where `natpy` finds them without a single `--lib`. NatPy itself —
 > the compiler per host platform and the stdlib per target — ships the same way,
 > so a project pins its compiler, stdlib and libraries in one `uv.lock`. A
@@ -572,8 +572,14 @@ name = "myregistry"
 url = "https://forgejo.example.org/api/packages/my-org/pypi/simple"
 publish-url = "https://forgejo.example.org/api/packages/my-org/pypi"
 
-[tool.uv.sources]                        # your own libraries come from your registry; natpy-compiler and natpy-stdlib from PyPI
+[[tool.uv.index]]                        # NatPy's own: the compiler and the stdlib
+name = "natpy"
+url = "https://pypi.guayacan.studio/simple/"
+
+[tool.uv.sources]
 mylib = { index = "myregistry" }
+natpy-compiler = { index = "natpy" }
+natpy-stdlib = { index = "natpy" }
 
 [tool.natpy]
 main = "game.main"
@@ -603,13 +609,13 @@ ci-label = "ps5"
   natpy` and pinned in the lock like any other package.
 - **Which index serves a NatPy distribution.** `[tool.uv.sources]` pins each
   distribution the project names itself — the compiler, `natpy-stdlib` and every
-  library umbrella — to the registry, so a same-named package on PyPI can never
+  library umbrella — to its index, so a same-named package on PyPI can never
   be chosen for it. The payload wheels (`mylib-ps5-o3-lto`,
   `natpy-stdlib-ios-arm64`, ...) are reached only through an umbrella's extra, and
   `uv` applies `sources` to the requirements a project names itself, not to its
-  transitive ones; they are found because the registry is listed before PyPI and
-  `uv`'s default `index-strategy = "first-index"` takes a name the registry
-  serves from the registry alone. Do not mark the index `explicit = true`: an
+  transitive ones; they are found because both indexes are searched before PyPI and
+  `uv`'s default `index-strategy = "first-index"` takes a name an index
+  serves from that index alone. Do not mark the index `explicit = true`: an
   explicit index is searched for pinned packages only, so the payload wheels
   would be looked up on PyPI and the resolution would fail ("not found in the
   package registry"; checked with uv 0.6.12). An explicit index can serve them
@@ -794,16 +800,12 @@ builds its payloads with an Emscripten SDK the build fetches into the agent's ca
 `PATH`. The other
 console targets (PS4, PS5, Windows GDK for PC titles, Android arm64) are templates driven by `${SDK}` variables with `publish = false`, for
 their owners to complete. Its `[tool.natpy.ci]` sets the registry URLs of the
-Jenkins template. The result is the `natpy-stdlib` umbrella plus one payload per target,
-`natpy-stdlib-windows-x86-64-gnu` for instance, that holds `o0`, `o3-lto`, `os` and `os-lto` (`wheel-group = ""`): PyPI
-limits how many projects an account creates in a day, and a project per flavor would be 38 of them. macOS is the
-exception, because its universal archives exceed PyPI's 100 MB together: `natpy-stdlib-macos-universal` holds `o0` and
-`os`, `natpy-stdlib-macos-universal-lto` the two LTO flavors. The unpublished templates have no group, so whoever builds
-one gets a wheel of that flavor.
+Jenkins template. The result is the `natpy-stdlib` umbrella plus one payload per target and flavor,
+`natpy-stdlib-windows-x86-64-gnu-o3-lto` for instance, 36 in all: a consumer downloads only what it links.
 The
 targets also have each flavor's shared twin, `<platform>-<flavor>-shared` with `linkage = "shared"` -- every one but the
 browser and the PlayStation, Switch and Android templates, frameworks on iOS and DLLs on Xbox -- whose payload is
-`natpy-stdlib-<target>-shared`, all four flavors in it, and whose umbrella extra is `<target>-<flavor>-shared`
+`natpy-stdlib-<target>-<flavor>-shared` and whose umbrella extra is `<target>-<flavor>-shared`
 ([shared-libraries.md](shared-libraries.md)); the leg of each target builds them with the static ones.
 
 **The compiler** is a platform wheel (§4.3): `natpy_compiler-V-py3-none-win_amd64.whl` and
@@ -822,7 +824,23 @@ any project; a project that installs `natpy-stdlib` payloads gets those first
 The stdlib umbrella therefore provides a target extra per target and a flavor
 extra per variant (`natpy-stdlib[ios-arm64-os]`), and the compiler wheel
 provides the same set, so `natpy-compiler[ios-arm64-os]` installs the compiler and only
-the stdlib payload of that target that holds `os`.
+that stdlib payload.
+
+**The package index.** NatPy's wheels are served by an index of its own, <https://pypi.guayacan.studio/simple/>: static pages on
+GitHub Pages, written by `tools/package_index.py` from the GitHub releases, where the wheels are. PyPI fits them badly: it
+limits how many projects an account creates in a day, and there are 38, and the size of a file, and an extra can only
+select other *projects*, never a file of its own (§2.2). A project lists the index once:
+
+```toml
+[[tool.uv.index]]
+name = "natpy"
+url = "https://pypi.guayacan.studio/simple/"
+```
+
+Each link carries the wheel's SHA-256, which `uv.lock` records, and the digest of its metadata file (`<wheel>.metadata`,
+PEP 658), so resolving downloads no wheel. NatPy's wheels depend only on each other, so `pip` can use the index alone:
+`pip install --index-url https://pypi.guayacan.studio/simple/ natpy-compiler`. Not `--extra-index-url`, which lets a
+package of the same name on PyPI win.
 
 Packaging a release is described in [packaging.md](packaging.md) and the SCons
 side in [`builder/BUILDER.md`](../../builder/BUILDER.md).
@@ -875,12 +893,13 @@ publish steps only.
 fixed jobs instead of a plan: Windows (LLVM-mingw) builds the zip, the compiler wheel, the umbrella and the
 `windows-x86_64-gnu` and `web-wasm32` payloads; macOS the universal compiler wheel and the macOS and iOS payloads.
 Everything passes `python builder/wheel_support.py check-release <tag>` and an installation on clean machines before the
-payloads, the `natpy-stdlib` umbrella and, last, the compiler wheels are published on PyPI. Details are in
+payloads, the `natpy-stdlib` umbrella and the compiler wheels are published, together, as a GitHub release; the package
+index (§9) is then written again from every release. Details are in
 [packaging.md §5](packaging.md#5-wheels) and [`builder/BUILDER.md`](../../builder/BUILDER.md).
 
 ## 11. Operational notes
 
-- **Registry.** NatPy's own wheels are on PyPI. A project's libraries go to a registry of its own; a Forgejo PyPI registry takes uploads at `…/pypi` and serves
+- **Registry.** NatPy's own wheels are in its package index (§9). A project's libraries go to a registry of its own; a Forgejo PyPI registry takes uploads at `…/pypi` and serves
   the simple index at `…/pypi/simple`. Forgejo documents `twine`; `uv publish
   --check-url` is the specified command and `uvx twine upload` the fallback
   when the registry does not honor it. The registry's size limit must admit the

@@ -459,6 +459,10 @@ public:
         ref_count_.fetch_add(1, std::memory_order_relaxed);
     }
 
+    // Whether the caller's handle is the only reference: nothing else can reach the object, now or later. Acquire: what
+    // other threads did before they dropped theirs is seen.
+    bool natpy_unshared() const noexcept { return ref_count_.load(std::memory_order_acquire) == 1; }
+
     // `n` new references in one update (a list repeated `n` times).
     void retain_n(uint32_t n) const noexcept {
 #if defined(NATPY_RT_REFCOUNT_STATS)
@@ -568,6 +572,12 @@ inline void obj_release(const object* o) noexcept { o->release(); }
 inline void obj_retain_n(const object* o, uint32_t n) noexcept { o->retain_n(n); }
 inline void obj_release_n(const object* o, uint32_t n) noexcept { o->release_n(n); }
 }  // namespace refcount_detail
+
+// Whether `h` is the only handle of its object, whose contents may then be taken instead of copied.
+template <typename T>
+bool natpy_sole_handle(const Ref<T>& h) noexcept {
+    return h->natpy_unshared();
+}
 
 // `D` is the object's complete class, so a non-virtual destructor is the right one (object.h has none virtual).
 template <class D>

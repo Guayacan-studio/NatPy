@@ -1873,6 +1873,17 @@ class list[T](_MutableSequence[T]):
 
     public: void natpy_reserve(size_t n) { _storage.reserve(n); }
 
+    // The items of `items` into the empty `out`: taken when `items` is the list's only handle, else copied. A list that
+    // uses less than half of its room is copied too, since what takes the items never grows into the rest.
+    public: static void natpy_items_into(NatPy::rt::ListStorage<T>& out, const NatPy::rt::Ref<list<T>>& items) {
+        NatPy::rt::ListStorage<T>& from = items->_storage;
+        if (NatPy::rt::natpy_sole_handle(items) && from.capacity() / 2 <= from.size()) {
+            out = std::move(from);
+        } else {
+            out = from;
+        }
+    }
+
     public: T getitem(int64_t index) const {
         size_t safe_idx = NatPy::rt::natpy_normalize_and_check_index(index, _storage.size(), "list index out of range");
         return _storage[safe_idx];
@@ -2410,6 +2421,13 @@ class _VarTuple[T](_Sequence[T]):
     public: static NatPy::rt::Ref<_VarTuple<T>> natpy_from_vector(std::vector<T> items) {
         auto out = NatPy::rt::natpy_make_ref<_VarTuple<T>>();
         for (T& item : items) out->_storage.push_back(std::move(item));
+        return out;
+    }
+
+    // `tuple(xs)` of a `list[T]`; `items` is by value so that a list the caller gives up is known to be (tuple.md §6).
+    public: static NatPy::rt::Ref<_VarTuple<T>> natpy_from_list(NatPy::rt::Ref<list<T>> items) {
+        auto out = NatPy::rt::natpy_make_ref<_VarTuple<T>>();
+        list<T>::natpy_items_into(out->_storage, items);
         return out;
     }
 

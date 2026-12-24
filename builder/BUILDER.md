@@ -484,7 +484,7 @@ from the `NATPY_VERSION` stamped into the binary (see "Wheels").
 
 ### Wheels
 
-A tagged release ships as Python wheels on PyPI
+A tagged release ships as Python wheels in NatPy's package index
 (`docs/04-compiler-internals/packaging.md` section 5; layouts in
 `docs/04-compiler-internals/wheel-distribution.md`). Three SCons commands
 produce them, all under `dist/`:
@@ -592,7 +592,7 @@ a branch that is up to date with `main`, so what was tested is what `main` becom
 For a commit that reached `main` some other way, start the workflow by hand on `main`.
 
 - **Self-tests and oracle** (Ubuntu): `python builder/wheel_support.py`, `python tools/local_wheels.py --self-test`,
-  and the fixtures under CPython alone (`run_tests.py --oracle-only`). The other jobs wait for it.
+  `python tools/package_index.py self-test`, and the fixtures under CPython alone (`run_tests.py --oracle-only`). The other jobs wait for it.
 - **Test** on Windows x64 (LLVM-mingw), macOS arm64 (Apple Clang) and Linux x64 (Clang 19; reported, not gating):
   `scons mode=testing`, then `scons test mode=testing` (the fixture battery on both backends, the programs once more
   against the shared stdlib, the end-to-end scripts and the C++ unit tests).
@@ -620,36 +620,36 @@ kept between runs.
    its file name and METADATA, is the tag's PEP 440 version; each compiler wheel requires `natpy-stdlib==V` and
    provides exactly the umbrella's extras; every payload the umbrella requires was built; the umbrella carries the
    recipe file of this release and lists exactly the published recipes; and nothing is for a console. The job then
-   checks PyPI's 100 MB file limit, signs a build provenance attestation for the files and hands the digest of
-   `SHA256SUMS` to the publishing jobs, which refuse files that do not match it.
-4. **Install and run**: `tools/check_installed_wheels.py` installs the wheels offline with uv on clean Windows x64
-   and macOS x86_64 machines, and builds and runs a program with every flavor, static and shared. The arm64 half of the
-   universal macOS wheels is not run there: hosted arm64 machines are scarce, and each job waits for one of its own.
-5. **Publish** from the environment `pypi`, once the installs pass: the payloads, then `natpy-stdlib`, then
-   `natpy-compiler`, because each requires the one before. `uv publish --check-url` uploads them: a re-run skips the
-   files PyPI already holds and fails if one of them has other contents.
-6. **GitHub release** with the compiler wheels, the Windows zip and `SHA256SUMS`. The macOS `.dmg` is left out: it is
-   neither signed nor notarized there, and Gatekeeper would refuse it. Releases are immutable: a published one keeps
-   its files and its tag.
+   writes `<wheel>.metadata` beside each wheel (`tools/package_index.py metadata`), signs a build provenance attestation
+   for the files and hands the digest of `SHA256SUMS` to the publishing job, which refuses files that do not match it.
+4. **Install and run**: `tools/check_installed_wheels.py` installs the wheels with uv from a local copy of the
+   package index on clean Windows x64 and macOS x86_64 machines, and builds and runs a program with every flavor, static
+   and shared. The arm64 half of the universal macOS wheels is not run there: hosted arm64 machines are scarce, and each
+   job waits for one of its own.
+5. **Publish the release** from the environment `release`, once the installs pass: a GitHub release with every wheel and
+   its metadata file, the Windows zip and `SHA256SUMS`. The macOS `.dmg` is left out: it is neither signed nor notarized
+   there, and Gatekeeper would refuse it. Releases are immutable: a published one keeps its files and its tag.
+6. **Update the package index**: starts `index.yml` on `main`.
 
 Starting the workflow by hand with a version rehearses steps 1 to 4 and publishes nothing; it does not ask for
 the `ci.yml` run, so any branch can be rehearsed.
 
-### Setting up PyPI
+### `index.yml`: the package index
 
-The wheels are 12 PyPI projects: `natpy-compiler`, `natpy-stdlib` and ten payloads, `natpy-stdlib-<target>` and
-`natpy-stdlib-<target>-shared` (the browser has no shared one) plus `natpy-stdlib-macos-universal-lto`.
+`tools/package_index.py site` writes a static simple index from every published release (`simple/<project>/index.html`,
+each link a release asset with its SHA-256 and the digest of its metadata file) and the job deploys it to GitHub Pages.
+It holds no state, so running it again is always safe; start it by hand after deleting a release. The URL of the index,
+<https://pypi.guayacan.studio/simple/>, and those of the wheels are recorded in every consumer's `uv.lock`: neither may
+change.
 
-1. In the repository's settings, create the environment `pypi` with a required reviewer, limited to tags `v*`. Each of the three publishing jobs
-   asks for the approval.
-2. For the first release, store an account-wide PyPI token there as the secret `PYPI_API_TOKEN`. A pending trusted
-   publisher cannot replace it: PyPI accepts one pending publisher per repository, workflow and environment, and there
-   are 12 projects to create. PyPI also limits new projects to 4 in any 24 hours for a personal account and 10 a day
-   for an organization, so the payload job stops with a rate-limit error; run the failed job again a day later and it
-   goes on where it stopped.
-3. Afterwards, add a trusted publisher (`release.yml`, environment `pypi`) to each project and delete the token: with no
-   token `uv publish` authenticates by OIDC. The provenance attestations are GitHub's (`gh attestation verify`); uv
-   creates none for PyPI.
+### Setting up the release
+
+1. Create the environment `release` with a required reviewer, limited to tags `v*`. The publishing job asks for the
+   approval. Create it before the first tag: GitHub creates a missing environment by itself, with no protection.
+2. Turn GitHub Pages on with "GitHub Actions" as its source. Its environment, `github-pages`, then deploys from `main`
+   alone.
+3. Point the DNS name `pypi` of the domain at `guayacan-studio.github.io` with a `CNAME` record, set
+   `pypi.guayacan.studio` as the custom domain of Pages and enforce HTTPS.
 
 The generic pipeline for other NatPy projects (`docs/04-compiler-internals/wheel-distribution.md` section 10,
 maintained outside this repository) reads the build matrix from `natpy --list-variants` and publishes the same way:

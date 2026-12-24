@@ -11626,6 +11626,29 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return "NatPy::rt::natpy_make_ref<" + qname + ">(" + args + ")";
     }
 
+    // `tuple(xs)` of a `list` with the tuple's own element type: the list's storage, taken when nothing else holds the
+    // list and copied whole otherwise (tuple.md §6). Any other argument goes through `__init__`.
+    std::optional<std::string> tuple_from_list(const TypedNode& call) {
+        if (call.children.size() != 1 || call.ast == nullptr || call.ast->list("args").size() != 1 ||
+            call.type->id.args.size() != 1) {
+            return std::nullopt;
+        }
+        const TypedNode& arg = call.children[0];
+        if (!arg.type.has_value() || arg.type->nullable || arg.type->is_generator || arg.type->id.module != "builtins" ||
+            arg.type->id.name != "list" || arg.type->id.args != call.type->id.args ||
+            call.ast->list("args")[0].as_node().kind() == "Starred") {
+            return std::nullopt;
+        }
+        // The upcast to `__init__`'s nullable parameter is that slot's to spell, and there is none here.
+        for (const Conversion& step : arg.annotations.conversions.steps()) {
+            if (step.kind != ConversionKind::NullableUpcast) return std::nullopt;
+        }
+        std::string items = emit_expr(arg);
+        // A comprehension's value is a local that only this expression reads.
+        if (arg.kind == TypedNodeKind::ListComp && items.starts_with("__result")) items = "std::move(" + items + ")";
+        return bare_reference_inner_type(*call.type, own_.dotted_name, &ctx_) + "::natpy_from_list(" + items + ")";
+    }
+
     // `params`, when supplied, is the callee's resolved parameter list --
     // used only to fix up a bare `None` literal argument bound to a nullable
     // *value*-type parameter (`x: int | None = ...`), which must render as
@@ -14896,6 +14919,7 @@ private:
             if (bname == "tuple" && node.type.has_value() && node.type->id.module == "builtins" &&
                 node.type->id.name == "_VarTuple") {
                 TypeId vt{"builtins", "_VarTuple", {}};
+                if (std::optional<std::string> taken = tuple_from_list(node)) return *taken;
                 if (const ClassInterface* ci = find_class_interface(vt, ctx_)) {
                     return emit_constructor_call(*ci, node, by_ast, vt);
                 }

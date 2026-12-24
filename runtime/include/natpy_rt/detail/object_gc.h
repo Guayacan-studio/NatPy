@@ -190,6 +190,12 @@ Ref<T> natpy_make_init(Args&&... args) {
     return r;
 }
 
+// The --no-gc companion counts handles (detail/object_refcount.h); a traced heap cannot tell, so contents are copied.
+template <typename T>
+bool natpy_sole_handle(const Ref<T>&) noexcept {
+    return false;
+}
+
 // Adopts a raw `T*` that is already a live, GC-tracked object (i.e. `self`
 // inside an ordinary method body) into a brand-new Ref<T> aliasing the same
 // object. Emitted by codegen wherever a bare `self`/`cls` name is used as a

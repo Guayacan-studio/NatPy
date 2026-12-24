@@ -151,6 +151,25 @@ bool is_borrowable_ref_type(const natpy::sema::ResolvedType& t) {
     return true;
 }
 
+// Whether `e` reads the `xs` of `return tuple(xs)`: the tuple keeps every item `xs` holds and leaves the frame with
+// them, so giving `xs` up early destroys no item, whatever its destructor does.
+bool is_returned_tuple_source(const Event& e, const std::unordered_map<const AstNode*, TypedNode*>& types) {
+    if (e.role != ReadRole::CallArg || e.statement == nullptr || e.statement->kind() != "Return") return false;
+    const AstNode* call = e.statement->child("value");
+    if (call == nullptr || call->kind() != "Call" || call->list("args").size() != 1 ||
+        !call->list("args")[0].is_node() || &call->list("args")[0].as_node() != e.site) {
+        return false;
+    }
+    const AstNode* func = call->child("func");
+    const auto it = types.find(call);
+    if (func == nullptr || func->string_field("id").value_or("") != "tuple" || it == types.end() || it->second == nullptr) {
+        return false;
+    }
+    const TypedNode& node = *it->second;
+    return !node.annotations.callee_name_rebound && node.type.has_value() && node.type->id.module == "builtins" &&
+           node.type->id.name == "_VarTuple";
+}
+
 // Phase 2: mark the true-last-use reads that may be lowered to `std::move`.
 // Records every var name that got a move (Phase 3 needs it) and returns the
 // count marked (for the debug dump).
@@ -208,7 +227,9 @@ int insert_moves(const FunctionCfg& cfg, const SsaResult& ssa, const LivenessRes
             if (e.role == ReadRole::AssignRHS || e.role == ReadRole::ReturnValue) {
                 sound = true;
             } else {
-                sound = !has_observable_dtor(pointee.id, interfaces);
+                sound = !has_observable_dtor(pointee.id, interfaces) ||
+                        (pointee.id.module == "builtins" && pointee.id.name == "list" &&
+                         is_returned_tuple_source(e, types));
             }
             if (!sound) {
                 continue;

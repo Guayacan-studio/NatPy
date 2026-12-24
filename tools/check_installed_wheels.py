@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Checks the wheels of a release the way a user meets them: installs `natpy-compiler` with one stdlib target into a
-fresh virtual environment, offline, from a directory of wheels, and builds and runs a program with every flavor.
+fresh virtual environment, from a local copy of the package index, and builds and runs a program with every flavor.
 
     python tools/check_installed_wheels.py --wheels release --version v1.26.0rc1 --extra macos-universal
 
@@ -10,11 +10,17 @@ working directory is a temporary one, and natpy finds its headers and stdlib in 
 from __future__ import annotations
 
 import argparse
+import functools
+import http.server
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
+
+import package_index
 
 PROGRAM = '''\
 import zlib
@@ -38,6 +44,25 @@ def run(command: list[str], cwd: Path, env: dict[str, str]) -> str:
     return result.stdout
 
 
+class _Quiet(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+
+def serve_index(wheels: Path, site: Path) -> str:
+    """Serves the index of the wheels below `wheels` from `site` until the process ends; returns its URL."""
+    files = site / "files"
+    files.mkdir(parents=True)
+    for wheel in wheels.rglob("*.whl"):
+        shutil.copyfile(wheel, files / wheel.name)
+    package_index.write_metadata(files)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(_Quiet, directory=str(site)))
+    base = f"http://127.0.0.1:{server.server_port}"
+    package_index.write_index(package_index.local_wheels(files, f"{base}/files/"), site / "simple")
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return f"{base}/simple/"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--wheels", required=True, type=Path, help="a directory that holds the wheels, at any depth")
@@ -46,14 +71,14 @@ def main() -> int:
     args = parser.parse_args()
 
     env = {name: value for name, value in os.environ.items() if not name.startswith("NATPY_") and name != "VIRTUAL_ENV"}
-    directories = sorted({wheel.resolve().parent for wheel in args.wheels.rglob("*.whl")})
-    find_links = [option for directory in directories for option in ("--find-links", str(directory))]
     with tempfile.TemporaryDirectory(prefix="natpy-wheels-") as scratch:
         work = Path(scratch).resolve()
         venv = work / "venv"
         run(["uv", "venv", "--python", sys.executable, str(venv)], work, env)
         requirement = f"natpy-compiler[{args.extra}]=={args.version.removeprefix('v')}"
-        run(["uv", "pip", "install", "--python", str(venv), "--no-index", *find_links, requirement], work, env)
+        index = serve_index(args.wheels.resolve(), work / "site")
+        run(["uv", "pip", "install", "--python", str(venv), "--no-cache", "--index-url", index, requirement], work, env)
+        shutil.rmtree(work / "site")
 
         windows = os.name == "nt"
         natpy = venv / ("Scripts/natpy.exe" if windows else "bin/natpy")

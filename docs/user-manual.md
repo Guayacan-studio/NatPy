@@ -163,11 +163,17 @@ natpy = ["natpy-compiler==1.25.0"]           # the compiler (Windows and macOS w
 [tool.uv]
 package = false
 
+[[tool.uv.index]]                            # the compiler and the stdlib
+name = "natpy"
+url = "https://pypi.guayacan.studio/simple/"
+
 [[tool.uv.index]]                            # only for libraries of your own registry
 name = "myregistry"
 url = "https://forgejo.example.org/api/packages/my-org/pypi/simple"
 
-[tool.uv.sources]                            # natpy-compiler and natpy-stdlib come from PyPI
+[tool.uv.sources]
+natpy-compiler = { index = "natpy" }
+natpy-stdlib = { index = "natpy" }
 mylib = { index = "myregistry" }
 ```
 
@@ -181,7 +187,7 @@ only, add the flavor to the extra: `mylib[ps5-os]` downloads just the `os`
 payload of `mylib`, of the libraries it depends on and of the stdlib (they must
 all publish `os` for `ps5`, or `natpy` stops with a message that names the
 flavors they do publish). A library can pack several flavors of a target in one
-payload, as the stdlib does; the others in it then come along. A project that declares `ps5-os` among its extras
+payload; the others in it then come along. A project that declares `ps5-os` among its extras
 gets `--extra ps5-os` from `--list-variants` for a variant built at `os`.
 
 `natpy --check-lock` checks the lock without building anything: the compiler,

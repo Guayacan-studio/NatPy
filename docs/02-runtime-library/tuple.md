@@ -257,10 +257,19 @@ class too, so it is an `Iterable[J]` at runtime (value-vs-reference.md §6).
 |---|---|
 | `x: tuple[int, ...]` | `Ref<NatPy::builtins::_VarTuple<int64_t>>` (the resolver maps the `...` form; codegen's annotation renderer too) |
 | `tuple()`, `tuple(iterable)` | `_VarTuple<T>` construction, `T` from the iterable |
+| `tuple(xs)`, `xs: list[T]` | `_VarTuple<T>::natpy_from_list(xs)`: the list's storage, taken or copied whole (below) |
 | `t[i]` / `t[a:b:c]` | `getitem(i)` (`IndexError: tuple index out of range`) / a new `_VarTuple` |
 | `len`, `in`, iteration, `count`, `index`, `+`, `*`, `<`…`>=`, `hash` | ordinary dunders on the class |
 | `t[i] = x` | compile-time error: `'tuple' object does not support item assignment` |
 | `a, b = t` | runtime-length-checked unpack (`ValueError: not enough / too many values to unpack (expected N, got M)`) |
+
+**`tuple(xs)` of a list takes the list's storage** when `xs` is the list's only handle: the two classes hold the same
+`ListStorage<T>`, so `return tuple(result)` moves its three words instead of copying the items. `natpy_from_list` takes
+the handle by value; a temporary, a comprehension's value and a local at its last use
+([refcount-elision.md](../04-compiler-internals/refcount-elision.md), Phase 2) arrive as the only one, and the count
+tells (`natpy_sole_handle`). Any other list -- an alias, a field, an iterator or a caller's frame still holds it -- is
+copied in one allocation, and so is every list under SGCL, which cannot tell, and one that uses less than half of the
+room it grew, so that the tuple does not keep the rest. An argument of another class or element type goes through `__init__`.
 
 **A fixed tuple converts wherever a `tuple[T, ...]` — or any class a
 `tuple[T, ...]` is, `Sequence[T]`/`Collection[T]`/`Iterable[T]`/

@@ -200,14 +200,15 @@ time and, for a dynamically-linked backend, at their program's run time too.
 A tag `v*` starts `.github/workflows/release.yml` ([`builder/BUILDER.md`](../../builder/BUILDER.md), "CI and
 releases"), which packages with `scons package wheel=1 mode=retail version=<tag>` on Windows and the same with
 `universal=1` on macOS, after checking that `ci.yml` passed on `main` for the tagged commit. The Windows zip is attached to the
-GitHub release. The `.dmg` is not: the hosted runner has no signing identity (§2), and Gatekeeper refuses an unsigned
+GitHub release, beside the wheels. The `.dmg` is not: the hosted runner has no signing identity (§2), and Gatekeeper refuses an unsigned
 one; macOS users install the compiler wheel. A maintainer with a Developer ID builds the signed, notarized and stapled
 `.dmg` by setting the variables of §2.
 
 ## 5. Wheels
 
-A tagged release ships as Python wheels on PyPI: `natpy-compiler`, `natpy-stdlib` and one
-`natpy-stdlib-<target>[-shared]` payload per published target and linkage (macOS also `-lto`), with every flavor in it.
+A tagged release ships as Python wheels in NatPy's package index
+([wheel-distribution.md §9](wheel-distribution.md#9-natpy-itself-as-wheels)): `natpy-compiler`, `natpy-stdlib` and
+one `natpy-stdlib-<target>-<flavor>` payload per published target and flavor.
 A project that depends on NatPy then pins
 the compiler and the stdlib in `uv.lock` together with its libraries; the
 layouts and the reasons for them are in
@@ -253,12 +254,11 @@ METADATA) is the tag's PEP 440 version and public, each compiler wheel requires 
 the umbrella's extras (target and flavor extras), the umbrella carries the recipe file of this release and lists in its
 marker exactly the recipes the stdlib project publishes, every payload the umbrella requires was built, and no payload,
 extra or recipe is a console's. The wheels are then installed and used on clean machines, and only after that
-are they published on PyPI: payloads, umbrella, compiler, in that order, because each requires the
-one before. A template variant (Linux, the consoles, MSVC) is `publish = false`; one that no job builds with
+are they published, all at once: attached to the GitHub release, which the package index is then written from. A template variant (Linux, the consoles, MSVC) is `publish = false`; one that no job builds with
 `publish = true` makes the gate fail rather than ship an umbrella with a missing payload (an open question of
 [wheel-distribution.md](wheel-distribution.md#open-design-questions)).
 
-Setting PyPI up, and why the first release needs a token, is in [`builder/BUILDER.md`](../../builder/BUILDER.md).
+Setting the release and the index up is in [`builder/BUILDER.md`](../../builder/BUILDER.md).
 
 **Trying it locally:**
 
