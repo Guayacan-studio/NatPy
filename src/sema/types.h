@@ -69,7 +69,6 @@ struct TypeId {
         return module == other.module && name == other.name && args == other.args && nullable == other.nullable;
     }
     bool operator!=(const TypeId& other) const { return !(*this == other); }
-    bool operator<(const TypeId& other) const;  // defined in types.cpp; canonical-string order
 };
 
 // Whether `id` is a type parameter or has one among its arguments, at any depth.

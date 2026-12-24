@@ -111,9 +111,8 @@ resolved method/field list (`resolve_interface` calls it immediately after
 the classes-resolution loop -- `resolve_type_params` itself runs too early,
 mid-class-resolution, to see the owning class's own body yet). The actual
 walk (every rule below) lives in the shared `src/sema/variance.h`/`.cpp`
-module (`walk_type`), not in `interface.cpp` itself -- `checker.cpp`'s own
-`validate_variance_soundness` (§5), its `maybe_mark_variance_conversion`
-(§4), and S4's own `resolve_override_covariant_returns` (§8) all reuse the
+module (`walk_type`), not in `interface.cpp` itself -- `checker.cpp`'s
+`maybe_mark_variance_conversion` (§4), and S4's own `resolve_override_covariant_returns` (§8) all reuse the
 identical walk and the identical `plan_conversion` recursive planner, so a
 change to one of these rules automatically applies everywhere it matters.
 
@@ -191,9 +190,8 @@ this is what makes `_Sequence` infer covariant.
 More generally, **only a member that is a real C++ virtual-dispatch target
 contributes any evidence at all** -- `src/sema/variance.h`'s
 `is_virtual_for_variance` is the single shared predicate `interface.cpp`'s
-`infer_one_type_param`, `checker.cpp`'s `validate_variance_soundness` (§5),
-`variance.cpp`'s own `view_ineligibility_reason` and `emit_header.cpp`'s
-`view_forwardable_method` (§6.2) all consult, so the four passes can never
+`infer_one_type_param`, `variance.cpp`'s own `view_ineligibility_reason` and `emit_header.cpp`'s
+`view_forwardable_method` (§6.2) all consult, so they can never
 drift out of sync on this question. It excludes:
 
 - **A `@final` method** (`typing.final`, `ResolvedFunction::is_final`) --
@@ -343,8 +341,7 @@ The soundness question itself -- "is `from` assignable to `to`" -- is
 answered by `src/sema/variance.h`'s `plan_conversion`, the single, shared,
 recursive assignability/coercion planner every pass in this document uses
 (inference's own `walk_type` reuses its helpers, `resolve_override_
-covariant_returns` (§8) calls it directly, `validate_variance_soundness`
-(§5) is built on the same `walk_type`). `plan_conversion` returns an
+covariant_returns` (§8) calls it directly, and so does the checker). `plan_conversion` returns an
 `optional<ConversionPlan>`: `nullopt` when no sound conversion exists, or a
 plan whose `needs_runtime_work` flag says whether any C++-level conversion
 has to be emitted at all (false only for an exact identity or a plain
@@ -474,35 +471,10 @@ from ...".
 
 ## 5. Compile-time soundness validation
 
-`checker.cpp`'s `validate_variance_soundness` (`checker.cpp:4302`)
-re-derives, independently of the inference pass, that a class's *declared*
-(i.e. already-inferred) non-invariant variance is actually safe for every
-real member signature. It is genuinely **position-aware**, via
-`src/sema/variance.h`'s shared `walk_type` (the identical nested-position
-multiplication the inference pass itself uses, not a blind "does this name
-appear anywhere in the annotation" textual sweep): a member's own occurrence
-of the type parameter is checked against its *resolved* position after
-threading through any nesting (a referenced generic's own per-slot variance,
-`Callable`'s own parameter-list flip, ...), not the position its enclosing
-member merely looks like from the outside. This is what makes it a genuine
-cross-check rather than a tautology: a member whose own textual position
-looks like an input (say, a method parameter) but whose type parameter
-occurrence resolves to a covariant position after nesting
-(`each(f: Callable[[T], None])`, `T` declared covariant) is correctly left
-alone, while one that looks fine on the surface but resolves to the wrong
-sign is caught. Because variance is inferred from this same walk, this never
-fires in ordinary operation on stdlib/generated code (inference already
-forces invariant the moment its own walk sees a disqualifying position) --
-it exists as a regression safety net, the same role a "does the inferred
-answer actually hold" cross-check plays in mypy's own variance-inference
-implementation, in case a future change to the inference pass or the codegen
-it feeds ever falls out of sync with this validator.
-
-`__init__`/`__new__` parameters are exempt from both the inference pass
-(§3) and this validation, matching real mypy's own carve-out: a
-constructor's parameters run before any covariant/contravariant "view" of
-the not-yet-constructed instance could exist, so they can never be reached
-through one.
+A class never *declares* a variance, so there is nothing to validate separately: the inference pass (§3) walks every
+real member signature with `src/sema/variance.h`'s `walk_type`, which resolves each occurrence of the type parameter
+through its nesting (a referenced generic's own per-slot variance, `Callable`'s parameter-list flip, ...), and the
+first occurrence at a disqualifying position makes the parameter invariant.
 
 ## 6. The view adapter (codegen)
 
@@ -527,8 +499,7 @@ only when all of the following hold:
   class has nothing to vary).
 - No class in the chain declares an instance field -- an ordinary field is
   both readable and assignable through the class's own static type (exactly
-  why `validate_variance_soundness` rejects it from inference in the first
-  place), which a thin view forwarding to a differently-instantiated
+  why it makes the parameter invariant), which a thin view forwarding to a differently-instantiated
   `__inner` could never honor soundly.
 - No class in the chain carries an opaque `@__cpp_include__` base -- a view
   has no hand-written C++ counterpart to be a subclass of.

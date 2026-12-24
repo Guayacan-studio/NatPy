@@ -3958,48 +3958,6 @@ private:
         return own_ci->bases[super_base_index(*own_ci, attr, lookup)].id;
     }
 
-    // The `__init__` of the enclosing class's direct base, if resolvable.
-    const ResolvedFunction* enclosing_direct_base_init() {
-        const ClassInterface* base_ci = enclosing_super_base_class("__init__");
-        if (base_ci == nullptr) return nullptr;
-        return find_method_in_class_or_bases(*base_ci, "__init__");
-    }
-
-    // Apply retarget_container_literal to each `super().__init__(...)`
-    // argument, against the base constructor's own parameter types. This
-    // call never reaches type_and_bind_args (`super()` resolves to no
-    // ClassInterface, so type_of_call types its arguments context-free), but
-    // the literal still has a real, statically-known target type -- this is
-    // what makes `super().__init__(children=[Block(...)])` work without a
-    // per-element `cast(UIElement, ...)`, the same as an ordinary call.
-    // Positional arguments bind by position, keywords by name; anything the
-    // base doesn't declare is simply skipped (no diagnostics here -- the
-    // real binding/diagnostics for a super-init call live in codegen's own
-    // base-initializer lowering).
-    void retarget_super_init_literal_args(TypedNode& node, const std::vector<const AstNode*>& pos_ast,
-                                          const std::vector<CallKeywordArg>& kw_args) {
-        const ResolvedFunction* base_init = enclosing_direct_base_init();
-        if (base_init == nullptr) return;
-        std::map<const AstNode*, TypedNode*> by_ast;
-        for (TypedNode& child : node.children) by_ast[child.ast] = &child;
-        for (size_t i = 0; i < pos_ast.size() && i < base_init->params.size(); ++i) {
-            auto it = by_ast.find(pos_ast[i]);
-            if (it != by_ast.end()) {
-                retarget_value_to_target(*it->second, base_init->params[i].type);
-            }
-        }
-        for (const CallKeywordArg& k : kw_args) {
-            if (!k.name.has_value() || k.value == nullptr) continue;
-            auto it = by_ast.find(k.value);
-            if (it == by_ast.end()) continue;
-            for (const ResolvedParam& p : base_init->params) {
-                if (p.name != *k.name) continue;
-                retarget_value_to_target(*it->second, p.type);
-                break;
-            }
-        }
-    }
-
     // Dict-literal counterpart of infer_sequence_literal_arg: `dict[K, V]`
     // from the first key's and first value's types. `node.children` is
     // [k0..kn-1, v0..vn-1] (type_expr's Dict case types all keys first),
@@ -6810,7 +6768,6 @@ private:
         if (owns_active_type_params) {
             resolver_.set_active_type_params(type_param_names(ci->type_params));
             add_type_param_info(ci->type_params);
-            validate_variance_soundness(*ci);
         }
 
         if (ci != nullptr) {
@@ -8443,126 +8400,6 @@ private:
             }
         }
         return out;
-    }
-
-    // True iff `m` declares its own bracketed type parameter named
-    // `param_name`, shadowing the enclosing class's -- mirrors
-    // interface.cpp's own method_shadows (audit #5): an occurrence of that
-    // name inside `m`'s own signature refers to `m`'s type parameter, never
-    // `ci`'s, so this validator must not walk `m` at all when checking
-    // `ci`'s own `param_name`.
-    static bool method_shadows_type_param(const ResolvedFunction& m, const std::string& param_name) {
-        for (const ResolvedTypeParam& tp : m.type_params) {
-            if (tp.name == param_name) return true;
-        }
-        return false;
-    }
-
-    // Declaration-site variance soundness (generic-variance.md, mirroring
-    // mypy's own variance-safety checker): re-derives, independently of the
-    // inference pass, that `ci`'s already-inferred, non-invariant variance
-    // actually holds for every real member signature. Position-aware
-    // (audit #8) via variance.h's own walk_type -- the same nested-position
-    // multiplication interface.cpp's inference pass itself uses, not a
-    // blind "does this name appear anywhere in the annotation" textual
-    // sweep: an occurrence's own *resolved* position (after threading
-    // through any nesting -- `Callable`'s own parameter-list flip, a
-    // referenced generic's own per-slot variance, ...) must equal the type
-    // parameter's declared variance, or it's unsound and gets a diagnostic
-    // naming the exact member. `__init__`/`__new__` are exempt, matching
-    // mypy's own carve-out (a constructor is never reached through a
-    // widened/narrowed view of an already-constructed instance) and
-    // interface.cpp's own inference pass.
-    void validate_variance_soundness(const ClassInterface& ci) {
-        ClassLookup lookup = [&](const TypeId& id) -> const ClassInterface* { return find_class_interface(id); };
-        auto resolved_position_of = [&](const ResolvedType& t, const std::string& param_name,
-                                        VariancePosition root_pos) -> std::optional<Variance> {
-            VarianceLattice acc = VarianceLattice::Bivariant;
-            walk_type(t, param_name, root_pos, acc, lookup);
-            if (acc == VarianceLattice::Bivariant) return std::nullopt;  // no occurrence at all
-            return collapse_lattice(acc);
-        };
-        for (const ResolvedTypeParam& tp : ci.type_params) {
-            // Invariant has no soundness constraint to re-verify; Bivariant (a
-            // phantom no member observes, generic-variance.md §4) has no real
-            // occurrence anywhere in the class's own body at all, so every
-            // check below would trivially pass -- skipped outright rather
-            // than mislabeling it "covariant"/"contravariant" in a
-            // diagnostic that can never actually fire.
-            if (tp.variance == Variance::Invariant || tp.variance == Variance::Bivariant) continue;
-            const char* kind = tp.variance == Variance::Covariant ? "covariant" : "contravariant";
-            for (const ResolvedField& f : ci.fields) {
-                // A field is always an invariant root -- any real occurrence there is
-                // unsound for a non-invariant type parameter, whatever nesting it's under
-                // (an ordinary field is both readable and assignable through the class's
-                // own static type, so there is no sound non-invariant field position).
-                if (!resolved_position_of(f.type, tp.name, VariancePosition::Invariant).has_value()) continue;
-                diagnostics_.emplace_back(
-                    Severity::Error, Stage::Check,
-                    "type parameter '" + tp.name + "' of '" + ci.name + "' is declared " + kind +
-                        ", but field '" + f.name +
-                        "' exposes it as ordinary mutable storage -- a " + std::string(kind) +
-                        " type parameter may only appear in a method's return type, never in anything the class "
-                        "itself lets outside code read *and* write (generic-variance.md)",
-                    f.span);
-            }
-            // Re-verified against every base clause too (audit #2), walked
-            // exactly like interface.cpp's own inference pass walks them --
-            // a Covariant root, since `Base[... T ...]` is exactly a
-            // covariant-root field of that type (walk_type's own generic-
-            // slot multiplication already folds in `Base`'s own per-slot
-            // variance transitively). Without this, a class whose own
-            // *stored* variance came out inconsistent with what its base
-            // clauses actually license (audit #1's phantom-parameter case,
-            // before that storage fix) would slip past validation entirely,
-            // since the fields/methods loops below never look at `ci.bases`
-            // at all.
-            for (const ResolvedBase& b : ci.bases) {
-                ResolvedType base_type;
-                base_type.id = b.id;
-                base_type.category = b.category;
-                std::optional<Variance> resolved =
-                    resolved_position_of(base_type, tp.name, VariancePosition::Covariant);
-                if (!resolved.has_value() || *resolved == tp.variance) continue;
-                diagnostics_.emplace_back(
-                    Severity::Error, Stage::Check,
-                    "type parameter '" + tp.name + "' of '" + ci.name + "' is declared " + kind + ", but "
-                        "its base clause exposes it at a position inconsistent with that (generic-variance.md)",
-                    ci.span);
-            }
-            for (const ResolvedFunction& m : method_signatures(ci)) {
-                if (m.name == "__init__" || m.name == "__new__") continue;
-                // Mirrors interface.cpp's own inference-pass exclusion (is_virtual_for_variance,
-                // variance.h): a @final method, or one with its own bracketed type parameters,
-                // is never a real C++ vtable slot a variance view could override, so its own
-                // signature places no soundness constraint on the class's declared variance.
-                if (!is_virtual_for_variance(m)) continue;
-                if (method_shadows_type_param(m, tp.name)) continue;
-                for (const ResolvedParam& p : m.params) {
-                    std::optional<Variance> resolved =
-                        resolved_position_of(p.type, tp.name, VariancePosition::Contravariant);
-                    if (!resolved.has_value() || *resolved == tp.variance) continue;
-                    diagnostics_.emplace_back(
-                        Severity::Error, Stage::Check,
-                        "type parameter '" + tp.name + "' of '" + ci.name + "' is declared " + kind + ", but "
-                            "parameter '" + p.name + "' of '" + m.name +
-                            "' exposes it at a position inconsistent with that -- a " + std::string(kind) +
-                            " type parameter may only appear in a method's return type (generic-variance.md)",
-                        p.span);
-                }
-                if (m.returns_none) continue;
-                std::optional<Variance> resolved =
-                    resolved_position_of(m.return_type, tp.name, VariancePosition::Covariant);
-                if (!resolved.has_value() || *resolved == tp.variance) continue;
-                diagnostics_.emplace_back(
-                    Severity::Error, Stage::Check,
-                    "type parameter '" + tp.name + "' of '" + ci.name + "' is declared " + kind + ", but "
-                        "method '" + m.name + "' exposes it at a position inconsistent with that -- a " +
-                        std::string(kind) + " type parameter may only appear in a method parameter's type "
-                        "(generic-variance.md)",
-                    m.span);
-            }
-        }
     }
 
     // A handful of container/primitive builtins (`list`, `dict`, `set`,
@@ -14718,34 +14555,6 @@ private:
                     }
                 }
             }
-            for (const ResolvedType* t : {&*lt, &*rt}) {
-                if (const ClassInterface* ci = find_class_interface(t->id)) {
-                    // `@dataclass(eq=False)` only omits the *auto-generated*
-                    // field-wise `==` -- it says nothing about a class that
-                    // supplies its own `__eq__` (the same "declared __eq__
-                    // always wins over auto-derivation" rule emit_header.cpp
-                    // already applies via has_own_method/has_explicit_eq for
-                    // the ordinary eq=True case, value-vs-reference.md §2).
-                    // `==` must still be accepted when the class has its own
-                    // `__eq__`: `eq=False` plus a hand-written `__eq__` is a
-                    // perfectly ordinary way to opt a `@value_type` class out
-                    // of field-wise structural equality in favor of custom
-                    // semantics (see tests/cases/value_type_custom_eq.py).
-                    bool has_own_eq = false;
-                    for (const ResolvedFunction& m : ci->methods) {
-                        if (m.name == "__eq__") { has_own_eq = true; break; }
-                    }
-                    if (ci->is_value_type && ci->dataclass.present && !ci->dataclass.eq && !has_own_eq) {
-                        diagnostics_.emplace_back(
-                            Severity::Error, Stage::Check,
-                            "class '" + ci->name +
-                                "' was declared with @dataclass(eq=False); '==' is not permitted (eq=False omits "
-                                "the comparison operator)",
-                            expr.span());
-                        return;
-                    }
-                }
-            }
         }
         // Reference-class (and `type[C]`) identity-vs-dunder comparison,
         // extended to `<`/`<=`/`>`/`>=` alongside `==`/`!=` (a single
@@ -20585,10 +20394,7 @@ private:
                 // `super().__init__(...)` whose base has no ClassInterface to
                 // bind against -- a runtime-rooted base such as an RT
                 // exception. There is no plan to build, so type the arguments
-                // here, keeping `super()` as children[0] the way the bound
-                // path does, and apply the one adjustment a base parameter
-                // type still owes a `[...]` literal argument, which must
-                // build itself as `list[Base]` rather than `list[Concrete]`.
+                // here, keeping `super()` as children[0] the way the bound path does.
                 // type_call_arg (not type_expr) so a `super().__init__(*seq)`
                 // spread types as its inner sequence expression and carries
                 // is_spread_arg, exactly like every other call's arguments.
@@ -20598,7 +20404,6 @@ private:
                     for (const CallKeywordArg& k : kw_args) {
                         if (k.value != nullptr) node.children.push_back(type_expr(*k.value));
                     }
-                    retarget_super_init_literal_args(node, pos_ast, kw_args);
                     return std::nullopt;
                 }
             }

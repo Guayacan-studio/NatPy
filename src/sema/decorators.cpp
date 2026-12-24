@@ -122,11 +122,6 @@ std::optional<WrapperParamInfo> validate_wrapper(const AstNode& wrapper_def, con
     }
 
     const AstNode* args = wrapper_def.child("args");
-    if (args == nullptr) {
-        diagnostics.emplace_back(Severity::Error, Stage::Resolve,
-                                  "decorator wrapper has no parameter list", wrapper_def.span());
-        return std::nullopt;
-    }
     if (!args->list("posonlyargs").empty() || !args->list("args").empty() || !args->list("kwonlyargs").empty()) {
         diagnostics.emplace_back(
             Severity::Error, Stage::Resolve,
@@ -206,12 +201,6 @@ std::optional<DecoratorSchema> validate_decorator_definition(
     const AstNode& template_def, DiagnosticSink& diagnostics) {
     std::string deco_name = template_def.string_field("name").value_or("");
     const AstNode* args_node = template_def.child("args");
-    if (args_node == nullptr) {
-        diagnostics.emplace_back(Severity::Error, Stage::Resolve,
-                                  "decorator '" + deco_name + "' has no parameter list", template_def.span());
-        return std::nullopt;
-    }
-
     // First positional-or-keyword parameter: `func` / `actual_func`.
     const std::vector<AstValue>& normal = args_node->list("args");
     if (!args_node->list("posonlyargs").empty() || normal.size() != 1 || !normal[0].is_node()) {
@@ -375,11 +364,6 @@ std::optional<DecoratorSchema> validate_decorator_definition(
 
     // Body shape (function-decorators.md §3 rules 1-2).
     const std::vector<AstValue>& body = template_def.list("body");
-    if (body.empty() || !body[0].is_node()) {
-        diagnostics.emplace_back(Severity::Error, Stage::Resolve,
-                                  "decorator '" + deco_name + "' has an empty body", template_def.span());
-        return std::nullopt;
-    }
     const AstNode& inner = body[0].as_node();
     if (inner.kind() != "FunctionDef") {
         diagnostics.emplace_back(

@@ -204,7 +204,7 @@ bool method_shadows(const ResolvedFunction& m, const std::string& param_name) {
 // covariant/contravariant "view" of the not-yet-constructed instance could
 // exist, so they can never be reached through one -- generic-variance.md's
 // soundness section has the full rationale, shared with
-// validate_variance_soundness in checker.cpp).
+// walk_type).
 //
 // A base clause `Base[... T ...]` is walked exactly like a covariant-root
 // field of type `Base[... T ...]` would be: walk_type's own generic-slot
@@ -2349,14 +2349,7 @@ ClassInterface resolve_class(const ClassDecl& cls, const std::string& own_module
     // method indices map 1:1 onto ci.methods) into per-name PropertyInfo
     // entries. Validation here is best-effort and keeps going -- each failure
     // produces a diagnostic but never aborts resolution.
-    std::set<std::string> seen_property_names;
     for (const ClassDecl::PropertyDecl& pd : cls.properties) {
-        if (!seen_property_names.insert(pd.name).second) {
-            diagnostics.emplace_back(Severity::Error, Stage::Check,
-                                     "duplicate property '" + pd.name + "' declared on class '" + cls.name + "'",
-                                     cls.span);
-            continue;
-        }
         PropertyInfo info;
         info.name = pd.name;
         if (!pd.getter_method.has_value() || *pd.getter_method >= ci.methods.size()) {

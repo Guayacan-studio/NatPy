@@ -206,99 +206,6 @@ void check_params(const std::vector<Param>& params, bool has_receiver, TypeResol
     }
 }
 
-// Rule: at most one `*args`, at most one `**kwargs`, and both -- when
-// present -- must be trailing in the parameter list (functions-and-calls.md
-// §8). Python's own grammar already enforces most of this shape at parse
-// time (there's no syntax for two `*args` or a `**kwargs` before a later
-// positional parameter), so this is a defensive, NatPy-level restatement of
-// the same rule rather than a check expected to ever legitimately fire on
-// parser-accepted input -- consistent with how check_value_type_inheritance/
-// check_value_type_no_override above restate rules the parser doesn't cover.
-void check_variadic_shape(const std::vector<Param>& params, const std::string& fn_name,
-                           DiagnosticSink& diagnostics) {
-    using natpy::frontend::ParamKind;
-    size_t vararg_count = 0;
-    size_t kwarg_count = 0;
-    std::optional<size_t> vararg_index;
-    std::optional<size_t> kwarg_index;
-    for (size_t i = 0; i < params.size(); ++i) {
-        if (params[i].kind == ParamKind::VarArg) {
-            ++vararg_count;
-            if (!vararg_index.has_value()) vararg_index = i;
-        } else if (params[i].kind == ParamKind::KwArg) {
-            ++kwarg_count;
-            if (!kwarg_index.has_value()) kwarg_index = i;
-        }
-    }
-    if (vararg_count > 1) {
-        diagnostics.emplace_back(Severity::Error, Stage::Resolve,
-                                  "function '" + fn_name + "' declares more than one '*args' parameter",
-                                  params[*vararg_index].span);
-    }
-    if (kwarg_count > 1) {
-        diagnostics.emplace_back(Severity::Error, Stage::Resolve,
-                                  "function '" + fn_name + "' declares more than one '**kwargs' parameter",
-                                  params[*kwarg_index].span);
-    }
-    // Trailing shape: nothing positional-only/positional-or-keyword may
-    // follow a '*args' or '**kwargs' parameter, and '**kwargs' (when
-    // present) must be the very last parameter.
-    if (kwarg_index.has_value() && *kwarg_index != params.size() - 1) {
-        diagnostics.emplace_back(Severity::Error, Stage::Resolve,
-                                  "function '" + fn_name + "': '**kwargs' parameter must be the last parameter",
-                                  params[*kwarg_index].span);
-    }
-    if (vararg_index.has_value()) {
-        for (size_t i = *vararg_index + 1; i < params.size(); ++i) {
-            ParamKind k = params[i].kind;
-            if (k == ParamKind::PositionalOnly || k == ParamKind::PositionalOrKeyword) {
-                diagnostics.emplace_back(
-                    Severity::Error, Stage::Resolve,
-                    "function '" + fn_name + "': parameter '" + params[i].name +
-                        "' follows '*args' but is not keyword-only; only keyword-only parameters or '**kwargs' "
-                        "may follow '*args'",
-                    params[i].span);
-            }
-        }
-    }
-}
-
-// Rule: among PositionalOnly/PositionalOrKeyword parameters, once one
-// carries a default, every later one of that same kind must too --
-// Python's own "non-default argument follows default argument" SyntaxError,
-// restated at this layer the same way check_variadic_shape restates the
-// parser's `*args`/`**kwargs` grammar shape (this file's own top-of-file
-// convention), rather than left to the generated C++ to reject (a
-// non-default C++ parameter can't follow a default one).
-//
-// A KeywordOnly parameter (the `*` marker) is exempt: it may be required or defaulted in any order,
-// since it is either bundled into the keyword-only struct or, unbundled, an ordinary trailing C++
-// parameter whose earlier siblings then carry no C++ default (codegen's first_cpp_default_param_index).
-void check_positional_default_ordering(const std::vector<Param>& params, const std::string& fn_name,
-                                        bool has_receiver, DiagnosticSink& diagnostics) {
-    using natpy::frontend::ParamKind;
-    bool seen_default = false;
-    for (size_t i = 0; i < params.size(); ++i) {
-        const Param& p = params[i];
-        if (i == 0 && has_receiver) continue;
-        if (p.kind == ParamKind::VarArg || p.kind == ParamKind::KwArg) continue;
-        // Keyword-only parameters may mix defaults in any order, bundled or not: an unbundled required one
-        // drops the C++ defaults ahead of it (codegen's first_cpp_default_param_index), since every call
-        // binds those parameters explicitly.
-        if (p.kind == ParamKind::KeywordOnly) continue;
-        if (p.has_default) {
-            seen_default = true;
-        } else if (seen_default) {
-            diagnostics.emplace_back(Severity::Error, Stage::Resolve,
-                                      "parameter '" + p.name + "' of '" + fn_name +
-                                          "' has no default but follows a defaulted parameter; non-default "
-                                          "arguments must not follow default arguments (mark it keyword-only "
-                                          "with a leading '*' if it needs to follow one)",
-                                      p.span);
-        }
-    }
-}
-
 void check_all_functions(const ModuleOutline& outline, TypeResolver& resolver, DiagnosticSink& diagnostics) {
     auto activate = [&](const std::vector<natpy::frontend::TypeParamInfo>& own,
                         const std::vector<natpy::frontend::TypeParamInfo>& enclosing) {
@@ -311,17 +218,12 @@ void check_all_functions(const ModuleOutline& outline, TypeResolver& resolver, D
     for (const FunctionSig& fn : outline.functions) {
         activate(fn.type_params, {});
         check_params(fn.params, /*has_receiver=*/false, resolver, diagnostics);
-        check_variadic_shape(fn.params, fn.name, diagnostics);
-        check_positional_default_ordering(fn.params, fn.name, /*has_receiver=*/false, diagnostics);
     }
     for (const ClassDecl& cls : outline.classes) {
         for (const FunctionSig& method : cls.methods) {
             bool has_receiver = !method.is_static;
             activate(method.type_params, cls.type_params);
             check_params(method.params, has_receiver, resolver, diagnostics);
-            check_variadic_shape(method.params, cls.name + "." + method.name, diagnostics);
-            check_positional_default_ordering(method.params, cls.name + "." + method.name, has_receiver,
-                                               diagnostics);
         }
     }
     resolver.clear_active_type_params();

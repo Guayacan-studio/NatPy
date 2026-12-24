@@ -104,20 +104,6 @@ std::optional<std::string> constrained_type_arg_violation(const std::string& own
            param_name + "' of '" + owner_name + "' -- must be one of (" + allowed + ")";
 }
 
-bool TypeId::operator<(const TypeId& other) const {
-    // Lexicographic comparison over the same fields canonical_type_id would
-    // render (module, name, nullable, args), field by field, without ever
-    // materializing a canonical string -- this runs on every TypeId ordered-
-    // container operation, so avoiding the recursive ostringstream render
-    // canonical_type_id does matters. Order of fields doesn't need to match
-    // canonical_type_id's textual rendering, only needs to be a strict weak
-    // order consistent with TypeId::operator==.
-    if (module != other.module) return module < other.module;
-    if (name != other.name) return name < other.name;
-    if (nullable != other.nullable) return !nullable && other.nullable;
-    return args < other.args;
-}
-
 std::string canonical_resolved_type(const ResolvedType& type) {
     std::string out;
     append_canonical_type_id(type.id, out);
@@ -1080,37 +1066,12 @@ std::optional<ResolvedType> TypeResolver::resolve_attribute(const AstNode& node,
                                   "unresolved module reference '" + prefix + "' in type expression", node.span());
         return std::nullopt;
     }
-    auto cls_it = mod_it->second.classes.find(leaf);
-    if (cls_it == mod_it->second.classes.end()) {
-        // `m.Alias` for a `type Alias = ...` of module `m` (type-aliases.md §3): the same substitution a
-        // `from m import Alias` gets.
-        if (auto ta = mod_it->second.type_aliases.find(leaf); ta != mod_it->second.type_aliases.end()) {
-            return ta->second;
-        }
-        // A name the module only re-exports resolves where it is declared (modules.md §1a).
-        if (auto rx = mod_it->second.reexports.find(leaf); rx != mod_it->second.reexports.end()) {
-            if (auto origin_it = ctx_.imported_modules.find(rx->second.first); origin_it != ctx_.imported_modules.end()) {
-                auto origin_cls = origin_it->second.classes.find(rx->second.second);
-                if (origin_cls != origin_it->second.classes.end()) {
-                    ResolvedType rt;
-                    rt.id = origin_cls->second.id;
-                    rt.category = origin_cls->second.category;
-                    rt.nullable = false;
-                    return rt;
-                }
-                auto origin_ta = origin_it->second.type_aliases.find(rx->second.second);
-                if (origin_ta != origin_it->second.type_aliases.end()) return origin_ta->second;
-            }
-        }
-        diagnostics.emplace_back(Severity::Error, Stage::Resolve,
-                                  "unresolved type '" + leaf + "' in module '" + module + "'", node.span());
-        return std::nullopt;
-    }
-    ResolvedType rt;
-    rt.id = cls_it->second.id;
-    rt.category = cls_it->second.category;
-    rt.nullable = false;
-    return rt;
+    // A class is named by its bare name by now (graph/module_refs.h); what is left is a `type Alias = ...`, under the
+    // module that declares it (type-aliases.md §3).
+    if (auto ta = mod_it->second.type_aliases.find(leaf); ta != mod_it->second.type_aliases.end()) return ta->second;
+    diagnostics.emplace_back(Severity::Error, Stage::Resolve,
+                              "unresolved type '" + leaf + "' in module '" + module + "'", node.span());
+    return std::nullopt;
 }
 
 // A generic alias whose value was a bare type parameter (`type Maybe[T] = T |
@@ -1182,27 +1143,6 @@ std::optional<ResolvedType> TypeResolver::resolve_generic_alias_subscript(const 
                         ResolvedType resolved = *gai.resolved;
                         substitute_type_params_in_place(resolved.id, gai.type_param_names, concrete_args);
                         reclassify_after_substitution(resolved);
-                        return resolved;
-                    }
-                    if (!gai.type_param_names.empty() && gai.value != nullptr) {
-                        // Activate type params and resolve the value against
-                        // the defining module's context. The value AST node is
-                        // from the defining module's outline, but Name nodes
-                        // inside it resolve the same way -- bare type-param
-                        // names are caught by active_type_params_ (which only
-                        // checks the string, not which module the AST came
-                        // from).
-                        std::vector<std::string> prior_params;
-                        if (!active_type_params_.empty()) {
-                            prior_params.assign(active_type_params_.begin(), active_type_params_.end());
-                        }
-                        set_active_type_params(gai.type_param_names);
-                        std::optional<ResolvedType> resolved = resolve(gai.value, diagnostics);
-                        set_active_type_params(prior_params);
-                        if (resolved.has_value() && !concrete_args.empty()) {
-                            substitute_type_params_in_place(resolved->id, gai.type_param_names, concrete_args);
-                            reclassify_after_substitution(*resolved);
-                        }
                         return resolved;
                     }
                 }
@@ -1432,20 +1372,6 @@ std::optional<ResolvedType> TypeResolver::resolve_subscript(const AstNode& node,
             }
         }
     }
-    // Also handle bare "pointer" from a from-import alias: Name("pointer") with
-    // base_module empty but the name is a known subscripted cython type.
-    if (base_module.empty() && base_name == "pointer" && !args.empty()) {
-        const NativeTypeInfo* nti = find_native_type("cython", "pointer");
-        if (nti != nullptr) {
-            ResolvedType rt;
-            rt.id = TypeId{"cython", "pointer", args};
-            rt.category = nti->category;
-            rt.is_native_cpp = true;
-            rt.nullable = false;
-            return rt;
-        }
-    }
-
     // A user-defined generic class instantiation (`Box[int]`, generics.md
     // §4): only taken when `base_name` both classifies as a real class *and*
     // declares non-empty bracketed type parameters -- anything else (the
