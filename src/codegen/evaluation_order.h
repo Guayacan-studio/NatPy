@@ -42,11 +42,12 @@ bool order_shows(const std::vector<EvalFacts>& facts);
 // One operand of an expression, in Python's order.
 struct Operand {
     const natpy::ir::TypedNode* node = nullptr;
-    // Evaluate it into a local ahead of the expression.
-    bool hoist = false;
-    // Hoisted, and a handle read that nothing the rest of the expression runs releases (S5.8 did not pin it): the
-    // local may be the pointee's plain pointer.
-    bool borrow = false;
+    // The local it is evaluated into ahead of the expression (ownership-ir.md §4). `Borrowed`: the pointer of a handle
+    // that nothing the rest of the expression runs releases (S5.8 did not pin it) and that the expression only
+    // dereferences. `Given`: the value, which its one reader takes. `Held`: the value.
+    enum class Temporary : uint8_t { None, Held, Given, Borrowed };
+    Temporary temporary = Temporary::None;
+    bool hoist() const { return temporary != Temporary::None; }
     // Whatever Python evaluates before it, in this expression, is in a local or cannot tell: statements its own value
     // needs may run ahead of the expression too.
     bool leads = false;
@@ -56,11 +57,13 @@ class EvaluationOrder {
 public:
     // `names_class`: whether a Name denotes a class rather than a variable. `reads_hoisted_storage`: whether a
     // subscript is emitted as an unchecked read of a region's hoisted storage (refcount-elision.md Phase 3c).
+    // `evaluated`: whether the statement being written already evaluated an expression into a local.
     EvaluationOrder(const natpy::sema::ResolvedInterface& own, const AnnotationContext& ctx,
                     std::function<bool(const natpy::ir::TypedNode&)> names_class,
-                    std::function<bool(const natpy::ir::TypedNode&)> reads_hoisted_storage)
+                    std::function<bool(const natpy::ir::TypedNode&)> reads_hoisted_storage,
+                    std::function<bool(const natpy::ir::TypedNode&)> evaluated)
         : own_(own), ctx_(ctx), names_class_(std::move(names_class)),
-          reads_hoisted_storage_(std::move(reads_hoisted_storage)) {}
+          reads_hoisted_storage_(std::move(reads_hoisted_storage)), evaluated_(std::move(evaluated)) {}
 
     // `rebound`: the locals a sibling expression assigns with a walrus.
     EvalFacts facts(const natpy::ir::TypedNode& n, const std::set<std::string>& rebound) const;
@@ -76,11 +79,13 @@ private:
     bool computes_numbers(const natpy::ir::TypedNode& call) const;
     bool receiver_is_sequenced(const natpy::ir::TypedNode& call) const;
     bool unpinned_handle_read(const natpy::ir::TypedNode& n) const;
+    Operand::Temporary temporary(const natpy::ir::TypedNode& n, bool rebinds) const;
 
     const natpy::sema::ResolvedInterface& own_;
     const AnnotationContext& ctx_;
     std::function<bool(const natpy::ir::TypedNode&)> names_class_;
     std::function<bool(const natpy::ir::TypedNode&)> reads_hoisted_storage_;
+    std::function<bool(const natpy::ir::TypedNode&)> evaluated_;
 };
 
 // A non-nullable Python `int` or `bool` / `float` / any of them: not a native `cython.*` scalar, an enum or a class.
@@ -104,6 +109,9 @@ bool display_has_unpack(const natpy::ir::TypedNode& node);
 
 // The strings `a`, `b`, `c`, ... of `a + b + c + ...`, which is built in one go; empty when `n` is no sum of plain `str`s.
 std::vector<const natpy::ir::TypedNode*> str_sum_leaves(const natpy::ir::TypedNode& n);
+
+// `[x, y] * n` through the builtin list's own `__mul__` over an `int`: built in one go, without the short list first.
+bool repeats_list_literal(const natpy::ir::TypedNode& node);
 
 // The outermost walruses of `node`, in order: not one nested in another's value, nor one in a lambda, which binds the
 // lambda's own scope.

@@ -1,5 +1,7 @@
 #include "evaluation_order.h"
 
+#include "../analysis/operand_use.h"
+
 #include <algorithm>
 
 namespace natpy::codegen {
@@ -85,6 +87,18 @@ std::vector<const TypedNode*> str_sum_leaves(const TypedNode& n) {
     return leaves;
 }
 
+bool repeats_list_literal(const TypedNode& node) {
+    if (node.kind != TypedNodeKind::BinOp || node.children.size() != 2) return false;
+    const TypedNode& list = node.children[0];
+    const std::optional<ResolvedType>& count = node.children[1].type;
+    const std::optional<natpy::ir::CalleeRef>& callee = node.annotations.callee;
+    return list.kind == TypedNodeKind::ListExpr && !list.children.empty() && !display_has_unpack(list) &&
+           !node.annotations.dunder_reflected && !node.children[1].annotations.conversions.has(ConversionKind::ExactCast) &&
+           callee.has_value() && callee->kind == natpy::ir::CalleeRef::Kind::Function &&
+           (callee->key == "builtins::list.__mul__" || callee->key == "natpy_stdlib.builtins::list.__mul__") &&
+           count.has_value() && !count->nullable && count->id.module.empty() && count->id.name == "int";
+}
+
 void collect_embedded_named_exprs(const TypedNode& node, std::vector<const TypedNode*>& out) {
     if (node.kind == TypedNodeKind::Lambda) return;
     if (node.kind == TypedNodeKind::NamedExpr) {
@@ -149,14 +163,16 @@ bool positive_literal(const TypedNode& n) {
            ((v->is_int() && v->as_int() > 0) || (v->is_double() && v->as_double() > 0));
 }
 
-// Whether C++ evaluates the operands `slots` gives in their order by itself: an initializer list. A `std::tuple`'s
-// braces call a constructor, whose arguments MSVC evaluates right to left.
+// Whether C++ evaluates the operands `slots` gives in their order by itself: an initializer list, or the aggregate a
+// repeated list literal is. A `std::tuple`'s braces call a constructor, whose arguments MSVC evaluates right to left.
 bool cpp_sequences(const TypedNode& n) {
     switch (n.kind) {
         case TypedNodeKind::ListExpr:
         case TypedNodeKind::SetExpr:
         case TypedNodeKind::JoinedStr:
             return true;
+        case TypedNodeKind::BinOp:
+            return repeats_list_literal(n);
         default:
             return false;
     }
@@ -241,6 +257,7 @@ EvalFacts EvaluationOrder::facts(const TypedNode& n, const std::set<std::string>
         }
         return children();
     };
+    if (evaluated_(n)) return kInert;
     if (n.annotations.conversions.has(ConversionKind::Unbox)) return kEffectful;
     // A type parameter's value may be a None no `object` slot takes.
     if (n.annotations.conversions.has(ConversionKind::Box) && n.type.has_value() && n.type->is_type_param) {
@@ -515,7 +532,7 @@ bool EvaluationOrder::unpinned_handle_read(const TypedNode& n) const {
     const TypedAnnotations& a = n.annotations;
     if (a.pin_read || a.narrowed_from.has_value() || a.conversions.has(ConversionKind::Variance) ||
         a.conversions.has(ConversionKind::Tuple) || a.conversions.boxes() || a.conversions.has(ConversionKind::ExactCast) ||
-        a.conversions.has(ConversionKind::NoneResult) || a.consume != TypedAnnotations::Consume::Copy) {
+        a.conversions.has(ConversionKind::NoneResult) || a.gives_up()) {
         return false;
     }
     const std::optional<ResolvedType>& t = n.type;
@@ -543,6 +560,18 @@ bool EvaluationOrder::unpinned_handle_read(const TypedNode& n) const {
     if (field) return true;
     // A bare name: only a module variable (a local of the frame is its own owner and is not read this way).
     return own_.variables.count(cur->ast->string_field("id").value_or("")) != 0;
+}
+
+// `rebinds`: a walrus among the operands rebinds a local a read may go through, and the old value lives only to the end
+// of the declaration that ran it, so no pointer to it is kept.
+Operand::Temporary EvaluationOrder::temporary(const TypedNode& n, bool rebinds) const {
+    using Use = TypedAnnotations::Use;
+    if (!n.type.has_value()) return Operand::Temporary::Held;
+    // A generator's handle only moves.
+    if (n.type->is_generator) return Operand::Temporary::Given;
+    if (n.annotations.use == Use::Object && !rebinds && unpinned_handle_read(n)) return Operand::Temporary::Borrowed;
+    return n.annotations.use == Use::Whole && natpy::analysis::is_handle_type(*n.type) ? Operand::Temporary::Given
+                                                                                       : Operand::Temporary::Held;
 }
 
 std::vector<Operand> EvaluationOrder::operands(const TypedNode& node) const {
@@ -583,15 +612,12 @@ std::vector<Operand> EvaluationOrder::operands(const TypedNode& node) const {
     for (size_t i = 0; i < in_order.size(); ++i) {
         Operand o;
         o.node = in_order[i];
-        o.hoist = hoists && !each[i].inert() && i != last;
-        // A walrus among the operands rebinds a local a read may go through, and the old value lives only to the end
-        // of the declaration that ran it: such an expression keeps its owning locals.
-        o.borrow = o.hoist && rebound.empty() && unpinned_handle_read(*o.node);
+        if (hoists && !each[i].inert() && i != last) o.temporary = temporary(*o.node, !rebound.empty());
         o.leads = true;
         for (size_t j = 0; j < i; ++j) {
             const bool both_read = each[i].effect != EvalEffect::Effectful && each[j].effect != EvalEffect::Effectful &&
                                    each[i].raises.empty() && each[j].raises.empty();
-            o.leads = o.leads && (each[j].inert() || out[j].hoist || both_read);
+            o.leads = o.leads && (each[j].inert() || out[j].hoist() || both_read);
         }
         out.push_back(o);
     }

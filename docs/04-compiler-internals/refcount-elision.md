@@ -175,7 +175,11 @@ it, when `hold = [t]` has already died with everything in `t`.
 
 **Arguments evaluated ahead.** An operand that control-flow.md §5 evaluates into a local before its expression is given
 up where the expression reads it, once and whole: `make_init<Tree>(std::move(__v0), build(d - 1))`. The local is empty
-afterwards, so it needs no block or lambda to end its life. S6 decides this by itself, so `-fno-refcount-opt` keeps it.
+afterwards, so it needs no block or lambda to end its life. S5.9 finds those operands
+([ownership-ir.md §3-4](ownership-ir.md)) whatever the flag, so `-fno-refcount-opt` keeps it.
+
+**What the facts look like.** `consume`, `storage`, `deref_borrow_read` and the uses S5.9 adds, how S6 spells each, and the
+check that they agree: [ownership-ir.md](ownership-ir.md).
 
 **The handles do their part** (`natpy_rt/detail/object_refcount.h`): an upcast, `Ref<T>` into `NullableRef<T>`, an
 assignment and `unwrap()` each have a form for a temporary or a moved handle that takes its reference over, so

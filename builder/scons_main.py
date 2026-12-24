@@ -83,6 +83,8 @@ NATPY_SOURCES = [
     "src/analysis/noexcept_inference.cpp",
     "src/analysis/refcount_elision.cpp",
     "src/analysis/store_effects.cpp",
+    "src/analysis/operand_use.cpp",
+    "src/analysis/ownership_verify.cpp",
     "src/diagnostics/render.cpp",
     "src/codegen/writer.cpp",
     "src/codegen/type_mapping.cpp",
@@ -1273,6 +1275,11 @@ def main() -> None:
         [_src("analysis", "conversion_verify.cpp"), _src("ir", "conversion.cpp"), _src("sema", "variance.cpp"),
          _src("sema", "types.cpp"), _src("sema", "settle_conversions.cpp")],
     )
+    ownership_verify_test = _compile_and_link_cpp_test(
+        "ownership_verify_test",
+        [_src("analysis", "ownership_verify.cpp"), _src("analysis", "operand_use.cpp"), _src("ir", "conversion.cpp"),
+         _src("sema", "types.cpp")],
+    )
     cpp_text_test = _compile_and_link_cpp_test("cpp_text_test", [_src("codegen", "cpp_text.cpp")])
 
     runtime_test_libs = [] if request.target_platform == request.target_platform.WINDOWS_DESKTOP else ["pthread"]
@@ -1349,6 +1356,7 @@ def main() -> None:
         ("natpy_noexcept_check_test", noexcept_check_test),
         ("natpy_cpp_text_test", cpp_text_test),
         ("natpy_conversion_verify_test", conversion_verify_test),
+        ("natpy_ownership_verify_test", ownership_verify_test),
         ("natpy_terminal_test", terminal_test),
         ("natpy_lock_check_test", lock_check_test),
         *sorted(runtime_test_exes.items()),

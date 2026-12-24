@@ -1,12 +1,13 @@
 # natpy-test: kind=case expect=run
 # summary: conditions and receivers written as conditional expressions, targets read between two stores of a name,
 #   reversed() over a list that changes, generators of a value type that outlive it, self as a truth value, operand and
-#   walrus value, min/max over a class and its subclass
+#   walrus value, min/max over a class and its subclass, operands that wait in a temporary (borrowed, given up or held)
 # exercises: 03-semantics/control-flow.md, 04-compiler-internals/store-effects.md, 03-semantics/operators-dunders.md
 from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass
+from typing import final
 
 from natpy import value_type
 
@@ -174,6 +175,93 @@ def test_walrus_in_an_assert_message() -> None:
     assert s == "a"
 
 
+@final
+class Part:
+    n: int
+
+    def __init__(self, n: int) -> None:
+        self.n = n
+
+    def plus(self, k: int) -> int:
+        return self.n + k
+
+
+def weigh(p: Part, k: int) -> int:
+    return p.n * 10 + k
+
+
+def keep(p: Part, q: Part, log: list[Part]) -> int:
+    log.append(p)
+    log.append(q)
+    return p.n + q.n
+
+
+@final
+class Rig:
+    part: Part
+    spare: Part | None
+    log: list[Part]
+    calls: int
+
+    def __init__(self) -> None:
+        self.part = Part(1)
+        self.spare = Part(2)
+        self.log = []
+        self.calls = 0
+
+    def tick(self) -> int:
+        self.calls += 1
+        return self.calls
+
+    def make(self) -> Part:
+        return Part(self.tick())
+
+
+def test_temporaries_of_operands() -> None:
+    rig = Rig()
+    # A field lent to a borrowed parameter and to a method, given up to owning ones, and compared.
+    assert [weigh(rig.part, rig.tick()), rig.part.plus(rig.tick())] == [11, 3]
+    assert [keep(rig.part, rig.make(), rig.log), keep(rig.make(), rig.make(), rig.log)] == [4, 9]
+    assert [p.n for p in rig.log] == [1, 3, 4, 5] and rig.log[0] is rig.part
+    if rig.spare is not None:
+        assert (weigh(rig.spare, rig.tick()), rig.spare.plus(rig.tick()), rig.spare is rig.make()) == (26, 9, False)
+    assert (rig.part is rig.make(), rig.part in [rig.make(), rig.part]) == (False, True)
+
+
+def note(log: list[str], s: str) -> str:
+    log.append(s)
+    return s
+
+
+def test_temporaries_read_more_than_once() -> None:
+    log: list[str] = []
+    assert "{0}{1}{0}".format(note(log, "x"), note(log, "y")) == "xyx"
+    assert (note(log, "a"), [note(log, "b")], note(log, "c")) == ("a", ["b"], "c")
+    first, second = (note(log, "l"), note(log, "r"))
+    second, first = first, second
+    assert first + second == "rl" and log == ["x", "y", "a", "b", "c", "l", "r"]
+
+
+def returned_through_finally(x: Part) -> Part:
+    p = x
+    try:
+        return p
+    finally:
+        x.n += 1
+
+
+def chosen(x: Part | None, other: Part) -> Part:
+    y = x
+    if y is None:
+        return other
+    return y
+
+
+def test_returned_locals() -> None:
+    assert returned_through_finally(Part(6)).n == 7
+    assert [chosen(None, Part(4)).n, chosen(Part(5), Part(4)).n] == [4, 5]
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_condition_of_a_condition, test_condition_of_a_condition.__name__)
     registry.add_test_method(test_conditional_receiver, test_conditional_receiver.__name__)
@@ -183,3 +271,6 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_self_as_a_value, test_self_as_a_value.__name__)
     registry.add_test_method(test_get_with_a_default_in_a_comprehension, test_get_with_a_default_in_a_comprehension.__name__)
     registry.add_test_method(test_walrus_in_an_assert_message, test_walrus_in_an_assert_message.__name__)
+    registry.add_test_method(test_temporaries_of_operands, test_temporaries_of_operands.__name__)
+    registry.add_test_method(test_temporaries_read_more_than_once, test_temporaries_read_more_than_once.__name__)
+    registry.add_test_method(test_returned_locals, test_returned_locals.__name__)

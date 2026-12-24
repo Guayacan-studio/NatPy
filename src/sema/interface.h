@@ -793,6 +793,10 @@ std::string overload_body_key(const std::string& qname, size_t index);
 
 // Inverse of overload_body_key: `key`'s function/method key and overload
 // index, or (key, nullopt) for an ordinary, non-overload key.
-std::pair<std::string, std::optional<size_t>> split_overload_body_key(const std::string& key);
+inline std::pair<std::string, std::optional<size_t>> split_overload_body_key(const std::string& key) {
+    const size_t hash = key.rfind('#');
+    if (hash == std::string::npos) return {key, std::nullopt};
+    return {key.substr(0, hash), static_cast<size_t>(std::stoull(key.substr(hash + 1)))};
+}
 
 }  // namespace natpy::sema

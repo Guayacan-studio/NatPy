@@ -38,10 +38,6 @@ std::string marked_glue(const std::string& raw);
 // `text` with every use of `this` written as one of the local `object`.
 std::string with_this(const std::string& text, const std::string& object);
 
-// Whether `text` only names an object through variables and members (`x`, `this->a.b`, `__held.value()`,
-// `std::get<0>(x)`), so that a reference to it is no more short-lived than what it names.
-bool is_name_path(const std::string& text);
-
 // Backslash-escapes `\` and `"` for a path spelled inside a `#line N "..."`
 // directive's string literal -- matters for Windows paths (`C:\foo\bar.py`).
 std::string escape_line_directive_path(const std::string& path);

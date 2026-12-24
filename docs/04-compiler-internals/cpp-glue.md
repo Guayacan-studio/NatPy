@@ -494,7 +494,7 @@ part of the bundle's ABI the way a generic body is
 bundle keeps the old body until it is rebuilt.
 
 A `raise` in an inline body works like anywhere else: it lowers to a call of
-the runtime's out-of-line raise helper (`natpy_raise_lit`, `natpy_raise_new`), so
+the runtime's out-of-line raise helper (`natpy_raise_new`), so
 the cold path costs the caller one call instruction behind a branch. Guard it
 with `unlikely()` (below) so the compiler lays the hot path out straight. The
 stdlib's `math` wrappers are written this way -- the guard is the `float`

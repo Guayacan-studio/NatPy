@@ -129,6 +129,8 @@ The check is off by default, because it judges natpy and not the program. The
 test harness and the stdlib build turn it on, so a new flow that bypasses §3
 fails the battery even where the emitted C++ happens to compile.
 
+Who owns the value on the same way is checked apart ([ownership-ir.md §7](ownership-ir.md)).
+
 ## 5. What is still decided elsewhere
 
 - The callee of a call through a narrowed `Callable | None`

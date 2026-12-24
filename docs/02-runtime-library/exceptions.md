@@ -402,8 +402,6 @@ builtin exception (or inherits its constructor), lower to a call of one `[[noret
 helper (`export.h`: `__declspec(noinline)` on MSVC, `[[gnu::noinline, gnu::cold]]` elsewhere), each performing exactly the
 former `natpy_raise(natpy_make_ref<E>(natpy_exception_args(args...)))`:
 
-- `NatPy::rt::natpy_raise_lit<E, str>(StaticStr{...})` for one string literal (`S`, the `str` class, is named by the
-  emitted code so the runtime never spells the stdlib type);
 - `natpy_raise_new<E>(a, b, ...)` when every argument is a name or a literal -- the caller evaluates them;
 - `natpy_raise_built<E>([&]() { return natpy_exception_args(...); })` for every other argument list (concatenation,
   f-strings, calls, a `*spread`): the lambda is invoked inside the cold function, so the formatting code is emitted

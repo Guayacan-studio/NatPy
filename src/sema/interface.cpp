@@ -3986,12 +3986,6 @@ std::string overload_body_key(const std::string& qname, size_t index) {
     return qname + "#" + std::to_string(index);
 }
 
-std::pair<std::string, std::optional<size_t>> split_overload_body_key(const std::string& key) {
-    std::string::size_type hash = key.rfind('#');
-    if (hash == std::string::npos) return {key, std::nullopt};
-    return {key.substr(0, hash), static_cast<size_t>(std::stoull(key.substr(hash + 1)))};
-}
-
 bool is_private_method(const ResolvedFunction& m) {
     return m.name.rfind("__", 0) == 0 && m.name.rfind("__natpy_", 0) != 0 && !m.name.ends_with("__") && !m.is_abstract;
 }
