@@ -1649,7 +1649,6 @@ ResolvedFunction resolve_function(const FunctionSig& fn, bool is_method, TypeRes
     }
 
     rf.is_generator = fn.is_generator;
-    rf.super_init_call = fn.super_init_call;
     if (rf.is_generator) {
         std::optional<ResolvedType> elem = resolve_generator_element_type(fn.return_type, resolver);
         if (!elem.has_value()) {

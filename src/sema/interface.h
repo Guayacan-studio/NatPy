@@ -218,14 +218,6 @@ struct ResolvedFunction {
     // ordinary function. A method may carry its own type params in addition
     // to the enclosing class's (carried on ClassInterface::type_params below).
     std::vector<ResolvedTypeParam> type_params;
-    // Only meaningful when `name == "__init__"`: S2's syntactic ground truth
-    // for this constructor's own leading `super().__init__(...)` call
-    // (outline.h's SuperInitCallShape), carried through unchanged from
-    // FunctionSig -- codegen's `collect_transitive_vbase_inits`
-    // (emit_source.cpp) uses this instead of guessing forwarding from
-    // signature shape when it's available, including across the .ntpi
-    // interface firewall (interface_io.cpp serializes it).
-    std::optional<natpy::frontend::SuperInitCallShape> super_init_call;
     // `typing.overload` signatures (functions-and-calls.md §11), resolved
     // from frontend::FunctionSig::overloads, in declaration order. Non-empty
     // only on an overloaded name's implementation entry, whose own
@@ -597,8 +589,6 @@ struct ResolvedInterface {
     // FP_iface(m): a deterministic hash over a canonical rendering of the
     // above, folding in the imported modules' own FP_iface values so
     // interface fingerprints chain through the import DAG (pipeline.md §3).
-    // Not persisted/cached yet (no cache store exists); recomputed per run,
-    // same status as outline.h's fp_out.
     uint64_t fp_iface = 0;
 };
 

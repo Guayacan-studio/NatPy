@@ -83,7 +83,6 @@ public:
                     spliced.push_back(std::move(v));
                 }
                 body = std::move(spliced);
-                outline.fp_out = natpy::frontend::compute_outline_fingerprint(outline);
             }
         }
         state_[module] = 2;

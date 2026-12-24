@@ -52,9 +52,6 @@ using natpy::sema::ResolvedType;
 using natpy::sema::TypeCategory;
 using natpy::sema::TypeId;
 using natpy::sema::is_native_cpp_module;
-using natpy::sema::is_cython_primitive_name;
-using natpy::sema::cython_primitive_cpp_type;
-using natpy::sema::is_cython_libcpp_container_name;
 using natpy::sema::is_cython_libcpp_iterator_name;
 using natpy::sema::find_native_type;
 using natpy::sema::is_virtual_module;
@@ -472,10 +469,6 @@ ResolvedType nested_resolved_type(const TypeId& id, const AnnotationContext* ctx
 // nested-nullability blind spot of this path).
 std::string bare_inner_from_type_id(const TypeId& id, TypeCategory category, const std::string& current_module,
                                    const AnnotationContext* ctx);
-
-std::string bare_inner_from_type_id(const TypeId& id, TypeCategory category, const std::string& current_module) {
-    return bare_inner_from_type_id(id, category, current_module, nullptr);
-}
 
 std::string bare_inner_from_type_id(const TypeId& id, TypeCategory category, const std::string& current_module,
                                    const AnnotationContext* ctx) {
@@ -2108,10 +2101,6 @@ bool exception_ctor_is_builtin(const natpy::sema::ClassInterface& ci, const Anno
     return false;
 }
 
-natpy::sema::ResolvedType resolved_type_of_type_arg(const natpy::sema::TypeId& id, const AnnotationContext* ctx) {
-    return nested_resolved_type(id, ctx);
-}
-
 bool dataclass_init_is_method(const natpy::sema::ClassInterface& ci, const AnnotationContext& ctx) {
     return natpy::sema::dataclass_init_is_method(ci, [&](const TypeId& id) { return find_class_interface(id, ctx); });
 }
@@ -2175,16 +2164,6 @@ std::string render_string_literal_impl(const std::string& value, bool escape_hig
 }
 
 }  // namespace
-
-size_t utf8_codepoint_count(const std::string& value) {
-    size_t n = 0;
-    for (char c : value) {
-        // Continuation bytes (0b10xxxxxx) belong to the codepoint started by
-        // the preceding lead byte; every other byte starts one.
-        if ((static_cast<unsigned char>(c) & 0xC0u) != 0x80u) ++n;
-    }
-    return n;
-}
 
 std::string exception_family_cpp_type(const TypeId& id) {
     return "NatPy::rt::NatpyExceptionFamily<NatPy::rt::natpy_type_hash(" + render_string_literal(id.module + "." + id.name) +

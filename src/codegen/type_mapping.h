@@ -334,18 +334,6 @@ bool is_exception_derived_class(const natpy::sema::ClassInterface& ci, const Ann
 // no `__init__` anywhere between `ci` and that builtin base.
 bool exception_ctor_is_builtin(const natpy::sema::ClassInterface& ci, const AnnotationContext& ctx);
 
-// The flattened field list a dataclass's (value or reference) generated
-// constructor takes, in constructor-argument order: every dataclass
-// ancestor's own fields (recursively, base-first, reached through non-
-// dataclass bases too), then this class's own fields, a redeclared field
-// keeping its original position -- CPython's dataclass field order. Mirrors
-// sema/checker.cpp's collect_dataclass_fields (duplicated here for the same
-// reason dotted_prefix_and_leaf is: that helper is private to checker.cpp's
-// BodyChecker).
-// A generic argument (`int` in `list[int]`) as a full ResolvedType, its category looked up
-// through `ctx` when given.
-natpy::sema::ResolvedType resolved_type_of_type_arg(const natpy::sema::TypeId& id, const AnnotationContext* ctx);
-
 // interface.h's dataclass_init_is_method over this context's classes.
 bool dataclass_init_is_method(const natpy::sema::ClassInterface& ci, const AnnotationContext& ctx);
 
@@ -363,14 +351,10 @@ std::string render_string_literal(const std::string& value);
 // The runtime base every instantiation of the generic exception class `id` shares (exceptions.md §2).
 std::string exception_family_cpp_type(const natpy::sema::TypeId& id);
 
-// Number of Unicode codepoints in `value`, which is UTF-8 bytes. Equal to the
-// number of `char32_t` code units the matching `U"..."` literal produces.
-size_t utf8_codepoint_count(const std::string& value);
-
 // Renders `value` as a `NatPy::rt::StaticStr` aggregate literal --
 // `NatPy::rt::StaticStr{"caf\303\251", 5, 4}` -- pairing the escaped byte
 // text (render_string_literal) with the exact byte count and codepoint
-// count (utf8_codepoint_count), both known at compile time. Safe for a
+// count, both known at compile time. Safe for a
 // `value` carrying an embedded NUL with no special-casing: unlike a bare
 // `const char*`, which decays from the literal and would truncate at the
 // first NUL, `StaticStr::nbytes` is explicit, so the constant still spans
@@ -639,30 +623,5 @@ bool type_id_references_any_type_param(const natpy::sema::TypeId& id);
 // The name of the trailing struct-typed function/method parameter that
 // carries the bundle (the parameter itself, not the struct type).
 inline std::string kwonly_arg_name() { return "__kw"; }
-
-// A walrus (`:=`) target nested inside a `super().__init__()` argument (known-gaps.md's
-// walrus-in-super-init-arg fix, emit_source.cpp's emit_constructor/emit_delegating_walrus_ctor):
-// every such target, however many are nested inside each other, is bundled into ONE
-// std::tuple, computed exactly once by the ordinary delegating overload and forwarded as a
-// single extra trailing argument -- these name that argument and its deduced template type
-// parameter, shared between emit_header.cpp's declaration and emit_source.cpp's definition.
-inline std::string walrus_tuple_arg_name() { return "__natpy_walrus"; }
-inline std::string walrus_tuple_type_param_name() { return "__NatPyWalrusTuple"; }
-
-// A `__vbase_arg_*` helper (emit_header.cpp's collect_vbase_arg_helper_specs, emit_source.cpp's
-// matching definition) is a `static` member function -- required by C++'s virtual-base-init rule
-// (a deeper subclass must be able to recompute a virtual base's constructor arguments itself,
-// before `this` of the intermediate class declaring the helper exists) -- so it has no `this` of
-// its own, yet its body is a verbatim copy of an expression that was originally rendered inside
-// an ordinary (non-static) constructor, where a bare `self` renders as the literal text `this`
-// (is_bare_self_or_cls_name's `this`/`NatPy::rt::natpy_self_ref(this)` renderings). This extra
-// trailing parameter carries "the instance under construction" into the helper -- every call
-// site (always emitted inside some real, non-static constructor: either the declaring class's
-// own, or a deeper subclass's via collect_transitive_vbase_inits) passes its own real `this`,
-// implicitly upcast to the helper-declaring class's pointer type by ordinary C++ base-pointer
-// conversion -- and the helper's body substitutes this parameter's name for every literal `this`
-// token the copied expression contains, the same textual-marker approach already used for a
-// walrus target's own value (see this file's own `walrus_tuple_arg_name`).
-inline std::string vbase_arg_self_param_name() { return "__natpy_vbase_self"; }
 
 }  // namespace natpy::codegen

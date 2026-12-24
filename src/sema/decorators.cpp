@@ -533,17 +533,6 @@ std::optional<DecoratorSchema> validate_decorator_definition(
     return schema;
 }
 
-// True iff `decorator` (a decorator AST node) is the bare-name/call shape
-// naming `name` -- same scope as outline.cpp's decorator_name_is.
-bool decorator_is_bare_name(const AstNode& decorator, const std::string& name) {
-    if (decorator.kind() == "Name") return get_id(decorator) == name;
-    if (decorator.kind() == "Call") {
-        const AstNode* func = decorator.child("func");
-        return func != nullptr && func->kind() == "Name" && get_id(*func) == name;
-    }
-    return false;
-}
-
 bool decorator_arg_is_constant(const AstNode* value) {
     if (value == nullptr) return true;  // a `None` keyword-arg default slot
     if (value->kind() == "Constant") {

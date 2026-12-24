@@ -94,13 +94,12 @@ public:
     const AstNode& as_node() const { return *std::get<std::unique_ptr<AstNode>>(storage_); }
     const std::vector<AstValue>& as_list() const { return std::get<std::vector<AstValue>>(storage_); }
     // Mutable access to a list value -- used only where a caller owns the
-    // AstValue and needs to extend an in-place list (e.g. AstNode::
-    // append_list_item). Undefined behavior if this value is not a list.
+    // AstValue and needs to extend an in-place list. Undefined behavior if this value is not a list.
     std::vector<AstValue>& as_list_mutable() { return std::get<std::vector<AstValue>>(storage_); }
     // Mutable access to an owned child node -- used by frontend desugaring
     // passes (e.g. src/frontend/desugar_with.cpp's `with` -> `try` lowering)
     // that need to rewrite a subtree's fields in place after the initial
-    // parse, rather than only ever appending (append_list_item) or replacing
+    // parse, rather than only ever replacing
     // whole list elements. Undefined behavior if this value is not a node.
     AstNode& as_node_mutable() { return *std::get<std::unique_ptr<AstNode>>(storage_); }
 
@@ -134,23 +133,6 @@ public:
     const natpy::diagnostics::SourceSpan& span() const { return span_; }
 
     void set_field(std::string name, AstValue value) { fields_.emplace_back(std::move(name), std::move(value)); }
-
-    // Appends `child` to the list stored at `field_name`, creating the list
-    // (with `child` as its only element) when the field is absent. Used by S2
-    // to splice synthesized ClassDef nodes into a module's `body` (Phase B of
-    // the @property plan) -- the one place the pipeline mutates an owned AST
-    // after the initial read-only outline walk.
-    void append_list_item(const std::string& field_name, AstNode child) {
-        for (auto& [name, value] : fields_) {
-            if (name == field_name && value.is_list()) {
-                value.as_list_mutable().push_back(AstValue(std::make_unique<AstNode>(std::move(child))));
-                return;
-            }
-        }
-        std::vector<AstValue> list;
-        list.push_back(AstValue(std::make_unique<AstNode>(std::move(child))));
-        fields_.emplace_back(field_name, AstValue(std::move(list)));
-    }
 
     // All fields, in declaration order. Rarely needed directly -- prefer
     // get()/child()/list() below -- but useful for generic walks (e.g. a
@@ -233,14 +215,6 @@ public:
             return std::nullopt;
         }
         return value->as_bool();
-    }
-
-    std::optional<double> double_field(const std::string& field_name) const {
-        const AstValue* value = get(field_name);
-        if (value == nullptr || !value->is_double()) {
-            return std::nullopt;
-        }
-        return value->as_double();
     }
 
 private:

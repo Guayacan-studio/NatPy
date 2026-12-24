@@ -183,7 +183,7 @@ struct ResolvedType {
 //     is a simple `Name` (e.g. "SomeBase" in `T: SomeBase`) -- kept
 //     regardless of whether the name resolves to a real class, purely for
 //     diagnostics/fingerprinting purposes (interface.cpp's
-//     join_type_params folds it into FP_out/FP_iface so a bound edit
+//     join_type_params folds it into FP_iface so a bound edit
 //     invalidates caching correctly); codegen does not key any behavior off
 //     this raw string.
 //   - `bound` is the resolved ResolvedType of the bound expression, resolved
@@ -277,11 +277,6 @@ std::optional<std::string> constrained_type_arg_violation(const std::string& own
 // non-empty module, so this is an identity test, not a spelling one.
 bool is_enum_base_marker(const TypeId& id);
 
-// True iff `id` is the marker above or carries it anywhere in its type
-// arguments (`list[StrEnum]`) -- the marker is legal only as a whole
-// parameter annotation, so every other annotation position screens with this.
-bool type_mentions_enum_base_marker(const TypeId& id);
-
 // The enum kind a type parameter is bounded by, when its bound is the marker
 // above (`def f(v: StrEnum)`'s implicit parameter, value-vs-reference.md §7).
 std::optional<EnumKind> enum_bound_of(const ResolvedTypeParam& tp);
@@ -366,9 +361,6 @@ bool is_virtual_module(const std::string& module);
 // Look up NativeTypeInfo by (module, name). Returns nullptr if unknown.
 const NativeTypeInfo* find_native_type(const std::string& module, const std::string& name);
 
-// Shortcut: (module + "." + name) form.
-const NativeTypeInfo* find_native_type_by_dotted(const std::string& dotted);
-
 // True for a TypeId whose module identifies it as a native C++ primitive/
 // pointer/libcpp type from the `cython.*` family.
 bool is_native_cpp_module(const std::string& module);
@@ -379,16 +371,6 @@ std::string type_id_display(const TypeId& id, bool with_nullable);
 // True iff `type` is a native C++ type (cython.int, cython.pointer[T],
 // cython.libcpp.vector[T], etc.) -- checks resolved type flag or module name.
 bool is_native_cpp(const ResolvedType& type);
-
-// True iff `id` names a cython primitive (not pointer, not libcpp).
-bool is_cython_primitive_name(const std::string& name);
-
-// C++ type string for a cython primitive type name.
-std::string cython_primitive_cpp_type(const std::string& name);
-
-// True iff `id` is a cython libcpp container type (vector/unordered_map/
-// unordered_set, not iterator) -- table-driven.
-bool is_cython_libcpp_container_name(const std::string& name);
 
 // True iff `id` is a cython libcpp iterator type -- table-driven.
 bool is_cython_libcpp_iterator_name(const std::string& name);
@@ -411,11 +393,6 @@ std::optional<std::string> cpp_libcpp_method_expression(const std::string& libcp
                                                           const std::string& method_name,
                                                           const std::string& receiver_text,
                                                           const std::vector<std::string>& arg_texts);
-
-// Returns the C++ expression for a cython pointer arithmetic operation
-// (pointer + int, pointer - int, pointer - pointer).
-std::string cpp_pointer_arithmetic(const std::string& ptr_text, const std::string& op_symbol,
-                                    const std::string& other_text, bool is_pointer_diff);
 
 // A minimal read-only view of one already-resolved imported module's class
 // declarations -- just enough for this module's type-expression resolver to

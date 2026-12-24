@@ -85,7 +85,6 @@ std::optional<std::string> hash_tree(const std::filesystem::path& root);
 class FileHashes {
 public:
     std::optional<std::string> get(const std::string& path);
-    void forget(const std::string& path);
 
 private:
     std::mutex mutex_;

@@ -7,7 +7,6 @@
 #include <algorithm>
 #include <functional>
 #include <set>
-#include <sstream>
 
 namespace natpy::frontend {
 
@@ -478,81 +477,6 @@ bool function_body_contains_yield(const AstNode& func_def) {
     return false;
 }
 
-// True iff `call` is syntactically `super().__init__(...)` -- mirrors
-// emit_source.cpp's identical (TypedNode-based) is_super_init_call_stmt, but
-// this one runs here at S2, directly over the raw AST, before any typing.
-bool ast_is_super_init_call(const AstNode& call) {
-    if (call.kind() != "Call") return false;
-    const AstNode* func = call.child("func");
-    if (func == nullptr || func->kind() != "Attribute") return false;
-    if (func->string_field("attr").value_or("") != "__init__") return false;
-    const AstNode* base = func->child("value");
-    if (base == nullptr || base->kind() != "Call") return false;
-    const AstNode* base_func = base->child("func");
-    return base_func != nullptr && base_func->kind() == "Name" &&
-           base_func->string_field("id").value_or("") == "super";
-}
-
-// Forward declaration: defined below (near collect_rebound_names, which it
-// mirrors), used by extract_super_init_call_shape just below.
-void collect_namedexpr_targets(const AstNode& node, std::vector<std::string>& out);
-
-// SuperInitCallShape extraction (outline.h): the call is looked for at every
-// top-level position of `__init__`, not just the first statement -- a
-// docstring may precede it, and so may the field assignments a base
-// initializer is sometimes written after (sema/validate.cpp's
-// check_super_init_position is what rejects every other position).
-std::optional<SuperInitCallShape> extract_super_init_call_shape(const AstNode& func_def) {
-    const std::vector<AstValue>& body = func_def.list("body");
-    const AstNode* call = nullptr;
-    for (const AstValue& item : body) {
-        if (!item.is_node()) continue;
-        const AstNode& stmt = item.as_node();
-        if (stmt.kind() != "Expr") continue;
-        const AstNode* value = stmt.child("value");
-        if (value == nullptr || !ast_is_super_init_call(*value)) continue;
-        call = value;
-        break;
-    }
-    if (call == nullptr) return std::nullopt;
-
-    SuperInitCallShape shape;
-    const std::vector<AstValue>& args = call->list("args");
-    const std::vector<AstValue>& keywords = call->list("keywords");
-    shape.is_bare = args.empty() && keywords.empty();
-    for (const AstValue& av : args) {
-        SuperInitCallShape::Arg a;
-        if (av.is_node() && av.as_node().kind() == "Name") {
-            a.name_ref = av.as_node().string_field("id").value_or("");
-        }
-        shape.args.push_back(std::move(a));
-    }
-    for (const AstValue& kv : keywords) {
-        if (!kv.is_node()) continue;
-        const AstNode& kw = kv.as_node();
-        SuperInitCallShape::Arg a;
-        a.keyword = kw.string_field("arg").value_or("");
-        const AstNode* value = kw.child("value");
-        if (value != nullptr && value->kind() == "Name") {
-            a.name_ref = value->string_field("id").value_or("");
-        }
-        shape.args.push_back(std::move(a));
-    }
-    // walrus_target_names: scan every argument expression (positional, then
-    // keyword values, matching `shape.args`'s own order) for a nested
-    // `(name := value)` -- see collect_namedexpr_targets' own comment.
-    for (const AstValue& av : args) {
-        if (av.is_node()) collect_namedexpr_targets(av.as_node(), shape.walrus_target_names);
-    }
-    for (const AstValue& kv : keywords) {
-        if (!kv.is_node()) continue;
-        if (const AstNode* value = kv.as_node().child("value"); value != nullptr) {
-            collect_namedexpr_targets(*value, shape.walrus_target_names);
-        }
-    }
-    return shape;
-}
-
 // Rebound-name detection (Param::is_reassigned_in_body): a generic recursive
 // walk mirroring subtree_contains_yield's own shape/rationale (generic over
 // node fields, not a hand-written per-statement-kind walk, so it finds a
@@ -597,33 +521,6 @@ void collect_rebound_names(const AstNode& node, std::set<std::string>& out) {
         } else if (value.is_list()) {
             for (const AstValue& v : value.as_list()) {
                 if (v.is_node()) collect_rebound_names(v.as_node(), out);
-            }
-        }
-    }
-}
-
-// NamedExpr-target detection (SuperInitCallShape::walrus_target_names): a
-// generic recursive walk mirroring collect_rebound_names' own shape, but
-// collecting only `(name := value)` targets, in encounter order (a
-// std::vector, not a set -- order drives the delegating-constructor
-// template-parameter/argument order in emit_header.cpp/emit_source.cpp).
-// Stops at a nested FunctionDef/AsyncFunctionDef/Lambda for the same
-// scoping reason collect_rebound_names does.
-void collect_namedexpr_targets(const AstNode& node, std::vector<std::string>& out) {
-    const std::string& k = node.kind();
-    if (k == "FunctionDef" || k == "AsyncFunctionDef" || k == "Lambda") return;
-    if (k == "NamedExpr") {
-        if (const AstNode* t = node.child("target"); t != nullptr && t->kind() == "Name") {
-            out.push_back(t->string_field("id").value_or(""));
-        }
-    }
-    for (const auto& [field_name, value] : node.fields()) {
-        (void)field_name;
-        if (value.is_node()) {
-            collect_namedexpr_targets(value.as_node(), out);
-        } else if (value.is_list()) {
-            for (const AstValue& v : value.as_list()) {
-                if (v.is_node()) collect_namedexpr_targets(v.as_node(), out);
             }
         }
     }
@@ -768,9 +665,6 @@ FunctionSig extract_function_sig(const AstNode& func_def, const std::set<std::st
     for (const AstValue& v : func_def.list("body")) {
         if (v.is_node()) collect_super_calls(v.as_node(), sig.super_calls);
     }
-    if (sig.name == "__init__") {
-        sig.super_init_call = extract_super_init_call_shape(func_def);
-    }
     sig.type_params = extract_type_params(func_def);
     // Custom decorator applications (function-decorators.md §3): recorded
     // here, outermost first, for the S4/S5 pipeline to validate and lower.
@@ -838,8 +732,6 @@ FunctionSig extract_function_sig(const AstNode& func_def, const std::set<std::st
             sig.is_inline = true;
         } else if (decorator_name_is(deco, "__noexcept__")) {
             fold_noexcept_decorator(deco, sig);
-        } else if (decorator_name_is(deco, "__opaque_body__")) {
-            sig.is_opaque_body = true;
         } else {
             fold_lru_cache_decorator(deco, sig);
         }
@@ -1123,12 +1015,6 @@ void extract_import(const AstNode& import_node, ModuleOutline& outline, std::vec
         if (!alias_value.is_node()) continue;
         const AstNode& alias = alias_value.as_node();
         std::string module = alias.string_field("name").value_or("");
-        if (module == "natpy") {
-            // `import natpy` / `import natpy as X` -- records the local
-            // module-bound name so `natpy.__emit_cpp__(...)` module-
-            // qualified usage can be recognized (cpp-glue.md).
-            outline.natpy_module_import = alias.string_field("asname").value_or(std::string("natpy"));
-        }
         if (is_recognized_external_module(module)) continue;  // see is_recognized_external_module
         ImportDecl decl;
         decl.kind = ImportKind::Import;
@@ -1555,305 +1441,6 @@ void validate_natpy_glue_imports(const ModuleOutline& outline, DiagnosticSink& d
     }
 }
 
-// ---- FP_out: canonical serialization + hash -----------------------------
-
-// Every field of `node`'s subtree, spans excluded. An expression whose *type* S4 infers (a bare
-// `Final` initializer, modules.md §8) feeds FP_out through this exact dump, so any edit that could
-// change the inferred type changes the fingerprint.
-std::string canonical_ast_dump(const AstNode* node);
-std::string canonical_ast_value_dump(const AstValue& v) {
-    if (v.is_null()) return "~";
-    if (v.is_bool()) return v.as_bool() ? "T" : "F";
-    if (v.is_int()) return "i" + std::to_string(v.as_int());
-    if (v.is_double()) return "f" + std::to_string(v.as_double());
-    if (v.is_string()) return "s" + std::to_string(v.as_string().size()) + ":" + v.as_string();
-    if (v.is_bytes()) return "b" + std::to_string(v.as_bytes().size()) + ":" + v.as_bytes();
-    if (v.is_node()) return canonical_ast_dump(&v.as_node());
-    std::string out = "[";
-    for (const AstValue& e : v.as_list()) out += canonical_ast_value_dump(e) + ",";
-    return out + "]";
-}
-std::string canonical_ast_dump(const AstNode* node) {
-    if (node == nullptr) return "-";
-    std::string out = node->kind() + "(";
-    for (const auto& [name, value] : node->fields()) out += name + "=" + canonical_ast_value_dump(value) + ";";
-    return out + ")";
-}
-
-std::string canonical_expr_shape(const AstNode* node) {
-    if (node == nullptr) return "-";
-    const std::string& kind = node->kind();
-    if (kind == "Name") {
-        return "N:" + get_id(*node);
-    }
-    if (kind == "Attribute") {
-        return "A:" + canonical_expr_shape(node->child("value")) + "." + node->string_field("attr").value_or("");
-    }
-    if (kind == "Subscript") {
-        return "S:" + canonical_expr_shape(node->child("value")) + "[" +
-               canonical_expr_shape(node->child("slice")) + "]";
-    }
-    if (kind == "Tuple" || kind == "List") {
-        std::string out = (kind == "Tuple") ? "T(" : "L(";
-        bool first = true;
-        for (const AstValue& elt : node->list("elts")) {
-            if (!first) out += ",";
-            first = false;
-            out += elt.is_node() ? canonical_expr_shape(&elt.as_node()) : "-";
-        }
-        out += ")";
-        return out;
-    }
-    if (kind == "BinOp") {
-        const AstNode* op = node->child("op");
-        return "B:" + canonical_expr_shape(node->child("left")) + (op != nullptr ? op->kind() : "?") +
-               canonical_expr_shape(node->child("right"));
-    }
-    if (kind == "UnaryOp") {
-        const AstNode* op = node->child("op");
-        return "U:" + std::string(op != nullptr ? op->kind() : "?") + canonical_expr_shape(node->child("operand"));
-    }
-    if (kind == "Constant") {
-        const AstValue* value = node->get("value");
-        if (value == nullptr || value->is_null()) return "C:None";
-        if (value->is_bool()) return value->as_bool() ? "C:True" : "C:False";
-        if (value->is_int()) return "C:i" + std::to_string(value->as_int());
-        if (value->is_double()) return "C:f" + std::to_string(value->as_double());
-        if (value->is_string()) return "C:s" + value->as_string();
-        return "C:?";
-    }
-    if (kind == "Call") {
-        std::string out = "Call(" + canonical_expr_shape(node->child("func"));
-        for (const AstValue& a : node->list("args")) {
-            out += ",";
-            out += a.is_node() ? canonical_expr_shape(&a.as_node()) : "-";
-        }
-        out += ")";
-        return out;
-    }
-    // Fallback: at least the node kind, so the fingerprint still changes
-    // when an unrecognized expression shape is swapped for a different one.
-    // Not a perfect canonicalization -- pipeline.md only requires FP_out to
-    // be deterministic, not exhaustively precise.
-    return "?" + kind;
-}
-
-// Canonical shape of a statement subtree -- statement kinds recursively,
-// with names/params/returns for nested `def`s. Used only for the decorator-
-// template fingerprint (below): the wrapper template is *generated from the
-// decorator definition's body*, so that body must feed FP_out or a wrapper
-// edit would not invalidate the outline (same-module-only today, but this is
-// exactly the property cross-module decorators will depend on). This is a
-// bounded second exception to "S2 never enters a function body" (the other
-// being generator detection), justified the same way: a decorator's body is
-// not an ordinary callable body, it *is* the codegen input for §5.
-std::string canonical_stmt_shape(const AstNode* node) {
-    if (node == nullptr) return "-";
-    const std::string& kind = node->kind();
-    if (kind == "FunctionDef" || kind == "AsyncFunctionDef") {
-        std::string out = (kind == "FunctionDef" ? "def:" : "async def:") + node->string_field("name").value_or("") + "(";
-        const AstNode* args = node->child("args");
-        if (args != nullptr) {
-            auto append_params = [&](const char* field) {
-                for (const AstValue& pv : args->list(field)) {
-                    if (!pv.is_node()) continue;
-                    const AstNode& p = pv.as_node();
-                    out += p.string_field("arg").value_or("") + ":";
-                    out += canonical_expr_shape(p.child("annotation")) + ",";
-                }
-            };
-            append_params("posonlyargs");
-            append_params("args");
-            append_params("kwonlyargs");
-            if (const AstNode* vararg = args->child("vararg")) {
-                out += "*" + vararg->string_field("arg").value_or("") + ":";
-                out += canonical_expr_shape(vararg->child("annotation")) + ",";
-            }
-            if (const AstNode* kwarg = args->child("kwarg")) {
-                out += "**" + kwarg->string_field("arg").value_or("") + ":";
-                out += canonical_expr_shape(kwarg->child("annotation")) + ",";
-            }
-        }
-        out += ")->" + canonical_expr_shape(node->child("returns")) + "{";
-        for (const AstValue& s : node->list("body")) {
-            out += s.is_node() ? canonical_stmt_shape(&s.as_node()) : "-";
-        }
-        out += "}";
-        return out;
-    }
-    std::string out = kind + "(";
-    // Read a bounded set of statement-bearing fields so nested bodies and
-    // call/value shapes participate, without serializing the entire AST.
-    if (const AstNode* value = node->child("value")) out += canonical_expr_shape(value);
-    if (const AstNode* call = node->child("func")) out += canonical_expr_shape(call);
-    if (const AstNode* test = node->child("test")) out += canonical_expr_shape(test);
-    for (const char* body_field : {"body", "orelse", "handlers"}) {
-        for (const AstValue& s : node->list(body_field)) {
-            if (s.is_node()) out += canonical_stmt_shape(&s.as_node());
-        }
-    }
-    out += ")";
-    return out;
-}
-
-// Canonical shape of a custom-decorator template definition: its signature
-// plus the *whole* definition body (via canonical_stmt_shape) -- the input
-// the wrapper-template codegen consumes.
-std::string canonical_decorator_template_shape(const DecoratorTemplate& tpl) {
-    std::string out = "decorator:" + tpl.name + ":";
-    if (tpl.def != nullptr) out += canonical_stmt_shape(tpl.def);
-    return out;
-}
-
-void append_param(std::ostringstream& out, const Param& p) {
-    out << static_cast<int>(p.kind) << ":" << p.name << ":" << canonical_expr_shape(p.type) << ":"
-        << (p.has_default ? canonical_expr_shape(p.default_expr) : std::string("-")) << ",";
-}
-
-std::string join_type_params(const std::vector<TypeParamInfo>& type_params) {
-    std::string out;
-    for (size_t i = 0; i < type_params.size(); ++i) {
-        if (i != 0) out += ",";
-        out += type_params[i].name + ":bound=" + canonical_expr_shape(type_params[i].bound) + ":constraints=(";
-        for (const TypeExpr& c : type_params[i].constraints) out += canonical_expr_shape(c) + ",";
-        out += "):default=" + canonical_expr_shape(type_params[i].default_value);
-    }
-    return out;
-}
-
-void append_function(std::ostringstream& out, const FunctionSig& fn) {
-    out << "fn:" << fn.name << "(";
-    for (const Param& p : fn.params) append_param(out, p);
-    out << ")->" << canonical_expr_shape(fn.return_type) << ":static=" << fn.is_static
-        << ":cls=" << fn.is_classmethod << ":ovl=" << fn.is_overload << ":own=" << fn.has_own_body
-        << ":abs=" << fn.is_abstract
-        << ":inline=" << fn.is_inline << ":noexcept=" << static_cast<int>(fn.noexcept_spec)
-        << ":tparams=" << join_type_params(fn.type_params) << ":decorators(";
-    for (const DecoratorApplication& app : fn.decorator_apps) {
-        out << app.name << "(";
-        if (app.module.has_value()) out << "module=" << *app.module << ";";
-        for (const DecoratorArg& a : app.args) {
-            out << a.name.value_or("-") << "=" << canonical_expr_shape(a.value) << ",";
-        }
-        out << ");";
-    }
-    out << "):overloads(";
-    for (const FunctionSig& stub : fn.overloads) append_function(out, stub);
-    out << ");";
-}
-
-std::string canonical_outline_string(const ModuleOutline& outline) {
-    std::ostringstream out;
-    out << "module:" << outline.dotted_name << "\n";
-
-    out << "imports[\n";
-    for (const ImportDecl& imp : outline.imports) {
-        out << (imp.kind == ImportKind::Import ? "import:" : "from:") << imp.module << ":level=" << imp.level
-            << ":alias=" << imp.module_alias.value_or("-") << ":syms(";
-        for (const ImportedSymbol& sym : imp.symbols) {
-            out << sym.name << "=" << sym.alias.value_or("-") << ",";
-        }
-        out << ")\n";
-    }
-    for (const AstValue& v : outline.ast.list("body")) {
-        if (v.is_node() && v.as_node().kind() == "If") out << "conditional:" << canonical_ast_dump(&v.as_node()) << "\n";
-    }
-    out << "]\n";
-
-    out << "classes[\n";
-    out << "cpp_includes:";
-    for (const CppIncludeSpec& spec : outline.cpp_includes) {
-        out << "[" << spec.header << ":cpp_only=" << spec.cpp_only << ":";
-        for (const CppIncludeCapture& cap : spec.undef_capture) {
-            out << cap.symbol << "=" << cap.cpp_type.value_or("-") << ",";
-        }
-        out << "]";
-    }
-    out << "\n";
-    for (const ClassDecl& cls : outline.classes) {
-        out << "class:" << cls.name << ":bases(";
-        for (TypeExpr base : cls.bases) out << canonical_expr_shape(base) << ",";
-        out << "):value_type=" << cls.is_value_type << ":dataclass=" << cls.dataclass.present << ","
-            << cls.dataclass.frozen << "," << cls.dataclass.eq << "," << cls.dataclass.order << ","
-            << cls.dataclass.unsafe_hash << "," << cls.dataclass.init << "," << cls.dataclass.repr << ":iface=" << cls.is_interface_shape
-            << ":cpp_includes=";
-        for (const CppIncludeSpec& spec : cls.cpp_includes) {
-            out << "[" << spec.header << ":cpp_only=" << spec.cpp_only << ":";
-            for (const CppIncludeCapture& cap : spec.undef_capture) {
-                out << cap.symbol << "=" << cap.cpp_type.value_or("-") << ",";
-            }
-            out << "]";
-        }
-        out << ":tparams=" << join_type_params(cls.type_params) << "\n";
-        for (const Field& f : cls.fields) {
-            out << "  field:" << f.name << ":" << canonical_expr_shape(f.type) << ":compare=" << f.compare << ":repr=" << f.repr
-                << ":init=" << f.init
-                << ":hash=" << (f.hash.has_value() ? (*f.hash ? "1" : "0") : "-")
-                << ":factory=" << canonical_expr_shape(f.default_factory);
-            if (final_annotation_kind(f.type) == FinalAnnotation::Bare) out << ":init=" << canonical_ast_dump(f.default_expr);
-            out << ";\n";
-        }
-        for (const std::string& raw : cls.emit_cpp) {
-            out << "  emit_cpp:" << raw << ";\n";
-        }
-        for (const ClassDecl::EnumMember& em : cls.enum_members) {
-            out << "  enum_member:" << em.name << ":" << canonical_expr_shape(em.value) << ";\n";
-        }
-        for (const FunctionSig& m : cls.methods) {
-            out << "  ";
-            append_function(out, m);
-            out << "\n";
-        }
-    }
-    out << "]\n";
-
-    out << "functions[\n";
-    for (const FunctionSig& fn : outline.functions) {
-        append_function(out, fn);
-        out << "\n";
-    }
-    out << "]\n";
-
-    out << "decorators[\n";
-    for (const DecoratorTemplate& d : outline.decorators) {
-        out << canonical_decorator_template_shape(d) << "\n";
-    }
-    out << "]\n";
-
-    out << "type_aliases[\n";
-    for (const TypeAliasInfo& alias : outline.type_aliases) {
-        out << "alias:" << alias.name << ":" << canonical_expr_shape(alias.value)
-            << ":tparams=" << join_type_params(alias.type_params) << "\n";
-    }
-    out << "]\n";
-
-    out << "variables[\n";
-    for (const ModuleVar& v : outline.variables) {
-        out << "var:" << v.name << ":" << canonical_expr_shape(v.type);
-        if (final_annotation_kind(v.type) == FinalAnnotation::Bare) out << ":init=" << canonical_ast_dump(v.value);
-        if (v.literal_final_value.has_value()) out << ":const=" << v.literal_final_value->value;
-        out << "\n";
-    }
-    out << "]\n";
-
-    return out.str();
-}
-
-// Deterministic 64-bit FNV-1a hash. Mirrors discovery/module_map.h's
-// fnv1a_hash (see pipeline.md §3's SrcHash) but kept local: outline
-// extraction has no other reason to depend on the discovery module, and this
-// is a handful of lines.
-uint64_t fnv1a_hash_local(const std::string& bytes) {
-    constexpr uint64_t offset_basis = 14695981039346656037ULL;
-    constexpr uint64_t prime = 1099511628211ULL;
-    uint64_t hash = offset_basis;
-    for (unsigned char byte : bytes) {
-        hash ^= byte;
-        hash *= prime;
-    }
-    return hash;
-}
-
 }  // namespace
 
 bool overload_stub_has_own_body(const AstNode& func_def) {
@@ -1990,12 +1577,7 @@ ModuleOutline extract_outline(AstNode module_ast, const std::string& dotted_name
 
     walk_module_body(outline.ast, outline, diagnostics, module_fn_names, module_bindings);
     validate_natpy_glue_imports(outline, diagnostics);
-    outline.fp_out = fnv1a_hash_local(canonical_outline_string(outline));
     return outline;
-}
-
-uint64_t compute_outline_fingerprint(const ModuleOutline& outline) {
-    return fnv1a_hash_local(canonical_outline_string(outline));
 }
 
 void extract_import_statement(const AstNode& stmt, ModuleOutline& outline, DiagnosticSink& diagnostics) {

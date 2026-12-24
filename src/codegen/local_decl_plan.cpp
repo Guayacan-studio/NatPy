@@ -54,7 +54,6 @@ class Bitset {
 public:
     explicit Bitset(size_t n = 0) : words_((n + 63) / 64, 0) {}
     void set(size_t i) { words_[i / 64] |= uint64_t{1} << (i % 64); }
-    bool test(size_t i) const { return (words_[i / 64] >> (i % 64)) & 1U; }
     bool merge(const Bitset& o) {
         bool changed = false;
         for (size_t w = 0; w < words_.size(); ++w) {

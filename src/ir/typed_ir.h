@@ -84,7 +84,7 @@ enum class TypedNodeKind {
     AnnAssign,    // children = [target expr, value expr?] (value omitted if
                   // the source had no initializer, e.g. `x: int` alone)
     AugAssign,    // children = [target expr, value expr]; see
-                  // TypedAnnotations::augmented_op for the expansion
+                  // TypedAnnotations::augmented_has_inplace_dunder
     Return,       // children = [value expr]? (empty children = bare `return`)
     Yield,        // children = [value expr] (control-flow.md §3: `yield
                   // <expr>` used as a bare statement -- `Expr(value=Yield(
@@ -466,12 +466,8 @@ struct TypedAnnotations {
     // (primitives.md §2.1): codegen renders it in that type (`2.0f`) rather than as `int64_t`/`double`.
     std::optional<natpy::sema::ResolvedType> literal_native_type;
 
-    // Augmented-assignment expansion (operators-dunders.md §4): the
-    // equivalent binary operator spelling (e.g. "+") that `x OP= y`
-    // expands to (`x = x OP y`), and whether an in-place dunder
-    // (`__iadd__`, ...) was found on the target's type and should be
-    // honored instead of the assignment fallback.
-    std::optional<std::string> augmented_op;
+    // Augmented assignment (operators-dunders.md §4): whether an in-place dunder (`__iadd__`, ...) was found on the
+    // target's type and is called instead of expanding `x OP= y` to `x = x OP y`.
     bool augmented_has_inplace_dunder = false;
 
     // `range(...)`'s CPython-shaped 1/2/3-arg constructor overload set

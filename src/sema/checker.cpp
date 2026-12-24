@@ -8429,7 +8429,6 @@ private:
         std::optional<ResolvedType> result_type;
         if (op != nullptr) {
             std::string opkind = op->kind();
-            node.annotations.augmented_op = python_symbol_for(opkind);
             if (ttype.has_value()) {
                 if (const ClassInterface* ci = find_class_interface(ttype->id)) {
                     if (std::optional<std::string> idun = inplace_dunder_for(opkind)) {
@@ -8464,7 +8463,7 @@ private:
                 // CPython always falls back to `x = x OP y`'s exact
                 // semantics for this case (dunder-methods.md §4), so this
                 // reuses type_of_binop's own core rather than assuming the
-                // raw operator symbol (`augmented_op`) is valid C++ syntax
+                // raw operator symbol is valid C++ syntax
                 // on its own -- it isn't, for `//`/`**` -- and also gives
                 // the fallback the exact same class-dunder dispatch
                 // (`__truediv__`/`__mod__`/... when only the non-in-place

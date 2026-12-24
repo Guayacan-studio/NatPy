@@ -35,32 +35,6 @@ std::string usage_error_line(std::string_view message) {
     return natpy::cli::status_line(message, natpy::cli::Tone::Error, natpy::cli::terminal_style());
 }
 
-// Render a single-quoted JSON string (the same minimal escaper the
-// diagnostics renderer uses). Kept local so render_json_line below has
-// no dependency on the diagnostics module's private helpers.
-void write_json_escaped(std::ostream& out, const std::string& value) {
-    out << '"';
-    for (unsigned char c : value) {
-        switch (c) {
-            case '"': out << "\\\""; break;
-            case '\\': out << "\\\\"; break;
-            case '\b': out << "\\b"; break;
-            case '\f': out << "\\f"; break;
-            case '\n': out << "\\n"; break;
-            case '\r': out << "\\r"; break;
-            case '\t': out << "\\t"; break;
-            default:
-                if (c < 0x20) {
-                    static const char* hex = "0123456789abcdef";
-                    out << "\\u00" << hex[(c >> 4) & 0xF] << hex[c & 0xF];
-                } else {
-                    out << static_cast<char>(c);
-                }
-        }
-    }
-    out << '"';
-}
-
 void report_timing(const natpy::driver::TimingInfo& timing,
                    const std::string& error_format,
                    std::ostream& out) {

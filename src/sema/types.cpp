@@ -160,14 +160,6 @@ bool is_enum_base_name(const std::string& name) { return name == "Enum" || name 
 
 bool is_enum_base_marker(const TypeId& id) { return id.module.empty() && is_enum_base_name(id.name); }
 
-bool type_mentions_enum_base_marker(const TypeId& id) {
-    if (is_enum_base_marker(id)) return true;
-    for (const TypeId& a : id.args) {
-        if (type_mentions_enum_base_marker(a)) return true;
-    }
-    return false;
-}
-
 std::optional<EnumKind> enum_bound_of(const ResolvedTypeParam& tp) {
     if (!tp.bound.has_value() || !is_enum_base_marker(tp.bound->id)) return std::nullopt;
     if (tp.bound->id.name == "IntEnum") return EnumKind::IntEnum;
@@ -293,15 +285,6 @@ const NativeTypeInfo* find_native_type(const std::string& module, const std::str
     return it != kNativeTypes.end() ? &it->second : nullptr;
 }
 
-const NativeTypeInfo* find_native_type_by_dotted(const std::string& dotted) {
-    // Split on first '.' to get module + name.
-    size_t dot = dotted.rfind('.');
-    if (dot == std::string::npos) return nullptr;
-    std::string module = dotted.substr(0, dot);
-    std::string name = dotted.substr(dot + 1);
-    return find_native_type(module, name);
-}
-
 bool is_native_cpp_module(const std::string& module) {
     return is_virtual_module_name(module);
 }
@@ -332,21 +315,6 @@ std::string type_id_display(const TypeId& id, bool with_nullable) {
 bool is_native_cpp(const ResolvedType& type) {
     if (type.is_native_cpp) return true;
     return is_native_cpp_module(type.id.module);
-}
-
-bool is_cython_primitive_name(const std::string& name) {
-    const NativeTypeInfo* info = find_native_type("cython", name);
-    return info != nullptr && !info->is_pointer && !info->is_libcpp_container && !info->is_libcpp_iterator && !info->is_function;
-}
-
-std::string cython_primitive_cpp_type(const std::string& name) {
-    const NativeTypeInfo* info = find_native_type("cython", name);
-    return info != nullptr ? info->cpp_type : "";
-}
-
-bool is_cython_libcpp_container_name(const std::string& name) {
-    const NativeTypeInfo* info = find_native_type("cython.libcpp", name);
-    return info != nullptr && info->is_libcpp_container;
 }
 
 bool is_cython_libcpp_iterator_name(const std::string& name) {
@@ -442,14 +410,6 @@ std::optional<std::string> cpp_libcpp_method_expression(const std::string& libcp
         if (method_name == "second") return first_second("second");
     }
     return std::nullopt;
-}
-
-std::string cpp_pointer_arithmetic(const std::string& ptr_text, const std::string& op_symbol,
-                                    const std::string& other_text, bool is_pointer_diff) {
-    if (is_pointer_diff) {
-        return "static_cast<size_t>(" + ptr_text + " - " + other_text + ")";
-    }
-    return ptr_text + " " + op_symbol + " " + other_text;
 }
 
 ParamPassing ResolvedType::passing() const {
