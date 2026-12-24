@@ -3,6 +3,8 @@
 # exercises: 01-type-system/generics.md, classes-inheritance.md, memory-model.md, value-vs-reference.md
 
 from __future__ import annotations
+
+from typing import Callable
 from test_registry import ITestRegistry
 from dataclasses import dataclass
 from natpy import value_type
@@ -129,6 +131,37 @@ class generics_defaulted__Box[T = int]:
 generics_defaulted__b: generics_defaulted__Box = generics_defaulted__Box(5)
 
 
+class generics_defaulted__Table[D, K = int, L = list[str]]:
+    _rows: Callable[[], list[D]]
+    _key: Callable[[D], K] | None
+    _labels: L | None
+
+    def __init__(self, rows: Callable[[], list[D]], key: Callable[[D], K] | None = None, labels: L | None = None) -> None:
+        self._rows = rows
+        self._key = key
+        self._labels = labels
+
+    def size(self) -> int:
+        return len(self._rows()) + (0 if self._labels is None else 10)
+
+
+class generics_defaulted__Words(generics_defaulted__Table[str]):
+    def __init__(self) -> None:
+        super().__init__(lambda: ['a', 'b', 'c'], None, ['x'])
+
+
+class generics_defaulted__Source:
+    def rows(self) -> list[int]:
+        return [1, 2]
+
+    def key(self, row: int) -> int:
+        return row * 2
+
+
+def generics_defaulted__table_of[T](row: T) -> generics_defaulted__Table[T]:
+    return generics_defaulted__Table[T](lambda: [row])
+
+
 def test_generics_defaulted() -> None:
     assert generics_defaulted__b.get() == 5
     generics_defaulted__b.set(6)
@@ -137,6 +170,15 @@ def test_generics_defaulted() -> None:
     assert s.get() == 'hello'
     s.set('world')
     assert s.get() == 'world'
+    # `Table[int]` leaves out the defaulted parameters: it is `Table[int, int, list[str]]`.
+    source = generics_defaulted__Source()
+    short = generics_defaulted__Table[int](source.rows)
+    full: generics_defaulted__Table[int, int, list[str]] = short
+    keyed = generics_defaulted__Table[int, int](source.rows, source.key, ['y'])
+    assert (full.size(), keyed.size(), generics_defaulted__Words().size()) == (2, 12, 13)
+    assert generics_defaulted__table_of('q').size() == 1
+    tables: dict[str, generics_defaulted__Table[int]] = {'short': short, 'keyed': keyed}
+    assert sorted([t.size() for t in tables.values()]) == [2, 12]
 
 
 # ---- generics_functions ----

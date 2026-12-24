@@ -388,10 +388,11 @@ struct TypedAnnotations {
     std::optional<std::string> callable_branch_mismatch;
     // Set on a `Name`/`Attribute` read that control-flow narrowing (nullability.md §4) typed
     // narrower than its declared type: this is the declared type -- the type of the storage the
-    // read actually loads -- and the node's own `type` is the narrowed one. Codegen converts the
-    // loaded value to the narrowed type at the read itself (unwrap, downcast, unbox or variant
-    // get), never through a copy made earlier, so the read always sees the key's current value.
+    // read actually loads -- and the node's own `type` is the narrowed one. `narrowing` holds the
+    // steps between them. They apply to the loaded value at the read itself, never to a copy made
+    // earlier, so the read always sees the key's current value.
     std::optional<natpy::sema::ResolvedType> narrowed_from;
+    ConversionChain narrowing;
     // The `narrowed_from` of a `Call` node's CALLEE, when that callee is a narrowed read of a
     // `Callable[...] | None` key (`if self.__on_click is not None: self.__on_click(x)`). A callee
     // never becomes a typed child of its own Call node, so its narrowing rides here instead.
@@ -412,6 +413,9 @@ struct TypedAnnotations {
     // flips at emission -- operators-dunders.md §3).
     std::optional<std::string> resolved_dunder;
     bool dunder_reflected = false;
+    // A `super().__str__()` / `__repr__` / `__hash__` / `__eq__` that no class above declares: `object`'s own, or
+    // BaseException's (exceptions.md §5).
+    std::optional<std::string> object_dunder;
     // A Call bound to an `@overload`-declared function/method
     // (functions-and-calls.md §11): the index into ResolvedFunction::overloads
     // of the overload the checker selected (the first, in declaration order,
@@ -444,6 +448,9 @@ struct TypedAnnotations {
     bool native_integer_index = false;
     // The method a call binds to and emits when it is not the one its source spelling names: a one-argument
     // `dict.pop(key)` is bound to the stdlib's `_natpy_pop_required`, which raises `KeyError` as CPython's does.
+    // A static or class method called on, or read from, an instance whose class may redefine it: the virtual function beside
+    // it is meant (ResolvedFunction::has_static_slot).
+    bool static_slot = false;
     std::optional<std::string> method_name_override;
 
     // Division-kind marker for a BinOp whose op is Div/FloorDiv
@@ -455,9 +462,6 @@ struct TypedAnnotations {
     // A numeric literal that adopts its native (`cython.*`) operand partner's type in arithmetic
     // (primitives.md §2.1): codegen renders it in that type (`2.0f`) rather than as `int64_t`/`double`.
     std::optional<natpy::sema::ResolvedType> literal_native_type;
-    // An AugAssign's `x OP y` result type when it is a native scalar: a statement carries no type
-    // of its own, and emit_binop computes a native operator in its result type.
-    std::optional<natpy::sema::ResolvedType> aug_native_result_type;
 
     // Augmented-assignment expansion (operators-dunders.md §4): the
     // equivalent binary operator spelling (e.g. "+") that `x OP= y`
@@ -578,11 +582,21 @@ struct TypedAnnotations {
     // asdict/astuple/replace/is_dataclass`), resolved by import identity (checker.cpp's name_/
     // attribute_stdlib_intrinsic): the canonical function name. children = the typed value arguments.
     std::optional<std::string> stdlib_intrinsic_call;
+    // The stdlib function a `Call` of a builtin calls in its place: `_zip3` for a `zip` of three iterables, `_range_of`
+    // and `_slice_of` for a `range` and a `slice` of a `*src` whose length is not known at compile time.
+    std::optional<std::string> builtin_variant;
     // A `Call` to `typing.cast(T, value)` (imported from `typing`, or the unbound name `cast`):
     // children = [value]; the node's type is the resolved `T`.
     bool is_typing_cast = false;
+    // Of a target of `a = b = value`: from the value's type to this target's, each its own.
+    ConversionChain chained;
+    // A call of a function declared `-> NoReturn`.
+    bool never_returns = false;
     // `obj.attr(args)` where `attr` is a property/field whose class defines __call__ (functions-and-calls.md §7).
     bool attr_dunder_call = false;
+    // A Call whose callee is an expression with a `Callable` value (`table["max"](a, b)`, `pick()(3)`): children[0] is
+    // that value, the arguments follow.
+    bool calls_value = false;
     bool next_call_has_default = false;
 
     // A `Call` decided at compile time (an `issubclass(A, B)` on two class names, a statically decided
@@ -630,6 +644,16 @@ struct TypedAnnotations {
     // `std::function<R(...)>` wrapping the bound method rather than the
     // plain `base.attr`/`base->attr` field-access fallback.
     bool bound_method_value = false;
+    // `f.cache_info()` / `f.cache_clear()` of an `@lru_cache` function or method (05-stdlib/modules.md): the module, or
+    // the class, that declares it, and its name.
+    struct LruCacheCall {
+        natpy::sema::TypeId owner;
+        std::string function;
+    };
+    std::optional<LruCacheCall> lru_cache_call;
+    // With it, on a node wrapped around an object where a `Callable` is expected: the method is the object's `__call__`,
+    // and `ast` is the object's own expression.
+    bool callable_object = false;
 
     // `C.m` read as a value through a class receiver, `m` a `@staticmethod`/`@classmethod`: a plain
     // function address (`&C::m`), no receiver bound.
@@ -790,8 +814,9 @@ struct TypedAnnotations {
             DynamicEq,
             // `==` or `!=` against None, answered as `is` answers it.
             IsNone,
-            // An ordering decided by a class's own dunder against another type, or `==` against None by an `__eq__`
-            // that takes it: a call by name, since no C++ operator of `Ref<A>` and an `int` exists.
+            // An ordering decided by a class's own dunder against another type, `==` against None by an `__eq__`
+            // that takes it, or any comparison whose dunder returns no bool (`result`): a call by name, since no C++
+            // operator of `Ref<A>` and an `int` exists.
             Dunder,
         };
         enum class Container : uint8_t { Tuple, Sequence, Set, Dict, OrderedDict };
@@ -805,6 +830,8 @@ struct TypedAnnotations {
         bool reflected = false;
         natpy::sema::ResolvedType param_type;
         natpy::sema::ParamPassing param_passing = natpy::sema::ParamPassing::ByValue;
+        // What that dunder returns, when it is not a bool (operators-dunders.md §8).
+        std::optional<natpy::sema::ResolvedType> result;
     };
     std::vector<ComparePair> compare_pairs;
     // On a branch of a conditional expression or an operand of a value-preserving `and`/`or`: from its value, after
@@ -894,6 +921,14 @@ struct TypedAnnotations {
     // yield): the storage's begin and length are read once before the loop instead of on every
     // iteration, and each element is read without the index normalization and bounds check.
     bool list_loop_frozen = false;
+    // The same for a `for` over a `dict`, its `keys()`, `values()` or `items()`: the entries are read in place, in
+    // the dict's own storage, instead of through an iterator object.
+    bool dict_loop_frozen = false;
+    // On a comprehension: bit `i` says nothing its `i`-th `for` clause runs -- its conditions, the later clauses, the
+    // element -- can change a container (refcount-elision.md Phase 3h), so its items are read in place too.
+    uint32_t frozen_clauses = 0;
+    // Those of `frozen_clauses` that iterate a local or a chain of its plain fields: nothing needs to pin what they read.
+    uint32_t unpinned_clauses = 0;
     // On such an `X = <cursor>` assignment: write the raw shadow instead of `X`.
     bool deferred_borrow_store = false;
     // Refcount elision, frozen region (refcount-elision.md Phase 3c). On a `for` whose body provably
@@ -955,6 +990,10 @@ struct TypedAnnotations {
     std::optional<CalleeRef> callee;
     // An Attribute read or store of a plain field (no property accessor runs).
     bool field_access = false;
+    // A generator expression (or a name bound to one) read as the `Iterator` over the list it is held as.
+    bool iterates_genexpr = false;
+    // `cast(T, value)` of a value a `T` slot takes as it is.
+    bool cast_fills_slot = false;
     // A narrowed attribute-chain or global read with no call, yield, await or store to that field/global
     // between the narrowing and the read (noexcept-inference.md §6): its re-check cannot fail.
     bool narrow_read_clean = false;
@@ -975,6 +1014,8 @@ struct TypedAnnotations {
     // has no CallBindingPlan to consult -- see its own comment) checks
     // instead, argument by argument.
     bool is_spread_arg = false;
+    // What it yields: every item of the sequence, the first item's type for a fixed tuple.
+    std::optional<natpy::sema::ResolvedType> spread_item;
 
     std::optional<StrFormatPlan> str_format;
     // `str % args` printf-style formatting (strings.md §8), set on the BinOp/AugAssign.
@@ -993,6 +1034,13 @@ struct TypedAnnotations {
     // whose own `ast`, and every descendant's, points into this subtree --
     // so the AST outlives S5 and stays valid for the whole of S6 emission.
     std::shared_ptr<const natpy::frontend::AstNode> intrinsic_adapter_ast;
+    // A call's positional arguments, when a `*t` of a fixed tuple among them stands for its items (checker.cpp,
+    // expand_tuple_spreads); read through positional_args.
+    struct ExpandedArgs {
+        std::vector<const natpy::frontend::AstNode*> args;
+        std::vector<std::shared_ptr<const natpy::frontend::AstNode>> owned;
+    };
+    std::shared_ptr<const ExpandedArgs> expanded_args;
     // `raise Cls` / `raise X from Cls` with a bare exception class (exceptions.md §5): owns the synthetic
     // zero-argument `Cls()` call the class is instantiated through; the node's own `ast` points into it.
     std::shared_ptr<const natpy::frontend::AstNode> raised_class_call_ast;
@@ -1037,6 +1085,18 @@ struct TypedNode {
     std::vector<TypedNode> children;
 };
 
+// The positional arguments `call` binds, in source order: those of its AST, with every `*t` of a fixed tuple replaced
+// by the tuple's items.
+inline std::vector<const natpy::frontend::AstNode*> positional_args(const TypedNode& call) {
+    if (call.annotations.expanded_args != nullptr) return call.annotations.expanded_args->args;
+    std::vector<const natpy::frontend::AstNode*> out;
+    if (call.ast == nullptr) return out;
+    for (const natpy::frontend::AstValue& a : call.ast->list("args")) {
+        if (a.is_node()) out.push_back(&a.as_node());
+    }
+    return out;
+}
+
 // One function or method body, typed. Keyed in TypedModule below by a
 // qualified name ("free_fn" or "ClassName.method") so free functions and
 // methods of the same simple name never collide.
@@ -1067,10 +1127,9 @@ struct TypedFunctionBody {
     std::set<std::string> native_mutable_params;
 };
 
-// One default value's typed tree, with the annotation AST of the slot it was typed against.
+// One default value's typed tree, converted for the slot it was typed against.
 struct TypedDefault {
     TypedNode value;
-    const natpy::frontend::AstNode* annotation = nullptr;
 };
 
 // The per-module artifact S5 produces (pipeline.md's "Typed Module IR").
@@ -1090,6 +1149,10 @@ struct TypedModule {
     // (checker.cpp's check_default_value), keyed by the default's own AST node. Codegen emits a default from this
     // typed tree, never from its source text (emit_source.h's render_typed_default_value).
     std::map<const natpy::frontend::AstNode*, TypedDefault> default_values;
+    std::vector<natpy::sema::ProtocolTest> protocol_tests;  // ResolvedInterface::protocol_tests of this module
+    // The definitions the checker rewrote for one member of a union parameter (unions.md §5), which their typed bodies
+    // point into.
+    std::vector<std::shared_ptr<const natpy::frontend::AstNode>> arm_definitions;
 };
 
 }  // namespace natpy::ir

@@ -146,7 +146,11 @@ choice among the three is made at compile time (`if constexpr` on which dunder t
 class declares), so a class pays for the one call it needs and nothing else.
 The fallback applies to a truth test through any static type that can hold the class: the class itself, an
 ABC/Protocol-typed variable, a type parameter, and the builtin `Sequence`/`Collection`/`Mapping` interfaces
-(an empty `list` held as `Sequence[int]` is falsy).
+(an empty `list` held as `Sequence[int]` is falsy). An operand typed `object` asks the value it holds
+(`natpy_dynamic_truthy`, [runtime-type-info.md §3a](../01-type-system/runtime-type-info.md)): an `object` holding `0`,
+`""` or `[]` is falsy. So does one typed as a class with no `__bool__` whose subclass declares it, or `__len__` where
+the class has none ([classes-inheritance.md §5e](../01-type-system/classes-inheritance.md)); where no subclass does, a
+truth test of a class with neither is the handle's non-null test.
 
 ```python
 # Python (NatPy source)

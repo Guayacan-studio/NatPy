@@ -88,6 +88,53 @@ constexpr size_t utf8_codepoint_count(std::string_view utf8) {
     return count;
 }
 
+// A string literal as a template argument: `natpy_literal<str, "paid">()` names one `str` per spelling.
+template <size_t N>
+struct StrLiteral {
+    char bytes[N];
+    size_t ncodepoints;
+
+    consteval StrLiteral(const char (&text)[N]) : bytes{}, ncodepoints(utf8_codepoint_count({text, N - 1})) {
+        for (size_t i = 0; i < N; ++i) bytes[i] = text[i];
+    }
+    constexpr StaticStr view() const noexcept { return StaticStr{bytes, N - 1, ncodepoints}; }
+};
+
+// A string literal's bytes and codepoint count, with no `str` object.
+template <size_t N>
+consteval StaticStr natpy_text(const char (&text)[N]) {
+    return StaticStr{text, N - 1, utf8_codepoint_count({text, N - 1})};
+}
+
+// The `str` (`S`) a literal denotes: built on first use, then shared by every evaluation, since a `str` never changes.
+// Never destroyed, so it outlives every thread and exit callback that may still read it.
+template <typename S, StrLiteral Text>
+const Ref<S>& natpy_literal() {
+    // natpy-state: an immutable object; CPython promises nothing about a literal's identity
+    static const auto* const value = new Ref<S>(natpy_make_ref<S>(Text.view()));
+    return *value;
+}
+
+// The same for a text too long to name its instantiation: `text()` gives it, one closure type per literal.
+template <typename S, typename Text>
+const Ref<S>& natpy_long_literal(Text text) {
+    // natpy-state: an immutable object; CPython promises nothing about a literal's identity
+    static const auto* const value = new Ref<S>(natpy_make_ref<S>(text()));
+    return *value;
+}
+
+// The same for a `bytes` literal (`B`).
+template <typename B, StrLiteral Data>
+const Ref<B>& natpy_bytes_literal() {
+    // natpy-state: an immutable object; CPython promises nothing about a literal's identity
+    static const auto* const value = [] {
+        auto* b = new Ref<B>(natpy_make_ref<B>());
+        (*b)->natpy_assign_bytes(reinterpret_cast<const uint8_t*>(Data.bytes), sizeof(Data.bytes) - 1);
+        return b;
+    }();
+    return *value;
+}
+
 inline size_t utf8_codepoint_count(const std::string& utf8) {
     return utf8_codepoint_count(std::string_view(utf8));
 }
@@ -432,5 +479,15 @@ inline std::strong_ordering StaticStr::compare(const StringStorage& other) const
 inline bool StaticStr::contains(const StringStorage& sub) const noexcept { return view().find(sub.bytes()) != std::string_view::npos; }
 
 } // namespace rt
+
+namespace builtins {
+class str;
+}
+
+// `"paid"_s`: natpy_literal<str, "paid">(), as generated code writes a `str` literal.
+template <rt::StrLiteral Text>
+const rt::Ref<builtins::str>& operator""_s() {
+    return rt::natpy_literal<builtins::str, Text>();
+}
 } // namespace NatPy
 

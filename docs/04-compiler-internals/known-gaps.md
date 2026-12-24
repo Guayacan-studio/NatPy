@@ -168,51 +168,6 @@ interface explicitly) instead of silently compiling to an invalid `static_cast` 
 variance.md §7, `tests/cases/iterable_structural_conformance.py`,
 `tests/errors/err_iterable_structural_conformance_wrong_shape.py`).
 
-## 6. ~~A method call from a base `__init__` never reaches a subclass override~~ — **fixed**
-
-In CPython, `self` is fully the subclass from the first line of the base
-class's `__init__`, so a method the base calls during construction dispatches
-to the subclass's override. Under the old lowering it did not: `__init__` was
-the C++ constructor, and while a base subobject is being constructed `this`'s
-dynamic type is still that base, so the same call resolved to the base's own
-implementation.
-
-The two-phase construction this gap called for is now the language's model
-([classes-inheritance.md §4a](../01-type-system/classes-inheritance.md)): the
-compiler-generated trivial constructor builds storage, and `__init__` is a
-separate method called on an object that is already whole, with its vtable
-already pointing at the most-derived type. A method call from a base
-`__init__` dispatches exactly as CPython's does.
-
-```python
-class Base:
-    def __init__(self) -> None:
-        self.label = self.describe()   # "derived" for Derived(), as in CPython
-
-    def describe(self) -> str:
-        return "base"
-
-
-class Derived(Base):
-    def describe(self) -> str:
-        return "derived"
-```
-
-Covered by `tests/cases/super_init_free_position.py`.
-
-
-## 7. ~~An exception from `__hash__`/`__eq__` inside a GC-backend dict/set operation terminates~~ — **fixed**
-
-The default (SGCL) backend's `dict`/`set` storage is `sgcl::unordered_map`
-(collections.md §6-7). Its members that call the hasher or equator are not
-`noexcept` and give the strong guarantee, and a rehash never calls `__hash__`
-again (third_party/sgcl/SPEC.md §3.6, §5.3), so a `TypeError` from an
-unhashable dataclass key or any exception from a user `__hash__`/`__eq__`
-propagates and leaves the container unchanged, as with `--no-gc`.
-
-Covered by `tests/cases/gc_container_exceptions.py`.
-
-
 ## 8. Containers of different element types compare unequal through `object`
 
 ```python
@@ -231,74 +186,46 @@ expose its elements as `object` through a virtual method.
 **Workaround**: compare with the static types in place (`xs == []`), or build both sides with the same
 annotated type.
 
-## 11. A fixed tuple has no `+` and no `*`
+## 13. Tuple ordering asks `__lt__` where CPython asks `__eq__` first
 
-`tuple[int, int]` is a `std::tuple` whose arity is part of its type
-([tuple.md](../02-runtime-library/tuple.md)), and neither operator is implemented for it, with a constant
-count either:
+`<` between fixed tuples compares each element with `<` both ways, where CPython looks for the first pair that is not
+`==` and orders by it. The results differ only for a class whose `__eq__` and `__lt__` disagree (`a == b` and `a < b`
+both true).
 
-```python
-row = (0,) * 3                       # error
-pair = (1, 2) + (3,)                 # error
-cells: tuple[int, ...] = (0,) * 3    # error: the right side is still a fixed tuple
-```
+**Workaround**: give the class an `__eq__` consistent with its order, or compare a key.
 
-The homogeneous `tuple[T, ...]` has both, with itself on the left.
+## 14. A stepped `range` that ends within one step of the 64-bit limits
 
-**Workaround**: write the elements out, start from a `tuple[T, ...]`, or build it from a list.
+`for i in range(9223372036854775800, 9223372036854775807, 5)` adds the step past the largest `int` and does not stop
+where CPython does. A step of 1 or -1 is not affected.
 
-```python
-zero: tuple[int, ...] = (0,)
-cells = zero * 3
-more = zero + (1, 2)
-filled = tuple([0] * 3)
-```
+**Workaround**: count from zero and add the offset in the body.
 
-## 12. `type(x) is C` does not narrow `x`
+## 15. `a and b or c` may test a value twice
 
-`type(x) is C` (or `==`) compares the exact class at run time, but in the branch it guards `x` keeps its
-declared type, where mypy narrows it to `C`:
+`x and y or z` tests the truth of what `x and y` gave, also when that is `x` and was just tested; CPython goes from a false
+`x` straight to `z`. It shows only in a `__bool__` or `__len__` with effects.
 
-```python
-def area(shape: Shape) -> int:
-    if type(shape) is Square:
-        return shape.side            # error: 'Shape' has no 'side'
-    return 0
-```
+**Workaround**: none needed unless the test has effects; then name the value and use `if`.
 
-**Workaround**: `isinstance`, which narrows, adding the exact test where a subclass must not match:
-`if isinstance(shape, Square) and type(shape) is Square:`.
+## 16. A lambda nothing gives a type compares numbers as C++ does
 
-## 13. A value of a type parameter where only the instantiation knows its storage
+`g = lambda i: i == 9007199254740992.0`, called with an int next to 2**53, converts the int to a double first.
 
-These emit C++ that does not compile for some or every type argument, instead of being checked and
-converted:
+**Workaround**: annotate the variable (`g: Callable[[int], bool] = ...`) or use a `def`.
 
-```python
-class Box[T]:
-    items: list[T]
-    def first(self, x: T | None) -> T:
-        return x or self.items[0]       # fails for Box[int]
-    def pick(self, b: bool, x: T) -> object:
-        return x if b else "z"          # fails for Box[int]
-    def same(self, x: T, o: object) -> bool:
-        return x == o                   # fails for Box[int]
-```
+## 17. A class derived from `Mapping` has no `==` of its own
 
-**Workaround**: `x if x is not None else self.items[0]`; an `if` statement that returns each branch; a
-parameter of type `T` on both sides of the comparison.
+`m == {"a": 1}` compares identity unless the class declares `__eq__`; CPython's `Mapping` compares the items.
 
-## 14. `self` as the right side of `+=`, and None probed in an `object` container class
+**Workaround**: declare `__eq__`, or compare `dict(m.items())`.
 
-Two more programs the checker accepts and the C++ compiler rejects:
+## 18. A display of ints and floats kept in a variable holds objects
 
-```python
-total += self           # `total`'s class defines `__iadd__(self, o: Node)`
-None in bag             # `bag`'s class defines `__contains__(self, o: object)`
-```
+`x = [1.5, 2]` is a `list[object]`, so that the `2` prints as `2`; `x[0] * 2` is then rejected. `sum([1.5, 2])` and
+`for v in (1.5, 2)` compute.
 
-**Workaround**: `total = total + self`, or bind `self` to a local first; declare the parameter
-`object | None`.
+**Workaround**: annotate it (`x: list[float] = [1.5, 2]`).
 
 ## See also
 

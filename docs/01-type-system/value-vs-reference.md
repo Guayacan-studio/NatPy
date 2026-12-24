@@ -105,17 +105,19 @@ offers only on a non-const object (`self.items.push_back(x)`, `self.items.data()
 its read-only accessors (`size()`, `self.items[0]`) are fine, and a method that
 needs the rest copies the field into a local first (`v = self.items`).
 
-## 2a. `@dataclass(init=False)` — a user-authored constructor on a value type
+## 2a. A user-authored `__init__` on a value type
 
-By default a `@value_type` gets exactly one constructor: the mechanical one
+A `@value_type` that declares no `__init__` gets exactly one constructor: the mechanical one
 over its declared fields in declaration order (`timedelta(int64_t us)` for a
 one-field `timedelta`). This is why the stdlib value types historically
 exposed `.new(...)` classmethod factories instead of a real
 `timedelta(days=1, hours=2)` call — Cython could not give a flat value type
 an arbitrary CPython-shaped constructor.
 
-NatPy can. A `@value_type` class decorated **`@dataclass(frozen=True,
-init=False)`** that declares its own `def __init__(self, ...) -> None`:
+NatPy can. A `@value_type` class that declares its own
+`def __init__(self, ...) -> None` -- a plain one, or a `@dataclass`, whatever
+its `init=` says, since a class's own `__init__` wins over the generated one in
+CPython too:
 
 - **suppresses** the mechanical field constructor entirely (there is exactly
   one constructor);
@@ -126,8 +128,8 @@ init=False)`** that declares its own `def __init__(self, ...) -> None`:
   becomes `this->field = expr;`. Value-type fields stay **plain, non-`const`
   members** (frozen-ness is enforced by the absence of setters, not by
   `const`), so body assignment in the constructor is well-formed. The body
-  must assign every field that has no in-struct default; a lightweight
-  "field never assigned" check is not performed in v1.
+  must assign every field that has no in-struct default on every path, as a
+  reference class's does (classes-inheritance.md §4a).
 
 ```python
 from dataclasses import dataclass
@@ -166,8 +168,6 @@ Rules and interactions:
 
 - **`init=False` with no `__init__` is a compile error** — it would leave the
   struct with no constructor at all.
-- `frozen=True` is still required for a `@value_type`; `init=False` only
-  changes constructor synthesis.
 - `order=True` / `eq` / the auto `__hash__` are unchanged — still generated
   from the declared field list.
 - An **internal raw construction path** (needed when the public constructor
@@ -178,9 +178,6 @@ Rules and interactions:
   from stdlib Python through a one-line module-private helper. See
   `runtime/python/natpy_stdlib/datetime.py` for the worked example across
   `timedelta` / `date` / `datetime`.
-- If `init=False` is **not** set and a `@value_type` declares an `__init__`,
-  the compiler's existing behavior is unchanged (that `__init__` is not
-  lowered as the constructor).
 
 ## 2b. `@property` getters on a value type
 
@@ -205,6 +202,14 @@ value type (the descriptor round-trips the instance through
 subclass) — read the property on an instance. The stdlib `datetime`
 (`d.year`, `td.days`, `dt.microsecond`, ...) and `uuid` (`u.hex`, `u.urn`,
 `u.version`, `u.variant`) types use this.
+
+## 2c. Assigning a field
+
+A `@value_type` that is not `frozen` lets its fields be assigned, where the value lives: a variable (`p.x = 1`), a
+field of an object or of another value (`h.p.x += 1`), an element of a `list` or a value of a `dict` (`ps[0].x = 30`,
+which reaches the element in its container, `natpy_slot`, instead of a copy). Any other expression -- a call, a
+property, a class's own `__getitem__` -- hands out a copy, and assigning a field of it is a compile error. A copy is a
+value of its own: `p = ps[0]` followed by `p.x = 1` leaves `ps` alone, where CPython's `p` is the element.
 
 ## 3. Nullable value types — `std::optional<T>`
 
@@ -515,8 +520,9 @@ Notes and observable semantics:
   `object`, the comparison dispatches to the operand's `__eq__` (identity by
   default, see [operators-dunders.md](../03-semantics/operators-dunders.md));
   when one side is statically `object` and the other a concrete value type,
-  `==` is a **compile-time error** — no implicit unboxing is emitted, and the
-  user must `cast`/`unbox` explicitly first.
+  `==` compares with what the object holds, as Python does (`natpy_py_eq`): `o == 5`
+  is `True` for a boxed `5`, `5.0` or an object whose `__eq__` says so. Ordering such a
+  pair is a compile-time error: `cast` first.
 - **No virtual dispatch over the value.** A boxed `Point` is an `object`, but
   it carries no vtable for `Point`'s own methods — to call `Point.something`
   you `cast` it back to `Point` first. Inheritance and dispatch stay on the
@@ -677,24 +683,18 @@ private:
 };
 ```
 
-**`Color.RED`/`Color.__members__` go through `s__class__()`, uniformly with
-every other class-level attribute.** Unlike a general `@property` (whose
-class-level read gives back the `_Property<I, V, S>` descriptor object itself,
-classes-inheritance.md §7), `RED`/`GREEN`/`BLUE`/`__members__` are plain
-fields on the `type` singleton, so reading them at class level gives back the
-*value* directly: `base->attr`, where `base` is whatever the receiver
-expression evaluated to. A bare class name (`Color`) already lowers to
-`Color::s__class__()` (the same singleton `.__class__`/`type(x)` use), so
-`Color.RED` becomes `Color::s__class__()->RED`; a `type[Color]`-typed
-variable lowers to itself, so `typ.RED` becomes `typ->RED`. No special-casing
-of the receiver expression is needed, and no bypass of `s__class__()` --
-which is exactly what makes the two agree *by construction*:
+**`Color.RED` is a static constant of the class** (`inline constexpr Color Color::RED(Value::RED);` in the header), so
+reading one costs nothing, through a `type[Color]` variable too: every `type[Color]` is `Color`, since an enum is final.
+A member named `Value`, like the nested discriminant, is written `Color(Color::Value::Value)` where it is read.
+`Color.__members__` is a field of the `type` singleton (`s__class__()`, classes-inheritance.md §7), a plain value rather
+than a `_Property<I, V, S>` descriptor:
 
 ```python
-c = Color.RED               # Color::s__class__()->RED
+c = Color.RED               # Color::RED
 print(c.value)               # c.__natpy_get_value() -> "my_red"
 print(c.name)                 # c.__natpy_get_name()  -> "RED"
 Color.__members__             # Color::s__class__()->__members__ -- attribute, not a call
+Color["RED"]                  # Color.__members__["RED"]; KeyError for any other name
 
 typ = Color
 assert Color.RED == typ.RED                    # typ->RED reads the same singleton field
@@ -794,14 +794,25 @@ There are special cases that are optimized on lowering:
      the compiler lowers statically stays legal: `MyInt.A0`, `MyInt(1)`,
      `MyInt.__members__`, `for m in MyInt`, comprehensions over it and
      `list`/`tuple`/`sorted`/`reversed(MyInt)`.
+   - A method declared by the enum itself (`class C(StrEnum): def shout(self)`)
+     — there is no class to hold it; write a function that takes the member.
+     The methods of the underlying `int`/`str` (`MyStr.A0.upper()`) are called
+     as on any other `int`/`str`.
+
+   And one thing prints differently: inside a container or an `object`, a member is the plain `int`/`str` it
+   holds, so `print([MyInt.A0])` gives `[0]` where CPython gives `[<MyInt.A0: 0>]`. `print(m)` and `repr(m)` of a
+   member itself are CPython's.
    - `.name` on a *bare* `IntEnum`/`StrEnum`-typed value — which enum a value
      came from is not knowable at runtime. `.name` on a value typed with the
      concrete class is fine: the class is known statically, and a per-enum
      reverse lookup is emitted for it.
 
    `.value` is the identity. `str()` already matches CPython (since 3.11
-   `IntEnum`/`StrEnum` inherit `int.__str__`/`str.__str__`), and `repr()`
-   routes through the same reverse lookup to keep `<MyInt.A0: 1>`. Every
+   `IntEnum`/`StrEnum` inherit `int.__str__`/`str.__str__`), and `repr()`,
+   `!r`, `%r` and a dataclass's `repr` of such a field route through the same
+   reverse lookup to keep `<MyInt.A0: 1>` (`NatpyEnumMember`, repr.h); inside a
+   container the member is a plain `1`. Next to a value of another type (`p if c
+   else 3`, `[p, 3]`) it is the `int`/`str` it erases to. Every
    `str`/`int` method works on a member, because the value genuinely is one.
    Aliases (two names, one value) resolve to the first name, as in CPython,
    and `isinstance(x, int)` on an `IntEnum` is now simply true — the
@@ -865,8 +876,8 @@ reachable from generated code: nothing emits a descriptor for an erased enum,
 and a boxed `IntEnum`/`StrEnum` is a genuine `Boxed<int64_t>` / `Ref<str>` that
 the ordinary downcast already answers for.
 
-The compile-time `EnumTag` tag and the `IsAnyEnum`/`IsIntEnum`/`IsStrEnum`
-concepts constrain a plain `Enum` bound's implicit type parameter (point 7).
+The compile-time `EnumTag` tag and the `IsAnyEnum`
+concept constrain a plain `Enum` bound's implicit type parameter (point 7).
 They key on a `static constexpr` member of the enum struct rather than on the
 nested descriptor: that descriptor is emitted out-of-line because it holds
 complete-type members, so a concept naming it would be ill-formed where the

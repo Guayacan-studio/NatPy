@@ -92,11 +92,11 @@ def main() -> int:
              "setitem(" not in body and "getitem(" not in body,
              f"{name}: `{lst}` hoisted as a mutable begin() and its stores unchecked through it", body)
     ps = fn(cpp_on, "pair_step")
-    want(ps.find("__lb_vs = ") < ps.find("__rstop = steps"),
+    want(ps.find("__lb_vs = ") < ps.find("< steps;"),
          "pair_step: the hoist belongs before the outermost frozen loop (the `steps` loop)", ps)
     for name in ("store_last", "store_past_end"):
         body = fn(cpp_on, name)
-        want(re.search(r"__lb_xs\[NatPy::rt::natpy_normalize_and_check_index\(.*, __ln_xs, "
+        want(re.search(r"__lb_xs\[rt::natpy_normalize_and_check_index\(.*, __ln_xs, "
                        r"\"list assignment index out of range\"\)\] = ", body) is not None and "setitem(" not in body,
              f"{name}: the store must stay checked against the hoisted length", body)
     ci = fn(cpp_on, "copy_into")
@@ -115,8 +115,8 @@ def main() -> int:
     # ---- native numeric scalars are inert: the same lowering with `from cython import double as float` ----
     nat = emit([], "native", NATIVE)
     adv = fn(nat, "advance")
-    want("Body* bi = __lb_bodies[i].operator->();" in adv and "Body* bj = __lb_bodies[j].operator->();" in adv and
-         "Body* b = __lb[__li].operator->();" in adv and "getitem(" not in adv and "natpy_truediv" not in adv,
+    want("Body* bi = __lb_bodies[i].get();" in adv and "Body* bj = __lb_bodies[j].get();" in adv and
+         "Body* b = __e.get();" in adv and "getitem(" not in adv and "natpy_truediv" not in adv,
          "advance (native double): borrowed elements, a frozen `for b in bodies` and IEEE `/`", adv)
     ir = fn(nat, "ieee_ratio")
     want("__lb_xs[i]" in ir and "natpy_truediv" not in ir, "ieee_ratio: hoisted reads and IEEE `/`", ir)

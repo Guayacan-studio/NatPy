@@ -94,10 +94,17 @@ bool member_defined_in_header(const natpy::sema::ClassInterface& ci, const natpy
 bool has_own_method(const natpy::sema::ClassInterface& ci, const std::string& name);
 
 // value-vs-reference.md §2a: returns `ci`'s own `__init__` when `ci` is a
-// `@value_type` class decorated `@dataclass(init=False)` that declares one
-// -- the signal to suppress the mechanical field constructor and lower
-// that `__init__` into the C++ struct's constructor instead. Else nullptr.
+// `@value_type` class that declares one -- the struct's constructor, in place
+// of the mechanical field one. Else nullptr.
 const natpy::sema::ResolvedFunction* value_type_custom_init(const natpy::sema::ClassInterface& ci);
+
+// Whether a reference `ci` is built empty and its `__init__` run on it (`natpy_make_init`), rather than by the field
+// constructor of a dataclass (`natpy_make_ref`).
+bool constructs_through_init(const natpy::sema::ClassInterface& ci, const AnnotationContext& ctx);
+
+// `<Module>::<Enum>__natpy_<what>`, a free helper of an erased enum, qualified by the enum's own module: no `using`
+// alias names it.
+std::string erased_enum_helper(const natpy::sema::ClassInterface& eci, const char* what, const std::string& current_module);
 
 // Searches `ci`'s own methods, then its bases' (recursively, cycle-guarded)
 // -- mirrors checker.cpp's find_method_in_class_or_bases, duplicated here (a
@@ -124,62 +131,53 @@ bool base_declares_method(const natpy::sema::ClassInterface& ci, const std::stri
 // compatibility, on pain of a hard compile error, regardless of whether
 // `override` is spelled out.
 //
-// When this is true and generator_adapter_applicable (below) is also true,
-// the method is NOT actually emitted as a name collision at all: codegen
-// synthesizes a real, covariant override under the *original* name (see
-// emit_header.cpp's emit_ref_class) that wraps the coroutine's result in
-// natpy_stdlib/builtins.py's `Generator[T]` class -- a real, compiled
-// `Iterator[T]` that adapts one `GeneratorImpl<T>` via the class-body
-// `__emit_cpp__` mechanism (docs/04-compiler-internals/cpp-glue.md) -- so
-// ordinary virtual dispatch through an `Iterable[T]`/`Iterator[T]`-typed
-// reference genuinely works (real Liskov substitution, not merely a
-// same-concrete-type special case). Only when generator_adapter_applicable
-// is false (the base method's return type isn't the well-known
-// `Iterator[T]` shape `Generator[T]` implements) does the method fall back
-// to being emitted under a distinct, non-virtual name
-// (generator_override_cpp_name) that merely avoids the compile error
-// without restoring polymorphism -- a narrower, documented gap.
+// When this is true the coroutine is emitted under a name of its own (generator_override_cpp_name) and the *original*
+// name as a real override (emit_generator_adapter) that wraps the coroutine's result in natpy_stdlib/builtins.py's
+// `Generator[T]` -- a real, compiled `Iterator[T]` over one `GeneratorImpl<T>` -- so ordinary virtual dispatch through
+// the base reaches the generator. A static or class method fills no slot, so it hides nothing.
 bool generator_hides_base_method(const natpy::sema::ClassInterface& ci, const natpy::sema::ResolvedFunction& m,
                                   const AnnotationContext& ctx);
 
-// True iff generator_hides_base_method(ci, m, ctx) AND the base method `m`
-// overrides declares a return type this compiler recognizes as the
-// `Iterator[T]` shape (module `builtins`, name `Iterator`, from
-// natpy_stdlib/builtins.py) -- the one interface `Generator[T]`
-// (natpy_stdlib/builtins.py) adapts a `GeneratorImpl<T>` coroutine to,
-// since `GeneratorImpl<T>`'s own STL-shaped iteration
-// (begin()/end()/operator++/operator*) structurally matches
-// `Iterator[T]`'s `__next__() -> bool` / `__value__() -> T` pair one-to-one.
-// Gates whether emit_ref_class synthesizes the `Generator[T]`-wrapping
-// forwarding override (see generator_hides_base_method's doc comment) or
-// falls back to the bare rename.
-bool generator_adapter_applicable(const natpy::sema::ClassInterface& ci, const natpy::sema::ResolvedFunction& m,
-                                   const AnnotationContext& ctx);
-
-// The distinct C++ member name a generator-shaped method's own coroutine
-// body is emitted under -- always applied when generator_hides_base_method
-// is true (regardless of whether the adapter path is taken), since the
-// coroutine-returning method can never itself be named after the base slot.
-// When generator_adapter_applicable is also true, the *original* name is
-// separately re-emitted as a real forwarding override that wraps this
-// method's result in `Generator[T]`; when it isn't, the original name is
-// left unemitted and call sites must resolve to this renamed method instead
-// (emit_source.cpp's call-site resolution branch).
+// The distinct C++ member name of such a generator's own coroutine body.
 std::string generator_override_cpp_name(const std::string& cpp_name);
+// The member template holding the body of `ci`'s own dispatched generic method `m` (generics.md §4a), `cpp_name` itself
+// being the one the root class dispatches from; `cpp_name` unchanged for any other method.
+std::string dispatched_body_cpp_name(const natpy::sema::ClassInterface& ci, const natpy::sema::ResolvedFunction& m, const std::string& cpp_name,
+                                     const AnnotationContext& ctx);
 
-// An override whose declared return class is narrower than the base method's (`def make(self) -> Sub`
-// over `def make(self) -> Base`) cannot be a C++ override: `Ref<Sub>` is not covariant with `Ref<Base>`
-// (docs/01-type-system/classes-inheritance.md §5a). The narrowing method is emitted under the hidden name
-// `<name>_covariant<depth>` (`depth` counts the narrowings along its override chain), plus a forwarding
-// override of the previous slot under the base's return type; a call through a receiver whose method has
-// depth > 0 names the hidden slot, so it keeps the narrow type.
+// An override C++ cannot see as one (docs/01-type-system/classes-inheritance.md §5c, §5d): its return class is narrower
+// than the base method's (`Ref<Sub>` is not covariant with `Ref<Base>`), or its parameters are more or wider. It is
+// emitted under the hidden name `<name>_covariant<depth>` (`depth` counts such steps along its override chain), and each
+// inherited slot it does not fill itself gets a forwarding override; a call through a receiver whose method has
+// depth > 0 names the hidden slot, so it sees the method's own signature. A dunder, which the runtime calls by name,
+// keeps it: its forwarders are overloads beside it.
+struct InheritedSlot {
+    const natpy::sema::ClassInterface* owner = nullptr;
+    natpy::sema::ResolvedFunction method;  // the declaration, as the overriding class instantiates it
+    std::vector<natpy::sema::ResolvedParam> declared_params;  // as `owner` spells them
+    std::string cpp_name;
+    int depth = 0;
+    std::string params;       // its C++ parameter types, to compare
+    std::string return_type;  // its C++ return type
+    std::string bundle;       // the C++ type of its keyword-only bundle, if any
+};
 struct CovariantSlot {
     int depth = 0;
-    int base_depth = 0;
-    std::string base_return;  // the previous slot's C++ return type (meaningful when depth > base_depth)
+    bool overrides = false;               // the method itself fills an inherited slot
+    std::vector<InheritedSlot> forwards;  // the slots that get a forwarder
 };
 CovariantSlot covariant_slot(const natpy::sema::ClassInterface& owner, const natpy::sema::ResolvedFunction& m,
                               const AnnotationContext& ctx, const std::string& current_module, int budget = 64);
+// The virtual function through which an instance reaches the static or class method `m` of its own class
+// (ResolvedFunction::has_static_slot), `declaring` being the class that declares `m`.
+std::string static_slot_cpp_name(const natpy::sema::ClassInterface& declaring, const natpy::sema::ResolvedFunction& m);
+// The member an operator calls in place of `op` (ResolvedFunction::has_reflected_slot).
+std::string operator_entry_cpp_name(const std::string& op);
+// `m` as that function takes its arguments: a borrowed parameter is a detail of the one body, not of the slot.
+natpy::sema::ResolvedFunction static_slot_signature(const natpy::sema::ResolvedFunction& m);
+// The first of `m`'s parameters whose C++ default argument leaves no call to choose between the method and its own
+// forwarders, for a dunder that has both under one name; 0 for any other method.
+size_t first_unshared_default(const CovariantSlot& slot, const natpy::sema::ResolvedFunction& m);
 std::string covariant_cpp_name(const std::string& cpp_name, int depth);
 // The C++ member name a call of `attr` through a receiver of class `recv` uses.
 std::string covariant_call_name(const natpy::sema::ClassInterface& recv, const std::string& attr,

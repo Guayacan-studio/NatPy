@@ -33,3 +33,22 @@ class KeyFrames[TVal: (float, Vec2)]:
 
     def at(self, t: float) -> TVal:
         return self.start + (self.end - self.start) * t
+
+
+# The defaults of an imported class (PEP 696) reach its importer the same way.
+class Slot[V, K = int]:
+    value: V
+    keys: list[K]
+
+    def __init__(self, value: V) -> None:
+        self.value = value
+        self.keys = []
+
+
+class Pair[A = int, B = str]:
+    first: list[A]
+    second: list[B]
+
+    def __init__(self) -> None:
+        self.first = []
+        self.second = []

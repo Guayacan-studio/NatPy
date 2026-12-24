@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "an imported generic exception class, Protocol property bound, bounded class instantiated with a class still being defined, growing method and operator with type parameters of its own"
+exercises = ["generics.md"]

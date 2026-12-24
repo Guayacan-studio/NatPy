@@ -67,6 +67,7 @@ public:
         AstValue* body = module_ast.get_mutable("body");
         if (body == nullptr || !body->is_list()) return;
         collect_bindings(body->as_list());
+        name_special_forms(module_ast);
         for (AstValue& v : body->as_list_mutable()) {
             if (!v.is_node()) continue;
             AstNode& stmt = v.as_node_mutable();
@@ -79,6 +80,28 @@ public:
     }
 
 private:
+    // `from typing import Callable as Cb`: `Cb[[int], str]` is spelled `Callable[[int], str]` from here on.
+    void name_special_forms(AstNode& node) {
+        static const std::set<std::string> kForms = {
+            "typing.Callable", "collections.abc.Callable", "typing.Optional", "typing.Union", "typing.Final",
+            "typing.ClassVar",
+        };
+        AstValue* base = node.kind() == "Subscript" ? node.get_mutable("value") : nullptr;
+        if (base != nullptr && base->is_node() && base->as_node().kind() == "Name") {
+            const auto symbol = symbols_.find(id_of(base->as_node()));
+            if (symbol != symbols_.end() && kForms.count(symbol->second) != 0) {
+                *base->as_node_mutable().get_mutable("id") = AstValue(symbol->second.substr(symbol->second.rfind('.') + 1));
+            }
+        }
+        for (auto& [_, field] : node.fields_mutable()) {
+            if (field.is_node()) name_special_forms(field.as_node_mutable());
+            if (!field.is_list()) continue;
+            for (AstValue& v : field.as_list_mutable()) {
+                if (v.is_node()) name_special_forms(v.as_node_mutable());
+            }
+        }
+    }
+
     static bool is_def(const AstNode& n) { return n.kind() == "FunctionDef" || n.kind() == "AsyncFunctionDef"; }
 
     void error(const SourceSpan& span, std::string message) {
@@ -187,6 +210,30 @@ private:
         }
     }
 
+    // `default_factory=threading.Lock` written as `lambda: threading.Lock()`: a default is an expression of its own module.
+    static void call_qualified_factory(AstNode& field_call) {
+        AstValue* keywords = field_call.get_mutable("keywords");
+        if (keywords == nullptr || !keywords->is_list()) return;
+        for (AstValue& kw : keywords->as_list_mutable()) {
+            if (!kw.is_node() || kw.as_node().string_field("arg") != "default_factory") continue;
+            AstValue* factory = kw.as_node_mutable().get_mutable("value");
+            if (factory == nullptr || !factory->is_node() || factory->as_node().kind() != "Attribute") continue;
+            const SourceSpan span = factory->as_node().span();
+            AstNode call("Call", span);
+            call.set_field("func", std::move(*factory));
+            call.set_field("args", AstValue(std::vector<AstValue>{}));
+            call.set_field("keywords", AstValue(std::vector<AstValue>{}));
+            AstNode args("arguments", span);
+            for (const char* list : {"posonlyargs", "args", "kwonlyargs", "kw_defaults", "defaults"}) {
+                args.set_field(list, AstValue(std::vector<AstValue>{}));
+            }
+            AstNode lambda("Lambda", span);
+            lambda.set_field("args", AstValue(std::make_unique<AstNode>(std::move(args))));
+            lambda.set_field("body", AstValue(std::make_unique<AstNode>(std::move(call))));
+            *factory = AstValue(std::make_unique<AstNode>(std::move(lambda)));
+        }
+    }
+
     // The marker `deco` means, its callee rewritten to the canonical spelling; nullptr when it is none.
     const Marker* canonicalize(AstValue& deco) {
         const AstNode* callee = callee_of(deco.as_node());
@@ -251,6 +298,7 @@ private:
                 if (value == nullptr || !value->is_node() || value->as_node().kind() != "Call") continue;
                 if (qualified_name(callee_of(value->as_node())) == std::optional<std::string>(kDataclassFieldMarker)) {
                     set_callee(*value, kDataclassFieldMarker);
+                    call_qualified_factory(value->as_node_mutable());
                 }
             }
         }

@@ -58,6 +58,10 @@ NatPy::rt::Ref<type> natpy_bool_class() {
     return *s;
 }
 
+NatPy::rt::Ref<type> natpy_tuple_class() {
+    static auto* const s = new NatPy::rt::Ref<type>(natpy_make_ref<type>("tuple", "builtins"));
+    return *s;
+}
 NatPy::rt::Ref<type> natpy_none_class() {
     static auto* const s = new NatPy::rt::Ref<type>(natpy_make_ref<type>("NoneType", "builtins"));
     return *s;
@@ -270,6 +274,127 @@ std::atomic<uint64_t>& natpy_refcount_stats_releases() {
 }
 #endif
 
+// --- small blocks (detail/small_alloc.h) ---
+
+#if defined(NATPY_RT_NO_GC)
+namespace small_alloc {
+namespace {
+// A chain of free blocks of one class, linked by `next`; the pool's chains by `next_chain` of their first blocks.
+struct Chain {
+    Block* next;
+    Chain* next_chain;
+};
+static_assert(sizeof(Chain) <= kGranule);
+
+struct Pool {
+    std::mutex mutex;
+    Chain* chains[kClasses] = {};
+    char* fresh = nullptr;  // the part of the current chunk nothing has used yet
+    size_t fresh_bytes = 0;
+};
+
+Pool& pool() noexcept {
+    static auto* const p = new Pool();
+    return *p;
+}
+
+void give(size_t c, Block* first) noexcept {
+    Chain* const chain = reinterpret_cast<Chain*>(first);
+    Pool& p = pool();
+    std::lock_guard<std::mutex> g(p.mutex);
+    chain->next_chain = p.chains[c];
+    p.chains[c] = chain;
+}
+
+// Returns a chain of class `c`: one some thread gave back, or blocks never used before.
+Block* take(size_t c) {
+    constexpr size_t kChunk = 256 * 1024;
+    constexpr size_t kBatch = 4096;
+    const size_t size = (c + 1) * kGranule;
+    Pool& p = pool();
+    char* at;
+    {
+        std::lock_guard<std::mutex> g(p.mutex);
+        if (Chain* const chain = p.chains[c]) {
+            p.chains[c] = chain->next_chain;
+            return reinterpret_cast<Block*>(chain);
+        }
+        if (p.fresh_bytes < kBatch) {
+            p.fresh = static_cast<char*>(::operator new(kChunk, std::align_val_t(kGranule)));
+            p.fresh_bytes = kChunk;
+        }
+        at = p.fresh;
+        p.fresh += kBatch;
+        p.fresh_bytes -= kBatch;
+    }
+    Block* next = nullptr;
+    for (size_t i = kBatch / size; i-- > 0;) next = ::new (at + i * size) Block{next};
+    return next;
+}
+
+// Gives a thread's blocks back when it ends. Its lists then stay empty with no room: whatever the thread still frees
+// or allocates goes through the pool.
+constinit thread_local bool thread_ended = false;
+struct ThreadEnd {
+    ThreadLists* first = nullptr;
+    ~ThreadEnd() {
+        thread_ended = true;
+        for (ThreadLists* lists = first; lists != nullptr; lists = lists->next) {
+            for (size_t c = 0; c < kClasses; ++c) {
+                FreeList& list = lists->classes[c];
+                if (list.first != nullptr) give(c, std::exchange(list.first, nullptr));
+                list.room = 0;
+            }
+        }
+    }
+};
+thread_local ThreadEnd thread_end;
+
+// Whether this thread may keep free blocks in `lists`, registering them at the first call.
+bool caches(ThreadLists& lists) noexcept {
+    if (thread_ended) return false;
+    if (!lists.registered) {
+        lists.registered = true;
+        lists.next = std::exchange(thread_end.first, &lists);
+        for (FreeList& list : lists.classes) list.room = kMostCached;
+    }
+    return true;
+}
+}  // namespace
+
+void* refill(ThreadLists& lists, size_t c) {
+    Block* const got = take(c);
+    if (got->next == nullptr) return got;
+    if (!caches(lists)) {
+        give(c, got->next);
+        return got;
+    }
+    unsigned n = 0;
+    for (Block* b = got->next; b != nullptr; b = b->next) ++n;
+    lists.classes[c].first = got->next;
+    lists.classes[c].room = n < kMostCached ? kMostCached - n : 0;
+    return got;
+}
+
+void overflow(ThreadLists& lists, size_t c, Block* block) noexcept {
+    block->next = nullptr;
+    if (!caches(lists)) return give(c, block);
+    FreeList& list = lists.classes[c];
+    if (list.room == 0) {
+        Block* last = list.first;
+        for (unsigned i = 1; i < kMostCached / 2; ++i) last = last->next;
+        Block* const rest = std::exchange(last->next, nullptr);
+        give(c, list.first);
+        list.first = rest;
+        list.room = kMostCached / 2;
+    }
+    block->next = list.first;
+    list.first = block;
+    --list.room;
+}
+}  // namespace small_alloc
+#endif
+
 // --- process lifecycle (I6) ---
 
 namespace {
@@ -408,6 +533,25 @@ void natpy_rt_register_type(const TypeInfo& ti) noexcept {
 
 namespace ref_list_detail {
 
+namespace {
+// Under the collector no list uses a RefSlotVector.
+void* allocate_slots(size_t n) {
+#if defined(NATPY_RT_NO_GC)
+    return small_alloc::allocate(n * sizeof(void*));
+#else
+    return ::operator new(n * sizeof(void*));
+#endif
+}
+void free_slots(void** slots, size_t n) noexcept {
+    if (slots == nullptr) return;
+#if defined(NATPY_RT_NO_GC)
+    small_alloc::deallocate(slots, n * sizeof(void*));
+#else
+    ::operator delete(slots);
+#endif
+}
+}  // namespace
+
 // RefSlotVector (detail/ref_list_storage.h): the untyped half of every list of handles, compiled here once.
 void* RefSlotVector::open_gap(size_t pos, size_t n) {
     if (size_ + n > capacity_) reserve(std::max(size_ + n, capacity_ * 2));
@@ -416,17 +560,36 @@ void* RefSlotVector::open_gap(size_t pos, size_t n) {
     return slots_ + pos;
 }
 
+// The handles leave the list before they are released: a `__del__` may read the list, or change it.
 void RefSlotVector::close_gap(size_t pos, size_t n) noexcept {
-    if (n != 0) destroy_(slots_ + pos, n);
-    if (pos + n < size_) std::memmove(slots_ + pos, slots_ + pos + n, (size_ - pos - n) * sizeof(void*));
+    if (n == 0) return;
+    if (n == size_) {
+        void** const removed = std::exchange(slots_, nullptr);
+        const size_t capacity = std::exchange(capacity_, 0);
+        size_ = 0;
+        destroy_(removed, n);
+        if (slots_ == nullptr) {
+            slots_ = removed;
+            capacity_ = capacity;
+        } else {
+            free_slots(removed, capacity);
+        }
+        return;
+    }
+    void* few[16];
+    void** const removed = n <= std::size(few) ? few : static_cast<void**>(allocate_slots(n));
+    std::memcpy(removed, slots_ + pos, n * sizeof(void*));
+    std::memmove(slots_ + pos, slots_ + pos + n, (size_ - pos - n) * sizeof(void*));
     size_ -= n;
+    destroy_(removed, n);
+    if (removed != few) free_slots(removed, n);
 }
 
 void RefSlotVector::reserve(size_t n) {
     if (n <= capacity_) return;
-    void** grown = static_cast<void**>(::operator new(n * sizeof(void*)));
+    void** grown = static_cast<void**>(allocate_slots(n));
     if (size_ != 0) std::memcpy(grown, slots_, size_ * sizeof(void*));
-    ::operator delete(slots_);
+    free_slots(slots_, capacity_);
     slots_ = grown;
     capacity_ = n;
 }
@@ -441,21 +604,21 @@ void RefSlotVector::steal(RefSlotVector& other) noexcept {
 void RefSlotVector::shrink_to_fit() {
     if (size_ == capacity_) return;
     if (size_ == 0) {
-        ::operator delete(slots_);
+        free_slots(slots_, capacity_);
         slots_ = nullptr;
         capacity_ = 0;
         return;
     }
-    void** shrunk = static_cast<void**>(::operator new(size_ * sizeof(void*)));
+    void** shrunk = static_cast<void**>(allocate_slots(size_));
     std::memcpy(shrunk, slots_, size_ * sizeof(void*));
-    ::operator delete(slots_);
+    free_slots(slots_, capacity_);
     slots_ = shrunk;
     capacity_ = size_;
 }
 
 void RefSlotVector::release() noexcept {
     close_gap(0, size_);
-    ::operator delete(slots_);
+    free_slots(slots_, capacity_);
     slots_ = nullptr;
     capacity_ = 0;
 }

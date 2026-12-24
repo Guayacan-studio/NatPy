@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "an abstract generic method declared in one module, implemented in another and called from a third, through its virtual slot"
+exercises = ["generics.md"]

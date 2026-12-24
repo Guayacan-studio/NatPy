@@ -72,7 +72,7 @@ slot. (A capture into a `key=` / predicate lambda for a synchronous stdlib
 HOF — `sorted` / `min` / `max` / `map` / `filter` / `any` / `all` /
 `reduce` / `list.sort` — does not count as a capture: that callable runs
 inline.) The signature becomes `R f(MyClass* obj)`, and every call site
-passes the pointer directly (`f(handle.operator->())`, `f(&local)`,
+passes the pointer directly (`f(handle.get())`, `f(&local)`,
 `f(this)`) with **no `retain`/`release` and no `std::move`**. A parameter
 that escapes stays the owning `Ref<T>`; `-fno-refcount-opt` disables the
 rewrite entirely. Instance methods, `@classmethod`s and constructors keep
@@ -415,19 +415,18 @@ are NatPy's equivalent of Python's `TypeError` at call time:
 CPython evaluates each default **once, when the `def` statement runs**, and
 every call that omits the argument receives that one value. A native C++
 default argument, by contrast, is re-evaluated at every call site that omits
-it. The two agree for a literal, so NatPy keeps three shapes as ordinary
-inline C++ default arguments:
+it. The two agree for the shapes every module can spell from their syntax, which stay
+ordinary inline C++ default arguments (`default_is_spelled_inline`):
 
-- a literal or `None`, a negated literal, and an operator tree of literals
-  (`b: int = 20`, `z: MC | None = None`, `x: int = 2 * 3 + 1`);
-- a class or function named as a value, and an attribute of a class (an enum
-  member, a class constant);
+- a literal or `None`, a negated literal, `()` (`b: int = 20`, `z: MC | None = None`);
+- a member of the enum the parameter takes (`c: Color = Color.RED`);
 - a `Final` module constant (`n: int = _COUNT`), which no statement can rebind.
 
 Every other default -- a call (`n: int = next_id()`, `p: MC = MC()`), a
-container display or comprehension (`xs: list[int] = []`), a plain module
-variable (`k: int = limit`, which a `global` statement may rebind later), a
-module attribute -- gets a **once-evaluated cell** (S4's
+container display or comprehension (`xs: list[int] = []`), a function, class or lambda
+(`key: Callable[[int], int] = double`), an operator tree (`x: int = 2 * 3 + 1`), a class
+constant, a plain module variable (`k: int = limit`, which a `global` statement may rebind
+later), a module attribute -- gets a **once-evaluated cell** (S4's
 `assign_default_cells`, `ResolvedParam::default_cell`):
 
 ```python
@@ -470,8 +469,7 @@ void __natpy_init_module__() {
   call in another module -- or a consumer of a `.natpylib` -- that skips a
   middle default or leaves a keyword-only one unset fills it by reading the
   same cell, whatever the default's shape (§2's "too complex" diagnostic
-  remains only for an operator tree of literals and the other inline shapes
-  syntax rendering cannot spell).
+  remains only for a default that depends on a type parameter, below).
 - **Overloads.** An `@overload` set or a union-expanded function shares one
   cell per parameter, as CPython evaluates the implementation's default once;
   a non-literal default on the very parameter whose type differs between the
@@ -486,7 +484,9 @@ each share their own default where CPython shares one object across every type
 argument. Because that sentinel is `nullptr`, such a default on a parameter
 that also accepts `None` (`into: list[T] | None = []`) would swallow an
 explicit `None`, and is rejected (`default it to None and build the object in
-the body`).
+the body`). An empty tuple default of such a type (`xs: Iterable[T] = ()`) is hoisted too, so a call that skips it to
+pass a later argument passes the sentinel; where the parameter also accepts `None` it stays an inline C++ default, and
+such a call is rejected (`pass the argument explicitly`).
 
 A class-body value (`x: T = value` in a class body) is evaluated the same way,
 once, where the class body states it -- see
@@ -512,7 +512,8 @@ drops a default the base declares, changes it, or re-evaluates a
 reference-typed one into an object of its own is rejected (`override
 'Derived.scale' changes the default of 'factor' ...`): a call through a base
 reference would silently take the base's default. Default such a parameter to
-`None` and compute the value in the body instead.
+`None` and compute the value in the body instead. A keyword-only parameter is
+free to change its default: the method that runs evaluates it (§8).
 
 ## 7. `__call__` callable objects
 
@@ -548,7 +549,9 @@ public:
 ```
 
 The callee may also be an attribute: `obj.attr(x)` dispatches `__call__` when `attr` is a property or a
-non-`Callable` field whose class defines `__call__`.
+non-`Callable` field whose class defines `__call__`. And it may be any expression with a
+value -- `table["max"](a, b)`, `make(1)(2)`, a property that returns a `Callable` -- which is evaluated before the
+arguments (`TypedAnnotations::calls_value`) and called through its own `__call__` when it is an object.
 
 ## 8. Variadic parameters (`*args`, `**kwargs`) and markers (`*`, `/`)
 
@@ -572,6 +575,15 @@ non-`Callable` field whose class defines `__call__`.
   `dict[str, V]` (emitted as
   `NatPy::rt::Ref<NatPy::builtins::dict<NatPy::rt::Ref<NatPy::builtins::str>, V>>`),
   keyed by the keyword name, with the same native empty-collection default.
+- **A call-site `*expr` spread** of a fixed tuple that can be read again (a name, a field of one, or a `(a, b)`
+  display) passes its items as arguments of their own, each checked and converted like a written one: `three(*t)`
+  is `three(t[0], t[1], t[2])` (`expand_tuple_spreads`, checker.cpp). Any other iterable can only be collected into
+  `*args`, since its length is not known at compile time; `print(*src)` prints its items one by one, reading a
+  source that is no list or tuple to its end first, and `max(*xs)`/`min(*xs)` are `max(xs)`/`min(xs)`. `range(*src)`
+  and `slice(*src)` count their arguments at run time (`_range_of`/`_slice_of`, builtins.py) and raise CPython's
+  `TypeError` for a wrong number; a loop over such a `range` is one over a stored `range` value (control-flow.md §3).
+  Every other call that is given such a spread is a compile-time error ("cannot spread '*' argument"), the
+  compiler-lowered builtins (`len`, `divmod`, `str`, ...) included.
 - **A call-site `**expr` spread** (`f(**opts)`) is merged, entry by entry and in call-site order after the named
   keywords, into the callee's own `**kwargs` collection at run time (its keys are not known at compile time), so it
   needs a callee that declares `**kwargs`: `str.format(**kwargs)`, or one `**kwargs` function forwarding to another.
@@ -592,35 +604,23 @@ non-`Callable` field whose class defines `__call__`.
   keyword-only parameter of one signature into a single synthesized C++
   struct, passed as the function's trailing argument:
 
-  - The struct carries a `uint32_t` **presence bitmask** (one bit per
-    keyword-only parameter, in declaration order — bit 0 is the first
-    keyword-only parameter, bit 1 the second, and so on) plus one field per
-    keyword-only parameter, typed exactly like an ordinary field of that
-    type (`cpp_storage_type`).
+  - The struct has one field per keyword-only parameter, in declaration order: a required one's
+    own type, and `rt::Keyword<T>` (`natpy_rt/keyword.h`) for one with a default, which is empty
+    unless the call gives the argument.
   - **Naming**: `<name>__KwOnly` — a namespace-scope struct next to a free
     function's own declaration; a `public` struct *nested inside its own
     class* for a method (so C++'s ordinary class-scope lookup keeps two
     unrelated classes' same-named methods from colliding, with no manual
-    name-mangling needed). The presence field is `__kw_present`; the
-    trailing struct-typed parameter itself is named `__kw`.
-  - **Call site**: the compiler fills in the struct's fields and bitmask
-    according to which keyword arguments were actually passed at that
-    specific call site, and passes one instance of the struct as the
-    trailing argument — always, on every call, whether or not any
-    keyword-only argument was actually supplied. A keyword-only parameter
-    omitted at this call site gets its bit left unset and its field set to
-    its storage type's empty state, `natpy_late_init_value<decltype(S::f)>()`
-    (a null handle for a `Ref<T>`, zero, `None`, ...; late_init.h) — never
-    read by the callee, which applies the real default itself instead. The
-    default expression is therefore evaluated only by the callee, and a
-    generic callee's default never has to name its type parameters at a call
-    site where they are not in scope.
+    name-mangling needed). The trailing struct-typed parameter itself is named `__kw`.
+  - **Call site**: the call names the arguments it gives, `f(x, {.sort_keys = true})`, and leaves the
+    bundle out when it gives none (`f(x)`): the parameter's default is the empty bundle. The struct's
+    type is spelled where C++ needs it, for a template, an overloaded function or a constructor. The
+    default expression is evaluated only by the callee, so a generic callee's default never has to name
+    its type parameters at a call site where they are not in scope.
   - **Callee prologue**: at function entry, before the rest of the body
     runs, every keyword-only parameter is unpacked into an ordinary local
-    binding of that same name: if its presence bit is set, the local takes
-    the struct field's value; if unset, the local is assigned the
-    parameter's own default-value expression — the same rendering machinery
-    (and, for a mutable/reference-typed default whose identity matters, the
+    binding of that same name: the given value, else the parameter's own default-value expression — the
+    same rendering machinery (and, for a mutable/reference-typed default whose identity matters, the
     same once-per-def `static`-cell hoisting, §6) an ordinary defaulted
     parameter already uses. The rest of the function body then references
     the parameter by name exactly as it would any other local, unaware of
@@ -653,11 +653,11 @@ non-`Callable` field whose class defines `__call__`.
     whichever ancestor first declares the method, with that ancestor's type
     arguments as the overriding class reaches it, across modules alike). An
     abstract method declares its struct too, so the slot it opens is the
-    bundled one. An override must therefore keep the overridden method's
-    keyword-only parameters in the same order under the same names (bits
-    and fields are positional); one that renames or reorders them is
-    rejected (`override 'Derived.step' renames or reorders the keyword-only
-    parameters of 'Base.step' ...`), where CPython binds them by name alone.
+    bundled one. An override whose keyword-only parameters differ (more of
+    them, another order, a default where the base has none) declares its own
+    struct, and the forwarder in the base's slot fills it from the base's
+    ([classes-inheritance.md §5d](../01-type-system/classes-inheritance.md));
+    one that drops or renames a keyword-only parameter is rejected.
 
 ```python
 # Python (NatPy source)
@@ -670,22 +670,17 @@ isclose(1.0, 1.09, rel_tol=0.1)
 ```cpp
 // C++ (emitted)
 struct isclose__KwOnly {
-    uint32_t __kw_present = 0;
-    double rel_tol;
-    double abs_tol;
+    rt::Keyword<double> rel_tol;
+    rt::Keyword<double> abs_tol;
 };
 
-bool isclose(double a, double b, isclose__KwOnly __kw) {
-    double rel_tol = (__kw.__kw_present & (1u << 0u)) ? __kw.rel_tol : 1e-09;
-    double abs_tol = (__kw.__kw_present & (1u << 1u)) ? __kw.abs_tol : 0.0;
+bool isclose(double a, double b, isclose__KwOnly __kw = isclose__KwOnly{}) {
+    double rel_tol = __kw.rel_tol ? *__kw.rel_tol : 1e-09;
+    double abs_tol = __kw.abs_tol ? *__kw.abs_tol : 0.0;
     /* ... */
 }
 
-// isclose(1.0, 1.09, rel_tol=0.1)
-//   -> isclose(1.0, 1.09, isclose__KwOnly{1u, 0.1, 0.0});
-//      (bit 0 set: rel_tol supplied; bit 1 unset: abs_tol's field is a
-//      cheap, never-read placeholder -- the callee applies the real 0.0
-//      default itself)
+isclose(1.0, 1.09, {.rel_tol = 0.1});
 ```
 
 ```python
@@ -778,10 +773,13 @@ The adapter is built as a real `lambda p: <builtin>(p)` in the AST, so every
 intrinsic keeps exactly the checking and lowering its direct-call form
 already has — the adapted call is an ordinary call.
 
-**A `Callable[[P], R]` slot is what makes a reference a callable.** Two
-positions count as a slot: a parameter of the surrounding call bound to this
-argument, and an explicit `Callable[...]` annotation on the assignment
-target. This is the whole disambiguation for `int`/`float`/`bool`/`str`/
+**A `Callable[[P], R]` slot is what makes a reference a callable**: a
+parameter of the surrounding call bound to this argument, a target, field,
+return or default declared `Callable[...]`, and the elements of a display or
+the arms of a ternary that flows into one (`{"max": max}` for a `dict[str,
+Callable[...]]`). A generic function (`max`, `all`, a user's `def first[T]`)
+takes its signature from the slot the same way, over any number of
+parameters. This is the whole disambiguation for `int`/`float`/`bool`/`str`/
 `type`, which in every *other* position still name a type — an annotation
 (`x: int`), an `isinstance(x, int)` target, a `type[int]`/`list[str]` type
 argument. Those positions never resolve a callable, so the type reading is
@@ -796,14 +794,20 @@ Two consequences:
   `Callable[[P], R]` type then binds the callee's remaining parameters, so
   the call site emits explicit C++ template arguments — a generic lambda
   cannot be deduced against a `NatPy::rt::Function<U(T)>` parameter.
-- A reference with no slot at all (`f = len`, with no annotation) is a
-  compile-time error naming the two forms that work.
+- A reference with no slot at all (`f = len`, `fn = all if every else any`,
+  with no annotation) is a compile-time error naming the forms that work. A
+  lambda without parameters needs no slot in a display: `(lambda: 1, lambda:
+  2)` holds `Callable[[], int]`s.
 
 `isinstance`/`issubclass`/`cast` are never adaptable: their second argument
 is a *type* reference, not a value, so no lambda over ordinary values stands
 in for them.
 
 ### 10a. A class as a callable value
+
+A method value whose last parameters have defaults the slot does not pass (`f: Callable[[str], int | None] = d.get`) is
+lowered to such an adapter too. As the `key=` of `sorted`, `min`, `max` or `list.sort`, a dict's `get` is its `d[k]`: a key
+must not be `None` there, so a missing one raises `KeyError`, where CPython raises `TypeError` once it compares it.
 
 As in mypy, a class is a callable taking its constructor's parameters and
 returning an instance: an expression that statically names a class — `C`,
@@ -827,6 +831,12 @@ class D:
 
 A class reference with no `Callable` slot stays the class object
 (`type[C]`); a `type[C]`-typed *variable* is not adapted.
+
+### 10b. An object with a `__call__`
+
+An object whose class (or a base) defines `__call__` flows into a `Callable` slot, at the same places, as that method
+bound to it: `run(Greeter("a"))` passes what `run(Greeter("a").__call__)` would. The callable keeps the object alive and
+dispatches to a subclass's `__call__`; an overloaded one needs a signature equal to the slot's (§11).
 
 ## 11. `@overload`-declared functions and methods
 

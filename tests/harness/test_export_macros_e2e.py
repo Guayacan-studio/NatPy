@@ -139,19 +139,19 @@ MARKED = [
     ("enum method", r"NATPY_API_exportlib int64_t code\(\) const(?: noexcept)?;"),
     ("dataclass default getter", r"NATPY_API_exportlib static [^;\n]* __natpy_default_name\(\);"),
     ("descriptor constructor", r"NATPY_API_exportlib type_npy7\(\);"),
-    ("descriptor accessor", r"NATPY_API_exportlib static NatPy::rt::Ref<type_npy7> s__class__\(\);"),
+    ("descriptor accessor", r"NATPY_API_exportlib static rt::Ref<type_npy7> s__class__\(\);"),
     ("key function of a class", r"(?m)^    NATPY_API_exportlib void __natpy_key_function__\(\) override;$"),
     ("key function of a descriptor", r"(?m)^        NATPY_API_exportlib void __natpy_key_function__\(\) override;$"),
     ("generic dataclass default through the registry",
      r"__natpy_default_label\(\) \{ struct __natpy_tag \{ static constexpr uint64_t natpy_registry_key\(\) \{ return [^;]+; \} \}; "
-     r"return NatPy::rt::natpy_process_static<__natpy_tag, "),
+     r"return rt::natpy_process_static<__natpy_tag, "),
     ("class constant, an immutable value, stays inline", r"static inline const int64_t LIMIT = 3;"),
     ("generic descriptor through the registry",
-     r"s__class__\(\) \{ return NatPy::rt::natpy_process_static<type_npy7, NatPy::rt::Ref<type_npy7>>"),
+     r"s__class__\(\) \{ return rt::natpy_process_static<type_npy7, rt::Ref<type_npy7>>"),
     ("erased generic descriptor through the runtime",
-     r"s__class__\(\) \{ return NatPy::rt::natpy_generic_class_of\(NatPy::rt::natpy_type_info<[^>]*Box<T>>\(\), "),
+     r"s__class__\(\) \{ return rt::natpy_generic_class_of\(rt::natpy_type_info<[^>]*Box<T>>\(\), "),
     ("hoisted default in a generic method through the registry",
-     r"static [^;\n]*& Box_get_fallback_default = NatPy::rt::natpy_process_static<Box_get_fallback_default__natpy_tag"),
+     r"static [^;\n]*& Box_get_fallback_default = rt::natpy_process_static<Box_get_fallback_default__natpy_tag"),
 ]
 
 

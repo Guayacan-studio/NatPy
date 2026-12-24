@@ -52,6 +52,9 @@ public:
         if (n.annotations.slot.has_value() && n.type.has_value()) {
             check(n, *n.type, n.annotations.conversions, *n.annotations.slot);
         }
+        const natpy::ir::TypedAnnotations& a = n.annotations;
+        if (a.narrowed_from.has_value() && n.type.has_value()) check(n, *a.narrowed_from, a.narrowing, *n.type);
+        if (a.unpacked_from.has_value() && n.type.has_value()) check(n, *a.unpacked_from, a.conversions, *n.type);
         for (size_t i = 0; i < n.children.size(); ++i) check_join(n, i);
         for (size_t i = 0; i < n.annotations.compare_pairs.size() && i + 1 < n.children.size(); ++i) {
             check_operand(n.children[i], n.annotations.compare_pairs[i].left);
@@ -94,8 +97,16 @@ private:
         const ClassInterface* tc = find_class(to);
         if (fc == nullptr || tc == nullptr) return true;
         natpy::sema::ClassLookup lookup = [this](const TypeId& id) { return find_class(id); };
+        // The slot an empty display stated before anything gave it item types.
+        if (to.args.empty() && from.module == to.module && from.name == to.name) return true;
         std::optional<TypeId> base = natpy::sema::find_base_instantiation(lookup, from, to.module, to.name);
-        return base.has_value() && (same_type(*base, to) || names_type_param(*base));
+        if (!base.has_value()) return false;
+        // `Iterable[Level]` is `Iterable[int]`'s C++ class.
+        for (size_t i = 0; i < base->args.size() && i < to.args.size(); ++i) {
+            const std::optional<TypeId> value = natpy::sema::erased_enum_value(lookup, base->args[i]);
+            if (value.has_value() && same_type(*value, to.args[i])) base->args[i] = *value;
+        }
+        return same_type(*base, to) || names_type_param(*base);
     }
 
     static bool unjudged(const ResolvedType& t) {
@@ -162,6 +173,8 @@ private:
                     have = *step.to;
                     break;
                 case ConversionKind::Unwrap:
+                case ConversionKind::FromObject:
+                case ConversionKind::Downcast:
                 case ConversionKind::Tuple:
                 case ConversionKind::Number:
                 case ConversionKind::NullableUpcast:

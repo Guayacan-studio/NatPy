@@ -106,28 +106,28 @@ def main() -> int:
         want(body != "" and "__reassigned" not in body, f"{name}: reads its parameter in place", body)
 
     # ---- the caller's copy: only of what the call could change ----
-    want("rebind_globals_then_read(NatPy::rt::natpy_copy(G_BODY), NatPy::rt::natpy_copy(G_TRIO))" in cpp,
+    want("rebind_globals_then_read(rt::natpy_copy(G_BODY), rt::natpy_copy(G_TRIO))" in cpp,
          "module globals are passed as copies")
-    want("observe(this, NatPy::rt::natpy_copy(this->sun), NatPy::rt::natpy_copy(this->span))" in cpp,
+    want("observe(this, rt::natpy_copy(this->sun), rt::natpy_copy(this->span))" in cpp,
          "fields are passed as copies")
-    want("outgrow(NatPy::rt::natpy_copy(xs->getitem(INT64_C(0))), " in cpp, "a list element is passed as a copy")
-    want("s->weigh(NatPy::aggregate_param_passing::body(3.0), t)" in cpp,
+    want("outgrow(rt::natpy_copy(xs->getitem(0)), " in cpp, "a list element is passed as a copy")
+    want("s->weigh(aggregate_param_passing::body(3.0), t)" in cpp,
          "a temporary and a local are passed as they are")
-    want("natpy_copy(natpy_copy" not in cpp.replace("NatPy::rt::", ""), "a pinned read is not copied twice")
+    want("natpy_copy(natpy_copy" not in cpp.replace("rt::", ""), "a pinned read is not copied twice")
 
     # ---- the caller's copy on the operator paths (a user dunder's `const T&` parameter) ----
     ops = (odir / OPERATORS / "__init__.cpp").read_text(encoding="utf-8")
-    for text, what in (("(a + NatPy::rt::natpy_copy(G))", "a binary operator's global operand"),
-                       ("(a + NatPy::rt::natpy_copy(a->pts->getitem(INT64_C(0))))", "a binary operator's list element"),
-                       ("(NatPy::rt::natpy_copy(SPAN) + a)", "a reflected operator's global operand"),
-                       ("a->__iadd__(NatPy::rt::natpy_copy(a->held))", "an in-place dunder's field operand"),
-                       ("a->operator<(NatPy::rt::natpy_copy(G))", "an ordering dunder, called by name"),
-                       ("a->__contains__(NatPy::rt::natpy_copy(G))", "`in`'s needle"),
-                       ("a->__getitem__(NatPy::rt::natpy_copy(SPAN))", "a subscript key"),
-                       ("a->__setitem__(NatPy::rt::natpy_copy(SPAN), NatPy::rt::natpy_copy(a->held))",
+    for text, what in (("(a + rt::natpy_copy(G))", "a binary operator's global operand"),
+                       ("(a + rt::natpy_copy(a->pts->getitem(0)))", "a binary operator's list element"),
+                       ("(rt::natpy_copy(SPAN) + a)", "a reflected operator's global operand"),
+                       ("a->__iadd__(rt::natpy_copy(a->held))", "an in-place dunder's field operand"),
+                       ("a->operator<(rt::natpy_copy(G))", "an ordering dunder, called by name"),
+                       ("a->__contains__(rt::natpy_copy(G))", "`in`'s needle"),
+                       ("a->__getitem__(rt::natpy_copy(SPAN))", "a subscript key"),
+                       ("a->__setitem__(rt::natpy_copy(SPAN), rt::natpy_copy(a->held))",
                         "a subscript store's key and value"),
-                       ("a->__delitem__(NatPy::rt::natpy_copy(a->q))", "a subscript delete's key"),
-                       ("a->__natpy_set_p(NatPy::rt::natpy_copy(a->q))", "a property setter's value")):
+                       ("a->__delitem__(rt::natpy_copy(a->q))", "a subscript delete's key"),
+                       ("a->__natpy_set_p(rt::natpy_copy(a->q))", "a property setter's value")):
         want(text in ops, f"{what} is passed as a copy: `{text}`")
     want("(a + local)" in ops, "a local operand is passed as is")
 

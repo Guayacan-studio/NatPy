@@ -118,7 +118,7 @@ an `isinstance` test against an unrelated class such as a field-less mixin
 compile-time error, as on any other fully-known class.
 
 > **`BaseException`.** NatPy has no separate `BaseException` class: in an
-> `except BaseException [as e]` clause and in a type annotation
+> `except BaseException [as e]` clause, as the class of an `isinstance` test and in a type annotation
 > (`v: BaseException | None`, `t: type[BaseException] | None`, the conventional
 > `__exit__` signature) the name is an alias for the runtime root `Exception`,
 > so the bound `e` is an ordinary caught exception (`type(e)`, `str(e)`,
@@ -166,11 +166,10 @@ try {
 }
 if (__natpy_exc0) {
     NatPy::rt::NatpyHandlingScope __natpy_handling0(__natpy_exc0);
-    if (NatPy::rt::natpy_isa<NatPy::rt::KeyError>(__natpy_exc0.operator->())) {
+    if (NatPy::rt::natpy_isa<NatPy::rt::KeyError>(__natpy_exc0.get())) {
         print(/* "Key not found" */);
-    } else if (NatPy::rt::natpy_isa<NatPy::rt::ValueError>(__natpy_exc0.operator->())) {
-        NatPy::rt::Ref<NatPy::rt::ValueError> e =
-            NatPy::rt::natpy_self_ref(NatPy::rt::natpy_unchecked_cast<NatPy::rt::ValueError>(__natpy_exc0.operator->()));
+    } else if (NatPy::rt::natpy_isa<NatPy::rt::ValueError>(__natpy_exc0.get())) {
+        auto e = NatPy::rt::natpy_caught<NatPy::rt::ValueError>(__natpy_exc0);
         log(e);
     } else {
         NatPy::rt::natpy_reraise(__natpy_exc0);
@@ -198,6 +197,11 @@ C++ exception matching or RTTI, and a `try` costs one catch and one rethrow per 
   [control-flow.md §3a](../03-semantics/control-flow.md)), which no other handler sees -- `except Exception` there
   tests that a NatPy exception is handled instead of matching unconditionally: the dispatch then has no NatPy
   exception, and a bare `raise` there rethrows the signal.
+
+**A generic exception class.** `except CycleError [as e]:` with `class CycleError[N](Exception)` catches every
+instantiation, as in CPython: each `CycleError<N>` also derives from the empty `NatpyExceptionFamily<...>` of its class
+(`exceptions.h`), which is what the clause tests for. Which `N` was raised is only known at run time, so `e` has the
+nearest base class without type parameters (`Exception` here); `isinstance(e, CycleError[str])` narrows it to one.
 
 **A tuple of classes.** `except (A, B) [as e]:` catches an exception that is an instance of any
 member: its test is `natpy_isa<A>(...) || natpy_isa<B>(...)`, and its body is emitted once. Each member must name a
@@ -372,7 +376,23 @@ table, which `object`'s dynamic repr/str dispatch calls
 boxed alongside its rendered text, and a runtime-raised exception (a message
 only) reports `(message,)`. `raise E(*seq)` spreads a sequence into the
 arguments. A compiled subclass with its own `__str__`/`__repr__` uses that
-instead. `KeyError` follows CPython's special case: `str(KeyError(k))` is
+instead; one that defines only `__repr__` keeps `BaseException`'s `__str__`, as in CPython. A
+`super().__str__()` or `super().__repr__()` that no class above declares is that text too
+(`natpy_super_str_utf8`/`natpy_super_repr_utf8`; for a class that is no exception, `object`'s own).
+
+A class with an `__init__` of its own (a `@dataclass`'s synthesized one included) is built by
+`natpy_make_exception<E, N>(args...)`: when that `__init__` never reached the builtin one,
+`e.args` is the call's `N` positional arguments, which CPython's `BaseException.__new__` stores before
+`__init__` runs. `e.args` cannot be assigned. Two limits: inside such an `__init__` itself `self.args` is not filled in yet, and a class whose
+`__init__` takes a `Callable` records nothing (a callable has no `object` form for `args` to hold).
+
+`OSError(errno, strerror[, filename])` builds the subclass the errno names
+(`FileNotFoundError`, `FileExistsError`, `PermissionError`, `IsADirectoryError`, `NotADirectoryError`, `TimeoutError`),
+as in CPython: a construction of `OSError` itself with two or more arguments is a call of `builtins._new_os_error`,
+which asks `natpy_os_error_class_name` (`natpy_rt/os_error.h`). `e.args` is `(errno, strerror)`; the subclasses CPython
+has and NatPy does not (`ConnectionError`, ...) come out as plain `OSError`.
+
+`KeyError` follows CPython's special case: `str(KeyError(k))` is
 `repr(k)`; a container lookup miss (`d[k]`, `del d[k]`, `set.remove(k)`)
 raises `KeyError(key)` with the missing key itself, so `str(e)` is
 `'missing'` / `5` and `e.args == (key,)` exactly as in CPython.

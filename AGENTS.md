@@ -58,6 +58,7 @@ NatPy/
 ├── third_party/    # vendored dependencies -- the sgcl/ and tomlplusplus/ git submodules
 │                   #   + the build-time-fetched, gitignored cpython-3.14.6/ source
 ├── tests/          # the fixture battery + harness (see testing.md)
+├── bench/          # programs measured against CPython (testing.md §10)
 ├── tools/          # dev utilities (natpy_ast_dump.py -- the python-fallback bridge script)
 ├── builder/        # the SCons build system (model.py/scons_main.py + toolchain/stdlib/packaging support)
 └── .git/           # git metadata
@@ -112,8 +113,8 @@ The document map:
   `T | None` nullability algebra (`Nullable<T>`, collapse).
 - [`docs/01-type-system/dataclasses.md`](docs/01-type-system/dataclasses.md) —
   the `dataclasses` functions beyond `@dataclass` itself (`is_dataclass`,
-  `astuple`, `asdict`, `replace`), the shared field-order walk, and field
-  defaults (`dataclasses.field(...)`).
+  `astuple`, `asdict`, `replace`), the shared field-order walk, field
+  defaults (`dataclasses.field(...)`), `__post_init__` and `init=False` fields.
 - [`docs/01-type-system/primitives.md`](docs/01-type-system/primitives.md) —
   the Cython-style escape hatch: `cython.*`/`cython.libcpp.*` types mapped
   straight to raw C++ primitives and `std::` containers, with no wrapper.
@@ -684,6 +685,14 @@ files; this list exists so agents can spot them quickly:
 
 **Deliberate deviations from Python semantics** (see full details in the docs):
 
+- **An `int` stored in a `float` slot is a `float`** -- a parameter, field, element or variable of type `float` given `12`
+  prints `12.0`, where CPython keeps the int; an expression that is an int here and a float there (`n or 0.5`, an
+  `object` tested with `isinstance(x, (int, float))`) keeps what it is as a value and is a `float` in arithmetic
+  (nullability.md §4.1)
+- **An `IntEnum`/`StrEnum` member inside a container or an `object` prints as its plain `int`/`str`** -- `print([Level.LOW])`
+  gives `[1]`, where CPython gives `[<Level.LOW: 1>]`; the member itself prints as in CPython (value-vs-reference.md §7)
+- **`dataclasses.replace`/`asdict`/`astuple` and `copy.deepcopy` follow the static class** -- given an instance of a
+  subclass they raise `TypeError`, where CPython follows the dynamic class; `isinstance` narrows it (dataclasses.md §7)
 - **`str.format()` field access (`{0.x}`, `{0[1]}`) needs a literal
   template** — lowered to static accessors at compile time; a non-literal
   template raises `NotImplementedError` for it (strings.md §8)
@@ -700,6 +709,11 @@ files; this list exists so agents can spot them quickly:
   `ValueError` or `OverflowError`, and an integer `**` wraps; two `int`s keep `/`, `//` and `%` with
   `ZeroDivisionError`. Types, `.ntpi`, ABI and flavor are unchanged, so bundles built with and without it link
   together, each side computing as it was compiled (primitives.md §5)
+- **`a * b + c` on floats is one fused operation where the CPU has one** (always on arm64) -- a single rounding, so the
+  last bit may differ from CPython's and `x * x - x * x` may not be `0.0`; a seeded `random` keeps CPython's floats, and
+  `-ffp-contract=off` in `ccflags` turns it off (operators-dunders.md §5, "Rounding")
+- **`sum` of floats is a plain running sum** -- `sum([0.1] * 10)` is `0.9999999999999999`, where CPython compensates it;
+  `math.fsum` is exact (operators-dunders.md §5, "Rounding")
 - **`range(a, b, 0)` is an empty range instead of raising `ValueError`** -- a `for` over it and a stored
   `range` value alike have `len` 0, no members and zero iterations, and nothing raises, so `range` loops
   keep their callers `noexcept`; validate the step yourself if you need CPython's error (control-flow.md §3)
@@ -722,6 +736,9 @@ files; this list exists so agents can spot them quickly:
   `builtins._NoneType`**, a value type that prints and compares as `None` but is not a
   `T | None` (generics.md §7a)
 - **`isinstance(x, Sequence[int])` works** (unlike CPython) (generics.md)
+- **`isinstance(x, P)` of a `@runtime_checkable` Protocol finds the classes that derive from it** -- a class with
+  exactly its methods, in the protocol's module or one that imports it, is made to; a test that any other class with its
+  members would fail is a compile error (runtime-type-info.md §5b)
 - **A union type (`A | B`) is legal only in a parameter annotation** — pure
   compile-time overload sugar (cartesian expansion into one C++ overload per
   arm combination), never a runtime tag/`std::variant`/shared representation;
@@ -743,8 +760,23 @@ files; this list exists so agents can spot them quickly:
   (CPython needs `os` itself to import it); the chain is rewritten to a module
   binding and the import edge added before the import graph is built
   (modules.md §2a)
+- **A generic that needs itself at ever larger types is rejected** (`Tree[tuple[T, T]]` as a field of `Tree[T]`), and a
+  method that names its own class at a larger instantiation is implicitly `@final` (generics.md §2a)
+- **`except E as e` of a generic exception catches every instantiation** and binds `e` to the nearest base without type
+  parameters; `isinstance(e, E[str])` narrows it (exceptions.md §2)
+- **`self` cannot be rebound** (`self = x`, `self += x`) -- a compile error: it is the C++ object itself
+  (classes-inheritance.md §2)
 - **A static or class method cannot replace a base's instance method by name** (nor the reverse) -- a
   compile error, where CPython rebinds the name (classes-inheritance.md §5)
+- **A call through a base that an override could not take is a compile error at the override** (fewer, renamed or newly
+  required parameters), where CPython raises `TypeError` when such a call runs (classes-inheritance.md §5d)
+- **A static or class method that a subclass redefines cannot be called through a `type[C]` value** -- a compile error; an
+  instance of the subclass reaches its own (classes-inheritance.md §5e)
+- **A comparison asks the right operand first only where its class redefines the dunder** -- CPython also swaps for a
+  subclass that merely inherits it, which only an asymmetric `__eq__` or inconsistent `__lt__`/`__gt__` can show
+  (operators-dunders.md §8)
+- **Two unrelated bases cannot both declare an attribute, or methods of the same parameters and different return types** --
+  a compile error (classes-inheritance.md §1b)
 - **A `-> None` callable is not a `Callable[..., object]`** -- its result is None, which only a nullable
   result (`Callable[..., object | None]`) holds; a non-nullable one is a compile error (nullability.md §4)
 - **A `T | None` must be narrowed before it is dereferenced** -- attribute,
@@ -771,11 +803,10 @@ files; this list exists so agents can spot them quickly:
   with a constant initializer (an `int`/`float`/`bool`, a fixed tuple of them,
   `len` of such a tuple) is the exception: an `inline constexpr` in the header,
   no storage and no init (modules.md §6.4a)
-- **Reference-class ordering (`<`/`<=`/`>`/`>=`) without the matching dunder
-  falls back to address comparison** instead of raising `TypeError` like
-  CPython — and comparing two operands with no type relation at all (two
+- **Comparing two operands with no type relation at all** (two
   unrelated classes, `int == str`, a value type against a `str`) is a
   compile-time error rather than a permissive runtime `False`/`TypeError`;
+  the ordering dunders that decide `<` are those of the operands' static classes;
   an `object` operand against a `str`/value compares with Python's dynamic
   `==` (operators-dunders.md §8)
 - **`isinstance(x, Sink[Cat])`/`cast(Sink[Cat], x)` reasons about generic

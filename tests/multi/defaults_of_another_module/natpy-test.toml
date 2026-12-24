@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "every kind of parameter default a caller in another module fills in, and a package that re-exports a class whose default is an enum member"
+exercises = ["functions-and-calls.md", "modules.md"]

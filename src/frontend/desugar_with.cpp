@@ -240,6 +240,7 @@ private:
     //   finally:
     //       if not __with_hit_N:
     //           __with_cm_N.__exit__(None, None, None)
+    //   del __with_cm_N
     //
     // EXPR and `__enter__()` sit outside the try: a manager that was never
     // entered is never exited. The `finally` is what runs `__exit__` when BODY
@@ -317,6 +318,13 @@ private:
         try_node.set_field(kWithMarkerField, AstValue(true));
         try_node.set_field(kWithCmNameField, AstValue(cm));
         out.push_back(node_val(std::move(try_node)));
+
+        // del __with_cm_N
+        AstNode release("Delete", span);
+        std::vector<AstValue> released;
+        released.push_back(node_val(make_name(cm, "Del", span)));
+        release.set_field("targets", AstValue(std::move(released)));
+        out.push_back(node_val(std::move(release)));
 
         return out;
     }

@@ -166,7 +166,7 @@ void process(NullableRef<A> a, Ref<Base> b) {
     if (a.is_none()) { natpy_raise(natpy_make_ref<AssertionError>(natpy_exception_args())); }
     a.unwrap()->mtd(1.0);
 
-    if (NatPy::rt::natpy_isa<Derived>(b.operator->()) && natpy_downcast_ref<Derived>(b)->flag) {
+    if (NatPy::rt::natpy_isa<Derived>(b.get()) && natpy_downcast_ref<Derived>(b)->flag) {
         natpy_downcast_ref<Derived>(b)->derived_only();
     }
 }
@@ -181,6 +181,8 @@ void process(NullableRef<A> a, Ref<Base> b) {
 | `x is not None` | `x` is not `None` | — |
 | `isinstance(x, C)` | `x` is `C` (meet, see below) | — |
 | `isinstance(x, (A, B))` | `x` is the join of the members' meets (see below) | — |
+| `type(x) is C`, `type(x) == C` | `x` is `C` (meet, see below) | — |
+| `type(x) is not C`, `type(x) != C` | — | `x` is `C` |
 | `not <test>` | `<test>`'s false branch | `<test>`'s true branch |
 | `a and b` | both operands' true branches | whichever operand came out false, with every earlier one true |
 | `a or b` | whichever operand came out true, with every earlier one false | both operands' false branches |
@@ -192,17 +194,20 @@ narrowed only if every path narrowed it, at the least type covering all of them.
 
 `isinstance(x, C)` narrows `x` to the *meet* of its current type and `C`: to `C` when `C` derives
 from `x`'s class (or `x` is `object`), to `x`'s own class with `None` removed when `x`'s class
-already derives from `C`. Two classes with no subtype relation at all narrow to nothing: mypy's
-answer there is an ad-hoc intersection
-type (`<subclass of A and B>`) that this type system cannot spell, and narrowing to `C` alone
-would lose the declared members the guarded code may still use. Such a test still runs: it folds to
+already derives from `C`. Two classes with no subtype relation at all meet in mypy's ad-hoc intersection type
+(`<subclass of A and B>`), which this type system cannot spell: `x` keeps its own class, and an attribute or a method that
+class does not declare is looked up on `C` and reached with a downcast (`read_as_tested_class`, checker.cpp), until `x` is
+rebound. `x` is still no `C` where a slot asks for one: assign it to an `object` variable first and test that.
+Such a test still runs: it folds to
 `False` at compile time only when the two classes cannot meet in one class -- both stateful, either
 `@final`, or value types ([classes-inheritance.md §1a](classes-inheritance.md)); an interface or a
 field-less mixin can be combined with the other class by a subclass.
 
 `isinstance(x, (A, B, ...))` is true when `x` is an instance of any member, so the true branch
 narrows `x` to the nearest common class of the members' individual meets: `Animal` for
-`isinstance(a, (Dog, Cat))` when both derive from `Animal`, `object` for `(int, str)`. Only the
+`isinstance(a, (Dog, Cat))` when both derive from `Animal`, `object` for `(int, str)`. An `object`
+tested against `(int, float)` stays the `object` it is, so an int still prints as one, and counts as a
+`float` in arithmetic, a comparison or a `float` slot (`ResolvedType::is_number`). Only the
 members' common members are available inside the branch; to use a member-specific attribute,
 test the classes one at a time. Every member must be a class (a `*` entry is rejected); a member
 with no meet with `x`'s type (for example a bare `list`) leaves `x` un-narrowed. The false

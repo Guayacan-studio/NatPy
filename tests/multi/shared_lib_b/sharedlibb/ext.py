@@ -9,6 +9,10 @@ class Derived(Base):
     def name(self) -> str:
         return "derived"
 
+    @staticmethod
+    def kind() -> str:
+        return "redefined"
+
 
 def make_derived() -> Base:
     return Derived()

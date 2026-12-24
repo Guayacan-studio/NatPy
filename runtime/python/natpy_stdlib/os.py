@@ -230,26 +230,6 @@ def _c_strerror(err: int) -> str:
 
 
 @__noexcept__
-def _c_enoent() -> int:
-    return __emit_cpp__[int]("NatPy::rt::os::c_enoent()")
-
-
-@__noexcept__
-def _c_eacces() -> int:
-    return __emit_cpp__[int]("NatPy::rt::os::c_eacces()")
-
-
-@__noexcept__
-def _c_enotdir() -> int:
-    return __emit_cpp__[int]("NatPy::rt::os::c_enotdir()")
-
-
-@__noexcept__
-def _c_eexist() -> int:
-    return __emit_cpp__[int]("NatPy::rt::os::c_eexist()")
-
-
-@__noexcept__
 def _c_env_count() -> int:
     return __emit_cpp__[int](
         "[&]() -> int64_t {"
@@ -291,28 +271,13 @@ def _c_env_value_at(index: int) -> str:
     )
 
 
-# --- errno -> OSError classification ------------------------------------- #
+# --- errno -> OSError ------------------------------------------------------ #
 
 def _raise_errno(path: str) -> None:
-    """Raises the `OSError` subclass matching the just-failed call's
-    `errno`, through the same structured `(errno, strerror, filename)`
-    constructor `io.py` uses -- `.errno`/`.strerror`/`.filename` are real
-    attributes and `str(e)` renders CPython's `"[Errno N] reason: 'path'"`
-    shape. `reason` is `strerror`-sourced (platform/locale-dependent), so
-    a differential fixture asserts the type, never the message verbatim.
-    """
+    """Raises the just-failed call's `errno`. `strerror`'s text is platform/locale-dependent, so a differential
+    fixture asserts the type, never the message."""
     err: int = _c_errno()
-    reason: str = _c_strerror(err)
-    if err == _c_enoent():
-        raise FileNotFoundError(err, reason, path)
-    if err == _c_eacces():
-        raise PermissionError(err, reason, path)
-    if err == _c_eexist():
-        raise FileExistsError(err, reason, path)
-    notdir: int = _c_enotdir()
-    if notdir >= 0 and err == notdir:
-        raise NotADirectoryError(err, reason, path)
-    raise OSError(err, reason, path)
+    raise OSError(err, _c_strerror(err), path)
 
 
 # --- public surface ---------------------------------------------------- #
@@ -440,6 +405,9 @@ class _Environ(MutableMapping[str, str]):
 
     def __contains__(self, key: object) -> bool:
         return key in self._data
+
+    def _natpy_has(self, key: str) -> bool:
+        return self._data._natpy_has(key)
 
     def __len__(self) -> int:
         return len(self._data)

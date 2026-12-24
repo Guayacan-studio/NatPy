@@ -7,6 +7,7 @@
 # exercises: refcount-elision.md, memory-model.md, dunder-methods.md §1
 
 from __future__ import annotations
+from collections.abc import Callable
 from test_registry import ITestRegistry
 from natpy import __emit_cpp__
 
@@ -112,7 +113,34 @@ def test_observable_dtor_fires_once() -> None:
     assert len(_del_count) == before + 2
 
 
+def kept(into: list[list[str]], xs: list[str]) -> list[str]:
+    into.append(xs)
+    return xs
+
+
+def size_plus_one(xs: list[str]) -> int:
+    return len(xs) + 1
+
+
+def called_per_item(fs: list[Callable[[list[str]], int]]) -> list[int]:
+    xs = ["5", "6"]
+    return [f(xs) for f in fs]
+
+
+def test_a_comprehension_reads_its_names_for_every_item() -> None:
+    xs = ["5", "6"]
+    into: list[list[str]] = []
+    sizes = [len(kept(into, xs)) for _ in range(3)]
+    assert sizes == [2, 2, 2] and into[2] == ["5", "6"]
+    assert called_per_item([size_plus_one, size_plus_one]) == [3, 3]
+    shared = ["z"]
+    rows = {i: kept(into, shared) for i in range(3)}
+    assert rows[2] == ["z"] and rows[0] is rows[2]
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_move_values_unchanged, test_move_values_unchanged.__name__)
     registry.add_test_method(test_alias_non_last_use_intact, test_alias_non_last_use_intact.__name__)
     registry.add_test_method(test_observable_dtor_fires_once, test_observable_dtor_fires_once.__name__)
+    registry.add_test_method(test_a_comprehension_reads_its_names_for_every_item,
+                             test_a_comprehension_reads_its_names_for_every_item.__name__)

@@ -85,6 +85,7 @@ BuildState load_state(const std::string& out_dir, const std::string& config_key)
     BuildState state;
     state.config_key = config_key;
     state.files = string_array(root, "files");
+    state.redefined_methods = string_array(root, "redefined_methods");
     if (const json::JsonValue* tus = root.find("tus"); tus != nullptr && tus->type() == json::JsonType::Object) {
         for (const auto& [object, record] : tus->as_object()) {
             TuRecord tu;
@@ -126,7 +127,9 @@ std::vector<std::string> recorded_files(const std::string& out_dir) {
 bool save_state(const std::string& out_dir, const BuildState& state) {
     std::ostringstream text;
     text << "{\n  \"format\": " << kStateFormatVersion << ",\n  \"config_key\": " << json::json_quote(state.config_key)
-         << ",\n  \"tus\": {";
+         << ",\n  \"redefined_methods\": ";
+    write_string_array(text, state.redefined_methods);
+    text << ",\n  \"tus\": {";
     bool first = true;
     for (const auto& [object, tu] : state.tus) {
         text << (first ? "\n" : ",\n") << "    " << json::json_quote(object) << ": {\"key\": " << json::json_quote(tu.key)

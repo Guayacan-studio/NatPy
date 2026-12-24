@@ -300,7 +300,16 @@ void check_positional_default_ordering(const std::vector<Param>& params, const s
 }
 
 void check_all_functions(const ModuleOutline& outline, TypeResolver& resolver, DiagnosticSink& diagnostics) {
+    auto activate = [&](const std::vector<natpy::frontend::TypeParamInfo>& own,
+                        const std::vector<natpy::frontend::TypeParamInfo>& enclosing) {
+        std::vector<std::string> names;
+        for (const auto* params : {&own, &enclosing}) {
+            for (const natpy::frontend::TypeParamInfo& p : *params) names.push_back(p.name);
+        }
+        resolver.set_active_type_params(std::move(names));
+    };
     for (const FunctionSig& fn : outline.functions) {
+        activate(fn.type_params, {});
         check_params(fn.params, /*has_receiver=*/false, resolver, diagnostics);
         check_variadic_shape(fn.params, fn.name, diagnostics);
         check_positional_default_ordering(fn.params, fn.name, /*has_receiver=*/false, diagnostics);
@@ -308,12 +317,14 @@ void check_all_functions(const ModuleOutline& outline, TypeResolver& resolver, D
     for (const ClassDecl& cls : outline.classes) {
         for (const FunctionSig& method : cls.methods) {
             bool has_receiver = !method.is_static;
+            activate(method.type_params, cls.type_params);
             check_params(method.params, has_receiver, resolver, diagnostics);
             check_variadic_shape(method.params, cls.name + "." + method.name, diagnostics);
             check_positional_default_ordering(method.params, cls.name + "." + method.name, has_receiver,
                                                diagnostics);
         }
     }
+    resolver.clear_active_type_params();
 }
 
 // Rule: a class-body `Final` field (final-constants.md, Field::is_final --
@@ -689,9 +700,9 @@ void check_field_call(const ClassDecl& cls, const Field& field, const ResolvedIn
             has_default = true;
         } else if (name == "default_factory") {
             has_factory = true;
-        } else if (name != "compare" && name != "hash" && name != "repr") {
+        } else if (name != "compare" && name != "hash" && name != "repr" && name != "init") {
             error("field() option '" + (name.empty() ? std::string("**") : name) + "' on '" + cls.name + "." +
-                  field.name + "' is not supported (supported: default, default_factory, compare, hash, repr)");
+                  field.name + "' is not supported (supported: default, default_factory, init, compare, hash, repr)");
         }
     }
     if (has_default && has_factory) error("cannot specify both default and default_factory");
@@ -920,7 +931,7 @@ void check_static_instance_mixing(const ClassDecl& cls, const ClassInterface& ci
         return m.is_static ? std::string("static method") : m.is_classmethod ? "class method" : "instance method";
     };
     for (const ResolvedFunction& m : ci.methods) {
-        if (m.name == "__init__" || m.name == "__new__" || m.name.rfind("__natpy_", 0) == 0) continue;
+        if (m.name == "__init__" || m.name == "__new__" || m.name.rfind("__natpy_", 0) == 0 || is_private_method(m)) continue;
         std::set<std::string> visited;
         auto base = nearest_base_method(ci, m.name, lookup, visited);
         if (!base.has_value()) continue;
@@ -941,39 +952,6 @@ void check_static_instance_mixing(const ClassDecl& cls, const ClassInterface& ci
 // Rule: a @final class has no subclass, and a @final method is overridden by no class below it --
 // checked on resolved bases, so a subscripted (`Box[int]`), module-qualified (`m.Base`), aliased
 // or implicitly-imported builtin base is covered exactly like a bare name.
-// `class C(Mix, I)` where the unrelated `Mix` implements `I`'s abstract `f`: the two are separate C++ virtuals, so
-// `C` itself has to say that one is the other.
-static void check_abstract_met_sideways(const ClassDecl& cls, const ClassInterface& ci, const ClassLookup& lookup,
-                                        DiagnosticSink& diagnostics) {
-    if (ci.bases.size() < 2) return;
-    const std::vector<TypeId> mro = class_mro(ci.id, lookup);
-    std::map<std::string, const ClassInterface*> first;
-    for (const TypeId& id : mro) {
-        const ClassInterface* owner = lookup(id);
-        if (owner == nullptr) continue;
-        for (const ResolvedFunction& m : owner->methods) {
-            auto [it, fresh] = first.emplace(m.name, owner);
-            if (fresh || !m.is_abstract || it->second == &ci) continue;
-            const std::vector<TypeId> above = class_mro(it->second->id, lookup);
-            const bool related = std::any_of(above.begin(), above.end(), [&](const TypeId& a) {
-                return a.module == owner->id.module && a.name == owner->id.name;
-            });
-            if (related) continue;
-            const ResolvedFunction* impl = nullptr;
-            for (const ResolvedFunction& c : it->second->methods) {
-                if (c.name == m.name) impl = &c;
-            }
-            if (impl == nullptr || impl->is_abstract) continue;
-            diagnostics.emplace_back(Severity::Error, Stage::Resolve,
-                                     "class '" + cls.name + "' takes the abstract method '" + m.name + "' of '" +
-                                         owner->name + "' from '" + it->second->name +
-                                         "', which does not derive from it: define '" + m.name + "' in '" + cls.name +
-                                         "' and call '" + it->second->name + "." + m.name + "(self, ...)' there",
-                                     cls.span);
-        }
-    }
-}
-
 // `__next__` advances and `__value__` reads (dunder-methods.md §8): CPython's value-returning `__next__` alone is not
 // something a loop can drive.
 static void check_iterator_protocol(const ClassDecl& cls, const ClassInterface& ci, const ClassLookup& lookup,
@@ -1026,12 +1004,13 @@ void check_final_inheritance(const ModuleOutline& outline, const ResolvedInterfa
             if (it == final_methods.end()) continue;
             diagnostics.emplace_back(Severity::Error, Stage::Resolve,
                                      "class '" + cls.name + "' overrides method '" + method.name +
-                                         "', which is marked @final on base class '" + it->second + "'",
+                                         "', which is marked @final on base class '" + it->second +
+                                         "' (as is any method returning its class at a larger instantiation, "
+                                         "generics.md §2a)",
                                      method.span);
         }
         check_noexcept_overrides(cls, ci, lookup, diagnostics);
         check_static_instance_mixing(cls, ci, lookup, diagnostics);
-        check_abstract_met_sideways(cls, ci, lookup, diagnostics);
         check_iterator_protocol(cls, ci, lookup, diagnostics);
     }
 }
@@ -1113,6 +1092,25 @@ void check_field_shadows_base_property(const ClassDecl& cls, const ClassInterfac
     }
 }
 
+// Rule: `name = value` in the body of a class that is no Enum declares nothing here -- a field and a class variable are
+// annotated, and an alias of a method above it is a method by now (desugar_method_alias.h). A dunder bound to a plain
+// value (`__slots__ = (...)`, `__hash__ = None`) is left alone.
+void check_class_body_assignments(const ClassDecl& cls, const ClassInterface& ci, DiagnosticSink& diagnostics) {
+    if (ci.enum_kind != natpy::sema::EnumKind::None) return;
+    for (const ClassDecl::EnumMember& m : cls.enum_members) {
+        const std::string kind = m.value != nullptr ? m.value->kind() : "";
+        const bool names_function = kind == "Name" || kind == "Attribute" || kind == "Lambda";
+        if (m.name.rfind("__", 0) == 0 && !names_function) continue;
+        // Another starting value for a field of a base (classes-inheritance.md §4c).
+        if (std::any_of(ci.fields.begin(), ci.fields.end(), [&](const ResolvedField& f) { return f.name == m.name; })) continue;
+        diagnostics.emplace_back(Severity::Error, Stage::Resolve,
+                                 "'" + m.name + "' in the body of class '" + cls.name +
+                                     "' is not supported: only a method defined above it in the class can be given "
+                                     "another name; annotate a value ('" + m.name + ": ClassVar[T] = ...')",
+                                 m.span);
+    }
+}
+
 void validate_dataclasses(const ModuleOutline& outline, const ResolvedInterface& own,
                           const std::map<std::string, ResolvedInterface>& already_resolved_imports,
                           DiagnosticSink& diagnostics) {
@@ -1124,6 +1122,7 @@ void validate_dataclasses(const ModuleOutline& outline, const ResolvedInterface&
         auto ci_it = own.classes.find(cls.name);
         if (ci_it != own.classes.end()) {
             check_field_shadows_base_property(cls, ci_it->second, own, already_resolved_imports, diagnostics);
+            check_class_body_assignments(cls, ci_it->second, diagnostics);
         }
         // The dunders CPython calls implicitly from its class-creation, attribute-lookup and pickle machinery
         // (dunder-methods.md §11-12): NatPy has none of that machinery, so a definition would never be called
@@ -1169,10 +1168,21 @@ void validate_dataclasses(const ModuleOutline& outline, const ResolvedInterface&
                                           field.span);
             }
         }
+        for (const ResolvedFunction& m : ci.methods) {
+            if (m.name != "__post_init__") continue;
+            if (!m.params.empty()) {
+                error("'__post_init__' of dataclass '" + ci.name +
+                      "' takes no parameters besides 'self': InitVar fields are not supported (dataclasses.md §6a)");
+            }
+            if (m.is_static || m.is_classmethod || m.is_generator) {
+                error("'__post_init__' of dataclass '" + ci.name + "' must be an ordinary method");
+            }
+        }
         if (!ci.dataclass.init || has_method(ci, "__init__")) continue;
         auto lookup = [&](const TypeId& id) { return find_any_class(id, own, already_resolved_imports); };
         const ResolvedField* last_default = nullptr;
         for (const ResolvedField& f : dataclass_fields(ci, lookup)) {
+            if (!f.init) continue;
             if (f.has_default) {
                 last_default = &f;
             } else if (last_default != nullptr) {

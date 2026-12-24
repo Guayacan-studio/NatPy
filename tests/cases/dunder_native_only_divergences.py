@@ -1,7 +1,7 @@
 # natpy-test: kind=native-only expect=run
 # summary: deliberate NatPy/CPython divergences in dunder dispatch that
 #   cannot be differentially tested -- `with`'s __exit__ always receives traceback=None
-# exercises: dunder-methods.md §3a, §9
+# exercises: dunder-methods.md §3, §9
 #
 # The case below is a deliberate NatPy/CPython divergence, so it cannot
 # be a `kind=case` differential fixture against the CPython oracle. (A truth test

@@ -1,6 +1,6 @@
 # natpy-test: kind=error expect=error error-stage=check
 # summary: class values -- an erased IntEnum/StrEnum has no run-time class object, so naming one as a value (a `type`
-#   local, `print`, a member lookup by name) is a compile error while its attributes, calls, iteration and `list(...)`
+#   local, `print`) is a compile error while its attributes, calls, iteration and `list(...)`
 #   stay legal; a `type[C]` value cannot be called to construct a C
 # exercises: 01-type-system/value-vs-reference.md, 01-type-system/runtime-type-info.md
 # expect-error: a class value is not available on 'Color'

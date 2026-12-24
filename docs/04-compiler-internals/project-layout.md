@@ -153,7 +153,7 @@ NatPy/
 │   │   ├── json.{h,cpp}         #   the JSON reader of the AST dump
 │   │   ├── ast.{h,cpp}          #   thin views over the resulting AST
 │   │   ├── unsupported_syntax.{h,cpp} # rejects syntax NatPy has no lowering for (right after S1)
-│   │   ├── desugar_tstring / desugar_with / desugar_yield_from.{h,cpp}
+│   │   ├── desugar_enum_cls / desugar_literal / desugar_method_alias / desugar_tstring / desugar_with / desugar_yield_from.{h,cpp}
 │   │   │                        #   AST-level lowerings of t-strings, `with` and `yield from`
 │   │   ├── canonical_markers.{h,cpp} # compiler decorators and dataclasses.field resolved through the imports
 │   │   └── outline.{h,cpp}      #   ModuleOutline extraction + FP_out
@@ -170,6 +170,11 @@ NatPy/
 │   │   ├── binding.{h,cpp}      #   call-site argument binding (functions-and-calls.md)
 │   │   ├── decorators.{h,cpp}   #   the shape of a user decorator definition (function-decorators.md)
 │   │   ├── settle_conversions.{h,cpp} # the slots of a display's elements (conversion-ir.md §3)
+│   │   ├── protocol_tests.cpp     # isinstance against a @runtime_checkable Protocol (runtime-type-info.md)
+│   │   ├── generic_dispatch.{h,cpp} # generic methods that subclasses override (generics.md §4a)
+│   │   ├── override_binding.{h,cpp} # how a call with a base method's signature binds the override (classes-inheritance.md §5d)
+│   │   ├── redefinitions.{h,cpp} # what the subclasses of a class redefine, program-wide (classes-inheritance.md §5e)
+│   │   ├── instantiation_growth.{h,cpp} # generics reaching themselves at ever larger type arguments (generics.md §2a)
 │   │   └── variance.{h,cpp}     #   the variance lattice, type walker and conversion planner
 │   │                            #   (generic-variance.md)
 │   ├── analysis/                # S5 flow analyses over the typed IR
@@ -188,6 +193,8 @@ NatPy/
 │   │   ├── emit_header.{h,cpp}  #   .h from ResolvedInterface (S6a)
 │   │   ├── emit_source.{h,cpp}  #   .cpp from Typed IR (S6b)
 │   │   ├── local_decl_plan.{h,cpp} # where S6b declares each local (control-flow.md §5)
+│   │   ├── evaluation_order.{h,cpp} # operands and statements that run ahead of an expression (control-flow.md §5)
+│   │   ├── int_range.{h,cpp} # the values an int expression can take: plain `+` or a wrapping one
 │   │   ├── noexcept_check.{h,cpp} # the `throw` check of an emitted `noexcept` body (noexcept-inference.md §8)
 │   │   ├── cpp_text.{h,cpp}     #   scans over rendered C++: blanking literals, capture-defaults a default argument drops
 │   │   ├── emit_bootstrap.{h,cpp} # the bootstrap TU's `main()` (modules.md §6.4)
@@ -220,6 +227,7 @@ NatPy/
 │   │   │   │                     #   (classes-inheritance.md §4a)
 │   │   │   ├── ref_list_storage.h # --no-gc storage of a list of handles: one untyped
 │   │   │   │                     #   vector (collections.md)
+│   │   │   ├── small_alloc.h    # --no-gc allocator of small blocks (memory-model.md §4a)
 │   │   │   ├── state_impl.h     # the runtime's process-wide state, defined by `builtins`
 │   │   │   │                     #   (shared-libraries.md §3)
 │   │   │   └── gc_set_adapter.h # sgcl::unordered_map-based set/frozenset adapter
@@ -230,6 +238,10 @@ NatPy/
 │   │   ├── collections.h        # ListStorage, MapStorage, SetStorage, Slice,
 │   │   │                         #   hashers -- storage backing is macro-gated per
 │   │   │                         #   memory-model backend, see collections.md
+│   │   ├── os_error.h           # the OSError subclass an errno names (exceptions.md §5)
+│   │   ├── copy.h               # deepcopy's memo, the exact-class check of the dataclass functions
+│   │   ├── keyword.h            # Keyword<T>: a keyword-only argument with a default, given or not
+│   │   ├── fold.h               # what a fused sum/min/max/join accumulates into (control-flow.md §4a)
 │   │   ├── exceptions.h         # Exception hierarchy
 │   │   └── natpy.h              # umbrella header emitted code includes
 │   ├── tests/                   # exists — hand-written assert-based unit tests
@@ -287,6 +299,7 @@ NatPy/
 ├── tests/                       # the test battery + harness (testing.md)
 │   ├── cases/  errors/  multi/  harness/  unit/  README.md
 │
+├── bench/                       # programs measured against CPython (testing.md §10)
 ├── tools/                       # dev utilities
 │   ├── check_installed_wheels.py # installs a release's wheels and builds with them (release.yml)
 │   ├── gen_reserved_macros.py   # refreshes src/codegen/reserved_macros.inc from a toolchain's prelude
@@ -396,6 +409,9 @@ ABI-epoch implications of a second Windows ABI family.
 scons -j8 target_platform=windows-desktop toolchain=mingw backend=clang-cl
 ```
 
+A Windows program is linked with an 8 MiB stack (`-Wl,--stack,8388608`, `/STACK:8388608`), what macOS and Linux give a
+main thread, instead of the PE default of 1 MiB; its threads take it as their default. A `--ldflags` value wins.
+
 `--windows-toolchain clang-cl` is a third backend toolchain for the emitted C++
 (natpy itself is still built by `toolchain=`): the Clang that Visual Studio
 ships with its "C++ Clang Compiler for Windows" component
@@ -403,7 +419,7 @@ ships with its "C++ Clang Compiler for Windows" component
 `clang++ --target=x86_64-pc-windows-msvc -fms-runtime-lib=dll`, linking with
 lld-link (`-fuse-ld=lld`) and archiving with the `llvm-ar` beside it. It is
 LLVM-mingw's code path in `build_cxx_argv` with the MSVC ABI underneath:
-the same `-std=`/`-fno-rtti`/`-O`/`-MD -MF`/Clang PCH (`-include-pch`,
+the same `-std=`/`-fno-rtti`/`-ffp-contract=`/`-O`/`-MD -MF`/Clang PCH (`-include-pch`,
 `-fpch-validate-input-files-content`)/ThinLTO/`-fsanitize=`/ccache handling,
 and MSVC's STL, `/MD` CRT, COFF file names (`.lib`, `.dll` + `.lib` + `.pdb`)
 and `windows-x86_64-clangcl` bundles. Section GC is lld-link's

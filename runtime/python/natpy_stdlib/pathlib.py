@@ -92,6 +92,7 @@ import io
 import os
 from builtins import _PathLike as PathLike
 from os.path import (
+    _is_windows,
     abspath,
     basename,
     curdir,
@@ -277,6 +278,13 @@ class PurePath(PathLike):
     def __str__(self) -> str:
         return self.__text
 
+    def _class_name(self) -> str:
+        """The class CPython makes for it on this platform, which `repr` names."""
+        return "PureWindowsPath" if _is_windows() else "PurePosixPath"
+
+    def __repr__(self) -> str:
+        return f"{self._class_name()}({self.as_posix()!r})"
+
     def __fspath__(self) -> str:
         return self.__text
 
@@ -290,6 +298,19 @@ class PurePath(PathLike):
 
     def __hash__(self) -> int:
         return self.__text.__hash__()
+
+    # Component by component, as CPython's.
+    def __lt__(self, other: PurePath) -> bool:
+        return self.__text.split("/") < other.__text.split("/")
+
+    def __le__(self, other: PurePath) -> bool:
+        return self.__text.split("/") <= other.__text.split("/")
+
+    def __gt__(self, other: PurePath) -> bool:
+        return self.__text.split("/") > other.__text.split("/")
+
+    def __ge__(self, other: PurePath) -> bool:
+        return self.__text.split("/") >= other.__text.split("/")
 
     @property
     def name(self) -> str:
@@ -361,6 +382,9 @@ class PurePath(PathLike):
 class PurePosixPath(PurePath):
     """POSIX-style pure path -- identical to `PurePath`."""
 
+    def _class_name(self) -> str:
+        return "PurePosixPath"
+
 
 class PureWindowsPath(PurePath):
     """Windows-style pure path. **Deviation:** behaves exactly like
@@ -368,11 +392,17 @@ class PureWindowsPath(PurePath):
     Windows drive handling lives in `os.path` and applies to every path
     class on a Windows host."""
 
+    def _class_name(self) -> str:
+        return "PureWindowsPath"
+
 
 class Path(PurePosixPath):
     """A concrete path with real filesystem access, built on `os`/
     `os.path`. See the module docstring for the full list of deviations
     from CPython's `pathlib.Path`."""
+
+    def _class_name(self) -> str:
+        return "WindowsPath" if _is_windows() else "PosixPath"
 
     @overload
     def __truediv__(self, other: str) -> Path: ...

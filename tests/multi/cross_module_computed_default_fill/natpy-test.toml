@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "a call that skips another module's parameter gets its default, whatever expression it is"
+exercises = ["03-semantics/functions-and-calls.md"]

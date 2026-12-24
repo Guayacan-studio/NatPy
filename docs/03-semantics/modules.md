@@ -90,15 +90,11 @@ like any other bundled module.
 
 ```cpp
 // Skeleton of a module `mypkg.shapes` (file: mypkg/shapes.h):
-namespace NatPy {
-namespace mypkg {
-namespace shapes {
+namespace NatPy::mypkg::shapes {
 
 class Triangle : public object { /* ... */ };
 
-}  // namespace shapes
-}  // namespace mypkg
-}  // namespace NatPy
+}  // namespace NatPy::mypkg::shapes
 ```
 
 ### Worked examples
@@ -526,7 +522,7 @@ S6a](../04-compiler-internals/pipeline.md)):
 
 ```cpp
 // a/b.h
-namespace NatPy { namespace a { namespace b {
+namespace NatPy::a::b {
 
 void __natpy_init_module__();
 
@@ -534,7 +530,7 @@ class C : public object { /* ... */ };
 Ref<builtins::str> greet();
 extern Ref<builtins::str>& who;
 
-} } }  // namespace NatPy::a::b
+}  // namespace NatPy::a::b
 ```
 
 `<module>.cpp` defines each one, after the namespace-scope class and
@@ -547,7 +543,7 @@ S6b](../04-compiler-internals/pipeline.md) source emission):
 #include "a/b.h"
 /* … runtime includes … */
 
-namespace NatPy { namespace a { namespace b {
+namespace NatPy::a::b {
 
 Ref<builtins::str> greet() { /* … */ }
 
@@ -567,7 +563,7 @@ void __natpy_init_module__() {
     new (__natpy_storage_who) Ref<builtins::str>(natpy_make_ref<builtins::str>("world"));
 }
 
-} } }  // namespace NatPy::a::b
+}  // namespace NatPy::a::b
 ```
 
 ### 6.2. Module-level variables and class definitions
@@ -642,7 +638,7 @@ int main(int argc, char** argv) {
         }
         __natpy_rc = NatPy::main::__main__();   // the --main entry module's program body
     } catch (NatPy::rt::NatpyThrown& __natpy_thrown) {
-        if (auto* __natpy_exit = NatPy::rt::natpy_try_cast<NatPy::builtins::SystemExit>(__natpy_thrown.exc.operator->())) {
+        if (auto* __natpy_exit = NatPy::rt::natpy_try_cast<NatPy::builtins::SystemExit>(__natpy_thrown.exc.get())) {
             __natpy_rc = static_cast<int>(__natpy_exit->code);
         } else {
             NatPy::rt::natpy_rt_report_uncaught("");   // the chain and `Type: message` on stderr

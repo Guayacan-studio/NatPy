@@ -180,7 +180,7 @@ directly — a class pattern *is* an `isinstance` check with field extraction
 bolted on, not a new runtime concept:
 
 ```cpp
-if (Point* __p = NatPy::rt::natpy_try_cast<Point>(__subject.operator->()); __p != nullptr) {
+if (Point* __p = NatPy::rt::natpy_try_cast<Point>(__subject.get()); __p != nullptr) {
     if (__p->x == 0 && __p->y == 0) {
         ...
     }
@@ -246,7 +246,7 @@ case Point(x=x, y=y) if x == y:
 ```
 
 ```cpp
-if (Point* __p = NatPy::rt::natpy_try_cast<Point>(__subject.operator->()); __p != nullptr) {
+if (Point* __p = NatPy::rt::natpy_try_cast<Point>(__subject.get()); __p != nullptr) {
     auto&& x = __p->x;
     auto&& y = __p->y;
     if (x == y) {

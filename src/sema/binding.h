@@ -128,4 +128,7 @@ std::variant<BindingPlan, BindingError> bind_call_arguments(
     const ResolvedFunction& fn, const std::vector<const natpy::frontend::AstNode*>& positional_args,
     const std::vector<CallKeywordArg>& keyword_args, const natpy::diagnostics::SourceSpan& call_span);
 
+// Why `callee` cannot take a `*expr` that is no fixed tuple with a name.
+std::string spread_message(const std::string& callee);
+
 }  // namespace natpy::sema

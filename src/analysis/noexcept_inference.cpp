@@ -8,6 +8,7 @@
 #include <set>
 #include <vector>
 
+#include "../sema/redefinitions.h"
 #include "../cli/config.h"
 #include "../codegen/noexcept_check.h"
 
@@ -338,6 +339,7 @@ private:
         const ClassInterface* ci = find_class(t->id);
         if (ci == nullptr) return false;
         if (ci->enum_kind != natpy::sema::EnumKind::None) return true;
+        if (natpy::sema::truth_is_dynamic(*ci, [this](const TypeId& id) { return find_class(id); })) return false;
         if (t->nullable && !ci->is_value_type) return !chain_declares(*ci, "__bool__") && !chain_declares(*ci, "__len__");
         return !ci->is_interface && !chain_declares(*ci, "__bool__") && !chain_declares(*ci, "__len__");
     }
@@ -357,7 +359,11 @@ private:
     }
 
     void conversions_into(const TypedNode& n, Effect& e) {
-        if (n.annotations.conversions.has(natpy::ir::ConversionKind::Unbox)) e.raise("unbox@" + span_text(n));
+        const natpy::ir::TypedAnnotations& a = n.annotations;
+        if (a.conversions.has(natpy::ir::ConversionKind::Unbox)) e.raise("unbox@" + span_text(n));
+        // The type parameter may stand for a nullable type, whose None a non-nullable `object` refuses.
+        const bool boxed = a.conversions.boxes() || (a.join.has_value() && a.join->conversions.boxes());
+        if (boxed && n.type.has_value() && n.type->is_type_param) e.raise("box@" + span_text(n));
     }
 
     void callee_into(const TypedNode& n, Effect& e) {
@@ -480,7 +486,8 @@ private:
         size_t argc = n.children.size() - 1;
         bool set_method = key == "builtins::set.add" || key == "builtins::set.discard";
         bool dict_method = (key == "builtins::_Mapping.get" && (argc == 1 || argc == 2)) ||
-                           (key == "builtins::dict.pop" && argc == 2) || (key == "builtins::dict.setdefault" && argc == 2);
+                           (key == "builtins::dict._natpy_get" && argc == 1) ||
+                           ((key == "builtins::dict.pop" || key == "builtins::dict._natpy_get_or") && argc == 2) || (key == "builtins::dict.setdefault" && argc == 2);
         if (set_method) {
             if (!is_builtin_named(recv, "set") || argc != 1) return false;
         } else if (dict_method) {
@@ -627,6 +634,10 @@ private:
                 continue;
             }
             if (op == "Is" || op == "IsNot") continue;
+            if (i < n.annotations.compare_pairs.size() && n.annotations.compare_pairs[i].result.has_value()) {
+                e.raise("compare-dunder@" + span_text(n));
+                continue;
+            }
             if (i < n.annotations.compare_pairs.size() && (op == "Eq" || op == "NotEq")) {
                 using Rule = natpy::ir::TypedAnnotations::ComparePair::Rule;
                 const Rule rule = n.annotations.compare_pairs[i].rule;
@@ -1395,6 +1406,10 @@ private:
                 if (const ClassInterface* bci = find_class(b.id); bci != nullptr && bci->dataclass.present) {
                     f.local.deps.insert({DepKind::Fields, b.id.module + "::" + b.id.name});
                 }
+            }
+            natpy::sema::TypeId owner;
+            if (ci.dataclass.present && natpy::sema::dataclass_post_init(ci, [&](const natpy::sema::TypeId& id) { return find_class(id); }, &owner) != nullptr) {
+                f.local.deps.insert({DepKind::Body, owner.module + "::" + owner.name + ".__post_init__"});
             }
             facts_[{DepKind::Fields, module_ + "::" + cname}] = f;
         }

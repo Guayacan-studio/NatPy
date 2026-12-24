@@ -85,7 +85,7 @@ void test_literals_and_comments_are_not_code() {
 void test_retarget_this() {
     std::string text = "return this->x + f(NatPy::rt::natpy_self_ref(this), g(this));";
     NATPY_CHECK(retarget_this(text, "s"));
-    NATPY_CHECK_EQ(text, std::string("return s->x + f(s, g(s.operator->()));"));
+    NATPY_CHECK_EQ(text, std::string("return s->x + f(s, g(s.get()));"));
     // An inner closure captures its handle from the outer one's.
     text = "return [=, s = NatPy::rt::natpy_self_ref(this)]() { return s->x; };";
     NATPY_CHECK(retarget_this(text, "s"));
@@ -96,12 +96,52 @@ void test_retarget_this() {
     NATPY_CHECK_EQ(text, unchanged);
     text = "this";
     NATPY_CHECK(retarget_this(text, "s"));
-    NATPY_CHECK_EQ(text, std::string("s.operator->()"));
+    NATPY_CHECK_EQ(text, std::string("s.get()"));
+}
+
+void test_redundant_parens() {
+    auto dropped = [](const std::string& before, const std::string& after) {
+        NATPY_CHECK_EQ(natpy::codegen::drop_redundant_parens(before), after);
+    };
+    dropped("return (a ? b : c);", "return a ? b : c;");
+    dropped("bool ok = (a < b) && (!(x > 1.0));", "bool ok = a < b && !(x > 1.0);");
+    dropped("if ((i < n) && (p(i) || (c == t(\"_\"))))", "if (i < n && (p(i) || c == t(\"_\")))");
+    dropped("f((x * y), (f<A, B>(z) == 1))", "f(x * y, f<A, B>(z) == 1)");
+    dropped("g((m::text(lines)).get())", "g(m::text(lines).get())");
+    dropped("while (!(ok(x)) || (a && b))", "while (!ok(x) || (a && b))");
+    dropped("int64_t n = ((a + b));", "int64_t n = a + b;");
+    dropped("this->s = (t + \"x, y\"_s);", "this->s = t + \"x, y\"_s;");
+    for (const char* kept : {
+             "f((a, b))", "(void)(x);", "((void)(f(x)), 3)", "x = (a + b) * c;", "if (!(a == b))", "T v((U(y)));",
+             "auto s = \"( (a) )\"; // (a) (b)", "return (a = b);", "x = (a & b) == c;", "a && (b || c)", "a || (b && c)",
+             "#define M(x) f((x))", "(*p).x", "f((a > b) ? c : d) * (e)", "T (*)(int)", "return ([&] { return 1; }());",
+             "((a ? b : c) ? d : e)", "x = (-a).b();", "return (args && ...);", "return a->operator==(b);", "a.operator!(b);",
+             "return !(a->operator<(b) || a->same(b));", "c && (a->operator<<(b) || d)", "x = (a < b;",
+         }) {
+        if (std::string(kept) == "f((a > b) ? c : d) * (e)") {
+            dropped(kept, "f(a > b ? c : d) * (e)");
+            continue;
+        }
+        dropped(kept, kept);
+    }
+    using natpy::codegen::marked_glue;
+    dropped("x = " + marked_glue("c && (a||b)") + ";", "x = c && (a||b);");
+    dropped("return (" + marked_glue("f((a), (b))") + ");", "return f((a), (b));");
+    dropped("f((" + marked_glue("a, b") + "), (c));", "f((a, b), c);");
+}
+
+void test_line_directives() {
+    const std::string reset = natpy::codegen::kLineDirectiveResetSentinel;
+    const std::string text = "a\n#line 7 \"m.py\"\nb\n#line 8 \"m.py\"\nc\nd\n#line 9 \"m.py\"\ne\n" + reset + "}\nf\n";
+    NATPY_CHECK_EQ(natpy::codegen::resolve_line_directive_resets(text, "m/__init__.cpp"),
+                   std::string("a\n#line 7 \"m.py\"\nb\nc\nd\n#line 9\ne\n#line 9 \"m/__init__.cpp\"\n}\nf\n"));
 }
 
 }  // namespace
 
 int main() {
+    test_redundant_parens();
+    test_line_directives();
     test_blanking();
     test_outermost_lambdas_lose_the_default();
     test_name_paths();

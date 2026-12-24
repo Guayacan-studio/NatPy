@@ -52,7 +52,7 @@ bool observable_rec(const TypeId& id, const std::map<std::string, ResolvedInterf
         return true;
     }
 
-    if (id.module.empty()) {
+    if (id.module.empty() || (id.module == "builtins" && (is_plain_builtin(id.name) || is_builtin_container(id.name)))) {
         if (is_plain_builtin(id.name)) {
             return false;
         }

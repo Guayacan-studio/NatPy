@@ -196,8 +196,14 @@ std::string natpy_repr_utf8(const T& v);
 // for the same `T` (a genuine NatPy value type/enum always prefers the richer
 // overload above, with its `<module.Class object>` fallback).
 template <typename T>
-    requires NatpyValueStruct<T> && (!NatpyCompiledValueType<T>)
+    requires NatpyValueStruct<T> && (!NatpyCompiledValueType<T>) && (!natpy_is_function_v<T>)
 std::string natpy_repr_utf8(const T& v);
+template <typename R, typename... A>
+std::string natpy_repr_utf8(const Function<R(A...)>& f);
+template <typename R, typename... A>
+std::string natpy_repr_utf8(R (*f)(A...));
+template <typename R, typename... A>
+std::string natpy_repr_utf8(R (*f)(A...) noexcept);
 
 template <typename T>
 std::string natpy_str_utf8(const T& v);
@@ -467,10 +473,8 @@ std::string natpy_str_utf8(const Ref<T>& v) {
     if (!v) return "None";
     if constexpr (NatpyHasDunderStr<T>) {
         return natpy_str_utf8(v->__str__());
-    } else if constexpr (NatpyHasDunderRepr<T>) {
-        return natpy_repr_utf8(v);
     } else {
-        return v->natpy_dynamic_str_utf8();
+        return v->natpy_dynamic_str_utf8();  // a subclass may define `__str__`
     }
 }
 
@@ -500,10 +504,8 @@ std::string natpy_str_utf8(T* v) {
     if (v == nullptr) return "None";
     if constexpr (NatpyHasDunderStr<T>) {
         return natpy_str_utf8(v->__str__());
-    } else if constexpr (NatpyHasDunderRepr<T>) {
-        return natpy_repr_utf8(v);
     } else {
-        return v->natpy_dynamic_str_utf8();
+        return v->natpy_dynamic_str_utf8();  // a subclass may define `__str__`
     }
 }
 
@@ -525,7 +527,9 @@ std::string natpy_str_utf8(const T& v) {
 inline NullableRef<object> natpy_to_nullable_object(std::nullptr_t) { return NullableRef<object>(); }
 template <typename T>
 NullableRef<object> natpy_to_nullable_object(const T& v) {
-    if constexpr (is_nullable_ref<T>::value) {
+    if constexpr (natpy_is_none_value_v<T>) {
+        return NullableRef<object>();  // `builtins._NoneType`
+    } else if constexpr (is_nullable_ref<T>::value) {
         return v.is_none() ? NullableRef<object>() : natpy_to_nullable_object(v.unwrap());
     } else if constexpr (is_ref<T>::value) {
         return NullableRef<object>(Ref<object>(v));
@@ -569,11 +573,50 @@ NatpyExceptionArgs natpy_exception_args(const Args&... args) {
     return b.finish();
 }
 
+// Construction of an exception class with an `__init__` of its own: natpy_make_init, except that the first `N`
+// arguments (the positional ones; the last a `*args` pack when `Pack`) are `e.args` when no `__init__` that ran
+// reached the builtin one -- what BaseException.__new__ stores in CPython (exceptions.md §5).
+template <typename T, size_t N, bool Pack = false, typename... A>
+Ref<T> natpy_make_exception(const A&... a) {
+    Ref<T> r = natpy_make_ref<T>();
+    r->__init__(a...);
+    Exception& base = *r;  // whose members a field of the class may hide
+    if (base.natpy_args().has_value() || !base.message().empty()) return r;
+    NatpyExceptionArgsBuilder b;
+    auto add = [&]<size_t I>(const auto& v) {
+        if constexpr (Pack && I + 1 == N) {
+            b.add_all(v);
+        } else if constexpr (I < N && std::is_same_v<std::remove_cvref_t<decltype(v)>, std::nullopt_t>) {
+            b.add(nullptr);
+        } else if constexpr (I < N) {
+            b.add(v);
+        }
+    };
+    [&]<size_t... I>(std::index_sequence<I...>) {
+        (add.template operator()<I>(a), ...);
+    }(std::index_sequence_for<A...>{});
+    base.__init__(b.finish());
+    return r;
+}
+
 // `raise E(a, b, ...)` of a builtin exception, out of line: one call at the raise site instead of the inlined
 // natpy_make_ref + argument-record construction. The arguments are evaluated by the caller, left to right, as before.
 template <typename E, typename... A>
 [[noreturn]] NATPY_RT_COLD_NOINLINE void natpy_raise_new(const A&... a) {
     natpy_raise(natpy_make_ref<E>(natpy_exception_args(a...)));
+}
+
+// `except E as e:`: the handled exception, which the clause's test found to be an `E`.
+template <typename E>
+Ref<E> natpy_caught(const NullableRef<Exception>& handled) {
+    return natpy_self_ref(natpy_unchecked_cast<E>(handled.get()));
+}
+
+// `assert test` with no message.
+[[noreturn]] NATPY_RT_COLD_NOINLINE inline void natpy_assertion_failed() { natpy_raise_new<AssertionError>(); }
+template <typename Test>
+NATPY_RT_FORCE_INLINE inline void natpy_assert(const Test& test) {
+    if (!test) [[unlikely]] natpy_assertion_failed();
 }
 
 // `raise E("literal")`: the same for one string-literal argument. `S` is `builtins::str` (the caller names it, so
@@ -596,8 +639,9 @@ template <typename E, typename F>
 template <typename E, typename F, typename C>
 [[noreturn]] NATPY_RT_COLD_NOINLINE void natpy_raise_from(F&& make_args, C&& cause) {
     auto exc = natpy_make_ref<E>(make_args());
-    exc->cause = cause();
-    exc->suppress_context = true;
+    Exception& base = *exc;  // whose members a field of the class may hide
+    base.cause = cause();
+    base.suppress_context = true;
     natpy_raise(std::move(exc));
 }
 
@@ -722,12 +766,32 @@ template <typename T>
 std::string natpy_dynamic_str_utf8_of(T* self) {
     if constexpr (NatpyHasDunderStr<T>) {
         return natpy_str_utf8(self->__str__());
+    } else if constexpr (std::is_base_of_v<Exception, T>) {
+        // BaseException has a `__str__` of its own, which a class's `__repr__` does not replace.
+        return natpy_exception_str_utf8(static_cast<Exception*>(self));
     } else if constexpr (NatpyHasDunderRepr<T>) {
         return natpy_str_utf8(self->__repr__());
-    } else if constexpr (std::is_base_of_v<Exception, T>) {
-        return natpy_exception_str_utf8(static_cast<Exception*>(self));
     } else {
         return self->NatPy::rt::object::natpy_default_str_utf8();
+    }
+}
+
+// `super().__str__()` / `super().__repr__()` where no class above declares one: BaseException's text for an exception,
+// else `object`'s, whose `__str__` is the object's own `repr()`.
+template <typename T>
+std::string natpy_super_str_utf8(T* self) {
+    if constexpr (std::is_base_of_v<Exception, T>) {
+        return natpy_exception_str_utf8(static_cast<Exception*>(self));
+    } else {
+        return self->natpy_dynamic_repr_utf8();
+    }
+}
+template <typename T>
+std::string natpy_super_repr_utf8(T* self) {
+    if constexpr (std::is_base_of_v<Exception, T>) {
+        return natpy_exception_repr_utf8(static_cast<Exception*>(self));
+    } else {
+        return self->NatPy::rt::object::natpy_default_repr_utf8();
     }
 }
 
@@ -762,6 +826,28 @@ std::string natpy_str_utf8(const T& v) {
     }
 }
 
+// A callable: what it is and where, as CPython writes it, without a name, which a C++ function does not carry.
+inline std::string natpy_callable_repr(const NatpyCallableIdentity& id) {
+    if (id.kind == NatpyCallableIdentity::Kind::None) return "<function <lambda>>";
+    char text[48];
+    std::snprintf(text, sizeof(text), "<%s at 0x%llx>",
+                  id.kind == NatpyCallableIdentity::Kind::Plain ? "function" : "bound method",
+                  static_cast<unsigned long long>(id.a));
+    return text;
+}
+template <typename R, typename... A>
+std::string natpy_repr_utf8(const Function<R(A...)>& f) {
+    return f ? natpy_callable_repr(f.natpy_identity()) : "None";
+}
+template <typename R, typename... A>
+std::string natpy_repr_utf8(R (*f)(A...)) {
+    return natpy_repr_utf8(Function<R(A...)>(f));
+}
+template <typename R, typename... A>
+std::string natpy_repr_utf8(R (*f)(A...) noexcept) {
+    return natpy_repr_utf8(Function<R(A...)>(f));
+}
+
 // A value struct with no `s__class__()` at all -- a raw C++ type reached
 // through cpp-glue.md's primitives, not a genuine NatPy-compiled class --
 // has no class-name text to report, so it gets the same generic "<object>"
@@ -770,7 +856,7 @@ std::string natpy_str_utf8(const T& v) {
 // needed: the generic str() fallback at the bottom of this file already
 // routes any type without its own str/repr split through this repr.
 template <typename T>
-    requires NatpyValueStruct<T> && (!NatpyCompiledValueType<T>)
+    requires NatpyValueStruct<T> && (!NatpyCompiledValueType<T>) && (!natpy_is_function_v<T>)
 std::string natpy_repr_utf8(const T& v) {
     if constexpr (NatpyHasDunderRepr<T>) {
         T copy = v;
@@ -834,6 +920,25 @@ std::string natpy_str_utf8(const T& v) {
 // expression, deferring `str`'s completeness requirement to this
 // template's instantiation point rather than repr.h's own parse point.
 
+// An IntEnum/StrEnum member, which is a plain `int`/`str` in C++ (value-vs-reference.md §7), beside the function that
+// writes its `repr()`.
+template <typename T, typename R>
+struct NatpyEnumMember {
+    T value;
+    R repr;
+    NatpyEnumMember(T v, R r) : value(std::move(v)), repr(r) {}
+};
+template <typename T, typename R>
+std::string natpy_repr_utf8(const NatpyEnumMember<T, R>& m) {
+    if constexpr (requires { m.value.value(); }) {
+        return m.value.has_value() ? std::string(m.repr(*m.value)->bytes()) : "None";
+    } else if constexpr (is_nullable_ref<T>::value) {
+        return m.value.is_none() ? "None" : std::string(m.repr(m.value.unwrap())->bytes());
+    } else {
+        return std::string(m.repr(m.value)->bytes());
+    }
+}
+
 template <typename T>
 Ref<NatPy::builtins::str> natpy_repr(const T& v) {
     return natpy_make_ref<NatPy::builtins::str>(natpy_repr_utf8(v));
@@ -844,13 +949,53 @@ Ref<NatPy::builtins::str> natpy_str(const T& v) {
     return natpy_make_ref<NatPy::builtins::str>(natpy_str_utf8(v));
 }
 
+// `int(s or 0)` and `float(s or 0)`: of an object that is a str or a number.
+template <typename R, typename Parse, typename Whole>
+R natpy_parse_object(const Ref<object>& v, Parse parse, Whole whole) {
+    object* const o = natpy_view_target_or_null(v.get());
+    if (auto* i = natpy_try_cast<Boxed<int64_t>>(o)) return static_cast<R>(i->value);
+    if (auto* d = natpy_try_cast<Boxed<double>>(o)) return whole(d->value);
+    if (auto* b = natpy_try_cast<Boxed<bool>>(o)) return static_cast<R>(b->value);
+    return parse(o->natpy_dynamic_str_utf8());
+}
+inline int64_t natpy_parse_int(const Ref<object>& v) {
+    return natpy_parse_object<int64_t>(
+        v, [](std::string_view s) { return natpy_parse_int(s); }, [](double d) { return natpy_float_to_int(d); });
+}
+inline double natpy_parse_float(const Ref<object>& v) {
+    return natpy_parse_object<double>(
+        v, [](std::string_view s) { return natpy_parse_float(s); }, [](double d) { return d; });
+}
+
+// The containers this thread is rendering, each inside the one before: one that contains itself prints as `...` there.
+class NatpyReprGuard {
+public:
+    explicit NatpyReprGuard(const void* of) noexcept : of_(of), outer_(innermost_) {
+        for (const NatpyReprGuard* g = outer_; g != nullptr && !inside_itself_; g = g->outer_) inside_itself_ = g->of_ == of;
+        innermost_ = this;
+    }
+    ~NatpyReprGuard() { innermost_ = outer_; }
+    NatpyReprGuard(const NatpyReprGuard&) = delete;
+    NatpyReprGuard& operator=(const NatpyReprGuard&) = delete;
+    bool inside_itself() const noexcept { return inside_itself_; }
+
+private:
+    const void* of_;
+    const NatpyReprGuard* outer_;
+    bool inside_itself_ = false;
+    // natpy-state: one per image is enough, since an object's `__repr__` always runs in the image of its vtable.
+    static inline thread_local const NatpyReprGuard* innermost_ = nullptr;
+};
+
 // `@dataclass`'s synthesized `__repr__` (classes-inheritance.md §5a): `Name(f1=<repr>, ...)`,
 // named after the instance's dynamic class, as CPython's reads `self.__class__`.
 template <typename Self, typename... Ts>
 Ref<NatPy::builtins::str> natpy_dataclass_repr(Self* self, std::initializer_list<const char*> names,
                                                const Ts&... fields) {
     std::string out;
+    const NatpyReprGuard guard(self);
     if constexpr (std::is_base_of_v<object, Self>) {
+        if (guard.inside_itself()) return natpy_make_ref<NatPy::builtins::str>(std::string("..."));
         out = std::string(self->__class__()->__name__);
     } else {
         out = std::string(Self::s__class__()->__name__);
@@ -887,12 +1032,22 @@ concept NatpyHasArrowBytes = requires(T& t) {
 
 template <NatpyHasArrowBytes T>
 int64_t natpy_ord(const T& s) {
+    if (s->length() != 1) [[unlikely]] {
+        natpy_throw_type_error("ord() expected a character, but string of length " + std::to_string(s->length()) + " found");
+    }
     return static_cast<int64_t>(utf8_decode_codepoint(s->bytes()));
 }
 
 template <typename T = NatPy::builtins::str>
 Ref<NatPy::builtins::str> natpy_chr(int64_t codepoint) {
+    if (codepoint < 0 || codepoint > 0x10FFFF) [[unlikely]] natpy_throw_value_error("chr() arg not in range(0x110000)");
     return natpy_make_ref<NatPy::builtins::str>(utf8_encode_codepoint(static_cast<uint32_t>(codepoint)));
+}
+
+// `Color(v)` with no member of that value.
+template <typename T>
+[[noreturn]] NATPY_RT_COLD_NOINLINE void natpy_throw_not_a_member(const T& v, const char* enum_name) {
+    natpy_throw_value_error(natpy_repr_utf8(v) + " is not a valid " + enum_name);
 }
 
 // ---- print() --------------------------------------------------------------
@@ -917,8 +1072,8 @@ Ref<NatPy::builtins::str> natpy_chr(int64_t codepoint) {
 // embedded NUL (a Python string legally does), which `fputs` would stop at,
 // while `fwrite` copies exactly `size` bytes regardless of content.
 template <typename T>
-void natpy_print_one(const T& v, bool& first) {
-    if (!first) std::fputc(' ', stdout);
+void natpy_print_one(const T& v, std::string_view sep, bool& first) {
+    if (!first && !sep.empty()) std::fwrite(sep.data(), 1, sep.size(), stdout);
     first = false;
     // `s` is kept alive as a named local for the whole call: `bytes()`
     // returns a view into its storage, which would dangle if the Ref<str>
@@ -928,10 +1083,28 @@ void natpy_print_one(const T& v, bool& first) {
     if (!sv.empty()) std::fwrite(sv.data(), 1, sv.size(), stdout);
 }
 
+// `print(*src)`: the items of a fixed tuple, a list or a `tuple[T, ...]`, each printed as an argument of its own.
+template <typename S>
+struct NatpySpread {
+    S src;
+};
+template <typename S>
+NatpySpread<S> natpy_spread(S src) {
+    return {std::move(src)};
+}
+template <typename S>
+void natpy_print_one(const NatpySpread<S>& v, std::string_view sep, bool& first) {
+    if constexpr (natpy_is_std_tuple_v<S>) {
+        std::apply([&](const auto&... item) { (natpy_print_one(item, sep, first), ...); }, v.src);
+    } else {
+        for (const auto& item : *v.src) natpy_print_one(natpy_element_value(item), sep, first);
+    }
+}
+
 template <typename... Args>
 void natpy_print(const Args&... args) {
     bool first = true;
-    (natpy_print_one(args, first), ...);
+    (natpy_print_one(args, " ", first), ...);
     std::fputc('\n', stdout);
 }
 
@@ -951,14 +1124,7 @@ void natpy_print_ex(const Sep& sep, const End& end, bool flush, const Args&... a
     const std::string sep_text = natpy_print_text(sep, " ");
     const std::string end_text = natpy_print_text(end, "\n");
     bool first = true;
-    auto one = [&](const auto& v) {
-        if (!first && !sep_text.empty()) std::fwrite(sep_text.data(), 1, sep_text.size(), stdout);
-        first = false;
-        auto s = natpy_str(v);
-        std::string_view sv = s->bytes();
-        if (!sv.empty()) std::fwrite(sv.data(), 1, sv.size(), stdout);
-    };
-    (one(args), ...);
+    (natpy_print_one(args, sep_text, first), ...);
     if (!end_text.empty()) std::fwrite(end_text.data(), 1, end_text.size(), stdout);
     if (flush) std::fflush(stdout);
 }

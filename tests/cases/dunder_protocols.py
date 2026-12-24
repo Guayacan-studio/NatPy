@@ -4,7 +4,7 @@
 #   conversions (__int__/__float__/__round__/__trunc__/__floor__/__ceil__),
 #   __reversed__ (declared and __getitem__/__len__ fallback), and the `with`
 #   statement's __enter__/__exit__ desugaring
-# exercises: dunder-methods.md §1, §3, §3a, §7, §8, §9
+# exercises: dunder-methods.md §1, §3, §7, §8, §9
 
 from __future__ import annotations
 from test_registry import ITestRegistry

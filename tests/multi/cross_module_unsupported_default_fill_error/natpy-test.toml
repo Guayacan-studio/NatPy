@@ -1,8 +1,0 @@
-kind = "error"
-expect = "error"
-error-stage = "check"
-main = "main"
-source-paths = ["."]
-summary = "filling another module's non-literal default from a call site (skipped middle default, super().__init__ gap) is a diagnostic, never a C++ error"
-exercises = ["functions-and-calls.md"]
-expect-error = "is defined in another module and is too complex to be filled in at this call"

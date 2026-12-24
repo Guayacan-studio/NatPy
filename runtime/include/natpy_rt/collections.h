@@ -1,8 +1,10 @@
 #pragma once
 
 #include "detail/ref_list_storage.h"
+#include <initializer_list>
 #include <algorithm>
 #include <cmath>
+#include <compare>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -133,6 +135,15 @@ struct PythonHasher {
         return std::hash<int64_t>()(static_cast<int64_t>(val));
     }
 
+    // Overload B3: a float hashes as the `int` it equals, so `hash(2.0) == hash(2)`.
+    template <typename F>
+        requires std::is_floating_point_v<F>
+    size_t operator()(F val) const noexcept {
+        const double d = static_cast<double>(val);
+        if (d >= -0x1p63 && d < 0x1p63 && d == std::trunc(d)) return (*this)(static_cast<int64_t>(d));
+        return std::hash<double>()(d);
+    }
+
     // Overload C is intentionally absent: string keys are
     // `Ref<builtins::str>` (the real stdlib-compiled class,
     // natpy_stdlib/builtins.py, wrapping a `StringStorage`), which has its
@@ -170,14 +181,7 @@ struct PythonHasher {
     // for any such struct with an `Optional[float]`/`Optional[int]` field
     // (`GridLength`-shaped) the moment it needed hashing. `None` hashes to a
     // fixed sentinel, matching Overload A2's own `NullableRef` precedent
-    // just above. `bool`/`double` are hashed directly with `std::hash`
-    // rather than by adding standalone `operator()(bool)`/`operator()(double)`
-    // overloads to this struct: those would make an ordinary `size_t`
-    // argument (e.g. the running hash accumulator in a synthesized
-    // `__hash__` body, which happens to implicitly convert to `int64_t`,
-    // `bool` and `double` alike) an ambiguous call -- confirmed by a real
-    // build against `tests/cases/and_chain_narrowing_value_type.py`'s `Size`
-    // value type.
+    // just above.
     // Overload G: tuples -- CPython's xxHash-style tuple hash over the element hashes, shared
     // by fixed `std::tuple`s and `tuple[T, ...]` (natpy_hash_sequence) so equal tuples hash equal.
     static void tuple_hash_step(uint64_t& acc, uint64_t lane) noexcept {
@@ -199,9 +203,7 @@ struct PythonHasher {
     }
     template <typename T>
     size_t hash_element(const T& v) const {
-        if constexpr (std::is_same_v<T, bool>) return static_cast<size_t>(v ? 1 : 0);
-        else if constexpr (std::is_floating_point_v<T>) return std::hash<double>()(static_cast<double>(v));
-        else if constexpr (std::is_integral_v<T>) return (*this)(static_cast<int64_t>(v));
+        if constexpr (std::is_integral_v<T>) return (*this)(static_cast<int64_t>(v));
         else return (*this)(v);
     }
 
@@ -225,13 +227,7 @@ struct PythonHasher {
     template <typename T>
     size_t operator()(const std::optional<T>& opt) const {
         if (!opt.has_value()) return static_cast<size_t>(0);
-        if constexpr (std::is_same_v<T, bool>) {
-            return std::hash<bool>()(*opt);
-        } else if constexpr (std::is_same_v<T, double>) {
-            return std::hash<double>()(*opt);
-        } else {
-            return (*this)(*opt);
-        }
+        return hash_element(*opt);
     }
 
     // No general `@value_type` struct overload (unlike PythonEquator's
@@ -254,7 +250,8 @@ struct PythonEquator {
     template <typename T>
     bool operator()(const Ref<T>& lhs, const Ref<T>& rhs) const {
         if constexpr (NatpyHasDunderEq<T>) {
-            return lhs->operator==(rhs);
+            // An element is found by identity first, whatever its `__eq__` says.
+            return lhs.operator->() == rhs.operator->() || lhs == rhs;
         } else {
             if (lhs.operator->() == rhs.operator->()) return true;
             if (!lhs || !rhs) return false;
@@ -435,13 +432,95 @@ struct PythonEquator {
     }
 };
 
+// Integer comparison by value whatever the two types' signedness, as Python compares ints
+// (primitives.md §2.6): C++20's std::cmp_* family, with `char` (whose signedness is the platform's)
+// promoted to `int` first, since std::cmp_* does not take it.
+template <typename I>
+constexpr auto natpy_cmp_operand(I v) noexcept {
+    if constexpr (std::is_same_v<I, char> || std::is_same_v<I, bool>) return static_cast<int>(v);
+    else return v;
+}
+template <typename A, typename B>
+inline constexpr bool natpy_both_integral_v = std::is_integral_v<A> && std::is_integral_v<B> &&
+                                              !std::is_same_v<A, bool> && !std::is_same_v<B, bool>;
+template <typename A, typename B>
+constexpr bool natpy_int_eq(A a, B b) noexcept { return std::cmp_equal(natpy_cmp_operand(a), natpy_cmp_operand(b)); }
+template <typename A, typename B>
+constexpr bool natpy_int_ne(A a, B b) noexcept { return !natpy_int_eq(a, b); }
+template <typename A, typename B>
+constexpr bool natpy_int_lt(A a, B b) noexcept { return std::cmp_less(natpy_cmp_operand(a), natpy_cmp_operand(b)); }
+template <typename A, typename B>
+constexpr bool natpy_int_le(A a, B b) noexcept { return !natpy_int_lt(b, a); }
+template <typename A, typename B>
+constexpr bool natpy_int_gt(A a, B b) noexcept { return natpy_int_lt(b, a); }
+template <typename A, typename B>
+constexpr bool natpy_int_ge(A a, B b) noexcept { return !natpy_int_lt(a, b); }
+
+// How an integer stands to a float, by value: a double holds every integer only up to 2**53. Compare with 0, which a
+// NaN answers as Python does.
+template <typename I>
+constexpr std::partial_ordering natpy_int_float_order(I i, double d) noexcept {
+    const double rounded = static_cast<double>(i);
+    // Rounding never carries `i` past `d`; it can only land on it.
+    if (rounded != d) [[likely]] return rounded <=> d;
+    if constexpr (sizeof(I) < sizeof(int64_t)) {
+        return std::partial_ordering::equivalent;
+    } else {
+        // 2**63 or 2**64: the double just past the largest `I`.
+        if (d == (std::is_signed_v<I> ? 0x1p63 : 0x1p64)) return std::partial_ordering::less;
+        return i <=> static_cast<I>(d);
+    }
+}
+// The order of any two numbers, by value.
+template <typename A, typename B>
+constexpr std::partial_ordering natpy_number_order(A a, B b) noexcept {
+    if constexpr (std::is_floating_point_v<A> && std::is_floating_point_v<B>) {
+        return static_cast<double>(a) <=> static_cast<double>(b);
+    } else if constexpr (std::is_floating_point_v<B>) {
+        return natpy_int_float_order(a, static_cast<double>(b));
+    } else if constexpr (std::is_floating_point_v<A>) {
+        return 0 <=> natpy_int_float_order(b, static_cast<double>(a));
+    } else {
+        return natpy_int_lt(a, b)   ? std::partial_ordering::less
+               : natpy_int_eq(a, b) ? std::partial_ordering::equivalent
+                                    : std::partial_ordering::greater;
+    }
+}
+
 // Boxed<T>'s dynamic `==`/`hash()`: by value, numbers across int/float/bool as in CPython.
 template <typename T>
-bool natpy_boxed_numeric(object* o, double& out) {
-    if (auto* i = natpy_try_cast<Boxed<int64_t>>(o)) { out = static_cast<double>(i->value); return true; }
-    if (auto* d = natpy_try_cast<Boxed<double>>(o)) { out = d->value; return true; }
-    if (auto* b = natpy_try_cast<Boxed<bool>>(o)) { out = b->value ? 1.0 : 0.0; return true; }
+bool natpy_equals_boxed_number(T v, object* o) {
+    if (auto* i = natpy_try_cast<Boxed<int64_t>>(o)) return natpy_number_order(v, i->value) == 0;
+    if (auto* d = natpy_try_cast<Boxed<double>>(o)) return natpy_number_order(v, d->value) == 0;
+    if (auto* b = natpy_try_cast<Boxed<bool>>(o)) return natpy_number_order(v, b->value) == 0;
     return false;
+}
+
+inline bool natpy_is_boxed_number(object* o) {
+    return natpy_try_cast<Boxed<int64_t>>(o) != nullptr || natpy_try_cast<Boxed<double>>(o) != nullptr ||
+           natpy_try_cast<Boxed<bool>>(o) != nullptr;
+}
+
+inline std::string natpy_type_name(object* p);
+
+// `lhs OP rhs` of two objects whose static classes define no such ordering (dunder_concepts.h).
+inline bool natpy_dynamic_order(object* lhs, object* rhs, const char* op) {
+    std::partial_ordering order = std::partial_ordering::unordered;
+    auto with_number = [](object* o, auto&& use) {
+        if (auto* i = natpy_try_cast<Boxed<int64_t>>(o)) use(i->value);
+        else if (auto* d = natpy_try_cast<Boxed<double>>(o)) use(d->value);
+        else if (auto* b = natpy_try_cast<Boxed<bool>>(o)) use(b->value);
+    };
+    const auto is_str = [](object* o) { return o->__class__()->__name__ == "str"; };
+    if (natpy_is_boxed_number(lhs) && natpy_is_boxed_number(rhs)) {
+        with_number(lhs, [&](auto a) { with_number(rhs, [&](auto b) { order = natpy_number_order(a, b); }); });
+    } else if (lhs != nullptr && rhs != nullptr && is_str(lhs) && is_str(rhs)) {
+        order = lhs->natpy_dynamic_str_utf8() <=> rhs->natpy_dynamic_str_utf8();
+    } else {
+        natpy_throw_type_error(std::string("'") + op + "' not supported between instances of '" + natpy_type_name(lhs) + "' and '" + natpy_type_name(rhs) + "'");
+    }
+    const bool equal = op[1] == '=' && order == 0;
+    return equal || (op[0] == '<' ? order < 0 : order > 0);
 }
 
 // `==` between two tuples held as objects in different shapes (a boxed fixed tuple, a
@@ -474,8 +553,7 @@ bool natpy_boxed_eq(const T& v, object* other) {
         return natpy_tuple_objects_eq(self.operator->(), other);
     } else if constexpr (std::is_arithmetic_v<T>) {
         if (auto* same = natpy_try_cast<Boxed<T>>(other)) return v == same->value;
-        double d = 0.0;
-        return natpy_boxed_numeric<T>(other, d) && static_cast<double>(v) == d;
+        return natpy_equals_boxed_number(v, other);
     } else if constexpr (requires { PythonEquator{}(v, v); }) {
         auto* same = natpy_try_cast<Boxed<T>>(other);
         return same != nullptr && PythonEquator{}(v, same->value);
@@ -486,13 +564,7 @@ bool natpy_boxed_eq(const T& v, object* other) {
 
 template <typename T>
 size_t natpy_boxed_hash(const T& v) {
-    if constexpr (std::is_same_v<T, bool>) {
-        return PythonHasher{}(static_cast<int64_t>(v ? 1 : 0));
-    } else if constexpr (std::is_floating_point_v<T>) {
-        double d = static_cast<double>(v);
-        if (std::isfinite(d) && d == std::trunc(d) && std::fabs(d) < 9.2e18) return PythonHasher{}(static_cast<int64_t>(d));
-        return std::hash<double>()(d);
-    } else if constexpr (requires { PythonHasher{}(v); }) {
+    if constexpr (requires { PythonHasher{}(v); }) {
         return PythonHasher{}(v);
     } else {
         return std::hash<const void*>()(static_cast<const void*>(&v));
@@ -585,46 +657,35 @@ NullableRef<object> natpy_as_object(const X& x) {
     } else if constexpr (natpy_is_optional_v<X>) {
         if (!x.has_value()) return NullableRef<object>();
         return natpy_as_object(*x);
-    } else if constexpr (std::is_same_v<X, std::nullptr_t> || std::is_same_v<X, natpy_none_t>) {
+    } else if constexpr (natpy_is_none_value_v<X>) {
         return NullableRef<object>();
     } else {
         return NullableRef<object>(natpy_box(x));
     }
 }
 
+// `x is True` / `x is False` of an `object`.
+inline bool natpy_is_bool(const NullableRef<object>& x, bool value) noexcept {
+    const auto* const b = natpy_try_cast<Boxed<bool>>(x.get());
+    return b != nullptr && b->value == value;
+}
+
 // CPython's `type(x).__name__` for an error message.
-inline std::string natpy_type_name(const NullableRef<object>& x) {
-    if (x.is_none()) return "NoneType";
-    object* p = x.operator->();
+inline std::string natpy_type_name(object* p) {
+    if (p == nullptr) return "NoneType";
     if (natpy_try_cast<Boxed<int64_t>>(p) != nullptr) return "int";
     if (natpy_try_cast<Boxed<double>>(p) != nullptr) return "float";
     if (natpy_try_cast<Boxed<bool>>(p) != nullptr) return "bool";
     return std::string(p->__class__()->__name__);
 }
+inline std::string natpy_type_name(const NullableRef<object>& x) { return natpy_type_name(x.get()); }
 
-// Integer comparison by value whatever the two types' signedness, as Python compares ints
-// (primitives.md §2.6): C++20's std::cmp_* family, with `char` (whose signedness is the platform's)
-// promoted to `int` first, since std::cmp_* does not take it.
-template <typename I>
-constexpr auto natpy_cmp_operand(I v) noexcept {
-    if constexpr (std::is_same_v<I, char> || std::is_same_v<I, bool>) return static_cast<int>(v);
-    else return v;
+// CPython's TypeError for `<` (or `>`...) with a None operand.
+template <typename A, typename B>
+[[noreturn]] void natpy_throw_none_order(const A& a, const B& b, const char* op = "<") {
+    natpy_throw_type_error(std::string("'") + op + "' not supported between instances of '" +
+                           natpy_type_name(natpy_as_object(a)) + "' and '" + natpy_type_name(natpy_as_object(b)) + "'");
 }
-template <typename A, typename B>
-inline constexpr bool natpy_both_integral_v = std::is_integral_v<A> && std::is_integral_v<B> &&
-                                              !std::is_same_v<A, bool> && !std::is_same_v<B, bool>;
-template <typename A, typename B>
-constexpr bool natpy_int_eq(A a, B b) noexcept { return std::cmp_equal(natpy_cmp_operand(a), natpy_cmp_operand(b)); }
-template <typename A, typename B>
-constexpr bool natpy_int_ne(A a, B b) noexcept { return !natpy_int_eq(a, b); }
-template <typename A, typename B>
-constexpr bool natpy_int_lt(A a, B b) noexcept { return std::cmp_less(natpy_cmp_operand(a), natpy_cmp_operand(b)); }
-template <typename A, typename B>
-constexpr bool natpy_int_le(A a, B b) noexcept { return !natpy_int_lt(b, a); }
-template <typename A, typename B>
-constexpr bool natpy_int_gt(A a, B b) noexcept { return natpy_int_lt(b, a); }
-template <typename A, typename B>
-constexpr bool natpy_int_ge(A a, B b) noexcept { return !natpy_int_lt(a, b); }
 
 // The number `x` is as a `K` (int/float/bool), or nullopt when no `K` equals it
 // (`1.5` as an int, `2` as a bool, `456` as a `uint8_t`).
@@ -644,6 +705,10 @@ std::optional<K> natpy_numeric_key(X x) {
     } else if constexpr (std::is_integral_v<K> && std::is_integral_v<X>) {
         K k = static_cast<K>(x);
         if (!natpy_int_eq(k, x)) return std::nullopt;
+        return k;
+    } else if constexpr (std::is_integral_v<X>) {
+        const K k = static_cast<K>(x);
+        if (natpy_int_float_order(x, k) != 0) return std::nullopt;
         return k;
     } else {
         return static_cast<K>(x);
@@ -708,7 +773,7 @@ std::optional<K> natpy_lookup_key(const X& x) {
         if constexpr (natpy_is_optional_v<X>) {
             if (!x.has_value()) return K(std::nullopt);
             return natpy_lookup_key<K>(*x);
-        } else if constexpr (std::is_same_v<X, std::nullptr_t> || std::is_same_v<X, natpy_none_t>) {
+        } else if constexpr (natpy_is_none_value_v<X>) {
             return K(std::nullopt);
         } else {
             if (std::optional<typename K::value_type> v = natpy_lookup_key<typename K::value_type>(x)) return K(*v);
@@ -777,15 +842,18 @@ bool natpy_py_eq(const A& a, const B& b) {
     if constexpr (std::is_same_v<A, B>) {
         return PythonEquator{}(a, b);
     } else if constexpr (std::is_arithmetic_v<A> && std::is_arithmetic_v<B>) {
-        if constexpr (std::is_floating_point_v<A> || std::is_floating_point_v<B>) {
-            return static_cast<double>(a) == static_cast<double>(b);
-        } else {
-            return natpy_int_eq(a, b);
-        }
+        return natpy_number_order(a, b) == 0;
     } else if constexpr ((natpy_is_std_function_v<A> || natpy_is_std_function_v<B>) &&
                          requires { PythonEquator{}(a, b); }) {
         return PythonEquator{}(a, b);
+    } else if constexpr (std::is_arithmetic_v<A> && natpy_is_handle_v<B>) {
+        return natpy_py_eq(b, a);
     } else {
+        if constexpr (std::is_arithmetic_v<B> && natpy_is_handle_v<A>) {
+            object* const held = a.get();
+            if (natpy_equals_boxed_number(b, held)) return true;
+            if (held == nullptr || natpy_is_boxed_number(held)) return false;
+        }
         NullableRef<object> oa = natpy_as_object(a);
         NullableRef<object> ob = natpy_as_object(b);
         object* pa = oa.operator->();
@@ -840,8 +908,9 @@ template <typename A, typename B>
 int natpy_value_compare(const A& a, const B& b) {
     if constexpr (natpy_is_std_tuple_v<A> && natpy_is_std_tuple_v<B>) {
         return natpy_tuple_compare(a, b);
-    } else if constexpr (natpy_both_integral_v<A, B>) {
-        return natpy_int_eq(a, b) ? 0 : (natpy_int_lt(a, b) ? -1 : 1);
+    } else if constexpr (std::is_arithmetic_v<A> && std::is_arithmetic_v<B>) {
+        const std::partial_ordering order = natpy_number_order(a, b);
+        return order < 0 ? -1 : order == 0 ? 0 : order > 0 ? 1 : 2;
     } else if constexpr (natpy_seq_pair_v<A, B>) {
         if (a.operator->() == nullptr || b.operator->() == nullptr) {
             return a.operator->() == nullptr && b.operator->() == nullptr ? 0 : 2;
@@ -855,7 +924,11 @@ int natpy_value_compare(const A& a, const B& b) {
         return natpy_value_compare(a, static_cast<A>(b));
     } else {
         if (natpy_py_eq(a, b)) return 0;
-        if constexpr (requires { a < b; b < a; }) {
+        if constexpr (natpy_is_optional_v<A> || natpy_is_optional_v<B> || is_nullable_ref<A>::value ||
+                      is_nullable_ref<B>::value) {
+            if (natpy_is_none(a) || natpy_is_none(b)) natpy_throw_none_order(a, b);
+            return natpy_value_compare(natpy_unwrap(a), natpy_unwrap(b));
+        } else if constexpr (requires { a < b; b < a; }) {
             if (a < b) return -1;
             if (b < a) return 1;
         }
@@ -1074,6 +1147,17 @@ int64_t natpy_scan_count(It first, It last, const X& x) {
     return n;
 }
 
+// A `list[bool]` read by index as `bool`s: `std::vector<bool>` gives a proxy, which no template takes for one.
+template <typename It>
+struct NatpyBitCursor {
+    It at;
+    bool operator[](int64_t i) const { return at[i]; }
+};
+template <typename It>
+NatpyBitCursor<It> natpy_bit_cursor(It at) {
+    return {at};
+}
+
 // `x in seq` over anything with `begin()`/`end()` reached through `->` (a `Ref` or a
 // bare `this`); `seq` is evaluated once.
 template <typename P, typename X>
@@ -1127,7 +1211,7 @@ void natpy_for_each_update_pair(const M& other, F&& put) {
         if (!other.is_none()) natpy_for_each_update_pair<K, V>(other.unwrap(), put);
     } else if constexpr (natpy_is_optional_v<M>) {
         if (other.has_value()) natpy_for_each_update_pair<K, V>(*other, put);
-    } else if constexpr (std::is_same_v<M, std::nullptr_t> || std::is_same_v<M, natpy_none_t>) {
+    } else if constexpr (natpy_is_none_value_v<M>) {
         return;
     } else if constexpr (requires { other->keys(); }) {
         auto keys = other->keys();
@@ -1150,22 +1234,72 @@ void natpy_for_each_update_pair(const M& other, F&& put) {
     }
 }
 
+// What `f.cache_info()` and `f.cache_clear()` reach of `f`'s store: one per cached function, which finds its store here
+// once the function has first been called.
+class LruCacheHandle {
+public:
+    struct Store {
+        virtual ~Store() = default;
+        virtual void clear() = 0;
+        virtual void counts(int64_t& hits, int64_t& misses, int64_t& size) = 0;
+    };
+    explicit LruCacheHandle(int64_t maxsize) : maxsize(maxsize) {}
+
+    void clear() {
+        if (Store* s = store.load(std::memory_order_acquire)) s->clear();
+    }
+    // `functools._CacheInfo`, named by the caller so that the runtime never spells the stdlib type.
+    template <typename Info>
+    Info info() {
+        int64_t hits = 0, misses = 0, size = 0;
+        if (Store* s = store.load(std::memory_order_acquire)) s->counts(hits, misses, size);
+        return Info(hits, misses, maxsize < 0 ? std::nullopt : std::optional<int64_t>(maxsize), size);
+    }
+
+    const int64_t maxsize;
+    std::atomic<Store*> store{nullptr};
+};
+
 // `functools.lru_cache`'s store (docs/05-stdlib/modules.md): the argument tuple keys the cached result, and once
 // `maxsize` entries are held the least recently used one goes first (`maxsize < 0`: unbounded, 0: nothing is kept).
 // Each cached function owns one for the life of the program; a lookup and an insertion each take the lock, the
 // function body itself runs outside it (it may call the cached function again).
 template <typename K, typename V>
-class LruCache {
+class LruCache final : public LruCacheHandle::Store {
 public:
-    explicit LruCache(int64_t maxsize) : maxsize_(maxsize) {}
+    explicit LruCache(LruCacheHandle& handle) : maxsize_(handle.maxsize) {
+        handle.store.store(this, std::memory_order_release);
+    }
 
-    // The cached result for `key`, made the most recently used, or null.
-    V* find(const K& key) {
+    // The cached result for `key`, made the most recently used, if there is one: a copy, since another thread may drop
+    // the entry.
+    std::optional<V> find(const K& key) {
         std::lock_guard<std::mutex> hold(lock_);
         auto it = index_.find(key);
-        if (it == index_.end()) return nullptr;
+        if (it == index_.end()) {
+            ++misses_;
+            return std::nullopt;
+        }
+        ++hits_;
         entries_.splice(entries_.begin(), entries_, it->second);
-        return &it->second->second;
+        return it->second->second;
+    }
+
+    // The entries die outside the lock: a `__del__` may call the cached function.
+    void clear() override {
+        std::list<std::pair<K, V>> dropped;
+        decltype(index_) dropped_index;
+        std::lock_guard<std::mutex> hold(lock_);
+        dropped.swap(entries_);
+        dropped_index.swap(index_);
+        hits_ = misses_ = 0;
+    }
+
+    void counts(int64_t& hits, int64_t& misses, int64_t& size) override {
+        std::lock_guard<std::mutex> hold(lock_);
+        hits = hits_;
+        misses = misses_;
+        size = static_cast<int64_t>(entries_.size());
     }
 
     void put(K key, V value) {
@@ -1187,6 +1321,8 @@ public:
 
 private:
     int64_t maxsize_;
+    int64_t hits_ = 0;
+    int64_t misses_ = 0;
     std::mutex lock_;
     std::list<std::pair<K, V>> entries_;
     std::unordered_map<K, typename std::list<std::pair<K, V>>::iterator, PythonHasher, PythonEquator> index_;
@@ -1196,15 +1332,14 @@ private:
 // PythonEquator's dispatch pattern: if T defines `__lt__`, call it;
 // otherwise fall back to identity (pointer) comparison for reference types
 // and native `<` for primitives.
+template <typename T>
+bool natpy_less(const T& a, const T& b);
+
 struct PythonLess {
     // Overload A: reference-type handles.
     template <typename T>
     bool operator()(const Ref<T>& lhs, const Ref<T>& rhs) const {
-        if constexpr (NatpyHasDunderLt<T>) {
-            return lhs->operator<(rhs);
-        } else {
-            return lhs.operator->() < rhs.operator->();
-        }
+        return lhs < rhs;
     }
 
     // Overload B: primitives.
@@ -1232,21 +1367,16 @@ struct PythonLess {
         return lhs < rhs;
     }
 
-    // Overload F: nullable reference handles -- None is less than any non-None.
+    // Overload F: nullable handles and values: None has no order.
     template <typename T>
     bool operator()(const NullableRef<T>& lhs, const NullableRef<T>& rhs) const {
-        if (lhs.is_none()) return !rhs.is_none();
-        if (rhs.is_none()) return false;
-        return (*this)(lhs.unwrap(), rhs.unwrap());
+        if (lhs.is_none() || rhs.is_none()) natpy_throw_none_order(lhs, rhs);
+        return (*this)(lhs.unwrap_unchecked(), rhs.unwrap_unchecked());
     }
-
-    // Overload F': nullable values (`int | None`, a nullable tuple) -- Overload F's rule for std::optional storage,
-    // so sorting tuples that hold one (`sorted(d.items())` over `dict[str, tuple[int, int | None]]`) compiles.
     template <typename T>
         requires requires(const PythonLess& less, const T& a, const T& b) { less(a, b); }
     bool operator()(const std::optional<T>& lhs, const std::optional<T>& rhs) const {
-        if (!lhs.has_value()) return rhs.has_value();
-        if (!rhs.has_value()) return false;
+        if (!lhs.has_value() || !rhs.has_value()) natpy_throw_none_order(lhs, rhs);
         return (*this)(*lhs, *rhs);
     }
 
@@ -1259,31 +1389,23 @@ struct PythonLess {
         return lhs < rhs;
     }
 
-    // Overload G: tuples -- lexicographic element-wise comparison,
-    // dispatching each element back through (*this).
-    template <typename Tuple, size_t... Is>
-    bool tuple_less_impl(const Tuple& lhs, const Tuple& rhs, std::index_sequence<Is...>) const {
-        bool result = false;
-        bool done = false;
-        auto check = [&](auto idx) {
-            if (done) return;
-            constexpr size_t I = decltype(idx)::value;
-            if ((*this)(std::get<I>(lhs), std::get<I>(rhs))) {
-                result = true;
-                done = true;
-            } else if ((*this)(std::get<I>(rhs), std::get<I>(lhs))) {
-                done = true;
-            }
-        };
-        (check(std::integral_constant<size_t, Is>{}), ...);
-        return result;
+    // Overload G: tuples -- the first pair of unequal elements decides.
+    template <size_t I = 0, typename Tuple>
+    bool tuple_less(const Tuple& lhs, const Tuple& rhs) const {
+        if constexpr (I == std::tuple_size_v<Tuple>) {
+            return false;
+        } else {
+            if (PythonEquator{}(std::get<I>(lhs), std::get<I>(rhs))) return tuple_less<I + 1>(lhs, rhs);
+            return natpy_less(std::get<I>(lhs), std::get<I>(rhs));
+        }
     }
 
-    // Constrained like Overload F', so NatpyPythonOrderable sees through a tuple to its elements.
-    template <typename... Ts>
-        requires(requires(const PythonLess& less, const Ts& a, const Ts& b) { less(a, b); } && ...)
-    bool operator()(const std::tuple<Ts...>& lhs, const std::tuple<Ts...>& rhs) const {
-        return tuple_less_impl(lhs, rhs, std::index_sequence_for<Ts...>{});
+    // Constrained like the `std::optional` overload, so NatpyPythonOrderable sees through a tuple to its elements: one
+    // that starts with an ordered element raises only when it comes to one that is not, as `sorted(d.items())` need not.
+    template <typename T, typename... Ts>
+        requires requires(const PythonLess& less, const T& a, const T& b) { less(a, b); }
+    bool operator()(const std::tuple<T, Ts...>& lhs, const std::tuple<T, Ts...>& rhs) const {
+        return tuple_less(lhs, rhs);
     }
 };
 
@@ -1314,6 +1436,13 @@ template <typename T>
     natpy_throw_type_error("'<' not supported between instances of '" + name + "' and '" + name + "'");
 }
 
+// `a < b` for `min`/`max`, by the rule a sort orders by.
+template <typename T>
+bool natpy_less(const T& a, const T& b) {
+    if constexpr (NatpyPythonOrderable<T>) return PythonLess{}(a, b);
+    else natpy_throw_unorderable<T>();
+}
+
 // Keyed comparator: wraps a key-extraction callable and delegates element
 // comparison to PythonLess{} applied to the key values. Used by
 // `list[T].sort[U](key=Callable[[T], U])` when a key function is provided.
@@ -1323,8 +1452,9 @@ struct PythonLessWithKey {
 
     explicit PythonLessWithKey(F fn) : key_fn(std::move(fn)) {}
 
-    template <typename T>
-    bool operator()(const T& lhs, const T& rhs) const {
+    // Two types: a `list[bool]` compares its bits through proxies, and with values.
+    template <typename A, typename B>
+    bool operator()(const A& lhs, const B& rhs) const {
         return PythonLess{}(key_fn(lhs), key_fn(rhs));
     }
 };
@@ -1345,9 +1475,7 @@ bool natpy_dataclass_field_eq(const T& a, const T& b) {
 
 template <typename T>
 size_t natpy_dataclass_field_hash(const T& v) {
-    if constexpr (std::is_arithmetic_v<T>) {
-        return PythonHasher{}.hash_element(v);
-    } else if constexpr (requires { PythonHasher{}(v); }) {
+    if constexpr (requires { PythonHasher{}(v); }) {
         return PythonHasher{}(v);
     } else {
         natpy_throw_type_error("unhashable dataclass field");
@@ -1435,15 +1563,21 @@ inline constexpr bool natpy_is_ref_handle_v<Ref<X>> = true;
 template <typename X>
 inline constexpr bool natpy_is_ref_handle_v<NullableRef<X>> = true;
 
+// `std::vector<bool>` packs bits whatever its allocator, and only the standard one's reference type is known elsewhere.
+template <typename T>
+using ValueListStorage =
+    std::conditional_t<std::is_same_v<T, bool>, std::vector<T>, std::vector<T, small_alloc::Allocator<T>>>;
+
 // A list of handles shares one untyped vector implementation (detail/ref_list_storage.h).
 template <typename T>
-using ListStorage = std::conditional_t<natpy_is_ref_handle_v<T>, RefListStorage<T>, std::vector<T>>;
+using ListStorage = std::conditional_t<natpy_is_ref_handle_v<T>, RefListStorage<T>, ValueListStorage<T>>;
 
 template <typename K, typename V>
-using MapStorage = std::unordered_map<K, V, PythonHasher, PythonEquator>;
+using MapStorage =
+    std::unordered_map<K, V, PythonHasher, PythonEquator, small_alloc::Allocator<std::pair<const K, V>>>;
 
 template <typename T>
-using SetStorage = std::unordered_set<T, PythonHasher, PythonEquator>;
+using SetStorage = std::unordered_set<T, PythonHasher, PythonEquator, small_alloc::Allocator<T>>;
 
 #else
 
@@ -1458,10 +1592,38 @@ using SetStorage = sgcl::unordered_map<T, natpy_rt_detail::GcSetMarker, PythonHa
 
 #endif
 
+// Where an iterator over a `dict` (`D`), its values or its items stands; it keeps the dict alive.
+template <typename D>
+class DictCursor {
+public:
+    explicit DictCursor(Ref<D> source) : source_(std::move(source)), at_(source_->begin()) {}
+
+    bool advance() {
+        if (!started_) {
+            started_ = true;
+        } else if (at_ != source_->end()) {
+            ++at_;
+        }
+        return at_ != source_->end();
+    }
+    const auto& entry() const { return *at_; }
+
+private:
+    Ref<D> source_;
+    decltype(std::declval<D&>().begin()) at_;
+    bool started_ = false;
+};
+
 // Room for `n` entries in a MapStorage/SetStorage, where the backend's map can reserve (sgcl's cannot).
 template <typename Storage>
 void natpy_hashed_reserve(Storage& storage, size_t n) {
     if constexpr (requires { storage.reserve(n); }) storage.reserve(n);
+}
+
+// A display (`[a, b]`, `{k: v}`): a new container `C` of `items`, evaluated in order.
+template <typename C>
+Ref<C> natpy_display(std::initializer_list<typename C::natpy_item> items) {
+    return natpy_make_ref<C>(items);
 }
 
 // Room in a list for the items a comprehension will append, one for each of `[start, stop)`. Only a hint: the loop may
@@ -1471,6 +1633,15 @@ void natpy_reserve_items(List& out, int64_t start, int64_t stop) {
     constexpr uint64_t kMost = 1024;
     if (start >= stop) return;
     out.natpy_reserve(static_cast<size_t>(std::min(static_cast<uint64_t>(stop) - static_cast<uint64_t>(start), kMost)));
+}
+
+// Appends `item`, which is no element of `out` itself. A full list grows from 4 items by doubling: most lists are short,
+// and each step costs an allocation and a move of every item.
+template <typename Storage>
+void natpy_append_item(Storage& out, typename Storage::value_type&& item) {
+    const size_t n = out.size();
+    if (n == out.capacity()) out.reserve(n < 2 ? 4 : n * 2);
+    out.push_back(std::move(item));
 }
 
 // Appends `item` `times` times to `out`, growing it once.
@@ -1561,6 +1732,19 @@ auto natpy_set_storage_end(Storage& storage) {
     return storage.end();
 #else
     return natpy_rt_detail::GcSetIterator<typename Storage::iterator>(storage.end());
+#endif
+}
+
+// `clear()` of a container: under --no-gc the items leave it before they are released, since a `__del__` may read it.
+template <typename Storage>
+void natpy_clear(Storage& storage) noexcept {
+#if defined(NATPY_RT_NO_GC)
+    Storage removed;
+    removed.swap(storage);
+    removed.clear();
+    if (storage.empty()) storage.swap(removed);  // keeps the capacity
+#else
+    storage.clear();
 #endif
 }
 

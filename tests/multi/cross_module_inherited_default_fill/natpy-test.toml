@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "another module's computed default filled in by a call, a method call and a super().__init__ that skip it"
+exercises = ["03-semantics/functions-and-calls.md"]

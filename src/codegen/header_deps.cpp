@@ -32,15 +32,15 @@ bool has_generated_header(const std::string& module) {
 bool is_ident_char(char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_'; }
 
 // `NatPy::a::b` -> "a.b" lookup, so a spelled namespace chain resolves to the module it names (the longest chain that
-// is a module wins, a module `a.b` shadowing nothing of module `a`'s).
+// is a module wins, a module `a.b` shadowing nothing of module `a`'s). The own module maps to "": a chain into it is no
+// mention of its package.
 using NamespaceMap = std::map<std::string, std::string>;
 
 NamespaceMap build_namespace_map(const AllInterfaces& all, const std::string& own) {
     NamespaceMap map;
     for (const auto& [name, iface] : all) {
         (void)iface;
-        if (name == own) continue;
-        map[module_namespace(name)] = name;
+        map[module_namespace(name)] = name == own ? std::string() : name;
     }
     return map;
 }
@@ -205,6 +205,7 @@ std::vector<NamespaceChain> find_chains(const std::string& clean, size_t from, s
             for (size_t p = 0; p < k; ++p) ns += "::" + parts[p];
             auto it = map.find(ns);
             if (it == map.end()) continue;
+            if (it->second.empty()) break;
             NamespaceChain chain;
             chain.begin = pos;
             chain.end = end;
@@ -372,7 +373,6 @@ public:
         for (const natpy::sema::ResolvedParam& p : f.params) {
             resolved(p.type, false);
             if (p.variadic_element_type.has_value()) resolved(*p.variadic_element_type, false);
-            if (p.override_vtable_type.has_value()) resolved(*p.override_vtable_type, false);
         }
         if (!f.returns_none) resolved(f.return_type, false);
         if (f.element_type.has_value()) resolved(*f.element_type, false);
@@ -441,7 +441,7 @@ public:
         const natpy::ir::TypedAnnotations& a = n.annotations;
         for (const std::optional<ResolvedType>* t :
              {&a.narrowed_from, &a.callee_narrowed_from,
-              &a.iteration_element_type, &a.literal_native_type, &a.aug_native_result_type,
+              &a.iteration_element_type, &a.literal_native_type,
               &a.tuple_display_target, &a.unpacked_from, &a.cython_type_arg}) {
             if (t->has_value()) resolved(**t);
         }
@@ -452,6 +452,7 @@ public:
                 chain(flow->conversions);
                 if (flow->slot.has_value()) resolved(*flow->slot);
             }
+            if (pair.result.has_value()) resolved(*pair.result);
         }
         for (const std::optional<TypeId>* t : {&a.enum_class_builtin_type, &a.static_call_class, &a.class_type_alias_access}) {
             if (t->has_value()) type(**t);
@@ -600,11 +601,9 @@ private:
                            !has_keyword_only(f);
         for (const natpy::sema::ResolvedParam& p : f.params) {
             const bool site_ok = plain && !p.has_default && !p.variadic_element_type.has_value() &&
-                                 !p.override_vtable_type.has_value() &&
                                  p.kind != natpy::frontend::ParamKind::VarArg && p.kind != natpy::frontend::ParamKind::KwArg;
             top(p.type, site_ok);
             if (p.variadic_element_type.has_value()) any(*p.variadic_element_type);
-            if (p.override_vtable_type.has_value()) any(*p.override_vtable_type);
         }
         if (!f.returns_none) top(f.return_type, plain);
         if (f.element_type.has_value()) any(*f.element_type);
@@ -617,12 +616,15 @@ private:
             return true;
         }
         if (is_exception_derived_class(ci, ctx_) || has_ancestor_dataclass(ci, ctx_)) return true;
+        if (!natpy::sema::inherited_choices(ci, [this](const TypeId& id) { return find_class_interface(id, ctx_); }).empty()) {
+            return true;
+        }
         for (const ResolvedFunction& m : ci.methods) {
             if (m.is_inline || !m.type_params.empty() || m.is_generator || is_glue_dunder(m.name)) return true;
             if (generator_hides_base_method(ci, m, ctx_)) return true;
-            if (covariant_slot(ci, m, ctx_, iface_.dotted_name).depth > 0) return true;
-            for (const natpy::sema::ResolvedParam& p : m.params) {
-                if (p.override_vtable_type.has_value()) return true;
+            if (const CovariantSlot slot = covariant_slot(ci, m, ctx_, iface_.dotted_name);
+                slot.depth > 0 || !slot.forwards.empty()) {
+                return true;
             }
             for (const ResolvedFunction& ov : m.overloads) {
                 if (ov.is_inline || !ov.type_params.empty() || ov.is_generator) return true;
@@ -636,7 +638,13 @@ private:
             for (const natpy::sema::ResolvedBase& b : ci.bases) any(b.id);
             for (const natpy::sema::ResolvedField& f : ci.fields) any(f.type);
             for (const natpy::sema::ResolvedField& f : ci.class_constants) any(f.type);
-            for (const ResolvedFunction& m : ci.methods) signature(m, true);
+            for (const ResolvedFunction& m : ci.methods) {
+                signature(m, true);
+                // A forwarder converts between its slot's types and the method's.
+                for (const InheritedSlot& slot : covariant_slot(ci, m, ctx_, iface_.dotted_name).forwards) {
+                    signature(slot.method, true);
+                }
+            }
             for (const natpy::sema::ResolvedTypeParam& tp : ci.type_params) {
                 if (tp.bound.has_value()) any(*tp.bound);
                 if (tp.default_value.has_value()) any(*tp.default_value);

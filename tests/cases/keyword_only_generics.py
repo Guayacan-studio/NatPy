@@ -27,6 +27,7 @@
 #   body-statement unpack) and kwonly_call_struct_type (call-site CTAD)
 
 from __future__ import annotations
+from collections.abc import Iterable
 from typing import Callable
 
 from test_registry import ITestRegistry
@@ -259,6 +260,64 @@ def test_generic_method_required_kwonly_after_defaulted_positional() -> None:
     assert b.mapped(2, f=lambda v: str(v)) == ["3", "3"]
 
 
+# An omitted `()` whose items are of a type parameter, before an argument that is given.
+def with_all[T](x: T, xs: Iterable[T] = (), *, twice: bool = False) -> list[T]:
+    out = [x]
+    out.extend(xs)
+    return out + out if twice else out
+
+
+def sized[T](x: T, xs: tuple[T, ...] = (), n: int = 3) -> int:
+    return len(xs) + n
+
+
+class Heap[T]:
+    items: list[T]
+    k: int
+
+    def __init__(self, items: Iterable[T] = (), k: int = 1, *, strict: bool = False) -> None:
+        self.items = list(items)
+        self.k = k + strict
+
+    def add(self, more: Iterable[T] = (), *, times: int = 1) -> int:
+        for _ in range(times):
+            self.items.extend(more)
+        return len(self.items) * 10 + times
+
+    def other[W](self, w: W) -> Heap[W]:
+        out: Heap[W] = Heap(strict=True)
+        out.items.append(w)
+        return out
+
+
+class SubHeap[T](Heap[T]):
+    def __init__(self, k: int) -> None:
+        super().__init__(strict=True, k=k)
+
+    def add(self, more: Iterable[T] = (), *, times: int = 1) -> int:
+        return 7 + times + len(list(more))
+
+
+class NamedHeap(Heap[str]):
+    pass
+
+
+def heap_of[T](x: T) -> Heap[T]:
+    return Heap[T](strict=True)
+
+
+def test_omitted_empty_tuple_of_a_type_parameter() -> None:
+    assert with_all(1, twice=True) == [1, 1] and with_all("a", ["b"], twice=True) == ["a", "b", "a", "b"]
+    assert with_all(1) == [1] and sized(1, n=9) == 9 and sized(1, (2, 3)) == 5 and sized("s") == 3
+    h: Heap[int] = Heap(k=5)
+    assert h.k == 5 and h.items == [] and h.add(times=2) == 2 and h.add([1], times=2) == 22 and h.add() == 21
+    assert Heap[str](strict=True).k == 2 and Heap([1]).items == [1] and Heap((1, 2), strict=True).items == [1, 2]
+    s: Heap[int] = SubHeap[int](4)
+    assert s.k == 5 and s.add() == 8 and s.add(times=4) == 11 and s.add([1, 2]) == 10
+    assert NamedHeap(strict=True).k == 2 and NamedHeap(k=9).items == [] and h.other("a").items == ["a"]
+    assert heap_of(1).k == 2 and heap_of(1).items == []
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_generic_free_function_required_kwonly,
                               test_generic_free_function_required_kwonly.__name__)
@@ -281,3 +340,5 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_init_kwonly_and_method_kwonly_no_bundle_collision,
                               test_init_kwonly_and_method_kwonly_no_bundle_collision.__name__)
     registry.add_test_method(test_generic_method_required_kwonly_after_defaulted_positional, test_generic_method_required_kwonly_after_defaulted_positional.__name__)
+    registry.add_test_method(test_omitted_empty_tuple_of_a_type_parameter,
+                              test_omitted_empty_tuple_of_a_type_parameter.__name__)

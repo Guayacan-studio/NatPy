@@ -20,6 +20,10 @@ enum class EmitKind {
     Pch,       // precompiled-header generation only (internal)
 };
 
+// The main thread's stack of a Windows program, and the default of its threads: what macOS and Linux give a main thread,
+// so a recursion that fits there fits everywhere.
+inline constexpr int kWindowsStackReserve = 8 * 1024 * 1024;
+
 /// Which Windows toolchain family `resolve_toolchain()`'s autodetect branch
 /// should search for. Only meaningful on `_WIN32`; ignored on the other
 /// platforms, whose autodetect branch is single-toolchain. Defaults to
@@ -89,6 +93,7 @@ struct CxxInvokeRequest {
     bool flto = false;                          // -flto: emitted as -flto=thin (clang) / -flto (gcc)
     std::optional<bool> rtti;                   // -f[no-]rtti; unset = off (compile_rtti)
     bool native_source = false;                 // an extra native source, not a NatPy TU (compile_rtti)
+    bool round_each_op = false;                 // `random`, whose seeded floats are the same bits on every CPU
     bool no_cache_wrapper = false;              // never wrap with ccache: the driver's own compile cache serves this
                                                 // compile (pipeline.md §7b)
     bool section_gc = true;                     // --no-section-gc clears it: per-function sections and a dead-code

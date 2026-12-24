@@ -81,9 +81,9 @@ std::optional<VariancePosition> multiply_position_lattice(VariancePosition pos, 
 // stay in lockstep by construction rather than by four independently-maintained comments.
 // False for:
 //   - a `@final` method (interface.h's ResolvedFunction::is_final) -- check_final_inheritance
-//     (validate.cpp) rejects any subclass override of it at check time, so its own vtable slot,
-//     even though still emitted `virtual` in C++ (codegen makes no is_final-specific emission
-//     choice), is never actually reached through a different override anywhere; a synthesized
+//     (validate.cpp) rejects any subclass override of it at check time, so its own slot (none
+//     in a generic class when it overrides nothing, generics.md §2a) is never reached through a
+//     different override anywhere; a synthesized
 //     view derives G<T...> (the target instantiation) directly, so a final member it doesn't
 //     forward is simply inherited from G<T...> unchanged, and its own signature's occurrences
 //     of G's type parameters -- reachable only from `self` at the object's own (target)
@@ -140,6 +140,10 @@ const ClassInterface* lookup_class_or_builtin(const ClassLookup& lookup, const T
 // ClassInterface identity, since the fixed point's `working` map is itself
 // keyed by name.
 using VarianceWorkingLookup = std::function<const std::vector<VarianceLattice>*(const TypeId&)>;
+
+// The `int`/`str` a member of an IntEnum/StrEnum is, and is stored as (value-vs-reference.md §7); nullopt for any
+// other type.
+std::optional<TypeId> erased_enum_value(const ClassLookup& lookup, const TypeId& id);
 
 // Finds `derived`'s own instantiation of the class named (base_module,
 // base_name) by walking its base chain, substituting each hop's own formal

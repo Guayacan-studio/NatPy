@@ -114,20 +114,6 @@ struct ResolvedParam {
     // arguments included -- every default rendering for it calls that helper instead of
     // re-rendering the field's own default expression.
     std::optional<TypeId> dataclass_default_owner;
-    // generic-variance.md §8's "override parameter widening": set only when this parameter's
-    // own declared type is a sound but non-identical *widening* of the base method's
-    // (substituted) parameter type at this same slot -- interface.cpp's
-    // resolve_override_param_widening (S4, right after resolve_override_covariant_returns).
-    // Unlike a covariant return (whose ResolvedFunction::return_type is overwritten outright),
-    // ResolvedParam::type itself always stays this override's own declared (wider) type -- S5
-    // body-checking and any call-site typed through a statically-known-derived reference must
-    // see that wider type -- so the base's narrower (substituted) type is recorded here
-    // instead, purely for S6a: emit_header.cpp reads it to render the actual C++ virtual
-    // override under the base's exact signature, forwarding into this method's own true
-    // (wide-typed) sibling overload via `NatPy::rt::natpy_variance_convert` (see that file's
-    // emit_override_param_widening_forwarder). nullopt for an identical or non-overriding
-    // parameter, which is every parameter outside this one narrow shape.
-    std::optional<ResolvedType> override_vtable_type;
     // Only populated during resolve_function, for a plain (non-vararg/kwarg)
     // parameter whose annotation is a real 2+-arm union (unions.md): the
     // arms themselves, `None`-nullability already folded into each one.
@@ -248,6 +234,15 @@ struct ResolvedFunction {
     // parameter defaults are the implementation's (a stub's `= ...` only says
     // the parameter is optional).
     std::vector<ResolvedFunction> overloads;
+    // A method with type parameters of its own that subclasses override or implement, on the class that declares it first:
+    // it has a virtual slot (generic_dispatch.h).
+    bool dispatches = false;
+    // A static or class method some subclass redefines: a call through an instance goes to a virtual function beside it
+    // (redefinitions.h, classes-inheritance.md §5e).
+    bool has_static_slot = false;
+    // An arithmetic dunder (`__add__`) whose reflected one a subclass redefines: the operator asks the right operand first
+    // when its class derives from the left one's (redefinitions.h, classes-inheritance.md §5e).
+    bool has_reflected_slot = false;
     // Checker-local, never serialized: this copy's types already carry the receiver's type arguments, so
     // substituting them again would capture a type parameter those arguments mention.
     bool receiver_substituted = false;
@@ -302,6 +297,7 @@ struct ResolvedField {
     bool has_default_factory = false;
     bool compare = true;
     bool repr = true;
+    bool init = true;  // false: the synthesized `__init__` takes no such parameter
     std::optional<bool> hash;
     // `x: Final[T]` (final-constants.md), carried through from
     // frontend::Field::is_final -- only ClassInterface::class_constants
@@ -380,6 +376,10 @@ struct ResolvedEnumMember {
 };
 
 struct ClassInterface {
+    // The tracked methods some proper subclass in the program declares, and whether classes the program does not have may
+    // subclass this one too (redefinitions.h). Set by the driver once every module is resolved; not serialized.
+    std::set<std::string> redefined_below;
+    bool open_below = false;
     std::string name;
     TypeId id;
     TypeCategory category = TypeCategory::Reference;
@@ -408,6 +408,8 @@ struct ClassInterface {
     // type argument satisfies it by *having* its members, whatever it is --
     // a primitive, a @value_type struct or a reference class.
     bool is_protocol = false;
+    // `@runtime_checkable` on it: a class that has its members is given it as a base, so `isinstance` finds it.
+    bool is_runtime_checkable = false;
     bool is_final = false;  // @final (typing.final) -- emit C++ `final`; no subclassing
     // @__cpp_include__("header.h"[, undef_capture={...}]) propagated
     // verbatim from ClassDecl (see frontend/outline.h's CppIncludeSpec) --
@@ -536,6 +538,8 @@ struct ResolvedInterface {
     // constant's real value cross-module, the same way emit_header.cpp
     // already renders it for this module's own declaration.
     std::map<std::string, std::string> constexpr_final_var_text;
+    // Found by S5 and set by the driver, for check_protocol_tests: a class of any module may be what a test misses.
+    std::vector<ProtocolTest> protocol_tests;
     // Module vars whose ModuleVar::literal_final_value is set, by name: what a library-bundle
     // consumer's conditional imports read in place of the absent outline (modules.md §9).
     std::map<std::string, frontend::LiteralConst> literal_final_values;
@@ -610,6 +614,17 @@ DataclassHashAction dataclass_hash_action(const ClassInterface& ci);
 // `annotation` is something else, nullptr for a bare `ClassVar`, otherwise the `T` node.
 std::optional<const natpy::frontend::AstNode*> classvar_annotation_inner(const natpy::frontend::AstNode* annotation);
 
+// Whether evaluating default `d` once, when its `def` runs, differs observably from evaluating it at every call that omits
+// it (functions-and-calls.md §6). Not for a literal (or an operator tree of literals), a class or function named as a
+// value, an attribute of a class (an enum member, a class constant) or a `Final` module constant. Anything else does: a
+// call, a display, a comprehension, a plain module variable that a `global` statement may rebind later.
+bool default_is_evaluated_once(const natpy::frontend::AstNode& d, const ResolvedInterface& own,
+                               const std::map<std::string, ResolvedInterface>& imports);
+
+// `__helper`: CPython mangles the name with its class's, so a subclass's method of that name is another one
+// (classes-inheritance.md §5d).
+bool is_private_method(const ResolvedFunction& m);
+
 bool method_is_overridable(const ClassInterface& ci, const ResolvedFunction& m);
 
 // Whether `f` takes part in a dataclass's synthesized `__hash__`.
@@ -653,6 +668,27 @@ size_t super_base_index(const ClassInterface& ci, const std::string& name, const
 // `id`'s C3 linearization, `object` excluded; empty when its bases admit no consistent order.
 std::vector<TypeId> class_mro(const TypeId& id, const ClassLookup& lookup);
 
+// Whether every class of the program that has the members of a `@runtime_checkable` Protocol some module tests with
+// `isinstance`, and that the tested value may be, derives from it; a diagnostic at each test where one does not, since NTI
+// would answer False where CPython answers True (runtime-type-info.md §5b). Run once every module is checked.
+bool check_protocol_tests(const std::map<std::string, ResolvedInterface>& modules,
+                          natpy::diagnostics::DiagnosticSink& diagnostics);
+
+// The classes of `module` that `ci`'s fields and signatures name as `type[C]`: C++ spells that type `C::type_npy7`, which
+// needs `C` defined first.
+std::set<std::string> classes_named_as_type(const ClassInterface& ci, const std::string& module);
+
+// A name that two unrelated bases of a class both declare and the class does not: CPython takes the first in its MRO,
+// also through a reference to the other base (classes-inheritance.md §1b).
+struct InheritedChoice {
+    std::string name;
+    const ClassInterface* owner = nullptr;          // the class whose member it is
+    std::vector<const ClassInterface*> others;      // the other declarations no class in the MRO overrides
+};
+// The methods (static, class and `__init__` included; an accessor under its own name) of `ci` that C++ cannot choose by
+// itself. Not those a direct base has already chosen.
+std::vector<InheritedChoice> inherited_choices(const ClassInterface& ci, const ClassLookup& lookup);
+
 // Where `ci`'s MRO sends a `super().<name>` call made in one of its ancestors somewhere other than the class NatPy's
 // static super() resolution reaches (the cooperative diamond): the diagnostic text, or nullopt.
 std::optional<std::string> super_call_mro_divergence(const ClassInterface& ci, const ClassLookup& lookup);
@@ -664,6 +700,15 @@ std::string quoted_class_list(const std::set<std::string>& names);
 // (reached through non-dataclass bases too), then `ci`'s own; a redeclared field keeps its
 // original position and takes the new declaration.
 std::vector<ResolvedField> dataclass_fields(const ClassInterface& ci, const ClassLookup& find_class);
+
+// The `__post_init__` a synthesized dataclass `__init__` calls on an instance of `ci`: its own, else the nearest
+// ancestor's; nullptr when it has none.
+const ResolvedFunction* dataclass_post_init(const ClassInterface& ci, const ClassLookup& find_class,
+                                            TypeId* owner = nullptr);
+
+// Whether the synthesized dataclass `__init__` that constructs `ci` runs on the built object rather than as its C++
+// constructor (dataclasses.md §6a): it ends with a `__post_init__` call, or leaves an `init=False` field to one.
+bool dataclass_init_is_method(const ClassInterface& ci, const ClassLookup& find_class);
 
 // Whether the @value_type `ci`, instantiated with `args` (empty for a non-generic one), is a C++
 // standard-layout type: all of its fields are declared in one class of its @value_type hierarchy,
@@ -687,7 +732,7 @@ std::optional<ParamPassing> aggregate_param_passing(const ResolvedType& type, bo
 
 // The parameters a call constructing `ci` binds against, found as CPython finds `__init__`:
 // the nearest class of `ci`'s chain declaring one, or the nearest dataclass (its synthesized
-// constructor takes its full dataclass_fields list, each defaulted field's default owned by
+// constructor takes its dataclass_fields list, less the `init=False` ones, each defaulted field's default owned by
 // `ci` -- ResolvedParam::dataclass_default_owner). nullopt when no class in the chain declares
 // either (`object()`'s empty constructor).
 std::optional<std::vector<ResolvedParam>> constructor_params(const ClassInterface& ci, const ClassLookup& find_class);

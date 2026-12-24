@@ -110,6 +110,33 @@ def __main__() -> int:
     return 0
 '''
 
+KIND_BASE = '''class Base:
+    @staticmethod
+    def kind() -> str:
+        return "base"
+
+    def show(self) -> str:
+        return self.kind()
+'''
+
+KIND_MAIN = '''from base import Base
+
+
+class Sub(Base):
+    pass
+
+
+def __main__() -> int:
+    b: Base = Sub()
+    print(b.show(), b.kind())
+    return 0
+'''
+
+KIND_REDEFINED = KIND_MAIN.replace("    pass\n", '''    @staticmethod
+    def kind() -> str:
+        return "sub"
+''')
+
 OBJECTS_RE = re.compile(r"S7: (\d+)/(\d+) objects up to date")
 MODULES_RE = re.compile(r"S4-S5\.5: reused (\d+)/(\d+) modules")
 
@@ -377,6 +404,31 @@ def check_forward_declared(args, workdir: Path) -> None:
     project.run("8")
 
 
+class KindProject(Project):
+    def __init__(self, args, workdir: Path) -> None:
+        self.args = args
+        self.workdir = workdir
+        self.src = workdir / "src"
+        self.out = workdir / "out"
+        self.binary = workdir / "app"
+        self.cold_builds = 0
+        self.src.mkdir()
+        self.write("base.py", KIND_BASE)
+        self.write("main.py", KIND_MAIN)
+
+
+def check_redefined_below(args, workdir: Path) -> None:
+    """A subclass that starts or stops redefining a static method changes the code of the base's own module."""
+    (workdir / "redefined").mkdir()
+    project = KindProject(args, workdir / "redefined")
+    project.build()
+    project.run("base base")
+    for text, expected in [(KIND_REDEFINED, "sub sub"), (KIND_MAIN, "base base")]:
+        project.write("main.py", text)
+        project.build()
+        project.run(expected)
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     add_common_args(parser, DEFAULT_WORKDIR)
@@ -385,6 +437,7 @@ def main(argv: list[str]) -> int:
     try:
         check(Project(args, workdir), workdir)
         check_forward_declared(args, workdir)
+        check_redefined_below(args, workdir)
     except Failure as failure:
         print(f"FAIL: {failure}")
         return 1

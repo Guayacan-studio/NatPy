@@ -150,42 +150,22 @@ A single `str1 + str2` creates a brand-new heap-allocated `str`
 immediately, lowered through `builtins::str`'s friend `operator+` (emitted
 as `(lhs + rhs)`): the call allocates a fresh immutable payload.
 
-For a **chain** of 3-or-more concatenations (`a + b + c + ...`, detected by
-walking the `BinOp` tree's left spine — `emit_source.cpp`'s
-`collect_str_add_chain`), the compiler folds the whole chain into a single
-builder pass instead of allocating one intermediate `str` per `+`: it
-accumulates into one `std::string`-backed buffer of raw UTF-8 bytes via
-`->bytes()`/`+=` and only wraps the final result in one `str` at the end.
-The reserve is sized in **bytes** (`->nbytes()`), not codepoints
-(`->length()`) — reserving by codepoint count would under-size the buffer by
-up to 4x for non-ASCII text and reintroduce the reallocations this fold
-exists to avoid.
+A **chain** of 3 or more concatenations (`a + ", " + b`, `EvaluationOrder::str_sum_leaves`) is built in one go instead of
+allocating one intermediate `str` per `+`: `natpy_str_concat` sizes one buffer from every operand's UTF-8 bytes, copies
+them in and only then makes the `str`:
 
 ```python
 # Python (NatPy source)
-result: str = a + b + c + d
+result = a + ", " + b
 ```
 
 ```cpp
-// C++ (emitted) — one buffer, one final allocation, not three intermediates.
-Ref<NatPy::builtins::str> result = [&] {
-    std::string buf;
-    buf.reserve(a->nbytes() + b->nbytes() + c->nbytes() + d->nbytes());
-    buf += a->bytes();
-    buf += b->bytes();
-    buf += c->bytes();
-    buf += d->bytes();
-    return NatPy::rt::natpy_make_ref<NatPy::builtins::str>(std::move(buf));
-}();
+// C++ (emitted) -- one buffer, one allocation
+auto result = rt::natpy_concat({a->bytes(), rt::natpy_text(", "), b->bytes()});
 ```
 
-A plain 2-operand `a + b` (chain length under 3, where folding buys nothing)
-falls back to the direct one-allocation-per-`+` lowering, as does a chain
-whose operands are not statically known to all be `str` concatenation (e.g.
-mixed with a user `__add__` override) — the checker resolves plain
-`str + str` before any `resolved_dunder` override could apply, so this
-lowering is only ever reached for genuine, statically-plain `str`
-concatenation.
+A plain 2-operand `a + b`, where this buys nothing, keeps the direct lowering, as does a sum with an operand that is not
+statically a `str` (a user `__add__`).
 
 `sep.join(items)` over a `list[str]` or a `tuple[str, ...]` reads the items twice, once for the size and
 once to copy (`natpy_put_bytes`, `natpy_rt/string.h`); any other iterable is first collected into a list,
@@ -419,10 +399,12 @@ NatPy::rt::StaticStr{"caf\303\251", 5, 4}
 - **Where an owning `Ref<str>` is required**, `str(StaticStr)` copies the
   bytes but takes the codepoint count straight from the descriptor,
   skipping the O(n) decode walk `str(std::string)` would otherwise pay.
-  Inside a loop body, this construction is further hoisted into a
-  magic-static IIFE (`render_str_literal`, `loop_depth_ > 0`) so the same
-  source-position literal allocates once, on first reach, rather than once
-  per iteration; outside a loop it's an ordinary one-shot `natpy_make_ref<str>(...)`.
+  Every evaluation of a literal yields the one object built the first time, as
+  in CPython: a literal is written `"paid"_s`, whose operator (`natpy_rt/string.h`)
+  returns it from a function-local static that nothing destroys (equal literals of
+  an image share it). A literal longer than 48 bytes has a static of its own at the
+  place it is written (`natpy_long_literal`).
+  `bytes` literals are shared the same way.
 
 **Escaping rule**, normative: every byte `< 0x20`, `0x7f`, or `>= 0x80` (when
 narrow-string escaping applies, which it always does for `str` literals) is
@@ -488,20 +470,15 @@ statically-typed accessor chain over that local — `{0.x}` an attribute read,
 `{0[1]}` an int subscript, `{0[key]}` a `str` subscript (CPython's own
 all-digits rule) — so a missing attribute or an ill-typed key is a
 compile-time error, like any other expression. Bare-name/constant arguments
-are read in place; otherwise the arguments are bound inside an
-immediately-invoked lambda:
+are read in place; the others are named ahead of the statement:
 
 ```python
-"{0.x:>4}|{name!r}".format(p, name=get_name())
+return "{0.x:>4}|{name!r}".format(p, name=get_name())
 ```
 
 ```cpp
-[&]() -> Ref<str> {
-    auto&& __natpy_fmt0_0 = p; auto&& __natpy_fmt0_1 = get_name();
-    return natpy_make_ref<str>(natpy_str_concat({
-        std::string_view(natpy_format_utf8(__natpy_fmt0_0->x, std::string(std::string_view(">4", 2)))),
-        std::string_view("|", 1), std::string_view(natpy_format_repr_utf8(__natpy_fmt0_1, ""))}));
-}()
+auto __v0 = get_name();
+return rt::natpy_concat({rt::natpy_format_utf8(p->x, ">4"), "|", rt::natpy_format_repr_utf8(__v0, "")});
 ```
 
 A malformed literal template, an out-of-range index, a missing keyword, or
@@ -557,6 +534,10 @@ codec (an omitted encoding is `None`, so an empty name is a real, unknown encodi
 and `io.TextIOWrapper`, `pickle` and `zipfile` call these methods rather than
 carrying UTF-8 code of their own. Other codecs raise `LookupError: unknown encoding`.
 A `bytes(n)`/`bytearray(n)` size the allocator refuses raises `MemoryError`.
+
+A function, a lambda or a bound method formats as `<function at 0x...>`, `<function <lambda>>` or `<bound method at
+0x...>`: what it is and where, without the name CPython writes, which a C++ function does not carry. A class method
+named through its class is a function here.
 
 ## 9. Template strings (`t"..."`, PEP 750)
 

@@ -54,11 +54,16 @@ class Box[T = int]:
 with its own `[U]` generates a *separate* `template<typename U>` prefix in
 addition to the class's own `template<typename T>`. C++ forbids member
 function templates from being `virtual`, so `emit_header.cpp` suppresses the
-`virtual` keyword for methods with their own type params.
+`virtual` keyword for methods with their own type params (§4a: one that subclasses override).
 
 **Bare reference to a fully-defaulted generic** (`b: Box = Box(5)` where every
 type param has a default) auto-fills all defaults to produce a complete
-concrete instantiation (`Box<int64_t>`).
+concrete instantiation (`Box<int64_t>`). A subscript that leaves the last
+parameters out takes their defaults: with `class Table[D, K = int]`,
+`Table[str]` is the type `Table[str, int]`, whether the class is the module's
+own or imported. A default is a concrete type, never another parameter. Fewer
+arguments than the parameters without a default, or more than the class has,
+is a compile-time error.
 
 ## 2. Mapping to C++ templates
 
@@ -71,7 +76,7 @@ codegen synthesis (that is `tuple`'s mechanism, not this one):
 | `@value_type class Box[T]` | `template <typename T> struct Box { ... };` |
 | `def first[T](...)` | `template <typename T> T first(...) { ... }` |
 | `def sort[U](...)` (in generic class) | `template <typename U> void sort(...) { ... }` (never `virtual`) |
-| `T: SomeBase` | `template <typename T> requires std::convertible_to<T, Ref<SomeBase>>` (reference), or `template <typename T> requires std::derived_from<T, SomeBase>` (value) |
+| `T: SomeBase` | `template <typename T> requires std::convertible_to<T, Ref<SomeBase>>` (reference), or `template <typename T> requires std::derived_from<T, SomeBase>` (value); a function's or method's own parameter only, never a class's (below) |
 | `T: (float, Vec2)` | `template <typename T> requires (std::same_as<T, double> \|\| std::same_as<T, Vec2>)` (§6) |
 | `T = int` | `template <typename T = int64_t>` |
 | `T \| None` (in a generic body) | `NatPy::rt::Nullable<T>` (§7) |
@@ -88,6 +93,12 @@ the module. The header orders class definitions only by their bases, so a body
 written inside the class could use another class of the same module (construct
 it, call its methods) while that class is still incomplete -- C++ checks a
 template's non-dependent expressions where the template is defined.
+
+A class template states a constraint set (§6) but no bound: a field, a signature or the class's own body names
+`Store<Ref<Body>>` where `Body` may still be incomplete, and C++ would find `Body` not derived from anything there. The
+checker holds every instantiation to its bounds instead, wherever it is named -- a field, a signature, a base class, a
+local annotation, a constructor call: `type argument 'Plain' does not satisfy the bound 'Component' of type parameter 'C'
+of 'Store'`. An enclosing generic's own `U` satisfies a bound only by declaring one that does (`[U: Component]`).
 
 Within the body, type parameter `T` is rendered bare (no `Ref<T>`/`optional<T>`
 wrapping) — the caller's concrete substitution already carries whatever
@@ -108,7 +119,12 @@ the bound parameter types, so an empty `[]` next to an argument that binds `T`
 builds as a `list[T]`, in either order: an argument that waits for its slot's type (an empty
 display, a bare `list()`, a display of only `None`s) binds a type parameter only when no other
 argument does, as `object` (a constrained one's first constraint: `sum([])` is `0`). Inside a generic body `T` may bind to the enclosing
-class's own type parameter, whatever its name.
+class's own type parameter, whatever its name: `checker.cpp` renames the callee's parameters that have the name of one in
+scope (`rename_type_params_apart`), so a type parameter of a slot is in scope exactly when it is the body's own.
+
+When neither the arguments nor a slot say what a type parameter is, a fresh variable is an error (`cannot infer the type
+arguments of 'Box()' -- write them, e.g. 'Box[object]()', or annotate the variable`), as `x = []` is; anywhere else
+(`Box().size()`, `raise Failed("x")`) the parameter takes its default, its first constraint, its bound or `object`.
 
 **A typed slot decides what the arguments leave open.** The result of a generic call or constructor that flows
 into a declared variable, field, argument, element or `return` of another instantiation is built at the slot's
@@ -119,6 +135,34 @@ changes what its body does (`sorted(names)` over `object` would compare addresse
 the type its arguments give it and is checked against the slot like any other value, so `a: list[int] = make()`
 with `make() -> list[object]` is an `invariant` error. `tests/harness/test_assignability_matrix_e2e.py` holds
 every pair of types to that check in every kind of slot.
+
+A type parameter that only a lambda's parameters mention is taken from that slot before the lambda is typed: with
+`by_field[T, V](get: Callable[[T], V], want: V) -> Callable[[T], bool]`, `p: Callable[[User], bool] = by_field(lambda
+u: u.age, 30)` binds `T` to `User`. Without such a slot it is an error (`cannot infer the type of the lambda parameter
+'u'`): annotate the variable, or pass a `def`.
+
+## 2a. Generics that grow their own type arguments
+
+CPython has one `P` for every `T`; C++ compiles one class per type argument, so a `P[T]` that needs a `P[list[T]]` needs a
+`P[list[list[T]]]` next, without end. What makes such a class possible is a step that is compiled only where it is used:
+
+- A method whose signature names its own class at a larger instantiation (`def many(self) -> P[list[T]]`) is implicitly
+  `@final`, unless it overrides or implements a base's method. A `@final` method that overrides nothing is an ordinary
+  C++ member, not a virtual one, and C++ compiles a member of a class template only for the instantiations that call it.
+  A subclass cannot override it.
+- Any other method that builds the larger instantiation in its body needs `@final` written on it.
+- A method with type parameters of its own is a member template, compiled on use as well.
+
+What still never ends is a compile error naming the instantiation: a method or function that calls *itself* at a larger
+type (`def depth(self, n): return P([self.v]).depth(n + 1)`, polymorphic recursion), and a field of the class at a larger
+instantiation (`rest: Tree[tuple[T, T]] | None`). CPython runs both; NatPy cannot, since the number of types would depend
+on run-time values (`src/sema/instantiation_growth.h` has the criterion).
+
+```
+error: 'P[list[T]]' here is instantiated from 'P' at an ever larger type argument for 'T', without end: every type NatPy
+       compiles is known at compile time (generics.md §2a) -- '@final' on 'boxed_size' compiles it only for the types it
+       is called on
+```
 
 ## 3. Type-checking a generic body
 
@@ -142,6 +186,8 @@ Reaching for anything else is a source-level error naming the fix:
 error: 'area' is not available on type parameter 'T' -- give it a bound, e.g. '[T: Shape]'
 error: '__lt__' is not available on type parameter 'T' -- give it a bound, e.g. '[T: SomeBase]'
 error: '__sub__' is not available on every type in the constraint set of 'T' (int, str)
+error: incompatible type: 'T' is not assignable to 'int'
+error: incompatible type: 'int' is not assignable to 'T'
 ```
 
 An operator resolved through a bound or a constraint set keeps its result a
@@ -184,11 +230,17 @@ error: type argument 'Plain' does not satisfy the bound 'Sortable' of type
 
 Conformance is checked at every site that binds a type argument from a call —
 an explicit `f[T](...)`, an inferred call, and a generic constructor
-`Bag[Plain](...)`. A bound written in an *annotation* position
-(`b: Bag[Plain]`) is caught by the emitted C++ constraint instead.
+`Bag[Plain](...)` -- and at every annotation that names one (`b: Bag[Plain]`, §2).
+
+A Protocol's `@property` is satisfied by a property or by a plain attribute, as in mypy: the body reads it through the
+protocol's `natpy_read_<name>` helper, which each instantiation resolves. A Protocol's plain attribute needs a plain
+attribute; a class that declares a property of that name is rejected (`its 'size' is a property, where the Protocol
+declares a plain attribute`). A `T` that also admits value types reaches its members through `natpy_member_access`, since
+a struct takes `.` where a handle takes `->`.
 
 A protocol is a contract, not a class: it emits no instances (`Sortable()` is
-a compile error) and nothing derives from it. Codegen turns an operator-shaped
+a compile error). A class may name it as a base, and one that has the members of a `@runtime_checkable` protocol is given
+it ([runtime-type-info.md §5b](runtime-type-info.md)). Codegen turns an operator-shaped
 protocol bound into a C++ requires-expression as a backstop —
 `requires(const T& a, const T& b) { { a < b }; }` — behind NatPy's own check,
 which is the primary diagnostic; a protocol member with no operator form
@@ -202,10 +254,6 @@ enum struct's own compile-time tag rather than `std::derived_from` — a plain
 enum is a flat, base-less value struct, so there is no base to derive from.
 `IntEnum`/`StrEnum` need no bound: they erase to `int`/`str`, so a bare one is
 already an ordinary primitive slot.
-
-`builtins.min`/`max` carry exactly this bound (`_SupportsLessThan`), which is
-why `min([1, 2, 3])`, `min(["a", "b"])` and `min([Money(1), Money(2)])` all
-type-check while `min([Plain(1)])` does not.
 
 Two things stay unchecked, deliberately:
 
@@ -240,7 +288,48 @@ Two things stay unchecked, deliberately:
 - **`@dataclass` equality/hashing** follows ordinary value-type/reference-type
   rules per concrete instantiation.
 - **Method-level generics** cannot be `virtual` (C++ constraint). Emit skips
-  `virtual` for methods with type params.
+  `virtual` for methods with type params; an abstract or overridden one is dispatched as §4a describes.
+
+### 4a. Generic methods that subclasses override
+
+The visitor pattern needs a method with a type parameter of its own to be dispatched on the object's class:
+
+```python
+class Shape(ABC):
+    @abstractmethod
+    def accept[R](self, v: Visitor[R]) -> R: ...
+
+class Circle(Shape):
+    def accept[R](self, v: Visitor[R]) -> R:
+        return v.circle(self)
+```
+
+The class that declares the method first is its *root*. A root is dispatched when it is abstract, or when a class of its own
+module overrides it (`ResolvedFunction::dispatches`, `src/sema/generic_dispatch.h`). `Shape::accept<R>` is then an ordinary
+member template that finds the body to run, and each class's body is the template `accept__natpy_impl<R>`:
+
+- **A class of the root's module** answers the virtual `accept__natpy_body()` with its number, and `accept<R>` calls that
+  body directly at the caller's `R`: one virtual call and a `switch`, no conversion and no allocation.
+- **Any other class** -- one of an importing module, which the root cannot know, or a class template -- is reached through
+  the virtual `accept__natpy_erased`, where `R` is `object | None` (or the class bounding it). The arguments are converted
+  with the views of [generic-variance.md](../03-semantics/generic-variance.md) and the result is unboxed back to `R`.
+
+So the erased slot must be able to carry the signature, wherever the classes are; anything else is rejected at the
+definition:
+
+- a type parameter is unbounded or bounded by a plain class (no Protocol, constraint set, enum or value type);
+- a parameter uses it covariantly: `R`, `R | None`, `Visitor[R]` with `R` only returned, `Callable[[int], R]` -- not
+  `list[R]` or `Callable[[R], int]`;
+- the result is `R`, `R | None`, a fixed tuple of them, or a type without `R` -- not `list[R]`;
+- the method has no keyword-only, `*args` or `**kwargs` parameter, no `@overload` and no `yield`;
+- an override has the root's signature, up to the names of its type parameters.
+
+A concrete generic method of another module that nothing overrides there has no slot, so overriding it is an error too:
+a call through the base class would not reach the override. The builtin abstract collections are
+the exception: their `Sequence.index`/`count`, `MutableSequence.remove` and `MutableMapping.update` are templates only to
+accept any comparable argument, a redeclaration is allowed and runs where the static type is the class declaring it, and a
+call through the abstract base runs the base's own version, which is written over the methods the class does implement. `super().accept(v)` and `Shape.accept(s, v)` call that class's
+body directly.
 
 ### `type[T]` parameters
 
@@ -248,7 +337,9 @@ A parameter annotated `type[T]` (`def find[T: Node](nodes: list[Node], node_type
 as its argument, and `T` is that class's *instances* everywhere else in the signature and body: `list[T]`, `T | None`
 and `cast(T, x)` are the instance types, while `isinstance(x, node_type)` tests against the class value. The C++
 parameter is the class's nested descriptor, deduced as an extra template parameter `T__desc`, and `T` defaults to the
-instance storage type the descriptor names (`natpy_rt/object.h`'s `type_instance_t`). A method may declare its own
+instance storage type the descriptor names (`natpy_rt/object.h`'s `type_instance_t`). When `T` appears in another
+parameter too (`make[E](kind: type[E], fn: Callable[[E], str])`), the call spells both arguments, as C++ could not deduce
+`T` from a lambda or a subclass. A method may declare its own
 `type[T]` parameter the same way; `isinstance(x, node_type)` does not narrow `x` to `T`, so an instance is recovered
 with `cast(T, x)`.
 
@@ -429,7 +520,7 @@ concrete storage — `Box<int64_t>::find` returns `std::optional<int64_t>`,
 `Box<Ref<X>>::find` returns `NullableRef<X>`, and `Box<std::optional<int64_t>>`
 (that is, `Box[int | None]`) returns `std::optional<int64_t>` again, collapsed.
 
-Three helpers make a generic body compile for *every* substitution, including
+Four helpers make a generic body compile for *every* substitution, including
 the ones where `T` is not nullable at all (object.h):
 
 | Written | Emitted | Why |
@@ -437,6 +528,7 @@ the ones where `T` is not nullable at all (object.h):
 | `None` bound to a `T`/`T \| None` slot | `NatPy::rt::natpy_none` | converts to whichever storage `T` turns out to be |
 | `x is None` on a `T`-typed value | `NatPy::rt::natpy_is_none(x)` | a non-nullable `T` can still substitute to a nullable type (`Box[int \| None]`), so this cannot fold at definition time; the non-nullable overload folds it at instantiation |
 | the narrowed value after `if x is not None:` | `NatPy::rt::natpy_unwrap(x)` | one spelling for `std::optional`'s `*`, `NullableRef`'s unchecked unwrap, and a non-nullable `T` |
+| a `T`-typed value into an `object` slot | `NatPy::rt::natpy_param_to_object(x)` | boxes a value, upcasts a handle; for a nullable `T` its None fits an `object \| None` slot and raises `NullPointerException` at an `object` one |
 
 `==`/`!=` with an opaque operand lower to `NatPy::rt::PythonEquator{}(a, b)`
 rather than a raw C++ `==`: that is the same structural dispatch
@@ -471,6 +563,8 @@ def run[R](fn: Callable[[], R]) -> list[R]:
 
 run(lambda: show(7))    # list[None]; prints [None], as CPython does
 ```
+
+So does a `None` that alone says what a parameter is: `Box(None)` is a `Box[None]`.
 
 A `_NoneType` value is not a `T | None`: `is None` on one is a constant, not a
 narrowing test.

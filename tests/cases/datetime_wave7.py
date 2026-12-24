@@ -42,8 +42,8 @@ def test_ordinal_anchors() -> None:
     assert date(1970, 1, 1).toordinal() == 719163
     assert date(2000, 1, 1).toordinal() == 730120
     assert date(9999, 12, 31).toordinal() == 3652059
-    assert date.max().toordinal() == 3652059
-    assert date.min().toordinal() == 1
+    assert date.max.toordinal() == 3652059
+    assert date.min.toordinal() == 1
 
 
 def test_weekday_anchors() -> None:
@@ -163,7 +163,7 @@ def test_timedelta_compare_and_bool() -> None:
     assert timedelta(microseconds=1).total_microseconds() == 1
     assert not timedelta().__bool__()
     assert timedelta(microseconds=1).__bool__()
-    assert timedelta.resolution().total_microseconds() == 1
+    assert timedelta.resolution.total_microseconds() == 1
 
 
 def test_timedelta_hashable() -> None:
@@ -218,11 +218,11 @@ def test_datetime_components() -> None:
 
 
 def test_datetime_min_max() -> None:
-    hi: datetime = datetime.max()
+    hi: datetime = datetime.max
     assert hi.year == 9999 and hi.month == 12 and hi.day == 31
     assert hi.hour == 23 and hi.minute == 59 and hi.second == 59
     assert hi.microsecond == 999999
-    lo: datetime = datetime.min()
+    lo: datetime = datetime.min
     assert lo.year == 1 and lo.month == 1 and lo.day == 1
     assert lo.us == 0
 

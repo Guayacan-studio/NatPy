@@ -213,7 +213,7 @@ TypeId subst_type_id(const TypeId& id, const std::map<std::string, TypeId>& subs
     for (TypeId& a : out.args) a = subst_type_id(a, subst);
     if (id.is_type_param) {
         auto it = subst.find(id.name);
-        if (it != subst.end()) return it->second;
+        if (it != subst.end()) return bound_type_param(id, it->second);
     }
     return out;
 }
@@ -246,6 +246,15 @@ bool is_var_tuple(const TypeId& id) { return id.module == "builtins" && id.name 
 bool is_callable(const TypeId& id) { return id.module.empty() && id.name == "Callable"; }
 
 }  // namespace
+
+std::optional<TypeId> erased_enum_value(const ClassLookup& lookup, const TypeId& id) {
+    if (id.is_type_param || id.module.empty() || !id.args.empty()) return std::nullopt;
+    const ClassInterface* ci = lookup_class_or_builtin(lookup, id);
+    if (ci == nullptr || !is_erased_enum_kind(ci->enum_kind)) return std::nullopt;
+    TypeId value = ci->enum_kind == EnumKind::IntEnum ? TypeId{"", "int", {}} : TypeId{"builtins", "str", {}};
+    value.nullable = id.nullable;
+    return value;
+}
 
 std::optional<TypeId> find_base_instantiation(const ClassLookup& lookup, const TypeId& derived,
                                               const std::string& base_module, const std::string& base_name) {
@@ -320,6 +329,9 @@ std::optional<ConversionPlan> plan_conversion(const TypeId& from, const TypeId& 
         }
         return std::nullopt;  // an open (or unbound) type param is only ever sound into bare `object` above
     }
+    if (std::optional<TypeId> value = erased_enum_value(lookup, from_id)) {
+        return plan_conversion(*value, to_id, lookup, bound_lookup, depth + 1);
+    }
     if (is_numeric_primitive_name(from_id) && is_numeric_primitive_name(to_id)) {
         // bool -> int -> float, never the reverse.
         bool ok = to_id.name == "float" || (to_id.name == "int" && from_id.name == "bool");
@@ -384,8 +396,10 @@ std::optional<ConversionPlan> plan_conversion(const TypeId& from, const TypeId& 
     ConversionPlan plan{needs_lift, {}};
     for (size_t i = 0; i < iface->type_params.size(); ++i) {
         if (matching->args[i] == to_id.args[i]) continue;
-        plan.needs_runtime_work = true;  // the two instantiations are different C++ types either way -- a view is needed
         Variance v = iface->type_params[i].variance;
+        // `Iterable[Level]` read as `Iterable[int]` is the same C++ class.
+        if (v == Variance::Covariant && erased_enum_value(lookup, matching->args[i]) == to_id.args[i]) continue;
+        plan.needs_runtime_work = true;  // the two instantiations are different C++ types: a view is needed
         if (v == Variance::Bivariant) continue;  // no observer -- this slot itself needs no recursion/conversion at all
         std::optional<ConversionPlan> slot;
         if (v == Variance::Covariant) {
@@ -685,35 +699,36 @@ namespace {
 // closely enough to answer the same question this file needs: sema's own ClassLookup-keyed
 // counterpart, used only by generator_view_forwardable below.
 const ResolvedFunction* find_method_in_chain(const ClassInterface& ci, const std::string& name,
-                                             const ClassLookup& lookup, std::set<std::string>& visited) {
+                                             const ClassLookup& lookup, std::set<std::string>& visited,
+                                             const ClassInterface*& owner) {
     if (!visited.insert(canonical_type_id(ci.id)).second) return nullptr;
     for (const ResolvedFunction& m : ci.methods) {
-        if (m.name == name) return &m;
+        if (m.name == name) {
+            owner = &ci;
+            return &m;
+        }
     }
     for (const ResolvedBase& b : ci.bases) {
         if (const ClassInterface* bci = lookup_class_or_builtin(lookup, b.id)) {
-            if (const ResolvedFunction* found = find_method_in_chain(*bci, name, lookup, visited)) return found;
+            if (const ResolvedFunction* found = find_method_in_chain(*bci, name, lookup, visited, owner)) return found;
         }
     }
     return nullptr;
 }
 
-// A generator-shaped method `m`, declared on `declaring_ci`, is the one generator shape a
-// variance view can forward: it must itself hide (override) some base's own same-named
-// method whose declared return resolves to the real `_Iterator[T]` interface (builtins.py) --
-// exactly the shape emit_header.cpp's generator_hides_base_method/generator_adapter_
-// applicable license their own real, Ref-returning virtual adapter override for (emit_
-// generator_adapter). A bare generator method with no such base has only the raw coroutine
-// (`NatPy::rt::GeneratorImpl<T>`) as its own virtual slot, which has no view-adapter form.
+// A generator method `m` declared on `declaring_ci` can be forwarded by a variance view when it overrides a method that
+// is no generator: it is then reached through the adapter that fills the base's slot (emit_header.cpp's
+// emit_generator_adapter). Any other has only the raw coroutine as its virtual slot, which has no view-adapter form.
 bool generator_view_forwardable(const ClassInterface& declaring_ci, const ResolvedFunction& m,
                                 const ClassLookup& lookup) {
     for (const ResolvedBase& b : declaring_ci.bases) {
         const ClassInterface* bci = lookup_class_or_builtin(lookup, b.id);
         if (bci == nullptr) continue;
         std::set<std::string> visited;
-        const ResolvedFunction* base_m = find_method_in_chain(*bci, m.name, lookup, visited);
+        const ClassInterface* owner = nullptr;
+        const ResolvedFunction* base_m = find_method_in_chain(*bci, m.name, lookup, visited, owner);
         if (base_m == nullptr) continue;
-        return base_m->return_type.id.module == "builtins" && base_m->return_type.id.name == "_Iterator";
+        if (!base_m->is_generator || generator_view_forwardable(*owner, *base_m, lookup)) return true;
     }
     return false;
 }
@@ -763,6 +778,10 @@ std::optional<std::string> view_ineligibility_reason(const ClassInterface& g, co
         // generate for a view), and a generator method is forwardable only through the real
         // `_Iterator`-returning adapter override, never the raw coroutine slot.
         for (const ResolvedFunction& m : ci->methods) {
+            if (m.dispatches) {
+                return "'" + g.name + "' cannot get a variance view: '" + ci->name + "." + m.name +
+                       "' is a generic method its subclasses override, which a view does not forward";
+            }
             if (!is_view_relevant_member(m)) continue;
             for (const ResolvedParam& p : m.params) {
                 if (p.kind == natpy::frontend::ParamKind::KwArg) {

@@ -16,6 +16,13 @@ class Base:
     def name(self) -> str:
         return "base"
 
+    @staticmethod
+    def kind() -> str:
+        return "plain"
+
+    def describe(self) -> str:
+        return self.kind() + " " + self.name()
+
 
 class Box[T]:
     item: T

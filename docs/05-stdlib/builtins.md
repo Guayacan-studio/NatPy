@@ -180,7 +180,7 @@ Behavioral notes:
   (`key=lambda e: e.y`). A `@value_type` with no `__lt__` (its own or
   `@dataclass(order=True)`'s) in the compared position — directly, or inside a
   tuple or `T | None` — is CPython's `TypeError` at the first comparison and a
-  compile-time error here, as `min`/`max`'s `_SupportsLessThan` bound makes it
+  compile-time error here
   (reference classes keep the address-ordering fallback, operators-dunders.md
   §8). A key that is `None` only at run time cannot be seen statically: the
   sort then raises CPython's `TypeError` itself, and only once it holds two
@@ -195,28 +195,30 @@ Behavioral notes:
 - **`any`/`all` take any iterable** and test each element's Python
   truthiness (`natpy_truthy`, which a type-parameter operand of `if`/`not`
   always routes through): `all(["a", ""])` is `False`.
-- **`zip` is two-`Iterable` only**, stopping at the shorter length (matches
-  CPython for two iterables) unless `strict=True`, which instead raises
-  `ValueError` on a length mismatch (matching CPython 3.10+'s
-  `zip(..., strict=True)`). CPython's `*iterables` N-way form needs the
-  same variadic/tuple-shape synthesis at a call site (`functools.lru_cache`
-  sidesteps it by keying on its own decorated function's parameters) — not
-  attempted here.
+- **`zip` takes one to five iterables**, stopping at the shortest
+  unless `strict=True`, which raises CPython's `ValueError` on a length
+  mismatch. Its result is a fixed tuple with one slot per iterable, so there
+  is one function per arity: `zip` itself for two, and `_zip1`, `_zip3`,
+  `_zip4`, `_zip5`, which the checker names by the number of arguments
+  (`TypedAnnotations::builtin_variant`). `zip(*rows)`, whose arity only exists
+  at run time, is a compile error. An iterator is asked, and gives its item,
+  before the following one is asked, so `zip(it, it)` pairs the items of one
+  iterator.
+- **`max(a, *xs)` and `max(a, b, key=f)`** (and `min`) are the one-iterable
+  form over the display `[a, *xs]`; two or more plain arguments are a chain of
+  comparisons that builds no list.
 - **`iter(x)`** is a one-line `return x.__iter__()` forward — the single-
   argument form only; CPython's two-argument `iter(callable, sentinel)`
   form is unimplemented.
-- **`min`/`max` bound both of their type parameters to `_SupportsLessThan`**,
-  the `Protocol` declared in `builtins.py` ("has a `__lt__`" —
-  [generics.md §3](../01-type-system/generics.md)). `int`, `float`, `str` and
-  any class or `@value_type` with its own `__lt__` satisfy it structurally;
-  anything else is rejected at the call site naming the missing member rather
-  than failing inside a C++ template. **Deviation from CPython**: the bound is
-  on `T` itself, not only on the key type, so `min(objs, key=...)` where the
-  elements are *not* orderable is rejected even though CPython allows it —
-  NatPy cannot state "T needs `__lt__` only when `key` is absent": that
-  takes per-overload type-parameter bounds, and a generic function cannot
-  be `@overload`-declared ([functions-and-calls.md
-  §11](../03-semantics/functions-and-calls.md)).
+- **`min`/`max` need a `<` from what they compare** — the elements, or with a
+  key only the key's results, so `min(objs, key=...)` takes elements with no
+  ordering of their own. The checker judges it at the call
+  (`check_sort_orderable_at_call`), stricter than for a sort: a reference class
+  with no `__lt__` is rejected instead of ordered by address. Tuples and lists
+  order by their elements, an `IntEnum`/`StrEnum` member as its `int`/`str`.
+  `default=None` is a compile-time error: the result type is the element's.
+- **None has no order.** `sorted`, `min`, `max` and a tuple or list `<` that
+  reach a None raise CPython's `TypeError`.
 - **`min`/`max` over a mix of `int` and `float` return a `float` -- a design decision.** With two or more
   arguments the operands are widened as `+` would widen them (an `int` next to a `float` becomes a `float`) and
   compared in that type, so `max(1, 0.5)` is `1.0`, where CPython returns the `int` `1` itself (and
@@ -301,7 +303,7 @@ inheritance at all needs one:
 |-----------------------------------------|---|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `list[T]`, `str`                        | Passes directly | `Sequence[T]` (`Reversible[T]`, `Collection[T]` → `Iterable[T]`) via real C++ inheritance.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `set[T]`, `frozenset[T]`                | Passes directly | `Collection[T]` → `Iterable[T]` via real C++ inheritance (unordered, so only `Iterable[T]`-shaped functions accept it — no `Sequence[T]`-only function exists in §3 to exclude it from anyway).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `dict[K, V]`, `OrderedDict[K, V]`       | Passes directly (iterates keys, matching CPython); `.keys()`/`.values()`/`.items()` are separately `Iterator[...]`-typed and also pass directly | `Mapping[K, V]` → `Collection[K]` → `Iterable[K]` via real C++ inheritance. `dict[K, V]` declares ordinary `yield`-based generator `keys()`/`values()`/`items()` methods matching `Mapping[K, V]`'s own `-> Iterator[K]`/`Iterator[V]`/`Iterator[tuple[K, V]]` signatures — lazy, zero-copy. A generator method overriding a base method declared `-> Iterator[T]` gets a compiler-synthesized covariant override (`generator_adapts_to_interface`/`generator_adapter_applicable`, checker.cpp/emit_header.cpp) that returns a real `Ref<Iterator[T]>` (`natpy_stdlib/builtins.py`'s `Generator[T]` wrapping the coroutine) under the method's own name.                                                                                                                                                                                                                                              |
+| `dict[K, V]`, `OrderedDict[K, V]`       | Passes directly (iterates keys, matching CPython); `.keys()`/`.values()`/`.items()` are separately `Iterator[...]`-typed and also pass directly | `Mapping[K, V]` → `Collection[K]` → `Iterable[K]` via real C++ inheritance. `dict[K, V]` declares ordinary `yield`-based generator `keys()`/`values()`/`items()` methods matching `Mapping[K, V]`'s own `-> Iterator[K]`/`Iterator[V]`/`Iterator[tuple[K, V]]` signatures — lazy, zero-copy. A generator method overriding a method that is none gets a compiler-synthesized override (`generator_adapts_to_interface`/`generator_hides_base_method`, checker.cpp/emit_header.cpp) that returns what it declares, a real `Ref<Iterator[T]>` (`natpy_stdlib/builtins.py`'s `Generator[T]` wrapping the coroutine) under the method's own name.                                                                                                                                                                                                                                              |
 | `tuple[T0, ...]`                        | Needs a manual `list(...)` build-up first | No interface at all — and a heterogeneous tuple has no single element type to name as `T` anyway.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `bytearray`, `bytes`                    | Passes directly | `_ByteSeq(Sequence[int])` (natpy_stdlib/builtins.py) -- both byte types are `Sequence[int]` via real C++ inheritance, iterate through `__iter__`, and yield real `int` elements; `bytearray` is also a `MutableSequence[int]`. |
 | `range`                                 | Needs `list(some_range)` first — real Python's own idiom, not a NatPy-only method | `range` is a flat `@value_type` struct with no vtable slot ([§3a](#3a-range)), so it structurally cannot implement any virtual-dispatch interface no matter what methods it grows. `emit_call`'s `list(...)` codegen special-cases a `range`-typed single argument into an O(1)-per-element counting loop over `range`'s own `len()`/`__getitem__` (`src/codegen/emit_source.cpp`), rather than the annotation-driven empty-construction path `list(...)` otherwise takes. A NatPy-only-named method (e.g. `range.to_list()`) is rejected: it would have no CPython counterpart, and the fixture battery differential-tests every `kind=case expect=run` fixture against genuine CPython execution with no implicit stdlib injection on the CPython side (`tests/harness/run_tests.py`'s `oracle_run`), so such a method could never appear in a differential-tested fixture. |

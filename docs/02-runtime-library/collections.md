@@ -130,6 +130,9 @@ relocated bytewise, whose growth and gap handling the runtime owner compiles onc
 forwarding and a destroy thunk remain, where `std::vector<Ref<X>>` compiled its whole machinery for every `X` in every
 translation unit that touched a list of `X`. Iterators are `T*`, so the stdlib's `std::` algorithm calls are unchanged.
 
+`append` grows a full list from 4 items by doubling (`natpy_append_item`) on both backends: most lists are short, and
+each growth step costs an allocation and a move of every item. `str.split(sep)` makes room for its pieces first.
+
 Both `list[T]` storages are contiguous, so `list` has a `buffer_info() -> tuple[int, int]` method, following
 `array.array.buffer_info`: `(address of the first element, element count)`. CPython's `list` has no such method;
 it is a deviation, like the one for `bytes`/`bytearray` (§8). Native code (`__emit_cpp__`, an `extern "C"` kernel)
@@ -462,7 +465,8 @@ for it to bypass.
 To specialize a container, use composition (a class holding a `list[T]`
 field), or derive from the abstract collection bases, which stay ordinary
 virtual classes: `Sequence[T]`/`MutableSequence[T]`, `Mapping[K, V]`/
-`MutableMapping[K, V]`, `Set[T]`/`MutableSet[T]` (§9). Future `Counter`,
+`MutableMapping[K, V]`, `Set[T]`/`MutableSet[T]` (§9). As in CPython, `key in m` of a class derived from
+`Mapping` asks its `__getitem__`, and `m.pop(key)` raises `KeyError` for a missing key. Future `Counter`,
 `defaultdict`, `UserList` and `UserDict` follow the same rule
 ([scope-triage.md](../05-stdlib/scope-triage.md)).
 
@@ -809,7 +813,7 @@ class bytearray(_ByteSeq, MutableSequence[int]):
 - **`repr`** is CPython's: printable ASCII as is, `\t \n \r \\` and `\xHH` escapes, the quote
   that needs the fewest escapes; `bytearray(b'...')` for the mutable type.
 - **Truthiness** is `__bool__` (non-empty), dispatched generically for any class declaring
-  `__bool__` (dunder-methods.md §3a), not by a builtin-name list.
+  `__bool__` (dunder-methods.md §3), not by a builtin-name list.
 
 `array[T]` keeps its own storage rather than composing a `bytearray`; `tobytes()`/`frombytes()`
 (`b: bytes | bytearray`) cross into it through `_ByteSeq`'s `natpy_assign_bytes`/`natpy_storage`
@@ -883,10 +887,32 @@ never consults it (§4a).
 A `[...]`/`{...}`/`(...)`/`{k: v}` display builds a fresh container whose
 element type comes, in order of precedence, from its use site (an annotation,
 a parameter it is passed to — `[Circle(), *squares]` into a `list[Shape]`
-builds a `list<Ref<Shape>>` directly), else from its own elements: the first
-element with a type of its own, made nullable by any `None` element. An empty
-nested display takes the element type its siblings agree on (`[[1], []]` is a
-`list[list[int]]`).
+builds a `list<Ref<Shape>>` directly), else from its own elements, joined.
+
+**Joining the parts.** The elements of a display, the arms of a ternary, the
+operands of `or`/`and`, the element of a comprehension and the arguments that
+bind one type parameter join by one rule (`checker.cpp`'s `join_elements`,
+`merge_parts`):
+
+- A `None` makes the type of the others nullable, inside a tuple too: the
+  `None` item of a tuple display leaves its slot *open*, and the slot of
+  another part fills it in. `[("a", None), ("b", 1)]` is a
+  `list[tuple[str, int | None]]`.
+- An empty `[]`/`{}`/`set()` is open the same way and is built as the others:
+  `{"a": [1], "b": []}` is a `dict[str, list[int]]`.
+- Tuples of one length join slot by slot, tuples of different lengths as a
+  `tuple[T, ...]` ([tuple.md §6](tuple.md)); a `range` next to another sequence
+  is the `Sequence[int]` it converts into, and a fixed tuple next to another container the `tuple[T, ...]`:
+  `[[1], (2, 3)]` is a `list[Sequence[int]]`. Where that leaves no generic class both are, the parts are `object`s.
+- A container that is not itself a display keeps its type: `xs if c else [None]`
+  with an `xs: list[int]` does not make `xs` a `list[int | None]`.
+- Anything else joins as [tuple.md §4](tuple.md) says.
+
+What is still open when a value needs its type (`v = ("a", None)`) is
+`object | None` for a tuple's `None` slot and `_NoneType`
+([generics.md §7a](../01-type-system/generics.md)) for a container of nothing
+but `None`s. An empty display in the value of a new variable is an error at
+that display (`x = {"a": []}`, `x = [[] for _ in xs]`): annotate the variable.
 
 **Retargeting to a slot is one rule** (`checker.cpp`'s `display_mismatch` /
 `display_slot_mismatch`, applied by `retarget_container_literal`). Assignment,
@@ -941,8 +967,9 @@ position, in a list, set or tuple display, and `**src` in a dict display:
 copied straight off its storage, any other mapping through `keys()` +
 `__getitem__`, CPython's own protocol); a later entry overwrites an earlier
 equal key. A display with an unpacking entry has a length only known at run
-time, so it is built up in source order inside an immediately-invoked lambda
-(`append`/`add`/`setitem` per element); each element is converted into the
+time, so it is built up in source order by statements ahead of the expression
+([control-flow.md §5](../03-semantics/control-flow.md), "Statements ahead of an expression"; `append`/`add`/`setitem`
+per element); each element is converted into the
 container's element type by direct-list-initialization
 (`NatPy::rt::natpy_display_elem<T>`), so a narrowing conversion stays the
 compile error it is in an ordinary display. A tuple display stays

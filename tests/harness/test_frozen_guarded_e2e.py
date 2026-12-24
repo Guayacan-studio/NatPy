@@ -118,18 +118,18 @@ def main() -> int:
     # ---- fixed tuples: the length is part of the type ----
     tup = emit([], "tuples", TUPLES)
     p = fn(tup, "pairs")
-    want("Body* bi = NatPy::rt::natpy_tuple_slot<NatPy::rt::Ref<Body>>(bs, static_cast<size_t>(i)).operator->();" in p and
-         "Body* bj = NatPy::rt::natpy_tuple_slot<NatPy::rt::Ref<Body>>(bs, static_cast<size_t>(j)).operator->();" in p and
+    want("Body* bi = rt::natpy_tuple_slot<rt::Ref<Body>>(bs, static_cast<size_t>(i)).get();" in p and
+         "Body* bj = rt::natpy_tuple_slot<rt::Ref<Body>>(bs, static_cast<size_t>(j)).get();" in p and
          p.count("NATPY_UNROLL_FULL") == 2 and "natpy_tuple_getitem" not in p,
          "pairs: in-place slots, borrowed bodies, `range(n)` / `range(i + 1, n)` unrolled", p)
     t = fn(tup, "total")
     want("natpy_tuple_slot<int64_t>(t, static_cast<size_t>(i))" in t and "NATPY_UNROLL_FULL" in t,
          "total: `range(len(t))` reads the slots in place and unrolls", t)
     m = fn(tup, "mixed_mass")
-    want("natpy_tuple_getitem_unchecked<NatPy::rt::Ref<Body>>(t, static_cast<size_t>(i))" in m and "Body* b" not in m,
+    want("natpy_tuple_getitem_unchecked<rt::Ref<Body>>(t, static_cast<size_t>(i))" in m and "Body* b" not in m,
          "mixed_mass: a heterogeneous tuple converts its slot unchecked and does not borrow", m)
     pa = fn(tup, "past_arity")
-    want("natpy_tuple_getitem<NatPy::rt::Ref<Body>>(t, i)" in pa and "natpy_tuple_slot" not in pa,
+    want("natpy_tuple_getitem<rt::Ref<Body>>(t, i)" in pa and "natpy_tuple_slot" not in pa,
          "past_arity: a constant above the arity keeps the checked read", pa)
     rb = fn(tup, "rebinds")
     want("natpy_tuple_slot" in rb and "Body* b" not in rb, "rebinds: a tuple rebound in the loop is not borrowed from", rb)

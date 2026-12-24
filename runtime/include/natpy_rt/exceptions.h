@@ -54,6 +54,17 @@ std::string natpy_exception_str_utf8(E* e);
 // Root class for all language-level exceptions: an ordinary `Ref<T>`-managed reference class (it inherits `object`
 // virtually, docs/02-runtime-library/exceptions.md §1). It is never thrown itself -- a `raise` throws the
 // NatpyThrown carrier below -- so it needs no copy constructor and no `std::exception` base.
+// What every instantiation of one generic exception class derives from: `except CycleError` names the class without its
+// type arguments, so it tests for this. `Origin` hashes the generic class's qualified name.
+template <uint64_t Origin>
+class NatpyExceptionFamily : virtual public object {
+public:
+    NATPY_RT_TYPE_SELF(NatpyExceptionFamily)
+    static constexpr uint64_t natpy_type_id() noexcept { return natpy_type_mix(natpy_type_hash("natpy.exception_family"), Origin); }
+    static constexpr bool natpy_primary = false;
+    static constexpr const char* natpy_qualname = "NatpyExceptionFamily";
+};
+
 class Exception : virtual public object {
 public:
     NATPY_RT_EXCEPTION_TYPE_INFO(Exception)
@@ -297,6 +308,10 @@ inline void natpy_chain_context(Exception* raised, Exception* handled) {
     natpy_throw_carrier(std::move(exc));
 }
 
+inline void natpy_raise_none_as_object() {
+    natpy_raise(natpy_make_ref<NullPointerException>("None where a non-nullable 'object' is expected"));
+}
+
 // A bare `raise` in a handler, and a `try` none of whose handlers matches: the handled exception again, the same
 // object, its context untouched (exceptions.md §5). `exc` is never None here.
 [[noreturn]] inline void natpy_reraise(const NullableRef<Exception>& exc) { natpy_throw_carrier(exc.unwrap_unchecked()); }
@@ -371,12 +386,23 @@ constexpr const char* natpy_value_type_name() noexcept {
     }
 }
 
+// `isinstance(o, int)`: a `bool` is an `int` (runtime-type-info.md §6).
+template <typename U>
+inline bool natpy_is_int(U* p) noexcept {
+    return natpy_isa<Boxed<int64_t>>(p) || natpy_isa<Boxed<bool>>(p);
+}
+
 // Unbox: unwraps a Ref<object> back to T -- an exact NTI test of the box's class, which is the boxed value's
-// Python type (runtime-type-info.md §5); throws ValueError on a mismatch. Defined here (not in object.h) because it
-// needs ValueError.
+// Python type (runtime-type-info.md §5), with a boxed `bool` read as the `int` it is; throws ValueError on a
+// mismatch. Defined here (not in object.h) because it needs ValueError.
 template <typename T>
 T natpy_unbox(const Ref<object>& o) {
     auto* boxed = natpy_try_cast<Boxed<T>>(o.operator->());
+    if constexpr (std::is_same_v<T, int64_t>) {
+        if (boxed == nullptr) {
+            if (auto* truth = natpy_try_cast<Boxed<bool>>(o.operator->())) return truth->value ? 1 : 0;
+        }
+    }
     if (boxed == nullptr) natpy_throw_value_error(std::string("cast: object is not a ") + natpy_value_type_name<T>());
     return boxed->value;
 }
@@ -427,6 +453,12 @@ T natpy_cast_object(const Ref<object>& src) {
         }
         return detail::natpy_tuple_from_items<T>(items.items, std::make_index_sequence<std::tuple_size_v<T>>{});
     } else {
+        if constexpr (std::is_same_v<T, double>) {
+            // An `int` goes wherever a `float` does: `isinstance(x, (int, float))` narrows to `float`.
+            object* const p = natpy_view_target_or_null(src.get());
+            if (auto* i = natpy_try_cast<Boxed<int64_t>>(p)) return static_cast<double>(i->value);
+            if (auto* b = natpy_try_cast<Boxed<bool>>(p)) return b->value ? 1.0 : 0.0;
+        }
         return natpy_unbox<T>(src);
     }
 }
@@ -444,6 +476,29 @@ T natpy_cast_object(const NullableRef<object>& src) {
     return natpy_cast_object<T>(Ref<object>(src.unwrap()));
 }
 
+// Which body of a dispatched generic method an object has: the `which`-th of those its root class calls directly, on
+// `self` as that class; 0 for one it reaches through the erased slot (generics.md §4a).
+struct NatpyMethodBody {
+    void* self = nullptr;
+    int which = 0;
+};
+
+// What the virtual slot of a generic method returned, as the caller's instantiation of its result (generics.md §4a).
+template <typename T, typename From>
+T natpy_unerased(const From& value) {
+    if constexpr (std::is_same_v<T, From>) {
+        return value;
+    } else if constexpr (natpy_is_std_tuple_v<T> && natpy_is_std_tuple_v<From>) {
+        return [&]<size_t... I>(std::index_sequence<I...>) {
+            return T{natpy_unerased<std::tuple_element_t<I, T>>(std::get<I>(value))...};
+        }(std::make_index_sequence<std::tuple_size_v<T>>{});
+    } else if constexpr (is_nullable_ref<From>::value) {
+        return natpy_cast_object<T>(NullableRef<object>(value));
+    } else {
+        return natpy_cast_object<T>(Ref<object>(value));
+    }
+}
+
 // `cast(T, value)` from any other static type: a value already of type `T` (or of the `T` a
 // `T | None` target wraps) passes through, a reference upcasts or downcasts through `object`, and
 // any other flat value is boxed first -- so a cast to a different value type raises exactly like
@@ -457,7 +512,7 @@ T natpy_cast_object(const S& src) {
         return src;
     } else if constexpr (is_optional_of<T, S>::value) {
         return T(src);
-    } else if constexpr (std::is_same_v<S, std::nullptr_t> || std::is_same_v<S, natpy_none_t>) {
+    } else if constexpr (natpy_is_none_value_v<S>) {
         return T(natpy_none);  // the checker accepts a None source for a `T | None` target only
     } else if constexpr (is_std_optional<S>::value) {
         if (src.has_value()) return natpy_cast_object<T>(*src);
@@ -532,6 +587,8 @@ bool natpy_object_holds(const NullableRef<object>& v) {
             if (natpy_isa<Boxed<T>>(p)) return true;
             detail::NatpyTupleHolds<T> holds;
             return p != nullptr && p->natpy_tuple_visit(holds) && holds.ok && holds.size == std::tuple_size_v<T>;
+        } else if constexpr (std::is_same_v<T, int64_t>) {
+            return natpy_is_int(p);
         } else {
             return natpy_isa<Boxed<T>>(p);
         }

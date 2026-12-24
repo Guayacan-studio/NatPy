@@ -159,6 +159,34 @@ def test_method_cache_is_per_receiver() -> None:
     assert a.hits == 2
 
 
+class LruCacheTestScaled:
+    k: int = 2
+
+    @lru_cache
+    def scaled(self, x: int) -> int:
+        return x * self.k
+
+    def misses(self) -> int:
+        return self.scaled.cache_info().misses
+
+
+def test_lru_cache_info_and_clear() -> None:
+    lru_cache_test__fib.cache_clear()
+    assert str(lru_cache_test__fib.cache_info()) == "CacheInfo(hits=0, misses=0, maxsize=None, currsize=0)"
+    assert lru_cache_test__fib(30) == 832040
+    info = lru_cache_test__fib.cache_info()
+    assert info.hits == 28 and info.misses == 31 and info.maxsize is None and info.currsize == 31
+    lru_cache_test__square.cache_clear()
+    for x in [1, 2, 3, 3, 1]:
+        lru_cache_test__square(x)
+    info = lru_cache_test__square.cache_info()
+    assert (info.hits, info.misses, info.currsize) == (1, 4, 2) and info.maxsize == 2
+    s = LruCacheTestScaled()
+    assert s.scaled(1) == 2 and s.scaled(1) == 2 and s.misses() == 1 and LruCacheTestScaled.scaled.cache_info().hits == 1
+    s.scaled.cache_clear()
+    assert s.misses() == 0 and s.scaled(1) == 2
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_repeated_call_runs_the_body_once, test_repeated_call_runs_the_body_once.__name__)
     registry.add_test_method(
@@ -181,3 +209,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(
         test_method_cache_is_per_receiver, test_method_cache_is_per_receiver.__name__
     )
+    registry.add_test_method(test_lru_cache_info_and_clear, test_lru_cache_info_and_clear.__name__)

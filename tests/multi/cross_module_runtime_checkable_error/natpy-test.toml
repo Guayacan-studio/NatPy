@@ -1,0 +1,8 @@
+kind = "error"
+expect = "error"
+error-stage = "check"
+main = "main"
+source-paths = ["."]
+summary = "a class that has a Protocol's members in a module that does not import it is reported where the Protocol is tested"
+exercises = ["runtime-type-info.md"]
+expect-error = "isinstance() against 'Drawable' would be False for 'Boat', which has its members but does not derive from it"

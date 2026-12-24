@@ -14,13 +14,7 @@ namespace detail {
 // The NatPy exception class CPython raises for an in-flight C++ exception.
 enum class NatpyForeignClass : uint8_t {
     MemoryError,
-    OSError,
-    FileNotFoundError,
-    FileExistsError,
-    PermissionError,
-    IsADirectoryError,
-    NotADirectoryError,
-    TimeoutError,
+    OSError,  // or the subclass its errno names
     IndexError,
     NullPointerException,
     OverflowError,

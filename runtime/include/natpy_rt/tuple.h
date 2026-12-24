@@ -24,6 +24,14 @@
 namespace NatPy {
 namespace rt {
 
+// `t * N` of a fixed tuple.
+template <size_t N, typename... Ts>
+auto natpy_tuple_repeat(const std::tuple<Ts...>& t) {
+    return [&]<size_t... I>(std::index_sequence<I...>) {
+        return std::tuple_cat((static_cast<void>(I), t)...);
+    }(std::make_index_sequence<N>{});
+}
+
 // The slots of `t`, each converted to `T`: what `for x in t:` iterates.
 template <typename T, typename... Us>
 std::array<T, sizeof...(Us)> natpy_tuple_items(const std::tuple<Us...>& t) {

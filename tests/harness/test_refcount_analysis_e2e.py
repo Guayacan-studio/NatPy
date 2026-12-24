@@ -736,7 +736,7 @@ def main() -> int:
     # or jump can take out of a region is never a last use inside it ----
     def cpp_fn_early(text: str, name: str) -> str:
         best = ""
-        for m in re.finditer(rf"^[^\n{{}};]*\b{re.escape(name)}\(", text, re.M):
+        for m in re.finditer(rf"^[^\n{{}};]*\b{re.escape(name)}\([^\n]*\{{$", text, re.M):
             end = text.find("\n}\n", m.start())
             if end != -1:
                 best = text[m.start():end + 3]
@@ -774,15 +774,16 @@ def main() -> int:
         """The emitted body of the (last) top-level definition of `name`:
         from its signature line to the next `}` at column 0."""
         best = ""
-        for m in re.finditer(rf"^[^\n{{}};]*\b{re.escape(name)}\(", text, re.M):
+        for m in re.finditer(rf"^[^\n{{}};]*\b{re.escape(name)}\([^\n]*\{{$", text, re.M):
             end = text.find("\n}\n", m.start())
             if end != -1:
                 best = text[m.start():end + 3]
         return best
 
     pick_on = cpp_fn(cpp_on, "pick")
-    want(pick_on.count("std::move(") == 3,
-         f"pick (opt on): expected 3 std::move (c=a, c=b, return c); got {pick_on.count('std::move(')}")
+    # `return c` moves a local without being told to.
+    want(pick_on.count("std::move(") == 2 and "return c;" in pick_on,
+         f"pick (opt on): expected 2 std::move (c=a, c=b) and a plain `return c`; got {pick_on}")
     want("std::move" not in cpp_fn(cpp_off, "pick"),
          "pick (opt off): -fno-refcount-opt must emit no std::move")
     # alias_escape: `c = a` (AssignRHS) and `[c]` (ContainerElement, Node has
@@ -793,8 +794,9 @@ def main() -> int:
     tr_on = cpp_fn(cpp_on, "trying")
     want(tr_on.count("std::move(x)") == 1,
          f"trying (opt on): exactly one std::move(x) (`z = x` in finally); got {tr_on.count('std::move(x)')}")
-    # Sink.give_back returns its param -> moved; read_only only reads .val -> not.
-    want("std::move" in cpp_fn(cpp_on, "give_back"), "give_back (opt on): `return n` should move")
+    # Sink.give_back returns its by-value param, which moves by itself; read_only only reads .val.
+    gb_on = cpp_fn(cpp_on, "give_back")
+    want("return n;" in gb_on and "Ref<Node> n)" in gb_on, f"give_back (opt on): a plain `return n` of an owning param; got {gb_on}")
     want("std::move" not in cpp_fn(cpp_on, "read_only"), "read_only (opt on): must not move (only reads .val)")
     # A name declared `global` is a module variable that outlives the frame: no move from it at its last use.
     for fn, name in (("global_return", "shared_node"), ("global_assign", "shared_text")):
@@ -822,15 +824,15 @@ def main() -> int:
 
     # ---- Phase 3: cursor lowered to a bare T* alias ----
     cur_on = cpp_fn(cpp_on, "cursor_case")
-    want(re.search(r"\bNode ?\* ?v ?= ?cfg\.operator->\(\);", cur_on) is not None,
-         f"cursor_case (opt on): expected `Node* v = cfg.operator->();`; got:\n{cur_on}")
+    want(re.search(r"\bNode ?\* ?v ?= ?cfg\.get\(\);", cur_on) is not None,
+         f"cursor_case (opt on): expected `Node* v = cfg.get();`; got:\n{cur_on}")
     want("operator->()" not in cpp_fn(cpp_off, "cursor_case"),
          "cursor_case (opt off): -fno-refcount-opt must not create a cursor")
 
     # ---- Phase 4: borrowed parameters as `T*` ----
     def sig(text: str, name: str) -> str:
         # a top-level definition line: `<ret-type> <name>(<params>) {`
-        m = re.search(rf"^(?:int64_t|void|bool|double|NatPy::[\w:<>* ]+) {re.escape(name)}\([^;{{]*\)(?: noexcept)?\s*\{{",
+        m = re.search(rf"^(?:int64_t|void|bool|double|(?:NatPy|rt)::[\w:<>* ]+) {re.escape(name)}\([^;{{]*\)(?: noexcept)?\s*\{{",
                       text, re.M)
         return m.group(0) if m else ""
 
@@ -852,7 +854,7 @@ def main() -> int:
     # thread case is tests/cases/refcount_elision_closures.py; the HOF case
     # can only be a codegen assertion -- `sorted(key=lambda)` hits a separate
     # NatPy generic-inference gap at C++ compile time, not at emit.)
-    want(re.search(r"\border_by_adjusted\(NatPy::rt::Ref<[^,]+> items, ?Bias ?\* ?bias\)",
+    want(re.search(r"\border_by_adjusted\(rt::Ref<[^,]+> items, ?Bias ?\* ?bias\)",
                    sig(cpp_on, "order_by_adjusted")) is not None,
          f"order_by_adjusted (opt on): `bias` (captured by a sorted() key= lambda) "
          f"should be `Bias*`; got: {sig(cpp_on, 'order_by_adjusted')!r}")
@@ -967,8 +969,8 @@ def main() -> int:
          f"PlainScaler::scale (opt on): non-@final class must keep the owning Ref<FinalBox>; "
          f"got: {sig(cpp_on, 'PlainScaler::scale')!r}")
     # the borrowed param is passed straight through at the call site (no copy)
-    want(re.search(r"scale\(fb\.operator->\(\)\)", cpp_fn(cpp_on, "__main__")) is not None,
-         f"__main__ (opt on): `fs.scale(fb)` should pass `fb.operator->()`; "
+    want(re.search(r"scale\(fb\.get\(\)\)", cpp_fn(cpp_on, "__main__")) is not None,
+         f"__main__ (opt on): `fs.scale(fb)` should pass `fb.get()`; "
          f"got:\n{cpp_fn(cpp_on, '__main__')}")
 
     def fn_body(cpp: str, name: str) -> str:
@@ -976,23 +978,23 @@ def main() -> int:
         return m.group(0) if m else ""
 
     ls = fn_body(cpp_on, "loop_sum")
-    want("list<NatPy::rt::Ref<Node>>* items" in ls, "loop_sum: iterated param 'items' should be borrowed")
-    want("Node* n = __lb[__li].operator->();" in ls and "const size_t __ln = __list_src->len();" in ls,
+    want("list<rt::Ref<Node>>* items" in ls, "loop_sum: iterated param 'items' should be borrowed")
+    want("Node* n = __e.get();" in ls and "for (const auto& __e : *" in ls,
          "loop_sum: 'n' should be a loop cursor of a frozen loop")
     lf = fn_body(cpp_on, "loop_floats")
-    want("const auto __lb = __list_src->natpy_cbegin();" in lf and " v = __lb[__li];" in lf and
+    want(re.search(r"for \((?:auto|double) v : \*\w+\)", lf) is not None and
          "getitem(" not in lf, f"loop_floats: a body that cannot change the list should be a frozen loop; got:\n{lf}")
     kl = fn_body(cpp_on, "loop_keep_last")
     want("last__natpy_borrow = n;" in kl and
-         "if (last__natpy_borrow != nullptr) last = NatPy::rt::natpy_borrow_to_owned(last__natpy_borrow);" in kl,
+         "if (last__natpy_borrow != nullptr) last = rt::natpy_borrow_to_owned(last__natpy_borrow);" in kl,
          "loop_keep_last: 'last' should be a raw shadow re-owned once after the loop")
     lm = fn_body(cpp_on, "loop_mutating")
-    want("__lb[" not in lm and "__li < __list_src->len()" in lm and "getitem(" in lm,
+    want("for (int64_t __li = 0;" in lm and "__li < rt::natpy_len(items)" in lm and "getitem(" in lm,
          "loop_mutating: a mutating body must keep the live length and getitem")
     lp = fn_body(cpp_on, "loop_reads_prev")
     want("operator->();" not in lp and "prev = std::move(n);" in lp,
          "loop_reads_prev: 'prev' read in the loop -> no cursor, but the loop variable moves at its last use")
-    want("__lb[" not in cpp_off, "-fno-refcount-opt must not emit loop cursors or frozen loops")
+    want("__e.get()" not in cpp_off, "-fno-refcount-opt must not emit loop cursors or frozen loops")
 
     # ---- Phase 5: frame-bound NullableRef locals dereference in place (`natpy_deref`), both directions ----
     dl = cpp_fn(cpp_on, "deref_loop")
@@ -1027,17 +1029,16 @@ def main() -> int:
     # copy of the receiver and no walrus helper, exactly as before the fix.
     prc = cpp_fn(cpp_on, "plain_receiver_call")
     want(" = c->merge(b);\n" in prc and "a->merge(b)" in prc and "natpy_walrus_rebind" not in prc and
-         "natpy_copy" not in prc and "__natpy_ev" not in prc,
+         "natpy_copy" not in prc and re.search(r"\b__v\d", prc) is None,
          f"plain_receiver_call (opt on): an ordinary receiver call must be the bare `c->merge(b)`; got:\n{prc}")
     want(re.search(r"\bplain_receiver_call\(Lamp ?\* ?a,", sig(cpp_on, "plain_receiver_call")) is not None,
          f"plain_receiver_call (opt on): `a` stays a borrowed `Lamp*`; got {sig(cpp_on, 'plain_receiver_call')!r}")
-    want(re.search(r"\brebound_param\(NatPy::rt::Ref<Lamp> p,", sig(cpp_on, "rebound_param")) is not None,
+    want(re.search(r"\brebound_param\(rt::Ref<Lamp> p,", sig(cpp_on, "rebound_param")) is not None,
          f"rebound_param (opt on): a rebound parameter must own a `Ref<Lamp>`; got {sig(cpp_on, 'rebound_param')!r}")
     wrc = cpp_fn(cpp_on, "walrus_receiver_call")
     # Python evaluates the receiver before the argument's walrus: the receiver is copied first, in order
     # (control-flow.md §5, "Evaluation order"), so the old `c` stays alive for the call.
-    want(re.search(r"auto (__natpy_ev\d+_0) = c; auto (__natpy_ev\d+_1) = NatPy::rt::natpy_walrus_rebind\(c, b\); "
-                   r"return \1->merge\(\2\);", wrc) is not None,
+    want(re.search(r"auto (__v\d+) = c;\s+(?:#line [^\n]*\n\s+)?return \1->merge\(rt::natpy_walrus_rebind\(c, b\)\);", wrc) is not None,
          f"walrus_receiver_call (opt on): `c.merge(c := b)` must keep the old `c` alive; got:\n{wrc}")
 
     if failures:

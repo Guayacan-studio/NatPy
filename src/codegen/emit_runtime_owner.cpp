@@ -26,14 +26,10 @@ std::string emit_translate_foreign(const std::string& builtins) {
     out += "    switch (__natpy_f.cls) {\n";
     out += "    case NatpyForeignClass::MemoryError:\n";
     out += "        return " + with_args("MemoryError") + ";\n";
-    for (const char* cls : {"OSError", "FileNotFoundError", "FileExistsError", "PermissionError", "IsADirectoryError",
-                            "NotADirectoryError"}) {
-        out += "    case NatpyForeignClass::" + std::string(cls) + ":\n";
-        out += "        return NatPy::rt::natpy_make_init<" + builtins + "::" + cls +
-               ">(__natpy_f.error_number, " + str + "(__natpy_f.message), __natpy_file);\n";
-    }
-    out += "    case NatpyForeignClass::TimeoutError:\n";
-    out += "        return NatPy::rt::natpy_make_init<" + builtins + "::TimeoutError>(" + str + "(__natpy_f.message));\n";
+    out += "    case NatpyForeignClass::OSError:\n";
+    out += "        if (!__natpy_f.error_number) return NatPy::rt::natpy_make_init<" + builtins + "::OSError>(" + str + "(__natpy_f.message));\n";
+    out += "        return " + builtins + "::_new_os_error(__natpy_f.error_number, " + str +
+           "(__natpy_f.message), __natpy_file);\n";
     out += "    case NatpyForeignClass::IndexError:\n";
     out += "        return NatPy::rt::natpy_make_ref<NatPy::rt::IndexError>(__natpy_f.message);\n";
     out += "    case NatpyForeignClass::NullPointerException:\n";
@@ -84,8 +80,8 @@ std::string emit_runtime_owner() {
     std::string out;
     out += "\n#include \"natpy_rt/detail/state_impl.h\"\n";
     out += "#include \"natpy_rt/detail/foreign_impl.h\"\n\n";
-    out += "[[noreturn]] void NatPy::rt::natpy_throw_zero_division() {\n";
-    out += raise("ZeroDivisionError", "std::string(\"division by zero\")");
+    out += "[[noreturn]] void NatPy::rt::natpy_throw_zero_division(const char* __natpy_msg) {\n";
+    out += raise("ZeroDivisionError", "std::string(__natpy_msg)");
     out += "}\n\n";
     out += "[[noreturn]] void NatPy::rt::natpy_throw_overflow_error(const std::string& __natpy_msg) {\n";
     out += raise("OverflowError", "__natpy_msg");

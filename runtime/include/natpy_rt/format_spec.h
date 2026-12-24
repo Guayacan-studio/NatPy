@@ -44,6 +44,12 @@ struct natpy_format_dependent_str {
     using type = NatPy::builtins::str;
 };
 
+// The pieces of an f-string or of a sum of strings as one `str`. `D` only makes its class a dependent name.
+template <typename D = void>
+Ref<typename natpy_format_dependent_str<D>::type> natpy_concat(std::initializer_list<std::string_view> parts) {
+    return natpy_make_ref<typename natpy_format_dependent_str<D>::type>(natpy_str_concat(parts));
+}
+
 struct NatpyFormatSpec {
     std::string fill = " ";  // one UTF-8 codepoint
     char align = 0;          // '<' '>' '^' '=' or 0 (type default)
@@ -227,7 +233,8 @@ inline std::string natpy_format_number(const std::string& sign, const std::strin
                                        const std::string& rest, const NatpyFormatSpec& f, int group) {
     char align = f.align == 0 ? '>' : f.align;
     int64_t fixed = static_cast<int64_t>(sign.size() + prefix.size() + utf8_codepoint_count(rest));
-    int64_t min_width = (f.fill == "0" && align == '=' && f.width > fixed) ? f.width - fixed : 0;
+    const bool number = !digits.empty() && digits[0] >= '0' && digits[0] <= '9';  // no 'inf' or 'nan'
+    int64_t min_width = (number && f.fill == "0" && align == '=' && f.width > fixed) ? f.width - fixed : 0;
     std::string body_digits = natpy_format_group_digits(std::move(digits), group, f.grouping, min_width);
     int64_t len = fixed + static_cast<int64_t>(utf8_codepoint_count(body_digits));
     if (align == '=') {
@@ -656,6 +663,12 @@ std::string natpy_format_ascii_utf8(const T& v, std::string_view spec) {
     return natpy_format_str(natpy_ascii_utf8(v), spec);
 }
 
+// `!a` of an enum member: its repr's own text.
+template <typename T, typename R>
+std::string natpy_format_ascii_utf8(const NatpyEnumMember<T, R>& m, std::string_view spec) {
+    return natpy_format_str(natpy_repr_utf8(m), spec);
+}
+
 // ---- printf-style `str % args` (strings.md §8) ---------------------------
 
 enum class NatpyPercentKind { Int, Float, Str, Bytes, None, Other };
@@ -717,11 +730,11 @@ inline std::string NatpyPercentArg::to_str() const {
 }
 
 inline std::string NatpyPercentArg::to_repr() const {
+    if (to_repr_fn) return to_repr_fn();
     if (obj != nullptr) {
         if (auto* t = natpy_try_cast<type>(obj)) return natpy_repr_utf8(t);
         return obj->natpy_dynamic_repr_utf8();
     }
-    if (to_repr_fn) return to_repr_fn();
     switch (kind) {
         case NatpyPercentKind::None: return "None";
         case NatpyPercentKind::Int: return type_name == "bool" ? natpy_repr_utf8(i != 0) : natpy_repr_utf8(i);
@@ -790,6 +803,14 @@ NatpyPercentArg natpy_percent_arg(const NullableRef<T>& v) {
     return v.is_none() ? natpy_percent_none() : natpy_percent_arg(v.unwrap());
 }
 
+template <typename T, typename R>
+NatpyPercentArg natpy_percent_arg(const NatpyEnumMember<T, R>& m) {
+    NatpyPercentArg a = natpy_percent_arg(m.value);
+    a.to_str_fn = [m] { return natpy_str_utf8(m.value); };
+    a.to_repr_fn = [m] { return natpy_repr_utf8(m); };
+    return a;
+}
+
 template <typename T>
 NatpyPercentArg natpy_percent_arg(const T& v) {
     if constexpr (std::is_base_of_v<object, T>) {
@@ -798,8 +819,9 @@ NatpyPercentArg natpy_percent_arg(const T& v) {
         NatpyPercentArg a;
         // A bool, int64 or double formats from its payload alone; any other value keeps thunks over its own copy.
         if constexpr (!std::is_same_v<T, bool> && !std::is_same_v<T, int64_t> && !std::is_same_v<T, double>) {
-            a.to_str_fn = [v] { return natpy_str_utf8(v); };
-            a.to_repr_fn = [v] { return natpy_repr_utf8(v); };
+            // A function is held by its pointer.
+            a.to_str_fn = [held = std::decay_t<T>(v)] { return natpy_str_utf8(held); };
+            a.to_repr_fn = [held = std::decay_t<T>(v)] { return natpy_repr_utf8(held); };
         }
         if constexpr (std::is_same_v<T, bool>) {
             a.kind = NatpyPercentKind::Int;
@@ -1146,6 +1168,19 @@ std::string natpy_percent_format_mapping(std::string_view fmt, const D& d) {
         return natpy_percent_arg(d->getitem(natpy_make_ref<S>(key)));
     };
     return natpy_percent_format_impl<void>(fmt, pos, false, &lookup);
+}
+
+// The packed bytes of a `bytes`/`bytearray`, and a new one (`B`) of the bytes in `data`.
+template <typename B>
+std::string_view natpy_bytes_view(const Ref<B>& b) {
+    const auto& packed = b->natpy_storage();
+    return {reinterpret_cast<const char*>(packed.data()), packed.size()};
+}
+template <typename B>
+Ref<B> natpy_bytes_of(const std::string& data) {
+    Ref<B> out = natpy_make_ref<B>();
+    out->natpy_assign_bytes(reinterpret_cast<const uint8_t*>(data.data()), data.size());
+    return out;
 }
 
 // `bytes % args` (strings.md §8): the same engine in bytes mode, without `%(key)` mappings.

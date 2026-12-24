@@ -1,11 +1,14 @@
 #include "type_mapping.h"
 
+#include "cpp_text.h"
+
 #include <algorithm>
 
 #include <cassert>
 #include <cctype>
 #include <charconv>
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <iterator>
 #include <set>
@@ -202,6 +205,9 @@ std::string cpp_safe_identifier(const std::string& name) {
         "__FUNCSIG__", "__FUNCDNAME__", "__LINE__", "__FILE__", "__DATE__", "__TIME__", "__COUNTER__",
         "__cplusplus", "__STDC__", "__VA_ARGS__", "__VA_OPT__", "__has_include", "__has_cpp_attribute",
         "__has_attribute", "__has_builtin", "__has_feature",
+        // Locals that emitted loops and comprehensions declare around the program's own expressions
+        "__result", "__list_src", "__gen_src", "__iter_src", "__it", "__i", "__li", "__lb", "__ln", "__e",
+        "__rstart", "__rstop", "__rend", "__rstep",
     };
     // The C type names emitted code spells unqualified: a variable or a field of that name would hide the type from
     // the rest of its scope (`int64_t int64_t = ...; int64_t x = ...;`).
@@ -280,39 +286,32 @@ std::string module_namespace(const std::string& dotted_name) {
     return out;
 }
 
-std::string escape_line_directive_path(const std::string& path) {
-    std::string out;
-    out.reserve(path.size());
-    for (char c : path) {
-        if (c == '\\' || c == '"') out += '\\';
-        out += c;
+std::string with_short_module_names(std::string text, const natpy::sema::ResolvedInterface& iface,
+                                    const std::map<std::string, natpy::sema::ResolvedInterface>& all_interfaces) {
+    std::set<std::string> roots{"rt"};
+    std::set<std::string> nested;  // what a namespace, class or type parameter on the way to the root one may be called
+    auto add_params = [&](const std::vector<natpy::sema::ResolvedTypeParam>& params) {
+        for (const natpy::sema::ResolvedTypeParam& param : params) nested.insert(cpp_safe_identifier(param.name));
+    };
+    for (const auto& [name, cls] : iface.classes) {
+        nested.insert(cpp_safe_identifier(name));
+        add_params(cls.type_params);
+        for (const natpy::sema::ResolvedFunction& method : cls.methods) add_params(method.type_params);
     }
-    return out;
-}
-
-const char* const kLineDirectiveResetSentinel = "/*__natpy_line_reset__*/\n";
-
-std::string resolve_line_directive_resets(const std::string& content, const std::string& generated_filename) {
-    if (content.find(kLineDirectiveResetSentinel) == std::string::npos) return content;
-    std::string result;
-    result.reserve(content.size());
-    size_t line_no = 1;
-    size_t pos = 0;
-    const size_t sentinel_len = std::char_traits<char>::length(kLineDirectiveResetSentinel);
-    while (pos < content.size()) {
-        if (content.compare(pos, sentinel_len, kLineDirectiveResetSentinel) == 0) {
-            result += "#line " + std::to_string(line_no + 1) + " \"" + escape_line_directive_path(generated_filename) +
-                      "\"\n";
-            ++line_no;  // the sentinel's own embedded '\n' must still count toward later resets
-            pos += sentinel_len;
-            continue;
+    for (const auto& [_, function] : iface.functions) add_params(function.type_params);
+    for (const auto& [name, _] : iface.symbol_table) nested.insert(cpp_safe_identifier(name));  // `using` aliases
+    auto split = [&](const std::string& module) {
+        size_t from = 0;
+        for (size_t dot = module.find('.'); from <= module.size(); dot = module.find('.', from)) {
+            const size_t end = std::min(dot, module.size());
+            (from == 0 ? roots : nested).insert(cpp_safe_identifier(module.substr(from, end - from)));
+            from = end + 1;
         }
-        char c = content[pos];
-        result += c;
-        if (c == '\n') ++line_no;
-        ++pos;
-    }
-    return result;
+    };
+    split(iface.dotted_name);
+    for (const auto& [module, _] : all_interfaces) split(module);
+    for (const std::string& name : nested) roots.erase(name);
+    return drop_redundant_parens(shorten_module_names(text, roots));
 }
 
 std::optional<std::string> imported_class_alias(const std::string& module, const std::string& name,
@@ -320,20 +319,13 @@ std::optional<std::string> imported_class_alias(const std::string& module, const
 
 std::string namespace_open(const std::string& dotted_name) {
     std::ostringstream out;
-    out << "namespace NatPy {\n";
-    for (const std::string& part : split_dotted(dotted_name)) {
-        out << "namespace " << cpp_namespace_part(part) << " {\n";
-    }
+    out << "namespace " << module_namespace(dotted_name) << " {\n";
     return out.str();
 }
 
 std::string namespace_close(const std::string& dotted_name) {
     std::ostringstream out;
-    std::vector<std::string> parts = split_dotted(dotted_name);
-    for (auto it = parts.rbegin(); it != parts.rend(); ++it) {
-        out << "}  // namespace " << cpp_namespace_part(*it) << "\n";
-    }
-    out << "}  // namespace NatPy\n";
+    out << "}  // namespace " << module_namespace(dotted_name) << "\n";
     return out.str();
 }
 
@@ -1023,7 +1015,7 @@ BareType bare_type_of(const AstNode& expr, const AnnotationContext& ctx);
 std::string type_arg_cpp(const AstNode& arg, const AnnotationContext& ctx);
 std::string wrap_non_nullable(const BareType& b, bool as_param);
 
-// `tuple[T, ...]`'s element annotation (tuple.md §8), or nullptr for any other slice.
+// `tuple[T, ...]`'s element annotation (tuple.md §6), or nullptr for any other slice.
 static const AstNode* var_tuple_elem_annotation(const AstNode* slice) {
     if (slice == nullptr || slice->kind() != "Tuple") return nullptr;
     const std::vector<AstValue>& elts = slice->list("elts");
@@ -1052,21 +1044,38 @@ struct GenericAliasLookupResult {
     const natpy::frontend::AstNode* value = nullptr;
     std::vector<std::string> type_param_names;
     bool found = false;
+    // An imported alias's value, resolved where it is defined: this module need not know the names in `value`.
+    const ResolvedType* resolved = nullptr;
 };
+
+// The module and name `<prefix>.<name>` is declared under: the module `prefix` binds (`import m`, `import m as x`), or
+// where that module re-exports it from (modules.md §1a).
+std::pair<std::string, std::string> qualified_name_origin(const std::string& prefix, const std::string& name,
+                                                          const AnnotationContext& ctx) {
+    const std::map<std::string, std::string> bindings = module_bindings_of(ctx.outline);
+    auto bound = bindings.find(prefix);
+    const std::string module = bound != bindings.end() ? bound->second : prefix;
+    if (ctx.all_interfaces != nullptr) {
+        if (auto iface = ctx.all_interfaces->find(module); iface != ctx.all_interfaces->end()) {
+            auto rx = iface->second.reexports.find(name);
+            if (rx != iface->second.reexports.end()) return {rx->second.module, rx->second.name};
+        }
+    }
+    return {module, name};
+}
 
 GenericAliasLookupResult lookup_generic_alias(const std::string& base_name, const AnnotationContext& ctx,
                                               const std::string& base_prefix = std::string()) {
     // `m.Alias[...]`: the generic alias of the module `m` names (`import m`, `import m as x`).
     if (!base_prefix.empty()) {
         if (ctx.all_interfaces == nullptr) return {nullptr, {}, false};
-        std::map<std::string, std::string> bindings = module_bindings_of(ctx.outline);
-        auto bit = bindings.find(base_prefix);
-        if (bit == bindings.end()) return {nullptr, {}, false};
-        auto mit = ctx.all_interfaces->find(bit->second);
+        const auto [module, name] = qualified_name_origin(base_prefix, base_name, ctx);
+        auto mit = ctx.all_interfaces->find(module);
         if (mit == ctx.all_interfaces->end()) return {nullptr, {}, false};
-        auto git = mit->second.generic_type_aliases.find(base_name);
+        auto git = mit->second.generic_type_aliases.find(name);
         if (git == mit->second.generic_type_aliases.end()) return {nullptr, {}, false};
-        return {git->second.value, git->second.type_param_names, true};
+        return {git->second.value, git->second.type_param_names, true,
+                            git->second.resolved.has_value() ? &*git->second.resolved : nullptr};
     }
     // Same-module check
     if (ctx.outline != nullptr) {
@@ -1088,12 +1097,27 @@ GenericAliasLookupResult lookup_generic_alias(const std::string& base_name, cons
             if (mit != ctx.all_interfaces->end()) {
                 auto git = mit->second.generic_type_aliases.find(se.name);
                 if (git != mit->second.generic_type_aliases.end()) {
-                    return {git->second.value, git->second.type_param_names, true};
+                    return {git->second.value, git->second.type_param_names, true,
+                            git->second.resolved.has_value() ? &*git->second.resolved : nullptr};
                 }
             }
         }
     }
     return {nullptr, {}, false};
+}
+
+// Whether `value`, a type written inside a generic alias, names one of the alias's type parameters.
+bool mentions_alias_param(const AstNode& value, const std::map<std::string, std::string>& param_subst) {
+    if (value.kind() == "Name") return param_subst.count(get_id(value)) != 0;
+    for (const char* part : {"value", "slice", "left", "right"}) {
+        const AstNode* child = value.child(part);
+        if (child != nullptr && mentions_alias_param(*child, param_subst)) return true;
+    }
+    if (value.kind() != "Tuple" && value.kind() != "List") return false;
+    for (const AstValue& v : value.list("elts")) {
+        if (v.is_node() && mentions_alias_param(v.as_node(), param_subst)) return true;
+    }
+    return false;
 }
 
 // Renders a generic alias's value AST node with type parameters substituted
@@ -1152,9 +1176,9 @@ BareType bare_type_from_alias_value(const AstNode* value,
         std::string base_name = base != nullptr && base->kind() == "Name" ? get_id(*base) : "";
         // Collect rendered argument strings
         auto render_arg = [&](const AstNode& arg_node) -> std::string {
-            if (arg_node.kind() == "Name") {
-                auto it = param_subst.find(get_id(arg_node));
-                if (it != param_subst.end()) return it->second;
+            // `list[T]` inside the alias's value is itself written in the alias's parameters.
+            if (mentions_alias_param(arg_node, param_subst)) {
+                return wrap_non_nullable(bare_type_from_alias_value(&arg_node, param_subst, ctx), false);
             }
             return full_cpp_type(&arg_node, ctx, false);
         };
@@ -1162,7 +1186,14 @@ BareType bare_type_from_alias_value(const AstNode* value,
         if (slice != nullptr) {
             if (slice->kind() == "Tuple") {
                 for (const AstValue& v : slice->list("elts")) {
-                    if (v.is_node()) arg_ts.push_back(render_arg(v.as_node()));
+                    if (!v.is_node()) continue;
+                    if (v.as_node().kind() == "List") {  // `Callable[[A, B], R]`'s parameters
+                        for (const AstValue& p : v.as_node().list("elts")) {
+                            if (p.is_node()) arg_ts.push_back(render_arg(p.as_node()));
+                        }
+                        continue;
+                    }
+                    arg_ts.push_back(render_arg(v.as_node()));
                 }
             } else {
                 arg_ts.push_back(render_arg(*slice));
@@ -1181,7 +1212,7 @@ BareType bare_type_from_alias_value(const AstNode* value,
             return {"std::tuple<" + joined + ">", true};
         }
         if (base_name == "Callable") {
-            if (arg_ts.size() >= 2) {
+            if (!arg_ts.empty()) {
                 std::string ret = arg_ts.back();
                 std::string paramsJoined;
                 for (size_t i = 0; i + 1 < arg_ts.size(); ++i) {
@@ -1279,27 +1310,38 @@ std::optional<std::pair<std::string, std::string>> virtual_module_import_owner(c
     return std::nullopt;
 }
 
-// The erased `IntEnum`/`StrEnum` class a bare annotation name refers to, or
-// null. Own module first, then any interface in scope -- the AST path has only
-// the spelling to go on, and an enum name is not otherwise ambiguous here.
-const natpy::sema::ClassInterface* erased_enum_by_bare_name(const std::string& name, const AnnotationContext& ctx) {
-    auto erased = [](const natpy::sema::ClassInterface* ci) {
-        return ci != nullptr && natpy::sema::is_erased_enum_kind(ci->enum_kind) ? ci : nullptr;
-    };
-    if (ctx.own_interface != nullptr) {
-        auto it = ctx.own_interface->classes.find(name);
-        if (it != ctx.own_interface->classes.end()) return erased(&it->second);
+// The erased `IntEnum`/`StrEnum` class the annotation `E` or `m.E` names in this module, or null.
+const natpy::sema::ClassInterface* erased_enum_of_annotation(const AstNode& expr, const AnnotationContext& ctx) {
+    std::string module = ctx.own_interface != nullptr ? ctx.own_interface->dotted_name : "";
+    std::string name;
+    if (expr.kind() == "Name") {
+        name = get_id(expr);
+        if (ctx.active_type_params.count(name) != 0) return nullptr;
+        if (ctx.own_interface != nullptr && ctx.own_interface->classes.count(name) == 0) {
+            auto sym = ctx.own_interface->symbol_table.find(name);
+            if (sym == ctx.own_interface->symbol_table.end()) return nullptr;
+            module = sym->second.module;
+            name = sym->second.name;
+        }
+    } else if (std::optional<std::pair<std::string, std::string>> path = dotted_prefix_and_leaf(expr)) {
+        const std::map<std::string, std::string> bindings = module_bindings_of(ctx.outline);
+        auto bound = bindings.find(path->first);
+        if (bound == bindings.end()) return nullptr;
+        module = bound->second;
+        name = path->second;
+    } else {
+        return nullptr;
     }
     if (ctx.all_interfaces != nullptr) {
-        for (const auto& [mod, iface] : *ctx.all_interfaces) {
-            (void)mod;
-            auto cit = iface.classes.find(name);
-            if (cit != iface.classes.end()) {
-                if (const natpy::sema::ClassInterface* hit = erased(&cit->second)) return hit;
+        if (auto m = ctx.all_interfaces->find(module); m != ctx.all_interfaces->end()) {
+            if (auto rx = m->second.reexports.find(name); rx != m->second.reexports.end()) {
+                module = rx->second.module;
+                name = rx->second.name;
             }
         }
     }
-    return nullptr;
+    const natpy::sema::ClassInterface* ci = find_class_interface_anywhere(module, name, ctx);
+    return ci != nullptr && natpy::sema::is_erased_enum_kind(ci->enum_kind) ? ci : nullptr;
 }
 
 // The bare (unwrapped, nullability stripped) C++ type of an imported alias's already-resolved
@@ -1310,6 +1352,25 @@ const natpy::sema::ClassInterface* erased_enum_by_bare_name(const std::string& n
 // `Callable`, a native C++ type), which wrap_nullable then makes `std::optional`, as it does for them.
 // `ctx` classifies the nested arguments (`Vec` in `tuple[Vec, Vec, Vec]`), which the alias's TypeId
 // carries without a category.
+// `text`, a C++ type, with each unqualified identifier `subst` names replaced.
+std::string substitute_type_names(const std::string& text, const std::map<std::string, std::string>& subst) {
+    auto part_of_name = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_'; };
+    std::string out;
+    for (size_t i = 0; i < text.size();) {
+        size_t end = i;
+        while (end < text.size() && part_of_name(text[end])) ++end;
+        if (end == i) {
+            out += text[i++];
+            continue;
+        }
+        const std::string name = text.substr(i, end - i);
+        auto it = i > 0 && text[i - 1] == ':' ? subst.end() : subst.find(name);
+        out += it != subst.end() ? it->second : name;
+        i = end;
+    }
+    return out;
+}
+
 BareType bare_of_cross_module_alias(ResolvedType rt, const AnnotationContext& ctx) {
     rt.set_nullable(false);
     std::string current_module = ctx.own_interface != nullptr ? ctx.own_interface->dotted_name : "";
@@ -1328,17 +1389,11 @@ BareType bare_type_of(const AstNode& expr, const AnnotationContext& ctx) {
     // ResolvedType path, applied here for the AST-based path (local variable
     // annotations), which is the only one that can see nested nullability.
     if (k == "Name" || k == "Attribute") {
-        std::string bare_name;
-        if (k == "Name") {
-            bare_name = get_id(expr);
-        } else if (std::optional<std::string> a = expr.string_field("attr")) {
-            bare_name = *a;
-        }
-        const natpy::sema::ClassInterface* eci =
-            bare_name.empty() ? nullptr : erased_enum_by_bare_name(bare_name, ctx);
-        // The bare `IntEnum`/`StrEnum` base names no declared class, so erased_enum_by_bare_name never sees it.
-        if (eci == nullptr && k == "Name" && bare_name == "IntEnum") return {"int64_t", true};
-        if (eci == nullptr && k == "Name" && bare_name == "StrEnum") {
+        const std::string bare_name = k == "Name" ? get_id(expr) : std::string();
+        const natpy::sema::ClassInterface* eci = erased_enum_of_annotation(expr, ctx);
+        // The bare `IntEnum`/`StrEnum` base names no declared class, so erased_enum_of_annotation never sees it.
+        if (eci == nullptr && bare_name == "IntEnum") return {"int64_t", true};
+        if (eci == nullptr && bare_name == "StrEnum") {
             return {qualified_class_name(TypeId{"builtins", "str", {}}, ctx.own_interface->dotted_name, &ctx), false};
         }
         if (eci != nullptr) {
@@ -1452,16 +1507,14 @@ BareType bare_type_of(const AstNode& expr, const AnnotationContext& ctx) {
             return {nti->cpp_type, true};
         }
 
-        std::map<std::string, std::string> bindings = module_bindings_of(ctx.outline);
-        auto bit = bindings.find(prefix_leaf->first);
-        std::string module = bit != bindings.end() ? bit->second : prefix_leaf->first;
-        const natpy::sema::ClassInterface* ci = find_class_interface_anywhere(module, prefix_leaf->second, ctx);
+        const auto [module, name] = qualified_name_origin(prefix_leaf->first, prefix_leaf->second, ctx);
+        const natpy::sema::ClassInterface* ci = find_class_interface_anywhere(module, name, ctx);
         std::string qualified;
-        if (std::optional<std::string> alias = local_import_alias(module, prefix_leaf->second, &ctx)) {
+        if (std::optional<std::string> alias = local_import_alias(module, name, &ctx)) {
             qualified = *alias;
         } else {
-            qualified = (ctx.own_interface && module == ctx.own_interface->dotted_name) ? prefix_leaf->second
-                                                                                          : module_namespace(module) + "::" + prefix_leaf->second;
+            qualified = (ctx.own_interface && module == ctx.own_interface->dotted_name) ? name
+                                                                                          : module_namespace(module) + "::" + name;
         }
         return {qualified, ci != nullptr && ci->is_value_type, ci != nullptr};
     }
@@ -1662,6 +1715,10 @@ BareType bare_type_of(const AstNode& expr, const AnnotationContext& ctx) {
         // already established for type aliases).
         if (!base_name.empty()) {
             ClassOrigin origin = resolve_class_name(base_name, ctx);
+            if (!base_module.empty()) {
+                std::tie(origin.module, origin.name) = qualified_name_origin(base_module, base_name, ctx);
+                origin.found = true;
+            }
             const natpy::sema::ClassInterface* ci =
                 origin.found ? find_class_interface_anywhere(origin.module, origin.name, ctx) : nullptr;
             if (ci != nullptr && !ci->type_params.empty()) {
@@ -1715,6 +1772,11 @@ BareType bare_type_of(const AstNode& expr, const AnnotationContext& ctx) {
                     std::map<std::string, std::string> param_subst;
                     for (size_t i = 0; i < gar.type_param_names.size() && i < arg_ts.size(); ++i) {
                         param_subst[gar.type_param_names[i]] = arg_ts[i];
+                    }
+                    if (gar.resolved != nullptr && !gar.resolved->is_type_param) {
+                        BareType bare = bare_of_cross_module_alias(*gar.resolved, ctx);
+                        bare.inner = substitute_type_names(bare.inner, param_subst);
+                        return bare;
                     }
                     return bare_type_from_alias_value(gar.value, param_subst, ctx);
                 }
@@ -1927,13 +1989,6 @@ std::optional<BareType> cross_module_alias_bare(const AstNode* annotation, const
 }
 }  // namespace
 
-std::string cpp_constructible_type(const AstNode* annotation, const AnnotationContext& ctx) {
-    if (std::optional<BareType> cross = cross_module_alias_bare(annotation, ctx)) return cross->inner;
-    const AstNode* effective = unwrap_none_union(annotation, ctx);
-    if (effective == nullptr) return "NatPy::rt::object";
-    return bare_type_of(*effective, ctx).inner;
-}
-
 bool is_value_type_annotation(const AstNode* annotation, const AnnotationContext& ctx) {
     if (std::optional<BareType> cross = cross_module_alias_bare(annotation, ctx)) return cross->is_value;
     const AstNode* effective = unwrap_none_union(annotation, ctx);
@@ -1943,6 +1998,21 @@ bool is_value_type_annotation(const AstNode* annotation, const AnnotationContext
 
 const natpy::sema::ClassInterface* find_class_interface(const TypeId& id, const AnnotationContext& ctx) {
     return find_class_interface_anywhere(id.module, id.name, ctx);
+}
+
+bool base_holds_field(const natpy::sema::ClassInterface& ci, const std::string& name, const AnnotationContext& ctx) {
+    std::vector<const natpy::sema::ClassInterface*> pending{&ci};
+    for (size_t i = 0; i < pending.size() && i < 256; ++i) {
+        for (const natpy::sema::ResolvedBase& b : pending[i]->bases) {
+            const natpy::sema::ClassInterface* base = find_class_interface(b.id, ctx);
+            if (base == nullptr) continue;
+            for (const natpy::sema::ResolvedField& f : base->fields) {
+                if (f.name == name) return true;
+            }
+            pending.push_back(base);
+        }
+    }
+    return false;
 }
 
 bool descriptor_is_erased(const natpy::sema::ClassInterface& ci, const AnnotationContext& ctx) {
@@ -1991,7 +2061,7 @@ bool is_builtin_iterator_type_impl(const TypeId& id, const AnnotationContext& ct
 // lowering: when the iterated expression's static type already satisfies
 // this (e.g. `for x in cd.__iter__():` where `cd.__iter__()` -- a
 // generator-shaped override wrapped in `Generator[T]`, see
-// emit_header.cpp's generator_adapter_applicable -- already returns a real
+// emit_header.cpp's emit_generator_adapter -- already returns a real
 // `Ref<Iterator[T]>`), the loop drives `__next__`/`__value__` on that value
 // directly instead of first calling `.__iter__()` on it. `Iterator[T]`
 // does override `__iter__` to `return self` (the standard CPython idiom,
@@ -2008,57 +2078,6 @@ bool is_builtin_iterator_type(const TypeId& id, const AnnotationContext& ctx) {
 // See type_mapping.h's doc comment.
 bool is_builtin_list_type(const TypeId& id) {
     return (id.module.empty() || id.module == "builtins" || id.module == "natpy_stdlib.builtins") && id.name == "list";
-}
-
-std::optional<std::vector<std::string>> resolve_aliased_container_args(const AstNode* annotation,
-                                                                          const std::string& base_name,
-                                                                          size_t n_args,
-                                                                          const AnnotationContext& ctx) {
-    if (annotation == nullptr) return std::nullopt;
-    // Cross-module alias (`from m import IntList` where `type IntList =
-    // list[int]` is defined in `m`): resolve_cross_module_alias_ast already
-    // gives back the fully-resolved ResolvedType (TypeAlias resolution
-    // happened back in S5's ResolvedInterface construction), so the element
-    // types are right there in TypeId::args -- no AST node to walk.
-    if (std::optional<ResolvedType> cross = resolve_cross_module_alias_ast(annotation, ctx)) {
-        bool name_matches = cross->id.name == base_name || (base_name == "set" && cross->id.name == "frozenset") ||
-                             (base_name == "list" && (cross->id.name == "Sequence" || cross->id.name == "_Sequence"));
-        if (!name_matches || cross->id.args.size() != n_args) return std::nullopt;
-        std::string current_module = ctx.own_interface != nullptr ? ctx.own_interface->dotted_name : "";
-        std::vector<std::string> out;
-        for (const TypeId& arg : cross->id.args) out.push_back(cpp_storage_type(nested_resolved_type(arg, &ctx), current_module, &ctx));
-        return out;
-    }
-    // Own-module `type` alias (possibly a chain of aliases): resolve_alias_ast
-    // substitutes straight through to the underlying annotation AST (a
-    // `list[int]`-shaped Subscript, if that's what the chain bottoms out at).
-    const AstNode* resolved = resolve_alias_ast(annotation, ctx);
-    if (resolved == nullptr || resolved->kind() != "Subscript") return std::nullopt;
-    const AstNode* base = resolved->child("value");
-    std::string bn = base != nullptr && base->kind() == "Name" ? get_id(*base) : "";
-    // A `list` literal also satisfies a `Sequence[T]`-annotated target (the abstract
-    // read-only view `builtins.py`'s `class list[T](_Sequence[T])` implements): a
-    // return/assignment annotated `Sequence[Base]` still builds a concrete `list`
-    // (upcast at the use site), so its element type is inferable from `Sequence[T]`'s
-    // own subscript exactly like a `list[T]` annotation's -- same reasoning as
-    // checker.cpp's retarget_empty_container_literal sequence_compatible case.
-    bool sequence_compatible = base_name == "list" && (bn == "Sequence" || bn == "_Sequence");
-    if (bn != base_name && !(base_name == "set" && bn == "frozenset") && !sequence_compatible) return std::nullopt;
-    const AstNode* slice = resolved->child("slice");
-    if (slice == nullptr) return std::nullopt;
-    std::vector<std::string> out;
-    if (n_args == 1) {
-        out.push_back(render_type_annotation(slice, ctx, false));
-        return out;
-    }
-    if (slice->kind() != "Tuple") return std::nullopt;
-    const std::vector<AstValue>& elts = slice->list("elts");
-    if (elts.size() != n_args) return std::nullopt;
-    for (const AstValue& v : elts) {
-        if (!v.is_node()) return std::nullopt;
-        out.push_back(render_type_annotation(&v.as_node(), ctx, false));
-    }
-    return out;
 }
 
 namespace {
@@ -2091,6 +2110,10 @@ bool exception_ctor_is_builtin(const natpy::sema::ClassInterface& ci, const Anno
 
 natpy::sema::ResolvedType resolved_type_of_type_arg(const natpy::sema::TypeId& id, const AnnotationContext* ctx) {
     return nested_resolved_type(id, ctx);
+}
+
+bool dataclass_init_is_method(const natpy::sema::ClassInterface& ci, const AnnotationContext& ctx) {
+    return natpy::sema::dataclass_init_is_method(ci, [&](const TypeId& id) { return find_class_interface(id, ctx); });
 }
 
 std::vector<natpy::sema::ResolvedField> collect_value_type_fields(const natpy::sema::ClassInterface& ci,
@@ -2163,27 +2186,57 @@ size_t utf8_codepoint_count(const std::string& value) {
     return n;
 }
 
+std::string exception_family_cpp_type(const TypeId& id) {
+    return "NatPy::rt::NatpyExceptionFamily<NatPy::rt::natpy_type_hash(" + render_string_literal(id.module + "." + id.name) +
+           ")>";
+}
+
 std::string render_string_literal(const std::string& value) {
     return render_string_literal_impl(value, /*escape_high=*/true);
 }
 
 std::string render_static_str_literal(const std::string& value) {
-    std::string lit = render_string_literal_impl(value, /*escape_high=*/true);
-    return "NatPy::rt::StaticStr{" + lit + ", " + std::to_string(value.size()) + ", " +
-           std::to_string(utf8_codepoint_count(value)) + "}";
+    return "NatPy::rt::natpy_text(" + render_string_literal(value) + ")";
+}
+
+// The longest literal named by its own text: it is part of the instantiation's mangled name.
+constexpr size_t kMostNamed = 48;
+
+std::string render_shared_str_literal(const std::string& value, const std::string& str_type) {
+    if (value.size() <= kMostNamed) return render_string_literal(value) + "_s";
+    return "NatPy::rt::natpy_long_literal<" + str_type + ">([] { return " + render_static_str_literal(value) + "; })";
 }
 
 std::string render_bytes_literal_expr(const std::string& raw, const std::string& bytes_type) {
-    std::string out = "[]() -> NatPy::rt::Ref<" + bytes_type + "> { auto __b = NatPy::rt::natpy_make_ref<" + bytes_type + ">(); ";
+    if (raw.size() <= kMostNamed) {
+        return "NatPy::rt::natpy_bytes_literal<" + bytes_type + ", " + render_string_literal(raw) + ">()";
+    }
+    std::string out = "[]() -> const NatPy::rt::Ref<" + bytes_type + ">& { ";
     if (!raw.empty()) {
         out += "static const uint8_t __d[] = {";
         for (size_t i = 0; i < raw.size(); ++i) {
             if (i != 0) out += ", ";
             out += std::to_string(static_cast<unsigned>(static_cast<unsigned char>(raw[i])));
         }
-        out += "}; __b->natpy_assign_bytes(__d, " + std::to_string(raw.size()) + "); ";
+        out += "}; ";
     }
-    return out + "return __b; }()";
+    out += "static const auto* const __b = [] { auto* b = new NatPy::rt::Ref<" + bytes_type +
+           ">(NatPy::rt::natpy_make_ref<" + bytes_type + ">()); ";
+    if (!raw.empty()) out += "(*b)->natpy_assign_bytes(__d, " + std::to_string(raw.size()) + "); ";
+    return out + "return b; }(); return *__b; }()";
+}
+
+std::string render_empty_state(const std::string& storage) {
+    if (storage.starts_with("NatPy::rt::Ref<") || storage.starts_with("NatPy::rt::NullableRef<")) return "NatPy::rt::LateInit{}";
+    if (storage == "double") return "0.0";
+    if (storage == "int64_t") return "0";
+    if (storage == "bool") return "false";
+    return "NatPy::rt::natpy_late_init_value<" + storage + ">()";
+}
+
+std::string render_enum_member(const std::string& enum_class, const std::string& member) {
+    const std::string name = cpp_safe_identifier(member);
+    return name == "Value" ? enum_class + "(" + enum_class + "::Value::Value)" : enum_class + "::" + name;
 }
 
 std::string render_int_literal(int64_t value) {
@@ -2200,10 +2253,15 @@ std::string render_double_literal(double value) {
     if (std::isnan(value)) return "std::numeric_limits<double>::quiet_NaN()";
     if (std::isinf(value)) return value > 0 ? "std::numeric_limits<double>::infinity()"
                                              : "-std::numeric_limits<double>::infinity()";
-    std::ostringstream out;
-    out.precision(17);
-    out << value;
-    std::string s = out.str();
+    // The fewest digits that read back as `value`.
+    std::string s;
+    for (int digits = 15; digits <= 17; ++digits) {
+        std::ostringstream out;
+        out.precision(digits);
+        out << value;
+        s = out.str();
+        if (std::strtod(s.c_str(), nullptr) == value) break;
+    }
     if (s.find('.') == std::string::npos && s.find('e') == std::string::npos &&
         s.find('E') == std::string::npos && s.find("inf") == std::string::npos &&
         s.find("nan") == std::string::npos) {

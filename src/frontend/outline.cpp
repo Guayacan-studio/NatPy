@@ -1,6 +1,8 @@
 #include "outline.h"
 
 #include "canonical_markers.h"
+#include "desugar_enum_cls.h"
+#include "desugar_literal.h"
 
 #include <algorithm>
 #include <functional>
@@ -270,6 +272,8 @@ void interpret_dataclass_field_call(const AstNode& call, Field& field) {
             if (std::optional<bool> b = constant_bool(*value)) field.compare = *b;
         } else if (name == "repr") {
             if (std::optional<bool> b = constant_bool(*value)) field.repr = *b;
+        } else if (name == "init") {
+            if (std::optional<bool> b = constant_bool(*value)) field.init = *b;
         } else if (name == "hash") {
             if (std::optional<bool> b = constant_bool(*value)) field.hash = *b;
         }
@@ -896,6 +900,8 @@ ClassDecl extract_class(const AstNode& class_def, const std::set<std::string>& m
             decl.dataclass = interpret_dataclass_decorator(deco, diagnostics);
         } else if (decorator_name_is(deco, "final")) {
             decl.is_final = true;
+        } else if (decorator_name_is(deco, "runtime_checkable")) {
+            decl.is_runtime_checkable = true;
         } else if (decorator_name_is(deco, "unique")) {
             decl.enum_unique = true;
         } else if (decorator_name_is(deco, "__cpp_include__")) {
@@ -1480,10 +1486,13 @@ void walk_module_body(const AstNode& module_node, ModuleOutline& outline, Diagno
         } else if (kind == "AnnAssign") {
             maybe_extract_module_var(stmt, outline.variables);
         } else if (kind == "Assign") {
+            // `__all__` only lists what `import *`, which NatPy has not, would take.
+            const std::vector<AstValue>& targets = stmt.list("targets");
+            if (targets.size() == 1 && targets[0].is_node() && targets[0].as_node().string_field("id") == "__all__") continue;
             diagnostics.emplace_back(
                 Severity::Error, Stage::Outline,
                 "module-level variable must have a type annotation (`name: Type = ...`); "
-                "bare assignment is not allowed at module top level",
+                "bare assignment is not allowed at module top level (a type alias is `type name = ...`)",
                 stmt.span());
         } else {
             diagnostics.emplace_back(
@@ -1778,6 +1787,7 @@ std::string canonical_outline_string(const ModuleOutline& outline) {
         out << ":tparams=" << join_type_params(cls.type_params) << "\n";
         for (const Field& f : cls.fields) {
             out << "  field:" << f.name << ":" << canonical_expr_shape(f.type) << ":compare=" << f.compare << ":repr=" << f.repr
+                << ":init=" << f.init
                 << ":hash=" << (f.hash.has_value() ? (*f.hash ? "1" : "0") : "-")
                 << ":factory=" << canonical_expr_shape(f.default_factory);
             if (final_annotation_kind(f.type) == FinalAnnotation::Bare) out << ":init=" << canonical_ast_dump(f.default_expr);
@@ -1932,6 +1942,8 @@ ModuleOutline extract_outline(AstNode module_ast, const std::string& dotted_name
         }
     }
     canonicalize_compiler_markers(outline.ast, dotted_name, diagnostics);
+    desugar_enum_cls(outline.ast);
+    desugar_literal_types(outline.ast, diagnostics);
 
     // Pre-pass: collect local function names and syntactic import bindings so
     // decorator applications can be retained for S4 resolution. Import

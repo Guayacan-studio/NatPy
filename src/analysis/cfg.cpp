@@ -1,5 +1,6 @@
 #include "cfg.h"
 
+#include <cctype>
 #include <algorithm>
 #include <cstdint>
 #include <functional>
@@ -682,8 +683,12 @@ private:
         e.site = name;
         e.var = id;
         e.role = role;
+        e.statement = statement_;
+        e.repeated = per_item_;
         cfg_.blocks[b].events.push_back(std::move(e));
     }
+    const AstNode* statement_ = nullptr;
+    bool per_item_ = false;  // inside what a comprehension evaluates for each item
 
     // S5.7's verdict on this node's own operation (noexcept-inference.md §6) when it classified it, the
     // coarse kind rule otherwise.
@@ -694,6 +699,28 @@ private:
             return *it->second->annotations.may_throw;
         }
         return fallback;
+    }
+
+    // `__emit_cpp__("...")`: its C++ reads the names it mentions, after anything written above it. False for another call.
+    bool reads_in_glue(uint32_t b, const AstNode& call) {
+        const AstNode* func = call.child("func");
+        if (func != nullptr && func->kind() == "Subscript") func = func->child("value");
+        if (func == nullptr || name_id(*func) != "__emit_cpp__") return false;
+        if (node_may_throw(call)) wire_exception_edges(b);
+        for (const AstValue& a : call.list("args")) {
+            const AstValue* text = a.is_node() ? a.as_node().get("value") : nullptr;
+            if (text == nullptr || !text->is_string()) continue;
+            const std::string& code = text->as_string();
+            auto is_name_char = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_'; };
+            for (size_t i = 0; i < code.size();) {
+                size_t end = i;
+                while (end < code.size() && is_name_char(code[end])) ++end;
+                const std::string name = code.substr(i, end - i);
+                if (!name.empty() && is_ref_name(name)) emit_read(b, &call, name, ReadRole::Plain);
+                i = std::max(end, i + 1);
+            }
+        }
+        return true;
     }
 
     // Emit Read events for every reference-typed Name in `expr` (evaluation
@@ -752,6 +779,7 @@ private:
             }
             return;
         }
+        if (k == "Call" && reads_in_glue(b, *expr)) return;
         if (k == "Call") {
             // `functools.partial(...)` lowered to a closure: the target's receiver and the bound values are
             // captured by value and the closure outlives this expression, so they escape like any capture.
@@ -852,8 +880,27 @@ private:
             emit_reads(b, expr->child("slice"), ReadRole::Plain);
             return;
         }
+        if (k == "ListComp" || k == "SetComp" || k == "DictComp" || k == "GeneratorExp") {
+            const bool outer = per_item_;
+            const std::vector<AstValue>& clauses = expr->list("generators");
+            for (size_t i = 0; i < clauses.size(); ++i) {
+                if (!clauses[i].is_node()) continue;
+                // Only the first clause's source is evaluated once.
+                emit_reads(b, clauses[i].as_node().child("iter"), ReadRole::IterSource);
+                per_item_ = true;
+                emit_reads_value(b, *clauses[i].as_node().get("ifs"), ReadRole::Plain);
+            }
+            for (const char* part : {"key", "value", "elt"}) emit_reads(b, expr->child(part), ReadRole::Plain);
+            per_item_ = outer;
+            return;
+        }
+        if (k == "comprehension") {  // a clause: its source is iterated where it is, as a `for` statement's
+            emit_reads(b, expr->child("iter"), ReadRole::IterSource);
+            emit_reads_value(b, *expr->get("ifs"), ReadRole::Plain);
+            return;
+        }
         // BinOp / BoolOp / UnaryOp / Compare / JoinedStr / FormattedValue /
-        // comprehensions / everything else: sub-expressions are plain reads.
+        // everything else: sub-expressions are plain reads.
         for (const auto& [fname, val] : expr->fields()) {
             (void)fname;
             emit_reads_value(b, val, ReadRole::Plain);
@@ -987,9 +1034,20 @@ private:
         for (const AstNode* t : marked) store_targets_.erase(t);
     }
 
+    inline static const std::vector<AstValue> kNoElements;
+
     void emit_receiver_field_def(uint32_t b, const AstNode& target, const AstNode* value) {
         if (!options_.track_receiver_field_defs || b == kNoBlock || receiver_name_.empty()) {
             return;
+        }
+        // `self.a, (self.b, *self.c) = ...` defines each.
+        for (const AstValue& e : target.kind() == "Tuple" || target.kind() == "List" ? target.list("elts") : kNoElements) {
+            if (e.is_node()) {
+                emit_receiver_field_def(b, e.as_node(), nullptr);
+            }
+        }
+        if (target.kind() == "Starred" && target.child("value") != nullptr) {
+            emit_receiver_field_def(b, *target.child("value"), nullptr);
         }
         if (target.kind() != "Attribute") {
             return;
@@ -1043,6 +1101,7 @@ private:
     }
 
     uint32_t build_raw_stmt(uint32_t cur, const AstNode& s) {
+        statement_ = &s;
         const std::string& k = s.kind();
 
         if (k == "FunctionDef" || k == "AsyncFunctionDef" || k == "ClassDef") {

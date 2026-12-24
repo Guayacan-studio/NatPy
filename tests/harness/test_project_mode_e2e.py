@@ -2920,7 +2920,7 @@ def check_27_visual_studio(ctx: Context) -> str:
     objects = [unit["object"] for unit in records["alpha"]["units"]]
     expect(len(objects) == len(set(objects)), f"two translation units share an object: {objects}")
     emitted = Path(records["alpha"]["generated_root"]) / "app_main" / "__init__.cpp"
-    lines = [line for line in emitted.read_text(encoding="utf-8").splitlines() if line.startswith("#line ")]
+    lines = [line for line in emitted.read_text(encoding="utf-8").splitlines() if line.startswith("#line ") and "\"" in line]
     expect(lines and all(Path(line.split('"')[1]).is_absolute() for line in lines),
            f"{emitted} has a #line directive with a relative path")
     expect(any("app_main.py" in line for line in lines), f"{emitted} has no #line directive naming app_main.py")
@@ -3277,7 +3277,7 @@ def check_31_source_roots(ctx: Context) -> str:
     def taken(out: Path, proc: subprocess.CompletedProcess, label: str) -> int:
         expect(proc.returncode == 0, f"{label}: natpy exited {proc.returncode}", proc)
         text = "".join(p.read_text(encoding="utf-8") for p in out.rglob("setting.cpp"))
-        found = [n for n in (111, 222) if f"INT64_C({n})" in text]
+        found = [n for n in (111, 222) if f"return {n};" in text]
         expect(len(found) == 1, f"{label}: the emitted module holds {found}", proc)
         return found[0]
 

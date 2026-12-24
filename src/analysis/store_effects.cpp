@@ -662,6 +662,7 @@ private:
         Eff e;
         const natpy::ir::TypedAnnotations& a = n.annotations;
         std::string fname = func_name(n);
+        if (dict_read_call(n, e)) return e;
         // The temporary result is released at the end of the statement. A generator made by an exact call runs
         // nothing but its own body when dropped (its `finally` blocks), which the call's dependency covers.
         if (&n != raised_ && !(n.type.has_value() && n.type->is_generator && a.callee.has_value() && a.callee->exact &&
@@ -797,7 +798,14 @@ private:
             return;
         }
         case TypedNodeKind::Subscript: {
-            for (TypedNode& c : target.children) e.merge(walk(c));
+            // The container is read before the key runs, and used by the store after it.
+            Eff key;
+            for (size_t i = 1; i < target.children.size(); ++i) key.merge(walk(target.children[i]));
+            if (!target.children.empty()) {
+                e.merge(walk(target.children[0]));
+                pin(target.children[0], key);
+            }
+            e.merge(key);
             // A number stored into a byte sequence or an array at an int index: it replaces a number.
             if (number_store(target)) return;
             if (target.annotations.callee.has_value() && !target.children.empty() &&
@@ -849,12 +857,27 @@ private:
     }
     // `m[k]` (a load) of an exact `dict` or `OrderedDict` (not a `defaultdict`, whose miss calls its factory).
     bool mapping_read(const TypedNode& n) const {
-        if (n.children.size() < 2 || !n.children[0].type.has_value() || ctx_of(n) != "Load") return false;
-        const ResolvedType& b = *n.children[0].type;
+        return n.children.size() >= 2 && ctx_of(n) == "Load" && exact_dict(n.children[0].type);
+    }
+    static bool exact_dict(const std::optional<ResolvedType>& t) {
+        if (!t.has_value()) return false;
+        const ResolvedType& b = *t;
         if (b.is_type_param || b.is_native_cpp || b.nullable || b.id.args.size() != 2) return false;
         const bool dict = is_builtin_named(b.id, "dict") ||
                           (b.id.name == "OrderedDict" && (b.id.module == "collections" || is_builtin_named(b.id, "OrderedDict")));
         return dict;
+    }
+    // A method of an exact `dict` that only reads it: `get` hashes and compares the key and gives a copy of a value the
+    // dict holds, or the default; `keys()` & co. give an iterator that has read nothing yet.
+    bool dict_read_call(const TypedNode& call, Eff& e) {
+        if (!call.annotations.callee.has_value() || call.children.empty() || !exact_dict(call.children[0].type)) return false;
+        const std::string& key = call.annotations.callee->key;
+        if (key == "builtins::dict.keys" || key == "builtins::dict.values" || key == "builtins::dict.items") return true;
+        if (key != "builtins::dict._natpy_get" && key != "builtins::dict._natpy_get_or") return false;
+        std::set<std::string> seen;
+        type_effect(call.children[0].type->id.args[0], Reach::Dunders, e, seen);
+        for (size_t i = 1; i < call.children.size(); ++i) release_of(call.children[i].type, e);
+        return true;
     }
     // `x[k] = v` of a bytearray or the stdlib's array at an int index: one number replaces another.
     bool number_store(const TypedNode& target) const {
@@ -914,6 +937,22 @@ private:
         return true;
     }
 
+    // Notes `held`, in use while `effect` runs; of a conditional value, whichever part it gives. The hold is `at`'s to make
+    // when it is not the read's own.
+    void pin(TypedNode& held, const Eff& effect, TypedNode* at = nullptr) {
+        if (held.kind == TypedNodeKind::IfExp || held.kind == TypedNodeKind::BoolOp) {
+            for (size_t i = held.kind == TypedNodeKind::IfExp && held.children.size() > 2 ? 1 : 0; i < held.children.size(); ++i) {
+                pin(held.children[i], effect, at);
+            }
+            return;
+        }
+        PinCandidate c;
+        if (!candidate(held, c)) return;
+        c.effect = effect;
+        if (at != nullptr) c.node = at;
+        pins_.push_back(std::move(c));
+    }
+
     // A call of a `Callable` read out of a field (`self.on_done()`) or a module variable (`_handler()`): the
     // std::function lives in that storage, and the closure it holds dies with it if the call replaces it.
     void callable_callee(TypedNode& call, const Eff& effect) {
@@ -964,13 +1003,11 @@ private:
     // live while the others and the operation run.
     void hold(std::vector<TypedNode*> held, const std::vector<Eff>& effects, const Eff& own) {
         for (size_t i = 0; i < held.size(); ++i) {
-            PinCandidate c;
-            if (!candidate(*held[i], c)) continue;
-            c.effect = own;
+            Eff effect = own;
             for (size_t j = 0; j < effects.size(); ++j) {
-                if (j != i) c.effect.merge(effects[j]);
+                if (j != i) effect.merge(effects[j]);
             }
-            pins_.push_back(std::move(c));
+            pin(*held[i], effect);
         }
     }
 
@@ -1179,7 +1216,16 @@ private:
                 callee_into(*a.callee, a.selected_overload, Mode::Full, own, &n);
             } else {
                 // `==`, `in`, ordering of anything but numbers and strings may dispatch to a dunder.
+                const std::vector<natpy::frontend::AstValue>* ops = n.ast != nullptr ? &n.ast->list("ops") : nullptr;
+                const bool lookup = ops != nullptr && ops->size() == 1 && (*ops)[0].is_node() &&
+                                    ((*ops)[0].as_node().kind() == "In" || (*ops)[0].as_node().kind() == "NotIn") &&
+                                    n.children.size() == 2 && exact_dict(n.children[1].type);
+                if (lookup) {  // compares keys, never a value
+                    std::set<std::string> seen;
+                    type_effect(n.children[1].type->id.args[0], Reach::Dunders, own, seen);
+                }
                 for (const TypedNode& c : n.children) {
+                    if (lookup && &c == &n.children[1]) continue;
                     if (c.type.has_value() && !c.type->is_native_cpp && !is_inert_builtin(c.type->id)) {
                         callbacks_of_node(c, own);
                     }
@@ -1235,7 +1281,17 @@ private:
         case TypedNodeKind::ListComp:
         case TypedNodeKind::SetComp:
         case TypedNodeKind::DictComp: {
-            e = walk_children(n);
+            // The targets name the comprehension's own variables, except in its first iterable.
+            if (!n.children.empty()) e = walk(n.children[0]);
+            const std::set<std::string> outer = frame_names_;
+            if (n.ast != nullptr) {
+                for (const natpy::frontend::AstValue& gen : n.ast->list("generators")) {
+                    const AstNode* target = gen.is_node() ? gen.as_node().child("target") : nullptr;
+                    if (target != nullptr) collect_ast_bindings(*target, frame_names_);
+                }
+            }
+            e.merge(walk_children(n, 1));
+            frame_names_ = outer;
             // Each clause's iterable, then its target; a set/dict hashes its keys.
             if (!n.children.empty()) iteration_into(n.children[0], e);
             for (TypedNode& c : n.children) {
@@ -1367,12 +1423,7 @@ private:
                                (target.kind == TypedNodeKind::Attribute && !target.annotations.field_access);
             if (call_target && n.kind == TypedNodeKind::Assign && !target.children.empty() &&
                 value_index < n.children.size()) {
-                PinCandidate c;
-                if (candidate(target.children[0], c)) {
-                    c.effect = value;
-                    c.node = &n;  // the decision lands on the statement
-                    pins_.push_back(std::move(c));
-                }
+                pin(target.children[0], value, &n);  // the decision lands on the statement
             }
             store_into(target, e);
         }
@@ -1401,10 +1452,8 @@ private:
         // The target's receiver is read before the value runs and used until the store: a global name there is
         // copied first when the value may rebind it; a field chain (`self.ui.revision += 1`) is held through an owning
         // copy only when the statement may store one of its fields, else through its raw pointer (emit_aug_assign).
-        PinCandidate receiver_pin;
-        const bool has_receiver_pin =
-            (target.kind == TypedNodeKind::Attribute || target.kind == TypedNodeKind::Subscript) &&
-            !target.children.empty() && candidate(target.children[0], receiver_pin);
+        const bool has_receiver =
+            (target.kind == TypedNodeKind::Attribute || target.kind == TypedNodeKind::Subscript) && !target.children.empty();
         if (target.kind == TypedNodeKind::Attribute && target.annotations.callee.has_value() &&
             !target.annotations.field_access) {
             CalleeRef setter = *target.annotations.callee;
@@ -1417,10 +1466,7 @@ private:
                 release_of(target.type, e);
             }
             e.merge(walk(target));
-            if (has_receiver_pin) {
-                receiver_pin.effect = e;
-                pins_.push_back(std::move(receiver_pin));
-            }
+            if (has_receiver) pin(target.children[0], e);
             return e;
         }
         if (target.kind == TypedNodeKind::Subscript || target.kind == TypedNodeKind::Attribute) {
@@ -1436,10 +1482,7 @@ private:
             store_into(target, store);
         }
         e.merge(store);
-        if (has_receiver_pin) {
-            receiver_pin.effect = e;
-            pins_.push_back(std::move(receiver_pin));
-        }
+        if (has_receiver) pin(target.children[0], e);
         return e;
     }
 
@@ -1482,7 +1525,7 @@ private:
                 for (const TypedNode& c : t.children) self(c, self);
             }
         };
-        switch (n.kind) {
+        switch (n.kind) {  // a comprehension's targets are its own (walk_own)
         case TypedNodeKind::Assign:
         case TypedNodeKind::AnnAssign:
         case TypedNodeKind::AugAssign:
@@ -1490,11 +1533,6 @@ private:
             break;
         case TypedNodeKind::For:
             if (n.children.size() > 1) bind(n.children[1], bind);
-            break;
-        case TypedNodeKind::ListComp:
-        case TypedNodeKind::SetComp:
-        case TypedNodeKind::DictComp:
-            for (const TypedNode& c : n.children) bind(c, bind);
             break;
         case TypedNodeKind::NamedExpr:
             if (n.ast != nullptr) {
@@ -1530,7 +1568,7 @@ private:
             names.insert(bound.substr(0, bound.find('.')));
         }
         for (const auto& [field, value] : n.fields()) {
-            (void)field;
+            if (k == "comprehension" && field == "target") continue;  // the comprehension's own name
             if (value.is_node()) {
                 collect_ast_bindings(value.as_node(), names);
             } else if (value.is_list()) {

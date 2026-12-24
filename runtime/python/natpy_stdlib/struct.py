@@ -33,7 +33,7 @@ not distinguished, both 4 bytes, matching CPython's standard-size mode),
 that many bytes", the one CPython repeat-count special case -- every
 other format character's repeat count means "N separate values").
 Also provided: `pack_into` (into a `bytearray`), `iter_unpack` (an iterator of
-`list[object]` records, length-checked up front) and the `Struct` class
+`tuple[object, ...]` records, length-checked up front) and the `Struct` class
 (`format`/`size` plus the same five operations as methods).
 Not implemented, no known consumer: `c`, `n`/`N` (native ssize_t/size_t),
 `e` (half float), `p` (Pascal string), struct-of-structs via `(`/`)`
@@ -64,7 +64,7 @@ Rather than hand-writing a fixed menu of concrete-arity overloads (which
 would only ever cover the shapes anticipated ahead of time and silently
 fail to extend to a new call site's format string), this module leans
 into the one variadic mechanism NatPy does have: `pack(fmt, *values)`
-takes `*values: object`, and `unpack`/`unpack_from` return `list[object]`.
+takes `*values: object`, and `unpack`/`unpack_from` return `tuple[object, ...]`.
 Each element is boxed/unboxed via ordinary implicit-box-on-append
 (value-vs-reference.md §6) and explicit `typing.cast` at the call site --
 exactly the pattern the game framing use case already exercises
@@ -82,7 +82,7 @@ only the format string -- and is implemented straightforwardly.
 """
 from __future__ import annotations
 
-from typing import Iterator, cast
+from typing import Final, Iterator
 
 from natpy import __cpp_include__, __emit_cpp__, __noexcept__
 
@@ -136,6 +136,7 @@ def _bits_to_double(bits: int) -> float:
 
 _VALID_CODES: str = "xbBhHiIlLqQfd?s"
 _SIGNED_CODES: str = "bhilq"
+_FLOAT32_LIMIT: Final = 3.4028235677973366e38  # the smallest double that rounds past the largest float32
 
 
 def _size_of(code: str) -> int:
@@ -241,6 +242,56 @@ def _unpack_uint(buf: bytes | bytearray, offset: int, size: int, little_endian: 
 
 # --- pack / unpack / unpack_from --------------------------------------------
 
+def _item_count(tokens: list[tuple[int, str]]) -> int:
+    """How many values the format takes: a `s` is one whatever its count, a pad byte none."""
+    total: int = 0
+    for count, code in tokens:
+        if code == "s":
+            total += 1
+        elif code != "x":
+            total += count
+    return total
+
+
+def _int_operand(value: object, code: str, size: int) -> int:
+    n: int = 0
+    if isinstance(value, bool):
+        n = 1 if value else 0
+    elif isinstance(value, int):
+        n = value
+    else:
+        raise error("required argument is not an integer")
+    is_signed: bool = code in _SIGNED_CODES
+    if size == 8:
+        if n < 0 and not is_signed:
+            raise error("'Q' format requires 0 <= number <= 18446744073709551615")
+        return n
+    span: int = 1 << (size * 8)
+    low: int = -(span // 2) if is_signed else 0
+    high: int = low + span - 1
+    if n < low or n > high:
+        raise error(f"'{code}' format requires {low} <= number <= {high}")
+    return n
+
+
+def _float_operand(value: object) -> float:
+    if isinstance(value, float):
+        return value
+    if isinstance(value, bool):
+        return 1.0 if value else 0.0
+    if isinstance(value, int):
+        return float(value)
+    raise error("required argument is not a float")
+
+
+def _bytes_operand(value: object) -> bytes:
+    if isinstance(value, bytes):
+        return value
+    if isinstance(value, bytearray):
+        return bytes(value)
+    raise error("argument for 's' must be a bytes object")
+
+
 def pack(fmt: str, *values: object) -> bytes:
     """Pack *values against *fmt*, returning the packed `bytes`.
 
@@ -253,6 +304,9 @@ def pack(fmt: str, *values: object) -> bytes:
     buf: bytearray = bytearray()
     value_index: int = 0
     n_values: int = len(values)
+    expected: int = _item_count(tokens)
+    if n_values != expected:
+        raise error(f"pack expected {expected} items for packing (got {n_values})")
     for count, code in tokens:
         if code == "x":
             i: int = 0
@@ -260,9 +314,7 @@ def pack(fmt: str, *values: object) -> bytes:
                 buf.append(0)
                 i += 1
         elif code == "s":
-            if value_index >= n_values:
-                raise error("pack expected more arguments")
-            sval: bytes = cast(bytes, values[value_index])
+            sval: bytes = _bytes_operand(values[value_index])
             value_index += 1
             n_s: int = len(sval)
             i = 0
@@ -273,30 +325,27 @@ def pack(fmt: str, *values: object) -> bytes:
             size: int = _size_of(code)
             i = 0
             while i < count:
-                if value_index >= n_values:
-                    raise error("pack expected more arguments")
                 v: object = values[value_index]
                 value_index += 1
                 if code == "f":
-                    buf_bits: int = _float_to_bits(cast(float, v))
-                    _pack_uint(buf, buf_bits, 4, little)
+                    x: float = _float_operand(v)
+                    if abs(x) >= _FLOAT32_LIMIT and x - x == 0.0:
+                        raise OverflowError("float too large to pack with f format")
+                    _pack_uint(buf, _float_to_bits(x), 4, little)
                 elif code == "d":
-                    dbl_bits: int = _double_to_bits(cast(float, v))
-                    _pack_uint(buf, dbl_bits, 8, little)
+                    _pack_uint(buf, _double_to_bits(_float_operand(v)), 8, little)
                 elif code == "?":
-                    buf.append(1 if cast(bool, v) else 0)
+                    buf.append(1 if v else 0)
                 else:
-                    _pack_uint(buf, cast(int, v), size, little)
+                    _pack_uint(buf, _int_operand(v, code, size), size, little)
                 i += 1
-    if value_index != n_values:
-        raise error("pack got too many arguments")
     return bytes(buf)
 
 
-def unpack_from(fmt: str, buffer: bytes | bytearray, offset: int = 0) -> list[object]:
+def unpack_from(fmt: str, buffer: bytes | bytearray, offset: int = 0) -> tuple[object, ...]:
     """Unpack from *buffer* starting at *offset*, per *fmt*.
 
-    Returns a `list[object]`, one boxed element per unpacked value (`s`
+    Returns a `tuple[object, ...]`, one boxed element per unpacked value (`s`
     fields excluded, since a `s` field yields a single `bytes` value for
     its whole repeat count) -- see the module docstring for why a fixed
     tuple-typed return isn't available here.
@@ -304,11 +353,17 @@ def unpack_from(fmt: str, buffer: bytes | bytearray, offset: int = 0) -> list[ob
     little: bool = _byte_order_little(fmt)
     tokens = _tokens(_format_body(fmt))
     total: int = calcsize(fmt)
+    size: int = len(buffer)
     real_offset: int = offset
     if real_offset < 0:
-        real_offset = len(buffer) + real_offset
-    if real_offset < 0 or real_offset + total > len(buffer):
-        raise error("unpack_from requires a buffer of at least the format's size, starting at offset")
+        if real_offset + total > 0:
+            raise error(f"not enough data to unpack {total} bytes at offset {offset}")
+        real_offset += size
+        if real_offset < 0:
+            raise error(f"offset {offset} out of range for {size}-byte buffer")
+    if real_offset + total > size:
+        raise error(f"unpack_from requires a buffer of at least {total + real_offset} bytes for unpacking {total} bytes "
+                    f"at offset {real_offset} (actual buffer size is {size})")
     result: list[object] = []
     pos: int = real_offset
     for count, code in tokens:
@@ -323,7 +378,7 @@ def unpack_from(fmt: str, buffer: bytes | bytearray, offset: int = 0) -> list[ob
             result.append(bytes(sval))
             pos += count
         else:
-            size: int = _size_of(code)
+            width: int = _size_of(code)
             i = 0
             while i < count:
                 if code == "f":
@@ -336,16 +391,16 @@ def unpack_from(fmt: str, buffer: bytes | bytearray, offset: int = 0) -> list[ob
                     result.append(buffer[pos] != 0)
                 else:
                     is_signed: bool = code in _SIGNED_CODES
-                    result.append(_unpack_uint(buffer, pos, size, little, is_signed))
-                pos += size
+                    result.append(_unpack_uint(buffer, pos, width, little, is_signed))
+                pos += width
                 i += 1
-    return result
+    return tuple(result)
 
 
-def unpack(fmt: str, data: bytes | bytearray) -> list[object]:
+def unpack(fmt: str, data: bytes | bytearray) -> tuple[object, ...]:
     """Unpack the whole of *data* per *fmt* -- *data* must be exactly `calcsize(fmt)` bytes."""
     if calcsize(fmt) != len(data):
-        raise error("unpack requires a buffer of exactly the format's size")
+        raise error(f"unpack requires a buffer of {calcsize(fmt)} bytes")
     return unpack_from(fmt, data, 0)
 
 
@@ -372,14 +427,14 @@ def pack_into(fmt: str, buffer: bytearray, offset: int, *values: object) -> None
         i += 1
 
 
-def _iter_unpack_records(fmt: str, buffer: bytes | bytearray, size: int) -> Iterator[list[object]]:
+def _iter_unpack_records(fmt: str, buffer: bytes | bytearray, size: int) -> Iterator[tuple[object, ...]]:
     offset: int = 0
     while offset < len(buffer):
         yield unpack_from(fmt, buffer, offset)
         offset += size
 
 
-def iter_unpack(fmt: str, buffer: bytes | bytearray) -> Iterator[list[object]]:
+def iter_unpack(fmt: str, buffer: bytes | bytearray) -> Iterator[tuple[object, ...]]:
     """Iterate over the consecutive `calcsize(fmt)`-byte records of *buffer*; its length is checked up front."""
     size: int = calcsize(fmt)
     if size == 0:
@@ -405,11 +460,11 @@ class Struct:
     def pack_into(self, buffer: bytearray, offset: int, *values: object) -> None:
         pack_into(self.format, buffer, offset, *values)
 
-    def unpack(self, buffer: bytes | bytearray) -> list[object]:
+    def unpack(self, buffer: bytes | bytearray) -> tuple[object, ...]:
         return unpack(self.format, buffer)
 
-    def unpack_from(self, buffer: bytes | bytearray, offset: int = 0) -> list[object]:
+    def unpack_from(self, buffer: bytes | bytearray, offset: int = 0) -> tuple[object, ...]:
         return unpack_from(self.format, buffer, offset)
 
-    def iter_unpack(self, buffer: bytes | bytearray) -> Iterator[list[object]]:
+    def iter_unpack(self, buffer: bytes | bytearray) -> Iterator[tuple[object, ...]]:
         return iter_unpack(self.format, buffer)

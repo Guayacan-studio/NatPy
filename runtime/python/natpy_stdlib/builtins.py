@@ -33,7 +33,9 @@ from dataclasses import dataclass
 from natpy import __cpp_include__, __emit_cpp__, __instantiate__, __noexcept__, value_type
 
 
-# <natpy_rt/unicode.h>: the case-mapping and character-property tables behind `str.upper` ... `str.isprintable`.
+# <natpy_rt/os_error.h>: the subclass of `OSError` an errno names; <natpy_rt/unicode.h>: the case-mapping and character-property tables behind `str.upper` ... `str.isprintable`.
+__cpp_include__("<natpy_rt/os_error.h>")
+__cpp_include__("<natpy_rt/text_scan.h>")
 __cpp_include__("<natpy_rt/unicode.h>")
 
 
@@ -151,148 +153,83 @@ class UnboundLocalError(NameError):
     pass
 
 
-# Formats `OSError`'s real-CPython-shaped message from its structured
-# `(errno, strerror, filename)` triple -- a free function rather than
-# inline branching in `OSError.__init__` itself, since `super().__init__
-# (...)` must stay that constructor's single, unconditional first
-# statement (see `OSError`'s own class docstring below for why).
-def _format_os_error(err: int | None, strerror: str, filename: str | None) -> str:
-    if err is None:
-        return strerror
-    # Rebound into a plain, non-`Optional` local: an f-string's `{...}`
-    # interpolation renders through the *declared* `int | None` type
-    # regardless of the `is None` narrowing above, and the plain-int piece
-    # takes no `std::optional<int64_t>` -- a real, narrow gap in
-    # how narrowing propagates into f-string codegen specifically,
-    # worked around the same way other narrowing-sensitive spots in this
-    # codebase do: an explicit re-declaration forces the concrete type.
-    errno_val: int = err
-    if filename is not None:
-        return f"[Errno {errno_val}] {strerror}: {filename!r}"
-    return f"[Errno {errno_val}] {strerror}"
-
-
-# `OSError` and the direct-lineage subclasses `io.py`'s file-backed
-# `FileIO` needs. Deliberately narrow: only the subclasses a real
-# `fopen`/`fseek` failure in this codebase can actually raise (`ENOENT`/
-# `EACCES`/`EEXIST`/`EISDIR`/`ENOTDIR`) -- the process/socket-related
-# members of CPython's `OSError` subtree (`BlockingIOError`,
-# `ChildProcessError`, the `ConnectionError` family, `InterruptedError`,
-# `ProcessLookupError`) have no caller in this codebase
-# and stay unimplemented (scope-triage.md).
+# `OSError` and the subclasses this stdlib's file and thread calls raise. The others of CPython's subtree
+# (`BlockingIOError`, `ChildProcessError`, the `ConnectionError` family, `InterruptedError`, `ProcessLookupError`)
+# are not provided (scope-triage.md): their error numbers give a plain `OSError`.
 #
-# CPython's `OSError` constructor is polymorphic by *argument
-# count* (`OSError(msg)` for a plain message; `OSError(errno, strerror)`/
-# `OSError(errno, strerror, filename)` for the structured, `.errno`/
-# `.strerror`/`.filename`-populating form) -- a constructor cannot be
-# `@overload`-declared (functions-and-calls.md §11), so this single
-# fixed signature covers both real shapes via the first parameter's
-# nullability instead of argument count: `None` is the "plain message"
-# call (`strerror` carries the whole message verbatim, `str(e) ==
-# strerror`, matching CPython's `.errno`/`.filename` staying `None` there
-# exactly); given, it's the structured call (`str(e)` becomes the real
-# `"[Errno N] strerror"`/`"[Errno N] strerror: 'filename'"` CPython
-# shape). One acknowledged, minor divergence from the plain-message call:
-# real CPython leaves `.strerror` itself `None` too in that case (the
-# message lives only in `BaseException.args`, never mirrored onto
-# `.strerror`) -- here `.strerror` also holds the plain message text,
-# since there is no separate `.args`-only storage path to route it
-# through instead. Every subclass below shares this exact signature,
-# delegating to `OSError`'s own formatting via `super().__init__(...)`.
-#
-# `.errno` is a `@property` over a differently-named backing field
-# (`_errno`, not `errno`) -- deliberately, not stylistically: `errno` is
-# an *object-like macro* on every platform this project targets once
-# `<cerrno>` is included anywhere in the build (`io.py`'s own `_IoGlue`
-# marker needs it for `_raise_for_open_failure`'s real errno
-# classification), and the unified stdlib PCH (docs/04-compiler-
-# internals/cpp-glue.md) makes every stdlib module's includes visible to
-# every other module's generated translation unit -- so a field, or even
-# just a constructor *parameter*, literally spelled `errno` anywhere in
-# the whole program gets silently rewritten by the preprocessor before
-# the C++ compiler ever sees it (`errno` expands to something like
-# `(*__errno_location())` on glibc), producing nonsense constructor
-# signatures. Confirmed the hard way: this exact rewrite broke every
-# `OSError`-family constructor across the whole stdlib PCH the first time
-# this class used a literal `errno` field/parameter name. The synthesized
-# property accessor itself renders as `__natpy_get_errno` (emit_header
-# .cpp's naming convention, "no free accessor functions" doc's own
-# `type[C]` machinery) -- a distinct token the macro can't match, since
-# macro expansion is exact-identifier, not substring -- so the *public*
-# Python-level name stays the real `errno` real CPython code expects;
-# only the private storage and the constructor's own parameter (`err`)
-# had to move off the literal word.
-#
-# The message itself is computed by a free function (`_format_os_error`,
-# below) rather than inline `if`/`elif`/`else` branches ahead of
-# `super().__init__(...)`: NatPy only recognizes `super().__init__(...)`
-# as a base-class-constructor call when it is the constructor's own
-# unconditional *first* statement (emit_source.cpp's
-# `is_super_init_call_stmt`, matching exceptions.md §5's one supported
-# shape) -- anywhere else (including inside an `if`/`else` this
-# constructor would otherwise need to pick the right formatted message)
-# it is just an ordinary, undefined `super` reference, a hard compile
-# error. Routing the branching into a plain function call keeps
-# `super().__init__(...)` a single, unconditional expression while still
-# picking the right message shape.
+# `.errno` is a property over `_errno`: `errno` is an object-like macro once `<cerrno>` is included, so neither a
+# field nor a parameter can carry that name in the generated C++.
 class OSError(Exception):
-    _errno: int | None
-    strerror: str | None
-    filename: str | None
+    _errno: int | None = None
+    strerror: str | None = None
+    filename: str | None = None
 
-    def __init__(self, err: int | None, strerror: str, filename: str | None = None) -> None:
-        super().__init__(_format_os_error(err, strerror, filename))
-        self._errno = err
-        self.strerror = strerror
-        self.filename = filename
+    def __init__(self, err: int | str | None = None, strerror: str | None = None, filename: str | None = None) -> None:
+        if strerror is not None:
+            super().__init__(err, strerror)
+            self.strerror = strerror
+            self.filename = filename
+            if err is not None:
+                if not isinstance(err, str):
+                    self._errno = err
+        elif err is not None:
+            super().__init__(err)
 
     @property
     def errno(self) -> int | None:
         return self._errno
 
+    def __str__(self) -> str:
+        if self.strerror is None:
+            return super().__str__()
+        if self.filename is not None:
+            return f"[Errno {self._errno}] {self.strerror}: {self.filename!r}"
+        return f"[Errno {self._errno}] {self.strerror}"
+
 
 class FileNotFoundError(OSError):
-    def __init__(self, err: int | None, strerror: str, filename: str | None = None) -> None:
-        super().__init__(err, strerror, filename)
+    pass
 
 
 class FileExistsError(OSError):
-    def __init__(self, err: int | None, strerror: str, filename: str | None = None) -> None:
-        super().__init__(err, strerror, filename)
+    pass
 
 
 class PermissionError(OSError):
-    def __init__(self, err: int | None, strerror: str, filename: str | None = None) -> None:
-        super().__init__(err, strerror, filename)
+    pass
 
 
 class IsADirectoryError(OSError):
-    def __init__(self, err: int | None, strerror: str, filename: str | None = None) -> None:
-        super().__init__(err, strerror, filename)
+    pass
 
 
 class NotADirectoryError(OSError):
-    def __init__(self, err: int | None, strerror: str, filename: str | None = None) -> None:
-        super().__init__(err, strerror, filename)
+    pass
 
 
 class TimeoutError(OSError):
-    """A blocking operation timed out (`concurrent.futures`' `result(timeout)`, `as_completed`)."""
-
-    def __init__(self, message: str = "") -> None:
-        super().__init__(None, message)
+    pass
 
 
-class _SupportsLessThan(Protocol):
-    """Anything with a `<` -- the bound `min`/`max`/`sorted`/`list.sort` need.
-
-    A *structural* bound (generics.md §3): `int`, `str` and a user
-    `@value_type` with its own `__lt__` all satisfy it without inheriting
-    anything, which is the whole point -- there is no base class every
-    orderable type could share."""
-
-    @abstractmethod
-    def __lt__(self, other: object) -> bool: ...
+# `OSError(err, strerror, ...)`, which builds the subclass `err` names: the compiler calls this for a construction of
+# `OSError` itself with two or more arguments (exceptions.md §5).
+def _new_os_error(err: int | None, strerror: str | None, filename: str | None = None) -> OSError:
+    if err is None or strerror is None:
+        return OSError(err, strerror, filename)
+    name: str = __emit_cpp__[str]("NatPy::rt::natpy_make_ref<str>(NatPy::rt::natpy_os_error_class_name(*err))")
+    if name == "FileNotFoundError":
+        return FileNotFoundError(err, strerror, filename)
+    if name == "FileExistsError":
+        return FileExistsError(err, strerror, filename)
+    if name == "PermissionError":
+        return PermissionError(err, strerror, filename)
+    if name == "IsADirectoryError":
+        return IsADirectoryError(err, strerror, filename)
+    if name == "NotADirectoryError":
+        return NotADirectoryError(err, strerror, filename)
+    if name == "TimeoutError":
+        return TimeoutError(err, strerror, filename)
+    return OSError(err, strerror, filename)
 
 
 class _Sized:
@@ -848,46 +785,53 @@ class str(_Sequence[str], _PathLike):
     }
     """)
 
-    # --- Substring search primitives ---------------------------------
-    # `find`/`rfind`/`index`/`rindex` all support arbitrary-length needles
-    # (not just single codepoints). Each is an ordinary O(n*m)
-    # codepoint-slice scan over the `getitem(Slice)`/`__eq__` primitives
-    # already provided above -- no new C++ per method, per
-    # scope-triage.md's "str methods" row. `start`/`stop` are clamped into
-    # `[0, len(self)]` rather than given CPython's full
-    # negative-offset-from-end slice semantics.
-    def find(self, value: str, start: int = 0, stop: int | None = None) -> int:
-        n: int = len(self)
-        m: int = len(value)
-        real_start: int = start if start >= 0 else 0
-        real_stop: int = n if stop is None else stop
-        if real_stop > n:
-            real_stop = n
-        if m == 0:
-            return real_start if real_start <= real_stop else -1
-        i: int = real_start
-        limit: int = real_stop - m
-        while i <= limit:
-            if self[i:i + m] == value:
-                return i
-            i += 1
-        return -1
+    # --- Substring search: over the UTF-8 bytes, whose matches are the codepoints' own ------------------
 
+    __emit_cpp__("""
+    // The bytes of `[start, stop)`, Python's slice rules applied, and the codepoint index they start at; an empty
+    // optional when `start` is past the end or past `stop`.
+    private: struct Window {
+        std::string_view text;
+        size_t first;
+        bool valid;
+    };
+    private: Window natpy_window(int64_t start, std::optional<int64_t> stop) const {
+        const int64_t n = static_cast<int64_t>(this->_storage.length());
+        auto clamp = [n](int64_t i) { return i < 0 ? (i + n < 0 ? int64_t{0} : i + n) : i; };
+        const int64_t from = clamp(start);
+        const int64_t to = std::min(n, stop.has_value() ? clamp(*stop) : n);
+        if (from > to) return {{}, 0, false};
+        const size_t begin = this->_storage.byte_offset(static_cast<size_t>(from));
+        const size_t end = this->_storage.byte_offset(static_cast<size_t>(to));
+        return {this->_storage.bytes().substr(begin, end - begin), static_cast<size_t>(from), true};
+    }
+    private: int64_t natpy_codepoint_index(const Window& w, size_t hit) const {
+        if (hit == std::string_view::npos) return -1;
+        const size_t skipped = this->_storage.is_ascii() ? hit : NatPy::rt::utf8_codepoint_count(w.text.substr(0, hit));
+        return static_cast<int64_t>(w.first + skipped);
+    }
+
+    // `piece`, a view of this string's bytes, as a string: this one itself when it is all of it, as in CPython.
+    public: NatPy::rt::Ref<str> natpy_piece(std::string_view piece) {
+        if (piece.size() == this->_storage.nbytes()) return NatPy::rt::natpy_self_ref(this);
+        const size_t points = this->_storage.is_ascii() ? piece.size() : NatPy::rt::utf8_codepoint_count(piece);
+        return NatPy::rt::natpy_make_ref<str>(NatPy::rt::StringStorage(std::string(piece), points));
+    }
+    """)
+
+    @__noexcept__
+    def find(self, value: str, start: int = 0, stop: int | None = None) -> int:
+        __emit_cpp__("""
+        const Window w = this->natpy_window(start, stop);
+        return w.valid ? this->natpy_codepoint_index(w, w.text.find(value->bytes())) : -1;
+        """)
+
+    @__noexcept__
     def rfind(self, value: str, start: int = 0, stop: int | None = None) -> int:
-        n: int = len(self)
-        m: int = len(value)
-        real_start: int = start if start >= 0 else 0
-        real_stop: int = n if stop is None else stop
-        if real_stop > n:
-            real_stop = n
-        if m == 0:
-            return real_stop if real_stop >= real_start else -1
-        i: int = real_stop - m
-        while i >= real_start:
-            if self[i:i + m] == value:
-                return i
-            i -= 1
-        return -1
+        __emit_cpp__("""
+        const Window w = this->natpy_window(start, stop);
+        return w.valid ? this->natpy_codepoint_index(w, w.text.rfind(value->bytes())) : -1;
+        """)
 
     def index(self, value: str, start: int = 0, stop: int | None = None) -> int:
         result: int = self.find(value, start, stop)
@@ -901,39 +845,48 @@ class str(_Sequence[str], _PathLike):
             raise ValueError("substring not found")
         return result
 
-    def count(self, value: str) -> int:
-        sub: str = value
-        n: int = len(self)
-        m: int = len(sub)
-        if m == 0:
-            return n + 1
-        total: int = 0
-        i: int = 0
-        limit: int = n - m
-        while i <= limit:
-            if self[i:i + m] == sub:
-                total += 1
-                i += m
-            else:
-                i += 1
-        return total
+    @__noexcept__
+    def count(self, value: str, start: int = 0, stop: int | None = None) -> int:
+        __emit_cpp__("""
+        const bool whole = start == 0 && !stop.has_value();
+        const Window w = whole ? Window{this->bytes(), 0, true} : this->natpy_window(start, stop);
+        if (!w.valid) return 0;
+        const std::string_view text = w.text;
+        const std::string_view sub = value->bytes();
+        if (sub.empty()) return static_cast<int64_t>(NatPy::rt::utf8_codepoint_count(text)) + 1;
+        int64_t total = 0;
+        for (size_t at = text.find(sub); at != std::string_view::npos; at = text.find(sub, at + sub.size())) ++total;
+        return total;
+        """)
 
     def encode(self, encoding: str = "utf-8", errors: str = "strict") -> bytes:
         return _encode_str(self, encoding, errors)
 
-    def startswith(self, prefix: str) -> bool:
-        n: int = len(self)
-        m: int = len(prefix)
-        if m > n:
-            return False
-        return self[0:m] == prefix
+    @__noexcept__
+    def _tailmatch(self, affix: str, start: int, stop: int | None, at_end: bool) -> bool:
+        __emit_cpp__("""
+        const bool whole = start == 0 && !stop.has_value();
+        const Window w = whole ? Window{this->bytes(), 0, true} : this->natpy_window(start, stop);
+        return w.valid && (at_end ? w.text.ends_with(affix->bytes()) : w.text.starts_with(affix->bytes()));
+        """)
 
-    def endswith(self, suffix: str) -> bool:
-        n: int = len(self)
-        m: int = len(suffix)
-        if m > n:
+    def startswith(self, prefix: str | tuple[str, ...], start: int = 0, stop: int | None = None) -> bool:
+        if isinstance(prefix, str):
+            return self._tailmatch(prefix, start, stop, False)
+        else:
+            for candidate in prefix:
+                if self._tailmatch(candidate, start, stop, False):
+                    return True
             return False
-        return self[n - m:n] == suffix
+
+    def endswith(self, suffix: str | tuple[str, ...], start: int = 0, stop: int | None = None) -> bool:
+        if isinstance(suffix, str):
+            return self._tailmatch(suffix, start, stop, True)
+        else:
+            for candidate in suffix:
+                if self._tailmatch(candidate, start, stop, True):
+                    return True
+            return False
 
     # --- Case conversion: full Unicode case mapping (CPython's: `ß`.upper() is "SS", the Greek final sigma,
     # titlecase digraphs), natively over the tables of <natpy_rt/unicode.h> ---------------------------------
@@ -1009,20 +962,9 @@ class str(_Sequence[str], _PathLike):
     def isprintable(self) -> bool:
         return __emit_cpp__[bool]("NatPy::rt::unicode::str_isprintable(this->bytes())")
 
+    @__noexcept__
     def isidentifier(self) -> bool:
-        if len(self) == 0:
-            return False
-        first: str = self[0:1]
-        if not ((first >= "a" and first <= "z") or (first >= "A" and first <= "Z") or first == "_"):
-            return False
-        n: int = len(self)
-        i: int = 1
-        while i < n:
-            ch: str = self[i:i + 1]
-            if not ((ch >= "a" and ch <= "z") or (ch >= "A" and ch <= "Z") or (ch >= "0" and ch <= "9") or ch == "_"):
-                return False
-            i += 1
-        return True
+        return __emit_cpp__[bool]("NatPy::rt::unicode::str_isidentifier(this->bytes())")
 
     # --- Prefix/suffix removal, replacement -------------------------------
 
@@ -1064,19 +1006,26 @@ class str(_Sequence[str], _PathLike):
                     parts.append(new_value)
                     done += 1
             return "".join(parts)
-        i: int = 0
-        while i < n and (count < 0 or done < count):
-            hit: int = self.find(old, i)
-            if hit < 0:
-                break
-            parts.append(self[i:hit])
-            parts.append(new_value)
-            i = hit + m
-            done += 1
-        if done == 0:
-            return self
-        parts.append(self[i:])
-        return "".join(parts)
+        __emit_cpp__("""
+        const std::string_view text = this->bytes();
+        const std::string_view from = old->bytes();
+        const std::string_view to = new_value->bytes();
+        std::string out;
+        size_t start = 0;
+        size_t hits = 0;
+        while (count < 0 || static_cast<int64_t>(hits) < count) {
+            const size_t hit = text.find(from, start);
+            if (hit == std::string_view::npos) break;
+            if (hits++ == 0) out.reserve(text.size());
+            out.append(text, start, hit - start);
+            out.append(to);
+            start = hit + from.size();
+        }
+        if (hits == 0) return NatPy::rt::natpy_self_ref(this);
+        out.append(text, start, std::string_view::npos);
+        const size_t points = this->_storage.length() - hits * old->_storage.length() + hits * new_value->_storage.length();
+        return NatPy::rt::natpy_make_ref<str>(NatPy::rt::StringStorage(std::move(out), points));
+        """)
 
     def format(self, *args: object, **kwargs: object) -> str:
         # Non-literal templates only; a literal one is lowered at compile time (strings.md §8).
@@ -1201,19 +1150,27 @@ class str(_Sequence[str], _PathLike):
 
     # --- Padding / justification ------------------------------------------
 
+    @staticmethod
+    def _check_fill(fillchar: str) -> None:
+        if len(fillchar) != 1:
+            raise TypeError("The fill character must be exactly one character long")
+
     def ljust(self, width: int, fillchar: str = " ") -> str:
+        str._check_fill(fillchar)
         n: int = len(self)
         if n >= width:
             return self
         return self[:] + fillchar * (width - n)
 
     def rjust(self, width: int, fillchar: str = " ") -> str:
+        str._check_fill(fillchar)
         n: int = len(self)
         if n >= width:
             return self
         return fillchar * (width - n) + self[:]
 
     def center(self, width: int, fillchar: str = " ") -> str:
+        str._check_fill(fillchar)
         n: int = len(self)
         if n >= width:
             return self
@@ -1253,30 +1210,17 @@ class str(_Sequence[str], _PathLike):
 
     # --- Stripping ----------------------------------------------------------
 
+    @__noexcept__
     def lstrip(self, chars: str | None = None) -> str:
-        n: int = len(self)
-        i: int = 0
-        if chars is not None:
-            while i < n and self[i:i + 1] in chars:
-                i += 1
-            return self[i:]
-        while i < n and self[i:i + 1].isspace():
-            i += 1
-        return self[i:]
+        return __emit_cpp__[str]("this->natpy_piece(NatPy::rt::text::stripped(this->bytes(), chars, true, false))")
 
+    @__noexcept__
     def rstrip(self, chars: str | None = None) -> str:
-        n: int = len(self)
-        i: int = n
-        if chars is not None:
-            while i > 0 and self[i - 1:i] in chars:
-                i -= 1
-            return self[:i]
-        while i > 0 and self[i - 1:i].isspace():
-            i -= 1
-        return self[:i]
+        return __emit_cpp__[str]("this->natpy_piece(NatPy::rt::text::stripped(this->bytes(), chars, false, true))")
 
+    @__noexcept__
     def strip(self, chars: str | None = None) -> str:
-        return self.lstrip(chars).rstrip(chars)
+        return __emit_cpp__[str]("this->natpy_piece(NatPy::rt::text::stripped(this->bytes(), chars, true, true))")
 
     # --- Splitting / joining / partitioning --------------------------------
 
@@ -1324,6 +1268,8 @@ class str(_Sequence[str], _PathLike):
     """)
 
     def partition(self, sep: str) -> tuple[str, str, str]:
+        if not sep:
+            raise ValueError("empty separator")
         idx: int = self.find(sep)
         if idx == -1:
             # `self[:]` (a fresh slice), not bare `self` -- `self` used as a
@@ -1335,6 +1281,8 @@ class str(_Sequence[str], _PathLike):
         return self[0:idx], sep, self[idx + m:]
 
     def rpartition(self, sep: str) -> tuple[str, str, str]:
+        if not sep:
+            raise ValueError("empty separator")
         idx: int = self.rfind(sep)
         if idx == -1:
             return "", "", self[:]
@@ -1343,133 +1291,53 @@ class str(_Sequence[str], _PathLike):
 
     def split(self, sep: str | None = None, maxsplit: int = -1) -> list[str]:
         result: list[str] = []
-        n: int = len(self)
         if sep is None:
-            i: int = 0
-            splits: int = 0
-            while i < n:
-                while i < n and self[i:i + 1].isspace():
-                    i += 1
-                if i >= n:
-                    break
-                if maxsplit >= 0 and splits >= maxsplit:
-                    result.append(self[i:])
-                    return result
-                start: int = i
-                while i < n and not self[i:i + 1].isspace():
-                    i += 1
-                result.append(self[start:i])
-                splits += 1
+            __emit_cpp__("""
+            NatPy::rt::text::split_spaces(this->bytes(), maxsplit, [&](std::string_view piece) {
+                result->append(this->natpy_piece(piece));
+            });
+            """)
             return result
-        sep_len: int = len(sep)
-        if sep_len == 0:
+        by: str = sep
+        if len(by) == 0:
             raise ValueError("empty separator")
-        i = 0
-        splits = 0
-        start = 0
-        while i <= n - sep_len:
-            if maxsplit >= 0 and splits >= maxsplit:
-                break
-            if self[i:i + sep_len] == sep:
-                result.append(self[start:i])
-                i += sep_len
-                start = i
-                splits += 1
-            else:
-                i += 1
-        result.append(self[start:])
+        __emit_cpp__("""
+        result->natpy_reserve(NatPy::rt::text::pieces_hint(this->bytes(), by->bytes(), maxsplit));
+        NatPy::rt::text::split_on(this->bytes(), by->bytes(), maxsplit, [&](std::string_view piece) {
+            result->append(this->natpy_piece(piece));
+        });
+        """)
         return result
 
     def rsplit(self, sep: str | None = None, maxsplit: int = -1) -> list[str]:
-        if maxsplit < 0:
-            return self.split(sep)
-        n: int = len(self)
-        words_rev: list[str] = []
-        if sep is None:
-            i: int = n
-            splits: int = 0
-            while i > 0 and splits < maxsplit:
-                while i > 0 and self[i - 1:i].isspace():
-                    i -= 1
-                if i <= 0:
-                    break
-                end: int = i
-                while i > 0 and not self[i - 1:i].isspace():
-                    i -= 1
-                words_rev.append(self[i:end])
-                splits += 1
-            while i > 0 and self[i - 1:i].isspace():
-                i -= 1
-            # Not `.lstrip()`-ed: CPython keeps the leftover chunk's own
-            # interior/leading whitespace intact once `maxsplit` caps the
-            # split count (" a  b  c ".rsplit(None, 1) == [" a  b", "c"]) --
-            # only the whitespace run immediately adjacent to the last split
-            # word (consumed by the loop just above) is ever removed. `i`
-            # reaches 0 on a leading-whitespace-only remainder, which is
-            # what makes the empty-remainder case below drop it correctly.
-            remainder: str = self[0:i]
-            result: list[str] = []
-            if len(remainder) > 0:
-                result.append(remainder)
-            j: int = len(words_rev) - 1
-            while j >= 0:
-                result.append(words_rev[j])
-                j -= 1
-            return result
-        sep_len: int = len(sep)
-        if sep_len == 0:
-            raise ValueError("empty separator")
-        i = n
-        end = n
-        splits = 0
-        while i >= sep_len and splits < maxsplit:
-            if self[i - sep_len:i] == sep:
-                words_rev.append(self[i:end])
-                i -= sep_len
-                end = i
-                splits += 1
-            else:
-                i -= 1
-        words_rev.append(self[0:end])
+        if sep is None and maxsplit < 0:
+            return self.split()
         result: list[str] = []
-        j = len(words_rev) - 1
-        while j >= 0:
-            result.append(words_rev[j])
-            j -= 1
+        if sep is None:
+            __emit_cpp__("""
+            NatPy::rt::text::rsplit_spaces(this->bytes(), maxsplit, [&](std::string_view piece) {
+                result->append(this->natpy_piece(piece));
+            });
+            """)
+            return result
+        by: str = sep
+        if len(by) == 0:
+            raise ValueError("empty separator")
+        __emit_cpp__("""
+        const int64_t limit = maxsplit < 0 ? std::numeric_limits<int64_t>::max() : maxsplit;
+        NatPy::rt::text::rsplit_on(this->bytes(), by->bytes(), limit, [&](std::string_view piece) {
+            result->append(this->natpy_piece(piece));
+        });
+        """)
         return result
 
     def splitlines(self, keepends: bool = False) -> list[str]:
         result: list[str] = []
-        n: int = len(self)
-        i: int = 0
-        start: int = 0
-        while i < n:
-            ch: str = self[i:i + 1]
-            if ch == "\r":
-                newline_len: int = 1
-                if i + 1 < n and self[i + 1:i + 2] == "\n":
-                    newline_len = 2
-                result.append(self[start:i + newline_len] if keepends else self[start:i])
-                i += newline_len
-                start = i
-            elif (
-                ch == "\n"
-                or ch == "\v"
-                or ch == "\f"
-                or ch == "\x1c"
-                or ch == "\x1d"
-                or ch == "\x1e"
-                or ch == "\x85"
-                or ch == " "
-                or ch == " "
-            ):
-                result.append(self[start:i + 1] if keepends else self[start:i])
-                i += 1
-                start = i
-            else:
-                i += 1
-        if start < n:
-            result.append(self[start:n])
+        __emit_cpp__("""
+        NatPy::rt::text::split_lines(this->bytes(), keepends, [&](std::string_view piece) {
+            result->append(this->natpy_piece(piece));
+        });
+        """)
         return result
 
     @__noexcept__
@@ -1602,18 +1470,47 @@ class _Mapping[K, V](_Collection[K]):
     # argument for why a non-virtual member's own signature is exempt from variance evidence.
     @final
     def get(self, key: K, default_value: V | None = None) -> V | None:
-        if key in self:
+        if not self._natpy_has(key):
+            return default_value
+        try:
             return self[key]
-        return default_value
+        except KeyError:
+            return default_value
 
-    @abstractmethod
-    def keys(self) -> _Iterator[K]: ...
+    # Asks `__getitem__`, which may know keys iterating does not give (a case-insensitive mapping).
+    def __contains__(self, key: object) -> bool:
+        __emit_cpp__("const std::optional<K> own_key = NatPy::rt::natpy_lookup_key<K>(key);")
+        if not __emit_cpp__[bool]("own_key.has_value()"):
+            return False
+        try:
+            __emit_cpp__("(void)this->__getitem__(*own_key);")
+            return True
+        except KeyError:
+            return False
 
-    @abstractmethod
-    def items(self) -> _Iterator[tuple[K, V]]: ...
+    # False where `self[key]` is known to raise `KeyError`: a missing key then costs `get` no exception.
+    def _natpy_has(self, key: K) -> bool:
+        return True
 
-    @abstractmethod
-    def values(self) -> _Iterator[V]: ...
+    def keys(self) -> _Iterator[K]:
+        return self.__iter__()
+
+    # Not generators themselves: what overrides them may return an iterator of its own.
+    def items(self) -> _Iterator[tuple[K, V]]:
+        return _mapping_items(self)
+
+    def values(self) -> _Iterator[V]:
+        return _mapping_values(self)
+
+
+def _mapping_items[K, V](mapping: _Mapping[K, V]) -> _Iterator[tuple[K, V]]:
+    for key in mapping:
+        yield (key, mapping[key])
+
+
+def _mapping_values[K, V](mapping: _Mapping[K, V]) -> _Iterator[V]:
+    for key in mapping:
+        yield mapping[key]
 
 
 class _MutableMapping[K, V](_Mapping[K, V]):
@@ -1629,11 +1526,12 @@ class _MutableMapping[K, V](_Mapping[K, V]):
     def __delitem__(self, key: K) -> None: ...
 
     def pop(self, key: K, default_value: V | None = None) -> V | None:
-        if key in self:
+        try:
             value: V = self[key]
-            del self[key]
-            return value
-        return default_value
+        except KeyError:
+            return default_value
+        del self[key]
+        return value
 
     def _natpy_pop_required(self, key: K) -> V:
         """`pop(key)` with no default: the call site's own arity picks this over `pop` (checker.cpp), so a
@@ -1643,10 +1541,11 @@ class _MutableMapping[K, V](_Mapping[K, V]):
         return value
 
     def setdefault(self, key: K, default: V) -> V:
-        if key in self:
+        try:
             return self[key]
-        self[key] = default
-        return default
+        except KeyError:
+            self[key] = default
+            return default
 
     def clear(self) -> None:
         keys: list[K] = []
@@ -1680,9 +1579,11 @@ class _NoneType:
     public:
         _NoneType(std::nullptr_t) {}
         _NoneType(NatPy::rt::natpy_none_t) {}
+        using natpy_none_value = void;
         // A None-typed value's storage (`x = None`, a `-> None` call's value) is an always-null `object | None`.
         _NoneType(const NatPy::rt::NullableRef<NatPy::rt::object>&) {}
         template <typename U>
+            requires (!std::is_same_v<U, _NoneType>)
         operator std::optional<U>() const { return std::nullopt; }
         template <typename U>
         operator NatPy::rt::NullableRef<U>() const { return NatPy::rt::NullableRef<U>(); }
@@ -1710,6 +1611,25 @@ class range:
         if self.step == 1:
             return "range(" + str(self.start) + ", " + str(self.stop) + ")"
         return "range(" + str(self.start) + ", " + str(self.stop) + ", " + str(self.step) + ")"
+
+    # Two ranges are equal as the sequences they are.
+    def __eq__(self, other: range) -> bool:
+        n: int = self.__len__()
+        if n != other.__len__():
+            return False
+        return n == 0 or (self.start == other.start and (n == 1 or self.step == other.step))
+
+    def __hash__(self) -> int:
+        n: int = self.__len__()
+        return hash((n, self.start if n > 0 else 0, self.step if n > 1 else 0))
+
+    def index(self, value: int) -> int:
+        if not self.__contains__(value):
+            raise ValueError("range.index(x): x not in range")
+        return (value - self.start) // self.step
+
+    def count(self, value: int) -> int:
+        return 1 if self.__contains__(value) else 0
 
     def __getitem__(self, index: int) -> int:
         n: int = self.__len__()
@@ -1758,6 +1678,33 @@ class range:
             i += 1
 
 
+# `range(*src)` and `slice(*src)` of a source whose length only the running program knows.
+def _range_of(*args: int) -> range:
+    n = len(args)
+    if n == 1:
+        return range(0, args[0], 1)
+    if n == 2:
+        return range(args[0], args[1], 1)
+    if n == 3:
+        return range(args[0], args[1], args[2])
+    if n == 0:
+        raise TypeError("range expected at least 1 argument, got 0")
+    raise TypeError(f"range expected at most 3 arguments, got {n}")
+
+
+def _slice_of(*args: int | None) -> slice:
+    n = len(args)
+    if n == 1:
+        return slice(None, args[0], None)
+    if n == 2:
+        return slice(args[0], args[1], None)
+    if n == 3:
+        return slice(args[0], args[1], args[2])
+    if n == 0:
+        raise TypeError("slice expected at least 1 argument, got 0")
+    raise TypeError(f"slice expected at most 3 arguments, got {n}")
+
+
 class _RangeSequence(_Sequence[int]):
     """A `range` held where an `Iterable[int]`/`Sequence[int]` slot expects a reference object
     (builtins.md §3a): a view over the range, never a materialized copy."""
@@ -1794,6 +1741,12 @@ class _RangeSequence(_Sequence[int]):
 
     def __repr__(self) -> str:
         return self.r.__repr__()
+
+    def __eq__(self, other: _RangeSequence) -> bool:
+        return self.r == other.r
+
+    def __hash__(self) -> int:
+        return self.r.__hash__()
 
     def __contains__(self, x: object) -> bool:
         if isinstance(x, int):
@@ -1891,6 +1844,7 @@ class list[T](_MutableSequence[T]):
     __emit_cpp__("""
     protected: NatPy::rt::ListStorage<T> _storage;
 
+    public: using natpy_item = T;
     public: explicit list(std::initializer_list<T> init) : _storage(init) {}
 
     // `[item, ...] * count`, whose operands codegen writes in evaluation order (emit_list_literal).
@@ -1922,6 +1876,11 @@ class list[T](_MutableSequence[T]):
     public: T getitem(int64_t index) const {
         size_t safe_idx = NatPy::rt::natpy_normalize_and_check_index(index, _storage.size(), "list index out of range");
         return _storage[safe_idx];
+    }
+
+    // The element itself, for a store into a value type's field (value-vs-reference.md §2c).
+    public: T& natpy_slot(int64_t index) requires(!std::is_same_v<T, bool>) {
+        return _storage[NatPy::rt::natpy_normalize_and_check_index(index, _storage.size(), "list index out of range")];
     }
 
     public: void setitem(int64_t index, const T& value) {
@@ -2025,9 +1984,16 @@ class list[T](_MutableSequence[T]):
     public: auto end() { return _storage.end(); }
     public: auto begin() const { return _storage.begin(); }
     public: auto end() const { return _storage.end(); }
+    public: NatPy::rt::NatpyItems natpy_put_items(NatPy::rt::NatpyItemSink& sink) const {
+        for (const T& item : _storage) NatPy::rt::natpy_put_item(sink, item);
+        return NatPy::rt::NatpyItems::Sequence;
+    }
     // A read-only cursor at the first element, for a loop whose body cannot change the list (refcount-elision.md,
     // frozen list loops): read once, then indexed below the length read with it.
-    public: auto natpy_cbegin() const { return _storage.cbegin(); }
+    public: auto natpy_cbegin() const {
+        if constexpr (std::is_same_v<T, bool>) return NatPy::rt::natpy_bit_cursor(_storage.cbegin());
+        else return _storage.cbegin();
+    }
     """)
 
     def __init__(self, iterable: _Iterable[T] | None = None) -> None:
@@ -2037,9 +2003,12 @@ class list[T](_MutableSequence[T]):
 
     @__noexcept__
     def append(self, item: T) -> None:
-        __emit_cpp__("this->_storage.push_back(item);")
+        __emit_cpp__("NatPy::rt::natpy_append_item(this->_storage, std::move(item));")
 
     def __repr__(self) -> str:
+        __emit_cpp__("const NatPy::rt::NatpyReprGuard guard(this);")
+        if __emit_cpp__[bool]("guard.inside_itself()"):
+            return "[...]"
         parts: list[str] = ["["]
         n: int = len(self)
         i: int = 0
@@ -2143,6 +2112,19 @@ class list[T](_MutableSequence[T]):
             i = i + 1
         return True
 
+    # Lexicographic: the first pair of unequal elements decides, by its own `<`.
+    def __lt__(self, other: list[T]) -> bool:
+        return __emit_cpp__[bool]("NatPy::rt::natpy_seq_compare(this, other) == -1")
+
+    def __le__(self, other: list[T]) -> bool:
+        return __emit_cpp__[bool]("NatPy::rt::natpy_seq_compare(this, other) <= 0")
+
+    def __gt__(self, other: list[T]) -> bool:
+        return __emit_cpp__[bool]("NatPy::rt::natpy_seq_compare(this, other) == 1")
+
+    def __ge__(self, other: list[T]) -> bool:
+        return __emit_cpp__[bool]("NatPy::rt::natpy_is_one_of(NatPy::rt::natpy_seq_compare(this, other), 0, 1)")
+
     # CPython's `list * int` / `int * list` repetition (`__mul__`/`__rmul__`):
     # a NEW list holding the same elements repeated `n` times -- reference-
     # category elements are repeated by reference (same object, not deep-
@@ -2205,7 +2187,8 @@ class list[T](_MutableSequence[T]):
                     std::stable_sort(this->_storage.begin(), this->_storage.end(),
                         [&less](const T& x, const T& y) { return less(y, x); });
                 } else {
-                    std::stable_sort(this->_storage.begin(), this->_storage.end(), less);
+                    std::stable_sort(this->_storage.begin(), this->_storage.end(),
+                        [&less](const T& x, const T& y) { return less(x, y); });
                 }
             } else if (this->_storage.size() > 1) {
                 NatPy::rt::natpy_throw_unorderable<U>();
@@ -2216,7 +2199,8 @@ class list[T](_MutableSequence[T]):
                     std::stable_sort(this->_storage.begin(), this->_storage.end(),
                         [](const T& x, const T& y) { return NatPy::rt::PythonLess{}(y, x); });
                 } else {
-                    std::stable_sort(this->_storage.begin(), this->_storage.end(), NatPy::rt::PythonLess{});
+                    std::stable_sort(this->_storage.begin(), this->_storage.end(),
+                        [](const T& x, const T& y) { return NatPy::rt::PythonLess{}(x, y); });
                 }
             } else if (this->_storage.size() > 1) {
                 NatPy::rt::natpy_throw_unorderable<T>();
@@ -2229,17 +2213,7 @@ class list[T](_MutableSequence[T]):
         return __emit_cpp__[_Iterator[T]]("NatPy::rt::natpy_make_ref<_list_iterator<T>>(NatPy::rt::natpy_self_ref(this))")
 
     def __reversed__(self) -> _Iterator[T]:
-        # TODO: It must be fixed, it should return a real lazy iterator
-        # (yield-based generator). Blocked on the compiler properly overriding
-        # virtual base methods with generator-shaped methods
-        # (generator_hides_base_method in emit_header.cpp).
-        result: list[T] = list()
-        n: int = len(self)
-        i: int = n - 1
-        while i >= 0:
-            result.append(self[i])
-            i = i - 1
-        return result.__iter__()
+        return __emit_cpp__[_Iterator[T]]("NatPy::rt::natpy_make_ref<_list_reverse_iterator<T>>(NatPy::rt::natpy_self_ref(this))")
 
     # --- _MutableSequence[T] (formerly known-gaps.md's gap -- `list[T]`
     # declared this protocol's methods as @abstractmethod for structural
@@ -2320,7 +2294,7 @@ class list[T](_MutableSequence[T]):
 
     @__noexcept__
     def clear(self) -> None:
-        __emit_cpp__("this->_storage.clear();")
+        __emit_cpp__("NatPy::rt::natpy_clear(this->_storage);")
 
     # See __setitem__ above: CPython's `key: int` / `SupportsIndex` / `slice` overload set.
     @overload
@@ -2364,15 +2338,37 @@ class _list_iterator[T](_Iterator[T]):
         return __emit_cpp__[T]("this->_source->getitem(this->_index)")
 
 
+class _list_reverse_iterator[T](_Iterator[T]):
+    """`reversed(xs)`: reads the list as it goes, and is exhausted once its index is past a list that shrank."""
+    _index: int
+
+    __emit_cpp__("protected: NatPy::rt::Ref<list<T>> _source = NatPy::rt::natpy_late_init_value<NatPy::rt::Ref<list<T>>>();")
+    __emit_cpp__("public: explicit _list_reverse_iterator(NatPy::rt::Ref<list<T>> source) : _source(std::move(source)), _index(static_cast<int64_t>(_source->len())) {}")
+
+    def __iter__(self) -> _Iterator[T]:
+        return self
+
+    def __next__(self) -> bool:
+        self._index = self._index - 1
+        if self._index < 0 or __emit_cpp__[bool]("this->_index >= static_cast<int64_t>(this->_source->len())"):
+            self._index = 0
+            return False
+        return True
+
+    def __value__(self) -> T:
+        return __emit_cpp__[T]("this->_source->getitem(this->_index)")
+
+
 # --- tuple[T, ...] -----------------------------------------------------------
 
 @final
 class _VarTuple[T](_Sequence[T]):
-    """`tuple[T, ...]`: the homogeneous, variable-length tuple (tuple.md §8).
+    """`tuple[T, ...]`: the homogeneous, variable-length tuple (tuple.md §6).
     Immutable storage over `ListStorage<T>`; Python-visible as `tuple`."""
     __emit_cpp__("""
     protected: NatPy::rt::ListStorage<T> _storage;
 
+    public: using natpy_item = T;
     public: explicit _VarTuple(std::initializer_list<T> init) : _storage(init) {}
 
     public: T getitem(int64_t index) const {
@@ -2399,6 +2395,10 @@ class _VarTuple[T](_Sequence[T]):
         v.natpy_tuple_size(_storage.size());
         for (const T& item : _storage) v.natpy_tuple_item(NatPy::rt::natpy_convert_elem<NatPy::rt::NullableRef<NatPy::rt::object>>(item));
         return true;
+    }
+    public: NatPy::rt::NatpyItems natpy_put_items(NatPy::rt::NatpyItemSink& sink) const {
+        for (const T& item : _storage) NatPy::rt::natpy_put_item(sink, item);
+        return NatPy::rt::NatpyItems::Sequence;
     }
 
     // `fmt % t`: every element is one argument, as for a fixed-shape tuple (strings.md §8).
@@ -2439,13 +2439,13 @@ class _VarTuple[T](_Sequence[T]):
     }
     // Ordering against a fixed-shape tuple: convert it, then compare lexicographically.
     public: template <typename... Us>
-    friend bool operator<(const NatPy::rt::Ref<_VarTuple>& a, const std::tuple<Us...>& b) { return a->_compare(natpy_from_fixed(b)) < 0; }
+    friend bool operator<(const NatPy::rt::Ref<_VarTuple>& a, const std::tuple<Us...>& b) { return a < natpy_from_fixed(b); }
     public: template <typename... Us>
-    friend bool operator<=(const NatPy::rt::Ref<_VarTuple>& a, const std::tuple<Us...>& b) { return a->_compare(natpy_from_fixed(b)) <= 0; }
+    friend bool operator<=(const NatPy::rt::Ref<_VarTuple>& a, const std::tuple<Us...>& b) { return a <= natpy_from_fixed(b); }
     public: template <typename... Us>
-    friend bool operator>(const NatPy::rt::Ref<_VarTuple>& a, const std::tuple<Us...>& b) { return a->_compare(natpy_from_fixed(b)) > 0; }
+    friend bool operator>(const NatPy::rt::Ref<_VarTuple>& a, const std::tuple<Us...>& b) { return a > natpy_from_fixed(b); }
     public: template <typename... Us>
-    friend bool operator>=(const NatPy::rt::Ref<_VarTuple>& a, const std::tuple<Us...>& b) { return a->_compare(natpy_from_fixed(b)) >= 0; }
+    friend bool operator>=(const NatPy::rt::Ref<_VarTuple>& a, const std::tuple<Us...>& b) { return a >= natpy_from_fixed(b); }
     public: template <typename... Us>
     friend bool operator==(const NatPy::rt::Ref<_VarTuple>& a, const std::tuple<Us...>& b) { return a->natpy_equals_fixed(b); }
     public: template <typename... Us>
@@ -2509,30 +2509,18 @@ class _VarTuple[T](_Sequence[T]):
             "this->len() == other->len() && std::equal(this->begin(), this->end(), other->begin(), "
             "[](const T& a, const T& b) { return NatPy::rt::PythonEquator{}(a, b); })")
 
+    # As a `list`'s.
     def __lt__(self, other: _VarTuple[T]) -> bool:
-        return self._compare(other) < 0
+        return __emit_cpp__[bool]("NatPy::rt::natpy_seq_compare(this, other) == -1")
 
     def __le__(self, other: _VarTuple[T]) -> bool:
-        return self._compare(other) <= 0
+        return __emit_cpp__[bool]("NatPy::rt::natpy_seq_compare(this, other) <= 0")
 
     def __gt__(self, other: _VarTuple[T]) -> bool:
-        return self._compare(other) > 0
+        return __emit_cpp__[bool]("NatPy::rt::natpy_seq_compare(this, other) == 1")
 
     def __ge__(self, other: _VarTuple[T]) -> bool:
-        return self._compare(other) >= 0
-
-    # Lexicographic, CPython's tuple ordering: -1 / 0 / 1.
-    def _compare(self, other: _VarTuple[T]) -> int:
-        return __emit_cpp__[int]("""[&]() -> int64_t {
-            size_t n = std::min(this->len(), other->len());
-            for (size_t i = 0; i < n; ++i) {
-                const T& a = this->_storage[i];
-                const T& b = other->_storage[i];
-                if (NatPy::rt::PythonEquator{}(a, b)) continue;
-                return NatPy::rt::PythonLess{}(a, b) ? -1 : 1;
-            }
-            return this->len() < other->len() ? -1 : (this->len() > other->len() ? 1 : 0);
-        }()""")
+        return __emit_cpp__[bool]("NatPy::rt::natpy_is_one_of(NatPy::rt::natpy_seq_compare(this, other), 0, 1)")
 
     def __hash__(self) -> int:
         return __emit_cpp__[int]("NatPy::rt::natpy_hash_sequence(this->begin(), this->end())")
@@ -2603,11 +2591,19 @@ class dict[K, V](_MutableMapping[K, V]):
     protected: NatPy::rt::MapStorage<K, V> _storage;
 
     // A `{k: v, ...}` display: a repeated key ends up with its last value, as in CPython.
-    public: explicit dict(std::initializer_list<typename NatPy::rt::MapStorage<K, V>::value_type> init) {
+    public: using natpy_item = typename NatPy::rt::MapStorage<K, V>::value_type;
+    public: explicit dict(std::initializer_list<natpy_item> init) {
         for (const auto& entry : init) _storage.insert_or_assign(entry.first, entry.second);
     }
 
     public: V getitem(const K& key) const {
+        auto it = _storage.find(key);
+        if (it == _storage.end()) NatPy::rt::natpy_throw_key_error(key);
+        return it->second;
+    }
+
+    // The value itself, for a store into a value type's field (value-vs-reference.md §2c).
+    public: V& natpy_slot(const K& key) {
         auto it = _storage.find(key);
         if (it == _storage.end()) NatPy::rt::natpy_throw_key_error(key);
         return it->second;
@@ -2638,6 +2634,14 @@ class dict[K, V](_MutableMapping[K, V]):
 
     public: bool erase_key(const K& key) { return _storage.erase(key) > 0; }
 
+    public: NatPy::rt::NatpyItems natpy_put_items(NatPy::rt::NatpyItemSink& sink) const {
+        for (const auto& entry : _storage) {
+            NatPy::rt::natpy_put_item(sink, entry.first);
+            NatPy::rt::natpy_put_item(sink, entry.second);
+        }
+        return NatPy::rt::NatpyItems::Mapping;
+    }
+
     // Room for `n` entries at once, where the backend's table can be told: fewer rehashes while it fills.
     public: void natpy_reserve(size_t n) { NatPy::rt::natpy_hashed_reserve(_storage, n); }
 
@@ -2657,6 +2661,9 @@ class dict[K, V](_MutableMapping[K, V]):
                 self[key] = value
 
     def __repr__(self) -> str:
+        __emit_cpp__("const NatPy::rt::NatpyReprGuard guard(this);")
+        if __emit_cpp__[bool]("guard.inside_itself()"):
+            return "{...}"
         parts: list[str] = ["{"]
         first: bool = True
         for key in self:
@@ -2678,12 +2685,10 @@ class dict[K, V](_MutableMapping[K, V]):
             yield key
 
     def values(self) -> _Iterator[V]:
-        for key in self:
-            yield self[key]
+        return __emit_cpp__[_Iterator[V]]("NatPy::rt::natpy_make_ref<_dict_values<K, V>>(NatPy::rt::natpy_self_ref(this))")
 
     def items(self) -> _Iterator[tuple[K, V]]:
-        for key in self:
-            yield key, self[key]
+        return __emit_cpp__[_Iterator[tuple[K, V]]]("NatPy::rt::natpy_make_ref<_dict_items<K, V>>(NatPy::rt::natpy_self_ref(this))")
 
     # --- _Mapping[K, V]/_Collection[K]/_Iterable[K]/_Container[K]/_Sized
     # abstract-method conformance -- same "thin delegate to the hardcoded
@@ -2704,7 +2709,7 @@ class dict[K, V](_MutableMapping[K, V]):
         `None`) if it is absent. A one-argument call site is bound to
         `_natpy_pop_required` instead (checker.cpp), which raises `KeyError`
         on a missing key as CPython's does."""
-        if key in self:
+        if self._natpy_has(key):
             v: V = self[key]
             __emit_cpp__("(void)this->erase_key(key);")
             return v
@@ -2717,7 +2722,7 @@ class dict[K, V](_MutableMapping[K, V]):
 
     @__noexcept__
     def clear(self) -> None:
-        __emit_cpp__("this->_storage.clear();")
+        __emit_cpp__("NatPy::rt::natpy_clear(this->_storage);")
 
     def __len__(self) -> int:
         return len(self)
@@ -2729,6 +2734,26 @@ class dict[K, V](_MutableMapping[K, V]):
 
     def __contains__(self, key: object) -> bool:
         return key in self
+
+    # `key in self` for a key of the dict's own type, which `__contains__(object)` cannot take when it is None.
+    def _natpy_has(self, key: K) -> bool:
+        return __emit_cpp__[bool]("this->contains_key(key)")
+
+    # What the checker binds `get(key)` and, for a default that is no None, `get(key, default)` to: one lookup.
+    @final
+    def _natpy_get(self, key: K) -> V | None:
+        __emit_cpp__("""
+        const auto found = this->_storage.find(key);
+        if (found == this->_storage.end()) return NatPy::rt::natpy_none;
+        return found->second;
+        """)
+
+    @final
+    def _natpy_get_or(self, key: K, default_value: V) -> V:
+        __emit_cpp__("""
+        const auto found = this->_storage.find(key);
+        return found == this->_storage.end() ? default_value : V(found->second);
+        """)
 
     def copy(self) -> dict[K, V]:
         return self._natpy_copy()
@@ -2758,7 +2783,7 @@ class dict[K, V](_MutableMapping[K, V]):
         """)
 
     def setdefault(self, key: K, default: V) -> V:
-        if key in self:
+        if self._natpy_has(key):
             return self[key]
         self[key] = default
         return default
@@ -2813,29 +2838,53 @@ class dict[K, V](_MutableMapping[K, V]):
 
 class _dict_iterator[K, V](_Iterator[K]):
 
-    __emit_cpp__("protected: NatPy::rt::Ref<dict<K, V>> _source;")
-    __emit_cpp__("protected: typename NatPy::rt::MapStorage<K, V>::iterator _it;")
-    __emit_cpp__("protected: bool _started = false;")
-
-    __emit_cpp__("public: explicit _dict_iterator(NatPy::rt::Ref<dict<K, V>> source) : _source(std::move(source)), _it(_source->begin()) {}")
+    __emit_cpp__("protected: NatPy::rt::DictCursor<dict<K, V>> _at;")
+    __emit_cpp__("public: explicit _dict_iterator(NatPy::rt::Ref<dict<K, V>> source) : _at(std::move(source)) {}")
 
     def __iter__(self) -> _Iterator[K]:
         return self
 
     def __next__(self) -> bool:
         """This method is a deviation from the standard Python iterator protocol."""
-        __emit_cpp__("""
-        if (this->_started) {
-            if (this->_it != this->_source->end()) ++this->_it;
-        } else {
-            this->_started = true;
-        }
-        return this->_it != this->_source->end();
-        """)
+        return __emit_cpp__[bool]("this->_at.advance()")
 
     def __value__(self) -> K:
         """This method is a deviation from the standard Python iterator protocol."""
-        return __emit_cpp__[K]("this->_it->first")
+        return __emit_cpp__[K]("this->_at.entry().first")
+
+
+class _dict_values[K, V](_Iterator[V]):
+
+    __emit_cpp__("protected: NatPy::rt::DictCursor<dict<K, V>> _at;")
+    __emit_cpp__("public: explicit _dict_values(NatPy::rt::Ref<dict<K, V>> source) : _at(std::move(source)) {}")
+
+    def __iter__(self) -> _Iterator[V]:
+        return self
+
+    def __next__(self) -> bool:
+        """This method is a deviation from the standard Python iterator protocol."""
+        return __emit_cpp__[bool]("this->_at.advance()")
+
+    def __value__(self) -> V:
+        """This method is a deviation from the standard Python iterator protocol."""
+        return __emit_cpp__[V]("this->_at.entry().second")
+
+
+class _dict_items[K, V](_Iterator[tuple[K, V]]):
+
+    __emit_cpp__("protected: NatPy::rt::DictCursor<dict<K, V>> _at;")
+    __emit_cpp__("public: explicit _dict_items(NatPy::rt::Ref<dict<K, V>> source) : _at(std::move(source)) {}")
+
+    def __iter__(self) -> _Iterator[tuple[K, V]]:
+        return self
+
+    def __next__(self) -> bool:
+        """This method is a deviation from the standard Python iterator protocol."""
+        return __emit_cpp__[bool]("this->_at.advance()")
+
+    def __value__(self) -> tuple[K, V]:
+        """This method is a deviation from the standard Python iterator protocol."""
+        return __emit_cpp__[tuple[K, V]]("std::tuple<K, V>(this->_at.entry().first, this->_at.entry().second)")
 
 
 # --- _OrderedDict -------------------------------------------------------
@@ -2847,14 +2896,24 @@ class _OrderedDict[K, V](_MutableMapping[K, V]):
 
     __emit_cpp__("""
     public: template <typename X> bool natpy_contains(const X& x) { return this->_data->natpy_contains(x); }
+    public: NatPy::rt::NatpyItems natpy_put_items(NatPy::rt::NatpyItemSink& sink) const {
+        for (const K& key : *this->_keys) {
+            NatPy::rt::natpy_put_item(sink, key);
+            NatPy::rt::natpy_put_item(sink, this->_data->getitem(key));
+        }
+        return NatPy::rt::NatpyItems::Mapping;
+    }
     """)
 
-    def __init__(self) -> None:
+    def __init__(self, iterable: _Iterable[tuple[K, V]] | None = None) -> None:
         self._data = dict()
         self._keys = list()
+        if iterable is not None:
+            for key, value in iterable:
+                self[key] = value
 
     def __setitem__(self, key: K, value: V) -> None:
-        if key not in self._data:
+        if not self._data._natpy_has(key):
             self._keys.append(key)
         self._data[key] = value
 
@@ -2862,13 +2921,24 @@ class _OrderedDict[K, V](_MutableMapping[K, V]):
         return self._data[key]
 
     def __delitem__(self, key: K) -> None:
-        if key not in self._data:
+        if not self._data._natpy_has(key):
             __emit_cpp__("NatPy::rt::natpy_throw_key_error(key);")
         __emit_cpp__("this->_data->erase_key(key);")
         self._keys.remove(key)
 
     def __contains__(self, key: object) -> bool:
         return key in self._data
+
+    def _natpy_has(self, key: K) -> bool:
+        return self._data._natpy_has(key)
+
+    @final
+    def _natpy_get(self, key: K) -> V | None:
+        return self._data._natpy_get(key)
+
+    @final
+    def _natpy_get_or(self, key: K, default_value: V) -> V:
+        return self._data._natpy_get_or(key, default_value)
 
     def __len__(self) -> int:
         return len(self._data)
@@ -2880,7 +2950,7 @@ class _OrderedDict[K, V](_MutableMapping[K, V]):
 
     # Same call shapes as dict.pop (see its docstring).
     def pop(self, key: K, default_value: V | None = None) -> V | None:
-        if key in self._data:
+        if self._data._natpy_has(key):
             value: V = self._data[key]
             self.__delitem__(key)
             return value
@@ -2892,7 +2962,7 @@ class _OrderedDict[K, V](_MutableMapping[K, V]):
         return value
 
     def setdefault(self, key: K, default: V) -> V:
-        if key in self._data:
+        if self._data._natpy_has(key):
             return self._data[key]
         self[key] = default
         return default
@@ -2930,6 +3000,9 @@ class _OrderedDict[K, V](_MutableMapping[K, V]):
             yield (k, self._data[k])
 
     def __repr__(self) -> str:
+        __emit_cpp__("const NatPy::rt::NatpyReprGuard guard(this);")
+        if __emit_cpp__[bool]("guard.inside_itself()"):
+            return "..."
         parts: list[str] = ["OrderedDict({"]
         first: bool = True
         for k in self._keys:
@@ -2952,7 +3025,7 @@ class _OrderedDict[K, V](_MutableMapping[K, V]):
     # inserted position), matching CPython's own default. `last=False`
     # moves it to the front instead.
     def move_to_end(self, key: K, last: bool = True) -> None:
-        if key not in self._data:
+        if not self._data._natpy_has(key):
             __emit_cpp__("NatPy::rt::natpy_throw_key_error(key);")
         self._keys.remove(key)
         if last:
@@ -3180,6 +3253,7 @@ def _as_base_set[T](it: _Iterable[T]) -> _BaseSet[T]:
 @final
 class set[T](_BaseSet[T], _MutableSet[T]):
     __emit_cpp__("""
+    public: using natpy_item = T;
     public: explicit set(std::initializer_list<T> init) {
         for (const T& item : init) this->insert_item(item);
     }
@@ -3213,7 +3287,7 @@ class set[T](_BaseSet[T], _MutableSet[T]):
 
     @__noexcept__
     def clear(self) -> None:
-        __emit_cpp__("this->_storage.clear();")
+        __emit_cpp__("NatPy::rt::natpy_clear(this->_storage);")
 
     def copy(self) -> set[T]:
         result: set[T] = set()
@@ -3263,13 +3337,13 @@ class set[T](_BaseSet[T], _MutableSet[T]):
     def _natpy_intersection_update(self, others: list[_Iterable[T]]) -> None:
         kept: set[T] = set()
         self._fill_intersection(kept, others)
-        __emit_cpp__("this->_storage.clear(); this->natpy_insert_all(kept);")
+        __emit_cpp__("NatPy::rt::natpy_clear(this->_storage); this->natpy_insert_all(kept);")
 
     @final
     def _natpy_difference_update(self, others: list[_Iterable[T]]) -> None:
         for o in others:
             if o is self:
-                __emit_cpp__("this->_storage.clear();")
+                __emit_cpp__("NatPy::rt::natpy_clear(this->_storage);")
                 return
             for item in o:
                 __emit_cpp__("this->erase_item(item);")
@@ -3278,7 +3352,7 @@ class set[T](_BaseSet[T], _MutableSet[T]):
     def _natpy_symmetric_difference_update(self, other: _Iterable[T]) -> None:
         o: _BaseSet[T] = _as_base_set(other)
         if o is self:
-            __emit_cpp__("this->_storage.clear();")
+            __emit_cpp__("NatPy::rt::natpy_clear(this->_storage);")
             return
         __emit_cpp__("""
         for (auto it = o->begin(); it != o->end(); ++it) {
@@ -3360,6 +3434,7 @@ class _set_iterator[T](_Iterator[T]):
 @final
 class frozenset[T](_BaseSet[T]):
     __emit_cpp__("""
+    public: using natpy_item = T;
     public: explicit frozenset(std::initializer_list<T> init) {
         for (const T& item : init) this->insert_item(item);
     }
@@ -4643,7 +4718,7 @@ class bytearray(_ByteSeq, _MutableSequence[int]):
 
     @__noexcept__
     def clear(self) -> None:
-        __emit_cpp__("this->_storage.clear();")
+        __emit_cpp__("NatPy::rt::natpy_clear(this->_storage);")
 
     def copy(self) -> bytearray:
         return bytearray(self)
@@ -5101,6 +5176,51 @@ def _make_translation_table(frm: _ByteSeq, to: _ByteSeq) -> bytes:
 # value does not fit raises OverflowError where CPython would build a big integer; `signed`
 # may also be passed positionally, unlike CPython's keyword-only parameter.
 
+class _float_ops:
+    @staticmethod
+    @__noexcept__
+    def is_integer(value: float) -> bool:
+        return __emit_cpp__[bool]("std::isfinite(value) && std::trunc(value) == value")
+
+
+# `dict.fromkeys` and `OrderedDict.fromkeys`, with a value and without: the class named there has no type arguments, which
+# these infer.
+class _dict_ops:
+    @staticmethod
+    def fromkeys[K, V](iterable: _Iterable[K], value: V) -> dict[K, V]:
+        result: dict[K, V] = dict()
+        for key in iterable:
+            result[key] = value
+        return result
+
+
+class _dict_none_ops:
+    @staticmethod
+    def fromkeys[K](iterable: _Iterable[K]) -> dict[K, object | None]:
+        result: dict[K, object | None] = dict()
+        for key in iterable:
+            result[key] = None
+        return result
+
+
+class _ordered_dict_ops:
+    @staticmethod
+    def fromkeys[K, V](iterable: _Iterable[K], value: V) -> _OrderedDict[K, V]:
+        result: _OrderedDict[K, V] = _OrderedDict()
+        for key in iterable:
+            result[key] = value
+        return result
+
+
+class _ordered_dict_none_ops:
+    @staticmethod
+    def fromkeys[K](iterable: _Iterable[K]) -> _OrderedDict[K, object | None]:
+        result: _OrderedDict[K, object | None] = _OrderedDict()
+        for key in iterable:
+            result[key] = None
+        return result
+
+
 # <bit>: `std::bit_width` and `std::popcount`, named because no other include of this module promises it.
 @__cpp_include__("<bit>")
 class _int_ops:
@@ -5180,6 +5300,11 @@ class _int_ops:
 
     @staticmethod
     @__noexcept__
+    def is_integer(value: int) -> bool:
+        return True
+
+    @staticmethod
+    @__noexcept__
     def bit_length(value: int) -> int:
         return __emit_cpp__[int]("""[&]() -> int64_t {
             uint64_t magnitude = value < 0 ? static_cast<uint64_t>(0) - static_cast<uint64_t>(value) : static_cast<uint64_t>(value);
@@ -5220,19 +5345,132 @@ def enumerate[T](items: _Iterable[T], start: int = 0) -> _Iterable[tuple[int, T]
         i = i + 1
 
 
-def zip[T, U](a: _Iterable[T], b: _Iterable[U], strict: bool = False) -> _Iterable[tuple[T, U]]:
+# An iterator is asked for its next item, and gives it, before the following one is asked: `zip(it, it)` pairs an
+# iterator's items, and the first exhausted one leaves the later ones where they were.
+def zip[A, B](a: _Iterable[A], b: _Iterable[B], strict: bool = False) -> _Iterable[tuple[A, B]]:
     a_iter = a.__iter__()
     b_iter = b.__iter__()
     while True:
-        a_cont = a_iter.__next__()
-        b_cont = b_iter.__next__()
-        if not a_cont or not b_cont:
-            if strict and a_cont != b_cont:
-                raise ValueError("zip() argument lengths differ")
+        if not a_iter.__next__():
+            if strict and b_iter.__next__():
+                raise ValueError("zip() argument 2 is longer than argument 1")
             break
         a_val = a_iter.__value__()
+        if not b_iter.__next__():
+            if strict:
+                raise ValueError("zip() argument 2 is shorter than argument 1")
+            break
         b_val = b_iter.__value__()
         yield a_val, b_val
+
+
+# `zip` of another number of iterables: a call of `zip` names the one of its arity (checker.cpp's zip_of_arity).
+def _zip1[A](a: _Iterable[A], strict: bool = False) -> _Iterable[tuple[A]]:
+    a_iter = a.__iter__()
+    while True:
+        if not a_iter.__next__():
+            break
+        a_val = a_iter.__value__()
+        yield (a_val,)
+
+
+def _zip3[A, B, C](a: _Iterable[A], b: _Iterable[B], c: _Iterable[C], strict: bool = False) -> _Iterable[tuple[A, B, C]]:
+    a_iter = a.__iter__()
+    b_iter = b.__iter__()
+    c_iter = c.__iter__()
+    while True:
+        if not a_iter.__next__():
+            if strict and b_iter.__next__():
+                raise ValueError("zip() argument 2 is longer than argument 1")
+            if strict and c_iter.__next__():
+                raise ValueError("zip() argument 3 is longer than arguments 1-2")
+            break
+        a_val = a_iter.__value__()
+        if not b_iter.__next__():
+            if strict:
+                raise ValueError("zip() argument 2 is shorter than argument 1")
+            break
+        b_val = b_iter.__value__()
+        if not c_iter.__next__():
+            if strict:
+                raise ValueError("zip() argument 3 is shorter than arguments 1-2")
+            break
+        c_val = c_iter.__value__()
+        yield a_val, b_val, c_val
+
+
+def _zip4[A, B, C, D](a: _Iterable[A], b: _Iterable[B], c: _Iterable[C], d: _Iterable[D], strict: bool = False) -> _Iterable[tuple[A, B, C, D]]:
+    a_iter = a.__iter__()
+    b_iter = b.__iter__()
+    c_iter = c.__iter__()
+    d_iter = d.__iter__()
+    while True:
+        if not a_iter.__next__():
+            if strict and b_iter.__next__():
+                raise ValueError("zip() argument 2 is longer than argument 1")
+            if strict and c_iter.__next__():
+                raise ValueError("zip() argument 3 is longer than arguments 1-2")
+            if strict and d_iter.__next__():
+                raise ValueError("zip() argument 4 is longer than arguments 1-3")
+            break
+        a_val = a_iter.__value__()
+        if not b_iter.__next__():
+            if strict:
+                raise ValueError("zip() argument 2 is shorter than argument 1")
+            break
+        b_val = b_iter.__value__()
+        if not c_iter.__next__():
+            if strict:
+                raise ValueError("zip() argument 3 is shorter than arguments 1-2")
+            break
+        c_val = c_iter.__value__()
+        if not d_iter.__next__():
+            if strict:
+                raise ValueError("zip() argument 4 is shorter than arguments 1-3")
+            break
+        d_val = d_iter.__value__()
+        yield a_val, b_val, c_val, d_val
+
+
+def _zip5[A, B, C, D, E](a: _Iterable[A], b: _Iterable[B], c: _Iterable[C], d: _Iterable[D], e: _Iterable[E], strict: bool = False) -> _Iterable[tuple[A, B, C, D, E]]:
+    a_iter = a.__iter__()
+    b_iter = b.__iter__()
+    c_iter = c.__iter__()
+    d_iter = d.__iter__()
+    e_iter = e.__iter__()
+    while True:
+        if not a_iter.__next__():
+            if strict and b_iter.__next__():
+                raise ValueError("zip() argument 2 is longer than argument 1")
+            if strict and c_iter.__next__():
+                raise ValueError("zip() argument 3 is longer than arguments 1-2")
+            if strict and d_iter.__next__():
+                raise ValueError("zip() argument 4 is longer than arguments 1-3")
+            if strict and e_iter.__next__():
+                raise ValueError("zip() argument 5 is longer than arguments 1-4")
+            break
+        a_val = a_iter.__value__()
+        if not b_iter.__next__():
+            if strict:
+                raise ValueError("zip() argument 2 is shorter than argument 1")
+            break
+        b_val = b_iter.__value__()
+        if not c_iter.__next__():
+            if strict:
+                raise ValueError("zip() argument 3 is shorter than arguments 1-2")
+            break
+        c_val = c_iter.__value__()
+        if not d_iter.__next__():
+            if strict:
+                raise ValueError("zip() argument 4 is shorter than arguments 1-3")
+            break
+        d_val = d_iter.__value__()
+        if not e_iter.__next__():
+            if strict:
+                raise ValueError("zip() argument 5 is shorter than arguments 1-4")
+            break
+        e_val = e_iter.__value__()
+        yield a_val, b_val, c_val, d_val, e_val
 
 
 def map[T, U](fn: Callable[[T], U], items: _Iterable[T]) -> _Iterable[U]:
@@ -5247,88 +5485,66 @@ def filter[T](fn: Callable[[T], bool], items: _Iterable[T]) -> _Iterable[T]:
 
 
 def sum[T: (int, float)](items: _Iterable[T], start: T = 0) -> T:
-    # A float sum is compensated like CPython's (Neumaier, bltinmodule.c's cs_add/cs_to_double), so
-    # `sum([0.1] * 10) == 1.0` there and here.
-    if __emit_cpp__[bool]("std::is_same_v<T, double>"):
-        hi: float = __emit_cpp__[float]("static_cast<double>(start)")
-        lo: float = 0.0
-        for x in items:
-            xf: float = __emit_cpp__[float]("static_cast<double>(x)")
-            t: float = hi + xf
-            if abs(hi) >= abs(xf):
-                lo += (hi - t) + xf
-            else:
-                lo += (xf - t) + hi
-            hi = t
-        # Adding a NaN/infinite compensation would turn an overflowed sum into NaN; `lo - lo` is 0 only
-        # when `lo` is finite.
-        if lo != 0.0 and lo - lo == 0.0:
-            hi += lo
-        return __emit_cpp__[T]("static_cast<T>(hi)")
     total: T = start
+    if isinstance(items, list[T]):  # no virtual call per element
+        for y in items:
+            total = total + y
+        return total
     for x in items:
         total = total + x
     return total
 
 
-def min[T: _SupportsLessThan, U: _SupportsLessThan = int](items: _Iterable[T], key: Callable[[T], U] | None = None, default: T | None = None) -> T:
+def min[T, U = int](items: _Iterable[T], key: Callable[[T], U] | None = None, default: T | None = None) -> T:
     it: _Iterator[T] = items.__iter__()
     if not it.__next__():
         if default is None:
-            raise ValueError("min() arg is an empty sequence")
+            raise ValueError("min() iterable argument is empty")
         return default
 
     best: T = it.__value__()
 
-    # Two loop bodies (rather than branching on `key is None` inside one loop) since a real
-    # key= call site pays a per-element key() call and an extra `best_key` comparison the
-    # common no-key path shouldn't carry -- mirrors reduce()'s own two-branch guard-clause
-    # shape (functools.py) for the same is-None-narrowing reason.
+    # Two loops, so that the one without a key pays for neither the calls nor the extra comparison state.
     if key is None:
-        while True:
-            if not it.__next__():
-                break
-            if it.__value__() < best:
-                best = it.__value__()
+        while it.__next__():
+            item: T = it.__value__()
+            if __emit_cpp__[bool]("NatPy::rt::natpy_less(item, best)"):
+                best = item
         return best
 
     best_key: U = key(best)
-    while True:
-        if not it.__next__():
-            break
+    while it.__next__():
         candidate: T = it.__value__()
         candidate_key: U = key(candidate)
-        if candidate_key < best_key:
+        if __emit_cpp__[bool]("NatPy::rt::natpy_less(candidate_key, best_key)"):
             best = candidate
             best_key = candidate_key
 
     return best
 
 
-def max[T: _SupportsLessThan, U: _SupportsLessThan = int](items: _Iterable[T], key: Callable[[T], U] | None = None, default: T | None = None) -> T:
+def max[T, U = int](items: _Iterable[T], key: Callable[[T], U] | None = None, default: T | None = None) -> T:
     it: _Iterator[T] = items.__iter__()
     if not it.__next__():
         if default is None:
-            raise ValueError("max() arg is an empty sequence")
+            raise ValueError("max() iterable argument is empty")
         return default
 
     best: T = it.__value__()
 
+    # Two loops, so that the one without a key pays for neither the calls nor the extra comparison state.
     if key is None:
-        while True:
-            if not it.__next__():
-                break
-            if best < it.__value__():
-                best = it.__value__()
+        while it.__next__():
+            item: T = it.__value__()
+            if __emit_cpp__[bool]("NatPy::rt::natpy_less(best, item)"):
+                best = item
         return best
 
     best_key: U = key(best)
-    while True:
-        if not it.__next__():
-            break
+    while it.__next__():
         candidate: T = it.__value__()
         candidate_key: U = key(candidate)
-        if best_key < candidate_key:
+        if __emit_cpp__[bool]("NatPy::rt::natpy_less(best_key, candidate_key)"):
             best = candidate
             best_key = candidate_key
 

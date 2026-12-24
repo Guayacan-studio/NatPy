@@ -135,6 +135,9 @@ struct Coordinate {
 
 ## 3. Reflected operators (`__radd__`, `__rmul__`)
 
+The left operand's dunder is asked first, except when the right operand's class derives from the left one's and redefines
+the reflected one, as in CPython ([classes-inheritance.md §5e](../01-type-system/classes-inheritance.md)).
+
 In C++ you cannot add a member function to an existing type like `int64_t` to
 handle `5 + custom_obj`. NatPy therefore emits **global non-member operators**
 with flipped parameter order, so external types may appear on the left-hand
@@ -236,6 +239,12 @@ inline Ref<Vector> operator+(int64_t lhs, const Ref<Vector>& rhs) {
 }
 ```
 
+### Dunders with type parameters of their own
+
+`def __rshift__[B](self, nxt: Pipe[B]) -> Pipe[B]` is a member template, so it has no glue operator: `p >> q` is emitted
+as the call `p->__rshift__<B>(q)`, with the type arguments the checker bound from the operand. An operand flowing into a
+`Callable` parameter (`p >> (lambda x: x + 1)`, `p >> parse`) is typed against it, as a call's argument is.
+
 ### Compile-time error enforcement
 
 Because typing is strictly governed by the dunder signatures, the C++ compiler
@@ -284,6 +293,10 @@ expression goes through (not a separate, independently-maintained copy), so
 `n //= 2` / `n **= 10` / `n /= 2` / `n %= 3` on a primitive get the same
 float-cast / floor-division / sign-corrected-modulo handling a plain
 `n = n // 2` / `n = n / 2` / `n = n % 2` gets.
+
+The result is then assigned back under the rules of any assignment, so `n /= 2` on an `int` and `b += 1` on a
+`bool` are compile errors, as `n = n / 2` is: a local keeps one type. The bitwise and shift operators have no
+meaning on a `float`, augmented or not; `&`, `|` and `^` of two `bool`s give a `bool`.
 
 **The target is evaluated once.** An attribute or subscript target is both
 read and written, but — as in CPython — its receiver/container and index are
@@ -381,15 +394,24 @@ d: tuple[int, int] = divmod(-7, 3)  # (-3, 2)
 
 ```cpp
 // C++ (emitted)
-auto d = [&] {
-    int64_t l = -7;
-    int64_t r = 3;
-    int64_t q = static_cast<int64_t>(std::floor(static_cast<double>(l) / static_cast<double>(r)));
-    int64_t m = l % r;
-    if (m != 0 && ((m < 0) != (r < 0))) m += r;
-    return std::make_tuple(q, m);
-}();
+std::tuple<int64_t, int64_t> d = rt::natpy_idivmod(-7, 3);  // natpy_ifloordiv and natpy_imod
 ```
+
+### Rounding
+
+`a * b + c` compiles to one fused multiply-add, with a single rounding, wherever the target's CPU has one: always on
+arm64, on x86-64 with an `-march` that includes FMA (`x86-64-v3`). That is faster and closer to the exact value, but not
+CPython's bits: `x * x - x * x` may give the rounding error of `x * x` instead of `0.0`, two spellings of one formula may
+differ in the last bit, and so may two CPUs. Clang fuses across statements too (`-ffp-contract=fast`). A
+discriminant that should be zero may come out slightly negative, so clamp what goes into `math.sqrt`, and compare
+computed floats with a tolerance.
+
+The runtime and the stdlib fuse like any other code, and `sum` of floats is a plain running sum: `sum([0.1] * 10)` is
+`0.9999999999999999`, where CPython compensates it to `1.0` (`math.fsum` is exact). Only `random` is compiled without
+fusion, so a seed gives the same floats on every CPU, CPython's.
+
+`-ffp-contract=off` in a build's `ccflags`, or in those of one file group, rounds every operation as CPython does. MSVC's
+`cl.exe` never fuses.
 
 ## 5a. Exponentiation (`**`)
 
@@ -691,8 +713,8 @@ class's `NatpyDynOps`, [runtime-type-info.md §3a](../01-type-system/runtime-typ
 — the runtime type's own `__eq__`
 (a compiled class's, a `str`'s content, a boxed value's value: `1 == 1.0`
 across `int`/`float`/`bool` as in CPython), else identity — and
-`<`/`<=`/`>`/`>=` fall back to address ordering, rather than failing to
-compile. The runtime hook casts `other` to the class `__eq__` declares as its parameter (a base such as
+`<`/`<=`/`>`/`>=` order two numbers or two strings held as `object` and raise CPython's `TypeError` for anything else
+(`natpy_dynamic_order`). The runtime hook casts `other` to the class `__eq__` declares as its parameter (a base such as
 `bytes`/`bytearray`'s shared `_ByteSeq`, so sibling classes compare through it), and to the
 class itself otherwise. `hash()` of an `object`-typed value dispatches the same way
 (`natpy_dynamic_hash`), so equal boxed values hash equal. `str` and value types are
@@ -700,14 +722,31 @@ unaffected — their own content-equality/dataclass-equality `operator==`
 families (and, for value types, an analogous per-dunder mapping) already
 cover them.
 
-Each of `__lt__`/`__le__`/`__gt__`/`__ge__` is dispatched to *independently* —
-defining only `__lt__` does **not** synthesize `<=`/`>`/`>=` from it (unlike
-`functools.total_ordering`): CPython itself keeps these four independent, and
-NatPy's fixtures are differential-tested against a real CPython oracle, so a
-class providing only `__lt__` still has `<=`/`>`/`>=` fall back to address
-ordering, not a derived comparison. `!=` is the one derived case, mirroring
+An ordering whose left operand's class lacks the dunder asks the right one for the
+**reflected** one, as CPython does: `a > b` is `b.__lt__(a)` when only `__lt__` is
+declared, `a >= b` is `b.__le__(a)`, and the other way round. Nothing else is derived
+(unlike `functools.total_ordering`): with `__lt__` alone, `<=` and `>=` raise `TypeError`. The generic `Ref<T>` operators decide
+it at compile time; a `@value_type` struct gets the missing member (`bool operator>(const
+M& other) const { return other < *this; }`), and, for a comparison declared on `other:
+object`, one that takes the class itself and boxes it, which is what containers compare
+with. Ordering a `@value_type` that has neither dunder is a compile error. `!=` is the one derived case, mirroring
 CPython's own default `object.__ne__` (`not __eq__`) — a class with no
-`__ne__` override still gets `!=` from `__eq__`'s negation.
+`__ne__` override still gets `!=` from `__eq__`'s negation, and one that declares `__ne__` is asked for it, also
+through `object`.
+
+**The right operand first.** CPython asks the right operand's reflected dunder before the left one's when its class
+derives from the left one's. A comparison does the same, on the operands' dynamic classes, where a subclass of the common
+class declares that dunder ([classes-inheritance.md §5e](../01-type-system/classes-inheritance.md)): `P() == S()` runs
+`S.__eq__`. A dunder that only such a subclass declares is reached too. Where the subclass merely inherits the dunder the
+left operand's runs first, which only a class whose `__lt__` and `__gt__` (or `a == b` and `b == a`) disagree can show.
+Two operands typed `object`, and the elements a container compares by `==`, are asked left first.
+
+**A comparison dunder that returns no `bool`** (`def __lt__(self, v: object) -> Expr`, the shape of a query builder)
+gives the comparison its declared type, `==` and `!=` included: `(col >= 18) & (col < 65)` is an `Expr`. It is called by
+name (`ComparePair::result`), the right operand's first when its class derives from the left one's, as in CPython. As a
+condition the value's truth decides, as for any other value; `a != b` through such an `__eq__` is `not (a == b)`. In a
+chain (`a < b < c`) each comparison counts by its truth and the chain is a `bool`, where CPython gives the last value
+evaluated. Containers compare their elements by a `bool`-returning `__eq__` only, and by identity without one.
 
 **Ordering against an operand of another type.** A class whose `__lt__`/`__le__`/
 `__gt__`/`__ge__` accepts an operand that is not of its own family (`def __lt__(self,
@@ -762,7 +801,12 @@ p == t                    # compile-time error: no common ancestor
 The same rule covers every pair of operands with no type relation at all:
 `1 == "a"`, `"a" == [1]`, a `@value_type` against a `str` are compile-time
 errors (`cannot compare incompatible types`). Numbers compare with numbers
-(`1 == 1.0`). An `object` operand against a `str` (or any class with no
+(`1 == 1.0`), an `int` with a `float` by value even past 2**53, where a double cannot
+hold every integer: `natpy_int_float_order` compares as doubles first and looks at the
+integers only when those are equal, and an operand known to be small or a float literal
+below 2**53 needs only the plain C++ operator. Equal numbers hash equal
+(`hash(2) == hash(2.0)`). Two interfaces with no common ancestor compare for equality as
+objects, since one class may implement both. An `object` operand against a `str` (or any class with no
 identity-comparable common class) compares with Python's dynamic `==` over
 the runtime objects (`NatPy::rt::natpy_py_eq`, reflected `__eq__` included);
 an `object` against a flat value type still needs an explicit narrowing.
@@ -852,8 +896,9 @@ scalar ([primitives.md §2.1a](../01-type-system/primitives.md)), a `tuple[T, ..
 different shapes ([tuple.md §6](../02-runtime-library/tuple.md)), else `object`, into
 which each selected branch is boxed as it is -- `n or 2.5` is the `int` itself or `2.5`,
 and prints as CPython does. A `None` branch makes the join nullable (`n or None`); a
-chain of nothing but `None`s is None. An `or`/`and` operand with no type of its own (a
-bare function reference) has no value to return: a compile error outside a condition.
+chain of nothing but `None`s is None. A function's name is the `Callable` of its signature
+(`cb or default`); operands of different signatures have no common one, and the name of a
+generic function has no type of its own: compile errors outside a condition.
 
 Into a typed slot -- a return, an annotated local or field, an argument -- each
 branch must fit the slot on its own (a ternary of an `int` and a `str` into an `int`

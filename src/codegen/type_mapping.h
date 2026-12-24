@@ -31,6 +31,7 @@
 #include <string>
 #include <vector>
 
+#include "cpp_text.h"
 #include "../frontend/ast.h"
 #include "../frontend/outline.h"
 #include "../ir/typed_ir.h"
@@ -110,33 +111,15 @@ std::string module_namespace(const std::string& dotted_name);
 // classes/functions (generics.md §4, emit_source.h's render_generic_definition).
 // ---------------------------------------------------------------------- //
 
-// Backslash-escapes `\` and `"` for a path spelled inside a `#line N "..."`
-// directive's string literal -- matters for Windows paths (`C:\foo\bar.py`).
-std::string escape_line_directive_path(const std::string& path);
+// What a field of the C++ type `storage` holds until `__init__` assigns it (natpy_rt/detail/late_init.h), as the operand
+// of its member initializer.
+std::string render_empty_state(const std::string& storage);
 
-// Placed at the end of a whole function/method/constructor/property-accessor
-// body's rendered text (never after a nested if/for/while/try block, which
-// stays inside the same body and is followed by the next Python statement's
-// own #line directive). A later call to resolve_line_directive_resets
-// rewrites every occurrence into a real `#line <n> "<generated_filename>"`
-// directive once the position within the fully-assembled output is known --
-// emitting the reset directly at render time isn't possible, since the text
-// is still sitting in a per-function buffer, concatenated into the final
-// file (with unknown preceding line count) only later.
-extern const char* const kLineDirectiveResetSentinel;
+// The member `member` of the plain enum whose class is written `enum_class`: a static constant of that class, except one
+// named like its nested `Value`.
+std::string render_enum_member(const std::string& enum_class, const std::string& member);
 
-// Second pass over fully-assembled generated text: replaces every reset
-// sentinel with a real `#line <n> "<generated_filename>"` directive naming
-// the line immediately following it, so debugger/backtrace attribution
-// returns to the generated file for the boilerplate between one spliced
-// Python-attributed body and the next.
-std::string resolve_line_directive_resets(const std::string& content, const std::string& generated_filename);
-
-// Opening/closing brace text for `namespace NatPy::<dotted> { ... }`
-// (one nested `namespace X {` per dotted segment, per modules.md §1's
-// worked example -- easier to compare-and-swap diff than the C++17
-// `namespace a::b::c {` single-line form, and matches the doc's own
-// skeleton rendering).
+// Opening/closing text for `namespace NatPy::<dotted> { ... }`.
 std::string namespace_open(const std::string& dotted_name);
 std::string namespace_close(const std::string& dotted_name);
 
@@ -270,6 +253,9 @@ struct AnnotationContext {
     // family apart from an ordinary opaque `T`. Absent for every other type
     // parameter.
     std::map<std::string, natpy::sema::EnumKind> active_type_param_enum_bounds;
+    // The declaration (bound, constraint set) of each member of `active_type_params` that has one: how a member of a
+    // `T` value is reached depends on it (emit_source.cpp's reaches_member_by_shape, member_read_through_param).
+    std::map<std::string, natpy::sema::ResolvedTypeParam> active_type_param_decls;
     // This module's typed IR: the source of every compound default value (emit_header.cpp's
     // render_default_value_expr). Null where no typed IR exists.
     const natpy::ir::TypedModule* typed = nullptr;
@@ -308,49 +294,19 @@ std::string library_api_prologue(const std::string& library_name);
 std::string render_type_annotation(const natpy::frontend::AstNode* annotation, const AnnotationContext& ctx,
                                     bool as_param = false);
 
-// Returns the *inner* constructible type name for `annotation` -- the same
-// classification render_type_annotation uses, but with the Ref<...>/
-// NullableRef<...>/std::optional<...> wrapper stripped (a `X | None` union
-// is unwrapped to X first). Used at a construction site whose declared
-// target type is already known, e.g. `x: list[A | None] = list()` renders
-// the RHS as `natpy_make_ref<ListCollection<NullableRef<A>>>()` -- this is the
-// `ListCollection<NullableRef<A>>` part; `x: Point = Point(1, 2)` (a
-// `@value_type`) needs just `Point` (bare, no `Ref<...>` wrapper) to build
-// `Point(1, 2)` rather than `natpy_make_ref<Point>(...)`. Best-effort "object" for
-// an unresolvable shape.
-std::string cpp_constructible_type(const natpy::frontend::AstNode* annotation, const AnnotationContext& ctx);
-
 // True iff `annotation`'s top-level classification is a @value_type class or
-// primitive (i.e. cpp_constructible_type's result is constructed directly,
+// primitive (constructed directly,
 // `T(...)`, rather than through `natpy_make_ref<T>(...)`).
 bool is_value_type_annotation(const natpy::frontend::AstNode* annotation, const AnnotationContext& ctx);
-
-// For emit_source.cpp's list/dict/set-literal codegen (literal_element_type
-// and display_slot_types): resolves `annotation` through the FULL alias chain
-// -- own-module `type` alias chain-walking AND cross-module alias
-// substitution (type-aliases.md) -- and, if what it ultimately names is a
-// `base_name`-shaped container ("list"/"set"/"frozenset"/"dict") with
-// exactly `n_args` generic arguments, returns each argument's C++ storage
-// spelling in declaration order (1 element for list/set/frozenset, 2
-// [key, value] for dict). Returns nullopt when the alias-resolved annotation
-// isn't `base_name`-shaped with that many args (including when `annotation`
-// itself is null, or isn't an alias at all but also isn't already a direct
-// `base_name[...]` Subscript) -- callers keep their existing fallback
-// (first-element-type inference, then Ref<object>) unchanged in that case.
-// This is the one place literal-element-type inference needs to route
-// through alias resolution: unlike an ordinary field/param/return position,
-// a container *literal*'s expected annotation is looked at directly by
-// codegen (raw AST) rather than via an already-resolved ResolvedType, so it
-// otherwise never sees through a `type IntList = list[int]`-style alias.
-std::optional<std::vector<std::string>> resolve_aliased_container_args(const natpy::frontend::AstNode* annotation,
-                                                                          const std::string& base_name,
-                                                                          size_t n_args,
-                                                                          const AnnotationContext& ctx);
 
 // Looks up a class's ClassInterface anywhere in the build: `ctx.own_interface`
 // if `id.module` names the emitting module, else `ctx.all_interfaces`.
 // Returns nullptr if not found (best-effort callers degrade gracefully).
 const natpy::sema::ClassInterface* find_class_interface(const natpy::sema::TypeId& id, const AnnotationContext& ctx);
+
+// Whether a base of `ci` holds the field `name`: `ci` declaring it again gives it a new starting value, never a second
+// storage (classes-inheritance.md §4c).
+bool base_holds_field(const natpy::sema::ClassInterface& ci, const std::string& name, const AnnotationContext& ctx);
 
 // Whether `ci`'s `type_npy7` is the runtime's `generic_type` (sema's class_descriptor_is_erased).
 bool descriptor_is_erased(const natpy::sema::ClassInterface& ci, const AnnotationContext& ctx);
@@ -390,6 +346,9 @@ bool exception_ctor_is_builtin(const natpy::sema::ClassInterface& ci, const Anno
 // through `ctx` when given.
 natpy::sema::ResolvedType resolved_type_of_type_arg(const natpy::sema::TypeId& id, const AnnotationContext* ctx);
 
+// interface.h's dataclass_init_is_method over this context's classes.
+bool dataclass_init_is_method(const natpy::sema::ClassInterface& ci, const AnnotationContext& ctx);
+
 std::vector<natpy::sema::ResolvedField> collect_value_type_fields(const natpy::sema::ClassInterface& ci,
                                                                     const AnnotationContext& ctx);
 
@@ -401,6 +360,8 @@ std::vector<natpy::sema::ResolvedField> collect_value_type_fields(const natpy::s
 // be maximal-munched into the escape -- everything else passes through
 // verbatim.
 std::string render_string_literal(const std::string& value);
+// The runtime base every instantiation of the generic exception class `id` shares (exceptions.md §2).
+std::string exception_family_cpp_type(const natpy::sema::TypeId& id);
 
 // Number of Unicode codepoints in `value`, which is UTF-8 bytes. Equal to the
 // number of `char32_t` code units the matching `U"..."` literal produces.
@@ -419,9 +380,16 @@ size_t utf8_codepoint_count(const std::string& value);
 // comparison overload as well.
 std::string render_static_str_literal(const std::string& value);
 
-// A `b"..."` literal as an expression building a fresh `bytes_type` (a fully qualified class name): the
-// payload is a function-static byte array copied once into the new object (`natpy_assign_bytes`).
-// `raw` holds one original byte (0-255) per char.
+// `text`, a finished `.h`/`.cpp` of module `iface`, with `NatPy::` dropped before the runtime's namespace and those of
+// root-level modules (cpp_text.h), except a name something nearer than `NatPy` has too.
+std::string with_short_module_names(std::string text, const natpy::sema::ResolvedInterface& iface,
+                                    const std::map<std::string, natpy::sema::ResolvedInterface>& all_interfaces);
+
+// The `str` object a literal denotes, as a `const Ref<str_type>&` every evaluation shares (strings.md §7).
+std::string render_shared_str_literal(const std::string& value, const std::string& str_type);
+
+// A `b"..."` literal as a `const Ref<bytes_type>&` every evaluation shares: `bytes_type` is a fully qualified class
+// name, and `raw` holds one original byte (0-255) per char, which the first evaluation copies into the object.
 std::string render_bytes_literal_expr(const std::string& raw, const std::string& bytes_type);
 
 // Renders a double as a C++ literal that round-trips (always contains a '.'
@@ -667,8 +635,6 @@ std::string kwonly_struct_usage_name(const std::string& function_or_method_name,
 // unrelated generic body).
 bool type_id_references_any_type_param(const natpy::sema::TypeId& id);
 
-// The presence-bitmask field's name, shared by every synthesized struct.
-inline std::string kwonly_bitmask_field_name() { return "__kw_present"; }
 
 // The name of the trailing struct-typed function/method parameter that
 // carries the bundle (the parameter itself, not the struct type).

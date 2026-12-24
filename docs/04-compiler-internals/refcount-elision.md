@@ -154,6 +154,10 @@ an assignment / decl-init (`AssignRHS`), a by-value call argument (`CallArg`),
 `std::move(...)`, riding `Ref<T>`'s move constructor and the Phase 0
 move-assignment operator.
 
+A read moves only when it is its statement's one read of the name: `f(p.name, p)` and `print(p, [p])` may read `p` through
+a reference after C++ has built the later argument. The value stored by `obj.f = x` is a sink too, and `__emit_cpp__` glue
+counts as a read of every name its text mentions.
+
 The `__del__`-ordering gate (`src/analysis/type_facts.cpp`'s
 `has_observable_dtor`, judged at the `--no-gc` bar): NatPy locals are
 function-scoped, so an `AssignRHS` is always a same-frame handle rename and a
@@ -172,7 +176,7 @@ reassigned, never moved-from, never narrowed, does not escape
 (Phase 1e — a capture into a synchronous-HOF `key=` lambda is not an
 escape), and every read of which is a bare `->`
 dereference (roles `MethodReceiver` / `AttrBase` / `SubscriptBase`). S6b
-emits `T* c = p.operator->();` (or `T* c = this;` for `self`) — no handle, no
+emits `T* c = p.get();` (or `T* c = this;` for `self`) — no handle, no
 counter traffic; every `c->...` read is unchanged. Disabled in generator
 bodies (a borrow into the coroutine frame can dangle after suspension).
 
@@ -183,8 +187,7 @@ wins instead — equally good.
 
 **Frozen list loop.** A `for x in <list>` over a body that provably cannot
 change any list — whatever the element type — reads the storage's start and
-the length once, before the loop (`const auto __lb = src->natpy_cbegin();
-const size_t __ln = src->len();`), and each element as `__lb[i]`, with no
+the length once: it is a range-based `for (T x : *src)`, with no
 index normalization or bounds check (`TypedAnnotations::list_loop_frozen`,
 control-flow.md §1a). Under SGCL both reads go through the storage's GC cell,
 a relaxed atomic word the C++ compiler never hoists by itself, so without this
@@ -194,7 +197,7 @@ sums at the speed of a C array.
 
 **Loop cursor.** A frozen loop's target that is bound nowhere else, read only
 through `->` inside the body (never after the loop, never escaping except as
-below), reads the element in place: S6b emits `T* x = __lb[i].operator->();`
+below), reads the element in place: S6b emits `T* x = __e.get();`
 — no handle copy and no bounds check per element. "Cannot change the list" is
 a conservative allowlist over the body (`LoopBodyScan`): operators, comparisons
 and truth tests only on `int`/`float`/`bool`/`str`; field (not property) reads
@@ -214,6 +217,18 @@ grow as len` is `helpers.grow`, [builtins.md §1](../05-stdlib/builtins.md)), an
 module is the stdlib's own (`ResolvedInterface::from_stdlib`, set when the driver loads the `natpy_stdlib` bundle):
 a project's `math.py` shadows the stdlib's under the same name ([module-resolution.md](../05-stdlib/module-resolution.md)),
 and its `sqrt` may append to the very list the loop reads.
+
+**Filling another container.** This scan answers for the one list the loop reads, so a body may also append to a list
+that is another one, store into a `dict` (an inert key, values whose release runs nothing) or add an inert value to a
+`set`. A list is another one when its element type is a different builtin type, or when it is a local that no other name
+can reach: bound once, to a display, a comprehension or a `list()`/`dict()` call, and used only as the receiver of a method call (no dunder: `__iadd__` returns the list itself), subscripted, iterated,
+compared, returned, or passed to a builtin that only reads it (`FreshBindings::unaliased`). `out.append(f(x))` and
+`counts[k] = counts.get(k, 0) + 1` keep their loops frozen; two names of one list do not. Regions (Phase 3c), whose
+hoists cover several lists, accept none of this.
+
+A frozen loop's target that is no cursor but is bound nowhere else is a `const auto&` to the element, when it holds a
+handle or a tuple of handles and numbers: copying it is left to the uses that keep it. A `@value_type` element is
+copied, since the body may store to the copy's fields.
 
 **Releases are judged strictly**, as in Phase 3c: by `release_safe` of the value a store *drops*, never by
 `has_observable_dtor` of a static type. Under `--no-gc` the drop runs the old value's `__del__` on the spot, and
@@ -324,7 +339,7 @@ own normalization and `IndexError`:
 parameter, never narrowed), bound by that one statement in the whole function, not pre-declared by the local
 declaration plan, and every read of it is inside the region and a `->` dereference (the Phase 3 roles: field
 reads and stores, method receivers, subscripts, iteration). The Phase 3 emission does the rest:
-`Body* bj = __lb_bodies[j].operator->();` — no handle and no counter traffic. A read of `x` after the loop, an
+`Body* bj = __lb_bodies[j].get();` — no handle and no counter traffic. A read of `x` after the loop, an
 escape (a store to a field or container, a `return`, an argument), or a second binding keeps `x` owning; the
 hoisted read stays.
 
@@ -545,6 +560,23 @@ keeps the hoisted, guarded read.
 This is stricter than an empty `StoreSummary` (store-effects.md): a function that stores no field may still append
 to a module-level list, which would leave the region's hoisted storage dangling.
 
+### Phase 3h — comprehensions and dict loops
+
+The same scan (`LoopBodyScan`) judges two more loops:
+
+- **A comprehension's clauses** (`freeze_comprehensions`, `TypedAnnotations::frozen_clauses`, one bit per `for`
+  clause). Clause `i` is frozen when its conditions, the later clauses and the element cannot change any container. A
+  nested comprehension over builtin containers, and `any`/`all`/`sum`/`min`/`max` over one of inert elements, are
+  scanned too; a set's items and a dict's keys must be inert, and a dict's values safe to release. A frozen clause reads
+  its items in place (`for (const Ref<Box>& b : *__list_src)`), a `dict` or its `keys()`/`values()`/`items()` straight
+  from the entries, and a local or a chain of its plain fields without a pin (`unpinned_clauses`; a property may
+return a temporary, which the loop owns). Any other clause over a list reads it live, by index, as a
+  `for` statement does. A fused consumer (control-flow.md §4a) whose test or comparison may run user code reads every
+  clause live.
+- **A `for` over a `dict`** or one of those views (`freeze_dict_loops`, `TypedAnnotations::dict_loop_frozen`): with a
+  body that can change no container but another one, it iterates the entries themselves, with no iterator object and no
+  `tuple` per item. A target bound nowhere else is a reference to the key or the value.
+
 ### Allocations
 
 Three shapes allocate a list only to consume it at once; S6b builds them without it:
@@ -613,6 +645,9 @@ temporary array per row that a buffer kept between frames would replace.
   `tests/multi/builtin_names_imported_alias/` imports functions as `len`, `range` and `list` and
   `tests/cases/builtin_names_rebound.py` defines its own `len`: the loops and lists they bound keep the checked
   lowering. `tests/multi/project_math_shadows_stdlib/` is a loop over a project `math.sqrt` that grows the list.
+- `tests/cases/comprehension_live_sources.py` and `tests/cases/loops_filling_containers.py` (Phases 3b and 3h):
+  clauses and bodies that change what they iterate, through a field, an alias, a dunder or a walrus, next to the
+  shapes read in place.
 - Behavior fixtures (`tests/cases/`, dual-backend + CPython oracle): a
   `__del__`-ordering fixture under `--no-gc` is the primary soundness
   tripwire; plus aliasing, thread-escape, loops with `break`/`continue`,

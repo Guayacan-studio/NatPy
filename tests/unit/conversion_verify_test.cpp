@@ -123,6 +123,30 @@ void test_comparison_operands() {
     NATPY_CHECK(!verify(compare).empty());
 }
 
+// A key read at a narrower type than its declared one, and an unpacking's target.
+void test_reads() {
+    auto lookup = [](const TypeId&) -> const ClassInterface* { return nullptr; };
+    TypedNode read;
+    read.kind = TypedNodeKind::Name;
+    read.type = type(kSub);
+    read.annotations.narrowed_from = type(kObject, true);
+    NATPY_CHECK(!verify(read).empty());
+    read.annotations.narrowing = natpy::sema::narrowing_steps(type(kObject, true), type(kSub), lookup);
+    NATPY_CHECK(read.annotations.narrowing.has(ConversionKind::Downcast));
+    NATPY_CHECK_EQ(verify(read), std::string());
+    // The unwrap alone leaves it at its declared class.
+    read.annotations.narrowing = natpy::sema::narrowing_steps(type(kObject, true), type(kObject), lookup);
+    NATPY_CHECK(verify(read).find("conversions: unwrap") != std::string::npos);
+
+    TypedNode target;
+    target.kind = TypedNodeKind::Name;
+    target.type = type(kObject);
+    target.annotations.unpacked_from = type(kInt);
+    NATPY_CHECK(!verify(target).empty());
+    target.annotations.conversions.set(ConversionKind::Box);
+    NATPY_CHECK_EQ(verify(target), std::string());
+}
+
 }  // namespace
 
 int main() {
@@ -130,5 +154,6 @@ int main() {
     test_steps();
     test_branches();
     test_comparison_operands();
+    test_reads();
     return natpy::test::finish("conversion_verify_test");
 }

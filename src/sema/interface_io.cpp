@@ -82,7 +82,14 @@ namespace {
 //  34: no new field -- ResolvedParam::passing of a fixed tuple is `const T&` (value-vs-reference.md §4a), so an
 //      interface written before it describes other C++ signatures.
 //  35: ResolvedFunction::loop_safe (refcount-elision.md Phase 3g): a frozen region keeps a call of it.
-constexpr uint64_t kNtpiFormatVersion = 35;
+//  36: ResolvedField::init (`field(init=False)`): an importer's constructor call passes no such field.
+//  37: GenericAliasInfo::resolved (the alias's value resolved where it is defined).
+//  38: ResolvedFunction::dispatches (a generic method with a virtual slot, generics.md §4a).
+//  39: ClassInterface::is_runtime_checkable and ResolvedInterface::protocol_tests (runtime-type-info.md §5b): an importer's
+//      class that has the members of such a Protocol derives from it, and a test that would miss a class is an error.
+//  40: dropped ResolvedParam::override_vtable_type (S6 reads the inherited slots themselves, classes-inheritance.md §5d);
+//      added ResolvedFunction::has_static_slot and has_reflected_slot (§5e).
+constexpr uint64_t kNtpiFormatVersion = 40;
 
 // A netstring-token writer: every atomic value is emitted as
 // "<byte-length>:<bytes>", so no delimiter character anywhere in a name,
@@ -425,7 +432,6 @@ void write_param(Writer& w, const ResolvedParam& p) {
     write_opt_resolved_type(w, p.variadic_element_type);
     w.boolean(p.should_hoist_default);
     w.u64(static_cast<uint64_t>(p.ownership));  // format 4+ (S5.5 borrowed params)
-    write_opt_resolved_type(w, p.override_vtable_type);  // format 18+ (override param widening)
     w.boolean(p.default_expr != nullptr);  // format 24+
     if (p.default_expr != nullptr) write_ast_node(w, *p.default_expr);
     w.str(p.default_cell);  // format 30+
@@ -443,7 +449,6 @@ ResolvedParam read_param(Reader& r) {
     p.variadic_element_type = read_opt_resolved_type(r);
     p.should_hoist_default = r.boolean();
     p.ownership = static_cast<natpy::sema::ParamOwnership>(r.u64());  // S5.5 borrowed params
-    p.override_vtable_type = read_opt_resolved_type(r);               // format 18+
     if (r.boolean()) {
         p.default_expr = read_ast_node(r, p.span).release();
     }
@@ -514,6 +519,9 @@ void write_function(Writer& w, const ResolvedFunction& f) {
     w.boolean(f.is_static);
     w.boolean(f.is_classmethod);
     w.boolean(f.uses_cls_value);  // format 30+
+    w.boolean(f.dispatches);      // format 38+
+    w.boolean(f.has_static_slot);  // format 40+
+    w.boolean(f.has_reflected_slot);  // format 40+
     w.boolean(f.is_overload);
     w.boolean(f.is_abstract);
     w.boolean(f.is_inline);
@@ -548,6 +556,9 @@ ResolvedFunction read_function(Reader& r) {
     f.is_static = r.boolean();
     f.is_classmethod = r.boolean();
     f.uses_cls_value = r.boolean();  // format 30+
+    f.dispatches = r.boolean();      // format 38+
+    f.has_static_slot = r.boolean();  // format 40+
+    f.has_reflected_slot = r.boolean();  // format 40+
     f.is_overload = r.boolean();
     f.is_abstract = r.boolean();
     f.is_inline = r.boolean();
@@ -584,6 +595,7 @@ void write_field(Writer& w, const ResolvedField& f) {
     w.boolean(f.has_default_factory);
     w.boolean(f.compare);
     w.boolean(f.repr);
+    w.boolean(f.init);
     w.boolean(f.hash.has_value());
     w.boolean(f.hash.value_or(false));
     w.str(f.default_cell);  // format 30+
@@ -602,6 +614,7 @@ ResolvedField read_field(Reader& r) {
     f.has_default_factory = r.boolean();
     f.compare = r.boolean();
     f.repr = r.boolean();
+    f.init = r.boolean();
     bool has_hash = r.boolean();
     bool hash = r.boolean();
     if (has_hash) f.hash = hash;
@@ -705,6 +718,7 @@ void write_class(Writer& w, const ClassInterface& c) {
     w.u64(static_cast<uint64_t>(c.category));
     w.boolean(c.is_value_type);
     w.boolean(c.is_protocol);
+    w.boolean(c.is_runtime_checkable);
     w.u64(static_cast<uint64_t>(c.enum_kind));
     w.u64(static_cast<uint64_t>(c.enum_value_shape));
     w.vec(c.enum_members, [](Writer& w2, const ResolvedEnumMember& m) { write_enum_member(w2, m); });
@@ -742,6 +756,7 @@ ClassInterface read_class(Reader& r) {
     c.category = static_cast<TypeCategory>(r.u64());
     c.is_value_type = r.boolean();
     c.is_protocol = r.boolean();
+    c.is_runtime_checkable = r.boolean();
     c.enum_kind = static_cast<EnumKind>(r.u64());
     c.enum_value_shape = static_cast<EnumValueShape>(r.u64());
     c.enum_members = r.vec<ResolvedEnumMember>([](Reader& r2) { return read_enum_member(r2); });
@@ -808,6 +823,7 @@ void write_generic_alias(Writer& w, const GenericAliasInfo& a) {
     w.vec(a.type_param_names, [](Writer& w2, const std::string& s) { w2.str(s); });
     w.boolean(a.value != nullptr);
     if (a.value != nullptr) write_ast_node(w, *a.value);
+    write_opt_resolved_type(w, a.resolved);
 }
 
 GenericAliasInfo read_generic_alias(Reader& r) {
@@ -816,6 +832,7 @@ GenericAliasInfo read_generic_alias(Reader& r) {
     if (r.boolean()) {
         a.value = read_ast_node(r, natpy::diagnostics::SourceSpan{}).release();
     }
+    a.resolved = read_opt_resolved_type(r);
     return a;
 }
 
@@ -964,6 +981,11 @@ std::string serialize_interface_payload(const ResolvedInterface& iface, bool wit
         w2.boolean(lit.is_bool);
     });
     w.map(iface.constexpr_final_var_text, [](Writer& w2, const std::string& text) { w2.str(text); });
+    w.vec(iface.protocol_tests, [](Writer& w2, const ProtocolTest& t) {
+        write_type_id(w2, t.protocol);
+        write_type_id(w2, t.operand);
+        write_span(w2, t.span);
+    });
     w.vec(iface.cpp_includes, [](Writer& w2, const natpy::frontend::CppIncludeSpec& spec) {
         write_cpp_include_spec(w2, spec);
     });  // format 29+
@@ -1019,6 +1041,13 @@ std::optional<ResolvedInterface> deserialize_interface(std::string_view data,
         return lit;
     });
     iface.constexpr_final_var_text = r.map<std::string>([](Reader& r2) { return r2.str(); });
+    iface.protocol_tests = r.vec<ProtocolTest>([](Reader& r2) {
+        ProtocolTest t;
+        t.protocol = read_type_id(r2);
+        t.operand = read_type_id(r2);
+        t.span = read_span(r2);
+        return t;
+    });
     iface.cpp_includes =
         r.vec<natpy::frontend::CppIncludeSpec>([](Reader& r2) { return read_cpp_include_spec(r2); });  // format 29+
     iface.fp_iface = r.u64();

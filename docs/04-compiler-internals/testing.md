@@ -36,7 +36,9 @@ Two properties make the battery trustworthy:
   harness-level monkeypatch (`tests/harness/run_tests.py`'s `oracle_run`,
   applied after `import typing` and before the fixture module is imported —
   real CPython's own `typing.cast` is a pure static-analysis no-op and would
-  never raise). Fixtures open with `from __future__ import annotations` so
+  never raise). The oracle runs in UTF-8 mode, since a NatPy program's text is
+  UTF-8 on every platform, and a fixture spells a `Path` with `as_posix()`:
+  CPython's `str(path)` has backslashes on Windows. Fixtures open with `from __future__ import annotations` so
   forward references and the `T | None` syntax evaluate cleanly under
   CPython.
 
@@ -763,6 +765,7 @@ wiring):
 | `natpy_type_info_test_gc` / `_no_gc` | NTI (`natpy_rt/type_info.h`, [runtime-type-info.md](../01-type-system/runtime-type-info.md)): primary-chain and secondary-table lookups return the subobject C++'s own `static_cast` gives, through diamonds, stateless mixins, colliding secondary slots, a stateless type over a primary base, a primary chain deeper than the inline display, variance views (which answer only for their target) and run-time targets; eight threads binding one type at once all see it bound; the type-argument ids (`Ref`, `NullableRef`/`optional`, tuples, scalars) are distinct |
 | `natpy_bundle_search_test` | bundle directory names, scanning, flavor choice, stdlib precedence, dependency order and cycles; and the header-only `src/driver/native_build.h` (compile flags per source language, export-flag expansion, a bundle's share of the link line, the compile settings bundles export — ordering, de-duplication, overrides, the undefined-variable error, the absolute-path scanner — library link inputs) `src/driver/file_groups.h` (the files each group selects, and what a selected file is compiled with), and `src/driver/pch_freshness.h` (the precompiled header's content fingerprint: it changes with the content of any runtime or SGCL header the prelude includes, never with timestamps) |
 | `natpy_ref_list_storage_test_gc` / `_no_gc` | `RefListStorage` (`natpy_rt/detail/ref_list_storage.h`, [collections.md §1](../02-runtime-library/collections.md#memory-model-backend-dependent-storage)), the `--no-gc` storage of a list of handles: every vector operation the stdlib uses keeps the elements in order and each reference count balanced, a list's own range inserted into itself included (the `_gc` build checks nothing) |
+| `natpy_small_alloc_test_gc` / `_no_gc` | The `--no-gc` small-block allocator (`natpy_rt/detail/small_alloc.h`, [memory-model.md §4a](../01-type-system/memory-model.md#4a-small-blocks-on---no-gc)): blocks of every size aligned and disjoint while alive, reused after being freed on another thread or by a thread that has ended, and intact under eight threads at once (the `_gc` build checks nothing) |
 | `natpy_runtime_tests_gc`, `natpy_runtime_tests_no_gc` | the runtime library, one source compiled for each memory-model backend |
 | `natpy_string_storage_test_gc`, `natpy_string_storage_test_no_gc` | `StringStorage::byte_offset` and its checkpoint table ([strings.md §5](../02-runtime-library/strings.md)): the 256-codepoint threshold, the 64-codepoint stride, mixed 1- to 4-byte codepoints, contiguous slices, invalid and truncated UTF-8, copies, concurrent first access, under both memory models |
 | `natpy_wheel_support_test` | not a C++ test: `python builder/wheel_support.py`, the standard-library self-test of the compiler-wheel support — the `git describe` mapping against the shared vectors (`tests/unit/data/pep440_git_describe_vectors.txt`, which `natpy_package_test` reads too), the Mach-O minimum-OS reader behind the macOS tag, the `objdump` import scan, the stdlib project's variants, the compiler-wheel writer and the release gate. It rides in `test_cpp` and needs no build output |
@@ -861,6 +864,22 @@ the full harness both still pass under the normal (non-tsan) build.
 `BuildRequest.tsan`'s docstring) -- LOCAL_DEBUG's unoptimized `-g` profile
 is what TSan wants, and MSVC's sanitizer story is a different, unrelated
 mechanism this project hasn't wired up.
+
+## 10. Benchmarks against CPython
+
+`bench/compare.py` builds each program of `bench/programs/` at `-O 3` and runs
+it next to CPython, checking that both print the same. For each it reports the
+speedup, the C++ compile time, and what the emitted C++ is like to read: lines
+per line of Python, immediately invoked lambdas, casts and the longest line.
+
+```bash
+python3 bench/compare.py --natpy build/scons/<cache_key>/bin/natpy --json before.json
+python3 bench/compare.py --natpy build/scons/<cache_key>/bin/natpy --baseline before.json
+```
+
+It is no part of the battery: its numbers depend on the machine. A change to
+code generation or to the runtime is measured with it before and after, on both
+backends (`--no-gc`), and a program slower than CPython is a finding.
 
 ## Open design questions
 

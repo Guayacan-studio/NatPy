@@ -1,5 +1,6 @@
 #include "types.h"
 
+#include <functional>
 #include <map>
 #include <set>
 
@@ -729,18 +730,43 @@ std::optional<std::vector<std::string>> TypeResolver::own_class_method_names(con
     return names;
 }
 
-std::vector<TypeId> TypeResolver::default_type_args(const ClassDecl* own) {
-    if (own == nullptr || own->type_params.empty()) return {};
-    std::vector<TypeId> args;
-    args.reserve(own->type_params.size());
-    for (const auto& tp : own->type_params) {
-        if (tp.default_value == nullptr) return {};  // not fully defaulted -- bail out
-        DiagnosticSink throwaway;
-        std::optional<ResolvedType> resolved = resolve(tp.default_value, throwaway);
-        if (!resolved.has_value()) return {};
-        args.push_back(resolved->id);
+std::vector<std::optional<TypeId>> TypeResolver::class_type_param_defaults_by_name(const std::string& name) {
+    if (const ClassDecl* own = find_own_class(name)) {
+        std::vector<std::optional<TypeId>> defaults(own->type_params.size());
+        if (!resolving_defaults_.insert(name).second) return defaults;
+        for (size_t i = 0; i < defaults.size(); ++i) {
+            if (own->type_params[i].default_value == nullptr) continue;
+            DiagnosticSink throwaway;  // the class's own resolution reports it
+            if (std::optional<ResolvedType> resolved = resolve(own->type_params[i].default_value, throwaway)) {
+                defaults[i] = resolved->id;
+            }
+        }
+        resolving_defaults_.erase(name);
+        return defaults;
     }
-    return args;
+    if (auto alias_it = ctx_.from_import_aliases.find(name); alias_it != ctx_.from_import_aliases.end()) {
+        if (auto mod_it = ctx_.imported_modules.find(alias_it->second.first); mod_it != ctx_.imported_modules.end()) {
+            auto cls_it = mod_it->second.classes.find(alias_it->second.second);
+            if (cls_it != mod_it->second.classes.end()) return cls_it->second.type_param_defaults;
+        }
+    }
+    return {};
+}
+
+bool TypeResolver::append_default_type_args(const std::string& name, std::vector<TypeId>& args) {
+    const size_t count = class_type_params_by_name(name).size();
+    if (args.size() >= count) return true;
+    const std::vector<std::optional<TypeId>> defaults = class_type_param_defaults_by_name(name);
+    for (size_t i = args.size(); i < count; ++i) {
+        if (i >= defaults.size() || !defaults[i].has_value()) return false;
+        args.push_back(*defaults[i]);
+    }
+    return true;
+}
+
+std::vector<TypeId> TypeResolver::default_type_args(const std::string& name) {
+    std::vector<TypeId> args;
+    return append_default_type_args(name, args) ? args : std::vector<TypeId>{};
 }
 
 std::optional<ResolvedType> TypeResolver::resolve_class_reference(const std::string& name) {
@@ -750,7 +776,7 @@ std::optional<ResolvedType> TypeResolver::resolve_class_reference(const std::str
     const ClassDecl* own = find_own_class(name);
     if (own != nullptr) {
         ResolvedType rt;
-        rt.id = TypeId{ctx_.own_outline->dotted_name, name, default_type_args(own)};
+        rt.id = TypeId{ctx_.own_outline->dotted_name, name, default_type_args(name)};
         rt.category = *category;
         rt.nullable = false;
         return rt;
@@ -759,7 +785,7 @@ std::optional<ResolvedType> TypeResolver::resolve_class_reference(const std::str
     auto alias_it = ctx_.from_import_aliases.find(name);
     if (alias_it != ctx_.from_import_aliases.end()) {
         ResolvedType rt;
-        rt.id = TypeId{alias_it->second.first, alias_it->second.second, {}};
+        rt.id = TypeId{alias_it->second.first, alias_it->second.second, default_type_args(name)};
         rt.category = *category;
         rt.nullable = false;
         return rt;
@@ -792,6 +818,17 @@ static std::optional<ResolvedType> builtin_primitive_type(const std::string& id)
 
 std::optional<ResolvedType> TypeResolver::resolve_name(const std::string& id, DiagnosticSink& diagnostics,
                                                          const SourceSpan& span) {
+    if (active_type_params_.count(id) != 0) {
+        // A bracketed type parameter (`class Box[T]:` / `def first[T](...)`)
+        // referenced inside its own class/function's annotations
+        // (generics.md §3): opaque until instantiated. It hides a class, alias or import of its name.
+        ResolvedType rt;
+        rt.id = TypeId{"", id, {}, /*is_type_param=*/true};
+        rt.category = TypeCategory::Reference;  // harmless default; never consulted for is_type_param
+        rt.is_type_param = true;
+        return rt;
+    }
+
     // A native type imported from a virtual module (`from cython import int`, `from cython import
     // bint as bool`) shadows the builtin of the same spelling, as any module-level import does.
     auto vmod_alias_it = ctx_.from_import_aliases.find(id);
@@ -937,17 +974,6 @@ std::optional<ResolvedType> TypeResolver::resolve_name(const std::string& id, Di
     std::optional<ResolvedType> alias = resolve_type_alias(id, diagnostics, span);
     if (alias.has_value()) return alias;
 
-    if (active_type_params_.count(id) != 0) {
-        // A bracketed type parameter (`class Box[T]:` / `def first[T](...)`)
-        // referenced inside its own class/function's annotations
-        // (generics.md §3): opaque until instantiated, not an error.
-        ResolvedType rt;
-        rt.id = TypeId{"", id, {}, /*is_type_param=*/true};
-        rt.category = TypeCategory::Reference;  // harmless default; never consulted for is_type_param
-        rt.is_type_param = true;
-        return rt;
-    }
-
     diagnostics.emplace_back(Severity::Error, Stage::Resolve,
                              "unresolved type name '" + id + "'" + unsupported_tuple_class_hint(id), span);
     return std::nullopt;
@@ -979,7 +1005,11 @@ std::optional<ResolvedType> TypeResolver::resolve_own_type_alias(const std::stri
     const AstNode* value = it->second->child("value");
     if (value == nullptr) return std::nullopt;
     resolving_alias_.insert(id);
+    // The type parameters in force are of the code that names the alias, not of the alias.
+    std::set<std::string> outer;
+    outer.swap(active_type_params_);
     std::optional<ResolvedType> result = resolve(value, diagnostics);
+    outer.swap(active_type_params_);
     resolving_alias_.erase(id);
     return result;
 }
@@ -1132,12 +1162,12 @@ std::optional<ResolvedType> TypeResolver::resolve_generic_alias_subscript(const 
         // 2. Try cross-module: look up the alias's defining module -- the one a `from m import Alias` names, or for
         // `m.Alias[...]` the module `m` binds.
         std::optional<std::pair<std::string, std::string>> origin;
-        if (!base_prefix.empty()) {
+        if (auto alias_it = ctx_.from_import_aliases.find(base_name); alias_it != ctx_.from_import_aliases.end()) {
+            origin = alias_it->second;  // `m.Alias` too: resolve_subscript entered it under its dotted name
+        } else if (!base_prefix.empty()) {
             auto binding_it = ctx_.module_bindings.find(base_prefix);
             origin = std::make_pair(binding_it != ctx_.module_bindings.end() ? binding_it->second : base_prefix,
                                     base_name);
-        } else if (auto alias_it = ctx_.from_import_aliases.find(base_name); alias_it != ctx_.from_import_aliases.end()) {
-            origin = alias_it->second;
         }
         if (origin.has_value()) {
             auto mod_it = ctx_.imported_modules.find(origin->first);
@@ -1145,6 +1175,12 @@ std::optional<ResolvedType> TypeResolver::resolve_generic_alias_subscript(const 
                 auto ga_it = mod_it->second.generic_type_aliases.find(origin->second);
                 if (ga_it != mod_it->second.generic_type_aliases.end()) {
                     const GenericAliasInfo& gai = ga_it->second;
+                    if (gai.resolved.has_value()) {
+                        ResolvedType resolved = *gai.resolved;
+                        substitute_type_params_in_place(resolved.id, gai.type_param_names, concrete_args);
+                        reclassify_after_substitution(resolved);
+                        return resolved;
+                    }
                     if (!gai.type_param_names.empty() && gai.value != nullptr) {
                         // Activate type params and resolve the value against
                         // the defining module's context. The value AST node is
@@ -1285,7 +1321,7 @@ std::optional<ResolvedType> TypeResolver::resolve_subscript(const AstNode& node,
         return resolve_union_of(elts, node.span(), diagnostics);
     }
 
-    // `tuple[T, ...]` (tuple.md §8): the homogeneous, variable-length tuple, a
+    // `tuple[T, ...]` (tuple.md §6): the homogeneous, variable-length tuple, a
     // stdlib class distinct from the fixed-shape `tuple[A, B]` below.
     if (base_name == "tuple" && base_module.empty() && slice != nullptr && slice->kind() == "Tuple") {
         const std::vector<AstValue>& elts = slice->list("elts");
@@ -1420,6 +1456,15 @@ std::optional<ResolvedType> TypeResolver::resolve_subscript(const AstNode& node,
             // callee constructor -- resolves through here, so this is the one
             // place a constrained parameter's set is enforced (generics.md §6).
             std::vector<std::string> param_names = class_type_params_by_name(base_name);
+            const size_t written = slice == nullptr ? 0 : slice->kind() == "Tuple" ? slice->list("elts").size() : 1;
+            // An argument that did not resolve has its own diagnostic.
+            if (args.size() == written && (!append_default_type_args(base_name, args) || args.size() > param_names.size())) {
+                diagnostics.emplace_back(Severity::Error, Stage::Resolve,
+                                         "'" + base_name + "[...]' expects " + std::to_string(param_names.size()) +
+                                             " type argument(s), got " + std::to_string(written),
+                                         node.span());
+                args.resize(param_names.size(), TypeId{"", "object", {}});
+            }
             std::vector<std::vector<TypeId>> constraint_sets = class_type_param_constraints_by_name(base_name);
             for (size_t i = 0; i < args.size() && i < constraint_sets.size(); ++i) {
                 std::optional<std::string> violation =
@@ -1580,7 +1625,8 @@ std::optional<ResolvedType> TypeResolver::resolve(TypeExpr expr, DiagnosticSink&
         }
         const std::optional<std::string> quoted = expr->string_field("value");
         diagnostics.emplace_back(Severity::Error, Stage::Resolve,
-                                 quoted.has_value() ? "a string cannot be used as a type expression: write '" + *quoted +
+                                 quoted == "Ellipsis" ? "'...' names no parameter types: write them ('Callable[[int, str], R]')"
+                                 : quoted.has_value() ? "a string cannot be used as a type expression: write '" + *quoted +
                                                           "' without the quotes (a class may be named before its "
                                                           "declaration)"
                                                     : "a literal cannot be used as a type expression",

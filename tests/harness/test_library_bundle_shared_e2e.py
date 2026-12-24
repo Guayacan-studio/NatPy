@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import struct
 import subprocess
@@ -34,7 +35,7 @@ from pathlib import Path
 
 from bundle_e2e_common import (REPO_ROOT, add_common_args, host_target, reset_workdir, run_binary, run_cmd,
                                selected_part, short_work_directory, discard_short_work_directory, toolchain_flag,
-                               tree_stdlib_flavor)
+                               tree_stdlib_bundle, tree_stdlib_flavor)
 
 LIB_A = REPO_ROOT / "tests" / "multi" / "shared_lib_a"
 LIB_B = REPO_ROOT / "tests" / "multi" / "shared_lib_b"
@@ -71,9 +72,37 @@ def pe_export_count(path: Path) -> int:
     raise ValueError(f"{path}: the export directory lies in no section")
 
 
+CLASS_OPENING = re.compile(r"\s*(?:class|struct)\s[^;]*\{\s*$")
+MEMBER_DECLARATION = re.compile(r"\s+[\w:<>*&, ]+ [\w~]+\(.*\)[ \w]*;$")
+# Not a declaration of a member the library's .cpp defines, or one that carries the macro.
+MEMBER_EXEMPT = re.compile(r"NATPY_API_|\b(?:using|template|inline|friend|return)\b")
+
+
+def unexported_members(include: Path) -> list[str]:
+    """The members of non-template classes that a library's headers declare without its export macro. A PE image exports
+    member by member, so one of these is an undefined symbol for whoever links the library on Windows, and only there."""
+    found: list[str] = []
+    for header in sorted(include.rglob("*.h")):
+        depth, previous = 0, ""
+        classes: list[tuple[int, bool]] = []  # the brace depth each open class was found at, and whether it is a template
+        for number, line in enumerate(header.read_text(encoding="utf-8").splitlines(), 1):
+            if (classes and depth == classes[-1][0] + 1 and not any(template for _, template in classes)
+                    and MEMBER_DECLARATION.match(line) and not MEMBER_EXEMPT.search(line) and "= 0;" not in line
+                    and not previous.lstrip().startswith("template")):
+                found.append(f"{header.relative_to(include)}:{number}: {line.strip()}")
+            opens = CLASS_OPENING.match(line) is not None
+            if opens:
+                classes.append((depth, "template" in line or previous.lstrip().startswith("template")))
+            depth += line.count("{") - line.count("}")
+            while classes and depth <= classes[-1][0] and not opens:
+                classes.pop()
+            previous = line if line.strip() else previous
+    return found
+
+
 def expected_output(backend: str) -> str:
     finalized = "100" if backend == "gc" else "0"
-    return ("caught b saw from a\nTrue derived\nTrue 3\ncounter 2\nworker [7]\n"
+    return ("caught b saw from a\nTrue derived\nredefined derived\nTrue 3\ncounter 2\nworker [7]\n"
             f"finalized {finalized}\natexit ran\n")
 
 
@@ -151,6 +180,9 @@ def check_backend(args, workdir: Path, backend_name: str) -> list[str]:
     shared_headers.pop(Path("natpy_sharedliba.h"), None)
     if shared_headers != static_headers:
         failures.append("library A's include/ differs between its static and shared builds")
+    for include in (a / "include", tree_stdlib_bundle(args.natpy, flavor) / "include"):
+        for where in unexported_members(include):
+            failures.append(f"a member defined in a library's .cpp is declared without its export macro: {where}")
 
     # When one run covers both backends, their programs share one directory (gc runs first).
     bin_dir = workdir / "bin"

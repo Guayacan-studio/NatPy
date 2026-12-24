@@ -473,6 +473,10 @@ class enum_erasure__Alias(IntEnum):
     B = 1
 
 
+def enum_erasure__spaced[T: StrEnum](e: T) -> str:
+    return e.replace("a", "a-")
+
+
 def test_enum_erasure() -> None:
     # An erased enum keys and fills ordinary containers, passing as its
     # underlying primitive.
@@ -490,9 +494,11 @@ def test_enum_erasure() -> None:
     # Because the value IS a str/int, every method of the underlying type works.
     assert enum_erasure__MyStr.A0.upper() == "A0"
     assert enum_erasure__MyStr.A0.startswith("a")
+    assert enum_erasure__MyStr.A0.split(sep="0") == ["a", ""] and r.find("0", -1) == 1
+    assert "-".join([part.upper() for part in r.split("0", maxsplit=1)]) == "A-"
     assert len(enum_erasure__MyStr.A0) == 2
-    # (no `int` method here: `n.bit_length()` does not compile on a plain NatPy
-    # `int` either -- a separate, pre-existing gap, not an erasure one.)
+    assert Priority.HIGH.bit_length() == 4
+    assert enum_erasure__spaced(enum_erasure__MyStr.A0) == "a-0"
 
     # `.value` is the identity; `.name` needs the concrete class, which is known
     # statically here.

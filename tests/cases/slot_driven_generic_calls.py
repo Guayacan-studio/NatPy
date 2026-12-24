@@ -185,6 +185,68 @@ def test_constructors_into_abstract_slots() -> None:
     assert str(f.v(3)) == "13"
 
 
+class User:
+    age: int
+    name: str = "u"
+
+    def __init__(self, age: int = 30) -> None:
+        self.age = age
+
+
+def by_field[T, V](get: Callable[[T], V], want: V) -> Callable[[T], bool]:
+    return lambda x: get(x) == want
+
+
+def through[T, V](get: Callable[[T], V]) -> Callable[[T], V]:
+    return lambda x: get(x)
+
+
+def compose[A, B, C](f: Callable[[A], B], g: Callable[[B], C]) -> Callable[[A], C]:
+    return lambda x: g(f(x))
+
+
+def negate[T](p: Callable[[T], bool]) -> Callable[[T], bool]:
+    return lambda x: not p(x)
+
+
+def with_value[T, V](v: V, f: Callable[[T], V]) -> tuple[Callable[[T], V], V]:
+    return (f, v)
+
+
+class Table:
+    key: Callable[[User], int]
+
+    def __init__(self) -> None:
+        self.key = through(lambda u: u.age)
+
+    def pick(self, p: Callable[[User], bool], us: list[User]) -> int:
+        return len([u for u in us if p(u)])
+
+
+def name_getter() -> Callable[[User], str]:
+    return through(lambda u: u.name)
+
+
+# A type parameter that only lambda parameters mention comes from the slot the call flows into.
+def test_slot_types_a_lambda_parameter() -> None:
+    p: Callable[[User], bool] = by_field(lambda u: u.age, 30)
+    assert p(User()) and not p(User(1))
+    c: Callable[[User], str] = compose(lambda u: u.age, lambda n: str(n + 1))
+    n: Callable[[int], bool] = negate(lambda v: v > 3)
+    size: Callable[[str], int] = through(len)
+    assert c(User(4)) == "5" and not n(4) and n(2) and size("abc") == 3
+    assert name_getter()(User()) == "u" and Table().key(User(7)) == 7
+    assert Table().pick(by_field(want=3, get=lambda u: u.age), [User(), User(3)]) == 1
+    assert Table().pick(negate(by_field(lambda u: u.age, 3)), [User(), User(3), User(4)]) == 2
+    ps: list[Callable[[User], bool]] = [by_field(lambda u: u.name, "u"), negate(lambda u: u.age > 3)]
+    assert [q(User()) for q in ps] == [True, False]
+    t: tuple[Callable[[User], int], int] = with_value(3, lambda u: u.age)
+    late: Callable[[User], bool] | None = None
+    late = negate(p) if t[1] > 5 else negate(lambda u: u.age == 1)
+    assert t[0](User(8)) == 8 and not late(User(1))
+    assert len(list(filter(by_field(lambda u: u.age, 30), [User(), User(3)]))) == 1
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_constructors_and_calls, test_constructors_and_calls.__name__)
     registry.add_test_method(test_displays, test_displays.__name__)
@@ -193,3 +255,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_slot_keeps_what_the_call_computes, test_slot_keeps_what_the_call_computes.__name__)
     registry.add_test_method(test_containers_from_iterables, test_containers_from_iterables.__name__)
     registry.add_test_method(test_constructors_into_abstract_slots, test_constructors_into_abstract_slots.__name__)
+    registry.add_test_method(test_slot_types_a_lambda_parameter, test_slot_types_a_lambda_parameter.__name__)

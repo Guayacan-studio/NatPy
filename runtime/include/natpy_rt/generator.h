@@ -307,6 +307,41 @@ private:
     handle_type handle_{};
 };
 
+// `gen` in the stdlib's `_Generator[T]` that owns it (`Owner`), as a handle to that class or one it derives from.
+template <template <typename> class As, template <typename> class Owner, typename T>
+Ref<As<T>> natpy_generator_as(GeneratorImpl<T> gen) {
+    return natpy_make_ref<Owner<T>>(std::move(gen));
+}
+
+// `next(source)`: the next item of an iterator, or of a generator's raw handle, as the `Item` it and the default
+// join at, else what `otherwise` does.
+template <typename Item, typename Source, typename Otherwise>
+Item natpy_next_else(Source& source, Otherwise&& otherwise) {
+    if constexpr (requires { source.begin(); }) {
+        if (auto it = source.begin(); it != source.end()) return natpy_convert_elem<Item>(*it);
+    } else {
+        if (auto it = source->__iter__(); it->__next__()) return natpy_convert_elem<Item>(it->__value__());
+    }
+    return otherwise();
+}
+template <typename Item, typename StopIteration, typename Source>
+Item natpy_next(Source&& source) {
+    return natpy_next_else<Item>(source, []() -> Item { natpy_raise(natpy_make_ref<StopIteration>()); });
+}
+// The same of a search that has run: its first item, if it found one.
+template <typename Item, typename StopIteration, typename T>
+Item natpy_found(std::optional<T>&& found) {
+    if (!found.has_value()) natpy_raise(natpy_make_ref<StopIteration>());
+    return natpy_convert_elem<Item>(*std::move(found));
+}
+template <typename Item, typename T>
+Item natpy_found_or(std::optional<T>&& found, std::type_identity_t<Item> otherwise) {
+    return found.has_value() ? natpy_convert_elem<Item>(*std::move(found)) : std::move(otherwise);
+}
+template <typename Item, typename Source>
+Item natpy_next_or(Source&& source, std::type_identity_t<Item> otherwise) {
+    return natpy_next_else<Item>(source, [&]() -> Item { return std::move(otherwise); });
+}
 
 } // namespace rt
 } // namespace NatPy

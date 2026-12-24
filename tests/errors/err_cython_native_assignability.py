@@ -3,7 +3,7 @@
 #   pointer, a libcpp container or iterator only to its own exact type -- an `object`, a `str`, a
 #   `list[int]` or another container's element type is rejected at the return, assignment or argument,
 #   as is pointer arithmetic other than `pointer ± integer`, `integer + pointer` and `pointer - pointer`;
-#   and the value of an `or` over a bare function reference has no type to return
+#   and an `or` over two functions of different signatures has no Callable type
 # exercises: 01-type-system/primitives.md
 # expect-error: incompatible type: 'object' is not assignable to 'cython.double'
 # expect-error: incompatible type: 'str' is not assignable to 'cython.int'
@@ -15,7 +15,7 @@
 # expect-error: unsupported pointer arithmetic 'cython.pointer[cython.int]' + 'cython.pointer[cython.int]'
 # expect-error: unsupported pointer arithmetic 'int' - 'cython.pointer[cython.int]'
 # expect-error: unsupported pointer arithmetic 'cython.pointer[cython.int]' + 'float'
-# expect-error: the value of 'or' needs operands with a type of their own
+# expect-error: cannot convert 'Callable[[int], int]' to 'Callable[[], int]'
 
 import cython
 from cython.libcpp import vector
@@ -61,8 +61,8 @@ def one() -> int:
     return 1
 
 
-def two() -> int:
-    return 2
+def two(n: int) -> int:
+    return n
 
 
 def __main__() -> int:

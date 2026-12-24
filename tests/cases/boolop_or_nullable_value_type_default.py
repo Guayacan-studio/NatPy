@@ -6,7 +6,7 @@
 #   real operand values would produce that). Covers both the `@value_type` (by-value,
 #   `std::optional<T>`-backed when nullable) and plain-`@dataclass` (`Ref<T>`/`NullableRef<T>`-
 #   backed) storage shapes, plus `and`, plus a chained 3-operand `or`.
-# exercises: value-vs-reference.md; operators-dunders.md §3a (natpy_truthy dispatch)
+# exercises: value-vs-reference.md; dunder-methods.md §3 (natpy_truthy dispatch)
 
 from __future__ import annotations
 

@@ -160,7 +160,7 @@ The tables are computed by `consteval`-style templates from `natpy_bases` (`ti_d
 ### 3a. The dynamic table (`NatpyDynOps`)
 
 `object::__class__()` and `object`'s `natpy_dynamic_repr_utf8`/`natpy_dynamic_str_utf8`/`natpy_dynamic_format_utf8`/
-`natpy_dynamic_eq`/`natpy_dynamic_hash` -- what `type(x)`, `repr`/`str`/`print`, `format` and `==`/`hash()` use when the
+`natpy_dynamic_eq`/`natpy_dynamic_hash`/`natpy_dynamic_truthy`/`natpy_dynamic_items` -- what `type(x)`, `repr`/`str`/`print`, `format`, `==`/`hash()` and a truth test use when the
 operand's static type is `object` or an ancestor declaring no such dunder -- are ordinary non-virtual members, and no
 class overrides them. Each asks `__natpy_ti__(NATPY_TI_OP_NONE, &t)` for the complete object and its class's
 `NatpyDynOps` (`type_info.h`), then calls the entry:
@@ -173,6 +173,9 @@ struct NatpyDynOps {
     std::string (*format)(void* self, std::string_view spec);
     bool (*eq)(void* self, object* other);
     size_t (*hash)(void* self);
+    bool (*truthy)(void* self);  // null: every instance is true
+    NatpyItems (*items)(void* self, NatpyItemSink& sink);  // null: no builtin container
+    int (*compare)(void* self, object* other, unsigned op);  // null: outside the hierarchies that dispatch comparisons
 };
 ```
 
@@ -181,13 +184,20 @@ which only `D`'s `__natpy_ti__` names, so its entries are compiled where `D`'s v
 (`ti_detail::dyn_entries<D>`) are:
 
 - **the class's own hooks** when `D` itself declares `using natpy_own_dyn = D;` -- `natpy_own_class`,
-  `natpy_own_repr_utf8`, `natpy_own_str_utf8`, `natpy_own_format_utf8`, `natpy_own_eq`, `natpy_own_hash`. `Boxed<T>`
+  `natpy_own_repr_utf8`, `natpy_own_str_utf8`, `natpy_own_format_utf8`, `natpy_own_eq`, `natpy_own_hash`,
+  `natpy_own_truthy`, `natpy_own_items`. `Boxed<T>`
   does, to answer as the boxed value ([memory-model.md §5](memory-model.md)), and so does every synthesized variance
   view, to answer as its target ([generic-variance.md §6](../03-semantics/generic-variance.md));
 - **otherwise** `D::s__class__()` and the `natpy_dynamic_*_of(D*)` helpers (`repr.h`, `format_spec.h`,
   `collections.h`): the class's own dunder when it declares one, an exception's repr/str for an `Exception` subclass,
   else `object`'s defaults, `natpy_default_repr_utf8`/`str_utf8`/`format_utf8`/`eq`/`hash` (CPython's `object`
   behavior, called statically).
+- **`compare`** calls the class's own comparison dunder for a `NATPY_BELOW_*` bit, and answers -1 without one that takes
+  `other`. Only a class declaring `__ne__`, or of a hierarchy in which a subclass redefines a comparison, has it
+  ([classes-inheritance.md §5e](classes-inheritance.md)).
+- **`truthy` and `items` are null for most classes**: a class with neither `__bool__` nor `__len__` is always true, and
+  only `list`, `tuple[T, ...]`, `dict` and `OrderedDict` hand out their items, whatever their element types, numbers
+  unboxed so that no element type gets a box of its own (`natpy_put_items`, `NatpyItemSink`; `json.dumps` reads every container but its own `object | None` ones through it).
 
 Every class object (a `type` subclass such as `C::type_npy7`) shares `type`'s table. `object`'s and `type`'s tables are
 explicit specializations defined once by the `builtins` owner (`detail/state_impl.h`).
@@ -262,7 +272,8 @@ Special cases:
 - **Value types.** A value type's descriptor describes its box (`Boxed<V>`, flagged `NATPY_TI_BOX`), whose chain is
   only `object`, `Boxed<V>`. When both sides are boxes, the test moves to the descriptors themselves, which chain as
   the value types do (`V::type_npy7` derives `B::type_npy7`), the same way `natpy_isinstance_type_value` does.
-- **`bool` is a subclass of `int`**, as in CPython. `int`, `float` and `bool` relate to nothing else but `object`.
+- **`bool` is a subclass of `int`**, as in CPython, for `issubclass` and `isinstance` alike. An `int` holds no trace of
+  the `bool` it came from, so an `object` narrowed to `int` reads a boxed `True` as `1`, which prints as `1`. `int`, `float` and `bool` relate to nothing else but `object`.
 - **`NoneType`** (`type(None)`) describes nothing: it is a subclass of itself and of `object` only.
 - **Generics** compare exact instantiations, as every NTI test does: `type(Box[int]())` is not a subclass of
   `type(Box[str]())`, where CPython (one class `Box`) answers true.
@@ -288,15 +299,36 @@ The builtin classes with no compiled descriptor lower to the runtime's singleton
 `float`, `bool` (`natpy_int_class()`, ...), `object` (`object::s__class__()`) and the runtime exceptions
 (`ValueError::s__class__()`).
 
+### 5b. `isinstance` against a Protocol
+
+CPython's `isinstance(x, P)` of a `@runtime_checkable` Protocol asks whether `x` has the members of `P`, whatever its
+class derives from. NTI asks what the class derives from, so S4 gives `P` as a base to every class that has its members
+(`derive_from_runtime_checkable_protocols`, interface.cpp), when
+
+- `P` has no type parameters and no base of its own, and declares only methods, without defaults or keyword-only
+  parameters;
+- the class is of the same module as `P`, or of one that imports that module;
+- each method, its own or inherited, has exactly the signature `P` declares.
+
+Such a class is a `P` wherever one is expected, too. A Protocol that is not `@runtime_checkable` changes no class and is
+no `isinstance` target, as in CPython.
+
+For any other class that has the members, by name as CPython looks for them, the test would answer `False` where CPython
+answers `True`. Once every module is checked, `check_protocol_tests` rejects a test that such a class of the program can
+reach, a public class of `builtins` included (``isinstance() against 'Drawable' would be False for 'Boat', which has its
+members but does not derive from it``): derive the class from the protocol, or test for the class itself. The classes of the other
+stdlib modules and `int`, `float` and `bool` are not looked at: only a class that derives from `P` passes the test.
+
 ## 6. Lowering
 
 | Python | C++ |
 |---|---|
-| `isinstance(x, C)`, `isinstance(x, Iterable[int])` | `NatPy::rt::natpy_isa<C>(x.operator->())` (`this` / `&(e)` for a receiver / caught name) |
-| `isinstance(o, int)` (and `float`, `bool`, a `@value_type`) | `natpy_isa<NatPy::rt::Boxed<int64_t>>(...)` |
+| `isinstance(x, C)`, `isinstance(x, Iterable[int])` | `NatPy::rt::natpy_isa<C>(x.get())` (`this` / `&(e)` for a receiver / caught name) |
+| `isinstance(o, float)` (and `bool`, a `@value_type`) | `natpy_isa<NatPy::rt::Boxed<double>>(...)` |
+| `isinstance(o, int)` | `natpy_is_int(...)`: a boxed `int` or `bool`, either of which then narrows to its `int64_t` |
 | `isinstance(o, (A, B))` | `(natpy_isa<A>(p) \|\| natpy_isa<B>(p))` |
-| `isinstance(x, t)` with `t: type[T]` | `NatPy::rt::natpy_isinstance_type(t.operator->(), p)`; for a value operand, `natpy_isinstance_type_value<V>(t.operator->())` |
-| `issubclass(a, b)` with `a`, `b` class values | `NatPy::rt::natpy_issubclass(a.operator->(), b.operator->())` (§5a); two bare class names fold to `true`/`false` |
+| `isinstance(x, t)` with `t: type[T]` | `NatPy::rt::natpy_isinstance_type(t.get(), p)`; for a value operand, `natpy_isinstance_type_value<V>(t.get())` |
+| `issubclass(a, b)` with `a`, `b` class values | `NatPy::rt::natpy_issubclass(a.get(), b.get())` (§5a); two bare class names fold to `true`/`false` |
 | a narrowed read of a handle | `natpy_downcast_ref<D>(x)` / `natpy_downcast_nullable_ref<D>(x)` |
 | a narrowed `self` / caught `e` | `natpy_unchecked_cast<D>(this)` / `(*natpy_unchecked_cast<D>(&(e)))` |
 | `cast(int, o)`, an unbox | `natpy_unbox<int64_t>(o)`: `natpy_try_cast<Boxed<int64_t>>` |

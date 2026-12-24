@@ -19,7 +19,7 @@ This is a lookup index, not a normative spec — the documents under
 | `object` | `object` | reference | Root of every reference type; intrusive refcount. |
 | `class C` / `@dataclass` | `class C : public object` via `Ref<C>` | reference | Intrusive refcount; inherits `object`. |
 | `def __init__(self, ...)` | `void __init__(...)` — a plain non-virtual method, plus a compiler-generated trivial `C()` | reference | Not the C++ constructor: the trivial one only builds storage. See [01-type-system/classes-inheritance.md §4a](../01-type-system/classes-inheritance.md). |
-| `C(args)` | `NatPy::rt::natpy_make_init<C>(args)` | reference | Allocate empty, then run `__init__`, as one expression. A `@dataclass` with no hand-written `__init__` stays `natpy_make_ref<C>(args)`. |
+| `C(args)` | `NatPy::rt::natpy_make_init<C>(args)` | reference | Allocate empty, then run `__init__`, as one expression. A `@dataclass` with no hand-written `__init__` stays `natpy_make_ref<C>(args)`, unless it has a `__post_init__` or an `init=False` field (dataclasses.md §6a). |
 | `super().__init__(args)` | `Base::__init__(args)`, emitted in place | reference | Any position: inside a branch, inside a loop, more than once. A root class's reaches `object.__init__` and is dropped. |
 | value type `T` boxed to `object` | `Ref<Boxed<T>>` (decays to `Ref<object>`) | reference | Boxing wrapper; see value-vs-reference.md §6. |
 | `class C \| None` | `NullableRef<C>` | reference | — |
@@ -99,7 +99,7 @@ Arithmetic on native scalars ([primitives.md §2.1](../01-type-system/primitives
 | `cython.offsetof(T, "f")` | `[]() { using A = T; return static_cast<size_t>(offsetof(A, f)); }()` | `T` a concrete standard-layout `@value_type`; `f` a literal field name |
 | `int(n)` / `float(n)`, `n` a `cython.*` scalar | `natpy_int_from_native(n)` / `static_cast<double>(n)` | explicit conversion; `OverflowError` past `int64` |
 | `xs.buffer_info()`, `xs: list[T]` | `(natpy_list_buffer_address(_storage), len)` | contiguous elements; `list[bool]` raises `TypeError` |
-| `dataclasses.replace(x, f=v)` | `C(x.a, v, ...)`, or an IIFE binding `x` once and each override in source order | `natpy_make_ref<C>(...)` for a reference dataclass |
+| `dataclasses.replace(x, f=v)` | `C(x.a, v, ...)`, or an IIFE binding `x` once and each override in source order | `natpy_make_ref<C>(...)` (`natpy_make_init<C>(...)` with a `__post_init__`) for a reference dataclass |
 
 ## 2. Argument passing strategy
 
@@ -108,7 +108,7 @@ Arithmetic on native scalars ([primitives.md §2.1](../01-type-system/primitives
 | Primitives | `x: int` | `int64_t x` | Passed in CPU registers. |
 | Standard reference types | `obj: MyClass` | `Ref<MyClass> obj` | 8-byte handle; bumps atomic refcount. |
 | Nullable reference types | `obj: MyClass \| None` | `NullableRef<MyClass> obj` | 8-byte handle, may be null. |
-| Borrowed reference parameter | `obj: MyClass` (free fn or `@staticmethod`, only read) | `MyClass* obj` | Non-owning; caller passes `handle.operator->()` / `&x` / `this`, **no +1/−1**. Chosen by the S5.5 ownership analysis ([refcount-elision.md](../04-compiler-internals/refcount-elision.md)); `-fno-refcount-opt` disables it. |
+| Borrowed reference parameter | `obj: MyClass` (free fn or `@staticmethod`, only read) | `MyClass* obj` | Non-owning; caller passes `handle.get()` / `&x` / `this`, **no +1/−1**. Chosen by the S5.5 ownership analysis ([refcount-elision.md](../04-compiler-internals/refcount-elision.md)); `-fno-refcount-opt` disables it. |
 | `@value_type` dataclasses | `token: UserToken` | `const UserToken& token` | Zero-copy const reference, whatever the size. |
 | Fixed tuples | `t: tuple[float, float, float]` | `const std::tuple<double, double, double>& t` | Zero-copy const reference, whatever the size. |
 | Fixed tuple / `@value_type` of a generator, or of an override of a generic base's `T` slot | `b: Body` | `Body b` | By value: a generator's frame outlives the call; the base's `T v` is by value. |
@@ -149,7 +149,7 @@ See: [value-vs-reference.md](../01-type-system/value-vs-reference.md).
 | `__hash__` | `PythonHasher` specialization | Hashing | identity for refs unless overridden; content for value/str. |
 | `__len__` | `size_t len() const noexcept` (builtins), `__len__()` (generic dispatch) | Length | Compiler-known builtin types (`list`/`dict`/`set`/`str`/`range`/...) get a direct, non-virtual per-type lowering; any other class dispatches generically to its own `__len__` — see dunder-methods.md §7. |
 | `__contains__` (`in`/`not in`) | per-container lowering (builtins), `__contains__()` (generic dispatch) | Membership | `set`/`frozenset` (`contains`), `dict` (key-presence lookup), `str` (UTF-8 byte-substring search), `list` (linear `PythonEquator` scan) — see operators-dunders.md §5b for the full per-type table. Same builtin-fast-path / generic-dispatch split as `__len__` — see dunder-methods.md §7. |
-| `__bool__` | virtual/direct stringification-style hook, returns `bool` | Truthiness | `if`/`while`/`bool()`; else `__len__() != 0` if declared, else `true` for a non-null reference. See dunder-methods.md §3a. |
+| `__bool__` | virtual/direct stringification-style hook, returns `bool` | Truthiness | `if`/`while`/`bool()`; else `__len__() != 0` if declared, else `true` for a non-null reference. See dunder-methods.md §3. |
 
 See: [operators-dunders.md](../03-semantics/operators-dunders.md),
 [collections.md](../02-runtime-library/collections.md),
@@ -158,25 +158,23 @@ full dunder-method specification, including the ones this table doesn't
 cover (construction, iteration, context managers, descriptors) and what's
 excluded from the language.
 
-## 4. Division transforms
+## 4. Arithmetic transforms
 
 | User source | Transpiled C++ | Result type |
 |---|---|---|
-| `a / b`  (float division) | `static_cast<double>(a) / static_cast<double>(b)` | `double` |
-| `a // b` (floor division) | `static_cast<int64_t>(std::floor(static_cast<double>(a) / static_cast<double>(b)))` | `int64_t` |
-| `a % b` (both `int`, floor-based modulo) | `[&] { int64_t l = a; int64_t r = b; int64_t m = l % r; if (m != 0 && ((m < 0) != (r < 0))) m += r; return m; }()` | `int64_t` |
-| `a % b` (either `float`, floor-based modulo) | `[&] { double l = static_cast<double>(a); double r = static_cast<double>(b); double m = std::fmod(l, r); if (m != 0.0 && ((m < 0.0) != (r < 0.0))) m += r; return m; }()` | `double` |
-| `a ** b` (both `int`) | `static_cast<int64_t>(std::llround(std::pow(static_cast<double>(a), static_cast<double>(b))))` | `int64_t` |
-| `a ** b` (either `float`) | `std::pow(static_cast<double>(a), static_cast<double>(b))` | `double` |
-| `divmod(a, b)` (both `int`) | `std::make_tuple(a // b, a % b)` (the two rows above, evaluated once each) | `std::tuple<int64_t, int64_t>` |
-| `divmod(a, b)` (either `float`) | `std::make_tuple(a // b, a % b)` (float forms of the two rows above) | `std::tuple<double, double>` |
+| `a / b`  (float division) | `NatPy::rt::natpy_truediv(static_cast<double>(a), static_cast<double>(b))` | `double` |
+| `a // b` (floor division) | `NatPy::rt::natpy_ifloordiv(a, b)` / `natpy_ffloordiv(a, b)` (either `float`) | `int64_t` / `double` |
+| `a % b` (floor-based modulo) | `NatPy::rt::natpy_imod(a, b)` / `natpy_fmod(a, b)` (either `float`) | `int64_t` / `double` |
+| `a ** b` | `NatPy::rt::natpy_int_pow(a, b)` / `natpy_float_pow(a, b)` (either `float`) | `int64_t` / `double` |
+| `a + b`, `a - b`, `a * b`, `-a` (all `int`) | `a + b`, ... where the operands' shapes bound the result to 64 bits (`src/codegen/int_range.h`), else `NatPy::rt::natpy_iadd(a, b)`, `natpy_isub`, `natpy_imul`, `natpy_ineg`: wrap past 64 bits, never undefined behavior | `int64_t` |
+| the same on `float` | `a + b`, `a - b`, `a * b`, `-a` | `double` |
+| `divmod(a, b)` (both `int`) | `NatPy::rt::natpy_idivmod(a, b)` | `std::tuple<int64_t, int64_t>` |
+| `divmod(a, b)` (either `float`) | `NatPy::rt::natpy_fdivmod(a, b)` | `std::tuple<double, double>` |
 | `divmod(a, b)` (a class operand) | `a.__divmod__(b)` / `b.__rdivmod__(a)` (`->` for a reference type) | the dunder's declared return type |
 
 Bare C++ `%` follows the sign of the *dividend*; Python's `%` follows the
 sign of the *divisor* — the `a % b` rows above are the standard C-to-Python
-sign correction, not a bare `%` passthrough. `l`/`r` are bound to locals once
-inside an immediately-invoked lambda so the correction never re-evaluates `a`
-or `b`.
+sign correction, not a bare `%` passthrough; it is a runtime function, so `a` and `b` are evaluated once.
 
 See: [operators-dunders.md §5](../03-semantics/operators-dunders.md), [§5a](../03-semantics/operators-dunders.md#5a-exponentiation-).
 
@@ -196,7 +194,7 @@ See: [operators-dunders.md §5](../03-semantics/operators-dunders.md), [§5a](..
 | `list[T][::-1]` | `getitem(Slice{nullopt, nullopt, -1})` | collections.md §4 |
 | `for x in list` | range-based `for (T x : list)` via global `begin/end` | control-flow.md §1 |
 | `for k, (a, *b) in xs` | §1's own iteration path, per-item var renamed `__item<N>`, unpacked into the (nested/starred) target at the top of the body like `target = __item<N>`: `std::get<i>` for a fixed tuple, runtime-length-checked `getitem` for a sequence, a fresh list for a star | control-flow.md §1b, tuple.md §4a |
-| `for i in range(a, b, k)`, `k` a non-zero integer literal (or omitted) | `for (int64_t i = a; i < b; i += k)` (`>` when `k < 0`); any other step keeps `step > 0 ? i < b : i > b` | control-flow.md §1 |
+| `for i in range(a, b, k)`, `k` a non-zero integer literal (or omitted) | `for (int64_t i = a, __rstop = b; i < __rstop; i += k)` (`>` when `k < 0`; a literal `b` stays in place); any other step keeps `step > 0 ? i < b : i > b` | control-flow.md §1 |
 | `for x in some_tuple` | `for (T x : natpy_tuple_items<T>(t))`, `T` the slots' join | tuple.md §4 |
 | `x in t` / `len(t)` / `t[i]` (runtime `i`) on a fixed tuple | `natpy_tuple_contains(t, x)` / `natpy_tuple_len(t)` / `natpy_tuple_getitem<T>(t, i)`; with `i` proven in `[0, len(t))` by refcount elision, `natpy_tuple_slot<E>(t, i)` (homogeneous, by reference) or `natpy_tuple_getitem_unchecked<T>(t, i)` | tuple.md §4, refcount-elision.md Phase 3d |
 | `dict[k]` | `getitem(k)` → `find`, else throw `KeyError` | collections.md §6 |
@@ -237,7 +235,7 @@ excN = natpy_translate_foreign(); }` (a foreign C++ exception becomes the NatPy 
 | `try: ... finally: F` | `{ std::exception_ptr __natpy_fin_excN; try { ... } catch (...) { __natpy_fin_excN = std::current_exception(); } F; if (__natpy_fin_excN) std::rethrow_exception(__natpy_fin_excN); }` |
 | `return v` / `break` / `continue` through a `finally` | `__natpy_ret.emplace(v); __natpy_fin_jumpN = k; goto __natpy_fin_labelN;` then an `if (__natpy_fin_jumpN == k)` chain after `F` |
 | function with a `return` crossing a `finally` | `NatPy::rt::ReturnSlot<R> __natpy_ret;` at the top of the body |
-| `except E as e:` | `if (natpy_isa<E>(excN.operator->())) { Ref<E> e = natpy_self_ref(natpy_unchecked_cast<E>(...)); ... }` |
+| `except E as e:` | `if (natpy_isa<E>(excN.get())) { auto e = natpy_caught<E>(excN); ... }` |
 | `except (A, B) as e:` | `if (natpy_isa<A>(...) \|\| natpy_isa<B>(...)) { Ref<Common> e = ...; ... }` -- one body |
 | `except Exception:` / bare `except:` | `{ ... }` -- matches everything, ends the chain |
 | no handler matches | `else { natpy_reraise(excN); }` -- the same object |
@@ -330,7 +328,7 @@ A `cython.int64_t` annotation is a type, not a name, and is not affected.
 | `Ref<T>::operator=(Ref&&)` | Move-assignment (`--no-gc`): release old, steal, null the source — zero traffic. `NullableRef<T>` and the GC backend already had it. |
 | `natpy_borrow_to_owned<T>(T*)` / `natpy_borrow_to_nullable<T>(T*)` | Reconstruct an owning `Ref<T>` / `NullableRef<T>` from a borrowed raw pointer at a `T*` → owning-slot boundary (S5.5, [refcount-elision.md](../04-compiler-internals/refcount-elision.md)). |
 | `std::move(handle)` at a true last use | The S5.5 pass steals instead of retaining where a value's live range ends into an ownership sink and moving cannot change observable destruction. |
-| `T* c = p.operator->();` | A cursor: a local that only borrows a parameter through `->` — no handle, no retain, no release (S5.5 Phase 3). |
+| `T* c = p.get();` | A cursor: a local that only borrows a parameter through `->` — no handle, no retain, no release (S5.5 Phase 3). |
 | `x.natpy_deref()->m()` | A frame-bound `NullableRef<T>` local (deferred loop target, narrowed `T \| None` local/parameter) read only through `->` or as a borrowed `T*` argument: a null check and a raw pointer — no `unwrap()` retain/release pair (S5.5 Phase 5, [refcount-elision.md](../04-compiler-internals/refcount-elision.md)). Fields and module variables keep `x.unwrap()->m()`. |
 | `virtual public object` | On interfaces, so multi-interface classes keep one shared counter. |
 | `Boxed<T>`, `natpy_box(const T&)`, `natpy_unbox<T>(const Ref<object>&)` | Wrap a value type into a reference-counted `object`; `box` is implicit when the destination is `object`; a box's NTI id is `T`'s, and `unbox` is an exact NTI test that raises `ValueError` when the object is not a `Boxed<T>` (see value-vs-reference.md §6, memory-model.md §5). |
@@ -449,12 +447,12 @@ or `typeid`, and it compiles with `-fno-rtti` / `/GR-`.
 
 | Python | C++ |
 |---|---|
-| `isinstance(x, C)`, `isinstance(x, Iterable[int])` | `NatPy::rt::natpy_isa<C>(x.operator->())` (`this` for `self`, `&(e)` for a caught `e`) |
-| `isinstance(o, int)` / `float` / `bool` / a `@value_type` `V` | `natpy_isa<NatPy::rt::Boxed<int64_t>>(...)` / `Boxed<double>` / `Boxed<bool>` / `Boxed<V>` |
+| `isinstance(x, C)`, `isinstance(x, Iterable[int])` | `NatPy::rt::natpy_isa<C>(x.get())` (`this` for `self`, `&(e)` for a caught `e`) |
+| `isinstance(o, int)` / `float` / `bool` / a `@value_type` `V` | `natpy_is_int(...)` (a `bool` too) / `Boxed<double>` / `Boxed<bool>` / `Boxed<V>` |
 | `isinstance(o, (A, B))` | `(natpy_isa<A>(p) \|\| natpy_isa<B>(p))` |
-| `isinstance(x, t)`, `t: type` / `type[T]` | `NatPy::rt::natpy_isinstance_type(t.operator->(), p)`; a value operand `natpy_isinstance_type_value<V>(t.operator->())` |
+| `isinstance(x, t)`, `t: type` / `type[T]` | `NatPy::rt::natpy_isinstance_type(t.get(), p)`; a value operand `natpy_isinstance_type_value<V>(t.get())` |
 | `issubclass(A, B)`, both bare class names | `true` / `false`, folded (`class_derives_from`) |
-| `issubclass(a, b)`, `a`/`b` `type` values (a class name included) | `NatPy::rt::natpy_issubclass(a.operator->(), b.operator->())`: an id-only test on the two descriptors' `natpy_described` |
+| `issubclass(a, b)`, `a`/`b` `type` values (a class name included) | `NatPy::rt::natpy_issubclass(a.get(), b.get())`: an id-only test on the two descriptors' `natpy_described` |
 | a narrowed read of a handle | `natpy_downcast_ref<D>(x)` / `natpy_downcast_nullable_ref<D>(x)` |
 | a narrowed `self` / caught `e` | `natpy_unchecked_cast<D>(this)` / `(*natpy_unchecked_cast<D>(&(e)))` |
 | `cast(T, o)` from `object` | `natpy_cast_object<T>(o)`; an unbox is `natpy_unbox<T>(o)` |

@@ -32,6 +32,7 @@
 #include "../discovery/module_map.h"
 #include "../frontend/desugar_with.h"
 #include "../frontend/desugar_yield_from.h"
+#include "../frontend/desugar_method_alias.h"
 #include "../frontend/desugar_tstring.h"
 #include "../frontend/unsupported_syntax.h"
 #include "../frontend/json.h"
@@ -51,6 +52,7 @@
 #include "../sema/checker.h"
 #include "../sema/interface.h"
 #include "../sema/interface_io.h"
+#include "../sema/redefinitions.h"
 #include "bundle_search.h"
 #include "compile_cache.h"
 #include "file_groups.h"
@@ -2937,6 +2939,7 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
         // t-strings lower to plain `Template(...)` calls before the outline, so the
         // synthesized `import string.templatelib` joins the import graph (strings.md §9).
         natpy::frontend::desugar_template_strings(*ast);
+        natpy::frontend::desugar_method_aliases(*ast);
         verbose_log(config, "  S2: extracting outline for " + dotted_name);
 
         ModuleOutline outline = natpy::frontend::extract_outline(std::move(*ast), dotted_name,
@@ -3172,6 +3175,7 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
                           : incremental::BuildState{};
     incremental::BuildState next_state;
     next_state.config_key = previous_state.config_key;
+    std::set<std::string> redefined;  // sema/redefinitions.h, of the whole program
     std::vector<std::string> written_files;  // every output of this build, for the next --clean
     auto save_build_state = [&]() {
         if (!incremental_build) return;
@@ -3184,6 +3188,7 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
         std::sort(files.begin(), files.end());
         files.erase(std::unique(files.begin(), files.end()), files.end());
         next_state.files = std::move(files);
+        next_state.redefined_methods.assign(redefined.begin(), redefined.end());
         if (!incremental::save_state(out_dir, next_state)) {
             verbose_log(config, "S7: could not record the build state in " + incremental::state_dir(out_dir).string());
         }
@@ -3248,6 +3253,16 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
     auto check_module = [&](const std::string& dotted_name, std::vector<Diagnostic>& diagnostics) {
         return natpy::sema::check_module_bodies(outlines.at(dotted_name), resolved_interfaces.at(dotted_name),
                                                 resolved_interfaces, diagnostics);
+    };
+
+    // What subclasses redefine, program-wide, on every class (redefinitions.h): S5 and S6 of every module read it.
+    auto record_module_redefinitions = [&](const std::string& dotted_name) {
+        natpy::sema::record_redefinitions(resolved_interfaces.at(dotted_name), redefined,
+                                          /*own=*/outlines.count(dotted_name) != 0, /*open=*/config.emit == "library");
+    };
+    auto record_program_redefinitions = [&](std::set<std::string> methods) {
+        redefined = std::move(methods);
+        for (const auto& [dotted_name, iface] : resolved_interfaces) record_module_redefinitions(dotted_name);
     };
 
     // S4-S5.5 over every module, stage by stage: a cold build, and the fallback of an incremental one. False when a
@@ -3315,6 +3330,8 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
             result.exit_code = 1;
             return false;
         }
+
+        record_program_redefinitions(natpy::sema::redefined_methods(resolved_interfaces));
 
         verbose_log(config, "S5: type-checking " + std::to_string(outlines.size()) + " module(s)");
 
@@ -3432,6 +3449,13 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
                 return false;
             }
             verbose_log(config, "S5.4b: definite assignment ok");
+        }
+
+        for (const auto& [dotted, typed] : typed_modules) resolved_interfaces.at(dotted).protocol_tests = typed.protocol_tests;
+        if (!natpy::sema::check_protocol_tests(resolved_interfaces, result.diagnostics)) {
+            verbose_log(config, "S5: isinstance() against a Protocol FAILED");
+            result.exit_code = 1;
+            return false;
         }
 
         // Every value reaches its slot as its slot's type (docs/04-compiler-internals/conversion-ir.md §4).
@@ -3578,6 +3602,8 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
     auto warm_front_end_pass = [&]() -> bool {
         verbose_log(config, "S4-S5.5: incremental front end over " + std::to_string(import_graph.waves.size()) +
                                 " wave(s)");
+        // The last build's redefinitions stand in until every module is resolved.
+        record_program_redefinitions({previous_state.redefined_methods.begin(), previous_state.redefined_methods.end()});
         for (const std::vector<std::string>& wave : import_graph.waves) {
             std::vector<std::string> dirty;
             for (const std::string& dotted_name : wave) {
@@ -3602,6 +3628,7 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
                 if (reloaded.has_value()) {
                     reloaded->from_stdlib = config.lib_name == "natpy_stdlib";
                     resolved_interfaces.insert_or_assign(dotted_name, std::move(*reloaded));
+                    record_module_redefinitions(dotted_name);
                     module_fingerprints[dotted_name] = record->second.fp_own;
                     reused_modules.insert(dotted_name);
                 } else {
@@ -3621,6 +3648,7 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
             for (std::size_t i = 0; i < dirty.size(); ++i) {
                 if (!sinks[i].empty()) return false;
                 resolved_interfaces.insert_or_assign(dirty[i], std::move(*ifaces[i]));
+                record_module_redefinitions(dirty[i]);
             }
 
             std::vector<std::optional<natpy::ir::TypedModule>> checked(dirty.size());
@@ -3634,6 +3662,7 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
                 wave_typed.emplace(dirty[i], std::move(*checked[i]));
             }
             for (auto& [dotted_name, typed] : wave_typed) {
+                resolved_interfaces.at(dotted_name).protocol_tests = typed.protocol_tests;
                 natpy::diagnostics::DiagnosticSink sink;
                 if (!natpy::analysis::check_definite_field_init(typed, resolved_interfaces, sink) || !sink.empty() ||
                     !natpy::analysis::check_definite_assignment(typed, resolved_interfaces, sink) || !sink.empty()) {
@@ -3673,6 +3702,12 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
                 module_fingerprints[dotted_name] = own_fingerprint(dotted_name);
                 typed_modules.emplace(dotted_name, std::move(typed));
             }
+        }
+        natpy::diagnostics::DiagnosticSink missed;
+        if (!natpy::sema::check_protocol_tests(resolved_interfaces, missed)) return false;
+        if (natpy::sema::redefined_methods(resolved_interfaces) != redefined) {
+            verbose_log(config, "S4: what subclasses redefine changed; running the front end cold");
+            return false;
         }
         // Refcount elision took the last build's address-taken set; a different one now may change any module's
         // parameter ownership.
@@ -4889,6 +4924,8 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
             std::string language_name = "C++";
             if (i < module_source_count) {
                 src = req.source_files[i];
+                compile_req.round_each_op =
+                    config.no_stdlib && src == out_dir + "/" + natpy::codegen::module_source_relpath("random");
                 // Derive the .o path: replace trailing .cpp with .o.
                 std::string obj = src;
                 if (obj.size() >= 4 && obj.substr(obj.size() - 4) == ".cpp") {

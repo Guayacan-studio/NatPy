@@ -6,6 +6,7 @@
 #include <optional>
 
 #include "../ir/typed_ir.h"
+#include "interface.h"
 
 namespace natpy::sema {
 
@@ -13,6 +14,10 @@ namespace natpy::sema {
 // Empty when it is of that type already, when C++ gets there by the implicit conversion the slot allows (a value into
 // its nullable form), and for a type parameter, which only an instantiation judges.
 natpy::ir::ConversionChain conversion_steps(const ResolvedType& from, const ResolvedType& to);
+
+// The steps that take a value read from a key declared `from` to `to`, the type control flow proved for it
+// (nullability.md §4).
+natpy::ir::ConversionChain narrowing_steps(const ResolvedType& from, const ResolvedType& to, const ClassLookup& lookup);
 
 // The type a value of type `have` is of after `chain`.
 ResolvedType type_after(const natpy::ir::ConversionChain& chain, ResolvedType have);

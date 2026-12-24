@@ -3,8 +3,8 @@
 > Mapping Python loop semantics and closures onto idiomatic C++: range-based
 > `for` for iteration, by-value-only closure capture (a deliberate deviation
 > from Python's shared-cell semantics — mutate-after-capture is a compile
-> error, not silently miscompiled), comprehensions as an IIFE-wrapped
-> nested-loop-building-a-collection lowering (§4), and function-scoped locals,
+> error, not silently miscompiled), comprehensions as plain loops
+> that fill a collection ahead of the expression that uses it (§4), and function-scoped locals,
 > the walrus and loop/`try` `else:` clauses across C++'s block scopes (§5).
 
 ## 1. Loops (`for x in <iterable>:`)
@@ -35,7 +35,7 @@ The design is two-tiered:
   {
       auto __iter_src = <iterable expr>;      // or `auto&&` for an unrebound local, below
       auto __it = __iter_src->__iter__();
-      for (; __it->__next__(); ) {
+      while (__it->__next__()) {
           <ElemType> x = __it->__value__();
           ... loop body ...
       }
@@ -124,8 +124,8 @@ the length on every iteration and reads each element through `getitem`:
 
 ```cpp
 auto&& __list_src = items;
-for (size_t __li = 0; __li < __list_src->len(); ++__li) {
-    int64_t item = __list_src->getitem(static_cast<int64_t>(__li));
+for (int64_t __li = 0; __li < NatPy::rt::natpy_len(__list_src); ++__li) {
+    int64_t item = __list_src->getitem(__li);
     ...
 }
 ```
@@ -154,17 +154,13 @@ def total_hp(items: list[Enemy]) -> float:   # Enemy is a @value_type
 
 ```cpp
 // C++ (emitted)
-auto&& __list_src = items;
-const auto __lb = __list_src->natpy_cbegin();
-const size_t __ln = __list_src->len();
-for (size_t __li = 0; __li < __ln; ++__li) {
-    auto e = __lb[__li];
-    total = (total + e.hp);
+for (Enemy e : *items) {
+    total = total + e.hp;
 }
 ```
 
 A reference-element loop whose target is only dereferenced is additionally a
-*loop cursor* (`T* x = __lb[__li].operator->();`, no handle copy per element).
+*loop cursor* (`T* x = __e.get();`, no handle copy per element).
 `-fno-refcount-opt` disables both, leaving the general shape.
 
 The same reasoning covers **index loops**. A `for` over `range(...)` (or over a list) whose body cannot change any
@@ -190,16 +186,24 @@ int64_t n = static_cast<int64_t>(bodies->len());
 {
     const auto __lb_bodies = bodies->natpy_cbegin();
     [[maybe_unused]] const size_t __ln_bodies = bodies->len();
-    { int64_t __rstart = 0; int64_t __rstop = n;
-      for (int64_t __i = __rstart; __i < __rstop; __i += 1) {
-        int64_t i = __i;
-        Body* bi = __lb_bodies[i].operator->();
-        { ...
-            Body* bj = __lb_bodies[j].operator->();
-            bj->vx = (bj->vx + ((bi->x - bj->x) * bi->mass));
-        } } }
+    for (int64_t i = 0; i < n; ++i) {
+        Body* bi = __lb_bodies[i].get();
+        for (int64_t j = i + 1; j < n; ++j) {
+            Body* bj = __lb_bodies[j].get();
+            bj->vx = bj->vx + (bi->x - bj->x) * bi->mass;
+        }
+    }
 }
 ```
+
+The loop counts with the Python variable itself. When the body or the `else:` may rebind it (`i += 1`, a nested
+`for i`, a walrus), or it outlives the loop, the loop counts with a variable of its own and assigns the Python one at
+the top of each iteration. Its stop is read once (`i = 0, __rstop = f(); i < __rstop`) unless it is a literal or a
+local nothing in the loop assigns.
+
+**`enumerate(xs)` and `zip(xs, ys)`** over lists whose items the target takes apart into names (`for i, x in enumerate(xs)`) read
+the live lists by index, in a `for` statement and in a comprehension, with neither a generator nor a tuple per item
+(`emit_for_indexed`).
 
 ## 1b. Unpacking loop targets (`for k, v in <iterable>:`)
 
@@ -224,10 +228,11 @@ for k, v in d.items():
 
 ```cpp
 // dict.items() is Iterator[tuple[K, V]] -> §1's general/abstract protocol path.
+// (A body that cannot change the dict reads its entries in place instead: refcount-elision.md, Phase 3h.)
 {
     auto&& __iter_src = d->items();
     auto& __it = __iter_src;
-    for (; __it->__next__(); ) {
+    while (__it->__next__()) {
         std::tuple<Ref<builtins::str>, int64_t> __item0 = __it->__value__();
         auto __unpack1 = __item0;
         Ref<str> k = std::get<0>(__unpack1);
@@ -281,6 +286,10 @@ Compile-time errors rather than silent miscompiles:
 - A fixed tuple item whose arity doesn't match the target count (or is
   smaller than the non-starred targets, with a star).
 - More than one starred element at one level.
+- A `for` target that a parameter or an earlier binding of an enclosing block
+  already declared, whose type cannot hold the items (`def f(x: int): for x in
+  ["a"]: ...`). Loops that merely reuse a name (`for x in [1]: ...` then
+  `for x in ["a"]: ...`) each have a variable of their own.
 - An item that is neither a tuple nor a sequence (a `set`, a generator, a
   `str`), or one that may be `None` and isn't narrowed non-null: there is no
   index to read its slots back through.
@@ -392,7 +401,14 @@ copy-capture cannot provide, so the compiler reports a diagnostic (e.g.
 by value") rather than emitting code that only reads the copy.
 
 Note the typing was inferred because of the return type of the make_adder function.
-Targets is what allow the compiler to infer signature of the lambda.
+Targets is what allow the compiler to infer signature of the lambda. Where nothing else is the target, the value the
+lambda is an alternative to is: the other branch of a ternary or `or` (`fn if c else (lambda v: v)`, also inside displays),
+the items `next(it, default)` reads, another argument of the same type parameter (`pick(fn, lambda v: v)`).
+
+A lambda bound to a name without an annotation (`split = lambda s: [c.strip() for c in s.split(",")]`) has no target: its
+C++ parameters are `auto`, and its body is typed with the argument types the calls of that name agree on
+(`called_lambda_params_`, `checker.cpp`), so that the list it builds is a `list[str]`. A parameter that gets several types
+(`twice(2)`, `twice("a")`) stays untyped.
 
 ### 2a. Nested function definitions (`def` inside `def`)
 
@@ -725,69 +741,42 @@ function is not the one suspending.
 
 ## 4. Comprehensions (list / dict / set)
 
-A comprehension lowers to an ordinary `for` loop (§1's range-based `for`,
-nested once per `for` clause) that builds a collection and evaluates to it —
-the same shape a user would write by hand with `list()`/`dict()`/`set()` plus
-a loop, wrapped in an immediately-invoked `[&]` lambda so the whole
-comprehension is usable as an ordinary C++ expression regardless of where in
-a statement it appears (an assignment's value, a `return`, a call argument,
-...). No new runtime primitive is needed: list comprehensions build a
-`ListCollection<T>` via `append` (`collections.md` §2), dict comprehensions a
-`DictCollection<K, V>` via `setitem`, and set comprehensions a
-`SetCollection<T>` via `add` (`collections.md` §7).
+A comprehension lowers to the loops a user would write by hand: one `for` per clause (§1), one `if` per condition, and
+an `append` (list), `setitem` (dict) or `insert_item` (set) at the innermost level. They are plain statements, written
+ahead of the statement that uses the comprehension:
 
 ```python
 # Python (NatPy source)
-values: list[int] = [1, 2, 3, 4, 5]
 squares: list[int] = [v * v for v in values if v % 2 == 0]
+show([v * v for v in values])
 ```
 
 ```cpp
 // C++ (emitted)
-Ref<ListCollection<int64_t>> squares = [&] {
-    auto __result = natpy_make_ref<ListCollection<int64_t>>();
-    for (int64_t v : values) {
-        if ((v % 2) == 0) {
-            __result->append(v * v);
-        }
+rt::Ref<list<int64_t>> squares = rt::natpy_make_ref<list<int64_t>>();
+for (int64_t v : *values) {
+    if (rt::natpy_imod(v, 2) == 0) {
+        squares->append(rt::natpy_imul(v, v));
     }
-    return __result;
-}();
+}
+{
+    auto __result0 = rt::natpy_make_ref<list<int64_t>>();
+    rt::natpy_reserve_items(*__result0, 0, rt::natpy_len(values));
+    for (int64_t v : *values) {
+        __result0->append(rt::natpy_imul(v, v));
+    }
+    show(__result0);
+}
 ```
+
+A declaration whose whole value is the comprehension fills its own variable. Elsewhere the collection is a local, whose
+block ends with the statement so that it is released there. Where no statement can precede the expression -- the right
+operand of an `and`, a branch of a conditional expression, a `while` test, after an operand that must run first -- the
+same loops go into an immediately invoked lambda (§5, "Statements ahead of an expression").
 
 A list comprehension with one `for` clause and no `if`, over a `range` that steps by 1 or a builtin
 container, first makes room for its items (`natpy_reserve_items`, `natpy_rt/collections.h`). The
 size is a hint: the reservation is capped at 1024 items, so a huge `range` left early costs nothing.
-
-Dict and set comprehensions follow the identical shape, swapping the
-collection type and insertion call:
-
-```python
-# Python (NatPy source)
-by_square: dict[int, int] = {v: v * v for v in values}
-evens: set[int] = {v for v in values if v % 2 == 0}
-```
-
-```cpp
-// C++ (emitted)
-Ref<DictCollection<int64_t, int64_t>> by_square = [&] {
-    auto __result = natpy_make_ref<DictCollection<int64_t, int64_t>>();
-    for (int64_t v : values) {
-        __result->setitem(v, v * v);
-    }
-    return __result;
-}();
-
-Ref<SetCollection<int64_t>> evens = [&] {
-    auto __result = natpy_make_ref<SetCollection<int64_t>>();
-    for (int64_t v : values) {
-        if ((v % 2) == 0) {
-            __result->add(v);
-        }
-    }
-    return __result;
-}();
-```
 
 **Scoping.** Unlike a bare `for` statement (which leaks its target into the
 enclosing function scope, both in real Python and by this checker's own
@@ -795,37 +784,8 @@ convention — see §1/checker.cpp's `check_for`), a comprehension's loop
 variable is scoped to the comprehension alone in real Python 3. The checker
 gives a comprehension its own pushed/popped scope (unlike `check_for`) so a
 generator's target is never visible in the enclosing function's symbol table
-after the comprehension; the codegen side gets the same isolation for free
-from the IIFE wrapper's own C++ block scope, so a comprehension that shadows
+after the comprehension; the C++ loop variable has the same scope, the loop's own block, so a comprehension that shadows
 an already-declared outer name of the same spelling never collides with it.
-
-**Comprehensions with captures.** A comprehension's body and filter
-expressions can read any enclosing local exactly like an ordinary statement
-inside the same function — capture is by-reference (`[&]`) into the wrapping
-IIFE, evaluated and torn down immediately as part of the same expression, so
-there is no lifetime/escape concern the way a stored `lambda` or nested `def`
-closure has (control-flow.md §2):
-
-```python
-# Python (NatPy source)
-def above_threshold(values: list[int], threshold: int) -> list[int]:
-    return [v for v in values if v > threshold]
-```
-
-```cpp
-// C++ (emitted)
-Ref<ListCollection<int64_t>> above_threshold(Ref<ListCollection<int64_t>> values, int64_t threshold) {
-    return [&] {
-        auto __result = natpy_make_ref<ListCollection<int64_t>>();
-        for (int64_t v : values) {
-            if (v > threshold) {
-                __result->append(v);
-            }
-        }
-        return __result;
-    }();
-}
-```
 
 **Multiple `for`/`if` clauses.** CPython evaluates a comprehension's clauses
 left to right as nested loops/guards (`[expr for a in A for b in B if cond]`
@@ -839,11 +799,51 @@ annotation, it is inferred from the comprehension's own result expression's
 type, the same rule a bare `list()`/`dict()`/`set()` call's element type would
 need were an initializer's type ever ambiguous.
 
-**Generator expressions.** `(expr for ...)` is built eagerly as a list, but the
+**Sources a clause changes.** A comprehension whose condition or element can change the list it iterates reads it live,
+as CPython does (`[ys.append(y) for y in ys if len(ys) < 6]` visits the new items); any other reads its items in place
+([refcount-elision.md](../04-compiler-internals/refcount-elision.md), Phase 3h).
+
+**Generators a closure reads.** `rng = nums()` read by a lambda, a nested `def` or a `partial(...)` is an `Iterator[T]`
+object, which they share.
+
+**Generator expressions.** Outside the calls of §4a, `(expr for ...)` is built eagerly as a list, but the
 program may use it only where an `Iterable[T]` is accepted: passing it (or a local
 bound to it) to a `list[T]`/`set[T]`/`dict[K, V]`/`tuple`/`str`/`bytes` slot is a
 compile error ("a generator expression ... is not assignable"), as it would be for
-a real generator.
+a real generator. A variable bound to one, and an `Iterator[T]` slot given one, hold an iterator over that list, which is
+exhausted as CPython's is. An `Iterable[T]` parameter given one directly takes the list itself, so a function that iterates
+it twice gets the items again.
+
+### 4a. Comprehensions consumed by a call
+
+A comprehension written as the argument of `any`, `all`, `sum`, `min`, `max` or `str.join` builds no list: the loops
+feed each element to the result (`emit_fused_comprehension`). `next(x for x in xs if ...)`, with a default or without, is
+such a loop too, left at its first item.
+
+```python
+# Python (NatPy source)
+total = sum(o.price * o.count for o in orders if o.open)
+```
+
+```cpp
+// C++ (emitted)
+int64_t total = 0;
+for (const rt::Ref<Order>& o : *orders) {
+    if (o->open) {
+        total = rt::natpy_iadd(total, rt::natpy_imul(o->price, o->count));
+    }
+}
+```
+
+- `any` and `all` over a generator expression return at the deciding element, so the later ones are never evaluated.
+  Over a list display (`any([...])`) CPython evaluates them all first, and so does NatPy.
+- `sum` of `float`s adds them in order, without CPython's compensation ([operators-dunders.md §5](operators-dunders.md)).
+- `min` and `max` keep the first of equal elements and raise CPython's `ValueError` when there is none. With a `key`, a
+  `default` or `start` that is not a constant, or a list display of elements with a user `__lt__`, the call runs over
+  the list as before.
+- `sep.join(...)` appends to one buffer; an f-string element is added piece by piece, never built as a `str`.
+
+The callee must be the builtin itself, not a name that shadows it.
 
 ## 5. Function-scoped locals, the walrus, and `else:` clauses
 
@@ -1011,42 +1011,54 @@ subscript's object before its key; a slice's bounds in order; and in a store
 `key`. C++ leaves the arguments of a function call unsequenced (MSVC
 evaluates them right to left, clang left to right) and the operands of `+`,
 `<` and the like unsequenced too, and NatPy itself passes keyword arguments
-in parameter order. Where the difference is observable the emitter evaluates
-the operands into locals first, in Python's order
-(`emit_in_python_order`, emit_source.cpp):
+in parameter order. Where the difference is observable the operands are evaluated into locals first, in Python's order,
+except the last one that can tell, which then runs after the others wherever it stands
+(`src/codegen/evaluation_order.{h,cpp}` decides, from the typed IR; `with_prelude`, emit_source.cpp, writes the locals):
 
 ```cpp
-// f(t("a"), c=t("c"), b=t("b"))   -- kw(a, b, c) in parameter order
-[&]() -> auto { auto __natpy_ev0_0 = t(a); auto __natpy_ev0_1 = t(c); auto __natpy_ev0_2 = t(b);
-                return kw(__natpy_ev0_0, __natpy_ev0_2, __natpy_ev0_1); }()
+// print(f(t("a"), c=t("c"), b=t("b")))   -- f(a, b, c) in parameter order
+auto __v0 = t(a);
+auto __v1 = t(c);
+rt::natpy_print(f(__v0, t(b), __v1));
 ```
 
+**Statements ahead of an expression.** These locals, a comprehension's loops (§4), and whatever else an expression needs
+to have run are a *prelude*, and an expression can hand its own to the expression it is a *leading* operand of: one before
+which nothing is evaluated that shows. The statement writes the prelude it is left with before itself. An expression that
+is not a leading operand -- evaluated only sometimes, or after something that shows -- keeps its prelude in an immediately
+invoked lambda around itself. So does the value of a declaration, an `if` or a `for` whose prelude holds an object other
+than a number or a string: in the enclosing block it would live longer than Python lets it, and its `__del__` would show;
+any other statement gets a block of its own instead.
+
 Each operand is classified as *inert* (a literal, a lambda, `self`, a local
-no other operand rebinds), *observing* (a read another operand's effects could
-change: a field, a module variable, a local rebound by a walrus) or
-*effectful* (a call, a walrus, a property, a subscript, a division or shift
-that may raise, an operator, comparison, hash or format that may run user
-code). The reordering applies only when two operands are effectful, or one is
-effectful and another observing. Every hoisted operand is held by value: a
+no other operand rebinds, arithmetic on those, a member of a fixed tuple),
+*observing* (a read another operand's effects could change: a field, a module
+variable, a list's length or element, a local rebound by a walrus) or
+*effectful* (a call, a walrus, a property, an operator, comparison, hash or
+format that may run user code). An operand may also raise without doing
+anything else (`a // b`, `xs[i]`, `math.sqrt(x)`): which one raised first shows
+only through the exception, so two operands that can raise only the same one
+may run in any order. The reordering applies when two operands are effectful,
+when one is effectful and another observes or may raise, or when two may raise
+different exceptions. Every hoisted operand is held by value: a
 read is copied (so `f(c.n, c.bump())` passes the old `n`, `x + (x := y)`
 adds the old `x`), a computed value is initialized in place, and no reference
 is ever kept to a member of a temporary (`f().field`), which would dangle. The
 one exception is a handle (`Ref<T>`) read out of a field or a module variable:
 its local follows the store-effects decision ([store-effects.md](../04-compiler-internals/store-effects.md)
 §3) instead of always copying the handle, an owning `auto x = natpy_copy(read)`
-when the read is pinned, else the borrowed pointer `auto x = (read).operator->()`
+when the read is pinned, else the borrowed pointer `auto x = (read).get()`
 (also under `-fno-store-effect-pins`), which the lowering dereferences, so the
 hoist retains nothing unless something the expression runs may release the
 read. A
 native value receiver (a `cython.libcpp` container, a primitive) is never copied —
 the method must act on the original — so a plain read of one stays in place
 and a computed one leaves the call unchanged. Everything else — `f(x, 1)`,
-`a + b` on locals, a call with one effectful argument — is emitted exactly
-as before, at no cost. A display (`[a(), b()]`, `{k(): v()}`, a tuple, an
-f-string) is already a braced list, which C++ evaluates in order, and
-`and`/`or`/ternaries/comparison chains keep their own conditional sequencing
-(a chain's operands after the first pair are evaluated only while it holds).
-A builtin lowered inline evaluates each argument once (`max(a(), b())`).
+`a + b` on locals, a call with one effectful argument — is emitted in place,
+at no cost. A list or set display and an f-string are braced lists, which C++
+evaluates in order, and `and`/`or`/ternaries/comparison chains evaluate their
+later operands only when they are reached (`a < f() < c` holds `f()`, which
+always runs, in a local).
 Augmented assignment reads the current `x[k]`/`x.a` before evaluating the
 right-hand side when that has effects.
 

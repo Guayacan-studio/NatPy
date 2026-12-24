@@ -133,7 +133,8 @@ an empty or unknown shape joins to `object`. Each slot reaches the element
 type through `natpy_convert_elem` (`object.h`): boxed into `object`, upcast
 to a base class, never numerically converted. A `(...)` display with a `None`
 element (`for x in (1, None):`) joins its elements the same way, `int | None`
-there.
+there. Two tuples of one length join slot by slot ([collections.md §10](collections.md)):
+`("a", None) if c else ("b", 1)` is a `tuple[str, int | None]`.
 
 | Operation | Lowering (`natpy_rt/tuple.h`) | Type |
 |---|---|---|
@@ -173,6 +174,11 @@ declared type instead of the join — Python's `for` rebinds the function's own
 variable — and every slot must be assignable to it (an `object` target takes
 any slot, a class target a slot of that class or a subclass); an incompatible
 slot is a compile-time error.
+
+`+` and `*` follow the arity, which is part of the type: `(1, "a") + (2.5,)` is a `tuple[int, str, float]`
+(`std::tuple_cat`) and `(0,) * 3`, with a literal count of at most 32 slots in all, a `tuple[int, int, int]`. Next to a
+`tuple[T, ...]`, or times any other count, a fixed tuple is converted to a `tuple[T, ...]` first (§6), and so is the
+result.
 
 ### 4a. Unpacking targets (`a, b = c, d`, `(a, b), *rest = ...`)
 

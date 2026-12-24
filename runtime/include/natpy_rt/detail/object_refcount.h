@@ -16,6 +16,7 @@
 
 #include "exception_fwd.h"
 #include "late_init.h"
+#include "small_alloc.h"
 #include "../type_id.h"
 
 namespace NatPy {
@@ -105,12 +106,13 @@ public:
         if (ptr_) refcount_detail::obj_retain(ptr_);
     }
 
+    // Every assignment releases the old pointee last: `other` may live inside it (`cur = cur.next`), and its `__del__`
+    // may read this handle.
     NATPY_RT_FORCE_INLINE Ref& operator=(const Ref& other) noexcept {
-        if (this != &other) {
-            if (ptr_) refcount_detail::obj_release(ptr_);
-            ptr_ = other.ptr_;
-            if (ptr_) refcount_detail::obj_retain(ptr_);
-        }
+        T* const next = other.ptr_;
+        if (next) refcount_detail::obj_retain(next);
+        T* const old = std::exchange(ptr_, next);
+        if (old) refcount_detail::obj_release(old);
         return *this;
     }
 
@@ -121,15 +123,14 @@ public:
     // `a = std::move(b);` binds operator=(const Ref&) and pays a full
     // release+retain pair (see docs/04-compiler-internals/refcount-elision.md).
     NATPY_RT_FORCE_INLINE Ref& operator=(Ref&& other) noexcept {
-        if (this != &other) {
-            if (ptr_) refcount_detail::obj_release(ptr_);
-            ptr_ = other.ptr_;
-            other.ptr_ = nullptr;
-        }
+        T* const next = std::exchange(other.ptr_, nullptr);
+        T* const old = std::exchange(ptr_, next);
+        if (old) refcount_detail::obj_release(old);
         return *this;
     }
 
     NATPY_RT_FORCE_INLINE T* operator->() const noexcept { return ptr_; }
+    NATPY_RT_FORCE_INLINE T* get() const noexcept { return ptr_; }
     NATPY_RT_FORCE_INLINE T& operator*()  const noexcept { return *ptr_; }
     NATPY_RT_FORCE_INLINE explicit operator bool() const noexcept { return ptr_ != nullptr; }
 
@@ -285,9 +286,8 @@ public:
     // `Ref<T>` companion spells its copy ctor this way verbatim; the
     // nullability.md spec omits these members, but its intrusive-refcount
     // design REQUIRES them (the spec's own worked example `maybe_a = obj_a;`
-    // would otherwise double-free). Copy assignment releases the old pointee
-    // first (in case of self-assign it is a no-op because of the `this !=`
-    // guard).
+    // would otherwise double-free). Every assignment releases the old
+    // pointee last: `other` may live inside it (`cur = cur.next`), and its `__del__` may read this handle.
     NATPY_RT_FORCE_INLINE NullableRef(const NullableRef& other) noexcept : ptr_(other.ptr_) {
         if (ptr_) refcount_detail::obj_retain(ptr_);
     }
@@ -298,33 +298,31 @@ public:
     }
 
     NATPY_RT_FORCE_INLINE NullableRef& operator=(const NullableRef& other) noexcept {
-        if (this != &other) {
-            if (ptr_) refcount_detail::obj_release(ptr_);
-            ptr_ = other.ptr_;
-            if (ptr_) refcount_detail::obj_retain(ptr_);
-        }
+        T* const next = other.ptr_;
+        if (next) refcount_detail::obj_retain(next);
+        T* const old = std::exchange(ptr_, next);
+        if (old) refcount_detail::obj_release(old);
         return *this;
     }
 
     NATPY_RT_FORCE_INLINE NullableRef& operator=(NullableRef&& other) noexcept {
-        if (this != &other) {
-            if (ptr_) refcount_detail::obj_release(ptr_);
-            ptr_ = other.ptr_;
-            other.ptr_ = nullptr;
-        }
+        T* const next = std::exchange(other.ptr_, nullptr);
+        T* const old = std::exchange(ptr_, next);
+        if (old) refcount_detail::obj_release(old);
         return *this;
     }
 
     NATPY_RT_FORCE_INLINE NullableRef& operator=(std::nullptr_t) noexcept {
-        if (ptr_) refcount_detail::obj_release(ptr_);
-        ptr_ = nullptr;
+        T* const old = std::exchange(ptr_, nullptr);
+        if (old) refcount_detail::obj_release(old);
         return *this;
     }
 
     NATPY_RT_FORCE_INLINE NullableRef& operator=(const Ref<T>& non_null) noexcept {
-        if (ptr_) refcount_detail::obj_release(ptr_);
-        ptr_ = non_null.ptr_;
-        if (ptr_) refcount_detail::obj_retain(ptr_);
+        T* const next = non_null.ptr_;
+        if (next) refcount_detail::obj_retain(next);
+        T* const old = std::exchange(ptr_, next);
+        if (old) refcount_detail::obj_release(old);
         return *this;
     }
 
@@ -355,6 +353,7 @@ public:
     NATPY_RT_FORCE_INLINE explicit operator bool() const noexcept { return ptr_ != nullptr; }
 
     NATPY_RT_FORCE_INLINE T* operator->() const noexcept { return ptr_; }
+    NATPY_RT_FORCE_INLINE T* get() const noexcept { return ptr_; }
 };
 
 // A list's bulk count updates (detail/ref_list_storage.h, natpy_append_repeated) for a handle that may be null:
@@ -388,6 +387,18 @@ struct NatpyTupleVisitor {
     virtual void natpy_tuple_size(size_t n) = 0;
     virtual void natpy_tuple_item(const NullableRef<object>& item) = 0;
 };
+enum class NatpyItems : unsigned char { None, Sequence, Mapping };
+// Receives a builtin container's items (natpy_put_item), a number or a tuple as it is: boxing it here would compile a
+// box of every element type wherever a container of it is.
+struct NatpyItemSink {
+    virtual ~NatpyItemSink() = default;
+    virtual void natpy_put(int64_t v) = 0;
+    virtual void natpy_put(double v) = 0;
+    virtual void natpy_put(bool v) = 0;
+    virtual void natpy_put(const NullableRef<object>& v) = 0;
+    // `feed(sink, tuple)` puts the items of a fixed tuple into `sink`.
+    virtual void natpy_put_tuple(void (*feed)(NatpyItemSink& sink, const void* tuple), const void* tuple) = 0;
+};
 
 class object {
 private:
@@ -398,8 +409,26 @@ private:
     // false when the finalizer resurrected the object (a reference outlived it), leaving it alive.
     bool natpy_finalize_at_zero() const noexcept {
         ref_count_.store(1, std::memory_order_relaxed);
-        const_cast<object*>(this)->natpy_finalize();
+        // What `__del__` itself drops dies there, however deep in a chain its object is: a lock is released when its
+        // holder's call ends.
+        small_alloc::ThreadLists& thread = small_alloc::thread_lists;
+        if (thread.finalizing < small_alloc::kDeepestFinalizer) {
+            const unsigned dying = std::exchange(thread.dying, 0);
+            small_alloc::DeadObject* const dead = std::exchange(thread.dead, nullptr);
+            ++thread.finalizing;
+            const_cast<object*>(this)->natpy_finalize();
+            --thread.finalizing;
+            thread.dying = dying;
+            thread.dead = dead;
+        } else {
+            const_cast<object*>(this)->natpy_finalize();
+        }
         return ref_count_.fetch_sub(1, std::memory_order_acq_rel) == 1;
+    }
+
+    void natpy_die_now() const noexcept {
+        if (natpy_finalizable_ && !natpy_finalize_at_zero()) return;
+        __natpy_ti__(NATPY_TI_OP_DESTROY);
     }
 
 public:
@@ -410,6 +439,14 @@ public:
     // The key function (shared-libraries.md I3): defined by the `builtins` owner, so this class's vtable and typeinfo
     // are strong in that image rather than a weak copy in every image.
     NATPY_RT_API virtual void __natpy_key_function__();
+
+    // Every heap object's memory. The size a `delete` passes is its complete class's (natpy_rt_destroy).
+    static void* operator new(size_t n) { return small_alloc::allocate(n); }
+    static void operator delete(void* p, size_t n) noexcept { small_alloc::deallocate(p, n); }
+    static void* operator new(size_t n, std::align_val_t a) { return ::operator new(n, a); }
+    static void operator delete(void* p, std::align_val_t a) noexcept { ::operator delete(p, a); }
+    static void* operator new(size_t, void* at) noexcept { return at; }
+    static void operator delete(void*, void*) noexcept {}
 
     // Disable copying and moving to enforce strict pointer-based lifecycles.
     object(const object&) = delete;
@@ -442,10 +479,28 @@ public:
 #if defined(NATPY_RT_REFCOUNT_STATS)
         natpy_refcount_stats_releases().fetch_add(1, std::memory_order_relaxed);
 #endif
-        if (ref_count_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-            if (natpy_finalizable_ && !natpy_finalize_at_zero()) return;
-            __natpy_ti__(NATPY_TI_OP_DESTROY);
+        if (ref_count_.fetch_sub(1, std::memory_order_acq_rel) == 1) natpy_die();
+    }
+
+    // Finalizes and destroys the object. A chain of owners (a long linked list) dies kDeepestDeath objects at a time, so
+    // its length is not limited by the stack.
+    void natpy_die() const noexcept {
+        small_alloc::ThreadLists& thread = small_alloc::thread_lists;
+        if (thread.dying == small_alloc::kDeepestDeath) {
+            thread.dead = ::new (small_alloc::allocate(sizeof(small_alloc::DeadObject)))
+                small_alloc::DeadObject{this, thread.dead};
+            return;
         }
+        ++thread.dying;
+        natpy_die_now();
+        while (thread.dying == 1 && thread.dead != nullptr) {
+            small_alloc::DeadObject* const next = thread.dead;
+            thread.dead = next->next;
+            const object* const o = static_cast<const object*>(next->object);
+            small_alloc::deallocate(next, sizeof(small_alloc::DeadObject));
+            o->natpy_die_now();
+        }
+        --thread.dying;
     }
 
     // The topmost `__del__` class's once-only guard initializer (`bool natpy_del_done_ = this->natpy_arm_finalizer()`):
@@ -479,6 +534,9 @@ public:
     std::string natpy_dynamic_str_utf8();
     std::string natpy_dynamic_format_utf8(std::string_view spec);
     bool natpy_dynamic_eq(object* other);
+    bool natpy_dynamic_truthy();
+    // Puts the items of a builtin list, tuple or dict (a key, then its value) into `sink`, and says which it is.
+    NatpyItems natpy_dynamic_items(NatpyItemSink& sink);
     size_t natpy_dynamic_hash();
     // `isinstance(x, tuple)` at runtime: a boxed fixed tuple or a `tuple[T, ...]`.
     virtual bool natpy_is_tuple() const { return false; }
@@ -548,6 +606,10 @@ bool natpy_boxed_eq(const T& v, object* other);
 template <typename T>
 size_t natpy_boxed_hash(const T& v);
 template <typename T>
+bool natpy_boxed_truthy(const T& v);
+template <typename... Ts>
+void natpy_put_tuple_items(NatpyItemSink& sink, const std::tuple<Ts...>& v);
+template <typename T>
 bool natpy_boxed_percent_tuple(const T& v, std::vector<NatpyPercentArg>& out);
 
 // Defined in object.h: one element converted to a slot type (boxing into `object`).
@@ -558,6 +620,7 @@ T natpy_convert_elem(Arg&& v);
 NATPY_RT_API Ref<type> natpy_int_class();
 NATPY_RT_API Ref<type> natpy_float_class();
 NATPY_RT_API Ref<type> natpy_bool_class();
+NATPY_RT_API Ref<type> natpy_tuple_class();
 
 // Reference-type wrapper around any value type T. Inherits `object`, so a
 // Ref<Boxed<T>> is assignable to Ref<object>.
@@ -591,6 +654,8 @@ public:
             return natpy_int_class();
         } else if constexpr (std::is_same_v<T, double>) {
             return natpy_float_class();
+        } else if constexpr (natpy_is_std_tuple_v<T>) {
+            return natpy_tuple_class();
         } else {
             return object::s__class__();
         }
@@ -606,6 +671,13 @@ public:
         return natpy_boxed_percent_tuple(value, out);
     }
     bool natpy_own_eq(object* other) { return natpy_boxed_eq(value, other); }
+    bool natpy_own_truthy() { return natpy_boxed_truthy(value); }
+    NatpyItems natpy_own_items(NatpyItemSink& sink)
+        requires natpy_is_std_tuple_v<T>
+    {
+        natpy_put_tuple_items(sink, value);
+        return NatpyItems::Sequence;
+    }
     bool natpy_is_tuple() const override { return natpy_is_std_tuple_v<T>; }
     bool natpy_tuple_visit(NatpyTupleVisitor& v) override {
         if constexpr (natpy_is_std_tuple_v<T>) {

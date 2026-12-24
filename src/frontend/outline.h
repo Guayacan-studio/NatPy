@@ -306,6 +306,7 @@ struct Field {
     const AstNode* default_factory = nullptr;
     bool compare = true;
     bool repr = true;
+    bool init = true;
     std::optional<bool> hash;
     natpy::diagnostics::SourceSpan span;
 };
@@ -320,11 +321,7 @@ struct DataclassInfo {
     bool order = false;  // dataclass's own default
     bool unsafe_hash = false;  // dataclass's own default
     // `init` -- dataclass's own default is True (synthesize a constructor
-    // over the field list). `@dataclass(init=False)` on a `@value_type`
-    // class suppresses that mechanical field constructor and instead
-    // lowers the class's own `def __init__(self, ...)` into the C++
-    // struct's constructor (value-vs-reference.md §2a). Cython could not
-    // give a value type an arbitrary CPython-shaped constructor; NatPy can.
+    // over the field list). A class's own `def __init__` wins over it either way.
     bool init = true;
     bool repr = true;
 };
@@ -403,6 +400,7 @@ struct ClassDecl {
     std::vector<TypeExpr> bases;  // unresolved type expressions, in `bases` order
     bool is_value_type = false;   // @value_type present
     bool is_final = false;        // @final (typing.final) -- no subclass may inherit this class
+    bool is_runtime_checkable = false;  // @runtime_checkable (typing) on a Protocol
     bool enum_unique = false;     // @enum.unique -- no member may repeat an earlier member's value
     // @__cpp_include__("header.h"[, undef_capture={...}]) -- a compiler-
     // primitive class decorator that causes the generated header for this

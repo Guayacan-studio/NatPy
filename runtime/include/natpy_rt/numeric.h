@@ -11,7 +11,7 @@
 //     hashable" check (e.g. hashing a `list` succeeds by pointer identity
 //     here, where CPython raises TypeError), matching the same latent gap
 //     PythonHasher already has for dict/set keys today.
-//   - natpy_hash(float) uses std::hash<double>, not CPython's own
+//   - a float with a fraction hashes through std::hash<double>, not CPython's own
 //     modular-arithmetic float hash algorithm -- exact values will not
 //     match CPython's (CPython string hashing is itself randomized per
 //     process by default, so exact cross-run hash values were never a
@@ -29,22 +29,20 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 
 #include "collections.h"
 #include "exceptions.h"
+#include "unicode.h"
 
 namespace NatPy {
 namespace rt {
 
 template <typename T>
 int64_t natpy_hash(const T& v) {
-    if constexpr (std::is_floating_point_v<T>) {
-        return static_cast<int64_t>(std::hash<double>{}(static_cast<double>(v)));
-    } else {
-        return static_cast<int64_t>(PythonHasher{}(v));
-    }
+    return static_cast<int64_t>(PythonHasher{}(v));
 }
 
 // id(x): the address of the object `x` refers to, so it is unique among live objects and stable for
@@ -231,6 +229,7 @@ inline int64_t natpy_round_half_even(double x) {
     return (floor_i % 2 == 0) ? floor_i : floor_i + 1;  // exactly .5 -> round to even
 }
 constexpr int64_t natpy_round_half_even(int64_t x) { return x; }
+constexpr int64_t natpy_round_half_even(bool x) { return x ? 1 : 0; }
 
 // round(int, ndigits): unchanged for ndigits >= 0, else exact half-even rounding to a multiple of
 // 10**-ndigits (CPython's `int.__round__`).
@@ -267,9 +266,46 @@ inline double natpy_round_ndigits(double x, int64_t ndigits) {
     return y == 0.0 ? std::copysign(0.0, x) : y;
 }
 
+// `a + b`, `a - b`, `a * b` and `-a` on Python ints: modulo 2**64 like a native integer, never undefined
+// (primitives.md §4.1). Forced inline, so that an unoptimized build pays no call.
+NATPY_RT_FORCE_INLINE constexpr int64_t natpy_iadd(int64_t a, int64_t b) {
+    return static_cast<int64_t>(static_cast<uint64_t>(a) + static_cast<uint64_t>(b));
+}
+NATPY_RT_FORCE_INLINE constexpr int64_t natpy_isub(int64_t a, int64_t b) {
+    return static_cast<int64_t>(static_cast<uint64_t>(a) - static_cast<uint64_t>(b));
+}
+NATPY_RT_FORCE_INLINE constexpr int64_t natpy_imul(int64_t a, int64_t b) {
+    return static_cast<int64_t>(static_cast<uint64_t>(a) * static_cast<uint64_t>(b));
+}
+NATPY_RT_FORCE_INLINE constexpr int64_t natpy_ineg(int64_t a) {
+    return static_cast<int64_t>(0 - static_cast<uint64_t>(a));
+}
+
+// `max(a, b)` / `min(a, b)`: the first of two equal ones, as Python keeps it.
+template <typename T>
+constexpr T natpy_max(T a, T b) {
+    return a < b ? b : a;
+}
+template <typename T>
+constexpr T natpy_min(T a, T b) {
+    return b < a ? b : a;
+}
+
+// `x in (a, b, ...)` over literals of `x`'s own type.
+template <typename T, typename... Literals>
+constexpr bool natpy_is_one_of(const T& x, const Literals&... literals) {
+    return (static_cast<bool>(x == literals) || ...);
+}
+
+// `len(x)` of a builtin container or a `str`.
+template <typename Handle>
+NATPY_RT_FORCE_INLINE int64_t natpy_len(const Handle& x) {
+    return static_cast<int64_t>(x->len());
+}
+
 // Raises the stdlib-layer `builtins.ZeroDivisionError`, which this header can't name: `builtins` defines it
 // (emit_runtime_owner.cpp).
-[[noreturn]] NATPY_RT_API void natpy_throw_zero_division();
+[[noreturn]] NATPY_RT_API void natpy_throw_zero_division(const char* message = "division by zero");
 
 // Python's `a // b` for signed 64-bit integers: exact integer floor
 // division (rounds toward negative infinity). NOT `std::floor(a / b)` on
@@ -304,6 +340,35 @@ inline double natpy_ffloordiv(double a, double b) {
 inline double natpy_truediv(double a, double b) {
     if (b == 0.0) natpy_throw_zero_division();
     return a / b;
+}
+
+// The double nearest `a / b` where an operand is no exact double: a quotient of at least 55 bits, the last one set
+// when a remainder is left, rounds as the exact one does.
+inline double natpy_wide_truediv(int64_t a, int64_t b) {
+    const uint64_t divisor = b < 0 ? 0 - static_cast<uint64_t>(b) : static_cast<uint64_t>(b);
+    const uint64_t dividend = a < 0 ? 0 - static_cast<uint64_t>(a) : static_cast<uint64_t>(a);
+    if (dividend == 0) return 0.0;
+    uint64_t quotient = dividend / divisor;
+    uint64_t rest = dividend % divisor;
+    int exponent = 0;
+    while (quotient < (uint64_t{1} << 55)) {
+        const bool carries = rest >= divisor - rest;  // 2 * rest >= divisor, which may not fit
+        quotient = quotient << 1 | (carries ? 1 : 0);
+        rest = carries ? rest - (divisor - rest) : rest << 1;
+        --exponent;
+    }
+    if (rest != 0) quotient |= 1;
+    const double magnitude = std::ldexp(static_cast<double>(quotient), exponent);
+    return (a < 0) != (b < 0) ? -magnitude : magnitude;
+}
+
+// `a / b` of two Python ints.
+inline double natpy_truediv(int64_t a, int64_t b) {
+    if (b == 0) natpy_throw_zero_division();
+    constexpr uint64_t kExact = uint64_t{1} << 53;  // every int from -2**53 to 2**53 is a double
+    const auto exact = [](int64_t x) { return static_cast<uint64_t>(x) + kExact <= 2 * kExact; };
+    if (exact(a) && exact(b)) return static_cast<double>(a) / static_cast<double>(b);
+    return natpy_wide_truediv(a, b);
 }
 
 // Python's `%` takes the divisor's sign (C++'s takes the dividend's): `-7 % 3 == 2`.
@@ -345,6 +410,7 @@ inline bool natpy_mul_overflows(int64_t a, int64_t b, int64_t* out) noexcept {
 // instead, and never reaches here).
 inline int64_t natpy_int_pow(int64_t base, int64_t exp) {
     if (exp < 0) {
+        if (base == 0) natpy_throw_zero_division("zero to a negative power");
         natpy_throw_value_error("int ** int with a negative exponent has a float result; write a float base (2.0 ** n)");
     }
     int64_t result = 1;
@@ -420,7 +486,7 @@ inline int64_t natpy_int_pow_mod(int64_t base, int64_t exp, int64_t mod) {
 // which a `float` expression cannot hold).
 inline double natpy_float_pow(double base, double exp) {
     if (base == 0.0 && exp < 0.0 && std::isfinite(exp)) {
-        natpy_throw_zero_division();
+        natpy_throw_zero_division("zero to a negative power");
     }
     if (base < 0.0 && std::isfinite(base) && std::isfinite(exp) && std::floor(exp) != exp) {
         natpy_throw_value_error("negative number cannot be raised to a fractional power");
@@ -507,6 +573,18 @@ auto natpy_arith_mod(A a, B b) {
 template <typename A, typename N>
 auto natpy_arith_pow(A a, N n) { return natpy_native_ipow<decltype(+a)>(a, static_cast<int64_t>(n)); }
 
+// `divmod(a, b)` on two `int`s, on numbers of which one is a `float`, and on native ones.
+inline std::tuple<int64_t, int64_t> natpy_idivmod(int64_t a, int64_t b) { return {natpy_ifloordiv(a, b), natpy_imod(a, b)}; }
+inline std::tuple<double, double> natpy_fdivmod(double a, double b) { return {natpy_ffloordiv(a, b), natpy_fmod(a, b)}; }
+template <typename T>
+std::tuple<T, T> natpy_native_divmod(T a, T b) {
+    return {natpy_native_ffloordiv<T>(a, b), natpy_native_fmod<T>(a, b)};
+}
+template <typename A, typename B>
+auto natpy_arith_divmod(A a, B b) {
+    return std::make_tuple(natpy_arith_floordiv(a, b), natpy_arith_mod(a, b));
+}
+
 // int(s)/float(s)/bool(s) (dunder-methods.md §3: "the language thinks of
 // int/float/bool/str as types constructible from strings"). CPython's real
 // `int(str)`/`float(str)` accept surrounding whitespace, an optional sign,
@@ -521,6 +599,12 @@ inline std::string_view trim_ascii_ws(std::string_view s) {
     while (b < e && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
     while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
     return s.substr(b, e - b);
+}
+
+// `s` as the ASCII parsers below read it; `held` keeps the text of one that is not ASCII.
+inline std::string_view number_view(std::string_view s, std::string& held) {
+    if (!unicode::detail::is_ascii(s)) s = held = unicode::number_text(s);
+    return trim_ascii_ws(s);
 }
 
 // PEP 515 digit-group underscores: legal only directly between two ASCII
@@ -543,23 +627,13 @@ inline std::optional<std::string> strip_valid_underscores(std::string_view digit
     return out;
 }
 
-// Minimal single-quoted debug rendering for a ValueError message -- not a
-// full Python repr() (no unicode-category escaping), just enough to echo
-// the offending literal back unambiguously.
-inline std::string quote_for_error(std::string_view s) {
-    std::string out = "'";
-    for (char c : s) {
-        if (c == '\\' || c == '\'') out.push_back('\\');
-        out.push_back(c);
-    }
-    out.push_back('\'');
-    return out;
-}
-
 } // namespace detail
 
+inline std::string natpy_repr_escape_string(std::string_view s);  // repr.h
+
 inline int64_t natpy_parse_int(std::string_view s) {
-    std::string_view trimmed = detail::trim_ascii_ws(s);
+    std::string held;
+    std::string_view trimmed = detail::number_view(s, held);
     std::optional<std::string> cleaned = detail::strip_valid_underscores(trimmed);
     std::string body = cleaned.value_or(std::string());
     // std::from_chars's integer overload -- unlike its floating-point one --
@@ -572,11 +646,11 @@ inline int64_t natpy_parse_int(std::string_view s) {
         auto [ptr, ec] = std::from_chars(body.data(), body.data() + body.size(), result, 10);
         ok = ec == std::errc() && ptr == body.data() + body.size();
         if (ec == std::errc::result_out_of_range && ptr == body.data() + body.size()) {
-            natpy_throw_overflow_error("int() literal too large for a 64-bit int: " + detail::quote_for_error(s));
+            natpy_throw_overflow_error("int() literal too large for a 64-bit int: " + natpy_repr_escape_string(s));
         }
     }
     if (!ok) {
-        natpy_throw_value_error("invalid literal for int() with base 10: " + detail::quote_for_error(s));
+        natpy_throw_value_error("invalid literal for int() with base 10: " + natpy_repr_escape_string(s));
     }
     return result;
 }
@@ -589,9 +663,10 @@ inline int64_t natpy_parse_int_base(std::string_view s, int64_t base) {
     if (base != 0 && (base < 2 || base > 36)) natpy_throw_value_error("int() base must be >= 2 and <= 36, or 0");
     auto fail = [&]() {
         natpy_throw_value_error("invalid literal for int() with base " + std::to_string(base) + ": " +
-                                detail::quote_for_error(s));
+                                natpy_repr_escape_string(s));
     };
-    std::string_view t = detail::trim_ascii_ws(s);
+    std::string held;
+    std::string_view t = detail::number_view(s, held);
     bool negative = false;
     if (!t.empty() && (t[0] == '+' || t[0] == '-')) {
         negative = t[0] == '-';
@@ -645,16 +720,18 @@ inline int64_t natpy_parse_int_base(std::string_view s, int64_t base) {
     if (!any_digit) fail();
     // base 0 without a prefix: a decimal literal, where a leading zero is only valid for zero itself.
     if (base == 0 && !prefixed && t[0] == '0' && !all_zero) fail();
-    if (overflow) natpy_throw_overflow_error("int() literal too large for a 64-bit int: " + detail::quote_for_error(s));
+    if (overflow) natpy_throw_overflow_error("int() literal too large for a 64-bit int: " + natpy_repr_escape_string(s));
     if (negative) return static_cast<int64_t>(~magnitude + 1u);
     return static_cast<int64_t>(magnitude);
 }
 
 inline double natpy_parse_float(std::string_view s) {
-    std::string_view trimmed = detail::trim_ascii_ws(s);
+    std::string held;
+    std::string_view trimmed = detail::number_view(s, held);
     std::optional<std::string> cleaned = detail::strip_valid_underscores(trimmed);
     std::string body = cleaned.value_or(std::string());
-    bool ok = cleaned.has_value() && !body.empty();
+    // strtod also takes hexadecimal floats, `nan(...)` and leading white space.
+    bool ok = !body.empty() && body.find_first_of("xX( \t\n\v\f\r") == std::string::npos;
     double result = 0.0;
     if (ok) {
         // std::from_chars's floating-point overload would be the natural
@@ -672,7 +749,7 @@ inline double natpy_parse_float(std::string_view s) {
         ok = end == begin + body.size();
     }
     if (!ok) {
-        natpy_throw_value_error("could not convert string to float: " + detail::quote_for_error(s));
+        natpy_throw_value_error("could not convert string to float: " + natpy_repr_escape_string(s));
     }
     return result;
 }

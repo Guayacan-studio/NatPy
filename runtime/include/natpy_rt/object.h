@@ -54,6 +54,13 @@ NATPY_RT_API NatPy::rt::Ref<type> __type();
 // `__name__`/`__module__` are always compile-time string-literal constants
 // (every constructor call below passes a narrow literal), so a
 // non-owning `string_view` is safe for the descriptor's whole lifetime.
+// `x` of a type parameter that may stand for a handle or a value type, as what `->` reaches a member through.
+template <typename T>
+decltype(auto) natpy_member_access(const T& x) {
+    if constexpr (requires { x.operator->(); }) return (x);
+    else return std::addressof(x);
+}
+
 class type : virtual public NatPy::rt::object {
 public:
     NATPY_RT_TYPE_INFO(type)
@@ -101,7 +108,9 @@ template <class U>
 bool natpy_isinstance_type(const type* t, U* p) noexcept {
     if (t == nullptr || t->natpy_described == nullptr || p == nullptr) return false;
     object* o = const_cast<object*>(static_cast<const object*>(p));
-    return natpy_try_cast_dynamic(o, t->natpy_described) != nullptr;
+    if (natpy_try_cast_dynamic(o, t->natpy_described) != nullptr) return true;
+    // A boxed `bool` is an `int`; the boxes themselves are unrelated classes.
+    return t->natpy_described->id == natpy_type_id_v<int64_t> && natpy_exact_type_info(o)->id == natpy_type_id_v<bool>;
 }
 
 // The same for an unboxed value of value type `V`: `t` is `object`, `V` itself, a value base of `V` (whose descriptor
@@ -147,6 +156,7 @@ inline bool natpy_issubclass(const type* a, const type* b) noexcept {
 NATPY_RT_API NatPy::rt::Ref<type> natpy_int_class();
 NATPY_RT_API NatPy::rt::Ref<type> natpy_float_class();
 NATPY_RT_API NatPy::rt::Ref<type> natpy_bool_class();
+NATPY_RT_API NatPy::rt::Ref<type> natpy_tuple_class();  // a fixed tuple's
 NATPY_RT_API NatPy::rt::Ref<type> natpy_none_class();
 
 // A `def f[T](t: type[T])` takes its `t` as `Ref<D>` with `D` the class's nested descriptor `C::type_npy7`; this
@@ -232,10 +242,6 @@ template <class T>
 concept IsAnyEnum = requires {
     { T::__natpy_enum_tag } -> std::convertible_to<EnumTag>;
 };
-template <class T>
-concept IsIntEnum = IsAnyEnum<T> && T::__natpy_enum_tag == EnumTag::Int;
-template <class T>
-concept IsStrEnum = IsAnyEnum<T> && T::__natpy_enum_tag == EnumTag::Str;
 
 // `module.ClassName` for a class descriptor, dotted the way CPython spells a
 // type inside a default repr. The module qualifier is omitted for `builtins`,
@@ -289,7 +295,7 @@ bool operator==(const NullableRef<T>& lhs, const Ref<T>& rhs) {
 }
 template <typename T>
 bool operator==(const Ref<T>& lhs, const NullableRef<T>& rhs) {
-    return rhs == lhs;
+    return !rhs.is_none() && lhs == rhs.unwrap_unchecked();
 }
 template <typename T>
 bool operator==(const NullableRef<T>& lhs, const NullableRef<T>& rhs) {
@@ -298,15 +304,16 @@ bool operator==(const NullableRef<T>& lhs, const NullableRef<T>& rhs) {
 }
 template <typename T>
 bool operator!=(const NullableRef<T>& lhs, const Ref<T>& rhs) {
-    return !(lhs == rhs);
+    return lhs.is_none() || lhs.unwrap_unchecked() != rhs;
 }
 template <typename T>
 bool operator!=(const Ref<T>& lhs, const NullableRef<T>& rhs) {
-    return !(lhs == rhs);
+    return rhs.is_none() || lhs != rhs.unwrap_unchecked();
 }
 template <typename T>
 bool operator!=(const NullableRef<T>& lhs, const NullableRef<T>& rhs) {
-    return !(lhs == rhs);
+    if (lhs.is_none() || rhs.is_none()) return lhs.is_none() != rhs.is_none();
+    return lhs.unwrap_unchecked() != rhs.unwrap_unchecked();
 }
 
 // Different element types (an `object | None` against a `str`): compared as
@@ -363,12 +370,16 @@ template <typename T> using Nullable = typename nullable_of<T>::type;
 // `x is None` over any storage a type parameter can substitute to. The
 // non-nullable overload is what makes `T | None` and a non-nullable `T`
 // instantiation of the same template both compile; it folds to `false` at -O0.
+template <typename T>
+constexpr bool natpy_is_none(const T&) noexcept {
+    return requires { typename T::natpy_none_value; };  // `builtins._NoneType`, None as a type argument's value
+}
 template <typename U>
-constexpr bool natpy_is_none(const std::optional<U>& v) noexcept { return !v.has_value(); }
+constexpr bool natpy_is_none(const std::optional<U>& v) noexcept {
+    return !v.has_value() || natpy_is_none(*v);
+}
 template <typename U>
 bool natpy_is_none(const NullableRef<U>& v) noexcept { return v.is_none(); }
-template <typename T>
-constexpr bool natpy_is_none(const T&) noexcept { return false; }
 
 // Narrowing natpy_unwrap (nullability.md §4): the checker has already proven the
 // value non-null, so none of these overloads re-check. The non-nullable
@@ -402,6 +413,12 @@ std::remove_cvref_t<T> natpy_copy(const T& v) {
     return v;
 }
 
+// `del v`: lets go of what the local `v` holds. Nothing reads `v` until it is assigned again.
+template <typename T>
+void natpy_release(T& v) {
+    [[maybe_unused]] T released(std::move(v));
+}
+
 // `natpy_to_object(v)` -- the uniform "unify a Python value into an `object`
 // reference". Four overloads:
 //   - a value type:      call natpy_box(v)            -> Ref<object>
@@ -423,6 +440,28 @@ Ref<object> natpy_to_object(const Ref<U>& v) {
 template <typename U>
 NullableRef<object> natpy_to_object(const NullableRef<U>& v) {
     return NullableRef<object>(v);
+}
+
+[[noreturn]] void natpy_raise_none_as_object();  // exceptions.h
+
+// What a generic body's value becomes in an `object` or an `object | None` slot when its type parameter stands for a
+// nullable type (generics.md §7): the slot asks for its own handle, and only the first refuses None.
+struct NatpyNullableObject {
+    NullableRef<object> value;
+    operator NullableRef<object>() const { return value; }
+    operator Ref<object>() const {
+        if (value.is_none()) [[unlikely]] natpy_raise_none_as_object();
+        return value.unwrap();
+    }
+};
+template <typename T>
+auto natpy_param_to_object(const T& v) {
+    auto handle = natpy_to_object(v);
+    if constexpr (is_nullable_ref<decltype(handle)>::value) {
+        return NatpyNullableObject{std::move(handle)};
+    } else {
+        return handle;
+    }
 }
 
 // `reversed(obj)` fallback for a class declaring `__getitem__` + `__len__`
@@ -473,6 +512,8 @@ T natpy_convert_elem(Arg&& v) {
     using U = std::remove_cvref_t<Arg>;
     if constexpr (std::is_same_v<U, std::nullptr_t>) {
         return T();  // a `None` literal: the (necessarily nullable) slot's own None
+    } else if constexpr (variance_detail::is_function_case_v<T, U>) {
+        return natpy_variance_convert<T>(v);  // one `Callable` as another, keeping the function it is
     } else if constexpr (std::is_convertible_v<Arg&&, T>) {
         return T(std::forward<Arg>(v));
     } else if constexpr (natpy_upcasts_into_nullable<T, U>()) {
@@ -483,20 +524,55 @@ T natpy_convert_elem(Arg&& v) {
         return v.is_none() ? T() : natpy_convert_elem<T>(v.unwrap());
     } else if constexpr (is_std_optional<U>::value) {
         return v.has_value() ? natpy_convert_elem<T>(v.value()) : T();  // a nullable value: None or the value
+    } else if constexpr (natpy_is_std_tuple_v<T> && natpy_is_std_tuple_v<U>) {
+        return [&]<size_t... I>(std::index_sequence<I...>) {
+            return T(natpy_convert_elem<std::tuple_element_t<I, T>>(std::get<I>(v))...);
+        }(std::make_index_sequence<std::tuple_size_v<T>>{});
     } else {
         return T(natpy_box(v));
     }
 }
 
+// One item of a builtin container, into `sink` (NatpyItemSink).
+template <typename T>
+void natpy_put_item(NatpyItemSink& sink, const T& v) {
+    if constexpr (std::is_same_v<T, bool>) {
+        sink.natpy_put(v);
+    } else if constexpr (std::is_floating_point_v<T>) {
+        sink.natpy_put(static_cast<double>(v));
+    } else if constexpr (std::is_integral_v<T>) {
+        sink.natpy_put(static_cast<int64_t>(v));
+    } else if constexpr (natpy_is_std_tuple_v<T>) {
+        sink.natpy_put_tuple(
+            [](NatpyItemSink& to, const void* tuple) { natpy_put_tuple_items(to, *static_cast<const T*>(tuple)); }, &v);
+    } else if constexpr (is_std_optional<T>::value) {
+        if (v.has_value()) natpy_put_item(sink, *v);
+        else sink.natpy_put(NullableRef<object>());
+    } else {
+        sink.natpy_put(NullableRef<object>(natpy_to_object(v)));
+    }
+}
+template <typename... Ts>
+void natpy_put_tuple_items(NatpyItemSink& sink, const std::tuple<Ts...>& v) {
+    std::apply([&](const auto&... item) { (natpy_put_item(sink, item), ...); }, v);
+}
+
 // A `None` literal bound to a still-generic `T` slot: converts to whichever
 // nullable storage `T` turns out to be (`std::optional<U>` or `NullableRef<U>`).
 struct natpy_none_t {
+    // Not for `builtins._NoneType`, which takes a None as its value.
     template <typename U>
+        requires(!requires { typename U::natpy_none_value; })
     operator std::optional<U>() const { return std::nullopt; }
     template <typename U>
     operator NullableRef<U>() const { return NullableRef<U>(); }
 };
 inline constexpr natpy_none_t natpy_none{};
+
+// A type whose every value is None: the literal's two spellings and `builtins._NoneType`, None as a type argument's value.
+template <typename T>
+inline constexpr bool natpy_is_none_value_v =
+    std::is_same_v<T, std::nullptr_t> || std::is_same_v<T, natpy_none_t> || requires { typename T::natpy_none_value; };
 
 // A present value for whatever `std::optional` the slot turns out to be (a nullable `Callable` parameter whose
 // type names a receiver's type parameter): converts to `std::optional<U>` holding `U(value)`.
@@ -517,11 +593,24 @@ natpy_some_t<std::decay_t<F>> natpy_some(F&& value) {
 // type parameter it binds (generics.md §7a), or `natpy_none_t` for a `Callable[..., T | None]` slot, which converts
 // to the slot's nullable result (nullability.md §4).
 template <typename R, typename F>
-auto natpy_returning(F f) {
-    return [f = std::move(f)](auto&&... args) mutable -> R {
-        f(std::forward<decltype(args)>(args)...);
+struct NatpyReturning {
+    F f;
+    template <typename... A>
+        requires std::is_invocable_v<const F&, A...>
+    R operator()(A&&... args) const {
+        f(std::forward<A>(args)...);
         return R{};
-    };
+    }
+    // Still the callable it runs (operators-dunders.md §9).
+    NatpyCallableIdentity natpy_identity() const noexcept {
+        if constexpr (std::is_pointer_v<F>) return natpy_function_identity(f);
+        else if constexpr (requires { f.natpy_identity(); }) return f.natpy_identity();
+        else return {};
+    }
+};
+template <typename R, typename F>
+NatpyReturning<R, F> natpy_returning(F f) {
+    return {std::move(f)};
 }
 
 // One element of a container display built up statement by statement (a PEP
@@ -538,6 +627,20 @@ T natpy_display_elem(U&& v) {
         return T{std::forward<U>(v)};
     }
 }
+
+// What an ordinary class `C` of module `module` defines once, in its module's .cpp: its TypeInfo, its descriptor, and the
+// key functions that anchor both vtables there (shared-libraries.md I3).
+#define NATPY_RT_CLASS_DEFINE(C, name, module)                                                                       \
+    NATPY_RT_TYPE_INFO_DEFINE(C)                                                                                     \
+    NATPY_RT_TYPE_INFO_DEFINE(C::type_npy7)                                                                          \
+    void C::__natpy_key_function__() {}                                                                              \
+    void C::type_npy7::__natpy_key_function__() {}                                                                   \
+    C::type_npy7::type_npy7() : ::NatPy::rt::type(name, module, ::NatPy::rt::natpy_type_info<C>()) {}                \
+    ::NatPy::rt::Ref<C::type_npy7> C::s__class__() {                                                                 \
+        /* natpy-state: expanded in the .cpp of the module that owns C, so one per process */                         \
+        static auto i = ::NatPy::rt::natpy_make_ref<type_npy7>();                                                    \
+        return i;                                                                                                    \
+    }
 
 } // namespace rt
 } // namespace NatPy

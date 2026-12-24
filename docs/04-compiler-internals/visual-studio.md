@@ -111,6 +111,7 @@ Items carry only what differs from the item definitions:
 | `/Fe<output>` | `OutDir`, `TargetName`, `TargetExt` (`.exe`/`.dll` when the output names none, as `/Fe` adds it; a console target's default output has none) |
 | `/DEBUG` | `GenerateDebugInformation` |
 | `/LTCG` | `LinkTimeCodeGeneration=UseLinkTimeCodeGeneration` |
+| `/STACK:8388608` | `StackReserveSize` |
 | `/OPT:REF` `/OPT:ICF` | `OptimizeReferences`, `EnableCOMDATFolding`, always spelled `true` or `false` (same rule as the classic link: no folding for a debug or sanitizer link, neither below `-O1` or with `--no-section-gc`) |
 | bundle archives (library order), `--native-archive`, `--link-input`, `*.lib`/`*.obj` in the ldflags | `AdditionalDependencies`, **without** `%(AdditionalDependencies)`: MSBuild's default `kernel32.lib user32.lib ...` would defeat an Xbox recipe's `/NODEFAULTLIB` list |
 | `/LIBPATH:` | `AdditionalLibraryDirectories` |
