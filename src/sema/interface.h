@@ -774,17 +774,6 @@ ResolvedInterface resolve_interface(const natpy::frontend::ModuleOutline& outlin
                                      const std::map<std::string, ResolvedInterface>& already_resolved_imports,
                                      natpy::diagnostics::DiagnosticSink& diagnostics);
 
-// The concrete builtin container a container display (`display_kind` "List"/
-// "Tuple"/"Set"/"Dict") builds when it is the default of a parameter/field
-// of type `target` (functions-and-calls.md §6): the target's own
-// `list`/`set`/`frozenset`/`dict`/fixed `tuple`/`_VarTuple`, or, for an
-// abstract read-only view the display's own type implements
-// (`Sequence[T]`, `Iterable[T]`, `Collection[T]`, `Mapping[K, V]`, ...), the
-// display's own type -- a tuple display builds a `tuple[T, ...]`, not a list.
-// std::nullopt when the display cannot fill `target`. Shared by S4's
-// validation and the header emitter, so both agree on what gets built.
-std::optional<TypeId> default_display_container(const std::string& display_kind, const TypeId& target);
-
 // Recomputes `iface.fp_iface` over its current (possibly post-S4-mutated)
 // contents -- used after S5.5 stamps `ResolvedParam::ownership`, so the
 // fingerprint and the serialized `.ntpi` reflect the borrowed-parameter

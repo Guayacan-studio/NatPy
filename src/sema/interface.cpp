@@ -371,7 +371,6 @@ void infer_module_type_param_variance(const std::string& module_dotted_name,
     }
 }
 
-
 // ---- generic-variance.md applied to whole *method signatures*, not just one expression ----
 //
 // A subclass overriding a base method with a narrower-but-sound return type
@@ -3070,47 +3069,6 @@ void check_unknown_decorator_applications(const ModuleOutline& outline, const st
         if (node.kind() != "FunctionDef" && node.kind() != "AsyncFunctionDef") continue;
         reject_unknown_decorators(node.list("decorator_list"), module_fn_names, imported_module_bindings, diagnostics);
     }
-}
-
-std::optional<TypeId> default_display_container(const std::string& display_kind, const TypeId& target) {
-    if (target.is_type_param) return std::nullopt;
-    auto named = [&](std::initializer_list<const char*> names) {
-        if (!(target.module.empty() || target.module == "builtins")) return false;
-        for (const char* n : names) {
-            if (target.name == n) return true;
-        }
-        return false;
-    };
-    auto with_args = [&](const char* name, size_t arity) -> std::optional<TypeId> {
-        if (target.args.size() != arity) return std::nullopt;
-        return TypeId{"builtins", name, target.args};
-    };
-    if (display_kind == "Tuple") {
-        if (target.module.empty() && target.name == "tuple") return target;
-        if (named({"_VarTuple", "_Sequence", "Sequence", "_Reversible", "Reversible", "_Collection", "Collection",
-                   "_Iterable", "Iterable", "_Container", "Container"})) {
-            return with_args("_VarTuple", 1);
-        }
-        return std::nullopt;
-    }
-    if (display_kind == "List") {
-        if (named({"list", "_Sequence", "Sequence", "_Reversible", "Reversible", "_Collection", "Collection",
-                   "_Iterable", "Iterable", "_Container", "Container"})) {
-            return with_args("list", 1);
-        }
-        return std::nullopt;
-    }
-    if (display_kind == "Set") {
-        if (named({"frozenset"})) return with_args("frozenset", 1);
-        if (named({"set", "_Collection", "Collection", "_Iterable", "Iterable", "_Container", "Container"})) {
-            return with_args("set", 1);
-        }
-        return std::nullopt;
-    }
-    if (display_kind == "Dict" && named({"dict", "_Mapping", "Mapping", "_MutableMapping", "MutableMapping"})) {
-        return with_args("dict", 2);
-    }
-    return std::nullopt;
 }
 
 bool default_is_evaluated_once(const AstNode& d, const ResolvedInterface& own,

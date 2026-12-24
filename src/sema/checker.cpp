@@ -8176,6 +8176,7 @@ private:
             declared_type = bare_final_declared_type(get_id(*target), vtype, stmt.span());
             if (!node.children.empty()) node.children[0].type = declared_type;
         }
+        node.annotations.declared_type = bare_final ? declared_type : ann_type;
 
         if (target != nullptr && target->kind() == "Name") {
             std::string tname = get_id(*target);
@@ -11725,6 +11726,7 @@ private:
                         p.keyword = keyword;
                         if (const AstNode* ann = a.child("annotation")) p.type = resolver_.resolve(ann, diagnostics_);
                         callable_args.push_back(p.type.has_value() ? p.type->id : TypeId{"", "object", {}});
+                        node.annotations.nested_def_params.emplace_back(p.name, p.type);
                         sig.params.push_back(std::move(p));
                     }
                 };
@@ -11758,7 +11760,10 @@ private:
                 }
             }
             std::optional<ResolvedType> ret_type;
-            if (const AstNode* returns = stmt.child("returns")) ret_type = resolver_.resolve(returns, diagnostics_);
+            if (const AstNode* returns = stmt.child("returns"); returns != nullptr && !is_none_literal(*returns)) {
+                ret_type = resolver_.resolve(returns, diagnostics_);
+            }
+            node.annotations.nested_def_return = ret_type;
             callable_args.push_back(ret_type.has_value() ? ret_type->id : TypeId{"", "None", {}});
 
             if (LocalDefSig* earlier = own_scope_local_def(fname)) {

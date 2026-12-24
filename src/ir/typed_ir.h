@@ -376,6 +376,12 @@ struct TypedAnnotations {
     // The nested `def` a FunctionDef node declares, or a `local_def_args` call binds to: unique in its module, it
     // names the def's default holders (`__natpy_def<id>_<param>`).
     std::optional<size_t> nested_def_id;
+    // An AnnAssign: the type its annotation names, or the one a bare `Final` takes from its value.
+    std::optional<natpy::sema::ResolvedType> declared_type;
+    // A nested `def` (FunctionDef node): its parameters in declaration order, keyword-only ones last, a type per
+    // annotated one, and its result (nullopt for `-> None` or no annotation).
+    std::vector<std::pair<std::string, std::optional<natpy::sema::ResolvedType>>> nested_def_params;
+    std::optional<natpy::sema::ResolvedType> nested_def_return;
     // A nested `def` (FunctionDef node): the parameters, in declaration order, whose defaults are this node's
     // children after the body -- evaluated where the `def` runs, as in CPython.
     std::vector<std::string> nested_def_defaults;

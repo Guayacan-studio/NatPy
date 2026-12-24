@@ -920,12 +920,7 @@ public:
                 if (raw_value_ast == nullptr) {
                     value_text = t + "{}";
                 } else {
-                    const AstNode* annotation_ast = stmt.ast->child("annotation");
-                    // A bare `Final` names no type of its own (the interface holds the inferred one).
-                    if (natpy::frontend::final_annotation_kind(annotation_ast) == natpy::frontend::FinalAnnotation::Bare) {
-                        annotation_ast = nullptr;
-                    }
-                    if (is_none_literal(*raw_value_ast) && is_value_type_annotation(annotation_ast, ctx_)) {
+                    if (is_none_literal(*raw_value_ast) && is_optional_storage(var_it->second)) {
                         value_text = "std::nullopt";
                     } else {
                         // Placement-new'd inside `__natpy_init_module__`, a block scope: the value's lambdas keep
@@ -2073,13 +2068,7 @@ public:
 
     // Scopes `ctx_.active_type_params` (type_mapping.h) around rendering one
     // generic class's/function's own body -- called by render_generic_
-    // definition below, once per fresh SourceEmitter it constructs, before
-    // any emit_* call. Lets the raw-AST-walking annotation path
-    // (render_type_annotation/bare_type_of, used by e.g. a local variable's
-    // AnnAssign or a list-literal's expected element type) recognize a bare
-    // `T` occurring *inside* the body as the same opaque type parameter the
-    // checker already resolved it to, instead of falling through to
-    // bare_type_of's "unknown name" best-effort `object` degradation.
+    // definition below, once per fresh SourceEmitter it constructs, before any emit_* call.
     void set_active_type_params(const std::vector<std::string>& type_params) {
         ctx_.active_type_params = std::set<std::string>(type_params.begin(), type_params.end());
         ctx_.active_type_param_enum_bounds.clear();
@@ -3695,9 +3684,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         for (const natpy::codegen::PlannedLocalDecl& d : sit->second) {
             if (is_declared(d.name)) continue;
             std::string cpp_type;
-            if (d.annotation != nullptr) {
-                cpp_type = render_type_annotation(d.annotation, ctx_, false);
-            } else if (d.type.has_value() && !mentions_inactive_type_param(d.type->id) && !d.type->is_generator) {
+            if (d.type.has_value() && !mentions_inactive_type_param(d.type->id) && !d.type->is_generator) {
                 cpp_type = cpp_storage_type(*d.type, own_.dotted_name, &ctx_);
             }
             if (cpp_type.empty() || cpp_type == "auto") continue;
@@ -3720,41 +3707,28 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         const AstNode* written_annotation = node.ast != nullptr ? node.ast->child("annotation") : nullptr;
         if (target_ast == nullptr || node.children.empty()) return;
         const natpy::frontend::FinalAnnotation final_kind = natpy::frontend::final_annotation_kind(written_annotation);
-        // A bare `Final` names no type: the local's is the one the checker inferred from the value.
-        const AstNode* annotation_ast =
-            final_kind == natpy::frontend::FinalAnnotation::Bare ? nullptr : written_annotation;
+        const std::optional<ResolvedType>& declared = node.annotations.declared_type;
+        const std::string cpp_type =
+            declared.has_value() ? cpp_storage_type(*declared, own_.dotted_name, &ctx_) : std::string("auto");
 
-        bool has_value = node.children.size() > 1 || (target_ast->kind() != "Name" && !node.children.empty() &&
-                                                         node.ast->child("value") != nullptr);
         // children[0] is always the target; children[1] (if present) is the value.
-        has_value = node.ast->child("value") != nullptr;
-        const AstNode* raw_value_ast = node.ast->child("value");
+        const bool has_value = node.children.size() > 1;
         std::string value_text;
-        if (has_value && node.children.size() > 1) {
+        if (has_value) {
             // A `None` literal assigned into a nullable *value*-typed slot
             // (`x: int | None = None`, including through a `type` alias of
             // one) needs `std::nullopt`, not `nullptr` -- emit_constant's
             // default None spelling assumes a reference-type NatPy::rt::Ref<T> target.
             // (Call-site None binding goes through a separate path, see
             // render_bound_args.)
-            if (raw_value_ast != nullptr && is_none_literal(*raw_value_ast) && node.children[0].type.has_value() &&
-                (node.children[0].type->is_type_param || is_optional_storage(*node.children[0].type))) {
-                value_text = none_literal_for(*node.children[0].type);
-            } else if (raw_value_ast != nullptr && is_none_literal(*raw_value_ast) && annotation_ast != nullptr &&
-                       render_type_annotation(annotation_ast, ctx_, false).rfind("NatPy::rt::Nullable<", 0) == 0) {
-                // `x: T | None = None` inside a generic body, where the
-                // checker leaves the target untyped: the annotation renderer
-                // still knows this is a type parameter's nullable storage.
-                value_text = "NatPy::rt::natpy_none";
-            } else if (raw_value_ast != nullptr && is_none_literal(*raw_value_ast) &&
-                       is_value_type_annotation(annotation_ast, ctx_)) {
-                value_text = "std::nullopt";
+            if (is_none_literal(*node.children[1].ast) && declared.has_value() &&
+                (declared->is_type_param || is_optional_storage(*declared))) {
+                value_text = none_literal_for(*declared);
             } else {
                 const TypedNode& value = node.children[1];
                 const bool declares = declares_a_local(*target_ast);
-                if (declares && annotation_ast != nullptr && final_kind == natpy::frontend::FinalAnnotation::None) {
-                    build_as(value, target_ast->string_field("id").value_or(""),
-                             render_type_annotation(annotation_ast, ctx_, false));
+                if (declares && declared.has_value() && final_kind == natpy::frontend::FinalAnnotation::None) {
+                    build_as(value, target_ast->string_field("id").value_or(""), cpp_type);
                 }
                 value_text = lead(out, indent, value, Lifetime::Quiet, [&] { return emit_stored_value_expr(value); });
                 if (built_into_target(value)) {
@@ -3775,15 +3749,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 // local_decl_plan.h's decision (its first binding, or a planned declaration), not this
                 // statement's. Declared here only for a local the plan doesn't track.
                 if (local_decl_plan_.subsumed_bare_annotations.count(node.ast) == 0 && !is_declared(name)) {
-                    std::string cpp_type =
-                        annotation_ast != nullptr ? render_type_annotation(annotation_ast, ctx_, false) : "auto";
                     declare_unassigned_local(out, indent, name, cpp_type);
                 }
                 return;
-            }
-            std::string cpp_type = annotation_ast != nullptr ? render_type_annotation(annotation_ast, ctx_, false) : "auto";
-            if (final_kind == natpy::frontend::FinalAnnotation::Bare && node.children[0].type.has_value()) {
-                cpp_type = cpp_storage_type(*node.children[0].type, own_.dotted_name, &ctx_);
             }
             if (is_declared(name)) {
                 out << ind(indent) << resolved_name(name) << " = " << value_text << ";\n";
@@ -3795,11 +3763,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 // an explicit Ref<Base>(...) upcast (the already-declared
                 // branch above goes through operator=, a single conversion, so
                 // it is left untouched).
-                std::string init_text =
-                    (has_value && node.children.size() > 1)
-                        ? upcast_ref_into_nullable(value_text, node.children[1].type, cpp_type,
-                                                   already_at_slot_type(node.children[1]))
-                        : value_text;
+                std::string init_text = upcast_ref_into_nullable(value_text, node.children[1].type, cpp_type,
+                                                                 already_at_slot_type(node.children[1]));
                 if (*const_prefix == '\0') {
                     emit_local_declaration(out, indent, cpp_type, cpp_safe_identifier(name), init_text);
                 } else {
@@ -13771,10 +13736,7 @@ private:
             // user-defined generic class. checker.cpp's type_of_call routes
             // that shape through the same __init__/dataclass binding path a
             // bare `Box(5)` call uses, so a CallBindingPlan is already
-            // available here -- reuse emit_constructor_call, passing the
-            // Subscript callee itself as the "annotation" cpp_constructible_type
-            // walks to spell `Box<int64_t>` (the same AST shape it already
-            // handles for `b: Box[int] = Box(5)`'s LHS annotation).
+            // available here.
             const AstNode* sub_base = func->child("value");
             std::string base_name =
                 (sub_base != nullptr && sub_base->kind() == "Name") ? sub_base->string_field("id").value_or("") : "";
@@ -14313,19 +14275,13 @@ private:
     void emit_nested_default_holders(std::ostream& out, int indent, const TypedNode& n, bool is_body = true) {
         if (!is_body && n.kind == TypedNodeKind::Lambda) return;
         if (n.kind == TypedNodeKind::FunctionDef && !is_body) {
-            const AstNode* args = n.ast != nullptr ? n.ast->child("args") : nullptr;
-            for (const std::string& pname : n.annotations.nested_def_defaults) {
-                const AstNode* ann = nullptr;
-                for (const char* field : {"posonlyargs", "args", "kwonlyargs"}) {
-                    if (args == nullptr) break;
-                    for (const AstValue& v : args->list(field)) {
-                        if (v.is_node() && v.as_node().string_field("arg").value_or("") == pname) {
-                            ann = v.as_node().child("annotation");
-                        }
-                    }
-                }
-                std::string type = ann != nullptr ? render_type_annotation(ann, ctx_, false) : std::string("NatPy::rt::Ref<NatPy::rt::object>");
-                out << ind(indent) << "std::optional<" << type << "> "
+            const std::vector<std::string>& defaulted = n.annotations.nested_def_defaults;
+            for (const auto& [pname, ptype] : n.annotations.nested_def_params) {
+                if (std::find(defaulted.begin(), defaulted.end(), pname) == defaulted.end()) continue;
+                out << ind(indent) << "std::optional<"
+                    << (ptype.has_value() ? cpp_storage_type(*ptype, own_.dotted_name, &ctx_)
+                                          : std::string("NatPy::rt::Ref<NatPy::rt::object>"))
+                    << "> "
                     << nested_def_default_name(n.annotations.nested_def_id.value_or(0), pname) << ";\n";
             }
             return;  // its body declares its own nested defs' holders
@@ -14340,34 +14296,23 @@ private:
     // battery mutates a captured outer name after the closure is created).
     // Unlike emit_lambda, a nested def's params/return are explicitly
     // annotated in source, so its signature is rendered precisely via
-    // render_type_annotation rather than falling back to generic `auto`
+    // the types the checker resolved rather than falling back to generic `auto`
     // params -- this also lets the def call itself or be called with
     // ordinary (non-Callable-inferred) argument types.
     void emit_nested_functiondef(std::ostream& out, const TypedNode& node, int indent) {
         if (node.ast == nullptr || node.children.empty()) return;
         const KnownIntScope parameters(known_ints_);
         std::string name = node.ast->string_field("name").value_or("");
-        const AstNode* args_node = node.ast->child("args");
 
         std::vector<std::pair<std::string, std::string>> params;  // (cpp_type, name)
         std::map<std::string, std::string> own_copies;  // the parameters the body assigns, by value: name -> cpp_type
-        if (args_node != nullptr) {
-            auto collect = [&](const char* field_name) {
-                for (const AstValue& v : args_node->list(field_name)) {
-                    if (!v.is_node()) continue;
-                    const AstNode& a = v.as_node();
-                    std::string pname = a.string_field("arg").value_or("p");
-                    const AstNode* ann = a.child("annotation");
-                    std::string cpp_type = ann != nullptr ? render_type_annotation(ann, ctx_, true) : "auto";
-                    params.emplace_back(cpp_type, pname);
-                    if (ann != nullptr && name_bound_in(node.ast->list("body"), pname)) {
-                        own_copies[pname] = render_type_annotation(ann, ctx_, false);
-                    }
-                }
-            };
-            collect("posonlyargs");
-            collect("args");
-            collect("kwonlyargs");
+        for (const auto& [pname, ptype] : node.annotations.nested_def_params) {
+            std::string type = ptype.has_value() ? cpp_param_type_by_rule(*ptype, own_.dotted_name, ctx_) : "auto";
+            if (ptype.has_value() && ptype->id.module.empty() && ptype->id.name == "Callable") type = "const " + type + "&";
+            params.emplace_back(std::move(type), pname);
+            if (ptype.has_value() && name_bound_in(node.ast->list("body"), pname)) {
+                own_copies[pname] = cpp_storage_type(*ptype, own_.dotted_name, &ctx_);
+            }
         }
         // Defaults are evaluated where the `def` runs, once, into the holders the enclosing body declared
         // (emit_nested_default_holders); every bound call passes them on.
@@ -14381,9 +14326,9 @@ private:
                 << ");\n";
         }
 
-        const AstNode* returns = node.ast->child("returns");
-        bool returns_none = returns == nullptr || is_none_literal(*returns);
-        std::string ret_type = returns_none ? "void" : render_type_annotation(returns, ctx_, false);
+        const std::optional<ResolvedType>& returns = node.annotations.nested_def_return;
+        const bool returns_none = !returns.has_value();
+        const std::string ret_type = returns_none ? "void" : cpp_storage_type(*returns, own_.dotted_name, &ctx_);
 
         std::string param_list;
         std::string type_list;

@@ -895,14 +895,7 @@ private:
         PlannedLocalDecl decl;
         decl.name = name;
         auto ann = annotated_.find(name);
-        if (ann != annotated_.end()) {
-            decl.annotation = ann->second->ast != nullptr ? ann->second->ast->child("annotation") : nullptr;
-            // A bare `Final` names no type of its own; the checker's inferred one is the target's.
-            if (natpy::frontend::final_annotation_kind(decl.annotation) == natpy::frontend::FinalAnnotation::Bare) {
-                decl.annotation = nullptr;
-            }
-            if (!ann->second->children.empty()) decl.type = ann->second->children[0].type;
-        }
+        if (ann != annotated_.end()) decl.type = ann->second->annotations.declared_type;
         if (!decl.type.has_value()) decl.type = binding_type(name, web);
         at.push_back(std::move(decl));
     }
