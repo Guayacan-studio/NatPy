@@ -49,6 +49,37 @@ class Node:
         self.val = v
 
 
+class Loud:
+    def __del__(self) -> None:
+        print("del")
+
+
+def tuple_objects(n: Node) -> tuple[object, ...]:
+    held: list[object] = [n]
+    return tuple(held)
+
+
+def tuple_louds() -> tuple[Loud, ...]:
+    held = [Loud()]
+    return tuple(held)
+
+
+def tuple_louds_kept() -> int:
+    held = [Loud()]
+    t = tuple(held)
+    return len(t)
+
+
+def tuple_reread(n: Node) -> int:
+    held = [n]
+    t = tuple(held)
+    return len(t) + len(held)
+
+
+def tuple_of_comprehension(n: int) -> tuple[int, ...]:
+    return tuple([i * 2 for i in range(n)])
+
+
 def pick(a: Node, b: Node, flag: bool) -> Node:
     c = a
     if flag:
@@ -789,6 +820,14 @@ def main() -> int:
     # alias_escape: `c = a` (AssignRHS) and `[c]` (ContainerElement, Node has
     # no __del__) are last uses -> both moved.
     want("std::move" in cpp_fn(cpp_on, "alias_escape"), "alias_escape (opt on): expected a std::move")
+    # `tuple(xs)` of a list: `natpy_from_list` takes the storage of a list given up. In `return tuple(xs)` that holds
+    # for any item type, since the tuple keeps the items; elsewhere an item's `__del__` keeps the list to its frame's end.
+    for fn, moved in (("tuple_objects", True), ("tuple_louds", True), ("tuple_louds_kept", False), ("tuple_reread", False)):
+        body = cpp_fn(cpp_on, fn)
+        want("::natpy_from_list(" in body and ("natpy_from_list(std::move(held))" in body) == moved,
+             f"{fn} (opt on): natpy_from_list {'must' if moved else 'must not'} take std::move(held); got: {body}")
+    want("natpy_from_list(std::move(__result" in cpp_fn(cpp_on, "tuple_of_comprehension"),
+         f"tuple_of_comprehension: got {cpp_fn(cpp_on, 'tuple_of_comprehension')}")
     # trying: `z = x` in the finally is x's last use -> AssignRHS move; the
     # earlier `x.val` reads are Plain (not moved).
     tr_on = cpp_fn(cpp_on, "trying")
