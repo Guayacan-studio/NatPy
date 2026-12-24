@@ -388,6 +388,8 @@ template <typename U>
 constexpr const U& natpy_unwrap(const std::optional<U>& v) noexcept { return *v; }
 template <typename U>
 Ref<U> natpy_unwrap(const NullableRef<U>& v) noexcept { return v.unwrap_unchecked(); }
+template <typename U>
+Ref<U> natpy_unwrap(NullableRef<U>&& v) noexcept { return std::move(v).unwrap_unchecked(); }
 template <typename T>
 constexpr const T& natpy_unwrap(const T& v) noexcept { return v; }
 

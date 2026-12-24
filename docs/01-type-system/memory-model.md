@@ -180,8 +180,10 @@ exact same public contract in both backends:
   no `tracked_ptr` copy). The compiler emits it only where the refcount-elision
   pass proved the handle itself outlives a pure-dereference use of a frame-bound
   local (`x.natpy_deref()->m()`; [refcount-elision.md](../04-compiler-internals/refcount-elision.md),
-  Phase 5). Both backends define it, so the emitted C++ stays byte-identical
+  Phase 5), or that nothing may store the field it reads. Both backends define it, so the emitted C++ stays byte-identical
   across them; it adds no member and changes no layout (no `abi_epoch` bump).
+- A temporary or moved handle gives its reference up in every conversion: `Ref<Derived>` into `Ref<Base>`, `Ref<T>` into
+  `NullableRef<T>` (built or assigned), and `std::move(x).unwrap()`.
 - The trivial members of `Ref<T>` and `NullableRef<T>` (construction, copy,
   move, `->`, `*`, `bool`) are `NATPY_RT_FORCE_INLINE` (`natpy_rt/export.h`:
   `[[gnu::always_inline]]` on Clang and GCC, only a hint on MSVC), so even an
