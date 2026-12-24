@@ -2237,9 +2237,7 @@ struct FrozenRegions {
         if (k == "BinOp" && v->child("op") != nullptr && v->child("op")->kind() == "Mult") {
             if (!a.callee.has_value() || a.callee->kind != natpy::ir::CalleeRef::Kind::Function) return false;
             auto builtin_list_dunder = [&](const char* dunder) {
-                const std::string& key = a.callee->key;
-                return key == std::string("builtins::list.") + dunder ||
-                       key == std::string("natpy_stdlib.builtins::list.") + dunder;
+                return a.callee->key == std::string("builtins::list.") + dunder;
             };
             const AstNode* l = v->child("left");
             const AstNode* r = v->child("right");

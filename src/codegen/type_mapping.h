@@ -284,6 +284,9 @@ natpy::sema::ResolvedType substitute_type_params(const natpy::sema::ResolvedType
 // `Iterator[T]`.
 bool is_builtin_iterator_type(const natpy::sema::TypeId& id, const AnnotationContext& ctx);
 
+// True when `module` names the builtins module, which a type may also leave empty.
+inline bool is_builtins_module(const std::string& module) { return module.empty() || module == "builtins"; }
+
 // True iff `id` names natpy_stdlib/builtins.py's own `list[T]` class (final, so no subclass exists).
 bool is_builtin_list_type(const natpy::sema::TypeId& id);
 

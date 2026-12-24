@@ -3664,6 +3664,13 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
                     apps_ok = false;
                 }
             }
+            if (!result.functions.at(fn.name).type_params.empty()) {
+                diagnostics.emplace_back(Severity::Error, Stage::Resolve,
+                                         "generic function '" + fn.name + "' cannot take a user-defined decorator: the "
+                                         "adapter calls one instantiation (function-decorators.md §1)",
+                                         fn.span);
+                apps_ok = false;
+            }
             if (apps_ok) {
                 // The hidden impl carries the same signature as the public
                 // function, so the original body can be emitted under a

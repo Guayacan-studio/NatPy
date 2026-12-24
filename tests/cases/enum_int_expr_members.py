@@ -99,9 +99,19 @@ def test_iteration_skips_aliases() -> None:
     assert len(Speed.__members__) == 3
 
 
+def level_name(level: Level) -> str:
+    return level.name
+
+
+def test_sorted_by_a_named_key() -> None:
+    assert [m.value for m in sorted(Level, key=level_name)] == [1, 10, 15]
+    assert [m.name for m in sorted(Level, key=lambda m: m.name, reverse=True)] == ["TOP", "MID", "LOW"]
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_composite_members_have_folded_values, test_composite_members_have_folded_values.__name__)
     registry.add_test_method(test_flag_operations_on_int_enum_members, test_flag_operations_on_int_enum_members.__name__)
     registry.add_test_method(test_plain_enum_with_computed_values, test_plain_enum_with_computed_values.__name__)
     registry.add_test_method(test_unary_shift_and_division_fold_as_in_python, test_unary_shift_and_division_fold_as_in_python.__name__)
     registry.add_test_method(test_iteration_skips_aliases, test_iteration_skips_aliases.__name__)
+    registry.add_test_method(test_sorted_by_a_named_key, test_sorted_by_a_named_key.__name__)

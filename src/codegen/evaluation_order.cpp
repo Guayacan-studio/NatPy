@@ -1,6 +1,7 @@
 #include "evaluation_order.h"
 
 #include "../analysis/operand_use.h"
+#include "type_mapping.h"
 
 #include <algorithm>
 
@@ -11,9 +12,6 @@ using namespace natpy::ir;
 using namespace natpy::sema;
 
 namespace {
-bool is_builtins_module(const std::string& module) {
-    return module.empty() || module == "builtins" || module == "natpy_stdlib.builtins";
-}
 }  // namespace
 
 bool is_python_int_operand(const std::optional<ResolvedType>& t) {
@@ -95,7 +93,7 @@ bool repeats_list_literal(const TypedNode& node) {
     return list.kind == TypedNodeKind::ListExpr && !list.children.empty() && !display_has_unpack(list) &&
            !node.annotations.dunder_reflected && !node.children[1].annotations.conversions.has(ConversionKind::ExactCast) &&
            callee.has_value() && callee->kind == natpy::ir::CalleeRef::Kind::Function &&
-           (callee->key == "builtins::list.__mul__" || callee->key == "natpy_stdlib.builtins::list.__mul__") &&
+           callee->key == "builtins::list.__mul__" &&
            count.has_value() && !count->nullable && count->id.module.empty() && count->id.name == "int";
 }
 
@@ -145,7 +143,7 @@ bool order_shows(const std::vector<EvalFacts>& facts) {
 // Whether comparing two values of type `id` may call a user's `__eq__`/`__lt__`, its own or an element's.
 bool compares_with_user_code(const TypeId& id) {
     if (id.is_type_param || id.name == "object") return true;
-    if (!id.module.empty() && !is_builtins_module(id.module)) return true;
+    if (!is_builtins_module(id.module)) return true;
     return std::any_of(id.args.begin(), id.args.end(), compares_with_user_code);
 }
 
@@ -209,7 +207,7 @@ bool folds_comprehension(const TypedNode& call) {
 static bool looks_inside(const ResolvedType& t) {
     static const std::set<std::string> kFixed = {"str", "bytes", "range"};
     const std::function<bool(const TypeId&)> inside = [&](const TypeId& id) {
-        const bool builtin = id.module.empty() || is_builtins_module(id.module);
+        const bool builtin = is_builtins_module(id.module);
         if (builtin && (id.name == "int" || id.name == "float" || id.name == "bool" || kFixed.count(id.name) != 0)) return false;
         if (id.module.empty() && id.name == "tuple") return std::any_of(id.args.begin(), id.args.end(), inside);
         return true;

@@ -103,10 +103,6 @@ bool is_pure_literal_expression(const TypedNode& node) {
     }
 }
 
-// True when `module` names the builtins module under any of the spellings
-// it can carry at compile time (empty for a same-module reference,
-// "builtins" for the canonical name, or "natpy_stdlib.builtins" when the
-// stdlib is rooted at a longer prefix).
 // An int literal, possibly negated (`-1` parses as `UnaryOp(USub, Constant(1))`).
 static std::optional<int64_t> literal_int_index(const AstNode& expr) {
     if (expr.kind() == "Constant") {
@@ -152,9 +148,6 @@ static bool ast_may_rebind_name(const AstNode& n, const std::string& id) {
     return false;
 }
 
-static bool is_builtins_module(const std::string& module) {
-    return module.empty() || module == "builtins" || module == "natpy_stdlib.builtins";
-}
 
 // Whether a nullable value of resolved type `t` is stored as `std::optional<...>`
 // (needing `.has_value()`/`.value()`) rather than `NatPy::rt::NullableRef<...>` (needing
@@ -409,25 +402,10 @@ public:
         ~LoopDepthGuard() { --depth; }
     };
 
-    // `module`'s exact interface, or -- only when `module` is one of the two
-    // builtins-module spellings this codebase treats as synonyms
-    // (is_builtins_module's own doc comment) -- whichever of the two `all_`
-    // actually has an entry for. Any other module missing from `all_` (a
-    // genuine lookup miss, not a builtins spelling mismatch) returns nullptr
-    // rather than silently substituting an unrelated module's interface.
+    // `module`'s interface; an empty name is the builtins module's.
     const ResolvedInterface* find_module_interface(const std::string& module) const {
-        auto it = all_.find(module);
-        if (it != all_.end()) return &it->second;
-        if (!is_builtins_module(module)) return nullptr;
-        if (module != "builtins") {
-            it = all_.find("builtins");
-            if (it != all_.end()) return &it->second;
-        }
-        if (module != "natpy_stdlib.builtins") {
-            it = all_.find("natpy_stdlib.builtins");
-            if (it != all_.end()) return &it->second;
-        }
-        return nullptr;
+        auto it = all_.find(module.empty() ? "builtins" : module);
+        return it != all_.end() ? &it->second : nullptr;
     }
 
     void populate_import_aliases() {
@@ -1209,15 +1187,6 @@ private:
     // emit_stmt's Return case can lower a bare `return` to `co_return;`
     // instead of an ordinary `return;`.
     bool current_function_is_generator_ = false;
-    // Set only while rendering a __vbase_arg_* helper's own standalone walrus value text
-    // (collect_typed_namedexpr_value_texts): that helper independently reconstructs a walrus
-    // target's value fresh, in a scope where no walrus target is a declared local, so a nested
-    // walrus target found inside it can't be read back by name (emit_named_expr's ordinary
-    // is_declared/resolved_name path) -- inline its own value expression instead, recursively
-    // for arbitrarily deep nesting. See emit_delegating_walrus_ctor's own comment for why the
-    // *other* consumer of nested walrus targets (the delegating ctor's forwarding call) needs a
-    // completely different, single-evaluation strategy instead of this flattening one.
-    bool flatten_nested_walrus_values_ = false;
     // Names of walrus targets whose NamedExpr occurrence renders as a real C++ assignment expression (`(name =
     // value)`) rather than a bare read -- flagged by hoist_statement_walrus_targets right before the statement
     // containing it is emitted, reset per function body (begin_function_body). A name stays flagged for the rest of
@@ -1912,25 +1881,20 @@ public:
 
 private:
 
-    // `cells`, when given, maps a parameter to an accessor call for a cell already emitted
-    // outside the body (a constructor's, emit_constructor: its member-initializer list reads the
-    // same cell before this prologue runs).
-    // Declares `name`, the shared cell of a hoisted default (functions-and-calls.md §6). A body in the module's .cpp
-    // is defined once, so a function-local static is one per process. A body spliced into a header (a generic one) is
-    // compiled into every image that uses it, so its cell lives in the process registry instead, under a tag local to
-    // the enclosing function (shared-libraries.md I2).
+    // Declares `name`, the shared cell of a hoisted default (functions-and-calls.md §6). Only a default that depends on
+    // a type parameter is hoisted, so the body is a template, compiled into every image that uses it: its cell lives in
+    // the process registry, under a tag local to the enclosing function (shared-libraries.md I2).
     void emit_default_cell(std::ostream& out, const std::string& indent, const std::string& type, const std::string& name,
                            const std::string& value) const {
-        if (!body_in_header_ && ctx_.active_type_params.empty() && !enclosing_class_is_generic_) {
-            out << indent << "static " << type << " " << name << " = " << value << ";\n";
-            return;
-        }
         out << indent << "struct " << name << "__natpy_tag { static constexpr uint64_t natpy_registry_key() { return "
             << registry_site_key() << "; } };\n";
         out << indent << "static " << type << "& " << name << " = NatPy::rt::natpy_process_static<" << name
             << "__natpy_tag, " << type << ">([] { return " << value << "; });\n";
     }
 
+    // `cells`, when given, maps a parameter to an accessor call for a cell already emitted
+    // outside the body (a constructor's, emit_constructor: its member-initializer list reads the
+    // same cell before this prologue runs).
     void emit_default_hoist_prologue(std::ostream& out, int indent, const std::string& name_prefix,
                                       const std::vector<ResolvedParam>& params, bool skip_keyword_only = false,
                                       const std::map<std::string, std::string>* cells = nullptr) {
@@ -2345,22 +2309,6 @@ public:
             if (p.ownership == natpy::sema::ParamOwnership::Borrowed) mark_borrowed(p.name);
         }
 
-        // Hoisted mutable/reference-typed defaults (functions-and-calls.md §6)
-        // reach this body as a NullableRef ABI sentinel (null when omitted);the
-        // boxed collection must see the resolved value, so unwrap into a shadow
-        // local -- the same shape emit_default_hoist_prologue builds -- before
-        // collecting the parameter below.
-        for (const ResolvedParam& p : rf.params) {
-            if (p.kind != natpy::frontend::ParamKind::PositionalOrKeyword || !p.should_hoist_default) continue;
-            std::string storage_type = cpp_storage_type(p.type, own_.dotted_name, &ctx_);
-            std::string id = cpp_safe_identifier(p.name);
-            std::string static_name = rf.name + "_" + p.name + "_default";
-            emit_default_cell(out, ind(b), storage_type, static_name,
-                              render_default_value_expr(p, own_.dotted_name, &ctx_));
-            out << ind(b) << "if (!" << id << ") { " << id << " = " << static_name << "; }\n";
-            out << ind(b) << storage_type << " " << id << "__hoisted = " << id << ".unwrap();\n";
-        }
-
         // The adapter lambda: re-binds the boxed collections to the impl's
         // concrete signature. `-> void` for a `-> None` target.
         std::ostringstream adapter;
@@ -2396,15 +2344,8 @@ public:
                             << decode_boxed_value(args_n + "->getitem(INT64_C(" + std::to_string(pos) + "))", p.type)
                             << ";\n";
                     if (p.has_default) {
-                        if (p.should_hoist_default) {
-                            std::string cell = fresh_temp_name("__natpy_dflt");
-                            emit_default_cell(adapter, ind(b + 2), storage_type, cell,
-                                              render_default_value_expr(p, own_.dotted_name, &ctx_));
-                            adapter << ind(b + 2) << "return " << cell << ";\n";
-                        } else {
-                            adapter << ind(b + 2) << "return "
-                                    << render_default_value_expr(p, own_.dotted_name, &ctx_) << ";\n";
-                        }
+                        adapter << ind(b + 2) << "return "
+                                << render_default_value_expr(p, own_.dotted_name, &ctx_) << ";\n";
                     } else {
                         adapter << ind(b + 2) << "NatPy::rt::natpy_throw_type_error(\"missing required "
                                 << "positional argument: '" << p.name << "'\");\n";
@@ -2440,8 +2381,7 @@ public:
                     // Reconstruct the impl's `__KwOnly` struct field: a dict
                     // key present (never dropped) decodes to the field value,
                     // an absent key falls back to the impl's own default
-                    // expression (hoisted once per adapter when identity
-                    // matters), and a deleted *required* keyword-only param is
+                    // expression, and a deleted *required* keyword-only param is
                     // the same TypeError CPython raises.
                     if (kwstruct_local.empty()) {
                         kwstruct_local = fresh_temp_name("__natpy_kwstruct");
@@ -2454,15 +2394,8 @@ public:
                     lam << "[&]() -> " << field_t << " {\n";
                     lam << ind(b + 2) << "if (!" << present << ") {\n";
                     if (p.has_default) {
-                        if (p.should_hoist_default) {
-                            std::string cell = fresh_temp_name("__natpy_dflt");
-                            emit_default_cell(lam, ind(b + 3), field_t, cell,
-                                              render_default_value_expr(p, own_.dotted_name, &ctx_));
-                            lam << ind(b + 3) << "return " << cell << ";\n";
-                        } else {
-                            lam << ind(b + 3) << "return "
-                                << render_default_value_expr(p, own_.dotted_name, &ctx_) << ";\n";
-                        }
+                        lam << ind(b + 3) << "return "
+                            << render_default_value_expr(p, own_.dotted_name, &ctx_) << ";\n";
                     } else {
                         lam << ind(b + 3) << "NatPy::rt::natpy_throw_type_error(\"missing required "
                             << "keyword-only argument: '" << p.name << "'\");\n";
@@ -2567,8 +2500,7 @@ public:
             if (p.kind == natpy::frontend::ParamKind::KeywordOnly) continue;
             std::string id = cpp_safe_identifier(p.name);
             if (p.kind == natpy::frontend::ParamKind::PositionalOrKeyword) {
-                std::string value_text = p.should_hoist_default ? id + "__hoisted" : id;
-                out << ind(b) << args_n << "->append(" << wrap_box(value_text, p.type) << ");\n";
+                out << ind(b) << args_n << "->append(" << wrap_box(id, p.type) << ");\n";
             } else if (p.kind == natpy::frontend::ParamKind::VarArg) {
                 const ResolvedType& elem =
                     p.variadic_element_type.has_value() ? *p.variadic_element_type : object_elem;
@@ -6699,15 +6631,6 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // is emitted through the ordinary, fully general `emit_expr` -- any
     // int-typed expression works (an attribute access, a call, arithmetic,
     // ...).
-    // A subscript whose key is a slice: slice syntax or a `slice`-typed expression.
-    static bool is_slice_key(const TypedNode& subscript) {
-        if (subscript.children.size() < 2) return false;
-        const TypedNode& key = subscript.children[1];
-        if (key.kind == TypedNodeKind::SliceExpr) return true;
-        return key.type.has_value() && !key.type->nullable && key.type->id.module == "builtins" &&
-               key.type->id.name == "slice";
-    }
-
     // Slice syntax as a first-class `slice` value (the key passed to a user item dunder, or boxed
     // into an `object` slot) -- the native container fast paths take emit_slice_literal instead.
     std::string emit_slice_value(const TypedNode& slice_node) {
@@ -6849,6 +6772,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     std::string converted_tuple(const TypedNode& node, const std::string& text) {
         return converted_tuple(text, read_in_storage(node), node.type, *node.annotations.conversions.target(ConversionKind::Tuple));
     }
+
     std::string converted_tuple(const std::string& text, bool place, const std::optional<ResolvedType>& from,
                                 const ResolvedType& to) {
         if (!from.has_value() || !is_fixed_tuple(*from)) return var_tuple_from_fixed(text, to);
@@ -7771,13 +7695,6 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             if (const AstNode* t = node.ast->child("target"); t != nullptr) {
                 target = t->string_field("id").value_or("");
             }
-        }
-        if (flatten_nested_walrus_values_) {
-            // See flatten_nested_walrus_values_'s own comment: this target isn't declared in
-            // the fresh scope a __vbase_arg_* helper reconstructs its value in -- inline its
-            // own value expression instead of looking it up. The flag stays set for this whole
-            // recursive emit_expr call, so a walrus nested even deeper inlines the same way.
-            return emit_expr(node.children.empty() ? node : node.children[0]);
         }
         if (!target.empty() && is_declared(target)) {
             if (walrus_assignment_names_.count(target) != 0) {

@@ -750,11 +750,9 @@ ClassOrigin resolve_class_name(const std::string& name, const AnnotationContext&
         const natpy::sema::SymbolEntry& se = sit->second;
         return ClassOrigin{se.module, se.name, true};
     }
-    // Fallback for builtins names not in symbol_table: search known builtins
-    // module interfaces.
+    // A builtin that is not in symbol_table.
     if (ctx.all_interfaces != nullptr) {
-        auto mit = ctx.all_interfaces->find("natpy_stdlib.builtins");
-        if (mit == ctx.all_interfaces->end()) mit = ctx.all_interfaces->find("builtins");
+        auto mit = ctx.all_interfaces->find("builtins");
         if (mit != ctx.all_interfaces->end() && mit->second.classes.count(name) != 0) {
             return ClassOrigin{mit->first, name, true};
         }
@@ -901,7 +899,7 @@ bool is_builtin_iterator_type(const TypeId& id, const AnnotationContext& ctx) {
 
 // See type_mapping.h's doc comment.
 bool is_builtin_list_type(const TypeId& id) {
-    return (id.module.empty() || id.module == "builtins" || id.module == "natpy_stdlib.builtins") && id.name == "list";
+    return is_builtins_module(id.module) && id.name == "list";
 }
 
 namespace {

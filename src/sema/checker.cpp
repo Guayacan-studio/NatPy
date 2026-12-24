@@ -17618,15 +17618,14 @@ private:
     // variable or class, a `from m import x as name` from a module other than `builtins`, or an
     // `import m as name`. Inside `builtins` itself every such name is the builtin.
     bool builtin_name_rebound_by_module(const std::string& name) {
-        if (own_.dotted_name == "builtins" || own_.dotted_name == "natpy_stdlib.builtins") return false;
+        if (own_.dotted_name == "builtins") return false;
         if (own_.variables.count(name) != 0 || own_.functions.count(name) != 0 ||
             resolver_.find_own_class(name) != nullptr) {
             return true;
         }
         const ModuleSymbolContext& ctx = resolver_.context();
         if (auto it = ctx.from_import_aliases.find(name); it != ctx.from_import_aliases.end() &&
-                                                           it->second.first != "builtins" &&
-                                                           it->second.first != "natpy_stdlib.builtins") {
+                                                           it->second.first != "builtins") {
             return true;
         }
         if (ctx.module_bindings.count(name) != 0) return true;
@@ -18997,7 +18996,11 @@ private:
                         TypeId key_result{"", "__natpy_sorted_key_result__", {}};
                         key_result.is_type_param = true;
                         key_slot.id = TypeId{"", "Callable", {*enum_tid, key_result}};
-                        node.children.push_back(type_callable_slot_arg(*key_ast, key_slot));
+                        TypedNode key = type_callable_slot_arg(*key_ast, key_slot);
+                        if (const ResolvedFunction* fn = key.type.has_value() ? nullptr : referenced_function(key_ast)) {
+                            key.type = function_value_type(*fn);
+                        }
+                        node.children.push_back(std::move(key));
                         node.annotations.enum_class_sorted_has_key = true;
                     }
                     if (reverse_ast != nullptr) {

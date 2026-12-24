@@ -156,6 +156,25 @@ def test_statements_and_loops() -> None:
     assert type(pair).__name__ == "tuple"
 
 
+def callable_values(f: Callable[[int], int] | None) -> int:
+    boxed: object = lambda: 1
+    g = f or (lambda q: q + 1)
+    late: int
+    late = 3
+    b = 3 if boxed is not None and not False else 4
+    xs: list[int] = [1, 2, 3, 4]
+    xs[+1] = 7
+    xs[1:3] = [9]
+    xs[-1] += 2
+    del xs[0]
+    return g(1) + late + b + sum(xs)
+
+
+def test_callable_values_and_late_locals() -> None:
+    assert callable_values(None) == 23
+    assert callable_values(lambda q: q * 10) == 31
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_enum_classmethods, test_enum_classmethods.__name__)
     registry.add_test_method(test_literal_annotations, test_literal_annotations.__name__)
@@ -164,3 +183,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_update_with_a_display, test_update_with_a_display.__name__)
     registry.add_test_method(test_names_of_an_inner_comprehension, test_names_of_an_inner_comprehension.__name__)
     registry.add_test_method(test_statements_and_loops, test_statements_and_loops.__name__)
+    registry.add_test_method(test_callable_values_and_late_locals, test_callable_values_and_late_locals.__name__)
