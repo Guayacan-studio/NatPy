@@ -1444,7 +1444,7 @@ private:
         // One of them holds an object whose release at the end of the block, not of the expression, would show or
         // would keep a container alive.
         bool holds = false;
-        // The local the statements leave the expression's own value in.
+        // The local the statements leave the expression's own value in, when that is all the expression reads.
         std::string result;
 
         bool empty() const { return statements.empty(); }
@@ -1749,9 +1749,7 @@ private:
         if (temporary_of(n) != Operand::Temporary::None || hoisted_expr_text_.count(&n) != 0 || reaches_member_by_shape(n.type)) {
             return text;
         }
-        for (const Conversion& step : n.annotations.conversions.steps()) {
-            if (step.kind != ConversionKind::NullableUpcast) return text;
-        }
+        if (converts(n)) return text;
         auto lent = lent_.find(&n);
         return lent != lent_.end() ? lent->second : text;
     }
@@ -4303,7 +4301,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                     const Led e = led(node.children[0], Lifetime::Block, [&] { return emit_expr(node.children[0]); });
                     discarded_value_node_ = nullptr;
                     write_led(out, indent, e.prelude, [&](int at) {
-                        if (!e.text.empty() && e.text != e.prelude.result) out << ind(at) << e.text << ";\n";
+                        if (!e.text.empty() && e.prelude.result.empty()) out << ind(at) << e.text << ";\n";
                     });
                 }
                 break;
@@ -4631,7 +4629,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                              render_type_annotation(annotation_ast, ctx_, false));
                 }
                 value_text = lead(out, indent, value, Lifetime::Quiet, [&] { return emit_stored_value_expr(value); });
-                if (built_into_target(value, value_text)) {
+                if (built_into_target(value)) {
                     mark_declared(target_ast->string_field("id").value_or(""));
                     return;
                 }
@@ -4847,6 +4845,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         bool has_value = node.ast->child("value") != nullptr;
         const TypedNode* value_node = has_value && node.children.size() > n_targets ? &node.children.back() : nullptr;
         std::string value_text;
+        bool value_in_local = false;  // the value is in a local that only this statement reads
         bool value_block = false;  // the statement is in a block of its own, for the locals its value needs
         if (value_node != nullptr) {
             const bool one_name = n_targets == 1 && targets_ast[0].is_node() && targets_ast[0].as_node().kind() == "Name";
@@ -4864,11 +4863,12 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             write_prelude(out, value.prelude, indent);
             restate_line(out, value.prelude);
             value_text = std::move(value.text);
-            if (built_into_target(*value_node, value_text)) {
+            if (built_into_target(*value_node)) {
                 mark_declared(name);
                 return;
             }
-            if (value_block && value_text == value.prelude.result) value_text = "std::move(" + value_text + ")";
+            value_in_local = !value.prelude.result.empty();
+            if (value_block && value_in_local) value_text = "std::move(" + value_text + ")";
             if (one_name) value_text = generator_into_slot(value_text, *value_node, node.children[0].type);
         }
         bool container_ctor = value_node != nullptr && value_node->ast != nullptr && value_node->ast->kind() == "Call" &&
@@ -4911,6 +4911,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             chain_value = fresh_temp_name("__chain_value");
             out << ind(indent) << "auto " << chain_value << " = " << value_text << ";\n";
             value_text = chain_value;
+            value_in_local = true;
         }
         // `obj[key] = value` / `obj.attr = value` evaluates `value` first, then `obj` and `key` (control-flow.md §5,
         // "Evaluation order"); a setter or `setitem` call would evaluate them first. When that is observable, the
@@ -4937,6 +4938,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 out << ind(indent) << "auto " << local << " = " << value_text << ";\n";
                 value_text = "std::move(" + local + ")";
                 value_first_block = true;
+                value_in_local = true;
             }
         }
         for (size_t i = 0; i < n_targets && i < node.children.size(); ++i) {
@@ -4990,9 +4992,11 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             } else if (target_ast.kind() == "Attribute") {
                 emit_assign_to_attribute(out, target_ast, target_typed, target_value_text, indent, value_node);
             } else if (target_ast.kind() == "Subscript") {
-                emit_subscript_assign(out, target_ast, target_typed, target_value_text, indent, value_node);
+                emit_subscript_assign(out, target_ast, target_typed, target_value_text, indent, value_node, value_in_local);
             } else if (target_ast.kind() == "Tuple" || target_ast.kind() == "List") {
-                emit_unpack(out, indent, target_ast, target_typed, target_value_text, /*fresh_names=*/false);
+                emit_unpack(out, indent, target_ast, target_typed, target_value_text, /*fresh_names=*/false,
+                            value_node != nullptr && !value_in_local && is_variable(*value_node) ? BoundFrom::Variable
+                                                                                                : BoundFrom::Value);
             }
         }
         if (value_first_block || chain_block) out << ind(--indent) << "}\n";
@@ -5021,12 +5025,12 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         }
         built_as_[&value] = BuiltAs{cpp_safe_identifier(name), cpp_type};
     }
-    // Whether `value`, rendered as `text`, was built in the local `build_as` named, which its prelude declared; forgets
-    // it either way.
-    bool built_into_target(const TypedNode& value, const std::string& text) {
+    // Whether `value`, just rendered, was built in the local `build_as` named, which its prelude declared; forgets it
+    // either way.
+    bool built_into_target(const TypedNode& value) {
         auto it = built_as_.find(&value);
         if (it == built_as_.end()) return false;
-        const bool used = it->second.used && text == it->second.name;
+        const bool used = it->second.used;
         built_as_.erase(it);
         return used;
     }
@@ -5104,6 +5108,10 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return false;
     }
 
+    // Where the value a target is bound to comes from: an expression, a local of the program, the local a loop holds its
+    // item in, or a slot of that item.
+    enum class BoundFrom : uint8_t { Value, Variable, Item, ItemSlot };
+
     // Binds `value_text` to an assignment, `for` or comprehension target (control-flow.md §1b,
     // tuple.md §4a), recursing through `Tuple`/`List` targets exactly as checker.cpp's
     // bind_target typed them. A name is declared at its checker-bound type the first time and
@@ -5114,7 +5122,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // parameter (a slot of a bare generic call's result, e.g. `zip(a, b)`'s `T`) is declared
     // `auto`, deducing the real type from the value instead of naming an undeclared `T`.
     void emit_target_bind(std::ostream& out, int indent, const AstNode& target_ast, const TypedNode& target_typed,
-                          const std::string& element_text, bool fresh_names) {
+                          const std::string& element_text, bool fresh_names,
+                          BoundFrom from = BoundFrom::Value) {
         const std::string& k = target_ast.kind();
         std::string value_text = element_text;
         if (target_typed.annotations.unpacked_from.has_value()) {
@@ -5138,8 +5147,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             }
             std::string cpp_type = t.has_value() ? cpp_storage_type(*t, own_.dotted_name, &ctx_) : "auto";
             // Nothing assigns a comprehension's own names: a slot of its item is referred to where it is.
-            const bool slot = value_text.starts_with("std::get<") && value_text.find(">(__item") != std::string::npos &&
-                              t.has_value() && cheaper_by_reference(*t);
+            const bool slot = from == BoundFrom::ItemSlot && t.has_value() && cheaper_by_reference(*t);
             out << ind(indent) << (slot ? "const " : "") << cpp_type << (slot ? "& " : " ") << cpp_safe_identifier(name)
                 << " = " << value_text << ";\n";
             mark_declared(name);
@@ -5150,7 +5158,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         } else if (k == "Subscript") {
             emit_subscript_assign(out, target_ast, target_typed, value_text, indent);
         } else if (k == "Tuple" || k == "List") {
-            emit_unpack(out, indent, target_ast, target_typed, value_text, fresh_names);
+            emit_unpack(out, indent, target_ast, target_typed, value_text, fresh_names, from);
         }
     }
 
@@ -5163,7 +5171,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // a fresh list. The temporary is a copy (`auto`, not `auto&&`): an element target may
     // rebind the very variable the value was read from (`xs, n = xs`); where none can, there is none.
     void emit_unpack(std::ostream& out, int indent, const AstNode& target_ast, const TypedNode& target_typed,
-                     const std::string& value_text, bool fresh_names) {
+                     const std::string& value_text, bool fresh_names, BoundFrom from) {
         if (!target_typed.annotations.unpack.has_value()) return;
         const UnpackPlan& plan = *target_typed.annotations.unpack;
         const std::vector<AstValue>& elts = target_ast.list("elts");
@@ -5175,9 +5183,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             return e.is_node() && e.as_node().kind() == "Name" &&
                    cpp_safe_identifier(e.as_node().string_field("id").value_or("")) != value_text;
         };
-        const bool in_place = plan.fixed && (value_text.starts_with("__item") || is_declared(value_text)) &&
-                              value_text.find_first_of(".(>") == std::string::npos &&
+        const bool in_place = plan.fixed && (from == BoundFrom::Item || from == BoundFrom::Variable) &&
                               std::all_of(elts.begin(), elts.end(), binds_another_name);
+        const BoundFrom slots = in_place && from == BoundFrom::Item ? BoundFrom::ItemSlot : BoundFrom::Value;
         const std::string tmp = in_place ? value_text : fresh_temp_name("__unpack");
         if (!in_place) out << ind(indent) << "auto " << tmp << " = " << value_text << ";\n";
         // `list`/`tuple[T, ...]` read their storage directly; any other `Sequence[T]` goes
@@ -5225,7 +5233,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             } else {
                 slot = get_prefix + len_text + " - " + std::to_string(n - i) + ")";
             }
-            emit_target_bind(out, indent, elt_ast, elt_typed, slot, fresh_names);
+            emit_target_bind(out, indent, elt_ast, elt_typed, slot, fresh_names, slots);
         }
     }
 
@@ -5349,19 +5357,12 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // `target[key] = value`: CPython evaluates the value first, then the target and the key. The store is one C++
     // call (`base->setitem(key, value)`), whose receiver C++17 sequences first but whose arguments it leaves in
     // the compiler's order (key first with clang, value first with MSVC) -- so a value with side effects is
-    // evaluated into a block-scoped temporary ahead of a receiver or key that is not a plain name or literal.
+    // evaluated into a block-scoped temporary ahead of a receiver or key that is not a plain name or literal. `in_local`:
+    // the caller already evaluated it into one.
     void emit_subscript_assign(std::ostream& out, const AstNode& target_ast, const TypedNode& target_typed,
-                                const std::string& raw_value_text, int indent, const TypedNode* value = nullptr) {
-        // A value the caller already evaluated into a local (a chained assignment's `__chain_value`) is a name.
-        auto is_identifier = [](std::string_view t) {
-            return !t.empty() && std::all_of(t.begin(), t.end(), [](char c) {
-                       return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
-                   });
-        };
-        std::string_view moved = raw_value_text;
-        if (moved.rfind("std::move(", 0) == 0 && moved.back() == ')') moved = moved.substr(10, moved.size() - 11);
-        const bool value_is_local = is_identifier(moved);
-        const bool value_has_effects = value != nullptr && !value_is_local && !is_side_effect_free_leaf(*value);
+                                const std::string& raw_value_text, int indent, const TypedNode* value = nullptr,
+                               bool in_local = false) {
+        const bool value_has_effects = value != nullptr && !in_local && !is_side_effect_free_leaf(*value);
         bool target_has_effects = false;
         for (const TypedNode& part : target_typed.children) {
             if (!is_side_effect_free_leaf(part)) target_has_effects = true;
@@ -6451,7 +6452,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     void emit_for_target_bind(std::ostream& out, int indent, const TypedNode& node, const AstNode* target_ast,
                               const std::string& item_name) {
         if (target_ast == nullptr || target_ast->kind() == "Name" || node.children.size() < 3) return;
-        emit_target_bind(out, indent, *target_ast, node.children[1], item_name, /*fresh_names=*/false);
+        emit_target_bind(out, indent, *target_ast, node.children[1], item_name, /*fresh_names=*/false, BoundFrom::Item);
     }
 
     // True iff `id` is (re)bound or deleted anywhere under `stmt` (a `for` target, a Store/Del
@@ -7871,6 +7872,13 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return emit_operand(node);
     }
 
+    // Whether a conversion of `n` is written where it is read; its slot spells a NullableUpcast.
+    static bool converts(const TypedNode& n) {
+        const std::vector<Conversion>& steps = n.annotations.conversions.steps();
+        return std::any_of(steps.begin(), steps.end(),
+                           [](const Conversion& step) { return step.kind != ConversionKind::NullableUpcast; });
+    }
+
     // `node`'s value, or the pointer a borrowed temporary holds.
     std::string emit_operand(const TypedNode& node) {
         if (auto hoisted = hoisted_expr_text_.find(&node); hoisted != hoisted_expr_text_.end()) return hoisted->second;
@@ -7880,6 +7888,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             // A field or module-variable read the rest of its expression may release (S5.8, store-effects.md): an
             // owning prvalue that lives until the full-expression ends.
             if (node.annotations.pin_read) text = "NatPy::rt::natpy_copy(" + text + ")";
+            if (node.annotations.iterates_genexpr || node.annotations.pin_read || converts(node)) own_prelude_->result.clear();
             return apply_expr_conversions(node, std::move(text));
         });
     }
@@ -7911,7 +7920,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             operand_slots_.erase(slot);
             const bool hoist = group->operands[i].hoist();
             std::string text = render_with_operands(node, group->operands[i].leads ? &group->preludes[i] : nullptr, render);
-            if (hoist && text == group->preludes[i].result) {
+            if (hoist && !group->preludes[i].result.empty()) {
                 group->locals[i] = text;  // its own statements already left it in a local
             } else if (hoist) {
                 group->locals[i] = "__v" + std::to_string(value_local_counter_++);
@@ -7929,6 +7938,12 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             led_.erase(lead);
         }
         return render_with_operands(node, into, render);
+    }
+
+    // Whether the operand `node`, just rendered, is a local that statements ahead of the expression built.
+    bool built_ahead(const TypedNode& node) const {
+        auto slot = operand_slots_.find(&node);
+        return slot != operand_slots_.end() && !slot->second.first->preludes[slot->second.second].result.empty();
     }
 
     // The local `node`, an operand of the expression being rendered, is evaluated into ahead of it.
@@ -8368,9 +8383,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 !a.narrowed_from->is_type_param);
     }
     bool is_place(const TypedNode& n) const {
-        for (const Conversion& step : n.annotations.conversions.steps()) {
-            if (step.kind != ConversionKind::NullableUpcast) return false;
-        }
+        if (converts(n)) return false;
         if (hoisted_expr_text_.count(&n) != 0) return true;
         const Operand::Temporary held = temporary_of(n);
         if (held != Operand::Temporary::None) return held != Operand::Temporary::Given;
@@ -8979,14 +8992,10 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 type_list += ", ";
             }
             std::string outer_type = cpp_storage_type(fn.params[i].type, own_.dotted_name, &ctx_);
-            std::string callee_type = param_signature_cpp_type(fn.params[i], own_.dotted_name, &ctx_);
             std::string pname = fn.params[i].name.empty() ? ("p" + std::to_string(i)) : fn.params[i].name;
             param_list += outer_type + " " + pname;
             type_list += outer_type;
-            bool callee_wants_raw_pointer = !callee_type.empty() && callee_type.back() == '*' &&
-                                             (outer_type.rfind("NatPy::rt::Ref<", 0) == 0 ||
-                                              outer_type.rfind("NatPy::rt::NullableRef<", 0) == 0);
-            call_args.push_back(callee_wants_raw_pointer ? (pname + ".get()") : pname);
+            call_args.push_back(is_borrowed_param(fn.params[i]) ? pname + ".get()" : pname);
         }
 
         std::string joined_args;
@@ -11717,7 +11726,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         }
         std::string items = emit_expr(arg);
         // A comprehension's value is a local that only this expression reads.
-        if (arg.kind == TypedNodeKind::ListComp && items.starts_with("__result")) items = "std::move(" + items + ")";
+        if (arg.kind == TypedNodeKind::ListComp && built_ahead(arg)) items = "std::move(" + items + ")";
         return bare_reference_inner_type(*call.type, own_.dotted_name, &ctx_) + "::natpy_from_list(" + items + ")";
     }
 
@@ -16268,7 +16277,7 @@ private:
             } else if (dict_in_place) {
                 emit_dict_entry_bind(o, body_indent, iter_typed, *target_ast, target_typed, "__entry", nullptr);
             } else if (!target_is_name && target_ast != nullptr) {
-                emit_target_bind(o, body_indent, *target_ast, target_typed, tname, /*fresh_names=*/true);
+                emit_target_bind(o, body_indent, *target_ast, target_typed, tname, /*fresh_names=*/true, BoundFrom::Item);
             }
             size_t num_ifs = gen.list("ifs").size();
             int cur_indent = body_indent;
@@ -16769,14 +16778,17 @@ private:
         bool mutable_copy = false;
     };
     SelfCapture own_self_in_closure(const TypedNode& node, std::string& body) const {
-        if (node.annotations.closure_within_frame) return {};
-        if (self_is_copied_) return {};
-        if (member_scope_class_ != nullptr && member_scope_class_->is_value_type) {
-            std::string probe = body;
-            if (!retarget_this(probe, "")) return {};
-            return {", *this", true};
+        const TypedAnnotations& a = node.annotations;
+        if (a.closure_within_frame || self_is_copied_) return {};
+        if (!a.closure_reads_self) {
+            if (std::string probe = body; natpy::ir::verify_requested() && retarget_this(probe, "")) {
+                throw std::logic_error("internal error: the closure on line " + std::to_string(node.span.line.value_or(0)) +
+                                       " reads a receiver it does not capture");
+            }
+            return {};
         }
-        if (!retarget_this(body, kClosureSelf)) return {};
+        if (member_scope_class_ != nullptr && member_scope_class_->is_value_type) return {", *this", true};
+        retarget_this(body, kClosureSelf);
         return {std::string(", ") + kClosureSelf + " = NatPy::rt::natpy_self_ref(this)", false};
     }
     static constexpr const char* kClosureSelf = "__natpy_self";

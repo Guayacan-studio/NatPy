@@ -234,6 +234,9 @@ const natpy::sema::ClassInterface* inherited_dataclass_ctor_owner(const natpy::s
 std::string render_dataclass_default_call(const natpy::sema::TypeId& owner, const std::string& field_name,
                                           const std::string& current_module, const AnnotationContext* ctx);
 
+// Whether `p` takes a non-owning `T*` (refcount-elision.md Phase 4): its caller passes the pointer of its handle.
+bool is_borrowed_param(const natpy::sema::ResolvedParam& p);
+
 // The C++ signature type to render for parameter `p`: ordinarily
 // `cpp_param_type(p.type, ...)`, but for a hoisted default
 // (`should_hoist_default`) always `NullableRef<T>` regardless of `p`'s own

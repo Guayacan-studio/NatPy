@@ -1496,16 +1496,20 @@ std::string render_kwonly_struct_decl(const std::vector<ResolvedParam>& params, 
     return out.str();
 }
 
+bool is_borrowed_param(const ResolvedParam& p) {
+    return p.ownership == natpy::sema::ParamOwnership::Borrowed && !p.should_hoist_default &&
+           !p.variadic_element_type.has_value() && !p.type.is_type_param && !p.type.is_native_cpp &&
+           !(p.type.id.module.empty() &&
+           (p.type.id.name == "Callable" || p.type.id.name == "tuple" || p.type.id.name == "object")) &&
+           (p.passing == natpy::sema::ParamPassing::Ref || p.passing == natpy::sema::ParamPassing::NullableRef);
+}
+
 std::string param_signature_cpp_type(const ResolvedParam& p, const std::string& current_module,
                                       const AnnotationContext* ctx) {
     // Refcount elision (S5.5 Phase 4): a borrowed reference parameter is a
     // non-owning `T*` -- the callee only reads it, so the caller passes
     // `handle.operator->()` / `&x` / `this` with no +1/-1.
-    if (p.ownership == natpy::sema::ParamOwnership::Borrowed && !p.should_hoist_default &&
-        !p.variadic_element_type.has_value() && !p.type.is_type_param && !p.type.is_native_cpp &&
-        !(p.type.id.module.empty() &&
-          (p.type.id.name == "Callable" || p.type.id.name == "tuple" || p.type.id.name == "object")) &&
-        (p.passing == natpy::sema::ParamPassing::Ref || p.passing == natpy::sema::ParamPassing::NullableRef)) {
+    if (is_borrowed_param(p)) {
         return bare_reference_inner_type(p.type, current_module, ctx) + "*";
     }
     if (p.should_hoist_default) {
@@ -2049,7 +2053,7 @@ void emit_slot_forwarder(std::ostream& out, const ClassInterface& ci, const Reso
     for (size_t j = 0, k = 0; j < m.params.size(); ++j) {
         if (m.params[j].kind == ParamKind::KeywordOnly) continue;
         // A static method may borrow an argument that its slot owns.
-        if (param_signature_cpp_type(m.params[j], current_module, &ctx).ends_with("*")) args[k] += ".get()";
+        if (is_borrowed_param(m.params[j])) args[k] += ".get()";
         ++k;
     }
     std::string call = own_name + "(";

@@ -123,11 +123,31 @@ struct OperandUse {
         if (op == "In" || op == "NotIn" || passes) set(compare.children[0], Use::Whole);
     }
 
-    // Whether `n`, in the body of a closure, reads the receiver of the method around it.
+    // Whether the closure `n` reads the receiver of the method around it, itself or through a closure inside it.
     bool reads_self(const TypedNode& n) const {
-        if (receiver.empty()) return false;
-        if (is_name(n.ast, receiver) || is_super_call(n.ast)) return true;
-        return std::any_of(n.children.begin(), n.children.end(), [&](const TypedNode& c) { return reads_self(c); });
+        const AstNode* closure = n.annotations.intrinsic_adapter_ast != nullptr ? n.annotations.intrinsic_adapter_ast.get() : n.ast;
+        return !receiver.empty() && closure != nullptr && mentions_receiver(*closure);
+    }
+    bool mentions_receiver(const AstNode& n) const {
+        if (is_name(&n, receiver) || is_super_call(&n)) return true;
+        if (n.kind() == "Lambda" || n.kind() == "FunctionDef") {
+            // A parameter of that name hides it.
+            const AstNode* args = n.child("args");
+            for (const char* list : {"posonlyargs", "args", "kwonlyargs"}) {
+                if (args == nullptr) break;
+                for (const AstValue& a : args->list(list)) {
+                    if (a.is_node() && a.as_node().string_field("arg").value_or("") == receiver) return false;
+                }
+            }
+        }
+        for (const auto& [name, value] : n.fields()) {
+            if (value.is_node() && mentions_receiver(value.as_node())) return true;
+            if (!value.is_list()) continue;
+            for (const AstValue& item : value.as_list()) {
+                if (item.is_node() && mentions_receiver(item.as_node())) return true;
+            }
+        }
+        return false;
     }
 
     void visit(TypedNode& n) {
