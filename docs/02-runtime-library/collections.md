@@ -478,6 +478,10 @@ overridable method -- `list.extend` and `+=` (no `append`), `dict.__or__` (no
 `copy`), `set`'s operators and `*_update` methods -- share `_natpy_*` helpers
 in `builtins.py`.
 
+`list(xs)` and `xs.extend(ys)` of a list with the same element type copy its storage, with no iterator between
+(`natpy_add_list`). `list(xs)` takes the storage instead when `xs` is the list's only handle -- a temporary, or a local at
+its last use -- as `tuple(xs)` does ([tuple.md](tuple.md) §6), so `sorted([...])` and `list(sorted(xs))` copy no items.
+
 ## 5. Iteration (`for x in list:`)
 
 To make a `list[T]` work with C++ range-based `for`, the runtime library

@@ -1884,6 +1884,25 @@ class list[T](_MutableSequence[T]):
         }
     }
 
+    // Adds the items of `source`, when it is exactly a `list[T]`, with no iterator between: into an empty list its storage,
+    // taken when nothing else holds it. False for any other iterable, and for this list itself.
+    public: bool natpy_add_list(const NatPy::rt::NullableRef<_Iterable<T>>& source) {
+        NatPy::rt::object* const given = source.get();
+        if (!NatPy::rt::natpy_exact_is<list<T>>(given)) return false;
+        list<T>* const items = NatPy::rt::natpy_try_cast<list<T>>(given);
+        if (items == this) return false;
+        NatPy::rt::ListStorage<T>& from = items->_storage;
+        if (!_storage.empty()) {
+            for (const T& item : from) _storage.push_back(item);
+        } else if (static_cast<NatPy::rt::object*>(items) == given && NatPy::rt::natpy_sole_handle(source) &&
+                   from.capacity() / 2 <= from.size()) {
+            _storage = std::move(from);
+        } else {
+            _storage = from;
+        }
+        return true;
+    }
+
     public: T getitem(int64_t index) const {
         size_t safe_idx = NatPy::rt::natpy_normalize_and_check_index(index, _storage.size(), "list index out of range");
         return _storage[safe_idx];
@@ -2009,6 +2028,8 @@ class list[T](_MutableSequence[T]):
 
     def __init__(self, iterable: _Iterable[T] | None = None) -> None:
         if iterable is not None:
+            if __emit_cpp__[bool]("this->natpy_add_list(iterable)"):
+                return
             for item in iterable:
                 __emit_cpp__("this->_storage.push_back(item);")
 
@@ -2293,6 +2314,8 @@ class list[T](_MutableSequence[T]):
             this->_storage.reserve(2 * n);
             for (size_t i = 0; i < n; ++i) this->_storage.push_back(this->_storage[i]);
             """)
+            return
+        if __emit_cpp__[bool]("this->natpy_add_list(values)"):
             return
         for value in values:
             __emit_cpp__("this->_storage.push_back(value);")
