@@ -1085,9 +1085,7 @@ bool check_definite_assignment(TypedModule& typed, const std::map<std::string, R
         }
         NodeList body;
         for (const TypedNode& c : tfb.body.children) {
-            if (c.ast != nullptr) {
-                body.push_back(c.ast);
-            }
+            body.push_back(c.ast);
         }
         shared.interfaces = &interfaces;
         Analyzer analyzer(shared, params, std::move(body));

@@ -2280,7 +2280,8 @@ private:
             if (const ClassInterface* ci = find_class_interface(id)) {
                 for (const ResolvedTypeParam& tp : ci->type_params) {
                     const ClassInterface* bound =
-                        tp.bound.has_value() && !mentions_type_param(tp.bound->id) ? find_class_interface(tp.bound->id) : nullptr;
+                        tp.bound.has_value() &&
+                            !mentions_type_param(tp.bound->id) ? find_class_interface(tp.bound->id) : nullptr;
                     out.args.push_back(tp.default_value.has_value()          ? tp.default_value->id
                                        : !tp.constraints.empty()             ? tp.constraints.front().id
                                        : bound != nullptr && !bound->is_protocol ? tp.bound->id
@@ -2451,7 +2452,7 @@ private:
 
     // A lambda without parameters has a type of its own, which an element of a display needs (`(lambda: 1, lambda: 2)`).
     void type_nullary_lambda(TypedNode& node) {
-        if (node.kind != TypedNodeKind::Lambda || node.type.has_value() || node.ast == nullptr || node.children.empty() ||
+        if (node.kind != TypedNodeKind::Lambda || node.type.has_value() || node.children.empty() ||
             !node.children[0].type.has_value()) {
             return;
         }
@@ -3162,14 +3163,14 @@ private:
     // this call's own immediate, statically-known use site.
     // `list(...)`/`set()`/... naming the class itself, not a function that returns one.
     static bool is_container_constructor_call(const TypedNode& node) {
-        if (node.kind != TypedNodeKind::Call || !node.type.has_value() || node.ast == nullptr) return false;
+        if (node.kind != TypedNodeKind::Call || !node.type.has_value()) return false;
         return node.annotations.constructs_class;
     }
 
     void retarget_bare_constructor_call(TypedNode& node, const ResolvedType& want) {
         if (!is_container_constructor_call(node)) return;
         // An argument-less `set()` is empty whatever type a sibling ternary branch already lent it.
-        const bool argless = node.ast != nullptr && node.ast->list("args").empty() && node.ast->list("keywords").empty();
+        const bool argless = node.ast->list("args").empty() && node.ast->list("keywords").empty();
         if (!node.type->id.args.empty() && !argless) return;
         if (want.is_type_param || want.id.name.empty()) return;
         // `x: Phantom[Cat] = Phantom()`: no argument says anything about the type parameters.
@@ -3240,7 +3241,7 @@ private:
     // `x: list[object] = list(src)` and `= sorted(src)` make a list nothing else holds, so it is built as the slot's:
     // `[*src]`, `[*sorted(src)]`.
     bool retarget_fresh_list(TypedNode& node, const ResolvedType& want) {
-        const AstNode* func = node.kind == TypedNodeKind::Call && node.ast != nullptr ? node.ast->child("func") : nullptr;
+        const AstNode* func = node.kind == TypedNodeKind::Call ? node.ast->child("func") : nullptr;
         if (func == nullptr || func->kind() != "Name" || node.annotations.callee_name_rebound || !node.type.has_value() ||
             node.type->id.module != "builtins" || node.type->id.name != "list" || want.id.module != "builtins" ||
             want.id.name != "list" || node.type->id.args.size() != 1 || want.id.args.size() != 1 || node.type->id.args == want.id.args || !retarget_arg_is_concrete(want.id.args[0])) {
@@ -3487,7 +3488,7 @@ private:
     // A repeated display (`[None] * 3`, `3 * [0]`) is a fresh container built from the display, so it takes the
     // slot's element type like the display alone would.
     void retarget_repeated_display(TypedNode& node, const ResolvedType& want) {
-        if (node.kind != TypedNodeKind::BinOp || node.children.size() != 2 || node.ast == nullptr) return;
+        if (node.kind != TypedNodeKind::BinOp || node.children.size() != 2) return;
         const AstNode* op = node.ast->child("op");
         if (op == nullptr || op->kind() != "Mult") return;
         for (size_t i = 0; i < 2; ++i) {
@@ -3689,7 +3690,7 @@ private:
         }
         const std::vector<const TypedNode*> parts = direct_branches(node);
         // An `or` returns an operand before the last only when it tested truthy, so never its None.
-        const AstNode* op = node.kind == TypedNodeKind::BoolOp && node.ast != nullptr ? node.ast->child("op") : nullptr;
+        const AstNode* op = node.kind == TypedNodeKind::BoolOp ? node.ast->child("op") : nullptr;
         const bool or_chain = op != nullptr && op->kind() == "Or";
         for (const TypedNode* part : parts) {
             if (!part->type.has_value()) return;
@@ -3738,7 +3739,6 @@ private:
 
     // Re-derives a `x or y`/`x and y` chain's type from its operands after they were retargeted.
     void refresh_boolop_type(TypedNode& node) {
-        if (node.ast == nullptr) return;
         const AstNode* op = node.ast->child("op");
         std::optional<ResolvedType> value_type =
             boolop_value_result_type(node.children, op != nullptr && op->kind() == "Or");
@@ -4718,7 +4718,8 @@ private:
         const bool is_sorted = !has_receiver && fn.name == "sorted" &&
                                node.annotations.callee.has_value() && node.annotations.callee->key == "builtins::sorted";
         const bool is_min_max = !has_receiver && (fn.name == "min" || fn.name == "max") &&
-                                node.annotations.callee.has_value() && node.annotations.callee->key == "builtins::" + fn.name;
+                                node.annotations.callee.has_value() &&
+                                    node.annotations.callee->key == "builtins::" + fn.name;
         if ((!is_list_sort && !is_sorted && !is_min_max) || !node.annotations.call_binding.has_value()) return;
         const CallBindingPlan& cbp = *node.annotations.call_binding;
         const AstNode* key_arg = nullptr;
@@ -5615,7 +5616,7 @@ private:
             return false;
         }
         if (!value_node.type.has_value() || !value_node.type->is_none_marker) return false;
-        if (value_node.ast == nullptr || is_none_literal(*value_node.ast)) return false;
+        if (is_none_literal(*value_node.ast)) return false;
         // A None-typed slot (a `-> None` function's return, a local bound only to None) keeps the value as it is.
         if (target.is_none_marker) return true;
         if (target.nullable) {
@@ -5644,7 +5645,7 @@ private:
 
     // The name of a function or of a generic class, which has no type of its own, in a slot that takes neither.
     void report_untyped_name(const TypedNode& value, const ResolvedType& target) {
-        if (value.type.has_value() || value.ast == nullptr || value.ast->kind() != "Name" || target.is_type_param ||
+        if (value.type.has_value() || value.ast->kind() != "Name" || target.is_type_param ||
             is_object_id(target.id) || (target.id.module.empty() && target.id.name == "Callable") ||
             target.id.name == "type") {
             return;
@@ -6486,7 +6487,8 @@ private:
             auto typed = mod.default_values.find(p.expr);
             // A tree in terms of the callee's type parameters means nothing at the call.
             const bool spelled_as_typed = typed != mod.default_values.end() &&
-                                          !(typed->second.value.type.has_value() && mentions_type_param(typed->second.value.type->id));
+                                          !(typed->second.value.type.has_value() &&
+                                              mentions_type_param(typed->second.value.type->id));
             if (is_none_literal(*p.expr) || spelled_as_typed) continue;
             if (default_renders_from_syntax(p)) continue;
             diagnostics_.emplace_back(
@@ -7698,7 +7700,7 @@ private:
                 placed = true;
                 continue;
             }
-            if (slot->is_none_marker || (child.ast != nullptr && is_none_literal(*child.ast))) continue;
+            if (slot->is_none_marker || (is_none_literal(*child.ast))) continue;
             check_nullable_assignment(*slot, child.type, child.ast, elt.span());
             maybe_mark_box(child, *slot);
             retarget_value_to_target(child, *slot);
@@ -9280,7 +9282,6 @@ private:
     // The key whose facts a condition operand speaks for: the operand's own key, or a walrus
     // target's name (`(x := f()) is not None` narrows `x`).
     static std::optional<std::string> condition_operand_key(const TypedNode& operand) {
-        if (operand.ast == nullptr) return std::nullopt;
         if (operand.kind == TypedNodeKind::NamedExpr) {
             const AstNode* target = operand.ast->child("target");
             if (target == nullptr || target->kind() != "Name") return std::nullopt;
@@ -9427,7 +9428,7 @@ private:
         if (!same && opkind != "IsNot" && opkind != "NotEq") return std::nullopt;
         for (size_t i = 0; i < 2; ++i) {
             const TypedNode& call = test.children[i];
-            const AstNode* func = call.kind == TypedNodeKind::Call && call.ast != nullptr ? call.ast->child("func") : nullptr;
+            const AstNode* func = call.kind == TypedNodeKind::Call ? call.ast->child("func") : nullptr;
             const AstNode* cls = test.children[1 - i].ast;
             if (func == nullptr || func->kind() != "Name" || get_id(*func) != "type" || call.children.size() != 1 ||
                 call.annotations.callee_name_rebound || cls == nullptr || (cls->kind() != "Name" && cls->kind() != "Attribute") ||
@@ -9521,7 +9522,6 @@ private:
     // else proves nothing.
     CondFacts condition_facts(const TypedNode& test) {
         CondFacts facts;
-        if (test.ast == nullptr) return facts;
         switch (test.kind) {
             case TypedNodeKind::Name:
             case TypedNodeKind::Attribute:
@@ -9575,8 +9575,8 @@ private:
                 if (!is_eq && !is_ne) return facts;
                 const TypedNode& lhs = test.children[0];
                 const TypedNode& rhs = test.children[1];
-                bool lhs_none = lhs.ast != nullptr && is_none_literal(*lhs.ast);
-                bool rhs_none = rhs.ast != nullptr && is_none_literal(*rhs.ast);
+                bool lhs_none = is_none_literal(*lhs.ast);
+                bool rhs_none = is_none_literal(*rhs.ast);
                 if (lhs_none == rhs_none) return facts;
                 const TypedNode& operand = lhs_none ? rhs : lhs;
                 std::optional<std::string> key = condition_operand_key(operand);
@@ -9960,7 +9960,7 @@ private:
     };
 
     static std::string boolop_kind(const TypedNode& t) {
-        const AstNode* op = t.ast != nullptr ? t.ast->child("op") : nullptr;
+        const AstNode* op = t.ast->child("op");
         return op != nullptr ? op->kind() : "";
     }
 
@@ -10001,7 +10001,7 @@ private:
     // A test whose value is a compile-time constant with no side effects
     // (every leaf a constant isinstance() of a plain name): the value.
     std::optional<bool> pure_constant_test(const TypedNode& t) {
-        if (t.kind == TypedNodeKind::Call && t.annotations.constant_bool.has_value() && t.ast != nullptr) {
+        if (t.kind == TypedNodeKind::Call && t.annotations.constant_bool.has_value()) {
             const AstNode* func = t.ast->child("func");
             if (func != nullptr && func->kind() == "Name" && get_id(*func) == "isinstance") {
                 return t.annotations.constant_bool;
@@ -10035,7 +10035,7 @@ private:
             return true;
         }
         if (last.annotations.static_tail_unreachable) return true;
-        return last.ast != nullptr && stmt_always_exits(*last.ast);
+        return stmt_always_exits(*last.ast);
     }
 
     void check_if(const AstNode& stmt, TypedNode& node) {
@@ -10688,7 +10688,7 @@ private:
         // A nullable value is only unpackable once narrowed non-null (`if quad is not None:
         // top, bottom = quad`), where codegen already reads it through the non-null shadow.
         bool narrowed_non_null = false;
-        if (value_display != nullptr && value_display->ast != nullptr && !narrow_env_.empty()) {
+        if (value_display != nullptr && !narrow_env_.empty()) {
             std::optional<std::string> key = narrowing_key_for_expr(*value_display->ast);
             narrowed_non_null = key.has_value() && narrow_env_.count(*key) != 0;
         }
@@ -10946,7 +10946,7 @@ private:
                     continue;
                 }
                 const TypedNode* display = slot_displays[i];
-                bool none_literal = display != nullptr && display->ast != nullptr && is_none_literal(*display->ast);
+                bool none_literal = display != nullptr && is_none_literal(*display->ast);
                 bind_target(elt, elt_node, slot_types[i], display, kind, none_literal);
             }
             return;
@@ -11748,7 +11748,7 @@ private:
             // An operand with no type of its own (the name of a generic function) has no value the chain could
             // return; only a truth test (type_truth_test) may combine it.
             for (const TypedNode& child : node.children) {
-                const bool function_value = child.ast != nullptr && (child.ast->kind() == "Lambda" ||
+                const bool function_value = (child.ast->kind() == "Lambda" ||
                                                                      referenced_function(child.ast) != nullptr);
                 if (child.type.has_value() || !function_value) continue;
                 diagnostics_.emplace_back(
@@ -12143,8 +12143,7 @@ private:
         const ResolvedType& base = *n.children[0].type;
         if (n.kind == TypedNodeKind::Attribute) {
             const ClassInterface* ci = find_class_interface(base.id);
-            if (ci != nullptr && n.ast != nullptr &&
-                find_property_in_class_or_bases(*ci, n.ast->string_field("attr").value_or("")) != nullptr) {
+            if (ci != nullptr && find_property_in_class_or_bases(*ci, n.ast->string_field("attr").value_or("")) != nullptr) {
                 return false;
             }
             return base.category != TypeCategory::Value || is_value_place(n.children[0]);
@@ -12165,8 +12164,8 @@ private:
         const std::string attr = target.string_field("attr").value_or("");
         const auto [field, owner] = find_field_with_owner(*ci, attr);
         if (field == nullptr) return;
-        const bool own_init = base.kind == TypedNodeKind::Name && !receiver_name_stack_.empty() && base.ast != nullptr &&
-                              get_id(*base.ast) == receiver_name_stack_.back() && !function_stack_.empty() &&
+        const bool own_init = base.kind == TypedNodeKind::Name && !receiver_name_stack_.empty() &&
+            get_id(*base.ast) == receiver_name_stack_.back() && !function_stack_.empty() &&
                               function_stack_.back() != nullptr && function_stack_.back()->name == "__init__";
         if (owner->dataclass.present && owner->dataclass.frozen && !own_init) {
             diagnostics_.emplace_back(Severity::Error, Stage::Check,
@@ -14540,7 +14539,7 @@ private:
     // `x == None`: the class's `__eq__` when its parameter admits None, else the answer `x is None` gives.
     void resolve_none_equality(const TypedNode& lhs, const TypedNode& rhs, const std::string& opkind, ComparePair& pair) {
         if (opkind != "Eq" && opkind != "NotEq") return;
-        auto is_none = [](const TypedNode& n) { return n.ast != nullptr && is_none_literal(*n.ast); };
+        auto is_none = [](const TypedNode& n) { return is_none_literal(*n.ast); };
         if (!is_none(lhs) && !is_none(rhs)) return;
         pair = ComparePair{};
         pair.rule = ComparePair::Rule::IsNone;
@@ -14594,7 +14593,7 @@ private:
                 node.children[i + 1].type.has_value()) {
                 for (auto [lit, other] : {std::pair<size_t, size_t>{i, i + 1}, std::pair<size_t, size_t>{i + 1, i}}) {
                     TypedNode& lit_node = node.children[lit];
-                    const AstNode* c = lit_node.ast != nullptr ? numeric_literal_constant(*lit_node.ast) : nullptr;
+                    const AstNode* c = numeric_literal_constant(*lit_node.ast);
                     if (c != nullptr && !c->get("value")->big_int_digits().empty() &&
                         literal_fits_native(*lit_node.ast, *node.children[other].type)) {
                         big_literals_.erase(c);
@@ -15849,7 +15848,8 @@ private:
         ir_plan.kwarg_args = plan.kwarg_args;
         ir_plan.kwarg_spreads = plan.kwarg_spreads;
         node.annotations.call_binding = ir_plan;
-        const bool structural = receiver_ci != nullptr && receiver_ci->is_protocol && receiver_id != nullptr && receiver_id->is_type_param;
+        const bool structural = receiver_ci != nullptr && receiver_ci->is_protocol && receiver_id != nullptr &&
+            receiver_id->is_type_param;
         note_explicit_default_fills(fn, plan, call_expr.span(), structural ? receiver_ci : nullptr);
 
         // Built once and reused by all three "find the already-typed child

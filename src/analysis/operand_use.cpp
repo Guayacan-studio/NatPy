@@ -67,7 +67,6 @@ struct OperandUse {
     }
 
     void call_operands(TypedNode& call) const {
-        if (call.ast == nullptr) return;
         const TypedAnnotations& a = call.annotations;
         // The pieces of a format read an argument as often as the template names it.
         if (a.str_format.has_value() || a.percent_format) return;
@@ -77,7 +76,7 @@ struct OperandUse {
         const bool passes = (is_name(func, "print") || is_name(func, "next")) && !a.callee_name_rebound;
         const ResolvedFunction* fn = binds ? callee(call) : nullptr;
         for (TypedNode& c : call.children) {
-            if (c.ast == nullptr || c.ast == func) continue;
+            if (c.ast == func) continue;
             if (c.ast == receiver_ast) {
                 if (!is_super_call(receiver_ast)) set(c, Use::Object);
                 continue;
@@ -109,7 +108,7 @@ struct OperandUse {
     }
 
     void compare_operands(TypedNode& compare) const {
-        if (compare.ast == nullptr || compare.children.size() != 2) return;
+        if (compare.children.size() != 2) return;
         const std::vector<AstValue>& ops = compare.ast->list("ops");
         if (ops.empty() || !ops[0].is_node()) return;
         const std::string& op = ops[0].as_node().kind();

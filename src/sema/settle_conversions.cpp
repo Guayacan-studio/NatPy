@@ -73,7 +73,7 @@ void settle_branch(TypedNode& branch, const ResolvedType& whole) {
 
 // `a, b` on the left of an assignment: its elements receive values, each converted from `unpacked_from`.
 bool is_store_target(const TypedNode& node) {
-    const natpy::frontend::AstNode* ctx = node.ast != nullptr ? node.ast->child("ctx") : nullptr;
+    const natpy::frontend::AstNode* ctx = node.ast->child("ctx");
     return ctx != nullptr && ctx->kind() == "Store";
 }
 

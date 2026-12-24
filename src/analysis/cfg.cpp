@@ -110,19 +110,13 @@ public:
     std::unordered_set<const AstNode*> run(const std::vector<natpy::ir::TypedNode>& stmts) {
         for (const natpy::ir::TypedNode& s : stmts) {
             collect_key_calls(s);
-            if (s.ast != nullptr) {
-                collect(*s.ast);
-            }
+            collect(*s.ast);
         }
         for (const natpy::ir::TypedNode& s : stmts) {
-            if (s.ast != nullptr) {
-                uses(*s.ast, 0, false);
-            }
+            uses(*s.ast, 0, false);
         }
         for (const natpy::ir::TypedNode& s : stmts) {
-            if (s.ast != nullptr) {
-                classify(*s.ast, 0);
-            }
+            classify(*s.ast, 0);
         }
         return std::move(non_escaping_);
     }
@@ -527,7 +521,7 @@ private:
         // The scan walks the source AST, not the typed tree: a nested def's body is only reachable from there.
         std::unordered_set<std::string> shared;
         for (const TypedNode& stmt : body_.body.children) {
-            if (stmt.ast != nullptr) collect_global_nonlocal_names(*stmt.ast, shared);
+            collect_global_nonlocal_names(*stmt.ast, shared);
         }
         if (!shared.empty()) {
             auto is_shared = [&](const std::string& n) { return shared.count(n) != 0; };
@@ -991,9 +985,6 @@ private:
     }
 
     uint32_t build_stmt(uint32_t cur, const TypedNode& s) {
-        if (s.ast == nullptr) {
-            return cur;
-        }
         return build_raw_stmt(cur, *s.ast);
     }
 

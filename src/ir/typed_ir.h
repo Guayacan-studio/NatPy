@@ -78,8 +78,6 @@ enum class TypedNodeKind {
     FunctionDef,  // children = [Block body]; the function's own ResolvedFunction
                   // lives in the owning module's ResolvedInterface, looked up by
                   // name -- not duplicated here
-    ClassDef,     // children = [FunctionDef ...] (methods only; fields are
-                  // already fully described by ClassInterface)
     Assign,       // children = [target expr, value expr]
     AnnAssign,    // children = [target expr, value expr?] (value omitted if
                   // the source had no initializer, e.g. `x: int` alone)
@@ -139,7 +137,7 @@ enum class TypedNodeKind {
                   // bare, unsubscripted `__emit_cpp__("text")` statement
                   // form is unrelated -- see the `EmitCpp` statement kind
                   // above.
-    Name, Constant, BinOp, BoolOp, UnaryOp, Compare, Call, Keyword, Attribute,
+    Name, Constant, BinOp, BoolOp, UnaryOp, Compare, Call, Attribute,
     // `func(*args, **kwargs)` -- the wrapper body's forwarding call
     // (function-decorators.md §6): the *only* legal call through the
     // decorator template's `Callable[P, R]` parameter. children unused;
@@ -1094,9 +1092,9 @@ struct TypedNode {
     std::optional<natpy::sema::ResolvedType> type;
     TypedAnnotations annotations;
     // Back-pointer into the (unmutated) source AST this node was derived
-    // from -- see header comment. Never null for a node actually produced
-    // by the checker (synthetic nodes, if any are ever introduced, are the
-    // one exception and must document it locally).
+    // from -- see header comment. Null only for a Block and for the two
+    // Unpack slots of a dict display's `**src`, which have no syntax of their
+    // own (checked under NATPY_VERIFY_IR, conversion-ir.md §4).
     const natpy::frontend::AstNode* ast = nullptr;
     std::vector<TypedNode> children;
 };
@@ -1106,7 +1104,6 @@ struct TypedNode {
 inline std::vector<const natpy::frontend::AstNode*> positional_args(const TypedNode& call) {
     if (call.annotations.expanded_args != nullptr) return call.annotations.expanded_args->args;
     std::vector<const natpy::frontend::AstNode*> out;
-    if (call.ast == nullptr) return out;
     for (const natpy::frontend::AstValue& a : call.ast->list("args")) {
         if (a.is_node()) out.push_back(&a.as_node());
     }

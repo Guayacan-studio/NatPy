@@ -35,7 +35,7 @@ IntRange around(IntRange a, IntRange b) { return {std::min(a.lo, b.lo), std::max
 
 // A call of the builtin `name`, not of something else the program calls so.
 bool calls_builtin(const TypedNode& n, const char* name) {
-    const AstNode* func = n.ast != nullptr ? n.ast->child("func") : nullptr;
+    const AstNode* func = n.ast->child("func");
     return func != nullptr && func->kind() == "Name" && func->string_field("id").value_or("") == name &&
            !n.annotations.callee_name_rebound && n.children.size() == 1;
 }
@@ -72,11 +72,11 @@ IntRange int_range(const TypedNode& n, const KnownInts& known) {
     const IntRange any = n.type->id.name == "bool" ? IntRange{0, 1} : IntRange{};
     switch (n.kind) {
         case TypedNodeKind::Constant: {
-            const AstValue* v = n.ast != nullptr ? n.ast->get("value") : nullptr;
+            const AstValue* v = n.ast->get("value");
             return v != nullptr && v->is_int() && !v->is_bool() ? IntRange{v->as_int(), v->as_int()} : any;
         }
         case TypedNodeKind::Name: {
-            auto it = n.ast != nullptr ? known.find(n.ast->string_field("id").value_or("")) : known.end();
+            auto it = known.find(n.ast->string_field("id").value_or(""));
             return it != known.end() ? it->second : any;
         }
         case TypedNodeKind::Call: {
@@ -88,12 +88,12 @@ IntRange int_range(const TypedNode& n, const KnownInts& known) {
         case TypedNodeKind::IfExp:
             return n.children.size() == 3 ? around(int_range(n.children[1], known), int_range(n.children[2], known)) : any;
         case TypedNodeKind::UnaryOp: {
-            const AstNode* op = n.ast != nullptr ? n.ast->child("op") : nullptr;
+            const AstNode* op = n.ast->child("op");
             if (op == nullptr || op->kind() != "USub" || n.children.size() != 1) return any;
             return int_range_of("Sub", {0, 0}, int_range(n.children[0], known)).value_or(any);
         }
         case TypedNodeKind::BinOp: {
-            const AstNode* op = n.ast != nullptr ? n.ast->child("op") : nullptr;
+            const AstNode* op = n.ast->child("op");
             if (op == nullptr || n.children.size() != 2 || n.annotations.resolved_dunder.has_value() ||
                 !is_python_int_operand(n.children[0].type) || !is_python_int_operand(n.children[1].type)) {
                 return any;

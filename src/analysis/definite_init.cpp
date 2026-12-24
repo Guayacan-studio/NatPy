@@ -127,7 +127,7 @@ std::optional<std::string> simple_setter_backing_field(const ClassInterface& ci,
             return std::nullopt;
         }
         const std::vector<TypedNode>& stmts = bit->second.body.children;
-        if (stmts.size() != 1 || stmts[0].ast == nullptr || stmts[0].ast->kind() != "Assign") {
+        if (stmts.size() != 1 || stmts[0].ast->kind() != "Assign") {
             return std::nullopt;
         }
         const std::vector<natpy::frontend::AstValue>& targets = stmts[0].ast->list("targets");
@@ -239,10 +239,8 @@ public:
         std::vector<const AstNode*> loads;
         std::vector<std::string> members;
         for (const TypedNode& st : bit->second.body.children) {
-            if (st.ast != nullptr) {
-                collect_self_field_stores(*st.ast, receiver, stores);
-                collect_loads(*st.ast, receiver, loads, members);
-            }
+            collect_self_field_stores(*st.ast, receiver, stores);
+            collect_loads(*st.ast, receiver, loads, members);
         }
         std::map<std::string, MemberRead> result;
         for (const AstNode* load : loads) {
@@ -449,9 +447,7 @@ bool check_definite_field_init(const TypedModule& typed,
                 continue;
             }
             for (const TypedNode& st : sit->second.body.children) {
-                if (st.ast != nullptr) {
-                    collect_self_field_stores(*st.ast, sit->second.receiver_name, opaque_setter_fields);
-                }
+                collect_self_field_stores(*st.ast, sit->second.receiver_name, opaque_setter_fields);
             }
         }
         for (const std::string& f : opaque_setter_fields) {

@@ -882,7 +882,8 @@ std::string render_default_value_expr(const ResolvedParam& p, const std::string&
         }
         // The storage and not the passing decides: a type argument may have made a value of a `T | None`.
         const bool optional = p.passing == ParamPassing::OptionalValue ||
-                              (p.type.nullable && cpp_storage_type(p.type, current_module, ctx).starts_with("std::optional<"));
+                              (p.type.nullable &&
+                                  cpp_storage_type(p.type, current_module, ctx).starts_with("std::optional<"));
         return optional ? "std::nullopt" : "nullptr";
     }
     // Every default that is not a bare literal is emitted from the typed IR the checker built for it against the

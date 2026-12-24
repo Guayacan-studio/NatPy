@@ -125,6 +125,9 @@ guess about, or that the C++ compiler would reject. Types that only an
 instantiation or C++ settles (type parameters, `cython.*` types, generators)
 are not judged.
 
+The same pass requires every node but a `Block` and a dict display's `**src` slots to point at its syntax, which the
+analyses and codegen read without a test.
+
 The check is off by default, because it judges natpy and not the program. The
 test harness and the stdlib build turn it on, so a new flow that bypasses §3
 fails the battery even where the emitted C++ happens to compile.

@@ -55,7 +55,7 @@ bool instantiated_on_use(const ClassInterface& ci, const ResolvedFunction& m, co
 }
 
 bool calls_member(const TypedNode& node, const std::string& name) {
-    const AstNode* func = node.kind == TypedNodeKind::Call && node.ast != nullptr ? node.ast->child("func") : nullptr;
+    const AstNode* func = node.kind == TypedNodeKind::Call ? node.ast->child("func") : nullptr;
     if (func != nullptr && func->kind() == "Attribute" && func->string_field("attr").value_or("") == name) return true;
     return std::any_of(node.children.begin(), node.children.end(), [&](const TypedNode& c) { return calls_member(c, name); });
 }
@@ -97,7 +97,7 @@ struct Growth {
 
     // The template a call instantiates on its own, besides the class of its receiver or result.
     void add_call(const std::string& from, const TypedNode& call, const ResolvedFunction* method) {
-        const AstNode* func = call.ast != nullptr ? call.ast->child("func") : nullptr;
+        const AstNode* func = call.ast->child("func");
         if (func != nullptr && func->kind() == "Subscript") func = func->child("value");
         if (func == nullptr) return;
         std::vector<TypeId> own_args;

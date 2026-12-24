@@ -124,7 +124,8 @@ void lambda_param_names(const AstNode* args, std::set<std::string>& out) {
 
 // Every name bound anywhere inside a nested scope's own subtree, which makes it local to that scope rather than a read of the enclosing one.
 void stored_names_deep(const AstNode& n, std::set<std::string>& out) {
-    natpy::frontend::visit_name_bindings(n, /*nested=*/true, [&](natpy::frontend::NameBinding kind, const std::string& name) {
+    natpy::frontend::visit_name_bindings(n, /*nested=*/true,
+        [&](natpy::frontend::NameBinding kind, const std::string& name) {
         using natpy::frontend::NameBinding;
         if (kind == NameBinding::Store || kind == NameBinding::ComprehensionTarget || kind == NameBinding::Handler ||
             kind == NameBinding::Definition) {
@@ -235,7 +236,7 @@ private:
     }
 
     void collect_bindings(const TypedNode& stmt) {
-        if (stmt.ast != nullptr) collect_stmt_bindings(*stmt.ast);
+        collect_stmt_bindings(*stmt.ast);
     }
 
     void collect_stmt_list(const std::vector<AstValue>& stmts) {
@@ -843,7 +844,7 @@ private:
     // Records every `name: T` AnnAssign (with or without a value) directly in this function's own statements.
     void collect_annotations(const TypedNode& n) {
         if (n.kind == TypedNodeKind::FunctionDef && &n != &body_) return;
-        if (n.kind == TypedNodeKind::AnnAssign && n.ast != nullptr) {
+        if (n.kind == TypedNodeKind::AnnAssign) {
             const AstNode* t = n.ast->child("target");
             if (t != nullptr && t->kind() == "Name") {
                 std::string id = name_id(*t);

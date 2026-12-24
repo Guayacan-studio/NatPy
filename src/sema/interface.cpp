@@ -3063,7 +3063,8 @@ void check_unknown_decorator_applications(const ModuleOutline& outline, const st
 
 namespace {
 bool same_enum_value(const ResolvedEnumMember& a, const ResolvedEnumMember& b) {
-    return (a.int_value.has_value() && a.int_value == b.int_value) || (a.str_value.has_value() && a.str_value == b.str_value);
+    return (a.int_value.has_value() && a.int_value == b.int_value) || (a.str_value.has_value() &&
+        a.str_value == b.str_value);
 }
 }  // namespace
 
@@ -3213,7 +3214,8 @@ void assign_default_cells(ResolvedInterface& result, const std::map<std::string,
             if (generic || (!tps.empty() && ast_mentions_name(*p.default_expr, tps))) {
                 // Such a default is hoisted behind a `nullptr` sentinel, which a `None` argument would also hit, and
                 // which a fixed tuple or a Callable, held by value, has not.
-                const bool by_value = p.type.id.module.empty() && (p.type.id.name == "tuple" || p.type.id.name == "Callable");
+                const bool by_value = p.type.id.module.empty() && (p.type.id.name == "tuple" ||
+                    p.type.id.name == "Callable");
                 if (evaluated_once && p.should_hoist_default && (p.type.nullable || by_value)) {
                     diagnostics.emplace_back(
                         Severity::Error, Stage::Resolve,
