@@ -4016,14 +4016,6 @@ private:
         mark_display_elements_into(node.children.begin() + n, node.children.end(), *value);
     }
 
-    // The class `mod.Class` names, through this module's `import mod`.
-    std::optional<TypeId> class_type_id_of(const AstNode& attribute) {
-        DiagnosticSink scratch;
-        const std::optional<ResolvedType> type = resolver_.resolve(&attribute, scratch);
-        if (!type.has_value() || find_class_interface(type->id) == nullptr) return std::nullopt;
-        return type->id;
-    }
-
     std::optional<TypeId> class_type_id_by_name(const std::string& name) {
         if (resolver_.find_own_class(name) != nullptr) {
             return TypeId{outline_.dotted_name, name, {}};
@@ -4252,16 +4244,8 @@ private:
         return t;
     }
     std::optional<ResolvedType> except_tuple_member_type(const AstNode& elt) {
-        if (elt.kind() == "Name") {
-            std::optional<TypeId> tid = exception_type_id_by_name(get_id(elt));
-            return tid.has_value() ? type_from_id(*tid) : std::nullopt;
-        }
-        if (elt.kind() == "Attribute") {
-            std::optional<ResolvedType> t = resolver_.resolve(&elt, diagnostics_);
-            if (t.has_value() && find_class_interface(t->id) == nullptr) return std::nullopt;
-            return t;
-        }
-        return std::nullopt;
+        const std::optional<TypeId> tid = elt.kind() == "Name" ? exception_type_id_by_name(get_id(elt)) : std::nullopt;
+        return tid.has_value() ? type_from_id(*tid) : std::nullopt;
     }
 
     // `except (A, B) as e:` (exceptions.md §2): every member must name an exception class; `e` has
@@ -4788,7 +4772,7 @@ private:
             }
             return;
         }
-        if (target.kind() != "Name" && target.kind() != "Attribute") return;
+        if (target.kind() != "Name") return;
         const std::optional<TypeId> id = isinstance_class_target(target);
         const ClassInterface* proto = id.has_value() ? find_class_interface(*id) : nullptr;
         if (proto == nullptr || !proto->is_protocol) return;
@@ -6112,11 +6096,11 @@ private:
             for (const AstValue& v : target.list("elts")) check_isinstance_class(v.as_node());
             return;
         }
-        if (target.kind() != "Name" && target.kind() != "Attribute") return;
+        if (target.kind() != "Name") return;
         const std::optional<TypeId> id = isinstance_class_target(target);
         const ClassInterface* ci = id.has_value() ? find_class_interface(*id) : nullptr;
         if (ci == nullptr) return;
-        const std::string name = target.kind() == "Name" ? get_id(target) : target.string_field("attr").value_or("");
+        const std::string name = get_id(target);
         if (is_erased_enum_kind(ci->enum_kind)) {
             diagnostics_.emplace_back(
                 Severity::Error, Stage::Check,
@@ -6213,11 +6197,8 @@ private:
                 if (!tid.has_value()) return std::nullopt;
                 return isinstance_statically_licensed(t, *tid) ? std::optional<bool>(true) : std::nullopt;
             }
-            if (target.kind() == "Name") {
-                name = get_id(target);
-            } else if (target.kind() != "Attribute") {
-                return std::nullopt;
-            }
+            if (target.kind() != "Name") return std::nullopt;
+            name = get_id(target);
             if (name == "object") return true;
             if (name == "int" || name == "float" || name == "bool") {
                 if (!is_prim) return false;
@@ -6264,7 +6245,7 @@ private:
                 }
                 return std::nullopt;
             }
-            std::optional<TypeId> tid = target.kind() == "Name" ? class_type_id_by_name(name) : class_type_id_of(target);
+            std::optional<TypeId> tid = class_type_id_by_name(name);
             if (!tid.has_value()) return std::nullopt;
             const ClassInterface* tci = find_class_interface(*tid);
             if (tci == nullptr || !tci->type_params.empty()) return std::nullopt;
@@ -7354,13 +7335,13 @@ private:
                 // common class; an unresolvable class leaves `e` a known local of unresolved type.
                 std::optional<std::string> bound_name = handler.string_field("name");
                 std::optional<ResolvedType> handler_bound_type;
-                std::optional<ResolvedType> tuple_exc_type;
+                std::optional<ResolvedType> caught;
                 if (const AstNode* etype = handler.child("type"); etype != nullptr && etype->kind() == "Tuple") {
-                    tuple_exc_type = check_except_tuple(*etype);
+                    caught = check_except_tuple(*etype);
                 } else if (etype != nullptr) {
                     // `except E:` -- E must name an exception class (exceptions.md §2), like a tuple member.
-                    std::optional<ResolvedType> t = except_tuple_member_type(*etype);
-                    if (!t.has_value() || t->category == TypeCategory::Value || !inherits_exception(*t)) {
+                    caught = except_tuple_member_type(*etype);
+                    if (!caught.has_value() || caught->category == TypeCategory::Value || !inherits_exception(*caught)) {
                         std::optional<std::string> why =
                             etype->kind() == "Name" ? unsupported_builtin_reason(get_id(*etype)) : std::nullopt;
                         diagnostics_.emplace_back(
@@ -7372,25 +7353,7 @@ private:
                     }
                 }
                 if (bound_name.has_value() && !bound_name->empty()) {
-                    std::optional<ResolvedType> exc_type;
-                    if (const AstNode* etype = handler.child("type"); etype != nullptr) {
-                        if (etype->kind() == "Name") {
-                            if (std::optional<TypeId> tid = exception_type_id_by_name(get_id(*etype))) {
-                                exc_type = type_from_id(*tid);
-                            }
-                        } else if (etype->kind() == "Attribute") {
-                            // A qualified type (`except json.JSONDecodeError
-                            // as err:`) -- go through the general
-                            // annotation resolver (same path
-                            // `x: json.JSONDecodeError` would use) so the
-                            // module qualifier is actually honored, not just
-                            // the bare attr name.
-                            exc_type = resolver_.resolve(etype, diagnostics_);
-                        } else if (etype->kind() == "Tuple") {
-                            exc_type = tuple_exc_type;
-                        }
-                    }
-                    exc_type = caught_type(exc_type);
+                    const std::optional<ResolvedType> exc_type = caught_type(caught);
                     declare_local(*bound_name, exc_type);
                     handler_bound_type = exc_type;
                 }
@@ -9687,7 +9650,6 @@ private:
             if (!resolved.has_value()) return std::nullopt;
             return resolved->id;
         }
-        if (cls_node.kind() == "Attribute") return class_type_id_of(cls_node);
         if (cls_node.kind() != "Name") return std::nullopt;
         const std::string cls_name = get_id(cls_node);
         // int/float/bool have no ClassInterface of their own (unless a user class shadows the
@@ -19034,12 +18996,11 @@ private:
                 return make_primitive("bool");
             }
             if (!builtin_shadowed && fname == "issubclass" && pos_ast.size() == 2 && kw_args.empty()) {
-                // issubclass(A, B) on two bare class names folds to a constant (class_derives_from). Otherwise each
+                // issubclass(A, B) on two class names folds to a constant (class_derives_from). Otherwise each
                 // argument is a `type`/`type[C]` value (a class name included) and the test runs on the classes'
                 // NTI ids (runtime-type-info.md §5a): children = [a, b].
-                bool names = pos_ast[0]->kind() == "Name" && pos_ast[1]->kind() == "Name";
-                std::optional<TypeId> a_tid = names ? class_type_id_by_name(get_id(*pos_ast[0])) : std::nullopt;
-                std::optional<TypeId> b_tid = names ? class_type_id_by_name(get_id(*pos_ast[1])) : std::nullopt;
+                const std::optional<TypeId> a_tid = class_type_id_by_name(get_id(*pos_ast[0]));
+                const std::optional<TypeId> b_tid = class_type_id_by_name(get_id(*pos_ast[1]));
                 if (a_tid.has_value() && b_tid.has_value()) {
                     node.annotations.constant_bool = class_derives_from(*a_tid, *b_tid);
                     return make_primitive("bool");
@@ -20819,28 +20780,6 @@ private:
                             node.annotations.callee = natpy::ir::CalleeRef{natpy::ir::CalleeRef::Kind::Function,
                                                                            imp.module + "::" + attr, true};
                             return type_of_bound_call(fit2->second, expr, node, pos_ast, kw_args, false);
-                        }
-                        // Module-qualified CONSTRUCTOR call (`import mod;
-                        // mod.Class(...)`, the qualified sibling of the bare
-                        // `from mod import Class; Class(...)` shape already
-                        // handled by classify_class_by_name/
-                        // type_of_constructor_call above): `attr` names a
-                        // class in the imported module's interface rather
-                        // than a free function. Without this, such a call's
-                        // node.type was silently left `nullopt` (this
-                        // function's best-effort contract swallows the
-                        // failure without a diagnostic) -- harmless for a
-                        // plain assignment, since codegen's raw-source-shape
-                        // fallback still emits correct C++ regardless of
-                        // static type info, but fatal for any checker-side
-                        // consumer that actually needs the real type, e.g.
-                        // the `with`-statement's __enter__/__exit__
-                        // validation (dunder-methods.md §9), which failed
-                        // with a false "must declare both '__enter__' and
-                        // '__exit__'" for exactly this call shape.
-                        if (imp_it2->second.classes.find(attr) != imp_it2->second.classes.end()) {
-                            TypeId tid{imp.module, attr, {}};
-                            return type_of_constructor_call_for_tid(tid, attr, expr, node, pos_ast, kw_args);
                         }
                         if (reject_missing_module_member(imp.module, imp_it2->second, attr, func->span())) {
                             return std::nullopt;

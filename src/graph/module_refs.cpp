@@ -236,13 +236,10 @@ private:
         const bool is_store = attribute.child("ctx") != nullptr && attribute.child("ctx")->kind() != "Load";
         const bool call_callee = parent_kind == "Call" && field == "func";
         const bool wants_name =
-            !is_store &&
-            ((ref->kind == ModuleSymbolRef::Kind::Class && parent_kind == "Attribute" && field == "value") ||
-             (ref->kind == ModuleSymbolRef::Kind::Function && !call_callee && field != "decorator_list"));
+            !is_store && (ref->kind == ModuleSymbolRef::Kind::Class ||
+                          (ref->kind == ModuleSymbolRef::Kind::Function && !call_callee && field != "decorator_list"));
         if (wants_name) {
-            std::string local = "_q_" + ref->module;
-            std::replace(local.begin(), local.end(), '.', '_');
-            local += "__" + ref->name;
+            const std::string local = natpy::frontend::module_reference_name(ref->module, ref->name);
             add_symbol_import(ref->module, ref->name, local, attribute.span());
             attribute = make_name(local, attribute);
             return;

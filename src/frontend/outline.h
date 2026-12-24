@@ -66,6 +66,10 @@ struct ImportedSymbol {
 // `from a.b.c import S [as T], ...` produces one ImportDecl for the target
 // module `a.b.c` carrying one ImportedSymbol per imported name. These
 // doubles as S3's import-graph edges (pipeline.md S2's own framing).
+// The local name that stands for `X` of `mod.X` in the rewritten AST (graph/module_refs.h). No source name has a dot.
+inline std::string module_reference_name(const std::string& module, const std::string& name) { return module + "." + name; }
+inline bool is_module_reference_name(const std::string& local) { return local.find('.') != std::string::npos; }
+
 struct ImportDecl {
     ImportKind kind = ImportKind::Import;
     std::string module;                        // dotted target module name ("a.b.c")

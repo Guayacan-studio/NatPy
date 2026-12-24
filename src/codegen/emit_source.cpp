@@ -437,6 +437,7 @@ public:
             if (module_interface == nullptr) continue;
             for (const auto& sym : imp.symbols) {
                 std::string local = sym.alias.value_or(sym.name);
+                if (natpy::frontend::is_module_reference_name(local)) continue;  // written `mod.X`: spelled `mod::X`
                 // A module-level variable, function or class of the same name rebinds it (the implicit
                 // `from builtins import list` included): the imported symbol is reached fully qualified, so the
                 // bare spelling stays the module's own declaration.
@@ -1729,13 +1730,14 @@ private:
         // A narrowed `self` (e.g. inside `isinstance(self, Derived):`) is not handled here: it
         // reads as `natpy_unchecked_cast<Derived>(this)` at the point of use, via TypedAnnotations::narrowing.
         if (!receiver_name_.empty() && name == receiver_name_) return "this";
-        // Header-spliced text has no `using` alias block, so an imported module variable is spelled qualified.
-        if (ctx_.import_aliases == nullptr) {
+        // Header-spliced text has no `using` alias block, and `mod.f` never has an alias: spelled qualified.
+        if (ctx_.import_aliases == nullptr || natpy::frontend::is_module_reference_name(name)) {
             auto sym = own_.symbol_table.find(name);
             if (sym != own_.symbol_table.end() && !sym->second.module.empty() &&
                 sym->second.module != own_.dotted_name) {
                 const ResolvedInterface* origin = find_module_interface(sym->second.module);
-                if (origin != nullptr && origin->variables.count(sym->second.name) != 0) {
+                if (origin != nullptr && (origin->variables.count(sym->second.name) != 0 ||
+                                          origin->functions.count(sym->second.name) != 0)) {
                     return module_namespace(sym->second.module) + "::" + cpp_safe_identifier(sym->second.name);
                 }
             }
@@ -6504,18 +6506,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
 
     // The C++ type an `except` type expression (a whole clause, or one member of a tuple) names.
     std::string except_name_cpp_type(const AstNode& etype) {
-        std::string ename;
-        if (etype.kind() == "Name") {
-            ename = etype.string_field("id").value_or("");
-        } else if (etype.kind() == "Attribute") {
-            ename = etype.string_field("attr").value_or("");
-        }
-        // A user-defined exception class isn't in cpp_exception_type's builtin table: resolve it as an
-        // ordinary class first (module qualifiers aren't tracked; class names are unique enough here).
-        TypeId cid = class_id_for_name(ename);
-        if (cid.name.empty() && etype.kind() == "Attribute") {
-            cid = class_id_for_qualified_attr(etype);
-        }
+        // A user-defined exception class is not in cpp_exception_type's builtin table: an ordinary class comes first.
+        const std::string ename = etype.string_field("id").value_or("");
+        const TypeId cid = class_id_for_name(ename);
         const ClassInterface* ci = cid.name.empty() ? nullptr : find_class_interface(cid, ctx_);
         if (ci != nullptr && !ci->type_params.empty()) return exception_family_cpp_type(ci->id);
         std::string cpp = !cid.name.empty() ? render_class_name(cid) : cpp_exception_type(ename);
@@ -10597,34 +10590,6 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return isa(bare_reference_inner_type(cls, own_.dotted_name, &ctx_));
     }
 
-    // `class_id_for_name` only sees bare-name imports (`from json import
-    // JSONDecodeError`) and same-module/builtins classes -- a *qualified*
-    // reference (`io.RawIOBase`, an `Attribute` node whose base is a plain
-    // `import io` alias) needs its module resolved from `outline_.imports`
-    // instead, the same way a `<module>.variable` attribute read already
-    // does (emit_attribute's own lookup). Shared by `isinstance(x, mod.
-    // Cls)`'s class-argument resolution and `except mod.Exc as e:`'s
-    // handler-type resolution. Without it, `isinstance(x, io.RawIOBase)`
-    // would render a bare, unqualified `natpy_isa<RawIOBase>` -- a
-    // compile error, since `class_id_for_name("RawIOBase")` never finds a
-    // plain `import io`-only name.
-    TypeId class_id_for_qualified_attr(const AstNode& attr_node) {
-        std::string ename = attr_node.string_field("attr").value_or("");
-        const AstNode* base = attr_node.child("value");
-        if (ename.empty() || base == nullptr || base->kind() != "Name") return TypeId{"", "", {}};
-        std::string base_name = base->string_field("id").value_or("");
-        for (const natpy::frontend::ImportDecl& imp : outline_.imports) {
-            if (imp.kind != natpy::frontend::ImportKind::Import) continue;
-            if (imp.module_alias.value_or(imp.module) != base_name) continue;
-            const ResolvedInterface* module_interface = find_module_interface(imp.module);
-            if (module_interface != nullptr && module_interface->classes.count(ename) != 0) {
-                return TypeId{imp.module, ename, {}};
-            }
-            break;
-        }
-        return TypeId{"", "", {}};
-    }
-
     // The constructor-argument-order parameter list a call to `ci`'s
     // constructor binds against (mirrors checker.cpp's type_of_constructor_call,
     // whose own `find_method_in_class_or_bases` already walks the chain for
@@ -14128,45 +14093,7 @@ private:
                 // Cython native function calls through the module: cython.cast(...), cython.likely(...), etc.
                 if (node.annotations.cython_native_call.has_value()) return emit_cython_native_call(node);
 
-                // `<module>.Class(...)` -- a plain `import module` (not
-                // `from module import Class`), so `base_name` is a *module*
-                // binding, not a class alias in own_.symbol_table.
-                // checker.cpp's type_of_call resolves this shape via
-                // `type_of_constructor_call_for_tid`, which gives the call a
-                // real CallBindingPlan through the ordinary
-                // `type_and_bind_args` path -- exactly like a bare, same-
-                // module `Box(5)` constructor call -- so this renders
-                // through the same shared `emit_constructor_call` helper.
-                // `type_and_bind_args` does not push a base-Name placeholder
-                // at `node.children[0]`, so all children are real arguments.
-                for (const natpy::frontend::ImportDecl& imp : outline_.imports) {
-                    if (imp.kind != natpy::frontend::ImportKind::Import) continue;
-                    std::string local = imp.module_alias.value_or(imp.module);
-                    if (local != base_name) continue;
-                    TypeId mod_cid{imp.module, attr, {}};
-                    const ClassInterface* ci = find_class_interface(mod_cid, ctx_);
-                    if (ci == nullptr) break;
-                    // `module.SomeIntEnum(expr)`/`module.SomeStrEnum(expr)`: same
-                    // runtime-construction case as the bare-name branch above (see
-                    // its comment), just reached via a qualified `<module>.Class(...)`
-                    // call instead.
-                    if (natpy::sema::is_erased_enum_kind(ci->enum_kind) && node.children.size() == 1) {
-                        return render_erased_enum_helper(*ci, "check") + "(" + emit_expr(node.children[0]) + ")";
-                    }
-                    return emit_constructor_call(*ci, node, by_ast, mod_cid);
-                }
-
-                // `<module>.function(...)` -- the free-function-call sibling
-                // of the `<module>.Class(...)` loop just above: a plain
-                // `import module` free function call, e.g. `math.sin(x)`.
-                // checker.cpp's matching branch (its own `<module>.
-                // function(...)` comment, next to the `own_.symbol_table`/
-                // `imports_` bare-name lookup) routes this shape through
-                // `type_of_bound_call`, so a real CallBindingPlan is
-                // available here -- render through `render_bound_args` (not
-                // a raw positional loop) so default/keyword/vararg
-                // parameters (e.g. `struct.pack(fmt, *values)`) get the same
-                // treatment an ordinary same-module call already gets.
+                // `<module>.function(...)`, e.g. `math.sin(x)`.
                 for (const natpy::frontend::ImportDecl& imp2 : outline_.imports) {
                     if (imp2.kind != natpy::frontend::ImportKind::Import) continue;
                     std::string local2 = imp2.module_alias.value_or(imp2.module);

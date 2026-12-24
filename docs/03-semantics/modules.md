@@ -302,14 +302,13 @@ in an earlier wave, so the interfaces it consults are already available):
 
 - a re-exported `m.X` is retargeted at the declaring module (`os.PathLike` becomes
   `builtins._PathLike`, imported under the alias `@builtins`, which no identifier can collide with);
-- a class used as the base of another attribute (`m.Cls.make`, `m.Color.RED`,
-  `datetime.date.fromordinal`) and a function used as a value (`f = m.helper`, `apply(os.getcwd)`)
-  become a bare name bound by a synthesized
-  implicit `from m import X as _q_m__X`, which never joins the module's own surface (§1a).
+- a class, wherever it is named, and a function used as a value (`f = m.helper`, `apply(os.getcwd)`)
+  become a bare name, spelled `m.X`, which no identifier can collide with. A synthesized implicit
+  `from m import X` binds it and never joins the module's own surface (§1a), so a class of this module
+  that is also called `X` stays another one. The generated C++ writes it `m::X`.
 
 The compiler intrinsics (`copy.deepcopy`, `dataclasses.asdict`, `array.array`, ...) and decorators keep
-their qualified spelling, and so do a class used as a base or an `except`/`isinstance` operand, since
-those already resolve. A local variable or parameter named like an imported module is the local, as in Python.
+their qualified spelling, and so do a called function and a variable, since those already resolve. A local variable or parameter named like an imported module is the local, as in Python.
 
 ## 3. Value-type inheritance (data-only appending)
 

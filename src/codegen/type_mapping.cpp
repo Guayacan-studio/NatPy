@@ -1923,6 +1923,7 @@ std::optional<std::string> imported_class_alias(const std::string& module, const
         for (const auto& sym : imp.symbols) {
             if (sym.name == name) {
                 std::string local = sym.alias.value_or(sym.name);
+                if (natpy::frontend::is_module_reference_name(local)) continue;
                 // A module-level variable or function of that name rebinds it: spell the class qualified.
                 if (ctx->own_interface != nullptr && (ctx->own_interface->variables.count(local) != 0 ||
                                                       ctx->own_interface->functions.count(local) != 0)) {
