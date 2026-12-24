@@ -516,8 +516,8 @@ void collect_referenced_names(const AstNode& node, std::set<std::string>& out) {
         for (size_t i = 0; i < generators.size(); ++i) {
             if (!generators[i].is_node()) continue;
             const AstNode& g = generators[i].as_node();
-            for (const AstValue& test : g.list("ifs")) {
-                if (test.is_node()) collect_referenced_names(test.as_node(), read);
+            for (const AstNode& test : g.nodes("ifs")) {
+                collect_referenced_names(test, read);
             }
             const AstNode* source = g.child("iter");
             if (source != nullptr) collect_referenced_names(*source, i == 0 ? out : read);
@@ -527,16 +527,7 @@ void collect_referenced_names(const AstNode& node, std::set<std::string>& out) {
         }
         return;
     }
-    for (const auto& field : node.fields()) {
-        const AstValue& value = field.second;
-        if (value.is_node()) {
-            collect_referenced_names(value.as_node(), out);
-        } else if (value.is_list()) {
-            for (const AstValue& v : value.as_list()) {
-                if (v.is_node()) collect_referenced_names(v.as_node(), out);
-            }
-        }
-    }
+    for_each_child(node, [&](const AstNode& c) { collect_referenced_names(c, out); });
 }
 
 // Every name `node`'s subtree binds, nested functions/lambdas/comprehensions included (an
@@ -555,22 +546,12 @@ bool scope_reads_name(const AstNode& node, const std::string& name) {
         const AstNode* ctx = node.child("ctx");
         return ctx == nullptr || ctx->kind() != "Store";
     }
-    for (const auto& field : node.fields()) {
-        const AstValue& value = field.second;
-        if (value.is_node()) {
-            if (scope_reads_name(value.as_node(), name)) return true;
-        } else if (value.is_list()) {
-            for (const AstValue& v : value.as_list()) {
-                if (v.is_node() && scope_reads_name(v.as_node(), name)) return true;
-            }
-        }
-    }
-    return false;
+    return any_child(node, [&](const AstNode& c) { return scope_reads_name(c, name); });
 }
 
 bool function_reads_name(const AstNode& func_def, const std::string& name) {
-    for (const AstValue& stmt : func_def.list("body")) {
-        if (stmt.is_node() && scope_reads_name(stmt.as_node(), name)) return true;
+    for (const AstNode& stmt : func_def.nodes("body")) {
+        if (scope_reads_name(stmt, name)) return true;
     }
     return false;
 }
@@ -596,8 +577,8 @@ void collect_declared_names(const std::vector<AstValue>& body, NameBinding kind,
 void collect_direct_rebind_targets(const AstNode& stmt, std::set<std::string>& out) {
     const std::string& k = stmt.kind();
     if (k == "Assign") {
-        for (const AstValue& tv : stmt.list("targets")) {
-            if (tv.is_node() && tv.as_node().kind() == "Name") out.insert(get_id(tv.as_node()));
+        for (const AstNode& tv : stmt.nodes("targets")) {
+            if (tv.kind() == "Name") out.insert(get_id(tv));
         }
     } else if (k == "AugAssign" || k == "AnnAssign") {
         if (const AstNode* t = stmt.child("target"); t != nullptr && t->kind() == "Name") out.insert(get_id(*t));
@@ -612,8 +593,8 @@ void collect_direct_rebind_targets(const AstNode& stmt, std::set<std::string>& o
             // A destructuring target (`for k, v in ...:`, control-flow.md
             // §1b) rebinds every one of its element names, so each counts
             // as a direct rebind exactly like the bare-Name case.
-            for (const AstValue& ev : t->list("elts")) {
-                if (ev.is_node() && ev.as_node().kind() == "Name") out.insert(get_id(ev.as_node()));
+            for (const AstNode& ev : t->nodes("elts")) {
+                if (ev.kind() == "Name") out.insert(get_id(ev));
             }
         }
     }
@@ -627,9 +608,8 @@ void collect_direct_rebind_targets(const AstNode& stmt, std::set<std::string>& o
 std::vector<std::string> raw_param_names(const AstNode& args) {
     std::vector<std::string> out;
     auto add_list = [&](const char* field_name) {
-        for (const AstValue& v : args.list(field_name)) {
-            if (!v.is_node()) continue;
-            out.push_back(v.as_node().string_field("arg").value_or(""));
+        for (const AstNode& v : args.nodes(field_name)) {
+            out.push_back(v.string_field("arg").value_or(""));
         }
     };
     add_list("posonlyargs");
@@ -669,9 +649,7 @@ public:
         mod.top_level = walk_block_stmts(outline_.ast.list("body"), /*is_module_top=*/true);
         pop_scope();
 
-        for (const AstValue& v : outline_.ast.list("body")) {
-            if (!v.is_node()) continue;
-            const AstNode& stmt = v.as_node();
+        for (const AstNode& stmt : outline_.ast.nodes("body")) {
             if (stmt.kind() == "FunctionDef") {
                 // A user-defined decorator template is not walked as an
                 // ordinary function: its own signature (`Callable[P, R]`) is
@@ -832,13 +810,7 @@ private:
                 for (const AstValue& e : node.list(side)) check(e);
             }
         }
-        for (const auto& [_, field] : node.fields()) {
-            if (field.is_node()) report_mixed_lambda_display(lambda, field.as_node(), params);
-            if (!field.is_list()) continue;
-            for (const AstValue& v : field.as_list()) {
-                if (v.is_node()) report_mixed_lambda_display(lambda, v.as_node(), params);
-            }
-        }
+        for_each_child(node, [&](const AstNode& c) { report_mixed_lambda_display(lambda, c, params); });
     }
     std::optional<ResolvedType> untyped_lambda_result(const AstNode& lambda, const std::vector<TypedNode>& args) {
         std::vector<std::optional<ResolvedType>> params;
@@ -996,13 +968,7 @@ private:
             const std::string& k = child.kind();
             collect_captured_names(child, out, captured || partial || k == "Lambda" || k == "FunctionDef");
         };
-        for (const auto& [_, field] : node.fields()) {
-            if (field.is_node()) visit(field.as_node());
-            if (!field.is_list()) continue;
-            for (const AstValue& v : field.as_list()) {
-                if (v.is_node()) visit(v.as_node());
-            }
-        }
+        for_each_child(node, [&](const AstNode& c) { visit(c); });
     }
     // The function's names assigned more than once or given another name.
     std::set<std::string> function_rebound_names_;
@@ -1034,13 +1000,13 @@ private:
                 const AstNode* value = node.child("value");
                 if (value != nullptr && value->kind() == "Name") function_rebound_names_.insert(get_id(*value));
                 std::vector<const AstNode*> targets;
-                for (const AstValue& target : node.list("targets")) {
-                    if (target.is_node()) targets.push_back(&target.as_node());
+                for (const AstNode& target : node.nodes("targets")) {
+                    targets.push_back(&target);
                 }
                 for (size_t t = 0; t < targets.size(); ++t) {
                     if (targets[t]->kind() == "Tuple" || targets[t]->kind() == "List") {
-                        for (const AstValue& part : targets[t]->list("elts")) {
-                            if (part.is_node()) targets.push_back(&part.as_node());
+                        for (const AstNode& part : targets[t]->nodes("elts")) {
+                            targets.push_back(&part);
                         }
                     }
                     if (targets[t]->kind() != "Name") continue;
@@ -1048,13 +1014,7 @@ private:
                     if (!bound.insert(name).second) function_rebound_names_.insert(name);
                 }
             }
-            for (const auto& [_, field] : node.fields()) {
-                if (field.is_node()) self(self, field.as_node(), times);
-                if (!field.is_list()) continue;
-                for (const AstValue& v : field.as_list()) {
-                    if (v.is_node()) self(self, v.as_node(), times);
-                }
-            }
+            for_each_child(node, [&](const AstNode& c) { self(self, c, times); });
         };
         visit(visit, func_def, 1);
         for (const auto& [name, _] : given) {
@@ -4115,9 +4075,7 @@ private:
                                       tuple.span());
             return std::nullopt;
         }
-        for (const AstValue& ev : tuple.list("elts")) {
-            if (!ev.is_node()) continue;
-            const AstNode& elt = ev.as_node();
+        for (const AstNode& elt : tuple.nodes("elts")) {
             std::optional<ResolvedType> t = except_tuple_member_type(elt);
             if (!t.has_value() || t->category == TypeCategory::Value || !inherits_exception(*t)) {
                 diagnostics_.emplace_back(Severity::Error, Stage::Check,
@@ -4622,8 +4580,8 @@ private:
     // that derive from it; check_protocol_tests looks for a class of the program that only has its members.
     void note_protocol_isinstance(const std::optional<ResolvedType>& operand, const AstNode& target) {
         if (target.kind() == "Tuple") {
-            for (const AstValue& e : target.list("elts")) {
-                if (e.is_node()) note_protocol_isinstance(operand, e.as_node());
+            for (const AstNode& e : target.nodes("elts")) {
+                note_protocol_isinstance(operand, e);
             }
             return;
         }
@@ -4758,9 +4716,9 @@ private:
                                   (receiver_id->module.empty() || receiver_id->module == "builtins") && receiver_id->name == "list" &&
                                   receiver_id->args.size() == 1;
         const bool is_sorted = !has_receiver && fn.name == "sorted" &&
-                               node.annotations.callee_qualified_name == std::optional<std::string>("builtins::sorted");
+                               node.annotations.callee.has_value() && node.annotations.callee->key == "builtins::sorted";
         const bool is_min_max = !has_receiver && (fn.name == "min" || fn.name == "max") &&
-                                node.annotations.callee_qualified_name == "builtins::" + fn.name;
+                                node.annotations.callee.has_value() && node.annotations.callee->key == "builtins::" + fn.name;
         if ((!is_list_sort && !is_sorted && !is_min_max) || !node.annotations.call_binding.has_value()) return;
         const CallBindingPlan& cbp = *node.annotations.call_binding;
         const AstNode* key_arg = nullptr;
@@ -4882,9 +4840,7 @@ private:
 
     // True when this `def`/method carries `@__opaque_body__` (cpp-glue.md).
     static bool has_opaque_body_decorator(const AstNode& func_def) {
-        for (const AstValue& v : func_def.list("decorator_list")) {
-            if (!v.is_node()) continue;
-            const AstNode& deco = v.as_node();
+        for (const AstNode& deco : func_def.nodes("decorator_list")) {
             const AstNode* target = deco.kind() == "Call" ? deco.child("func") : &deco;
             if (target == nullptr) continue;
             std::string name = target->kind() == "Name" ? target->string_field("id").value_or("")
@@ -4962,8 +4918,8 @@ private:
         std::vector<const AstNode*> type_arg_asts;
         if (slice_node != nullptr) {
             if (slice_node->kind() == "Tuple") {
-                for (const AstValue& v : slice_node->list("elts")) {
-                    if (v.is_node()) type_arg_asts.push_back(&v.as_node());
+                for (const AstNode& v : slice_node->nodes("elts")) {
+                    type_arg_asts.push_back(&v);
                 }
             } else {
                 type_arg_asts.push_back(slice_node);
@@ -5948,7 +5904,7 @@ private:
     // the builtin containers, which take their type arguments from the operand.
     void check_isinstance_class(const AstNode& target) {
         if (target.kind() == "Tuple") {
-            for (const AstValue& v : target.list("elts")) check_isinstance_class(v.as_node());
+            for (const AstNode& v : target.nodes("elts")) check_isinstance_class(v);
             return;
         }
         if (target.kind() != "Name") return;
@@ -5984,8 +5940,8 @@ private:
                                          const AstNode& target) {
         std::vector<const AstNode*> names;
         if (target.kind() == "Tuple") {
-            for (const AstValue& v : target.list("elts")) {
-                if (v.is_node()) names.push_back(&v.as_node());
+            for (const AstNode& v : target.nodes("elts")) {
+                names.push_back(&v);
             }
         } else {
             names.push_back(&target);
@@ -6130,9 +6086,7 @@ private:
     // body is never checked or emitted -- the implementation's body is checked
     // once per stub instead (walk_free_function/walk_method).
     static bool is_overload_stub_def(const AstNode& func_def) {
-        for (const AstValue& v : func_def.list("decorator_list")) {
-            if (!v.is_node()) continue;
-            const AstNode& deco = v.as_node();
+        for (const AstNode& deco : func_def.nodes("decorator_list")) {
             if (deco.kind() == "Name" && get_id(deco) == "overload") return true;
             if (deco.kind() == "Attribute" && deco.string_field("attr").value_or("") == "overload") return true;
         }
@@ -6280,8 +6234,8 @@ private:
         if (param == rewrite.params.end()) return std::nullopt;
         std::vector<const AstNode*> classes;
         if (args[1].as_node().kind() == "Tuple") {
-            for (const AstValue& e : args[1].as_node().list("elts")) {
-                if (e.is_node()) classes.push_back(&e.as_node());
+            for (const AstNode& e : args[1].as_node().nodes("elts")) {
+                classes.push_back(&e);
             }
         } else {
             classes.push_back(&args[1].as_node());
@@ -6673,20 +6627,18 @@ private:
             for (const ResolvedField& f : ci->fields) check_type_argument_bounds(f.type.id, f.span);
         }
         if (ci != nullptr && is_erased_enum_kind(ci->enum_kind)) {
-            for (const AstValue& v : class_def.list("body")) {
-                if (!v.is_node() || v.as_node().kind() != "FunctionDef") continue;
+            for (const AstNode& v : class_def.nodes("body")) {
+                if (v.kind() != "FunctionDef") continue;
                 diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                           "'" + cls_name + "' cannot declare methods: an IntEnum/StrEnum member is a "
                                           "plain int/str -- write a function that takes the member",
-                                          v.as_node().span());
+                                          v.span());
                 return;
             }
         }
         const std::vector<AstValue>* saved_body = enclosing_body_stmts_;
         enclosing_body_stmts_ = &class_def.list("body");
-        for (const AstValue& v : class_def.list("body")) {
-            if (!v.is_node()) continue;
-            const AstNode& item = v.as_node();
+        for (const AstNode& item : class_def.nodes("body")) {
             if (item.kind() == "FunctionDef" && !is_overload_stub_def(item)) {
                 walk_method(item, cls_name, ci, mod);
             }
@@ -6775,9 +6727,7 @@ private:
         {
             // Mirrors extract_function_sig's property-decorator detection.
             const char* prefix = nullptr;
-            for (const AstValue& deco_value : func_def.list("decorator_list")) {
-                if (!deco_value.is_node()) continue;
-                const AstNode& deco = deco_value.as_node();
+            for (const AstNode& deco : func_def.nodes("decorator_list")) {
                 bool is_property_name = deco.kind() == "Name" && get_id(deco) == "property";
                 if (is_property_name) {
                     prefix = "__natpy_get_";
@@ -7179,9 +7129,7 @@ private:
                         stmt.span());
                 }
             }
-            for (const AstValue& hv : stmt.list("handlers")) {
-                if (!hv.is_node()) continue;
-                const AstNode& handler = hv.as_node();
+            for (const AstNode& handler : stmt.nodes("handlers")) {
                 // `except SomeException as e:` binds `e` for the handler body, like a for-loop target (no scope of
                 // its own; definite assignment unbinds it after the handler). A tuple binds the members' nearest
                 // common class; an unresolvable class leaves `e` a known local of unresolved type.
@@ -7355,9 +7303,7 @@ private:
             // codegen (Phase E) can lower an Attribute target to
             // `c->__natpy_del_<name>();` and a Name target to nothing.
             node.kind = TypedNodeKind::Delete;
-            for (const AstValue& tv : stmt.list("targets")) {
-                if (!tv.is_node()) continue;
-                const AstNode& target = tv.as_node();
+            for (const AstNode& target : stmt.nodes("targets")) {
                 if (target.kind() == "Attribute") reject_value_type_self_store(target);
                 if (target.kind() == "Attribute") {
                     // The typed Attribute target (children[0] = the typed
@@ -7800,9 +7746,7 @@ private:
         // `a = b = value` converts the one value to each target's type.
         const bool chained = stmt.list("targets").size() > 1 && value_node.has_value() && value_node->type.has_value() &&
                              value_node->annotations.conversions.empty() && !value_node->type->is_none_marker;
-        for (const AstValue& tv : stmt.list("targets")) {
-            if (!tv.is_node()) continue;
-            const AstNode& target = tv.as_node();
+        for (const AstNode& target : stmt.nodes("targets")) {
             stored_value_ = value_node.has_value() ? &*value_node : nullptr;
             TypedNode target_node = type_expr(target, /*is_store=*/true);
             stored_value_ = nullptr;
@@ -9305,8 +9249,8 @@ private:
         if (k == "Name") return is_store;  // under --no-gc, dropping the old value may run a __del__
         if (k == "Attribute") return is_store;  // a property read bumps in note_property_callee
         if (k == "Compare") {
-            for (const AstValue& op : expr.list("ops")) {
-                if (!op.is_node() || (op.as_node().kind() != "Is" && op.as_node().kind() != "IsNot")) return true;
+            for (const AstNode& op : expr.nodes("ops")) {
+                if ((op.kind() != "Is" && op.kind() != "IsNot")) return true;
             }
             return false;
         }
@@ -9405,8 +9349,8 @@ private:
     std::vector<TypeId> isinstance_targets(const AstNode& target) {
         std::vector<TypeId> ids;
         if (target.kind() == "Tuple") {
-            for (const AstValue& v : target.list("elts")) {
-                for (TypeId& id : isinstance_targets(v.as_node())) ids.push_back(std::move(id));
+            for (const AstNode& v : target.nodes("elts")) {
+                for (TypeId& id : isinstance_targets(v)) ids.push_back(std::move(id));
             }
             return ids;
         }
@@ -9676,8 +9620,8 @@ private:
                             const std::optional<ResolvedType>& value_type, bool value_is_none_literal) {
         const std::string& k = target.kind();
         if (k == "Tuple" || k == "List") {
-            for (const AstValue& e : target.list("elts")) {
-                if (e.is_node()) bind_narrow_target(e.as_node(), std::nullopt, std::nullopt, false);
+            for (const AstNode& e : target.nodes("elts")) {
+                bind_narrow_target(e, std::nullopt, std::nullopt, false);
             }
             return;
         }
@@ -9699,22 +9643,13 @@ private:
         if (expr.kind() == "NamedExpr") {
             if (const AstNode* t = expr.child("target"); t != nullptr && t->kind() == "Name") out.insert(get_id(*t));
         }
-        for (const auto& [field_name, value] : expr.fields()) {
-            (void)field_name;
-            if (value.is_node()) {
-                collect_walrus_keys(value.as_node(), out);
-            } else if (value.is_list()) {
-                for (const AstValue& v : value.as_list()) {
-                    if (v.is_node()) collect_walrus_keys(v.as_node(), out);
-                }
-            }
-        }
+        for_each_child(expr, [&](const AstNode& c) { collect_walrus_keys(c, out); });
     }
     static void collect_target_keys(const AstNode& target, std::set<std::string>& out) {
         const std::string& k = target.kind();
         if (k == "Tuple" || k == "List") {
-            for (const AstValue& e : target.list("elts")) {
-                if (e.is_node()) collect_target_keys(e.as_node(), out);
+            for (const AstNode& e : target.nodes("elts")) {
+                collect_target_keys(e, out);
             }
         } else if (k == "Starred") {
             if (const AstNode* v = target.child("value")) collect_target_keys(*v, out);
@@ -9735,14 +9670,14 @@ private:
                 continue;
             }
             if (k == "Assign") {
-                for (const AstValue& tv : stmt.list("targets")) {
-                    if (tv.is_node()) collect_target_keys(tv.as_node(), out);
+                for (const AstNode& tv : stmt.nodes("targets")) {
+                    collect_target_keys(tv, out);
                 }
             } else if (k == "AugAssign" || k == "AnnAssign" || k == "For") {
                 if (const AstNode* t = stmt.child("target")) collect_target_keys(*t, out);
             } else if (k == "Delete") {
-                for (const AstValue& tv : stmt.list("targets")) {
-                    if (tv.is_node()) collect_target_keys(tv.as_node(), out);
+                for (const AstNode& tv : stmt.nodes("targets")) {
+                    collect_target_keys(tv, out);
                 }
             }
             for (const auto& [field_name, value] : stmt.fields()) {
@@ -9784,8 +9719,8 @@ private:
                 block_has_loop_break(stmt.list("finalbody"))) {
                 return true;
             }
-            for (const AstValue& hv : stmt.list("handlers")) {
-                if (hv.is_node() && block_has_loop_break(hv.as_node().list("body"))) return true;
+            for (const AstNode& hv : stmt.nodes("handlers")) {
+                if (block_has_loop_break(hv.list("body"))) return true;
             }
         }
         return false;
@@ -10008,8 +9943,8 @@ private:
             return operand != nullptr && may_be_static_test(*operand);
         }
         if (test.kind() == "BoolOp") {
-            for (const AstValue& v : test.list("values")) {
-                if (v.is_node() && may_be_static_test(v.as_node())) return true;
+            for (const AstNode& v : test.nodes("values")) {
+                if (may_be_static_test(v)) return true;
             }
         }
         return false;
@@ -10179,10 +10114,9 @@ private:
                                             std::set<const AstNode*>& key_lambdas) {
         const std::string& k = n.kind();
         if (k == "Call") {
-            for (const AstValue& kv : n.list("keywords")) {
-                if (!kv.is_node()) continue;
-                const AstNode* value = kv.as_node().child("value");
-                if (kv.as_node().string_field("arg").value_or("") == "key" && value != nullptr &&
+            for (const AstNode& kv : n.nodes("keywords")) {
+                const AstNode* value = kv.child("value");
+                if (kv.string_field("arg").value_or("") == "key" && value != nullptr &&
                     value->kind() == "Lambda") {
                     key_lambdas.insert(value);
                 }
@@ -10198,16 +10132,7 @@ private:
             return;  // its body is its own scope
         }
         if (k == "Lambda") return;
-        for (const auto& [field, value] : n.fields()) {
-            (void)field;
-            if (value.is_node()) {
-                collect_store_names_shallow(value.as_node(), out, key_lambdas);
-            } else if (value.is_list()) {
-                for (const AstValue& v : value.as_list()) {
-                    if (v.is_node()) collect_store_names_shallow(v.as_node(), out, key_lambdas);
-                }
-            }
-        }
+        for_each_child(n, [&](const AstNode& c) { collect_store_names_shallow(c, out, key_lambdas); });
     }
 
     struct LoopRebindScope {
@@ -10862,8 +10787,8 @@ private:
             if (n.kind() == "Name") {
                 leaves.push_back(&n);
             } else if (n.kind() == "Tuple" || n.kind() == "List") {
-                for (const AstValue& ev : n.list("elts")) {
-                    if (ev.is_node()) collect(ev.as_node());
+                for (const AstNode& ev : n.nodes("elts")) {
+                    collect(ev);
                 }
             } else if (n.kind() == "Starred") {
                 if (const AstNode* inner = n.child("value")) collect(*inner);
@@ -10894,8 +10819,8 @@ private:
         if (k == "Name") {
             declare_local(get_id(target), std::nullopt);
         } else if (k == "Tuple" || k == "List") {
-            for (const AstValue& ev : target.list("elts")) {
-                if (ev.is_node()) declare_target_names_untyped(ev.as_node());
+            for (const AstNode& ev : target.nodes("elts")) {
+                declare_target_names_untyped(ev);
             }
         } else if (k == "Starred") {
             if (const AstNode* inner = target.child("value")) declare_target_names_untyped(*inner);
@@ -11192,9 +11117,7 @@ private:
     // push_scope()/pop_scope() pair around the whole node (comprehension
     // scoping, unlike a bare `for` statement's target).
     void check_comprehension_generators(const AstNode& expr, TypedNode& node) {
-        for (const AstValue& gv : expr.list("generators")) {
-            if (!gv.is_node()) continue;
-            const AstNode& gen = gv.as_node();
+        for (const AstNode& gen : expr.nodes("generators")) {
             const AstNode* target = gen.child("target");
             const AstNode* iter = gen.child("iter");
             std::optional<ResolvedType> elem_type;
@@ -11223,11 +11146,10 @@ private:
             }
             // Each `if` clause guards the clauses after it and the result expression(s).
             ++narrow_effects_;  // each iteration follows the previous one's element
-            for (const AstValue& iv : gen.list("ifs")) {
-                if (!iv.is_node()) continue;
+            for (const AstNode& iv : gen.nodes("ifs")) {
                 CondFacts facts;
                 const uint64_t since = narrow_effects_;
-                node.children.push_back(type_condition(iv.as_node(), facts));
+                node.children.push_back(type_condition(iv, facts));
                 narrow_env_ = overlay_facts(std::move(narrow_env_), facts.if_true);
                 note_clean_facts(facts.if_true, since);
             }
@@ -11279,17 +11201,7 @@ private:
         const std::string& k = node.kind();
         if (k == "Yield" || k == "YieldFrom") return true;
         if (k == "FunctionDef" || k == "Lambda") return false;
-        for (const auto& [field_name, value] : node.fields()) {
-            (void)field_name;
-            if (value.is_node()) {
-                if (nested_subtree_contains_yield(value.as_node())) return true;
-            } else if (value.is_list()) {
-                for (const AstValue& v : value.as_list()) {
-                    if (v.is_node() && nested_subtree_contains_yield(v.as_node())) return true;
-                }
-            }
-        }
-        return false;
+        return any_child(node, [&](const AstNode& c) { return nested_subtree_contains_yield(c); });
     }
 
     // Calls bind a nested `def`'s keywords and defaults through its name, so a name that is such a `def` keeps
@@ -11408,8 +11320,8 @@ private:
 
         std::string fname = stmt.string_field("name").value_or("");
 
-        for (const AstValue& v : stmt.list("body")) {
-            if (v.is_node() && nested_subtree_contains_yield(v.as_node())) {
+        for (const AstNode& v : stmt.nodes("body")) {
+            if (nested_subtree_contains_yield(v)) {
                 diagnostics_.emplace_back(
                     Severity::Error, Stage::Check,
                     "a nested 'def' (function-in-function) cannot itself be a generator -- '" + fname +
@@ -11440,9 +11352,7 @@ private:
                                               stmt.span());
                 }
                 auto collect_params = [&](const char* field_name, bool positional, bool keyword) {
-                    for (const AstValue& v : params_node->list(field_name)) {
-                        if (!v.is_node()) continue;
-                        const AstNode& a = v.as_node();
+                    for (const AstNode& a : params_node->nodes(field_name)) {
                         LocalDefParam p;
                         p.name = a.string_field("arg").value_or("");
                         p.positional = positional;
@@ -11525,9 +11435,7 @@ private:
         std::vector<std::string> own_names;
         if (args != nullptr) {
             auto declare_from_list = [&](const char* field_name) {
-                for (const AstValue& v : args->list(field_name)) {
-                    if (!v.is_node()) continue;
-                    const AstNode& a = v.as_node();
+                for (const AstNode& a : args->nodes(field_name)) {
                     std::string pname = a.string_field("arg").value_or("");
                     own_names.push_back(pname);
                     std::optional<ResolvedType> ptype;
@@ -11549,8 +11457,8 @@ private:
         }
 
         std::set<std::string> referenced;
-        for (const AstValue& v : stmt.list("body")) {
-            if (v.is_node()) collect_referenced_names(v.as_node(), referenced);
+        for (const AstNode& v : stmt.nodes("body")) {
+            collect_referenced_names(v, referenced);
         }
         std::set<std::string> own_set(own_names.begin(), own_names.end());
         ClosureCaptureInfo cap;
@@ -11606,8 +11514,8 @@ private:
             // A `nonlocal` name the body rebinds (by assignment or a `def`) mutates the enclosing variable whether
             // or not the body also reads it.
             std::set<std::string> mutated(cap.captured_names.begin(), cap.captured_names.end());
-            for (const AstValue& v : stmt.list("body")) {
-                natpy::frontend::visit_name_bindings(v.as_node(), /*nested=*/false, [&](NameBinding kind, const std::string& name) {
+            for (const AstNode& v : stmt.nodes("body")) {
+                natpy::frontend::visit_name_bindings(v, /*nested=*/false, [&](NameBinding kind, const std::string& name) {
                     if (kind != NameBinding::Nonlocal) mutated.insert(name);
                 });
             }
@@ -11936,22 +11844,20 @@ private:
             node.type = type_of_subscript(expr, node);
         } else if (k == "List") {
             node.kind = TypedNodeKind::ListExpr;
-            for (const AstValue& v : expr.list("elts")) {
+            for (const AstNode& v : expr.nodes("elts")) {
                 // `is_store` forwarded: a `List` node is only ever typed
                 // with is_store=true when it's itself a tuple/list-unpacking
                 // assignment target (`[a, b] = ...`) -- each element is then
                 // itself a target, not a read, exactly like the Tuple case
                 // just below.
-                if (!v.is_node()) continue;
-                node.children.push_back(is_store ? type_expr(v.as_node(), true) : type_display_element(v.as_node()));
+                node.children.push_back(is_store ? type_expr(v, true) : type_display_element(v));
             }
             node.type = make_list_reference();
             infer_sequence_literal_arg(node);
         } else if (k == "Tuple") {
             node.kind = TypedNodeKind::TupleExpr;
-            for (const AstValue& v : expr.list("elts")) {
-                if (!v.is_node()) continue;
-                node.children.push_back(is_store ? type_expr(v.as_node(), true) : type_display_element(v.as_node()));
+            for (const AstNode& v : expr.nodes("elts")) {
+                node.children.push_back(is_store ? type_expr(v, true) : type_display_element(v));
             }
             node.type = make_reference("tuple");
             if (!is_store) {
@@ -11992,8 +11898,8 @@ private:
             infer_dict_literal_args(node);
         } else if (k == "Set") {
             node.kind = TypedNodeKind::SetExpr;
-            for (const AstValue& v : expr.list("elts")) {
-                if (v.is_node()) node.children.push_back(type_display_element(v.as_node()));
+            for (const AstNode& v : expr.nodes("elts")) {
+                node.children.push_back(type_display_element(v));
             }
             node.type = make_container_reference("set");
             infer_sequence_literal_arg(node);
@@ -12513,9 +12419,7 @@ private:
         if (!module_import_names_.has_value()) {
             // Every top-level import binds a name, external ones (`cython`, `natpy`) included.
             module_import_names_.emplace();
-            for (const AstValue& v : outline_.ast.list("body")) {
-                if (!v.is_node()) continue;
-                const AstNode& stmt = v.as_node();
+            for (const AstNode& stmt : outline_.ast.nodes("body")) {
                 if (stmt.kind() != "Import" && stmt.kind() != "ImportFrom") continue;
                 for (const AstValue& a : stmt.list("names")) {
                     const std::string name = a.as_node().string_field("asname").value_or(a.as_node().string_field("name").value_or(""));
@@ -15709,9 +15613,7 @@ private:
             // FormattedValue interpolations (checker.cpp's type_of_joined_str) -- every
             // FormattedValue's own inner expression must itself be literal-string; the
             // literal text segments between them are always literal by construction.
-            for (const AstValue& v : expr.list("values")) {
-                if (!v.is_node()) continue;
-                const AstNode& part = v.as_node();
+            for (const AstNode& part : expr.nodes("values")) {
                 if (part.kind() != "FormattedValue") continue;
                 const AstNode* inner = part.child("value");
                 if (inner == nullptr || !is_literal_string_expr(*inner)) return false;
@@ -17474,9 +17376,7 @@ private:
         if (external_from_imports_.has_value()) return;
         external_from_imports_.emplace();
         external_module_bindings_.emplace();
-        for (const AstValue& v : outline_.ast.list("body")) {
-            if (!v.is_node()) continue;
-            const AstNode& stmt = v.as_node();
+        for (const AstNode& stmt : outline_.ast.nodes("body")) {
             if (stmt.kind() == "ImportFrom") {
                 std::string module = stmt.string_field("module").value_or("");
                 if (stmt.int_field("level").value_or(0) != 0 || !is_external_intrinsic_module(module)) continue;
@@ -18366,7 +18266,7 @@ private:
             const AstNode* value = a->kind() == "Starred" ? a->child("value") : nullptr;
             if (value != nullptr && value->kind() == "Tuple") {
                 std::vector<const AstNode*> items;
-                for (const AstValue& e : value->list("elts")) items.push_back(&e.as_node());
+                for (const AstNode& e : value->nodes("elts")) items.push_back(&e);
                 for (const AstNode* item : expand_tuple_spreads(items, owned)) out.push_back(item);
                 continue;
             }
@@ -18425,8 +18325,8 @@ private:
         if (func == nullptr) return std::nullopt;
 
         std::vector<const AstNode*> pos_ast;
-        for (const AstValue& a : expr.list("args")) {
-            if (a.is_node()) pos_ast.push_back(&a.as_node());
+        for (const AstNode& a : expr.nodes("args")) {
+            pos_ast.push_back(&a);
         }
         if (std::any_of(pos_ast.begin(), pos_ast.end(), [](const AstNode* a) { return a->kind() == "Starred"; })) {
             auto expanded = std::make_shared<TypedAnnotations::ExpandedArgs>();
@@ -18435,9 +18335,7 @@ private:
             node.annotations.expanded_args = std::move(expanded);
         }
         std::vector<CallKeywordArg> kw_args;
-        for (const AstValue& kv : expr.list("keywords")) {
-            if (!kv.is_node()) continue;
-            const AstNode& kwnode = kv.as_node();
+        for (const AstNode& kwnode : expr.nodes("keywords")) {
             CallKeywordArg ka;
             ka.name = kwnode.string_field("arg");
             ka.value = kwnode.child("value");
@@ -18652,13 +18550,13 @@ private:
                 // elements (emit_source.cpp), so every element must name a
                 // class statically -- a `*classes` entry has no class to name.
                 if (pos_ast[1]->kind() == "Tuple") {
-                    for (const AstValue& ev : pos_ast[1]->list("elts")) {
-                        if (ev.is_node() && ev.as_node().kind() == "Starred") {
+                    for (const AstNode& ev : pos_ast[1]->nodes("elts")) {
+                        if (ev.kind() == "Starred") {
                             diagnostics_.emplace_back(
                                 Severity::Error, Stage::Check,
                                 "isinstance()'s class tuple cannot contain a '*' unpacking entry -- list each class "
                                 "explicitly",
-                                ev.as_node().span());
+                                ev.span());
                         }
                     }
                 }
@@ -19903,7 +19801,7 @@ private:
                 }
                 auto fit = own_.functions.find(fname);
                 if (fit != own_.functions.end()) {
-                    node.annotations.callee_qualified_name = own_.dotted_name + "::" + fname;
+                    node.annotations.callee_may_borrow = true;
                     node.annotations.callee =
                         natpy::ir::CalleeRef{natpy::ir::CalleeRef::Kind::Function, own_.dotted_name + "::" + fname, true};
                     return type_of_bound_call(fit->second, expr, node, pos_ast, kw_args, false);
@@ -19933,8 +19831,7 @@ private:
                     if (imp_it != imports_.end()) {
                         auto ffit = imp_it->second.functions.find(sym_it->second.name);
                         if (ffit != imp_it->second.functions.end()) {
-                            node.annotations.callee_qualified_name =
-                                sym_it->second.module + "::" + sym_it->second.name;
+                            node.annotations.callee_may_borrow = true;
                             node.annotations.callee = natpy::ir::CalleeRef{
                                 natpy::ir::CalleeRef::Kind::Function, sym_it->second.module + "::" + sym_it->second.name,
                                 true};
@@ -20382,13 +20279,7 @@ private:
                                 if (m->is_static || m->is_classmethod) {
                                     check_classmethod_cls_binding(*ci, *m, /*through_exact_class=*/true, expr);
                                     note_callee(node, *ci, m, /*static_dispatch=*/true);
-                                    if (m->is_static) {
-                                        // A @staticmethod has no receiver -- it is a
-                                        // borrowed-parameter candidate like a free
-                                        // function (refcount-elision.md, S5.5 Phase 4).
-                                        node.annotations.callee_qualified_name =
-                                            tid->module + "::" + tid->name + "." + m->name;
-                                    }
+                                    node.annotations.callee_may_borrow = m->is_static;
                                     if (!ci->type_params.empty()) node.annotations.static_call_class = any_instance_of(*ci, *m, expr);
                                     return type_of_bound_call(*m, expr, node, pos_ast, kw_args, false);
                                 }
@@ -20807,8 +20698,7 @@ private:
             // Statically-dispatched @final-class instance method: key the call
             // graph like a free function so S5.5 Phase 4 can borrow its params.
             if (ci != nullptr && base_type.has_value() && is_final_static_dispatch_method(*ci, *m)) {
-                node.annotations.callee_qualified_name =
-                    base_type->id.module + "::" + base_type->id.name + "." + m->name;
+                node.annotations.callee_may_borrow = true;
             }
             // A classmethod through an instance or a classmethod's `cls`: the runtime class may be a subclass.
             // Inside a classmethod, `cls.m(...)` is exact: the enclosing classmethod itself uses `cls` as a value
@@ -21131,12 +21021,10 @@ private:
                             std::vector<TypeId> concrete_args;
                             if (slice != nullptr) {
                                 if (slice->kind() == "Tuple") {
-                                    for (const AstValue& v : slice->list("elts")) {
-                                        if (v.is_node()) {
-                                            if (std::optional<ResolvedType> a =
-                                                    resolver_.resolve(&v.as_node(), diagnostics_)) {
-                                                concrete_args.push_back(a->id);
-                                            }
+                                    for (const AstNode& v : slice->nodes("elts")) {
+                                        if (std::optional<ResolvedType> a =
+                                                resolver_.resolve(&v, diagnostics_)) {
+                                            concrete_args.push_back(a->id);
                                         }
                                     }
                                 } else if (std::optional<ResolvedType> a = resolver_.resolve(slice, diagnostics_)) {
@@ -21529,14 +21417,7 @@ private:
     // Whether `n` holds a lambda that no slot was noted for.
     bool holds_unslotted_lambda(const AstNode& n) {
         if (n.kind() == "Lambda") return lambda_slots_.count(&n) == 0;
-        for (const auto& [_, value] : n.fields()) {
-            if (value.is_node() && holds_unslotted_lambda(value.as_node())) return true;
-            if (!value.is_list()) continue;
-            for (const AstValue& item : value.as_list()) {
-                if (item.is_node() && holds_unslotted_lambda(item.as_node())) return true;
-            }
-        }
-        return false;
+        return any_child(n, [&](const AstNode& c) { return holds_unslotted_lambda(c); });
     }
 
     // `x if c else ("k", lambda n: n)`, `x or [lambda n: n]`: with no slot of its own, a display is typed as `other`, what
@@ -21603,14 +21484,7 @@ private:
             const AstNode* params = n.child("args");
             if (!with_params || (params != nullptr && !raw_param_names(*params).empty())) return true;
         }
-        for (const auto& [_, value] : n.fields()) {
-            if (value.is_node() && contains_lambda(value.as_node(), with_params)) return true;
-            if (!value.is_list()) continue;
-            for (const AstValue& item : value.as_list()) {
-                if (item.is_node() && contains_lambda(item.as_node(), with_params)) return true;
-            }
-        }
-        return false;
+        return any_child(n, [&](const AstNode& c) { return contains_lambda(c, with_params); });
     }
 
     // The `R` half of the same `Callable[[A...], R]` slot, saved/restored alongside
@@ -21665,8 +21539,8 @@ private:
 
     std::vector<TypedNode> type_boolop_children(const AstNode& expr, bool truth_test = false) {
         std::vector<const AstNode*> raw;
-        for (const AstValue& v : expr.list("values")) {
-            if (v.is_node()) raw.push_back(&v.as_node());
+        for (const AstNode& v : expr.nodes("values")) {
+            raw.push_back(&v);
         }
         const AstNode* op = expr.child("op");
         bool is_or = op != nullptr && op->kind() == "Or";
@@ -22771,17 +22645,15 @@ private:
         if (lit == nullptr || !lit->is_string()) return false;
 
         std::vector<const AstNode*> positional;
-        for (const AstValue& a : expr.list("args")) {
-            if (!a.is_node()) continue;
-            if (a.as_node().kind() == "Starred") return false;
-            positional.push_back(&a.as_node());
+        for (const AstNode& a : expr.nodes("args")) {
+            if (a.kind() == "Starred") return false;
+            positional.push_back(&a);
         }
         std::vector<std::string> kw_names;
         std::vector<const AstNode*> kw_values;
-        for (const AstValue& kv : expr.list("keywords")) {
-            if (!kv.is_node()) continue;
-            std::optional<std::string> name = kv.as_node().string_field("arg");
-            const AstNode* value = kv.as_node().child("value");
+        for (const AstNode& kv : expr.nodes("keywords")) {
+            std::optional<std::string> name = kv.string_field("arg");
+            const AstNode* value = kv.child("value");
             if (!name.has_value() || name->empty() || value == nullptr) return false;
             kw_names.push_back(*name);
             kw_values.push_back(value);
@@ -22862,9 +22734,7 @@ private:
     // One child per FormattedValue, then its format_spec's nested fields, depth-first
     // (the order emit_joined_str consumes them in).
     void type_of_joined_str(const AstNode& expr, TypedNode& node) {
-        for (const AstValue& v : expr.list("values")) {
-            if (!v.is_node()) continue;
-            const AstNode& part = v.as_node();
+        for (const AstNode& part : expr.nodes("values")) {
             if (part.kind() != "FormattedValue") continue;
             if (const AstNode* inner = part.child("value")) {
                 node.children.push_back(type_expr(*inner));

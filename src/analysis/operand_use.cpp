@@ -135,19 +135,12 @@ struct OperandUse {
             const AstNode* args = n.child("args");
             for (const char* list : {"posonlyargs", "args", "kwonlyargs"}) {
                 if (args == nullptr) break;
-                for (const AstValue& a : args->list(list)) {
-                    if (a.is_node() && a.as_node().string_field("arg").value_or("") == receiver) return false;
+                for (const AstNode& a : args->nodes(list)) {
+                    if (a.string_field("arg").value_or("") == receiver) return false;
                 }
             }
         }
-        for (const auto& [name, value] : n.fields()) {
-            if (value.is_node() && mentions_receiver(value.as_node())) return true;
-            if (!value.is_list()) continue;
-            for (const AstValue& item : value.as_list()) {
-                if (item.is_node() && mentions_receiver(item.as_node())) return true;
-            }
-        }
-        return false;
+        return any_child(n, [&](const AstNode& c) { return mentions_receiver(c); });
     }
 
     void visit(TypedNode& n) {

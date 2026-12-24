@@ -506,9 +506,7 @@ ModuleSymbolContext build_symbol_context(const ModuleOutline& outline,
     // bindings so the type resolver can later look up e.g. `uint8_t` imported
     // via `from cython.libc.stdint import uint8_t`, or `cy.double` after
     // `import cython as cy`.
-    for (const AstValue& stmt_val : outline.ast.list("body")) {
-        if (!stmt_val.is_node()) continue;
-        const AstNode& stmt = stmt_val.as_node();
+    for (const AstNode& stmt : outline.ast.nodes("body")) {
         if (stmt.kind() == "Import") {
             for (const AstValue& alias_val : stmt.list("names")) {
                 if (!alias_val.is_node()) continue;
@@ -544,9 +542,7 @@ TypeResolver::TypeResolver(ModuleSymbolContext ctx) : ctx_(std::move(ctx)) {
     for (const frontend::TypeAliasInfo& alias : ctx_.own_outline->type_aliases) {
         own_type_aliases_by_name_[alias.name] = &alias;
     }
-    for (const AstValue& v : ctx_.own_outline->ast.list("body")) {
-        if (!v.is_node()) continue;
-        const AstNode& stmt = v.as_node();
+    for (const AstNode& stmt : ctx_.own_outline->ast.nodes("body")) {
         if (stmt.kind() != "TypeAlias") continue;
         const AstNode* name_node = stmt.child("name");
         if (name_node == nullptr || name_node->kind() != "Name") continue;
@@ -1253,8 +1249,8 @@ std::optional<ResolvedType> TypeResolver::resolve_subscript(const AstNode& node,
         std::vector<const AstNode*> elts;
         if (slice != nullptr) {
             if (slice->kind() == "Tuple") {
-                for (const AstValue& v : slice->list("elts")) {
-                    if (v.is_node()) elts.push_back(&v.as_node());
+                for (const AstNode& v : slice->nodes("elts")) {
+                    elts.push_back(&v);
                 }
             } else {
                 elts.push_back(slice);
@@ -1304,9 +1300,8 @@ std::optional<ResolvedType> TypeResolver::resolve_subscript(const AstNode& node,
             // element into its own arg rather than modeling a nested
             // parameter-list type (best-effort -- no fixture needs anything
             // deeper than "doesn't crash" here).
-            for (const AstValue& v : elt_node.list("elts")) {
-                if (!v.is_node()) continue;
-                std::optional<ResolvedType> r = resolve(&v.as_node(), diagnostics);
+            for (const AstNode& v : elt_node.nodes("elts")) {
+                std::optional<ResolvedType> r = resolve(&v, diagnostics);
                 if (r.has_value()) args.push_back(r->id);
             }
             return;
@@ -1327,8 +1322,8 @@ std::optional<ResolvedType> TypeResolver::resolve_subscript(const AstNode& node,
 
     if (slice != nullptr) {
         if (slice->kind() == "Tuple") {
-            for (const AstValue& v : slice->list("elts")) {
-                if (v.is_node()) push_arg(v.as_node());
+            for (const AstNode& v : slice->nodes("elts")) {
+                push_arg(v);
             }
         } else {
             push_arg(*slice);

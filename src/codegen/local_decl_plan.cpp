@@ -102,8 +102,8 @@ void target_names(const AstNode* t, std::set<std::string>& out) {
     if (k == "Name") {
         out.insert(name_id(*t));
     } else if (k == "Tuple" || k == "List") {
-        for (const AstValue& e : t->list("elts")) {
-            if (e.is_node()) target_names(&e.as_node(), out);
+        for (const AstNode& e : t->nodes("elts")) {
+            target_names(&e, out);
         }
     } else if (k == "Starred") {
         target_names(t->child("value"), out);
@@ -113,8 +113,8 @@ void target_names(const AstNode* t, std::set<std::string>& out) {
 void lambda_param_names(const AstNode* args, std::set<std::string>& out) {
     if (args == nullptr) return;
     for (const char* field : {"posonlyargs", "args", "kwonlyargs"}) {
-        for (const AstValue& a : args->list(field)) {
-            if (a.is_node()) out.insert(a.as_node().string_field("arg").value_or(""));
+        for (const AstNode& a : args->nodes(field)) {
+            out.insert(a.string_field("arg").value_or(""));
         }
     }
     for (const char* field : {"vararg", "kwarg"}) {
@@ -148,30 +148,14 @@ void free_loads(const AstNode& n, const std::set<std::string>& bound, std::set<s
         if (k == "Lambda") {
             lambda_param_names(n.child("args"), inner);
         } else {
-            for (const AstValue& g : n.list("generators")) {
-                if (g.is_node()) target_names(g.as_node().child("target"), inner);
+            for (const AstNode& g : n.nodes("generators")) {
+                target_names(g.child("target"), inner);
             }
         }
-        for (const auto& [field, value] : n.fields()) {
-            if (value.is_node()) {
-                free_loads(value.as_node(), inner, out);
-            } else if (value.is_list()) {
-                for (const AstValue& e : value.as_list()) {
-                    if (e.is_node()) free_loads(e.as_node(), inner, out);
-                }
-            }
-        }
+        for_each_child(n, [&](const AstNode& c) { free_loads(c, inner, out); });
         return;
     }
-    for (const auto& [field, value] : n.fields()) {
-        if (value.is_node()) {
-            free_loads(value.as_node(), bound, out);
-        } else if (value.is_list()) {
-            for (const AstValue& e : value.as_list()) {
-                if (e.is_node()) free_loads(e.as_node(), bound, out);
-            }
-        }
-    }
+    for_each_child(n, [&](const AstNode& c) { free_loads(c, bound, out); });
 }
 
 class Planner {
@@ -267,8 +251,8 @@ private:
             // emit_nested_functiondef); anything else is not a planned local.
             bool closure_local = k == "FunctionDef" && s.list("decorator_list").empty();
             (closure_local ? bound_ : excluded_).insert(s.string_field("name").value_or(""));
-            for (const AstValue& d : s.list("decorator_list")) {
-                if (d.is_node()) collect_expr_bindings(&d.as_node());
+            for (const AstNode& d : s.nodes("decorator_list")) {
+                collect_expr_bindings(&d);
             }
             return;
         }
@@ -279,8 +263,8 @@ private:
             return;
         }
         if (k == "Assign") {
-            for (const AstValue& t : s.list("targets")) {
-                if (t.is_node()) target_names(&t.as_node(), bound_);
+            for (const AstNode& t : s.nodes("targets")) {
+                target_names(&t, bound_);
             }
         } else if (k == "AnnAssign" || k == "AugAssign") {
             const AstNode* t = s.child("target");
@@ -288,10 +272,9 @@ private:
         } else if (k == "For") {
             target_names(s.child("target"), bound_);
         } else if (k == "Try") {
-            for (const AstValue& h : s.list("handlers")) {
-                if (!h.is_node()) continue;
-                if (std::optional<std::string> n = h.as_node().string_field("name")) excluded_.insert(*n);
-                collect_stmt_list(h.as_node().list("body"));
+            for (const AstNode& h : s.nodes("handlers")) {
+                if (std::optional<std::string> n = h.string_field("name")) excluded_.insert(*n);
+                collect_stmt_list(h.list("body"));
             }
         }
         for (const char* field : {"body", "orelse", "finalbody"}) collect_stmt_list(s.list(field));
@@ -312,15 +295,7 @@ private:
     void collect_expr_bindings(const AstNode* n) {
         if (n == nullptr || n->kind() == "Lambda") return;
         if (n->kind() == "NamedExpr") target_names(n->child("target"), bound_);
-        for (const auto& [field, value] : n->fields()) {
-            if (value.is_node()) {
-                collect_expr_bindings(&value.as_node());
-            } else if (value.is_list()) {
-                for (const AstValue& e : value.as_list()) {
-                    if (e.is_node()) collect_expr_bindings(&e.as_node());
-                }
-            }
-        }
+        for_each_child(*n, [&](const AstNode& c) { collect_expr_bindings(&c); });
     }
 
     // ---- CFG construction ---------------------------------------------------
@@ -526,8 +501,8 @@ private:
     // A nested def/lambda: its decorators and defaults evaluate here, and every enclosing-scope local its body
     // reads is captured (by value) at this point.
     void nested_scope_reads(const AstNode& def) {
-        for (const AstValue& d : def.list("decorator_list")) {
-            if (d.is_node()) expr(&d.as_node(), false, nullptr);
+        for (const AstNode& d : def.nodes("decorator_list")) {
+            expr(&d, false, nullptr);
         }
         const AstNode* args = def.child("args");
         if (args != nullptr) {
@@ -544,11 +519,11 @@ private:
         if (k == "Lambda") {
             if (const AstNode* b = def.child("body")) free_loads(*b, bound, loads);
         } else {
-            for (const AstValue& st : def.list("body")) {
-                if (st.is_node()) stored_names_deep(st.as_node(), bound);
+            for (const AstNode& st : def.nodes("body")) {
+                stored_names_deep(st, bound);
             }
-            for (const AstValue& st : def.list("body")) {
-                if (st.is_node()) free_loads(st.as_node(), bound, loads);
+            for (const AstNode& st : def.nodes("body")) {
+                free_loads(st, bound, loads);
             }
         }
         for (const std::string& n : loads) {
@@ -560,8 +535,8 @@ private:
         const std::string& k = s.kind();
         if (k == "Assign") {
             expr(s.child("value"), false, nullptr);
-            for (const AstValue& t : s.list("targets")) {
-                if (t.is_node()) target(&t.as_node(), DefForm::Statement);
+            for (const AstNode& t : s.nodes("targets")) {
+                target(&t, DefForm::Statement);
             }
         } else if (k == "AnnAssign") {
             if (s.child("value") == nullptr) return;
@@ -581,9 +556,7 @@ private:
             expr(s.child("test"), false, nullptr);
             expr(s.child("msg"), true, nullptr);
         } else if (k == "Delete") {
-            for (const AstValue& t : s.list("targets")) {
-                if (!t.is_node()) continue;
-                const AstNode& tn = t.as_node();
+            for (const AstNode& tn : s.nodes("targets")) {
                 if (tn.kind() == "Name") {
                     if (tracked(name_id(tn))) add_event(EventKind::Kill, DefForm::Expression, name_id(tn), &tn);
                 } else {
@@ -602,8 +575,8 @@ private:
         if (k == "Name") {
             if (tracked(name_id(*t))) add_event(EventKind::Def, form, name_id(*t), t);
         } else if (k == "Tuple" || k == "List") {
-            for (const AstValue& e : t->list("elts")) {
-                if (e.is_node()) target(&e.as_node(), form);
+            for (const AstNode& e : t->nodes("elts")) {
+                target(&e, form);
             }
         } else if (k == "Starred") {
             target(t->child("value"), form);
@@ -638,8 +611,8 @@ private:
         }
         if (k == "BoolOp") {
             bool first = true;
-            for (const AstValue& v : n->list("values")) {
-                if (v.is_node()) expr(&v.as_node(), conditional || !first, shadow);
+            for (const AstNode& v : n->nodes("values")) {
+                expr(&v, conditional || !first, shadow);
                 first = false;
             }
             return;
@@ -658,8 +631,8 @@ private:
                 const AstNode& gen = gens[g].as_node();
                 expr(gen.child("iter"), g == 0 ? conditional : true, g == 0 ? shadow : &inner);
                 target_names(gen.child("target"), inner);
-                for (const AstValue& cond : gen.list("ifs")) {
-                    if (cond.is_node()) expr(&cond.as_node(), true, &inner);
+                for (const AstNode& cond : gen.nodes("ifs")) {
+                    expr(&cond, true, &inner);
                 }
             }
             for (const char* field : {"elt", "key", "value"}) expr(n->child(field), true, &inner);
@@ -669,15 +642,7 @@ private:
             nested_scope_reads(*n);
             return;
         }
-        for (const auto& [field, value] : n->fields()) {
-            if (value.is_node()) {
-                expr(&value.as_node(), conditional, shadow);
-            } else if (value.is_list()) {
-                for (const AstValue& e : value.as_list()) {
-                    if (e.is_node()) expr(&e.as_node(), conditional, shadow);
-                }
-            }
-        }
+        for_each_child(*n, [&](const AstNode& c) { expr(&c, conditional, shadow); });
     }
 
     // ---- dataflow -------------------------------------------------------------

@@ -62,9 +62,7 @@ ForwardCallNames forwarding_call_names(const AstNode* call) {
         const AstNode& star = pos[0].as_node();
         if (const AstNode* v = star.child("value")) n.args = v->string_field("id").value_or("");
     }
-    for (const AstValue& kwv : call->list("keywords")) {
-        if (!kwv.is_node()) continue;
-        const AstNode& kw = kwv.as_node();
+    for (const AstNode& kw : call->nodes("keywords")) {
         if (kw.child("arg") != nullptr) continue;
         if (const AstNode* v = kw.child("value")) n.kwargs = v->string_field("id").value_or("");
     }
@@ -551,16 +549,7 @@ public:
             record_name_alias(n->string_field("id").value_or(""));
             return;
         }
-        for (const auto& [name, value] : n->fields()) {
-            (void)name;
-            if (value.is_node()) {
-                collect_ast_name_aliases(&value.as_node());
-            } else if (value.is_list()) {
-                for (const AstValue& item : value.as_list()) {
-                    if (item.is_node()) collect_ast_name_aliases(&item.as_node());
-                }
-            }
-        }
+        for_each_child(*n, [&](const AstNode& c) { collect_ast_name_aliases(&c); });
     }
 
     // Scans every statement of a Block for Name references to imported
@@ -635,8 +624,8 @@ public:
                 const AstNode* etype = handler.child("type");
                 std::vector<const AstNode*> named;
                 if (etype != nullptr && etype->kind() == "Tuple") {
-                    for (const AstValue& ev : etype->list("elts")) {
-                        if (ev.is_node()) named.push_back(&ev.as_node());
+                    for (const AstNode& ev : etype->nodes("elts")) {
+                        named.push_back(&ev);
                     }
                 } else if (etype != nullptr) {
                     named.push_back(etype);
@@ -2631,9 +2620,7 @@ public:
     }
 
     std::string free_function_docstring(const std::string& name) {
-        for (const AstValue& v : outline_.ast.list("body")) {
-            if (!v.is_node()) continue;
-            const AstNode& n = v.as_node();
+        for (const AstNode& n : outline_.ast.nodes("body")) {
             if (n.kind() != "FunctionDef" || n.string_field("name").value_or("") != name) continue;
             const std::vector<AstValue>& body = n.list("body");
             if (!body.empty() && body[0].is_node()) {
@@ -2799,17 +2786,7 @@ private:
     // True iff `expr` mentions the name `name` anywhere.
     static bool ast_references_name(const AstNode& expr, const std::string& name) {
         if (expr.kind() == "Name" && expr.string_field("id").value_or("") == name) return true;
-        for (const auto& [field_name, value] : expr.fields()) {
-            (void)field_name;
-            if (value.is_node()) {
-                if (ast_references_name(value.as_node(), name)) return true;
-            } else if (value.is_list()) {
-                for (const AstValue& item : value.as_list()) {
-                    if (item.is_node() && ast_references_name(item.as_node(), name)) return true;
-                }
-            }
-        }
-        return false;
+        return any_child(expr, [&](const AstNode& c) { return ast_references_name(c, name); });
     }
 
     // True iff `expr` contains a walrus binding in the enclosing function's scope (one inside a lambda binds the
@@ -2817,17 +2794,7 @@ private:
     static bool ast_contains_walrus(const AstNode& expr) {
         if (expr.kind() == "NamedExpr") return true;
         if (expr.kind() == "Lambda") return false;
-        for (const auto& [field_name, value] : expr.fields()) {
-            (void)field_name;
-            if (value.is_node()) {
-                if (ast_contains_walrus(value.as_node())) return true;
-            } else if (value.is_list()) {
-                for (const AstValue& item : value.as_list()) {
-                    if (item.is_node() && ast_contains_walrus(item.as_node())) return true;
-                }
-            }
-        }
-        return false;
+        return any_child(expr, [&](const AstNode& c) { return ast_contains_walrus(c); });
     }
 
     // The attribute `self.<name>` that a plain `self.<name> = value` assigns.
@@ -3736,8 +3703,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         }
         const std::string& e = n.type->id.args[0].name;
         if (e != "int" && e != "float" && e != "bool") return false;
-        for (const AstValue& v : n.ast->list("elts")) {
-            if (!v.is_node() || v.as_node().kind() == "Starred") return false;
+        for (const AstNode& v : n.ast->nodes("elts")) {
+            if (v.kind() == "Starred") return false;
         }
         return n.children.size() == n.ast->list("elts").size();
     }
@@ -5127,8 +5094,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         }
         if (!bound.has_value() || *bound < 1) return std::nullopt;
         for (const char* field : {"body", "orelse"}) {
-            for (const AstValue& st : for_ast.list(field)) {
-                if (st.is_node() && ast_may_rebind_name(st.as_node(), name)) return std::nullopt;
+            for (const AstNode& st : for_ast.nodes(field)) {
+                if (ast_may_rebind_name(st, name)) return std::nullopt;
             }
         }
         return bound;
@@ -5195,8 +5162,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
 
     static bool for_body_may_rebind(const AstNode& for_ast, const std::string& name) {
         for (const char* part : {"body", "orelse"}) {
-            for (const AstValue& st : for_ast.list(part)) {
-                if (st.is_node() && ast_may_rebind_name(st.as_node(), name)) return true;
+            for (const AstNode& st : for_ast.nodes(part)) {
+                if (ast_may_rebind_name(st, name)) return true;
             }
         }
         return false;
@@ -5490,16 +5457,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 if (v.is_string() && v.as_string() == id) return true;
             }
         }
-        for (const auto& field : stmt.fields()) {
-            const AstValue& value = field.second;
-            if (value.is_node() && name_rebound_in(value.as_node(), id)) return true;
-            if (value.is_list()) {
-                for (const AstValue& v : value.as_list()) {
-                    if (v.is_node() && name_rebound_in(v.as_node(), id)) return true;
-                }
-            }
-        }
-        return false;
+        return any_child(stmt, [&](const AstNode& c) { return name_rebound_in(c, id); });
     }
 
     static bool name_bound_in(const std::vector<AstValue>& stmts, const std::string& id) {
@@ -6425,9 +6383,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (etype == nullptr) return {};
         if (etype->kind() != "Tuple") return {except_name_cpp_type(*etype)};
         std::vector<std::string> types;
-        for (const AstValue& ev : etype->list("elts")) {
-            if (!ev.is_node()) continue;
-            std::string t = except_name_cpp_type(ev.as_node());
+        for (const AstNode& ev : etype->nodes("elts")) {
+            std::string t = except_name_cpp_type(ev);
             if (std::find(types.begin(), types.end(), t) == types.end()) types.push_back(std::move(t));
         }
         return types;
@@ -6438,8 +6395,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (etype.kind() == "Name") return etype.string_field("id").value_or("") == name;
         if (etype.kind() == "Attribute") return etype.string_field("attr").value_or("") == name;
         if (etype.kind() != "Tuple") return false;
-        for (const AstValue& ev : etype.list("elts")) {
-            if (ev.is_node() && except_type_names(ev.as_node(), name)) return true;
+        for (const AstNode& ev : etype.nodes("elts")) {
+            if (except_type_names(ev, name)) return true;
         }
         return false;
     }
@@ -15250,11 +15207,11 @@ private:
         const AstNode* args = lambda_ast->child("args");
         std::vector<std::string> param_names;
         if (args != nullptr) {
-            for (const AstValue& v : args->list("posonlyargs")) {
-                if (v.is_node()) param_names.push_back(v.as_node().string_field("arg").value_or("p"));
+            for (const AstNode& v : args->nodes("posonlyargs")) {
+                param_names.push_back(v.string_field("arg").value_or("p"));
             }
-            for (const AstValue& v : args->list("args")) {
-                if (v.is_node()) param_names.push_back(v.as_node().string_field("arg").value_or("p"));
+            for (const AstNode& v : args->nodes("args")) {
+                param_names.push_back(v.string_field("arg").value_or("p"));
             }
         }
         // `functools.partial` bound values: evaluated here, once, in the enclosing scope, and captured by
@@ -15463,9 +15420,7 @@ private:
     // A format_spec JoinedStr as a C++ expression; nested fields consume children from child_idx.
     std::string joined_str_spec_expr(const AstNode& spec, const TypedNode& node, size_t& child_idx) {
         std::vector<std::pair<bool, std::string>> parts;
-        for (const AstValue& v : spec.list("values")) {
-            if (!v.is_node()) continue;
-            const AstNode& part = v.as_node();
+        for (const AstNode& part : spec.nodes("values")) {
             if (part.kind() == "Constant") {
                 const AstValue* val = part.get("value");
                 if (val != nullptr && val->is_string()) parts.emplace_back(true, val->as_string());
@@ -15515,9 +15470,7 @@ private:
         const bool views = !order_shows(facts);
         std::vector<std::pair<bool, std::string>> parts;
         size_t child_idx = 0;
-        for (const AstValue& v : node.ast->list("values")) {
-            if (!v.is_node()) continue;
-            const AstNode& part = v.as_node();
+        for (const AstNode& part : node.ast->nodes("values")) {
             if (part.kind() == "Constant") {
                 const AstValue* val = part.get("value");
                 if (val != nullptr && val->is_string()) parts.emplace_back(true, val->as_string());

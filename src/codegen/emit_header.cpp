@@ -721,10 +721,9 @@ std::string render_default_literal(const AstNode& expr);
 std::string render_default_call_args(const AstNode& call) {
     std::string out;
     bool first = true;
-    for (const AstValue& v : call.list("args")) {
-        if (!v.is_node()) continue;
+    for (const AstNode& v : call.nodes("args")) {
         if (!first) out += ", ";
-        out += render_default_literal(v.as_node());
+        out += render_default_literal(v);
         first = false;
     }
     return out;

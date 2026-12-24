@@ -52,16 +52,7 @@ void walk(const AstNode& node, const Scope& scope, const SourceSpan& enclosing, 
     } else if (k == "ClassDef") {
         inner.in_class_body = true;
     }
-    for (const auto& [name, value] : node.fields()) {
-        (void)name;
-        if (value.is_node()) {
-            walk(value.as_node(), inner, here, diagnostics, found);
-        } else if (value.is_list()) {
-            for (const AstValue& item : value.as_list()) {
-                if (item.is_node()) walk(item.as_node(), inner, here, diagnostics, found);
-            }
-        }
-    }
+    for_each_child(node, [&](const AstNode& c) { walk(c, inner, here, diagnostics, found); });
 }
 
 }  // namespace

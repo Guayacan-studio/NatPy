@@ -3047,13 +3047,9 @@ void check_unknown_decorator_applications(const ModuleOutline& outline, const st
             imported_module_bindings.insert(imp.module_alias.value_or(imp.module.substr(0, imp.module.find('.'))));
         }
     }
-    for (const AstValue& item : outline.ast.list("body")) {
-        if (!item.is_node()) continue;
-        const AstNode& node = item.as_node();
+    for (const AstNode& node : outline.ast.nodes("body")) {
         if (node.kind() == "ClassDef") {
-            for (const AstValue& mv : node.list("body")) {
-                if (!mv.is_node()) continue;
-                const AstNode& member = mv.as_node();
+            for (const AstNode& member : node.nodes("body")) {
                 if (member.kind() != "FunctionDef") continue;
                 reject_unknown_decorators(member.list("decorator_list"), module_fn_names, imported_module_bindings,
                                           diagnostics);
@@ -3092,8 +3088,8 @@ bool default_is_evaluated_once(const AstNode& d, const ResolvedInterface& own,
             if (c == nullptr || default_is_evaluated_once(*c, own, imports)) return true;
         }
         for (const char* f : list_fields) {
-            for (const AstValue& v : d.list(f)) {
-                if (!v.is_node() || default_is_evaluated_once(v.as_node(), own, imports)) return true;
+            for (const AstNode& v : d.nodes(f)) {
+                if (default_is_evaluated_once(v, own, imports)) return true;
             }
         }
         return false;
@@ -3172,17 +3168,7 @@ bool default_is_spelled_inline(const AstNode& d, const ResolvedType& slot, const
 
 bool ast_mentions_name(const AstNode& n, const std::set<std::string>& names) {
     if (n.kind() == "Name" && names.count(n.string_field("id").value_or("")) != 0) return true;
-    for (const auto& [field, value] : n.fields()) {
-        (void)field;
-        if (value.is_node()) {
-            if (ast_mentions_name(value.as_node(), names)) return true;
-        } else if (value.is_list()) {
-            for (const AstValue& v : value.as_list()) {
-                if (v.is_node() && ast_mentions_name(v.as_node(), names)) return true;
-            }
-        }
-    }
-    return false;
+    return any_child(n, [&](const AstNode& c) { return ast_mentions_name(c, names); });
 }
 
 std::string default_cell_name(const std::vector<std::string>& path, const std::string& param) {
@@ -3826,9 +3812,9 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
 
     // `copy` and `dataclasses` have no outline import, so their intrinsic functions reach the re-export surface
     // from the raw AST: `from facade import deepcopy` then resolves to `copy.deepcopy` by identity.
-    for (const natpy::frontend::AstValue& v : outline.ast.list("body")) {
-        if (!v.is_node() || v.as_node().kind() != "ImportFrom") continue;
-        const natpy::frontend::AstNode& stmt = v.as_node();
+    for (const natpy::frontend::AstNode& v : outline.ast.nodes("body")) {
+        if (v.kind() != "ImportFrom") continue;
+        const natpy::frontend::AstNode& stmt = v;
         std::string module = stmt.string_field("module").value_or("");
         if (stmt.int_field("level").value_or(0) != 0 || !is_external_intrinsic_module(module)) continue;
         for (const natpy::frontend::AstValue& a : stmt.list("names")) {

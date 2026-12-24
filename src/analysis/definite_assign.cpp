@@ -69,10 +69,8 @@ void collect_param_names(const AstNode* args, std::unordered_set<std::string>& o
         return;
     }
     for (const char* f : {"posonlyargs", "args", "kwonlyargs"}) {
-        for (const AstValue& v : args->list(f)) {
-            if (v.is_node()) {
-                out.insert(v.as_node().string_field("arg").value_or(""));
-            }
+        for (const AstNode& v : args->nodes(f)) {
+            out.insert(v.string_field("arg").value_or(""));
         }
     }
     for (const char* f : {"vararg", "kwarg"}) {
@@ -87,10 +85,8 @@ void collect_target_names(const AstNode& t, std::unordered_set<std::string>& out
     if (k == "Name") {
         out.insert(t.string_field("id").value_or(""));
     } else if (k == "Tuple" || k == "List") {
-        for (const AstValue& e : t.list("elts")) {
-            if (e.is_node()) {
-                collect_target_names(e.as_node(), out);
-            }
+        for (const AstNode& e : t.nodes("elts")) {
+            collect_target_names(e, out);
         }
     } else if (k == "Starred") {
         if (const AstNode* v = t.child("value")) {
@@ -146,9 +142,7 @@ public:
             // Defaults evaluate in the enclosing scope.
             if (const AstNode* args = n.child("args")) {
                 for (const char* f : {"defaults", "kw_defaults"}) {
-                    for (const AstValue& d : args->list(f)) {
-                        value(d);
-                    }
+                    for (const AstNode& d : args->nodes(f)) walk(d);
                 }
             }
             std::unordered_set<std::string> locals;
@@ -159,35 +153,25 @@ public:
                     walk(*b);
                 }
             } else {
-                push_body_scope(n.list("body"), std::move(locals));
-                for (const AstValue& sv : n.list("body")) {
-                    value(sv);
-                }
+                push_body_scope(n, std::move(locals));
+                for (const AstNode& sv : n.nodes("body")) walk(sv);
             }
             shadows_.pop_back();
             return;
         }
         if (is_comprehension_kind(k)) {
             std::unordered_set<std::string> targets;
-            for (const AstValue& gv : n.list("generators")) {
-                if (gv.is_node()) {
-                    if (const AstNode* t = gv.as_node().child("target")) {
-                        collect_target_names(*t, targets);
-                    }
+            for (const AstNode& gv : n.nodes("generators")) {
+                if (const AstNode* t = gv.child("target")) {
+                    collect_target_names(*t, targets);
                 }
             }
             shadows_.push_back(std::move(targets));
-            for (const auto& [f, v] : n.fields()) {
-                (void)f;
-                value(v);
-            }
+            for_each_child(n, [&](const AstNode& c) { walk(c); });
             shadows_.pop_back();
             return;
         }
-        for (const auto& [f, v] : n.fields()) {
-            (void)f;
-            value(v);
-        }
+        for_each_child(n, [&](const AstNode& c) { walk(c); });
     }
 
 private:
@@ -202,24 +186,15 @@ private:
         return false;
     }
 
-    void push_body_scope(const std::vector<AstValue>& body, std::unordered_set<std::string> locals) {
+    void push_body_scope(const AstNode& def, std::unordered_set<std::string> locals) {
         Binder b;
-        for (const AstValue& v : body) b.node(v.as_node());
+        for (const AstNode& stmt : def.nodes("body")) b.node(stmt);
         for (const std::string& n : b.local_names()) {
             locals.insert(n);
         }
         shadows_.push_back(std::move(locals));
     }
 
-    void value(const AstValue& v) {
-        if (v.is_node()) {
-            walk(v.as_node());
-        } else if (v.is_list()) {
-            for (const AstValue& e : v.as_list()) {
-                value(e);
-            }
-        }
-    }
 };
 
 struct Bits {
@@ -516,10 +491,8 @@ private:
         if (k == "Name") {
             assign(t.string_field("id").value_or(""), s);
         } else if (k == "Tuple" || k == "List") {
-            for (const AstValue& e : t.list("elts")) {
-                if (e.is_node()) {
-                    assign_target(e.as_node(), s);
-                }
+            for (const AstNode& e : t.nodes("elts")) {
+                assign_target(e, s);
             }
         } else if (k == "Starred") {
             if (const AstNode* v = t.child("value")) {
@@ -527,16 +500,6 @@ private:
             }
         } else {
             expr(t, s);  // attribute/subscript store: the base is read
-        }
-    }
-
-    void expr_value(const AstValue& v, State& s) {
-        if (v.is_node()) {
-            expr(v.as_node(), s);
-        } else if (v.is_list()) {
-            for (const AstValue& e : v.as_list()) {
-                expr_value(e, s);
-            }
         }
     }
 
@@ -555,11 +518,8 @@ private:
             const bool is_and = op != nullptr && op->kind() == "And";
             State cur = std::move(s);
             State exit = fresh();
-            for (const AstValue& v : e.list("values")) {
-                if (!v.is_node()) {
-                    continue;
-                }
-                auto [t, f] = cond(v.as_node(), cur);
+            for (const AstNode& v : e.nodes("values")) {
+                auto [t, f] = cond(v, cur);
                 if (is_and) {
                     join_into(exit, f);
                     cur = std::move(t);
@@ -613,10 +573,8 @@ private:
             if (i > 0) {
                 expr_child(gens[i].as_node(), "iter", body);
             }
-            for (const AstValue& iv : gens[i].as_node().list("ifs")) {
-                if (iv.is_node()) {
-                    body = cond(iv.as_node(), body).first;
-                }
+            for (const AstNode& iv : gens[i].as_node().nodes("ifs")) {
+                body = cond(iv, body).first;
             }
         }
         for (const char* f : {"elt", "key", "value"}) {
@@ -679,9 +637,7 @@ private:
         if (k == "Lambda") {
             if (const AstNode* args = e.child("args")) {
                 for (const char* f : {"defaults", "kw_defaults"}) {
-                    for (const AstValue& d : args->list(f)) {
-                        expr_value(d, s);
-                    }
+                    for (const AstNode& d : args->nodes(f)) expr(d, s);
                 }
             }
             closure_reads(e, s);
@@ -693,13 +649,9 @@ private:
         }
         if (k == "Call") {
             expr_child(e, "func", s);
-            for (const AstValue& av : e.list("args")) {
-                expr_value(av, s);
-            }
-            for (const AstValue& kv : e.list("keywords")) {
-                if (kv.is_node()) {
-                    expr_child(kv.as_node(), "value", s);
-                }
+            for (const AstNode& a : e.nodes("args")) expr(a, s);
+            for (const AstNode& kv : e.nodes("keywords")) {
+                expr_child(kv, "value", s);
             }
             throw_point(s);
             return;
@@ -709,10 +661,7 @@ private:
             throw_point(s);
             return;
         }
-        for (const auto& [f, v] : e.fields()) {
-            (void)f;
-            expr_value(v, s);
-        }
+        for_each_child(e, [&](const AstNode& c) { expr(c, s); });
     }
 
     // ---- statements --------------------------------------------------------
@@ -799,10 +748,8 @@ private:
             }
         } else if (k == "Assign") {
             expr_child(n, "value", s);
-            for (const AstValue& tv : n.list("targets")) {
-                if (tv.is_node()) {
-                    assign_target(tv.as_node(), s);
-                }
+            for (const AstNode& tv : n.nodes("targets")) {
+                assign_target(tv, s);
             }
         } else if (k == "AugAssign") {
             const AstNode* t = n.child("target");
@@ -822,11 +769,7 @@ private:
                 }
             }
         } else if (k == "Delete") {
-            for (const AstValue& tv : n.list("targets")) {
-                if (!tv.is_node()) {
-                    continue;
-                }
-                const AstNode& t = tv.as_node();
+            for (const AstNode& t : n.nodes("targets")) {
                 if (t.kind() == "Name") {
                     read(t, s);
                     kill(t.string_field("id").value_or(""), s);
@@ -874,9 +817,7 @@ private:
     void def_stmt(const AstNode& n, State& s) {
         if (const AstNode* args = n.child("args")) {
             for (const char* f : {"defaults", "kw_defaults"}) {
-                for (const AstValue& d : args->list(f)) {
-                    expr_value(d, s);
-                }
+                for (const AstNode& d : args->nodes(f)) expr(d, s);
             }
         }
         closure_reads(n, s);

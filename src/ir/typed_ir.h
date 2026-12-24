@@ -998,14 +998,9 @@ struct TypedAnnotations {
     // target of one plus a literal) -- the loop is emitted with NATPY_UNROLL_FULL (refcount-elision.md Phase 3d).
     bool unroll_full = false;
 
-    // Refcount elision (S5.5, Phase 4). On a `Call` node resolved to a
-    // free function / `@staticmethod`, the callee's cross-module key
-    // "<defining module>::<name>" -- the call-graph edge the borrowed-
-    // parameter escape analysis follows, so it never re-implements the
-    // checker's own name resolution. Absent for method calls, calls through
-    // a value, and unresolved callees (each an opaque sink that keeps every
-    // argument owned).
-    std::optional<std::string> callee_qualified_name;
+    // Refcount elision (S5.5, Phase 4): the call reaches exactly `callee`, a free function, a `@staticmethod` or a
+    // statically dispatched method, whose parameters may borrow their arguments. Any other call keeps them owned.
+    bool callee_may_borrow = false;
     // The checker's record of what this node reaches, for S5.7 (CalleeRef above); absent when unknown, which
     // S5.7 treats as "may throw".
     std::optional<CalleeRef> callee;

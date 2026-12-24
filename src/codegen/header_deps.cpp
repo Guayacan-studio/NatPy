@@ -469,7 +469,6 @@ public:
             for (const ResolvedType& t : *a.explicit_call_type_args) resolved(t);
         }
         if (a.callee.has_value()) function_by_key(a.callee->key);
-        if (a.callee_qualified_name.has_value()) function_by_key(*a.callee_qualified_name);
         for (const TypedNode& c : n.children) node(c);
     }
 

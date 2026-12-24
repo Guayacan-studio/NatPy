@@ -174,19 +174,7 @@ private:
             }
             return;
         }
-        for (const auto& [f, v] : target.fields()) {
-            (void)f;
-            mark_unsafe_value(v);
-        }
-    }
-    void mark_unsafe_value(const AstValue& v) {
-        if (v.is_node()) {
-            mark_unsafe(v.as_node());
-        } else if (v.is_list()) {
-            for (const AstValue& e : v.as_list()) {
-                mark_unsafe_value(e);
-            }
-        }
+        for_each_child(target, [&](const AstNode& c) { mark_unsafe(c); });
     }
     bool call_only(const std::string& name) const {
         return bound_.count(name) != 0 && unsafe_.count(name) == 0 && escaping_.count(name) == 0;
@@ -210,10 +198,8 @@ private:
             if (!tgt.empty() && lambda_value(n) != nullptr) {
                 bound_[tgt].push_back(lambda_value(n));
             } else {
-                for (const AstValue& tv : n.list("targets")) {
-                    if (tv.is_node()) {
-                        mark_unsafe(tv.as_node());
-                    }
+                for (const AstNode& tv : n.nodes("targets")) {
+                    mark_unsafe(tv);
                 }
             }
         } else if (k == "AnnAssign") {
@@ -243,31 +229,16 @@ private:
                 }
             }
         } else if (k == "Delete") {
-            for (const AstValue& tv : n.list("targets")) {
-                if (tv.is_node()) {
-                    mark_unsafe(tv.as_node());
-                }
+            for (const AstNode& tv : n.nodes("targets")) {
+                mark_unsafe(tv);
             }
         } else if (k == "ExceptHandler") {
             if (std::optional<std::string> nm = n.string_field("name"); nm && !nm->empty()) {
                 unsafe_.insert(*nm);
             }
         }
-        for (const auto& [f, v] : n.fields()) {
-            (void)f;
-            collect_value(v);
-        }
+        for_each_child(n, [&](const AstNode& c) { collect(c); });
     }
-    void collect_value(const AstValue& v) {
-        if (v.is_node()) {
-            collect(v.as_node());
-        } else if (v.is_list()) {
-            for (const AstValue& e : v.as_list()) {
-                collect_value(e);
-            }
-        }
-    }
-
     // Pass 2: a load of a closure-bound name that is not the callee of a
     // Call at frame depth means the closure value leaks (returned, passed,
     // stored, or captured by another closure).
@@ -285,16 +256,12 @@ private:
             if (const AstNode* f = n.child("func")) {
                 uses(*f, depth, true);
             }
-            for (const AstValue& av : n.list("args")) {
-                if (av.is_node()) {
-                    uses(av.as_node(), depth, false);
-                }
+            for (const AstNode& av : n.nodes("args")) {
+                uses(av, depth, false);
             }
-            for (const AstValue& kv : n.list("keywords")) {
-                if (kv.is_node()) {
-                    if (const AstNode* v = kv.as_node().child("value")) {
-                        uses(*v, depth, false);
-                    }
+            for (const AstNode& kv : n.nodes("keywords")) {
+                if (const AstNode* v = kv.child("value")) {
+                    uses(*v, depth, false);
                 }
             }
             return;
@@ -309,19 +276,15 @@ private:
             return;
         }
         if (k == "FunctionDef") {
-            for (const AstValue& sv : n.list("body")) {
-                if (sv.is_node()) {
-                    uses(sv.as_node(), depth + 1, false);
-                }
+            for (const AstNode& sv : n.nodes("body")) {
+                uses(sv, depth + 1, false);
             }
             if (const AstNode* a = n.child("args")) {
                 uses(*a, depth, false);
             }
             for (const char* fld : {"decorator_list", "bases", "keywords"}) {
-                for (const AstValue& dv : n.list(fld)) {
-                    if (dv.is_node()) {
-                        uses(dv.as_node(), depth, false);
-                    }
+                for (const AstNode& dv : n.nodes(fld)) {
+                    uses(dv, depth, false);
                 }
             }
             return;
@@ -337,29 +300,14 @@ private:
                 uses(*it, depth, false);
             }
             for (const char* fld : {"body", "orelse"}) {
-                for (const AstValue& sv : n.list(fld)) {
-                    if (sv.is_node()) {
-                        uses(sv.as_node(), depth, false);
-                    }
+                for (const AstNode& sv : n.nodes(fld)) {
+                    uses(sv, depth, false);
                 }
             }
             return;
         }
-        for (const auto& [f, v] : n.fields()) {
-            (void)f;
-            uses_value(v, depth);
-        }
+        for_each_child(n, [&](const AstNode& c) { uses(c, depth, false); });
     }
-    void uses_value(const AstValue& v, int depth) {
-        if (v.is_node()) {
-            uses(v.as_node(), depth, false);
-        } else if (v.is_list()) {
-            for (const AstValue& e : v.as_list()) {
-                uses_value(e, depth);
-            }
-        }
-    }
-
     // Pass 3: record the closure literals that do NOT outlive the frame.
     void classify(const AstNode& n, int depth) {
         const std::string& k = n.kind();
@@ -373,9 +321,9 @@ private:
                 found(f);  // (1) immediately invoked
             }
             if (key_calls_.count(&n) != 0) {  // (3) a synchronous `key=`
-                for (const AstValue& kv : n.list("keywords")) {
-                    if (!kv.is_node() || kv.as_node().string_field("arg").value_or("") != "key") continue;
-                    const AstNode* v = kv.as_node().child("value");
+                for (const AstNode& kv : n.nodes("keywords")) {
+                    if (kv.string_field("arg").value_or("") != "key") continue;
+                    const AstNode* v = kv.child("value");
                     if (v != nullptr && v->kind() == "Lambda") found(v);
                     if (v != nullptr && v->kind() == "Attribute") within_frame_.insert(v);  // a bound method
                 }
@@ -400,19 +348,7 @@ private:
             }
         }
         const int d = (is_closure_literal_kind(k)) ? depth + 1 : depth;
-        for (const auto& [f, v] : n.fields()) {
-            (void)f;
-            classify_value(v, d);
-        }
-    }
-    void classify_value(const AstValue& v, int depth) {
-        if (v.is_node()) {
-            classify(v.as_node(), depth);
-        } else if (v.is_list()) {
-            for (const AstValue& e : v.as_list()) {
-                classify_value(e, depth);
-            }
-        }
+        for_each_child(n, [&](const AstNode& c) { classify(c, d); });
     }
 };
 
@@ -609,29 +545,15 @@ private:
             }
             return;
         }
-        for (const auto& [f, v] : n.fields()) {
-            (void)f;
-            collect_global_nonlocal_names_value(v, out);
-        }
+        for_each_child(n, [&](const AstNode& c) { collect_global_nonlocal_names(c, out); });
     }
-    static void collect_global_nonlocal_names_value(const AstValue& v, std::unordered_set<std::string>& out) {
-        if (v.is_node()) {
-            collect_global_nonlocal_names(v.as_node(), out);
-        } else if (v.is_list()) {
-            for (const AstValue& e : v.as_list()) collect_global_nonlocal_names_value(e, out);
-        }
-    }
-
     void walk_typed_for_ref_locals(const TypedNode& tn, const std::function<void(const std::string&, bool)>& add) {
         const AstNode* a = tn.ast;
         if (a != nullptr) {
             const std::string& k = a->kind();
             if (k == "Assign") {
-                for (const AstValue& tv : a->list("targets")) {
-                    if (!tv.is_node()) {
-                        continue;
-                    }
-                    if (std::optional<std::string> id = name_id(tv.as_node())) {
+                for (const AstNode& tv : a->nodes("targets")) {
+                    if (std::optional<std::string> id = name_id(tv)) {
                         const ResolvedType* vt = typed_type_of(a->child("value"));
                         if (vt != nullptr && is_ref_type(*vt)) {
                             add(*id, false);
@@ -744,11 +666,7 @@ private:
         // read like a `for` loop's iterable, not a ContainerElement. Dict
         // entries are read key then value, in CPython's evaluation order.
         if (k == "List" || k == "Set" || k == "Tuple") {
-            for (const AstValue& ev : expr->list("elts")) {
-                if (!ev.is_node()) {
-                    continue;
-                }
-                const AstNode& elt = ev.as_node();
+            for (const AstNode& elt : expr->nodes("elts")) {
                 if (elt.kind() == "Starred") {
                     emit_reads(b, elt.child("value"), ReadRole::Plain);
                 } else {
@@ -818,16 +736,12 @@ private:
                     emit_reads(b, &a, r);
                 }
             };
-            for (const AstValue& av : expr->list("args")) {
-                if (!av.is_node()) {
-                    continue;
-                }
-                const AstNode& a = av.as_node();
+            for (const AstNode& a : expr->nodes("args")) {
                 emit_call_arg(a, a.kind() == "Starred" ? ReadRole::ContainerElement : arg_role);
             }
-            for (const AstValue& kv : expr->list("keywords")) {
-                if (kv.is_node() && kv.as_node().child("value") != nullptr) {
-                    emit_call_arg(*kv.as_node().child("value"), arg_role);
+            for (const AstNode& kv : expr->nodes("keywords")) {
+                if (kv.child("value") != nullptr) {
+                    emit_call_arg(*kv.child("value"), arg_role);
                 }
             }
             if (func != nullptr && func->kind() == "Attribute") {
@@ -894,23 +808,15 @@ private:
                 // Only the first clause's source is evaluated once.
                 emit_reads(b, clauses[i].as_node().child("iter"), ReadRole::IterSource);
                 per_item_ = true;
-                emit_reads_value(b, *clauses[i].as_node().get("ifs"), ReadRole::Plain);
+                for (const AstNode& test : clauses[i].as_node().nodes("ifs")) emit_reads(b, &test, ReadRole::Plain);
             }
             for (const char* part : {"key", "value", "elt"}) emit_reads(b, expr->child(part), ReadRole::Plain);
             per_item_ = outer;
             return;
         }
-        if (k == "comprehension") {  // a clause: its source is iterated where it is, as a `for` statement's
-            emit_reads(b, expr->child("iter"), ReadRole::IterSource);
-            emit_reads_value(b, *expr->get("ifs"), ReadRole::Plain);
-            return;
-        }
         // BinOp / BoolOp / UnaryOp / Compare / JoinedStr / FormattedValue /
         // everything else: sub-expressions are plain reads.
-        for (const auto& [fname, val] : expr->fields()) {
-            (void)fname;
-            emit_reads_value(b, val, ReadRole::Plain);
-        }
+        for_each_child(*expr, [&](const AstNode& c) { emit_reads(b, &c, ReadRole::Plain); });
     }
 
     // Every operator is `is` or `is not`.
@@ -919,16 +825,6 @@ private:
         return !ops.empty() && std::all_of(ops.begin(), ops.end(), [](const AstValue& op) {
             return op.is_node() && (op.as_node().kind() == "Is" || op.as_node().kind() == "IsNot");
         });
-    }
-
-    void emit_reads_value(uint32_t b, const AstValue& v, ReadRole role) {
-        if (v.is_node()) {
-            emit_reads(b, &v.as_node(), role);
-        } else if (v.is_list()) {
-            for (const AstValue& e : v.as_list()) {
-                emit_reads_value(b, e, role);
-            }
-        }
     }
 
     // Every enclosing-scope reference name textually referenced in a nested
@@ -944,27 +840,14 @@ private:
             return;
         }
         const ReadRole role = escapes ? ReadRole::ClosureCapture : ReadRole::Plain;
-        for (const auto& [fname, val] : fn.fields()) {
-            (void)fname;
-            collect_names_in_value(b, val, role);
-        }
+        for_each_child(fn, [&](const AstNode& c) { read_names_in(b, c, role); });
     }
-    void collect_names_in_value(uint32_t b, const AstValue& v, ReadRole role) {
-        if (v.is_node()) {
-            const AstNode& n = v.as_node();
-            if (std::optional<std::string> id = name_id(n); id && is_ref_name(*id)) {
-                emit_read(b, &n, *id, role);
-                return;
-            }
-            for (const auto& [fname, sub] : n.fields()) {
-                (void)fname;
-                collect_names_in_value(b, sub, role);
-            }
-        } else if (v.is_list()) {
-            for (const AstValue& e : v.as_list()) {
-                collect_names_in_value(b, e, role);
-            }
+    void read_names_in(uint32_t b, const AstNode& n, ReadRole role) {
+        if (std::optional<std::string> id = name_id(n); id && is_ref_name(*id)) {
+            emit_read(b, &n, *id, role);
+            return;
         }
+        for_each_child(n, [&](const AstNode& c) { read_names_in(b, c, role); });
     }
 
     void wire_exception_edges(uint32_t b) {
@@ -1032,8 +915,8 @@ private:
             const AstNode* t = work.back();
             work.pop_back();
             if (t->kind() == "Tuple" || t->kind() == "List") {
-                for (const AstValue& ev : t->list("elts")) {
-                    if (ev.is_node()) work.push_back(&ev.as_node());
+                for (const AstNode& ev : t->nodes("elts")) {
+                    work.push_back(&ev);
                 }
             } else if (t->kind() == "Starred" && t->child("value") != nullptr) {
                 work.push_back(t->child("value"));
@@ -1135,17 +1018,13 @@ private:
             // StoreRHS when any target stores through a base (obj.f = / a[i] =
             // -- the value escapes into the store).
             bool any_store_target = false;
-            for (const AstValue& tv : s.list("targets")) {
-                if (tv.is_node() && !name_id(tv.as_node())) {
+            for (const AstNode& tv : s.nodes("targets")) {
+                if (!name_id(tv)) {
                     any_store_target = true;
                 }
             }
             emit_reads(cur, s.child("value"), any_store_target ? ReadRole::StoreRHS : ReadRole::AssignRHS);
-            for (const AstValue& tv : s.list("targets")) {
-                if (!tv.is_node()) {
-                    continue;
-                }
-                const AstNode& tgt = tv.as_node();
+            for (const AstNode& tgt : s.nodes("targets")) {
                 if (std::optional<std::string> id = name_id(tgt)) {
                     cur = emit_def(cur, *id, s.child("value"), &tgt);
                 } else {
@@ -1203,11 +1082,7 @@ private:
             return kNoBlock;
         }
         if (k == "Delete") {
-            for (const AstValue& tv : s.list("targets")) {
-                if (!tv.is_node()) {
-                    continue;
-                }
-                const AstNode& tgt = tv.as_node();
+            for (const AstNode& tgt : s.nodes("targets")) {
                 if (std::optional<std::string> id = name_id(tgt)) {
                     cur = emit_def(cur, *id, nullptr, &tgt);  // kill
                 } else {
@@ -1358,10 +1233,8 @@ private:
             return b;
         }
         if (k == "Tuple" || k == "List") {
-            for (const AstValue& ev : target.list("elts")) {
-                if (ev.is_node()) {
-                    b = emit_unpack_defs(b, ev.as_node());
-                }
+            for (const AstNode& ev : target.nodes("elts")) {
+                b = emit_unpack_defs(b, ev);
             }
         } else if (k == "Starred") {
             if (const AstNode* v = target.child("value")) {

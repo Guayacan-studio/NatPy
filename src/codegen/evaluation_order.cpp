@@ -317,8 +317,8 @@ EvalFacts EvaluationOrder::facts(const TypedNode& n, const std::set<std::string>
                 }
             }
             if (n.ast != nullptr) {
-                for (const AstValue& opv : n.ast->list("ops")) {
-                    if (opv.is_node() && (opv.as_node().kind() == "In" || opv.as_node().kind() == "NotIn")) {
+                for (const AstNode& opv : n.ast->nodes("ops")) {
+                    if ((opv.kind() == "In" || opv.kind() == "NotIn")) {
                         return kEffectful;  // a container's __contains__ / its elements' __eq__
                     }
                 }
@@ -508,8 +508,8 @@ std::vector<const TypedNode*> EvaluationOrder::slots(const TypedNode& node) cons
     for (const AstNode* a : positional_args(node)) {
         if (!place(a)) return {};
     }
-    for (const AstValue& kv : node.ast->list("keywords")) {
-        if (!kv.is_node() || !place(kv.as_node().child("value"))) return {};
+    for (const AstNode& kv : node.ast->nodes("keywords")) {
+        if (!place(kv.child("value"))) return {};
     }
     // A child of unknown position (an already-typed callee, a synthesized operand) must not be reordered
     // against the others.

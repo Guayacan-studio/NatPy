@@ -681,8 +681,7 @@ private:
     // Whether `n` is a call of the builtin one-argument `iter`.
     bool is_builtin_iter_call(const TypedNode& n) const {
         return n.kind == TypedNodeKind::Call && func_name(n) == "iter" && n.children.size() == 1 &&
-               (n.annotations.callee.has_value() ? n.annotations.callee->key
-                                                 : n.annotations.callee_qualified_name.value_or("")) == "builtins::iter" &&
+               n.annotations.callee.has_value() && n.annotations.callee->key == "builtins::iter" &&
                !n.annotations.callee_narrowed_from.has_value() && !n.children[0].annotations.is_spread_arg;
     }
 

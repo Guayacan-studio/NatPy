@@ -39,6 +39,7 @@ public:
 };
 
 class AstNode;
+class NodeRange;
 
 // One field value in an AstNode's `fields` map. Mirrors exactly what
 // ast.iter_fields() can produce once serialized to JSON by
@@ -190,6 +191,10 @@ public:
         return value->as_list();
     }
 
+    // The nodes of the list at `field_name`: every element, but for the holes of `kw_defaults` and a dict display's
+    // `keys`, and the plain strings of `global`'s `names`.
+    NodeRange nodes(const std::string& field_name) const;
+
     // Scalar convenience accessors: nullopt if the field is absent, null, or
     // not of the requested type. These cover the very common case of
     // reading a plain identifier/flag/number without touching AstValue
@@ -268,6 +273,60 @@ inline FinalAnnotation final_annotation_kind(const AstNode* annotation) {
         if (base != nullptr && names_final(*base)) return FinalAnnotation::Subscript;
     }
     return FinalAnnotation::None;
+}
+
+// The elements of an AST list that are nodes (AstNode::nodes).
+class NodeRange {
+public:
+    explicit NodeRange(const std::vector<AstValue>& items) : items_(items) {}
+
+    class iterator {
+    public:
+        iterator(const AstValue* at, const AstValue* end) : at_(at), end_(end) { skip(); }
+        const AstNode& operator*() const { return at_->as_node(); }
+        iterator& operator++() {
+            ++at_;
+            skip();
+            return *this;
+        }
+        bool operator!=(const iterator& other) const { return at_ != other.at_; }
+
+    private:
+        void skip() {
+            while (at_ != end_ && !at_->is_node()) ++at_;
+        }
+        const AstValue* at_;
+        const AstValue* end_;
+    };
+
+    iterator begin() const { return {items_.data(), items_.data() + items_.size()}; }
+    iterator end() const { return {items_.data() + items_.size(), items_.data() + items_.size()}; }
+
+private:
+    const std::vector<AstValue>& items_;
+};
+
+inline NodeRange AstNode::nodes(const std::string& field_name) const { return NodeRange(list(field_name)); }
+
+// Whether `pred` holds for a direct child of `node`, in source order of its fields.
+template <typename Pred>
+bool any_child(const AstNode& node, Pred&& pred) {
+    for (const auto& [field, value] : node.fields()) {
+        if (value.is_node() && pred(value.as_node())) return true;
+        if (!value.is_list()) continue;
+        for (const AstNode& child : NodeRange(value.as_list())) {
+            if (pred(child)) return true;
+        }
+    }
+    return false;
+}
+
+template <typename Visit>
+void for_each_child(const AstNode& node, Visit&& visit) {
+    any_child(node, [&](const AstNode& child) {
+        visit(child);
+        return false;
+    });
 }
 
 // How a name gets bound in a scope. A function body holds no import, class, `match` or `async` construct

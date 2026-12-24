@@ -159,8 +159,8 @@ void collect_self_field_stores(const AstNode& n, const std::string& receiver, st
     }
     std::function<void(const AstNode&)> note_target = [&](const AstNode& tgt) {
         if (tgt.kind() == "Tuple" || tgt.kind() == "List") {
-            for (const natpy::frontend::AstValue& e : tgt.list("elts")) {
-                if (e.is_node()) note_target(e.as_node());
+            for (const natpy::frontend::AstNode& e : tgt.nodes("elts")) {
+                note_target(e);
             }
             return;
         }
@@ -174,28 +174,15 @@ void collect_self_field_stores(const AstNode& n, const std::string& receiver, st
         }
     };
     if (k == "Assign") {
-        for (const natpy::frontend::AstValue& tv : n.list("targets")) {
-            if (tv.is_node()) {
-                note_target(tv.as_node());
-            }
+        for (const natpy::frontend::AstNode& tv : n.nodes("targets")) {
+            note_target(tv);
         }
     } else if (k == "AnnAssign" || k == "AugAssign") {
         if (const AstNode* tgt = n.child("target"); tgt != nullptr) {
             note_target(*tgt);
         }
     }
-    for (const auto& [field_name, value] : n.fields()) {
-        (void)field_name;
-        if (value.is_node()) {
-            collect_self_field_stores(value.as_node(), receiver, out);
-        } else if (value.is_list()) {
-            for (const natpy::frontend::AstValue& v : value.as_list()) {
-                if (v.is_node()) {
-                    collect_self_field_stores(v.as_node(), receiver, out);
-                }
-            }
-        }
-    }
+    for_each_child(n, [&](const AstNode& c) { collect_self_field_stores(c, receiver, out); });
 }
 
 bool calls_super_post_init(const TypedNode& n) {

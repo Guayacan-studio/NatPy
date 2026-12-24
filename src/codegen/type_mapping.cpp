@@ -1444,9 +1444,7 @@ std::vector<ConstexprFinalDecl> constexpr_final_module_decls(
         }
     }
     std::set<std::string> eligible;
-    for (const AstValue& v : outline.ast.list("body")) {
-        if (!v.is_node()) continue;
-        const AstNode& stmt = v.as_node();
+    for (const AstNode& stmt : outline.ast.nodes("body")) {
         if (stmt.kind() != "AnnAssign") continue;
         const AstNode* target = stmt.child("target");
         if (target == nullptr || target->kind() != "Name") continue;
