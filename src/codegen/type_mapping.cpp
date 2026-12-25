@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <iterator>
+#include <limits>
 #include <set>
 #include <sstream>
 #include <string_view>
@@ -1020,6 +1021,10 @@ std::string render_native_numeric_literal(const natpy::frontend::AstValue& value
         std::string text(buf, res.ptr);
         if (text.find_first_of(".e") == std::string::npos) text += ".0";
         return text + "f";
+    }
+    // A plain literal in its range is an `int` already.
+    if (is_int && cpp_type == "int" && value.as_int() >= 0 && value.as_int() <= std::numeric_limits<int32_t>::max()) {
+        return std::to_string(value.as_int());
     }
     if (is_int) return "static_cast<" + cpp_type + ">(" + render_int_literal(value.as_int()) + ")";
     // An integer literal past int64_t, accepted only into an unsigned 64-bit slot it fits.
