@@ -1178,6 +1178,7 @@ def main() -> None:
                 natpy_version, stdlib_flavor) / "natpylib-manifest.json"),
             source=stdlib_py_sources + runtime_headers, action=_run_coverage_stdlib)
         env.Depends(coverage_stdlib, [executable, miniz_library])
+        env.Alias("coverage_stdlib", coverage_stdlib)
 
     # =========================================================================
     # Tests (opt-in aliases only -- never part of env.Default()).

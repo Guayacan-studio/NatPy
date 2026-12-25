@@ -2,8 +2,8 @@
 # `scons coverage_baseline mode=testing coverage=1`, or an artifact of a CI run (testing.md section 11).
 # platforms: macos-arm64
 # figure of: macos-arm64
-# total compiler: lines 3830 of 73178, conditions 10741 of 32810, unreachable 0, elsewhere 803
-# total runtime: lines 660 of 7603, conditions 531 of 1855, unreachable 0, elsewhere 244
+# total compiler: lines 3827 of 73178, conditions 10730 of 32810, unreachable 0, elsewhere 803
+# total runtime: lines 657 of 7603, conditions 529 of 1855, unreachable 0, elsewhere 244
 # total stdlib: lines 1256 of 9407, conditions 995 of 2643, unreachable 0, elsewhere 6
 # lines conditions  file
      5          3  runtime/include/natpy_rt/atexit_native.h
@@ -14,7 +14,7 @@
     19          9  runtime/include/natpy_rt/detail/object_refcount.h
     24          3  runtime/include/natpy_rt/detail/ref_list_storage.h
      3          1  runtime/include/natpy_rt/detail/small_alloc.h
-    59         21  runtime/include/natpy_rt/detail/state_impl.h
+    56         19  runtime/include/natpy_rt/detail/state_impl.h
      7          1  runtime/include/natpy_rt/detail/variance.h
      6          9  runtime/include/natpy_rt/dunder_concepts.h
     37         25  runtime/include/natpy_rt/exceptions.h
@@ -99,12 +99,12 @@
      4          5  src/analysis/ssa.cpp
      1          0  src/analysis/ssa.h
     45        223  src/analysis/store_effects.cpp
-    49         78  src/backend/cxx_invoke.cpp
+    46         71  src/backend/cxx_invoke.cpp
     99         78  src/backend/process.cpp
     57        120  src/backend/vcxproj.cpp
     33         57  src/cli/args.cpp
      0          1  src/cli/args.h
-     1          6  src/cli/config.cpp
+     1          5  src/cli/config.cpp
      2         10  src/cli/terminal.cpp
      0         72  src/codegen/cpp_text.cpp
      7          3  src/codegen/emit_bootstrap.cpp
@@ -121,8 +121,8 @@
     19         13  src/diagnostics/render.cpp
      4          8  src/discovery/module_map.cpp
     12         36  src/driver/bundle_search.cpp
-    12         24  src/driver/compile_cache.cpp
-   969        617  src/driver/driver.cpp
+    12         23  src/driver/compile_cache.cpp
+   969        615  src/driver/driver.cpp
      0          2  src/driver/file_groups.h
     32         49  src/driver/flavor.cpp
      0          9  src/driver/glob.h

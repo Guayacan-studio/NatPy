@@ -1092,6 +1092,8 @@ def main() -> int:
         _limit_compile_cache(args.compile_cache, args.compile_cache_limit)
 
     args.program_coverage = coverage_measure.Counts() if args.coverage_out else None
+    if args.program_coverage is not None:
+        os.environ.setdefault("LLVM_PROFILE_FILE", os.devnull)      # natpy's own profile, outside a whole battery
 
     fixtures = [f for f in discover(Path(args.tests_dir), args.workdir)
                 if fnmatch.fnmatch(f.name, args.filter)]

@@ -987,6 +987,19 @@ gh run download <run id> -n coverage-baseline -D tests/coverage
 Take either side of a merge conflict in `tests/coverage/` and do the same. `report.txt`, beside the artifact's files and
 in the build tree's `coverage/`, lists everything uncovered; it is not committed.
 
+To raise the coverage of the stdlib or the runtime without a battery for each try, put the new cases and
+`test_registry.py` in `<dir>/cases/`, and ask what they still leave on top of a whole battery's measurement:
+
+```bash
+B=build/scons/testing-macos-desktop-clang-coverage
+scons coverage_stdlib mode=testing coverage=1
+python3 tests/harness/run_tests.py --natpy $B/bin/natpy --cxx clang++ --mode testing --tests-dir <dir> \
+    --workdir <dir>/work --no-fuzz --no-library-bundle-e2e \
+    --coverage-stdlib $B/stdlib/coverage/bundles --coverage-out <dir>/programs.json
+python3 tools/coverage_gate.py left <measurement.json> --build $B --programs <dir>/programs.json \
+    --file '*natpy_stdlib/statistics.py'
+```
+
 `coverage=1` has a tree of its own (`builder/coverage_support.py`), for `toolchain=clang` and `mingw`, `mode=testing`:
 
 - **natpy** and its unit tests are instrumented. Nothing natpy links into a program is, nor CPython's sources. A digest
@@ -1011,7 +1024,7 @@ What would make two runs differ is kept out:
   fixture is added;
 - the harness starts without the build states and the compile cache of earlier runs, which skip work of natpy;
 - a path that is taken only when two threads or builds meet has a test that makes them meet (`check_compile_cache` in
-  `test_incremental_e2e.py`, `stdlib_cov_futures_blocked.py`); give the next one that comes and goes the same;
+  `test_incremental_e2e.py`, `stdlib_cov_condition_blocked.py`); give the next one that comes and goes the same;
 - the counters are atomic, because the count of one side of a condition is a difference of two counters.
 
 ### 11.5 In CI, and in SGCL
