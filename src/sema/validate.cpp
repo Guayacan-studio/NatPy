@@ -1,6 +1,7 @@
 #include "validate.h"
 
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <set>
 
@@ -26,92 +27,10 @@ using natpy::frontend::TypeExpr;
 
 namespace {
 
-// Resolves `name` to an imported class's full cross-module ClassInterface
-// (is_final, methods, bases, ...), or nullptr when `name` isn't an imported
-// class or its module hasn't been resolved yet. Reuses TypeResolver's own
-// from_import_aliases lookup (types.cpp's classify_class_by_name /
-// is_value_type_class do the identical two-step lookup) rather than
-// reinventing import resolution here; `already_resolved_imports` is the
-// same map interface.cpp's resolve_interface already threads through S3's
-// import-wave order, so every module `outline.imports` references is
-// present by the time this module is validated.
-const ClassInterface* find_imported_class_iface(
-    const TypeResolver& resolver, const std::string& name,
-    const std::map<std::string, ResolvedInterface>& already_resolved_imports) {
-    const auto& aliases = resolver.context().from_import_aliases;
-    auto alias_it = aliases.find(name);
-    if (alias_it == aliases.end()) return nullptr;
-    const auto& [module, symbol] = alias_it->second;
-    auto mod_it = already_resolved_imports.find(module);
-    if (mod_it == already_resolved_imports.end()) return nullptr;
-    auto cls_it = mod_it->second.classes.find(symbol);
-    return cls_it == mod_it->second.classes.end() ? nullptr : &cls_it->second;
-}
-
 std::optional<std::string> simple_name_of(TypeExpr expr) {
-    if (expr == nullptr) return std::nullopt;
     if (expr->kind() == "Name") return expr->string_field("id");
     if (expr->kind() == "Attribute") return expr->string_field("attr");
     return std::nullopt;
-}
-
-// Rule: value-type inheritance only from value types (modules.md §5 Rule A).
-void check_value_type_inheritance(const ModuleOutline& outline, TypeResolver& resolver, DiagnosticSink& diagnostics) {
-    for (const ClassDecl& cls : outline.classes) {
-        if (!cls.is_value_type) continue;
-        for (TypeExpr base : cls.bases) {
-            std::optional<std::string> base_name = simple_name_of(base);
-            if (!base_name.has_value()) continue;
-            std::optional<TypeCategory> base_category = resolver.classify_class_by_name(*base_name);
-            if (!base_category.has_value()) continue;  // unresolved/marker base; best-effort skip
-            if (*base_category != TypeCategory::Value) {
-                diagnostics.emplace_back(Severity::Error, Stage::Resolve,
-                                          "value type '" + cls.name + "' cannot inherit from non-value-type base '" +
-                                              *base_name +
-                                              "'; a @value_type class may only inherit from another @value_type "
-                                              "class",
-                                          cls.span);
-            }
-        }
-    }
-}
-
-// Rule: no method override on value types (modules.md §5 Rule B).
-void check_value_type_no_override(const ModuleOutline& outline, TypeResolver& resolver,
-                                  const std::map<std::string, ResolvedInterface>& already_resolved_imports,
-                                  DiagnosticSink& diagnostics) {
-    for (const ClassDecl& cls : outline.classes) {
-        if (!cls.is_value_type) continue;
-        for (TypeExpr base : cls.bases) {
-            std::optional<std::string> base_name = simple_name_of(base);
-            if (!base_name.has_value()) continue;
-            if (!resolver.is_value_type_class(*base_name)) continue;
-            // Method names are directly available for an own-module base
-            // through this narrow lookup (see TypeResolver::
-            // own_class_method_names); a base imported from another module
-            // falls back to its already-resolved ClassInterface.
-            std::vector<std::string> base_methods;
-            if (std::optional<std::vector<std::string>> own = resolver.own_class_method_names(*base_name)) {
-                base_methods = *std::move(own);
-            } else if (const ClassInterface* iface =
-                           find_imported_class_iface(resolver, *base_name, already_resolved_imports)) {
-                base_methods.reserve(iface->methods.size());
-                for (const ResolvedFunction& m : iface->methods) base_methods.push_back(m.name);
-            } else {
-                continue;
-            }
-            for (const FunctionSig& method : cls.methods) {
-                if (std::find(base_methods.begin(), base_methods.end(), method.name) != base_methods.end()) {
-                    diagnostics.emplace_back(
-                        Severity::Error, Stage::Resolve,
-                        "value type '" + cls.name + "' overrides method '" + method.name +
-                            "' defined by its value-type base '" + *base_name +
-                            "'; method overrides are not permitted on value types",
-                        method.span);
-                }
-            }
-        }
-    }
 }
 
 // Rule: `@dataclass(init=False)` on a `@value_type` class is only meaningful
@@ -166,8 +85,8 @@ void check_value_type_property_getter_only(const ModuleOutline& outline, Diagnos
     }
 }
 
-// Rule: Ref<T> parameters may not default to None (functions-and-calls.md
-// §2), and every parameter other than the receiver (a non-static method's
+// Rule: a parameter whose type is not nullable may not default to None
+// (functions-and-calls.md §2), and every parameter other than the receiver (a non-static method's
 // first parameter -- positional, like CPython's self/cls convention, not a
 // reserved name) must carry a type annotation (S5's own contract:
 // "parameters are not inferred").
@@ -187,21 +106,18 @@ void check_params(const std::vector<Param>& params, bool has_receiver, TypeResol
             continue;
         }
 
-        if (!param.has_default || param.default_expr == nullptr || !is_none_literal(*param.default_expr)) {
-            continue;
-        }
+        if (param.default_expr == nullptr || !is_none_literal(*param.default_expr)) continue;
 
         DiagnosticSink scratch;  // don't double-report "unresolved type" here; resolve_interface's own
                                   // signature computation already reports that once.
         std::optional<ResolvedType> resolved = resolver.resolve(param.type, scratch);
-        if (!resolved.has_value() || resolved->nullable || resolved->category == TypeCategory::Value) {
-            continue;
-        }
+        if (!resolved.has_value() || resolved->nullable || resolved->is_none_marker) continue;
 
+        const std::string type = type_id_display(resolved->id, /*with_nullable=*/false);
         diagnostics.emplace_back(Severity::Error, Stage::Resolve,
-                                  "parameter '" + param.name + "' has type '" + resolved->id.name +
-                                      "' (a non-nullable reference type) and cannot default to None; write '" +
-                                      resolved->id.name + " | None = None' instead",
+                                  "parameter '" + param.name + "' has type '" + type +
+                                      "', which does not hold None, and cannot default to None; write '" + type +
+                                      " | None = None' instead",
                                   param.span);
     }
 }
@@ -229,172 +145,78 @@ void check_all_functions(const ModuleOutline& outline, TypeResolver& resolver, D
     resolver.clear_active_type_params();
 }
 
-// Rule: a class-body `Final` field (final-constants.md, Field::is_final --
-// `x: Final[T]`) may be written at most once, and only from within
-// `__init__` -- enforced purely at this semantic layer, since the field
-// itself emits no C++ `const` (Field::is_final's own comment explains why).
-// FunctionSig carries no body reference (S2's own "never enter a function
-// body" charter, generator-detection aside), so this walks the class's raw
-// ClassDef AST directly (found by name in ModuleOutline::ast) rather than
-// FunctionSig/ClassDecl.
-bool is_self_final_field_target(const AstNode& target, const std::string& receiver_name,
-                                 const std::set<std::string>& final_fields, std::string& field_out) {
-    if (receiver_name.empty()) return false;
-    if (target.kind() != "Attribute") return false;
-    const AstNode& value = target.node("value");
-    if (value.kind() != "Name" || value.string_field("id").value_or("") != receiver_name) {
-        return false;
+// Counts the writes to `receiver`'s `final_fields` below `node`: any target, of an assignment, a `for`, a `with` or an
+// unpacking. Every *syntactic* occurrence counts, whatever path reaches it (modules.md §8).
+void collect_final_field_writes(const AstNode& node, const std::string& receiver, const std::set<std::string>& final_fields,
+                                std::map<std::string, int>& counts) {
+    // A nested function with a parameter of the receiver's name writes to another object.
+    if (node.kind() == "FunctionDef" &&
+        any_child(node.node("args"), [&](const AstNode& arg) { return arg.string_field("arg") == receiver; })) {
+        return;
     }
-    std::string attr = target.string_field("attr").value_or("");
-    if (final_fields.count(attr) == 0) return false;
-    field_out = attr;
-    return true;
+    if (node.kind() == "Attribute" && node.node("ctx").kind() == "Store" &&
+        node.node("value").string_field("id") == receiver) {
+        const std::string attr = *node.string_field("attr");
+        if (final_fields.count(attr) != 0) ++counts[attr];
+    }
+    for_each_child(node, [&](const AstNode& c) { collect_final_field_writes(c, receiver, final_fields, counts); });
 }
 
-// Generic recursive walk (mirrors outline.cpp's subtree_contains_yield):
-// counts every `self.<final field> = ...` / augmented-assignment write
-// found anywhere in `node`'s subtree, stopping at (not descending into) a
-// nested `FunctionDef`/`AsyncFunctionDef`/`Lambda` -- a nested closure's own
-// write is that closure's concern, not this method's. Conservatively counts
-// every *syntactic* occurrence rather than attempting control-flow-sensitive
-// "exactly one path assigns" analysis (e.g. an if/else where only one arm
-// assigns is still flagged as two writes) -- see Field::is_final's own
-// comment on this being a deliberately conservative first cut.
-void collect_self_final_field_writes(const AstNode& node, const std::string& receiver_name,
-                                      const std::set<std::string>& final_fields,
-                                      std::map<std::string, int>& counts) {
-    const std::string& k = node.kind();
-    if (k == "FunctionDef" || k == "Lambda") return;
-    if (k == "Assign") {
-        for (const AstNode& tv : node.nodes("targets")) {
-            std::string field_name;
-            if (is_self_final_field_target(tv, receiver_name, final_fields, field_name)) {
-                counts[field_name]++;
-            }
-        }
-    } else if (k == "AugAssign") {
-        const AstNode& target = node.node("target");
-        std::string field_name;
-        if (is_self_final_field_target(target, receiver_name, final_fields, field_name)) {
-            counts[field_name]++;
+template <typename Visit>
+void for_each_method(const ModuleOutline& outline, const ClassDecl& cls, Visit&& visit) {
+    for (const AstNode& node : outline.ast.nodes("body")) {
+        if (node.kind() != "ClassDef" || node.string_field("name") != cls.name) continue;
+        for (const AstNode& member : node.nodes("body")) {
+            if (member.kind() == "FunctionDef") visit(member);
         }
     }
-    for_each_child(node, [&](const AstNode& c) { collect_self_final_field_writes(c, receiver_name, final_fields, counts); });
 }
 
-const AstNode* find_class_def_ast(const AstNode& module_ast, const std::string& class_name) {
-    for (const AstNode& node : module_ast.nodes("body")) {
-        if (node.kind() == "ClassDef" && node.string_field("name").value_or("") == class_name) {
-            return &node;
-        }
+// The name a method gives its receiver, or "" when it has none.
+std::string receiver_of(const AstNode& method) {
+    for (const AstNode& decorator : method.nodes("decorator_list")) {
+        if (decorator.string_field("id") == "staticmethod") return "";
     }
-    return nullptr;
+    for (const char* params : {"posonlyargs", "args"}) {
+        for (const AstNode& param : method.node("args").nodes(params)) return *param.string_field("arg");
+    }
+    return "";
 }
 
+// Rule: a class-body `Final` field is written at most once, and only in `__init__` (modules.md §8). The field emits no
+// C++ `const`, so this check is all that enforces it.
 void check_final_fields_not_violated(const ModuleOutline& outline, DiagnosticSink& diagnostics) {
     for (const ClassDecl& cls : outline.classes) {
         std::set<std::string> final_fields;
         for (const Field& f : cls.fields) {
             if (f.is_final) final_fields.insert(f.name);
         }
-        if (final_fields.empty()) continue;
-
-        const AstNode* class_ast = find_class_def_ast(outline.ast, cls.name);
-        if (class_ast == nullptr) continue;
-
-        for (const AstNode& member : class_ast->nodes("body")) {
-            if (member.kind() != "FunctionDef") continue;
-            std::string method_name = member.string_field("name").value_or("");
-
-            // A @staticmethod has no receiver at all -- find its FunctionSig
-            // (already decorator-classified by outline.cpp) to avoid treating
-            // an ordinary first parameter as if it were self/cls.
-            bool is_static = false;
-            for (const FunctionSig& m : cls.methods) {
-                if (m.name == method_name) {
-                    is_static = m.is_static;
-                    break;
-                }
-            }
-            std::string receiver_name;
-            if (!is_static) {
-                const AstNode& args_node = member.node("args");
-                for (const char* field_name : {"posonlyargs", "args"}) {
-                    for (const AstNode& v : args_node.nodes(field_name)) {
-                        receiver_name = v.string_field("arg").value_or("");
-                        break;
-                    }
-                    if (!receiver_name.empty()) break;
-                }
-            }
-
+        for_each_method(outline, cls, [&](const AstNode& method) {
             std::map<std::string, int> writes;
-            for (const AstNode& stmt : member.nodes("body")) {
-                collect_self_final_field_writes(stmt, receiver_name, final_fields, writes);
-            }
+            const std::string receiver = receiver_of(method);
+            for (const AstNode& stmt : method.nodes("body")) collect_final_field_writes(stmt, receiver, final_fields, writes);
             for (const auto& [field_name, count] : writes) {
-                if (method_name != "__init__") {
+                if (method.string_field("name") != "__init__") {
                     diagnostics.emplace_back(Severity::Error, Stage::Check,
-                                              "cannot assign to Final field '" + field_name +
-                                                  "' outside of '__init__'",
-                                              member.span());
+                                              "cannot assign to Final field '" + field_name + "' outside of '__init__'",
+                                              method.span());
                 } else if (count > 1) {
-                    diagnostics.emplace_back(
-                        Severity::Error, Stage::Check,
-                        "Final field '" + field_name + "' is assigned more than once in '__init__'", member.span());
+                    diagnostics.emplace_back(Severity::Error, Stage::Check,
+                                              "Final field '" + field_name + "' is assigned more than once in '__init__'",
+                                              method.span());
                 }
             }
-        }
+        });
     }
 }
 
-// True iff `stmt` is an expression statement whose whole value is a
-// `super().__init__(...)` call (mirrors outline.cpp's ast_is_super_init_call
-// and emit_source.cpp's is_super_init_call_stmt -- this codebase duplicates
-// such small syntactic predicates per pipeline stage rather than sharing a
-// header between the frontend, sema and codegen).
-bool is_super_init_stmt(const AstNode& stmt) {
-    if (stmt.kind() != "Expr") return false;
-    const AstNode& call = stmt.node("value");
-    if (call.kind() != "Call") return false;
-    const AstNode& func = call.node("func");
-    if (func.kind() != "Attribute") return false;
-    if (func.string_field("attr").value_or("") != "__init__") return false;
-    const AstNode& base = func.node("value");
-    if (base.kind() != "Call") return false;
-    const AstNode& base_func = base.node("func");
-    return base_func.kind() == "Name" &&
-           base_func.string_field("id").value_or("") == "super";
-}
-
-// Rule: a root class's `super().__init__()` reaches `object.__init__`, which
-// takes no arguments and does nothing. The call itself is simply dropped
-// (emit_source.cpp's ExprStmt case); passing it an argument is the same
-// TypeError CPython raises, reported statically here.
-//
-// Nothing constrains where `super().__init__(...)` may appear otherwise: it
-// lowers to an ordinary qualified `Base::__init__(...)` call emitted in place
-// (classes-inheritance.md §4a), so it may sit inside a branch or a loop, run
-// more than once, or follow any statement at all.
-void check_root_super_init_args(const ModuleOutline& outline, DiagnosticSink& diagnostics) {
-    for (const ClassDecl& cls : outline.classes) {
-        if (!cls.bases.empty()) continue;
-        const AstNode* class_ast = find_class_def_ast(outline.ast, cls.name);
-        if (class_ast == nullptr) continue;
-        for (const AstNode& member : class_ast->nodes("body")) {
-            if (member.kind() != "FunctionDef") continue;
-            if (member.string_field("name").value_or("") != "__init__") continue;
-            for (const AstNode& stmt : member.nodes("body")) {
-                if (!is_super_init_stmt(stmt)) continue;
-                const AstNode& call = stmt.node("value");
-                if (call.list("args").empty() && call.list("keywords").empty()) continue;
-                diagnostics.emplace_back(Severity::Error, Stage::Check,
-                                          "'object.__init__()' takes no arguments -- class '" + cls.name +
-                                              "' has no base class to forward them to",
-                                          stmt.span());
-            }
-        }
-    }
+// `super().__init__(...)`
+bool is_super_init_call(const AstNode& node) {
+    if (node.kind() != "Call") return false;
+    const AstNode& func = node.node("func");
+    if (func.string_field("attr") != "__init__") return false;
+    const AstNode& receiver = func.node("value");
+    return receiver.kind() == "Call" && receiver.node("func").string_field("id") == "super";
 }
 
 // Rule: `enum.Enum`/`IntEnum`/`StrEnum` declaration restrictions
@@ -509,15 +331,18 @@ void check_enum_declaration(const ModuleOutline& outline, DiagnosticSink& diagno
     }
 }
 
+const ResolvedInterface* find_module(const std::string& module, const ResolvedInterface& own,
+                                     const std::map<std::string, ResolvedInterface>& imports) {
+    if (module == own.dotted_name) return &own;
+    auto it = imports.find(module);
+    return it == imports.end() ? nullptr : &it->second;
+}
+
 // A class of `own` or of one of its imports, by (module, name).
 const ClassInterface* find_any_class(const TypeId& id, const ResolvedInterface& own,
                                      const std::map<std::string, ResolvedInterface>& imports) {
-    const ResolvedInterface* iface = &own;
-    if (id.module != own.dotted_name) {
-        auto it = imports.find(id.module);
-        if (it == imports.end()) return nullptr;
-        iface = &it->second;
-    }
+    const ResolvedInterface* iface = find_module(id.module, own, imports);
+    if (iface == nullptr) return nullptr;
     auto cls = iface->classes.find(id.name);
     return cls == iface->classes.end() ? nullptr : &cls->second;
 }
@@ -546,13 +371,10 @@ std::optional<std::string> mutable_default_kind(const AstNode& value, const Reso
     if (func.kind() != "Name") return std::nullopt;
     std::string name = func.string_field("id").value_or("");
     std::optional<SymbolEntry> sym = resolve_symbol(name, own);
-    if (sym.has_value()) {
-        if ((sym->module.empty() || sym->module == "builtins") && is_mutable_builtin_name(sym->name)) return sym->name;
-        const ClassInterface* ci = find_any_class(TypeId{sym->module, sym->name, {}}, own, imports);
-        if (ci != nullptr && dataclass_hash_action(*ci) == DataclassHashAction::Unhashable) return sym->name;
-        return std::nullopt;
-    }
-    if (is_mutable_builtin_name(name)) return name;
+    if (!sym.has_value()) return std::nullopt;
+    if (sym->module == "builtins" && is_mutable_builtin_name(sym->name)) return sym->name;
+    const ClassInterface* ci = find_any_class(TypeId{sym->module, sym->name, {}}, own, imports);
+    if (ci != nullptr && dataclass_hash_action(*ci) == DataclassHashAction::Unhashable) return sym->name;
     return std::nullopt;
 }
 
@@ -621,12 +443,8 @@ std::optional<std::vector<ResolvedParam>> default_call_params(const AstNode& fun
         if (!cls->type_params.empty()) return std::nullopt;
         return constructor_params(*cls, lookup).value_or(std::vector<ResolvedParam>{});
     }
-    const ResolvedInterface* iface = sym->module == own.dotted_name ? &own : nullptr;
-    if (iface == nullptr) {
-        auto it = imports.find(sym->module);
-        if (it == imports.end()) return std::nullopt;
-        iface = &it->second;
-    }
+    // A symbol names its defining module, which is `own` or already resolved.
+    const ResolvedInterface* iface = find_module(sym->module, own, imports);
     auto fn = iface->functions.find(sym->name);
     if (fn == iface->functions.end() || !fn->second.type_params.empty()) return std::nullopt;
     return fn->second.params;
@@ -697,13 +515,9 @@ void check_default_values(const ModuleOutline& outline, const ResolvedInterface&
 // The Python spelling of a final builtin class (collections.md §4a), or nullopt for any other base.
 std::optional<std::string> final_builtin_name(const TypeId& base) {
     if (base.module != "builtins") return std::nullopt;
-    static const std::map<std::string, std::string> python_names = {
-        {"list", "list"}, {"dict", "dict"}, {"_OrderedDict", "OrderedDict"}, {"set", "set"},
-        {"frozenset", "frozenset"}, {"_VarTuple", "tuple"}, {"str", "str"}, {"bytes", "bytes"},
-        {"bytearray", "bytearray"}};
-    auto it = python_names.find(base.name);
-    if (it == python_names.end()) return std::nullopt;
-    return it->second;
+    if (base.name == "_OrderedDict") return "OrderedDict";
+    if (base.name == "_VarTuple") return "tuple";
+    return base.name;
 }
 
 // Collects every @final method name reachable from `ci`'s bases, mapped to its declaring class.
@@ -719,10 +533,9 @@ void collect_final_methods(const ClassInterface& ci, const ClassLookup& lookup, 
     }
 }
 
-// A base method `m` is a virtual slot an own method of the same shape overrides (not a static, a member
-// template, or a value type's non-virtual member).
-bool is_virtual_slot(const ClassInterface& base, const ResolvedFunction& m) {
-    return !base.is_value_type && !m.is_static && !m.is_classmethod && m.type_params.empty() &&
+// Method `m` of a reference class is a virtual slot, not a static or a member template.
+bool is_virtual_slot(const ResolvedFunction& m) {
+    return !m.is_static && !m.is_classmethod && m.type_params.empty() &&
            m.name != "__init__";
 }
 
@@ -734,7 +547,7 @@ void check_noexcept_overrides(const ClassDecl& cls, const ClassInterface& ci, co
     if (ci.is_value_type) return;
     for (const ResolvedFunction& m : ci.methods) {
         // A getter follows its root's slot whatever it says; S5.7 checks it (noexcept-inference.md §4).
-        if (!is_virtual_slot(ci, m) || emits_noexcept(m) || m.name.rfind("__natpy_get_", 0) == 0) continue;
+        if (!is_virtual_slot(m) || emits_noexcept(m) || m.name.rfind("__natpy_get_", 0) == 0) continue;
         bool explicit_off = m.noexcept_spec == natpy::frontend::NoexceptSpec::Off;
         if (!explicit_off && !m.is_abstract) continue;
         std::set<std::string> owners = noexcept_slot_owners(ci, m.name, m.params.size(), lookup);
@@ -783,6 +596,55 @@ std::optional<std::pair<const ClassInterface*, const ResolvedFunction*>> nearest
     return std::nullopt;
 }
 
+// Rules A and B of modules.md §5: a value type inherits only from value types, and overrides none of their methods.
+void check_value_type_bases(const ClassDecl& cls, const ClassInterface& ci, const ClassLookup& lookup,
+                            DiagnosticSink& diagnostics) {
+    if (!cls.is_value_type) return;  // an enum is a value type too, over a base of its own kind
+    for (const ResolvedBase& b : ci.bases) {
+        if (b.category == TypeCategory::Value || b.id.name == "object") continue;
+        diagnostics.emplace_back(Severity::Error, Stage::Resolve,
+                                 "value type '" + cls.name + "' cannot inherit from non-value-type base '" +
+                                     type_id_display(b.id, /*with_nullable=*/false) +
+                                     "'; a @value_type class may only inherit from another @value_type class",
+                                 cls.span);
+    }
+    for (const FunctionSig& method : cls.methods) {
+        std::set<std::string> visited;
+        const auto base = nearest_base_method(ci, method.name, lookup, visited);
+        if (!base.has_value() || !base->first->is_value_type) continue;
+        diagnostics.emplace_back(Severity::Error, Stage::Resolve,
+                                 "value type '" + cls.name + "' overrides method '" + method.name +
+                                     "' defined by its value-type base '" + base->first->name +
+                                     "'; method overrides are not permitted on value types",
+                                 method.span);
+    }
+}
+
+// Rule: a base is a class: not a number, a function or tuple type, a class value, `None` or a `T | None`.
+void check_bases_are_classes(const ClassDecl& cls, const ClassInterface& ci, DiagnosticSink& diagnostics) {
+    if (ci.enum_kind != EnumKind::None) return;  // `class C(int, Enum)` has its own diagnostic
+    static const std::set<std::string> kNoClass = {"int", "float", "bool", "Callable", "tuple", "type", "None"};
+    for (const ResolvedBase& b : ci.bases) {
+        const bool builtin = b.id.module.empty() || b.id.module == "builtins";
+        if (!b.id.nullable && !is_native_cpp_module(b.id.module) && !(builtin && kNoClass.count(b.id.name) != 0)) continue;
+        diagnostics.emplace_back(Severity::Error, Stage::Resolve,
+                                 "class '" + cls.name + "' cannot inherit from '" +
+                                     type_id_display(b.id, /*with_nullable=*/true) + "', which is not a class",
+                                 cls.span);
+    }
+}
+
+// Rule: a `super().__init__(...)` that reaches `object.__init__` passes it nothing, as CPython's TypeError says.
+void check_super_init_args(const AstNode& node, const ClassDecl& cls, DiagnosticSink& diagnostics) {
+    if (is_super_init_call(node) && !(node.list("args").empty() && node.list("keywords").empty())) {
+        diagnostics.emplace_back(Severity::Error, Stage::Check,
+                                  "'object.__init__()' takes no arguments -- class '" + cls.name +
+                                      "' has no base class to forward them to",
+                                  node.span());
+    }
+    for_each_child(node, [&](const AstNode& c) { check_super_init_args(c, cls, diagnostics); });
+}
+
 // Rule: a static or class method cannot take the name of a base's instance method, nor an instance method the
 // name of a base's static or class method. Instance methods dispatch through C++ virtual functions and static ones
 // do not, so the base's caller would never reach the replacement CPython calls.
@@ -793,7 +655,7 @@ void check_static_instance_mixing(const ClassDecl& cls, const ClassInterface& ci
         return m.is_static ? std::string("static method") : m.is_classmethod ? "class method" : "instance method";
     };
     for (const ResolvedFunction& m : ci.methods) {
-        if (m.name == "__init__" || m.name == "__new__" || m.name.rfind("__natpy_", 0) == 0 || is_private_method(m)) continue;
+        if (m.name == "__init__" || m.name.rfind("__natpy_", 0) == 0 || is_private_method(m)) continue;
         std::set<std::string> visited;
         auto base = nearest_base_method(ci, m.name, lookup, visited);
         if (!base.has_value()) continue;
@@ -810,6 +672,15 @@ void check_static_instance_mixing(const ClassDecl& cls, const ClassInterface& ci
 }
 
 }  // namespace
+
+bool super_init_is_object_init(const ClassInterface& ci, const ClassLookup& lookup) {
+    return std::all_of(ci.bases.begin(), ci.bases.end(), [&](const ResolvedBase& b) {
+        if (b.id.module.empty() && b.id.name == "object") return true;
+        const ClassInterface* base = lookup(b.id);
+        return base != nullptr && !base->dataclass.present && !has_method(*base, "__init__") &&
+               super_init_is_object_init(*base, lookup);
+    });
+}
 
 // Rule: a @final class has no subclass, and a @final method is overridden by no class below it --
 // checked on resolved bases, so a subscripted (`Box[int]`), module-qualified (`m.Base`), aliased
@@ -843,9 +714,7 @@ void check_final_inheritance(const ModuleOutline& outline, const ResolvedInterfa
                              DiagnosticSink& diagnostics) {
     ClassLookup lookup = [&](const TypeId& id) { return find_any_class(id, own, already_resolved_imports); };
     for (const ClassDecl& cls : outline.classes) {
-        auto ci_it = own.classes.find(cls.name);
-        if (ci_it == own.classes.end()) continue;
-        const ClassInterface& ci = ci_it->second;
+        const ClassInterface& ci = own.classes.at(cls.name);
         for (const ResolvedBase& b : ci.bases) {
             const ClassInterface* bci = lookup(b.id);
             if (bci == nullptr || !bci->is_final) continue;
@@ -871,6 +740,13 @@ void check_final_inheritance(const ModuleOutline& outline, const ResolvedInterfa
                                          "generics.md §2a)",
                                      method.span);
         }
+        check_bases_are_classes(cls, ci, diagnostics);
+        check_value_type_bases(cls, ci, lookup, diagnostics);
+        if (super_init_is_object_init(ci, lookup)) {
+            for_each_method(outline, cls, [&](const AstNode& method) {
+                if (method.string_field("name") == "__init__") check_super_init_args(method, cls, diagnostics);
+            });
+        }
         check_noexcept_overrides(cls, ci, lookup, diagnostics);
         check_static_instance_mixing(cls, ci, lookup, diagnostics);
         check_iterator_protocol(cls, ci, lookup, diagnostics);
@@ -885,7 +761,6 @@ std::string inline_rejection(const FunctionSig& fn, const ClassInterface* ci) {
     if (!fn.decorator_apps.empty()) return "a user decorator wraps it into a function emitted in the .cpp";
     if (fn.is_lru_cached) return "an @lru_cache function keeps its cache in the .cpp";
     if (fn.is_generator) return "a generator is a coroutine whose frame the .cpp owns";
-    if (fn.is_overload) return "an @overload stub has no body; mark the implementation instead";
     if (fn.is_abstract) return "an abstract method has no body";
     if (ci != nullptr) {
         if (ci->enum_kind != natpy::sema::EnumKind::None) return "an enum member is emitted by the enum's own struct";
@@ -898,28 +773,54 @@ std::string inline_rejection(const FunctionSig& fn, const ClassInterface* ci) {
 
 }  // namespace
 
-void check_inline_members(const ModuleOutline& outline, const ResolvedInterface& own, DiagnosticSink& diagnostics) {
-    for (const FunctionSig& fn : outline.functions) {
-        if (!fn.is_inline || !fn.type_params.empty()) continue;  // a generic is header-only already
-        std::string why = inline_rejection(fn, nullptr);
-        if (why.empty()) continue;
-        diagnostics.emplace_back(Severity::Error, Stage::Resolve,
-                                 "'" + fn.name + "' cannot be @__inline__: " + why +
-                                     " (@__inline__ defines the function in the module's header)",
-                                 fn.span);
-    }
-    for (const ClassDecl& cls : outline.classes) {
-        auto it = own.classes.find(cls.name);
-        if (it == own.classes.end() || !it->second.type_params.empty()) continue;
-        for (const FunctionSig& fn : cls.methods) {
-            if (!fn.is_inline || !fn.type_params.empty()) continue;
-            std::string why = inline_rejection(fn, &it->second);
-            if (why.empty()) continue;
+// Rule: a generic class in a signature, a field, a base or a type parameter's default has its type arguments: C++ has no
+// type for a bare `list`. `type[list]` is the class itself.
+void check_type_arguments(const ResolvedInterface& own, const std::map<std::string, ResolvedInterface>& imports,
+                          DiagnosticSink& diagnostics) {
+    const std::function<void(const TypeId&, const SourceSpan&)> check = [&](const TypeId& id, const SourceSpan& span) {
+        if (id.name == "type") return;
+        const ClassInterface* ci = find_any_class(id, own, imports);
+        if (ci != nullptr && !ci->type_params.empty() && id.args.empty()) {
+            std::string params;
+            for (const ResolvedTypeParam& tp : ci->type_params) params += (params.empty() ? "" : ", ") + tp.name;
             diagnostics.emplace_back(Severity::Error, Stage::Resolve,
-                                     "method '" + cls.name + "." + fn.name + "' cannot be @__inline__: " + why +
-                                         " (@__inline__ defines the method in the module's header)",
-                                     fn.span);
+                                     "generic class '" + ci->name + "' needs its type arguments here: '" + ci->name + "[" +
+                                         params + "]'",
+                                     span);
         }
+        for (const TypeId& arg : id.args) check(arg, span);
+    };
+    const auto check_function = [&](const ResolvedFunction& fn) {
+        for (const ResolvedParam& p : fn.params) check(p.type.id, p.span);
+        check(fn.return_type.id, fn.span);
+    };
+    for (const auto& [name, fn] : own.functions) check_function(fn);
+    for (const auto& [name, ci] : own.classes) {
+        for (const ResolvedTypeParam& tp : ci.type_params) {
+            if (tp.default_value.has_value()) check(tp.default_value->id, ci.span);
+        }
+        for (const ResolvedBase& b : ci.bases) check(b.id, ci.span);
+        for (const ResolvedField& f : ci.fields) check(f.type.id, f.span);
+        for (const ResolvedFunction& m : ci.methods) check_function(m);
+    }
+}
+
+void check_inline_members(const ModuleOutline& outline, const ResolvedInterface& own, DiagnosticSink& diagnostics) {
+    const auto check = [&](const FunctionSig& fn, const ClassInterface* ci) {
+        if (!fn.is_inline || !fn.type_params.empty()) return;  // a generic is header-only already
+        const std::string why = inline_rejection(fn, ci);
+        if (why.empty()) return;
+        diagnostics.emplace_back(Severity::Error, Stage::Resolve,
+                                 (ci != nullptr ? "method '" + ci->name + "." : "'") + fn.name + "' cannot be @__inline__: " + why +
+                                     " (@__inline__ defines the " + (ci != nullptr ? "method" : "function") +
+                                     " in the module's header)",
+                                 fn.span);
+    };
+    for (const FunctionSig& fn : outline.functions) check(fn, nullptr);
+    for (const ClassDecl& cls : outline.classes) {
+        const ClassInterface& ci = own.classes.at(cls.name);
+        if (!ci.type_params.empty()) continue;
+        for (const FunctionSig& fn : cls.methods) check(fn, &ci);
     }
 }
 
@@ -960,7 +861,7 @@ void check_field_shadows_base_property(const ClassDecl& cls, const ClassInterfac
 void check_class_body_assignments(const ClassDecl& cls, const ClassInterface& ci, DiagnosticSink& diagnostics) {
     if (ci.enum_kind != natpy::sema::EnumKind::None) return;
     for (const ClassDecl::EnumMember& m : cls.enum_members) {
-        const std::string kind = m.value != nullptr ? m.value->kind() : "";
+        const std::string kind = m.value->kind();
         const bool names_function = kind == "Name" || kind == "Attribute" || kind == "Lambda";
         if (m.name.rfind("__", 0) == 0 && !names_function) continue;
         // Another starting value for a field of a base (classes-inheritance.md §4c).
@@ -981,13 +882,11 @@ void validate_dataclasses(const ModuleOutline& outline, const ResolvedInterface&
         for (const Field& field : cls.fields) {
             if (field.field_call != nullptr) check_field_call(cls, field, diagnostics);
         }
-        auto ci_it = own.classes.find(cls.name);
-        if (ci_it != own.classes.end()) {
-            check_field_shadows_base_property(cls, ci_it->second, own, already_resolved_imports, diagnostics);
-            check_class_body_assignments(cls, ci_it->second, diagnostics);
-        }
-        // The dunders CPython calls implicitly from its class-creation, attribute-lookup and pickle machinery
-        // (dunder-methods.md §1, §11-12): NatPy has none of that machinery, so a definition would never be called
+        const ClassInterface& ci = own.classes.at(cls.name);
+        check_field_shadows_base_property(cls, ci, own, already_resolved_imports, diagnostics);
+        check_class_body_assignments(cls, ci, diagnostics);
+        // The dunders CPython calls implicitly from its object- and class-creation, attribute-lookup and pickle machinery
+        // (dunder-methods.md §11-12): NatPy has none of that machinery, so a definition would never be called
         // where CPython calls it -- rejected rather than silently ignored.
         static const std::set<std::string> kNeverCalledDunders = {
             "__new__", "__init_subclass__", "__set_name__", "__getattr__", "__getattribute__", "__setattr__",
@@ -997,13 +896,12 @@ void validate_dataclasses(const ModuleOutline& outline, const ResolvedInterface&
             if (kNeverCalledDunders.count(m.name) == 0) continue;
             diagnostics.emplace_back(Severity::Error, Stage::Resolve,
                                      "'" + cls.name + "." + m.name + "' would never be called: CPython calls '" +
-                                         m.name + "' from its dynamic class-creation, attribute-lookup or pickle "
+                                         m.name + "' from its dynamic object- and class-creation, attribute-lookup or pickle "
                                          "machinery, which NatPy's statically resolved classes do not have "
                                          "(dunder-methods.md §11-12)",
                                      m.span);
         }
-        if (!cls.dataclass.present || ci_it == own.classes.end()) continue;
-        const ClassInterface& ci = ci_it->second;
+        if (!cls.dataclass.present) continue;
         auto error = [&](const std::string& message) {
             diagnostics.emplace_back(Severity::Error, Stage::Resolve, message, cls.span);
         };
@@ -1083,17 +981,12 @@ void check_cpp_reserved_names(const ModuleOutline& outline, DiagnosticSink& diag
     for (const FunctionSig& fn : outline.functions) check_type_params(fn.type_params, fn.span);
 }
 
-void validate_module(const ModuleOutline& outline, TypeResolver& resolver,
-                      const std::map<std::string, ResolvedInterface>& already_resolved_imports,
-                      DiagnosticSink& diagnostics) {
-    check_value_type_inheritance(outline, resolver, diagnostics);
-    check_value_type_no_override(outline, resolver, already_resolved_imports, diagnostics);
+void validate_module(const ModuleOutline& outline, TypeResolver& resolver, DiagnosticSink& diagnostics) {
     check_value_type_init_false(outline, diagnostics);
     check_value_type_property_getter_only(outline, diagnostics);
     check_enum_declaration(outline, diagnostics);
     check_enum_kind_method_params(outline, resolver, diagnostics);
     check_final_fields_not_violated(outline, diagnostics);
-    check_root_super_init_args(outline, diagnostics);
     check_all_functions(outline, resolver, diagnostics);
     check_cpp_reserved_names(outline, diagnostics);
 }

@@ -7,7 +7,7 @@
 # expect-error: 'Twice.f' is declared twice in the class
 # expect-error: 'Twice.p' is declared twice in the class
 # expect-error: variable 'twice' is declared twice in the module
-# expect-error: 'Allocates.__new__' would never be called: CPython calls '__new__' from its dynamic class-creation, attribute-lookup or pickle machinery, which NatPy's statically resolved classes do not have
+# expect-error: 'Allocates.__new__' would never be called: CPython calls '__new__' from its dynamic object- and class-creation, attribute-lookup or pickle machinery, which NatPy's statically resolved classes do not have
 # expect-error: type parameter 'T' of method 'f' is already a type parameter of its class: rename one of them
 # expect-error: property 'size' has no getter
 # expect-error: class variable 'bare' must be annotated 'ClassVar[T]' with a type T (not a bare 'ClassVar', nor 'ClassVar[Final[...]]')

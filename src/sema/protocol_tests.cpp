@@ -35,8 +35,7 @@ bool check_protocol_tests(const std::map<std::string, ResolvedInterface>& module
     const ClassLookup lookup = [&](const TypeId& id) -> const ClassInterface* {
         const auto module = modules.find(id.module);
         if (module == modules.end()) return nullptr;
-        const auto cls = module->second.classes.find(id.name);
-        return cls != module->second.classes.end() ? &cls->second : nullptr;
+        return &module->second.classes.at(id.name);
     };
     const auto lineage = [&](const TypeId& id) {
         std::vector<const ClassInterface*> out;
@@ -52,8 +51,6 @@ bool check_protocol_tests(const std::map<std::string, ResolvedInterface>& module
     for (const auto& [module_name, tests] : modules) {
         (void)module_name;
         for (const ProtocolTest& test : tests.protocol_tests) {
-            const ClassInterface* proto = lookup(test.protocol);
-            if (proto == nullptr) continue;
             std::set<std::string> wanted;
             for (const ClassInterface* p : lineage(test.protocol)) {
                 if (p->is_protocol) collect_members(*p, wanted);
@@ -67,9 +64,16 @@ bool check_protocol_tests(const std::map<std::string, ResolvedInterface>& module
                 for (const auto& [cls_name, ci] : iface.classes) {
                     if (ci.is_protocol || (iface.from_stdlib && cls_name[0] == '_')) continue;
                     const std::vector<const ClassInterface*> bases = lineage(ci.id);
+                    const std::vector<TypeId> mro = class_mro(ci.id, lookup);
                     const auto derives_from = [&](const TypeId& id) {
-                        return std::any_of(bases.begin(), bases.end(), [&](const ClassInterface* b) {
-                            return b->id.module == id.module && b->id.name == id.name;
+                        return std::any_of(mro.begin(), mro.end(), [&](const TypeId& b) {
+                            if (b.module != id.module) return false;
+                            // The runtime's own exceptions have no interface: their hierarchy is by name.
+                            std::string name = b.name;
+                            while (b.module.empty() && name != id.name && is_builtin_exception_name(name)) {
+                                name = builtin_exception_base_name(name);
+                            }
+                            return name == id.name;
                         });
                     };
                     if (derives_from(test.protocol) || (!any_value && !derives_from(test.operand))) continue;
@@ -85,9 +89,9 @@ bool check_protocol_tests(const std::map<std::string, ResolvedInterface>& module
             std::string names;
             for (const std::string& name : missed) names += (names.empty() ? "'" : ", '") + name + "'";
             const std::string message =
-                "isinstance() against '" + proto->name + "' would be False for " + names + ", which " +
+                "isinstance() against '" + test.protocol.name + "' would be False for " + names + ", which " +
                 (missed.size() == 1 ? "has its members but does" : "have its members but do") + " not derive from it: " +
-                (derivable.empty() ? "" : "write 'class " + derivable + "(" + proto->name + ")', or ") + "test for the class itself";
+                (derivable.empty() ? "" : "write 'class " + derivable + "(" + test.protocol.name + ")', or ") + "test for the class itself";
             const natpy::diagnostics::SourceSpan& at = test.span;
             if (!reported.insert(at.file + ":" + std::to_string(at.line.value_or(0)) + ":" +
                                  std::to_string(at.column.value_or(0))).second) {

@@ -1,164 +1,62 @@
 #include "variance.h"
 
-#include <map>
+#include <algorithm>
 #include <set>
 
 namespace natpy::sema {
 
-Variance collapse_lattice(VarianceLattice v) {
-    switch (v) {
-        case VarianceLattice::Covariant:
-            return Variance::Covariant;
-        case VarianceLattice::Contravariant:
-            return Variance::Contravariant;
-        case VarianceLattice::Bivariant:
-            return Variance::Bivariant;  // a phantom parameter -- a real, storable resting state (types.h)
-        case VarianceLattice::Invariant:
-        default:
-            return Variance::Invariant;
-    }
-}
-
-VarianceLattice lattice_of(Variance v) {
-    switch (v) {
-        case Variance::Covariant:
-            return VarianceLattice::Covariant;
-        case Variance::Contravariant:
-            return VarianceLattice::Contravariant;
-        case Variance::Bivariant:
-            return VarianceLattice::Bivariant;
-        case Variance::Invariant:
-        default:
-            return VarianceLattice::Invariant;
-    }
-}
-
 bool is_virtual_for_variance(const ResolvedFunction& m) { return !m.is_final && m.type_params.empty(); }
 
-VarianceLattice variance_meet(VarianceLattice a, VarianceLattice b) {
-    if (a == VarianceLattice::Bivariant) return b;
-    if (b == VarianceLattice::Bivariant) return a;
-    if (a == b) return a;
-    return VarianceLattice::Invariant;  // Covariant meet Contravariant, or either meet Invariant
+Variance variance_meet(Variance a, Variance b) {
+    return a == Variance::Bivariant || a == b ? b : Variance::Invariant;
 }
 
-VariancePosition flip_position(VariancePosition p) {
-    if (p == VariancePosition::Covariant) return VariancePosition::Contravariant;
-    if (p == VariancePosition::Contravariant) return VariancePosition::Covariant;
-    return VariancePosition::Invariant;
-}
-
-VariancePosition multiply_position(VariancePosition pos, Variance slot_variance) {
-    if (pos == VariancePosition::Invariant || slot_variance == Variance::Invariant) return VariancePosition::Invariant;
-    if (slot_variance == Variance::Contravariant) return flip_position(pos);
-    return pos;  // Variance::Covariant (or Bivariant, no observer -- sign is moot) preserves the sign unchanged
-}
-
-std::optional<VariancePosition> multiply_position_lattice(VariancePosition pos, VarianceLattice slot_variance) {
-    if (slot_variance == VarianceLattice::Bivariant) return std::nullopt;  // no evidence yet -- see this function's own header comment
-    if (pos == VariancePosition::Invariant || slot_variance == VarianceLattice::Invariant) return VariancePosition::Invariant;
-    if (slot_variance == VarianceLattice::Contravariant) return flip_position(pos);
-    return pos;  // VarianceLattice::Covariant preserves the accumulated sign unchanged
-}
-
-const ClassInterface* lookup_class_or_builtin(const ClassLookup& lookup, const TypeId& id) {
-    if (const ClassInterface* ci = lookup(id)) return ci;
-    if (id.module.empty()) {
-        TypeId qualified = id;
-        qualified.module = "builtins";
-        if (const ClassInterface* ci = lookup(qualified)) return ci;
-    }
-    return nullptr;
+Variance multiply_position(Variance pos, Variance slot_variance) {
+    if (pos == Variance::Invariant || slot_variance == Variance::Invariant) return Variance::Invariant;
+    if (slot_variance != Variance::Contravariant) return pos;  // Bivariant has no observer: its sign is moot
+    return pos == Variance::Covariant ? Variance::Contravariant : Variance::Covariant;
 }
 
 namespace {
 
-// Forward-declared here (defined further below, alongside is_var_tuple/is_callable) so
-// walk_type_id can recognize a fixed tuple before the generic ClassInterface-slot lookup runs --
-// `tuple` has no ClassInterface of its own (it's a compiler-native per-shape type, tuple.md), so
-// without this walk_type_id would otherwise fall through to the "opaque slot" Invariant fallback
-// for every element, exactly like plan_conversion's own is_fixed_tuple branch already avoids.
-bool is_fixed_tuple(const TypeId& id);
+bool is_fixed_tuple(const TypeId& id) { return id.module.empty() && id.name == "tuple"; }
+bool is_var_tuple(const TypeId& id) { return id.module == "builtins" && id.name == "_VarTuple"; }
+bool is_callable(const TypeId& id) { return id.module.empty() && id.name == "Callable"; }
+bool same_class_id(const TypeId& a, const TypeId& b) { return a.module == b.module && a.name == b.name; }
 
-VarianceLattice position_to_lattice(VariancePosition pos) {
-    switch (pos) {
-        case VariancePosition::Covariant:
-            return VarianceLattice::Covariant;
-        case VariancePosition::Contravariant:
-            return VarianceLattice::Contravariant;
-        case VariancePosition::Invariant:
-        default:
-            return VarianceLattice::Invariant;
-    }
-}
+// Whether argument `i` of `id`, a compiler-native shape with no ClassInterface, is contravariant: a `Callable`'s
+// parameters are, its result (the last argument) and a tuple's elements are covariant (mypy's own rule; tuple.md).
+bool is_contravariant_slot(const TypeId& id, size_t i) { return is_callable(id) && i + 1 < id.args.size(); }
 
-void walk_type_id(const TypeId& id, const std::string& param_name, VariancePosition pos, VarianceLattice& acc,
-                   const ClassLookup& lookup, const VarianceWorkingLookup& working_lookup, int depth) {
-    if (depth > 64) return;  // a pathologically self-referential shape; nothing realistic nests this deep
+void walk_type_id(const TypeId& id, const std::string& param_name, Variance pos, Variance& acc, const ClassLookup& lookup,
+                  const VarianceWorkingLookup& working_lookup) {
     if (id.is_type_param) {
-        if (id.name != param_name) return;
-        acc = variance_meet(acc, position_to_lattice(pos));
+        if (id.name == param_name) acc = variance_meet(acc, pos);
         return;
     }
-    // `Callable[[Arg0, ...], Ret]` (TypeId::args flattens to
-    // [ArgTypeIds..., ReturnTypeId] -- types.cpp's resolve_subscript): a
-    // structural built-in shape with no ClassInterface/type_params of its
-    // own, so it needs its own rule (mypy's own: contravariant in every
-    // parameter, covariant -- same sign as the enclosing position -- in the
-    // return) rather than the generic per-slot lookup below.
-    if (id.module.empty() && id.name == "Callable" && !id.args.empty()) {
-        for (size_t i = 0; i + 1 < id.args.size(); ++i) {
-            walk_type_id(id.args[i], param_name, flip_position(pos), acc, lookup, working_lookup, depth + 1);
-        }
-        walk_type_id(id.args.back(), param_name, pos, acc, lookup, working_lookup, depth + 1);
-        return;
-    }
-    // A fixed `tuple[T0, ..., Tn]` (`id.module.empty() && id.name == "tuple"`, is_fixed_tuple's
-    // own check -- forward-declared above): also a compiler-native, ClassInterface-less shape,
-    // and per tuple.md/variance.h's own documented rule every element is covariant (tuples are
-    // immutable, read-only through indexing/iteration) -- the same "structural shape with its own
-    // hardcoded per-slot rule" treatment as Callable just above, not the generic per-slot lookup
-    // below (which would otherwise read every element as an opaque, Invariant-fallback slot,
-    // silently poisoning e.g. `_Mapping[K, V].items() -> _Iterator[tuple[K, V]]`'s own K/V
-    // inference -- plan_conversion's matching is_fixed_tuple branch, and variance.h's own runtime
-    // is_tuple_case_v, already treat a fixed tuple's elements as covariant; this is the inference
-    // walk's own missing counterpart).
-    if (is_fixed_tuple(id)) {
-        for (const TypeId& elt : id.args) {
-            walk_type_id(elt, param_name, pos, acc, lookup, working_lookup, depth + 1);
-        }
-        return;
-    }
-    const ClassInterface* nested = lookup_class_or_builtin(lookup, id);
-    // The fixed point's own in-progress answer (VarianceWorkingLookup) takes
-    // priority over `nested`'s stored, already-collapsed variance whenever
-    // it tracks this class at all -- so a not-yet-resolved same-module
-    // sibling's slot is read as its true, possibly-still-Bivariant lattice
-    // value instead of whatever `nested->type_params[i].variance` happens to
-    // hold this pass (interface.cpp no longer writes a mid-iteration proxy
-    // into that field at all -- see VarianceWorkingLookup's own comment).
-    const std::vector<VarianceLattice>* working_slots = working_lookup ? working_lookup(id) : nullptr;
+    const bool native_shape = is_callable(id) || is_fixed_tuple(id);
+    const ClassInterface* nested = native_shape ? nullptr : lookup(id);
+    // The fixed point's answer so far comes before the stored variance, which it has not written yet.
+    const std::vector<Variance>* working_slots = working_lookup ? working_lookup(id) : nullptr;
     for (size_t i = 0; i < id.args.size(); ++i) {
-        VarianceLattice slot_lattice;
-        if (working_slots != nullptr && i < working_slots->size()) {
-            slot_lattice = (*working_slots)[i];
-        } else if (nested != nullptr && i < nested->type_params.size()) {
-            slot_lattice = lattice_of(nested->type_params[i].variance);
-        } else {
-            slot_lattice = VarianceLattice::Invariant;  // an unresolvable/opaque slot stays the safe erasure fallback
+        Variance slot = Variance::Invariant;  // an opaque class's: the safe one
+        if (native_shape) {
+            slot = is_contravariant_slot(id, i) ? Variance::Contravariant : Variance::Covariant;
+        } else if (working_slots != nullptr) {
+            slot = (*working_slots)[i];
+        } else if (nested != nullptr) {
+            slot = nested->type_params[i].variance;
         }
-        std::optional<VariancePosition> next_pos = multiply_position_lattice(pos, slot_lattice);
-        if (!next_pos.has_value()) continue;  // still Bivariant -- no evidence from this subtree this pass
-        walk_type_id(id.args[i], param_name, *next_pos, acc, lookup, working_lookup, depth + 1);
+        if (slot == Variance::Bivariant) continue;  // nothing observes it, as far as this pass knows
+        walk_type_id(id.args[i], param_name, multiply_position(pos, slot), acc, lookup, working_lookup);
     }
 }
 
 }  // namespace
 
-void walk_type(const ResolvedType& t, const std::string& param_name, VariancePosition root_pos, VarianceLattice& acc,
-               const ClassLookup& lookup, const VarianceWorkingLookup& working_lookup, int depth) {
-    if (depth > 64) return;
-    walk_type_id(t.id, param_name, root_pos, acc, lookup, working_lookup, depth + 1);
+void walk_type(const ResolvedType& t, const std::string& param_name, Variance root_pos, Variance& acc,
+               const ClassLookup& lookup, const VarianceWorkingLookup& working_lookup) {
+    walk_type_id(t.id, param_name, root_pos, acc, lookup, working_lookup);
 }
 
 namespace {
@@ -168,7 +66,7 @@ bool is_numeric_primitive_name(const TypeId& id) {
 }
 
 bool is_bare_object(const TypeId& id) {
-    return id.module.empty() && id.name == "object" && id.args.empty() && !id.nullable;
+    return id.module.empty() && id.name == "object";
 }
 
 // True iff `from_id` is a value type (a native scalar or a `@value_type`
@@ -178,7 +76,7 @@ bool is_bare_object(const TypeId& id) {
 // soundly boxed into `object`.
 bool is_value_type_id(const TypeId& id, const ClassLookup& lookup) {
     if (is_numeric_primitive_name(id)) return true;
-    const ClassInterface* ci = lookup_class_or_builtin(lookup, id);
+    const ClassInterface* ci = lookup(id);
     return ci != nullptr && ci->category == TypeCategory::Value;
 }
 
@@ -194,7 +92,7 @@ bool class_derives_from(const ClassLookup& lookup, const TypeId& derived, const 
     std::string key = canonical_type_id(derived);
     if (visited.count(key) != 0) return false;
     visited.insert(key);
-    const ClassInterface* ci = lookup_class_or_builtin(lookup, derived);
+    const ClassInterface* ci = lookup(derived);
     if (ci == nullptr) return false;
     for (const ResolvedBase& b : ci->bases) {
         if (class_derives_from(lookup, b.id, base, visited)) return true;
@@ -213,14 +111,10 @@ std::optional<TypeId> find_base_instantiation_impl(const ClassLookup& lookup, co
     std::string key = canonical_type_id(derived);
     if (visited.count(key) != 0) return std::nullopt;
     visited.insert(key);
-    const ClassInterface* ci = lookup_class_or_builtin(lookup, derived);
+    const ClassInterface* ci = lookup(derived);
     if (ci == nullptr) return std::nullopt;
-    std::map<std::string, TypeId> subst;
-    for (size_t i = 0; i < ci->type_params.size() && i < derived.args.size(); ++i) {
-        subst[ci->type_params[i].name] = derived.args[i];
-    }
     for (const ResolvedBase& b : ci->bases) {
-        TypeId substituted_base = subst.empty() ? b.id : substitute_type_params(b.id, subst);
+        TypeId substituted_base = substitute_type_params(b.id, ci->type_params, derived.args);
         if (std::optional<TypeId> found =
                 find_base_instantiation_impl(lookup, substituted_base, base_module, base_name, visited)) {
             return found;
@@ -229,15 +123,11 @@ std::optional<TypeId> find_base_instantiation_impl(const ClassLookup& lookup, co
     return std::nullopt;
 }
 
-bool is_fixed_tuple(const TypeId& id) { return id.module.empty() && id.name == "tuple"; }
-bool is_var_tuple(const TypeId& id) { return id.module == "builtins" && id.name == "_VarTuple"; }
-bool is_callable(const TypeId& id) { return id.module.empty() && id.name == "Callable"; }
-
 }  // namespace
 
 std::optional<TypeId> erased_enum_value(const ClassLookup& lookup, const TypeId& id) {
     if (id.is_type_param || id.module.empty() || !id.args.empty()) return std::nullopt;
-    const ClassInterface* ci = lookup_class_or_builtin(lookup, id);
+    const ClassInterface* ci = lookup(id);
     if (ci == nullptr || !is_erased_enum_kind(ci->enum_kind)) return std::nullopt;
     TypeId value = ci->enum_kind == EnumKind::IntEnum ? TypeId{"", "int", {}} : TypeId{"builtins", "str", {}};
     value.nullable = id.nullable;
@@ -267,8 +157,7 @@ std::vector<TypeId> needs_view_for(const ConversionPlan& plan) {
 }
 
 std::optional<ConversionPlan> plan_conversion(const TypeId& from, const TypeId& to, const ClassLookup& lookup,
-                                              const TypeParamBoundLookup& bound_lookup, int depth) {
-    if (depth > 64) return std::nullopt;
+                                              const TypeParamBoundLookup& bound_lookup) {
     // A nullable source into a non-nullable target is never sound (audit
     // #10); a nullable target accepts a non-nullable source (a lift) and
     // every other case compares with nullability stripped, since it never
@@ -308,61 +197,34 @@ std::optional<ConversionPlan> plan_conversion(const TypeId& from, const TypeId& 
                 TypeId bound_id = bound->id;
                 bound_id.nullable = bound_id.nullable || from.nullable;
                 std::optional<ConversionPlan> via_bound =
-                    plan_conversion(bound_id, to, lookup, bound_lookup, depth + 1);
-                if (via_bound.has_value()) {
-                    ConversionPlan out{true, via_bound->views_needed};
-                    return out;
-                }
+                    plan_conversion(bound_id, to, lookup, bound_lookup);
+                if (via_bound.has_value()) return ConversionPlan{true, via_bound->views_needed};
             }
         }
         return std::nullopt;  // an open (or unbound) type param is only ever sound into bare `object` above
     }
     if (std::optional<TypeId> value = erased_enum_value(lookup, from_id)) {
-        return plan_conversion(*value, to_id, lookup, bound_lookup, depth + 1);
+        return plan_conversion(*value, to_id, lookup, bound_lookup);
     }
     if (is_numeric_primitive_name(from_id) && is_numeric_primitive_name(to_id)) {
         // bool -> int -> float, never the reverse.
         bool ok = to_id.name == "float" || (to_id.name == "int" && from_id.name == "bool");
         return ok ? std::optional<ConversionPlan>(ConversionPlan{true, {}}) : std::nullopt;
     }
-    if (is_fixed_tuple(from_id) && is_fixed_tuple(to_id) && from_id.args.size() == to_id.args.size()) {
+    const bool structural = is_fixed_tuple(from_id) || is_var_tuple(from_id) || is_callable(from_id);
+    if (structural && same_class_id(from_id, to_id) && from_id.args.size() == to_id.args.size()) {
         ConversionPlan plan{needs_lift, {}};
         for (size_t i = 0; i < from_id.args.size(); ++i) {
-            std::optional<ConversionPlan> elt =
-                plan_conversion(from_id.args[i], to_id.args[i], lookup, bound_lookup, depth + 1);
-            if (!elt.has_value()) return std::nullopt;
-            plan.needs_runtime_work =
-                plan.needs_runtime_work || elt->needs_runtime_work || from_id.args[i] != to_id.args[i];
-            merge_views(plan, *elt);
+            const TypeId& have = from_id.args[i];
+            const TypeId& want = to_id.args[i];
+            // The target's own parameter type must reach the source's.
+            std::optional<ConversionPlan> slot = is_contravariant_slot(from_id, i)
+                                                     ? plan_conversion(want, have, lookup, bound_lookup)
+                                                     : plan_conversion(have, want, lookup, bound_lookup);
+            if (!slot.has_value()) return std::nullopt;
+            plan.needs_runtime_work = plan.needs_runtime_work || slot->needs_runtime_work || have != want;
+            merge_views(plan, *slot);
         }
-        return plan;
-    }
-    if (is_var_tuple(from_id) && is_var_tuple(to_id) && from_id.args.size() == 1 && to_id.args.size() == 1) {
-        std::optional<ConversionPlan> elt =
-            plan_conversion(from_id.args[0], to_id.args[0], lookup, bound_lookup, depth + 1);
-        if (!elt.has_value()) return std::nullopt;
-        ConversionPlan plan{needs_lift || elt->needs_runtime_work || from_id.args[0] != to_id.args[0], {}};
-        merge_views(plan, *elt);
-        return plan;
-    }
-    if (is_callable(from_id) && is_callable(to_id) && from_id.args.size() == to_id.args.size() &&
-        !from_id.args.empty()) {
-        ConversionPlan plan{needs_lift, {}};
-        for (size_t i = 0; i + 1 < from_id.args.size(); ++i) {
-            // Parameters are contravariant: the target's own parameter type must accept the source's.
-            std::optional<ConversionPlan> p =
-                plan_conversion(to_id.args[i], from_id.args[i], lookup, bound_lookup, depth + 1);
-            if (!p.has_value()) return std::nullopt;
-            plan.needs_runtime_work =
-                plan.needs_runtime_work || p->needs_runtime_work || from_id.args[i] != to_id.args[i];
-            merge_views(plan, *p);
-        }
-        std::optional<ConversionPlan> ret =
-            plan_conversion(from_id.args.back(), to_id.args.back(), lookup, bound_lookup, depth + 1);
-        if (!ret.has_value()) return std::nullopt;
-        plan.needs_runtime_work =
-            plan.needs_runtime_work || ret->needs_runtime_work || from_id.args.back() != to_id.args.back();
-        merge_views(plan, *ret);
         return plan;
     }
     if (is_value_type_id(from_id, lookup)) {
@@ -378,9 +240,9 @@ std::optional<ConversionPlan> plan_conversion(const TypeId& from, const TypeId& 
                    : std::nullopt;
     }
     std::optional<TypeId> matching = find_base_instantiation(lookup, from_id, to_id.module, to_id.name);
-    if (!matching.has_value() || matching->args.size() != to_id.args.size()) return std::nullopt;
-    const ClassInterface* iface = lookup_class_or_builtin(lookup, to_id);
-    if (iface == nullptr || iface->type_params.size() != to_id.args.size()) return std::nullopt;
+    const ClassInterface* iface = lookup(to_id);
+    if (!matching.has_value() || iface == nullptr) return std::nullopt;
+    if (matching->args.size() != to_id.args.size()) return std::nullopt;  // a bare `list`, whose elements nothing says
     ConversionPlan plan{needs_lift, {}};
     for (size_t i = 0; i < iface->type_params.size(); ++i) {
         if (matching->args[i] == to_id.args[i]) continue;
@@ -391,9 +253,9 @@ std::optional<ConversionPlan> plan_conversion(const TypeId& from, const TypeId& 
         if (v == Variance::Bivariant) continue;  // no observer -- this slot itself needs no recursion/conversion at all
         std::optional<ConversionPlan> slot;
         if (v == Variance::Covariant) {
-            slot = plan_conversion(matching->args[i], to_id.args[i], lookup, bound_lookup, depth + 1);
+            slot = plan_conversion(matching->args[i], to_id.args[i], lookup, bound_lookup);
         } else if (v == Variance::Contravariant) {
-            slot = plan_conversion(to_id.args[i], matching->args[i], lookup, bound_lookup, depth + 1);
+            slot = plan_conversion(to_id.args[i], matching->args[i], lookup, bound_lookup);
         }
         if (!slot.has_value()) return std::nullopt;  // Invariant (no slot computed above), or an unsound recursion
         merge_views(plan, *slot);
@@ -411,15 +273,11 @@ std::optional<ConversionPlan> plan_conversion(const TypeId& from, const TypeId& 
 }
 
 std::optional<ConversionPlan> plan_conversion(const ResolvedType& from, const ResolvedType& to,
-                                              const ClassLookup& lookup, const TypeParamBoundLookup& bound_lookup,
-                                              int depth) {
-    if (depth > 64) return std::nullopt;
-    return plan_conversion(from.id, to.id, lookup, bound_lookup, depth);
+                                              const ClassLookup& lookup, const TypeParamBoundLookup& bound_lookup) {
+    return plan_conversion(from.id, to.id, lookup, bound_lookup);
 }
 
 namespace {
-
-bool same_class_id(const TypeId& a, const TypeId& b) { return a.module == b.module && a.name == b.name; }
 
 TypeId bare_object_id() {
     TypeId id;
@@ -436,31 +294,18 @@ TypeId bare_object_id() {
 // instantiations, not raw formal names.
 std::vector<TypeId> ancestor_chain(const ClassLookup& lookup, const TypeId& id) {
     std::vector<TypeId> chain;
-    std::set<std::string> visited;
     TypeId cur = id;
     cur.nullable = false;
     while (true) {
-        std::string key = canonical_type_id(cur);
-        if (!visited.insert(key).second) break;
         chain.push_back(cur);
-        const ClassInterface* ci = lookup_class_or_builtin(lookup, cur);
-        if (ci == nullptr) break;
-        const ResolvedBase* primary = nullptr;
-        for (const ResolvedBase& b : ci->bases) {
-            if (b.category == TypeCategory::Reference) {
-                primary = &b;
-                break;
-            }
-        }
-        if (primary == nullptr) break;
-        std::map<std::string, TypeId> subst;
-        for (size_t i = 0; i < ci->type_params.size() && i < cur.args.size(); ++i) {
-            subst[ci->type_params[i].name] = cur.args[i];
-        }
-        cur = subst.empty() ? primary->id : substitute_type_params(primary->id, subst);
+        const ClassInterface* ci = lookup(cur);
+        if (ci == nullptr) return chain;
+        auto primary = std::find_if(ci->bases.begin(), ci->bases.end(),
+                                    [](const ResolvedBase& b) { return b.category == TypeCategory::Reference; });
+        if (primary == ci->bases.end()) return chain;
+        cur = substitute_type_params(primary->id, ci->type_params, cur.args);
         cur.nullable = false;
     }
-    return chain;
 }
 
 // Every ancestor of `id`, interface bases included (breadth-first, self first), with type arguments substituted per hop.
@@ -473,14 +318,10 @@ std::vector<TypeId> all_ancestors(const ClassLookup& lookup, const TypeId& id) {
         TypeId cur = queue[head];
         if (!visited.insert(canonical_type_id(cur)).second) continue;
         out.push_back(cur);
-        const ClassInterface* ci = lookup_class_or_builtin(lookup, cur);
+        const ClassInterface* ci = lookup(cur);
         if (ci == nullptr) continue;
-        std::map<std::string, TypeId> subst;
-        for (size_t i = 0; i < ci->type_params.size() && i < cur.args.size(); ++i) {
-            subst[ci->type_params[i].name] = cur.args[i];
-        }
         for (const ResolvedBase& b : ci->bases) {
-            TypeId next = subst.empty() ? b.id : substitute_type_params(b.id, subst);
+            TypeId next = substitute_type_params(b.id, ci->type_params, cur.args);
             next.nullable = false;
             queue.push_back(next);
         }
@@ -496,9 +337,7 @@ std::vector<TypeId> all_ancestors(const ClassLookup& lookup, const TypeId& id) {
 // to a symmetric join/meet instead of a directional from/to check (this
 // function's own header comment in variance.h has the full soundness
 // argument for why the flip is correct in both directions).
-std::optional<TypeId> combine_type_id(const TypeId& a, const TypeId& b, const ClassLookup& lookup, bool is_join,
-                                      int depth) {
-    if (depth > 64) return std::nullopt;
+std::optional<TypeId> combine_type_id(const TypeId& a, const TypeId& b, const ClassLookup& lookup, bool is_join) {
     bool result_nullable = is_join ? (a.nullable || b.nullable) : (a.nullable && b.nullable);
     TypeId a_id = a;
     TypeId b_id = b;
@@ -517,82 +356,32 @@ std::optional<TypeId> combine_type_id(const TypeId& a, const TypeId& b, const Cl
         out.nullable = result_nullable;
         return out;
     }
-    if (is_callable(a_id) && is_callable(b_id) && a_id.args.size() == b_id.args.size() && !a_id.args.empty()) {
+    const bool same_shape = same_class_id(a_id, b_id) && a_id.args.size() == b_id.args.size();
+    const bool structural = is_fixed_tuple(a_id) || is_var_tuple(a_id) || is_callable(a_id);
+    const ClassInterface* iface = same_shape && !structural ? lookup(a_id) : nullptr;
+    if (same_shape && (structural || iface != nullptr)) {
         TypeId out = a_id;
-        out.args.clear();
-        for (size_t i = 0; i + 1 < a_id.args.size(); ++i) {
-            std::optional<TypeId> p = combine_type_id(a_id.args[i], b_id.args[i], lookup, !is_join, depth + 1);
-            if (!p.has_value()) return std::nullopt;
-            out.args.push_back(*p);
-        }
-        std::optional<TypeId> ret = combine_type_id(a_id.args.back(), b_id.args.back(), lookup, is_join, depth + 1);
-        if (!ret.has_value()) return std::nullopt;
-        out.args.push_back(*ret);
         out.nullable = result_nullable;
-        return out;
-    }
-    if ((is_fixed_tuple(a_id) && is_fixed_tuple(b_id) && a_id.args.size() == b_id.args.size()) ||
-        (is_var_tuple(a_id) && is_var_tuple(b_id) && a_id.args.size() == 1 && b_id.args.size() == 1)) {
-        TypeId out = a_id;
-        out.args.clear();
-        for (size_t i = 0; i < a_id.args.size(); ++i) {
-            std::optional<TypeId> e = combine_type_id(a_id.args[i], b_id.args[i], lookup, is_join, depth + 1);
-            if (!e.has_value()) return std::nullopt;
-            out.args.push_back(*e);
-        }
-        out.nullable = result_nullable;
-        return out;
-    }
-    if (same_class_id(a_id, b_id) && !a_id.args.empty()) {
-        const ClassInterface* iface = lookup_class_or_builtin(lookup, a_id);
-        if (iface != nullptr && iface->type_params.size() == a_id.args.size() &&
-            iface->type_params.size() == b_id.args.size()) {
-            TypeId out = a_id;
-            bool ok = true;
-            for (size_t i = 0; i < iface->type_params.size() && ok; ++i) {
-                if (a_id.args[i] == b_id.args[i]) continue;
-                Variance v = iface->type_params[i].variance;
-                if (v == Variance::Invariant) {
-                    ok = false;
-                    break;
-                }
-                if (v == Variance::Bivariant) {
-                    // No member observes this slot, so neither operand's own value at it is
-                    // evidence of anything -- there is no sign to flip, unlike a real co/
-                    // contravariant slot. Order-independent rule (generic-variance.md §4): a
-                    // join tries the operands' own join and falls back to `object` (always
-                    // sound -- nothing reads through this slot anyway); a meet tries the
-                    // operands' own meet and fails outright if even that has no sound answer
-                    // (a meet has no safe "wider" fallback the way `object` is for a join).
-                    std::optional<TypeId> slot = combine_type_id(a_id.args[i], b_id.args[i], lookup, is_join, depth + 1);
-                    if (slot.has_value()) {
-                        out.args[i] = *slot;
-                    } else if (is_join) {
-                        out.args[i] = bare_object_id();
-                    } else {
-                        ok = false;
-                        break;
-                    }
-                    continue;
-                }
-                bool slot_is_join = (v == Variance::Covariant) ? is_join : !is_join;
-                std::optional<TypeId> slot =
-                    combine_type_id(a_id.args[i], b_id.args[i], lookup, slot_is_join, depth + 1);
-                if (!slot.has_value()) {
-                    ok = false;
-                    break;
-                }
-                out.args[i] = *slot;
+        bool ok = true;
+        for (size_t i = 0; i < out.args.size() && ok; ++i) {
+            const TypeId& x = a_id.args[i];
+            const TypeId& y = b_id.args[i];
+            if (x == y) continue;
+            const Variance v = iface != nullptr                    ? iface->type_params[i].variance
+                               : is_contravariant_slot(a_id, i) ? Variance::Contravariant
+                                                                  : Variance::Covariant;
+            std::optional<TypeId> slot;
+            if (v != Variance::Invariant) {
+                slot = combine_type_id(x, y, lookup, v == Variance::Contravariant ? !is_join : is_join);
+                // Nothing reads through a phantom slot, so `object` is sound where the operands have no join.
+                if (!slot.has_value() && v == Variance::Bivariant && is_join) slot = bare_object_id();
             }
-            if (ok) {
-                out.nullable = result_nullable;
-                return out;
-            }
-            // An invariant-slot mismatch or an unsound recursion for the same
-            // class falls through to the different-classes handling below
-            // (still sound: e.g. two Invariant-slot-mismatched instantiations
-            // of the same G at least share G itself as a common ancestor).
+            ok = slot.has_value();
+            if (ok) out.args[i] = *slot;
         }
+        if (ok) return out;
+        // Two instantiations of one class still have a base in common, below; two tuples or callables have none.
+        if (structural) return std::nullopt;
     }
     // Different classes (or the same generic class whose own per-slot
     // combination above failed): a value type only ever relates to itself,
@@ -639,7 +428,7 @@ std::optional<TypeId> combine_type_id(const TypeId& a, const TypeId& b, const Cl
             if (!(cand == other)) {
                 // Same generic ancestor, different arguments: combine slot-wise unless that is the pair we started from.
                 if (cand == a_id && other == b_id) continue;
-                std::optional<TypeId> slot = combine_type_id(cand, other, lookup, true, depth + 1);
+                std::optional<TypeId> slot = combine_type_id(cand, other, lookup, true);
                 if (!slot.has_value()) continue;
                 out = *slot;
             }
@@ -658,7 +447,7 @@ ResolvedType make_resolved(const TypeId& id, const ClassLookup& lookup) {
     out.nullable = id.nullable;
     if (is_numeric_primitive_name(id)) {
         out.category = TypeCategory::Value;
-    } else if (const ClassInterface* ci = lookup_class_or_builtin(lookup, id)) {
+    } else if (const ClassInterface* ci = lookup(id)) {
         out.category = ci->category;
     } else {
         out.category = TypeCategory::Reference;
@@ -669,54 +458,29 @@ ResolvedType make_resolved(const TypeId& id, const ClassLookup& lookup) {
 }  // namespace
 
 std::optional<ResolvedType> join_types(const ResolvedType& a, const ResolvedType& b, const ClassLookup& lookup) {
-    std::optional<TypeId> id = combine_type_id(a.id, b.id, lookup, /*is_join=*/true, 0);
+    std::optional<TypeId> id = combine_type_id(a.id, b.id, lookup, /*is_join=*/true);
     if (!id.has_value()) return std::nullopt;
     return make_resolved(*id, lookup);
 }
 
 std::optional<ResolvedType> meet_types(const ResolvedType& a, const ResolvedType& b, const ClassLookup& lookup) {
-    std::optional<TypeId> id = combine_type_id(a.id, b.id, lookup, /*is_join=*/false, 0);
+    std::optional<TypeId> id = combine_type_id(a.id, b.id, lookup, /*is_join=*/false);
     if (!id.has_value()) return std::nullopt;
     return make_resolved(*id, lookup);
 }
 
 namespace {
 
-// Finds `name` by walking `ci`'s own methods, then recursing into its base chain --
-// mirrors emit_header.cpp's find_method_recursive (codegen layer, AnnotationContext-keyed)
-// closely enough to answer the same question this file needs: sema's own ClassLookup-keyed
-// counterpart, used only by generator_view_forwardable below.
-const ResolvedFunction* find_method_in_chain(const ClassInterface& ci, const std::string& name,
-                                             const ClassLookup& lookup, std::set<std::string>& visited,
-                                             const ClassInterface*& owner) {
-    if (!visited.insert(canonical_type_id(ci.id)).second) return nullptr;
-    for (const ResolvedFunction& m : ci.methods) {
-        if (m.name == name) {
-            owner = &ci;
-            return &m;
+// A generator method `m` of `ci` can be forwarded by a variance view when it overrides a method that is no generator: it is
+// then reached through the adapter that fills the base's slot (emit_header.cpp's emit_generator_adapter). Any other has
+// only the raw coroutine as its virtual slot, which has no view-adapter form.
+bool generator_view_forwardable(const ClassInterface& ci, const ResolvedFunction& m, const ClassLookup& lookup) {
+    for (const TypeId& id : all_ancestors(lookup, ci.id)) {
+        const ClassInterface* ancestor = lookup(id);
+        if (ancestor == nullptr) continue;
+        for (const ResolvedFunction& slot : ancestor->methods) {
+            if (slot.name == m.name && !slot.is_generator) return true;
         }
-    }
-    for (const ResolvedBase& b : ci.bases) {
-        if (const ClassInterface* bci = lookup_class_or_builtin(lookup, b.id)) {
-            if (const ResolvedFunction* found = find_method_in_chain(*bci, name, lookup, visited, owner)) return found;
-        }
-    }
-    return nullptr;
-}
-
-// A generator method `m` declared on `declaring_ci` can be forwarded by a variance view when it overrides a method that
-// is no generator: it is then reached through the adapter that fills the base's slot (emit_header.cpp's
-// emit_generator_adapter). Any other has only the raw coroutine as its virtual slot, which has no view-adapter form.
-bool generator_view_forwardable(const ClassInterface& declaring_ci, const ResolvedFunction& m,
-                                const ClassLookup& lookup) {
-    for (const ResolvedBase& b : declaring_ci.bases) {
-        const ClassInterface* bci = lookup_class_or_builtin(lookup, b.id);
-        if (bci == nullptr) continue;
-        std::set<std::string> visited;
-        const ClassInterface* owner = nullptr;
-        const ResolvedFunction* base_m = find_method_in_chain(*bci, m.name, lookup, visited, owner);
-        if (base_m == nullptr) continue;
-        if (!base_m->is_generator || generator_view_forwardable(*owner, *base_m, lookup)) return true;
     }
     return false;
 }
@@ -734,10 +498,6 @@ bool is_view_relevant_member(const ResolvedFunction& m) {
 }  // namespace
 
 std::optional<std::string> view_ineligibility_reason(const ClassInterface& g, const ClassLookup& lookup) {
-    if (g.type_params.empty()) {
-        return "'" + g.name + "' is not generic (has no bracketed type parameters), so no variance view can be "
-                              "synthesized for it";
-    }
     std::set<std::string> visited;
     std::vector<const ClassInterface*> stack{&g};
     while (!stack.empty()) {
@@ -786,7 +546,7 @@ std::optional<std::string> view_ineligibility_reason(const ClassInterface& g, co
             }
         }
         for (const ResolvedBase& b : ci->bases) {
-            if (const ClassInterface* bci = lookup_class_or_builtin(lookup, b.id)) stack.push_back(bci);
+            if (const ClassInterface* bci = lookup(b.id)) stack.push_back(bci);
         }
     }
     return std::nullopt;

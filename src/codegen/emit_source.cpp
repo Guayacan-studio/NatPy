@@ -27,6 +27,7 @@
 #include "type_mapping.h"
 #include "../sema/redefinitions.h"
 #include "../sema/settle_conversions.h"
+#include "../sema/validate.h"
 #include "../sema/variance.h"
 
 namespace natpy::codegen {
@@ -2525,7 +2526,7 @@ public:
         // type expects, with no second constant-rendering rule to drift.
         for (size_t i = 0; i < schema.custom_args.size(); ++i) {
             ResolvedParam tmp = wrapper->params[1 + i];
-            tmp.default_expr = effective_custom_arg_value(schema, schema.custom_args[i].name, app.args);
+            tmp.default_expr = effective_custom_arg_value(schema.custom_args[i], app.args);
             call += ", " + render_default_value_expr(tmp, own_.dotted_name, &ctx_);
         }
         // Metadata constants, in the same sorted order S4 appends the hidden
@@ -3206,12 +3207,11 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 emit_raise(out, node, indent);
                 break;
             case TypedNodeKind::ExprStmt:
-                // A root class's `super().__init__()` reaches
-                // `object.__init__`, which does nothing: drop the statement
-                // (classes-inheritance.md §4a). validate.cpp already rejects
-                // passing it any argument.
-                if (current_method_owner_class_ != nullptr && current_method_owner_class_->bases.empty() &&
-                    is_super_init_call_stmt(node)) {
+                // `object.__init__` does nothing: drop the statement (classes-inheritance.md §4a). validate.cpp
+                // rejects passing it any argument.
+                if (current_method_owner_class_ != nullptr && is_super_init_call_stmt(node) &&
+                    natpy::sema::super_init_is_object_init(
+                        *current_method_owner_class_, [this](const TypeId& id) { return find_class_interface(id, ctx_); })) {
                     break;
                 }
                 if (!is_pure_literal_expression(node.children[0])) {
@@ -4458,11 +4458,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 return;
             }
             std::string libcpp_type = base_type->id.module == "cython.libcpp" ? base_type->id.name : std::string();
-            if (std::optional<std::string> expr = sema::cpp_libcpp_method_expression(
-                    libcpp_type, "__setitem__", base_text, {idx0, value_text})) {
-                out << ind(indent) << *expr << ";\n";
-                return;
-            }
+            out << ind(indent)
+                << sema::cpp_libcpp_method_expression(libcpp_type, "__setitem__", base_text, {idx0, value_text}) << ";\n";
+            return;
         }
         // `bytearray`/`array.array` are final: an element store through a receiver of that static type
         // is the native, non-virtual `setitem(int64_t, element)` (checker.cpp marks the key like a
@@ -6690,7 +6688,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                         !is_fixed_tuple(*step.to) && value->annotations.slot->id.name != step.to->id.name &&
                         value->annotations.slot->id.name != "object" && !value->annotations.slot->is_type_param) {
                         ResolvedType base = *value->annotations.slot;
-                        base.set_nullable(false);
+                        base.set_nullable(step.to->nullable);
                         text = "static_cast<" + cpp_storage_type(base, own_.dotted_name, &ctx_) + ">(" + text + ")";
                     }
                     break;
@@ -10090,9 +10088,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 return base_text + "[" + idx + "]";
             }
             std::string libcpp_type = base_type->id.module == "cython.libcpp" ? base_type->id.name : std::string();
-            std::optional<std::string> expr =
-                sema::cpp_libcpp_method_expression(libcpp_type, "__getitem__", base_text, {idx});
-            return *expr;
+            return sema::cpp_libcpp_method_expression(libcpp_type, "__getitem__", base_text, {idx});
         }
         if (ci != nullptr) idx = copy_unstable_dunder_arg(idx, node.children[1], node, base_type, "__getitem__", 0);
         if (ci != nullptr) {
@@ -13521,23 +13517,12 @@ private:
             // just below, which relies on a real CallBindingPlan.
             // `node.children[0]` is still always the receiver (checker.cpp
             // pushes it unconditionally before branching on is_native_cpp).
-            const std::optional<ResolvedType>& native_recv_type = node.children[0].type;
-            if (native_recv_type->is_native_cpp) {
-                const TypeId& tid = native_recv_type->id;
-                std::string libcpp_type;  // "vector", "unordered_map", etc.
-                libcpp_type = tid.name;
-                std::string native_recv_text = emit_receiver_expr(node.children[0]);
-                // Collect argument expressions from children after the receiver.
+            const ResolvedType& native_recv_type = *node.children[0].type;
+            if (native_recv_type.is_native_cpp) {
+                const std::string native_recv_text = emit_receiver_expr(node.children[0]);
                 std::vector<std::string> arg_texts;
-                for (size_t i = 1; i < node.children.size(); ++i) {
-                    arg_texts.push_back(emit_expr(node.children[i]));
-                }
-                // Use the cpp_libcpp_method_expression helper from sema.
-                std::optional<std::string> expr =
-                    sema::cpp_libcpp_method_expression(libcpp_type, attr, native_recv_text, arg_texts);
-                return *expr;
-                // Fallback for unknown native method: emit as direct call.
-                return native_recv_text + "." + attr + "(" + render_bound_args(node, by_ast, nullptr) + ")";
+                for (size_t i = 1; i < node.children.size(); ++i) arg_texts.push_back(emit_expr(node.children[i]));
+                return sema::cpp_libcpp_method_expression(native_recv_type.id.name, attr, native_recv_text, arg_texts);
             }
 
             // Regular instance method call.

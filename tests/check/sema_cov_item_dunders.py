@@ -121,7 +121,7 @@ def user_item_dunders(a: I1, b: I2, c: I3, d: I4, e: I5, g: I6, nb: cython.bint,
     xs[Level.LOW]
 
 
-def container_keys(d: dict[tuple[object, int], int], e: dict[tuple[int, ...], int], t: tuple[int, int], s: dict[str, int], sn: str | None, l: list, g: dict) -> None:
+def container_keys(d: dict[tuple[object, int], int], e: dict[tuple[int, ...], int], t: tuple[int, int], s: dict[str, int], sn: str | None) -> None:
     d[t]
     d[(1, 2)]
     e[t]
@@ -131,8 +131,6 @@ def container_keys(d: dict[tuple[object, int], int], e: dict[tuple[int, ...], in
     s[None]  # ERR incompatible type: a possibly-None key for a 'dict[str, int]'
     if sn is not None:
         s[sn]
-    l[0]
-    g[0]
     [][0]
     {}["a"]
     list()[0]

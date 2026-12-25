@@ -6113,14 +6113,6 @@ private:
         if (wit == own_.functions.end()) return;
         const ResolvedFunction& wf = wit->second;
 
-        std::string func_param = innermost_wrapper_callable_name(*schema);
-        // (The innermost wrapper's own callable-parameter name -- `func` in
-        // shape A, `actual_func` in shape B. It is a free variable bound by
-        // an enclosing def -- the decorator itself in shape A, the nested
-        // `decorador` in shape B -- never a parameter of the wrapper's own
-        // `(*args, **kwargs)` list, so it is recovered from the mandatory
-        // `@wraps(<name>)` marker via the shared helper above.)
-
         narrow_env_.clear();
         push_scope();
         self_type_stack_.emplace_back(std::nullopt);
@@ -6144,7 +6136,7 @@ private:
         }
 
         resolver_.set_active_type_params({schema->return_var});
-        decorator_forward_func_ = func_param;
+        decorator_forward_func_ = schema->func_param;
         decorator_forward_ret_ = schema->return_var;
 
         ResolvedType r;
@@ -15311,7 +15303,7 @@ private:
     // conflict (`conflicts`, rendered with `node.span` by the caller) -- a silent first-wins (the
     // old behavior) would hide a genuinely unsound instantiation, e.g. two `Sink[T]` arguments
     // whose element types share no meet.
-    void record_type_param_binding(const std::string& name, const TypeId& concrete, VariancePosition pos,
+    void record_type_param_binding(const std::string& name, const TypeId& concrete, Variance pos,
                                     std::map<std::string, TypeParamBinding>& out, std::vector<std::string>& conflicts) {
         TypeParamBinding& b = out[name];
         auto conflict = [&](const TypeId& a) {
@@ -15326,7 +15318,7 @@ private:
                 return;
             }
         }
-        if (pos == VariancePosition::Invariant) {
+        if (pos == Variance::Invariant) {
             if (b.exact.has_value()) {
                 if (!same_type_id_exact(*b.exact, concrete)) conflict(*b.exact);
                 return;
@@ -15334,7 +15326,7 @@ private:
             b.exact = concrete;
             return;
         }
-        std::optional<TypeId>& bound = pos == VariancePosition::Covariant ? b.lower : b.upper;
+        std::optional<TypeId>& bound = pos == Variance::Covariant ? b.lower : b.upper;
         if (!bound.has_value()) {
             bound = concrete;
             return;
@@ -15344,7 +15336,7 @@ private:
         ResolvedType eb;
         eb.id = concrete;
         ClassLookup lookup = variance_lookup();
-        std::optional<ResolvedType> combined = pos == VariancePosition::Covariant
+        std::optional<ResolvedType> combined = pos == Variance::Covariant
                                                     ? natpy::sema::join_types(ea, eb, lookup)
                                                     : natpy::sema::meet_types(ea, eb, lookup);
         if (!combined.has_value()) {
@@ -15405,13 +15397,13 @@ private:
     }
 
     // collect_type_param_bindings with mypy's join/meet semantics across arguments: `pos`
-    // tracks the accumulated sign this occurrence sits at (variance.h's VariancePosition),
+    // tracks the accumulated sign this occurrence sits at (variance.h's position),
     // multiplied at each nesting level by that level's own declared/inferred variance
     // (multiply_position) -- so a contravariant slot flips the sign for whatever it contains
     // (a `Sink[T]` argument passed where `Sink[T]` is itself nested contravariantly ends up
     // covariant for T, matching plan_conversion's own per-slot direction) and an invariant
     // slot (or an unresolvable one) absorbs to Invariant for everything beneath it.
-    void collect_type_param_bindings_joined(const TypeId& declared, const TypeId& concrete, VariancePosition pos,
+    void collect_type_param_bindings_joined(const TypeId& declared, const TypeId& concrete, Variance pos,
                                             std::map<std::string, TypeParamBinding>& out,
                                             std::vector<std::string>& conflicts) {
         if (declared.is_type_param) {
@@ -15435,7 +15427,7 @@ private:
         // every slot -- including the covariant return -- collapse to Invariant).
         if (declared.module.empty() && declared.name == "Callable" && concrete.module.empty() &&
             concrete.name == "Callable" && declared.args.size() == concrete.args.size() && !declared.args.empty()) {
-            VariancePosition param_pos = multiply_position(pos, Variance::Contravariant);
+            Variance param_pos = multiply_position(pos, Variance::Contravariant);
             for (size_t i = 0; i + 1 < declared.args.size(); ++i) {
                 collect_type_param_bindings_joined(declared.args[i], concrete.args[i], param_pos, out, conflicts);
             }
@@ -15486,7 +15478,7 @@ private:
             }
         }
         if (arg_type.is_generator && declared.args.size() == 1) {
-            collect_type_param_bindings_joined(declared.args[0], arg_type.id, VariancePosition::Covariant, out, conflicts);
+            collect_type_param_bindings_joined(declared.args[0], arg_type.id, Variance::Covariant, out, conflicts);
             return;
         }
         // A fixed tuple argument (tuple.md §6) flowing into a single-type-param declared
@@ -15499,16 +15491,16 @@ private:
         if (!arg_type.is_generator && is_fixed_tuple_id(arg_type.id) && !arg_type.id.args.empty() &&
             declared.args.size() == 1) {
             collect_type_param_bindings_joined(declared.args[0], fixed_tuple_element_type(arg_type.id).id,
-                                               VariancePosition::Covariant, out, conflicts);
+                                               Variance::Covariant, out, conflicts);
             return;
         }
         if (!arg_type.is_generator && is_range_type(arg_type) && declared.args.size() == 1) {
-            collect_type_param_bindings_joined(declared.args[0], TypeId{"", "int", {}}, VariancePosition::Covariant, out,
+            collect_type_param_bindings_joined(declared.args[0], TypeId{"", "int", {}}, Variance::Covariant, out,
                                                conflicts);
             return;
         }
         collect_type_param_bindings_joined(declared, with_none_result_value(declared, arg_type.id),
-                                           VariancePosition::Covariant, out, conflicts);
+                                           Variance::Covariant, out, conflicts);
     }
 
     // The type `arg` binds a type parameter with.
@@ -15573,7 +15565,7 @@ private:
                         }
                     }
                     for (const auto& [name, id] : callable_bindings) {
-                        record_type_param_binding(name, id, VariancePosition::Invariant, bindings, conflicts);
+                        record_type_param_binding(name, id, Variance::Invariant, bindings, conflicts);
                     }
                 }
                 continue;
@@ -20088,7 +20080,7 @@ private:
                 }
                 if (diagnostics_.size() != mark) return std::nullopt;
                 // Not a method: `obj_node` is dropped, and what follows types the callee again.
-                if (obj_node.type.has_value() && obj_node.type->id.name != "type") {
+                if (obj_node.type.has_value()) {
                     return type_of_value_call(expr, node, pos_ast, kw_args);
                 }
             }

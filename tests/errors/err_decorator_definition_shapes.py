@@ -1,20 +1,20 @@
 # natpy-test: kind=error expect=error
 # summary: every part of a decorator's two accepted shapes is checked
-# expect-error: decorator wrapper must declare exactly '*args: P.args' and '**kwargs: P.kwargs' and nothing else
-# expect-error: decorator wrapper must declare return type 'R' (the decorator's TypeVar; function-decorators.md §3)
+# expect-error: decorator wrapper 'wrapper' must declare exactly '*args: P.args' and '**kwargs: P.kwargs' and nothing else
+# expect-error: decorator wrapper 'wrapper' must declare return type 'R', the decorator's TypeVar (function-decorators.md §3)
 # expect-error: decorator 'no_signature' parameter 'func' must be annotated 'Callable[P, R]'
 # expect-error: decorator 'other_return' must declare return type 'Callable[P, R]'
-# expect-error: decorator 'no_param_spec' must declare its ParamSpec type parameter 'P' as 'def no_param_spec[**P, ...](...)' (PEP 695, function-decorators.md §4)
-# expect-error: decorator 'no_type_var' must declare its TypeVar type parameter 'R' as 'def no_type_var[..., R](...)' (PEP 695, function-decorators.md §4)
+# expect-error: decorator 'no_param_spec' must declare its ParamSpec type parameter 'P' as 'def no_param_spec[**P, ...](...)' (PEP 695) (function-decorators.md §4)
+# expect-error: decorator 'no_type_var' must declare its TypeVar type parameter 'R' as 'def no_type_var[..., R](...)' (PEP 695) (function-decorators.md §4)
 # expect-error: decorator 'returns_func' must end with 'return wrapper'
-# expect-error: decorator factory 'nullable_func' parameter 'func' must default to None ('func: Callable[P, R] | None = None'; function-decorators.md §3)
+# expect-error: decorator factory 'nullable_func' parameter 'func' must default to None ('func: Callable[P, R] | None = None') (function-decorators.md §3)
 # expect-error: decorator factory 'factory_other_return' must declare return type 'Callable[P, R]'
-# expect-error: decorator 'factory_required' body must contain only the nested 'def wrapper' and 'return wrapper'
-# expect-error: decorator factory 'factory_no_guard' body must contain only the nested 'def decorador', the 'if func is not None: return decorate(func)' guard, and 'return decorate'
+# expect-error: decorator 'factory_required' can take custom arguments only as a factory, whose first parameter is 'func: Callable[P, R] | None = None' (function-decorators.md §3)
+# expect-error: decorator factory 'factory_no_guard' body must contain only the nested 'def decorate', the 'if func is not None: return decorate(func)' guard, and 'return decorate'
 # expect-error: decorator factory 'factory_other_guard' must contain exactly the 'if func is not None: return decorate(func)' guard and 'return decorate'
 # expect-error: decorator factory 'factory_returns_func' must end with 'return decorate'
 # expect-error: decorator factory 'factory_inner_returns_func' inner decorator must end with 'return wrapper'
-# expect-error: decorator factory 'factory_inner_extra' inner decorator must contain only the nested 'def wrapper' and 'return wrapper'
+# expect-error: decorator factory 'factory_inner_extra' inner decorator body must contain only the nested 'def wrapper' and 'return wrapper'
 from __future__ import annotations
 
 from functools import wraps

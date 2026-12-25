@@ -136,8 +136,8 @@ to `nullptr`; a nullable value type maps to `std::nullopt`.
 A non-nullable `Ref<T>` cannot bind to `nullptr` (the constructors are deleted,
 see [memory-model.md](../01-type-system/memory-model.md)). Therefore:
 
-- `def f(x: MC = None)` where `MC` is a reference type **does not type-check**:
-  the parameter type is `Ref<MC>` (non-nullable) and `None` is rejected. The
+- `def f(x: MC = None)` **does not type-check** for any `MC`, a reference type, a number or a value type:
+  the parameter type is not nullable and `None` is rejected. The
   user must write `x: MC | None = None` to get a nullable default. This is the
   same rule enforced everywhere else in NatPy
   ([AGENTS.md](../../AGENTS.md) rule 4); it is restated here because defaults
