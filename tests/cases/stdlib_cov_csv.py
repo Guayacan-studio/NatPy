@@ -6,6 +6,7 @@
 from __future__ import annotations
 import csv
 import io
+import threading
 from typing import Callable
 from test_registry import ITestRegistry
 
@@ -102,6 +103,34 @@ def test_dialect_names() -> None:
     assert "semi" not in csv.list_dialects() and list(csv.reader(["a\tb"], "excel-tab")) == [["a", "b"]]
 
 
+def test_registered_dialects_do_not_change() -> None:
+    got: csv.Dialect = csv.get_dialect("excel")
+    try:
+        got.delimiter = ";"
+    except AttributeError:
+        pass
+    assert list(csv.reader(["a,b;c"])) == [["a", "b;c"]] and csv.get_dialect("excel").delimiter == ","
+
+
+def test_dialects_from_threads() -> None:
+    bad: list[int] = []
+
+    def work() -> None:
+        for i in range(200):
+            csv.register_dialect("t" + str(i % 7), delimiter=";")
+            if list(csv.reader(["a,b"])) != [["a", "b"]]:
+                bad.append(i)
+
+    threads: list[threading.Thread] = [threading.Thread(target=work) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    for i in range(7):
+        csv.unregister_dialect("t" + str(i))
+    assert bad == [] and csv.list_dialects()[:3] == ["excel", "excel-tab", "unix"]
+
+
 def test_dict_rows() -> None:
     r: csv.DictReader = csv.DictReader(["a,b", "", "1,2", "3"], restval="-")
     rows = list(r)
@@ -126,3 +155,5 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_writer, test_writer.__name__)
     registry.add_test_method(test_dialect_names, test_dialect_names.__name__)
     registry.add_test_method(test_dict_rows, test_dict_rows.__name__)
+    registry.add_test_method(test_registered_dialects_do_not_change, test_registered_dialects_do_not_change.__name__)
+    registry.add_test_method(test_dialects_from_threads, test_dialects_from_threads.__name__)

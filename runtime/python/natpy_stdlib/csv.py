@@ -82,6 +82,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from typing import Final, Iterable, Iterator, Mapping, Sequence
 from io import Writer as TextSink
+from threading import Lock
 
 
 QUOTE_MINIMAL: Final[int] = 0
@@ -197,6 +198,9 @@ def _check_char(name: str, c: str, lineterminator: str, allowspace: bool) -> Non
         raise ValueError("bad " + name + " or lineterminator value")
 
 
+# Every use of `_registry` holds the lock: there is no GIL, and a reader in one thread looks its dialect up while
+# another registers one. A `Dialect` can be changed by who holds it, so the ones in here are never handed out.
+_registry_lock: Lock = Lock()
 _registry: OrderedDict[str, Dialect] = OrderedDict([
     ("excel", Dialect()),
     ("excel-tab", Dialect(delimiter="\t")),
@@ -216,28 +220,40 @@ def register_dialect(
     strict: bool = False,
 ) -> None:
     """Register a dialect under *name* (validated like `Dialect`)."""
-    _registry[name] = Dialect(
+    dialect: Dialect = Dialect(
         delimiter, quotechar, doublequote, skipinitialspace, lineterminator, quoting, escapechar, strict
     )
+    with _registry_lock:
+        _registry[name] = dialect
 
 
 def unregister_dialect(name: str) -> None:
     """Forget the dialect *name*, a built-in one too."""
-    if name not in _registry:
-        raise Error("unknown dialect")
-    del _registry[name]
+    with _registry_lock:
+        if name not in _registry:
+            raise Error("unknown dialect")
+        del _registry[name]
+
+
+def _registered(name: str) -> Dialect:
+    with _registry_lock:
+        if name not in _registry:
+            raise Error("unknown dialect")
+        return _registry[name]
 
 
 def get_dialect(name: str) -> Dialect:
-    """Return the dialect registered (or built in) under *name*."""
-    if name not in _registry:
-        raise Error("unknown dialect")
-    return _registry[name]
+    """Return a copy of the dialect registered (or built in) under *name*."""
+    d: Dialect = _registered(name)
+    return Dialect(
+        d.delimiter, d.quotechar, d.doublequote, d.skipinitialspace, d.lineterminator, d.quoting, d.escapechar, d.strict
+    )
 
 
 def list_dialects() -> list[str]:
     """Return the names of every dialect, the built-in ones first."""
-    return list(_registry)
+    with _registry_lock:
+        return list(_registry)
 
 
 def _resolve(
@@ -435,7 +451,7 @@ def _dialect_of(
 ) -> Dialect:
     base: Dialect
     if isinstance(dialect, str):
-        base = get_dialect(dialect)
+        base = _registered(dialect)
     else:
         base = dialect
     return _resolve(base, delimiter, quotechar, doublequote, skipinitialspace, lineterminator, quoting, escapechar, strict)
