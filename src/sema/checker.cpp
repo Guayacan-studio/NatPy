@@ -5787,6 +5787,13 @@ private:
         for (TypedNode& child : node.children) {
             const bool receiver = node.kind == TypedNodeKind::Attribute || node.kind == TypedNodeKind::Subscript ||
                                   (callee != nullptr && (child.ast == callee || child.ast == callee->child("value")));
+            if (child.kind == TypedNodeKind::Call && is_super_zero_arg_call(*child.ast) &&
+                (!receiver || node.kind == TypedNodeKind::Subscript)) {
+                diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                          "'super()' is no value: it only stands before the '.' of a method or property it reaches",
+                                          child.span);
+                return;
+            }
             // `Box[int]` is typed as a whole; an untyped subscript has its receiver to blame.
             if (receiver && child.kind == TypedNodeKind::Name && !child.type.has_value() &&
                 (node.kind != TypedNodeKind::Subscript || node.type.has_value())) {
@@ -20498,7 +20505,7 @@ private:
                     narrowed_mapping = base_type->id;
                 }
             }
-            if (narrowed_mapping.has_value()) {
+            if (narrowed_mapping.has_value() && narrowed_mapping->args.size() == 2) {  // `{}` alone has none
                 // The mapping's own declared V (not the call's `V | None` return -- that's always
                 // nullable regardless of V) decides whether narrowing is sound at all: when V is
                 // itself already nullable, a *present* key can legitimately store None.

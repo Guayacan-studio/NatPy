@@ -434,5 +434,15 @@ def module_called() -> None:
     y = os.path(1)  # ERR 'os.path' is a module, which cannot be called
 
 
+class SuperAsValue(C):
+    def as_value(self, xs: list[int]) -> None:
+        a = super()  # ERR 'super()' is no value: it only stands before the '.' of a method or property it reaches
+        xs[super()]  # ERR 'super()' is no value: it only stands before the '.' of a method or property it reaches
+        b = [super()]  # ERR 'super()' is no value: it only stands before the '.' of a method or property it reaches
+        print(super())  # ERR 'super()' is no value: it only stands before the '.' of a method or property it reaches
+        if super():  # ERR 'super()' is no value: it only stands before the '.' of a method or property it reaches
+            pass
+
+
 def __main__() -> int:
     return 0
