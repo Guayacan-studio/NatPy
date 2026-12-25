@@ -643,6 +643,15 @@ public:
         mod.dotted_name = outline_.dotted_name;
 
         push_scope();
+        for (const AstNode& stmt : outline_.ast.nodes("body")) {
+            if (stmt.kind() == "FunctionDef" || stmt.kind() == "ClassDef") continue;
+            if (const AstNode* walrus = find_walrus(stmt)) {
+                diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                          "an assignment expression (':=') outside a function would bind a module variable, "
+                                          "which needs a declaration of its own ('name: Type = ...')",
+                                          walrus->span());
+            }
+        }
         mod.top_level = walk_block_stmts(outline_.ast.list("body"), /*is_module_top=*/true);
         pop_scope();
 
@@ -1058,13 +1067,15 @@ private:
 
     // ---- scope management ----------------------------------------------
 
-    void push_scope() {
+    void push_scope(bool comprehension = false) {
+        comprehension_scope_.push_back(comprehension);
         scopes_.emplace_back();
         local_origins_.emplace_back();
         local_defs_.emplace_back();
         untyped_lambdas_.emplace_back();
     }
     void pop_scope() {
+        comprehension_scope_.pop_back();
         scopes_.pop_back();
         local_origins_.pop_back();
         local_defs_.pop_back();
@@ -1082,6 +1093,15 @@ private:
         if (type.has_value()) type->is_number = false;  // of the value it is first given only
         scopes_.back()[name] = std::move(type);
     }
+    // A walrus binds its name in the function or lambda a comprehension stands in (PEP 572).
+    void declare_walrus(const std::string& name, std::optional<ResolvedType> type) {
+        size_t scope = scopes_.size() - 1;
+        while (scope > 0 && comprehension_scope_[scope]) --scope;
+        if (type.has_value()) type->is_number = false;
+        scopes_[scope][name] = std::move(type);
+    }
+    // Which of `scopes_` a comprehension opened.
+    std::vector<bool> comprehension_scope_;
     // The signature of the nested def `name` binds in the innermost (current Python) scope, if it binds one there.
     LocalDefSig* own_scope_local_def(const std::string& name) {
         auto it = local_defs_.back().find(name);
@@ -6586,9 +6606,10 @@ private:
         }
     }
 
-    // The first assignment expression inside a default value, which has no scope to bind into.
+    // The first assignment expression inside `node` that binds in the scope `node` stands in: not one in a lambda's body.
     static const AstNode* find_walrus(const AstNode& node) {
         if (node.kind() == "NamedExpr") return &node;
+        if (node.kind() == "Lambda") return find_walrus(node.node("args"));
         for (const auto& [field_name, value] : node.fields()) {
             (void)field_name;
             if (value.is_node()) {
@@ -11872,7 +11893,7 @@ private:
             // genexpr's own typing requires true laziness to be correct here.
             node.kind = (k == "SetComp") ? TypedNodeKind::SetComp : TypedNodeKind::ListComp;
             LoopRebindScope loop_scope(*this, expr);
-            push_scope();
+            push_scope(/*comprehension=*/true);
             NarrowFacts outer_facts = narrow_env_;
             check_comprehension_generators(expr, node);
             node.children.push_back(type_expr(expr.node("elt")));
@@ -11905,7 +11926,7 @@ private:
         } else if (k == "DictComp") {
             node.kind = TypedNodeKind::DictComp;
             LoopRebindScope loop_scope(*this, expr);
-            push_scope();
+            push_scope(/*comprehension=*/true);
             NarrowFacts outer_facts = narrow_env_;
             check_comprehension_generators(expr, node);
             node.children.push_back(type_expr(expr.node("key")));
@@ -11995,7 +12016,7 @@ private:
                 maybe_mark_box(value_node, *existing);
                 retarget_value_to_target(value_node, *existing);
                 if (value_node.type.has_value()) walrus_type = value_node.type;
-                declare_local(tname, existing);
+                declare_walrus(tname, existing);
                 const bool given = walrus_type.has_value() && !walrus_type->is_none_marker;
                 node.annotations.walrus_unwrap = given && existing->nullable && !walrus_type->nullable;
                 // The expression reads the target back, so it has the target's type once the value converted.
@@ -12006,7 +12027,7 @@ private:
                     walrus_type->set_nullable(nullable);
                 }
             } else {
-                declare_local(tname, walrus_type);
+                declare_walrus(tname, walrus_type);
                 if (const AstNode* callable = walrus_type.has_value() ? nullptr : untyped_callable(value_node)) {
                     diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                               callable->kind() == "Name"

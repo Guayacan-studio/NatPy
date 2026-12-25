@@ -926,7 +926,8 @@ its right-hand side is evaluated exactly once, from any statement: an
 an `and`-chain conjunct (which narrows the target for later conjuncts and the
 body, like `x is not None` would), an expression statement, an assignment or
 `return` value, a call argument, a comprehension condition (binding the
-enclosing function's local, PEP 572), a nested walrus. A walrus inside an `__init__`
+enclosing function's local, PEP 572), a nested walrus. Outside a function it is a compile error: it would bind a module
+variable, and those are declared with their type. A walrus inside an `__init__`
 needs no special handling: `__init__` is an ordinary method body
 ([classes-inheritance.md §4a](../01-type-system/classes-inheritance.md)), and
 a `super().__init__()` argument is an ordinary call argument.

@@ -434,9 +434,33 @@ def test_walrus_among_items() -> None:
     assert bound_among_items([3, 1, 2]) == "9 3 6 9 3 [4, 2, 3, 5, 3, 4]"
 
 
+def after(xs: list[int], ws: list[str]) -> str:
+    y = -1
+    last: str | None = None
+    ks = [[(y := x * 2) + k for k in range(2)] for x in xs]
+    n = sum((z := x + 1) for x in xs if x)
+    seen = {(w := q.upper()): len(w) for q in ws}
+    big = {(m := x) for x in xs if (h := x + 1) > 2}
+    if any((last := q) == "b" for q in ws):
+        y += 1
+    f: Callable[[int], list[int]] = lambda c: [(t := c + x) for x in xs]
+    if all((p := x) > 0 for x in xs):
+        y += 100
+    while any((r := x) > y for x in xs):
+        y += 1
+    return f"{ks} {n} {y} {last} {sorted(seen.items())} {sorted(big)} {f(1)}"
+
+
+def test_walrus_of_a_comprehension() -> None:
+    assert after([1, 2, 3], ["a", "b", "c"]) == (
+        "[[2, 3], [4, 5], [6, 7]] 9 107 b [('A', 1), ('B', 1), ('C', 1)] [2, 3] [2, 3, 4]")
+    assert after([], []) == "[] 0 99 None [] [] []"
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_logic, test_logic.__name__)
     registry.add_test_method(test_values, test_values.__name__)
     registry.add_test_method(test_numbers_and_text, test_numbers_and_text.__name__)
     registry.add_test_method(test_containers, test_containers.__name__)
     registry.add_test_method(test_walrus_among_items, test_walrus_among_items.__name__)
+    registry.add_test_method(test_walrus_of_a_comprehension, test_walrus_of_a_comprehension.__name__)
