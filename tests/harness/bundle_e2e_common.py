@@ -21,6 +21,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from child_process import run_captured
+
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 # natpy styles a pipe only when a variable forces it (cli.md --color); a script run on its own reads plain output too.
@@ -84,11 +86,10 @@ def run_binary(path: Path, env: dict[str, str] | None = None,
                timeout: float | None = None) -> subprocess.CompletedProcess:
     """Runs `path`; one still running after `timeout` seconds is killed and reported as exit code -1."""
     try:
-        return subprocess.run([str(path)], capture_output=True, text=True, encoding="utf-8", errors="replace", env=env,
-                              timeout=timeout)
+        return run_captured([str(path)], timeout, env)
     except subprocess.TimeoutExpired as e:
-        partial = (e.stdout or b"").decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
-        return subprocess.CompletedProcess([str(path)], -1, partial, f"timed out after {timeout} s\n")
+        return subprocess.CompletedProcess([str(path)], -1, e.stdout,
+                                           f"{e.stderr}timed out after {timeout} s: {path}\n")
 
 
 def short_work_directory(requested: Path, depth: int) -> Path:
