@@ -719,7 +719,8 @@ private:
     std::map<const AstNode*, std::string> names_without_value_;
     // The expressions typed with a type parameter of what they call (`max([], [])`), until their slot names it.
     std::set<const AstNode*> open_types_;
-    std::set<const AstNode*> class_names_read_;  // the names read that are a class's own
+    std::set<const AstNode*> class_names_read_;   // the names read that are a class's own
+    std::set<const AstNode*> lambda_names_read_;  // the names read that hold a lambda without a type
     // select_overload's first pass: a native scalar parameter or argument binds only its exact type.
     bool overload_native_strict_ = false;
 
@@ -5850,6 +5851,10 @@ private:
             }
             if (unnamed != names_without_value_.end()) return unnamed->second;
             if (!slot.has_value() || slot->is_type_param) return std::nullopt;
+            // Any other name is a local read before it is bound, which the definite assignment check reports.
+            const bool function = node.kind == TypedNodeKind::Lambda || referenced_function(node.ast) != nullptr ||
+                                  lambda_names_read_.count(node.ast) != 0;
+            if (!function) return std::nullopt;
             return "incompatible type: a function is not assignable to '" + type_identity_display(*slot) + "'";
         }
         const TypedNode* receiver = node.children.empty() ? nullptr : &node.children[0];
@@ -5870,7 +5875,9 @@ private:
     // Records why the bound name `id`, which has no type, is no value either: a module, a generic class or function.
     void note_name_without_value(const AstNode& expr, const std::string& id) {
         std::string why;
-        if (imported_module_spelled(expr).has_value()) {
+        if (untyped_lambda(id) != nullptr) {
+            lambda_names_read_.insert(&expr);
+        } else if (imported_module_spelled(expr).has_value()) {
             why = "'" + id + "' is a module, not a value (modules.md §2)";
         } else if (const ResolvedFunction* fn = referenced_function(&expr)) {
             if (!fn->type_params.empty()) why = unslotted_function_message(id);
@@ -22469,6 +22476,14 @@ private:
         std::vector<std::string> own_names;
         if (args != nullptr) own_names = raw_param_names(*args);
         bool types_match_arity = param_types.size() == own_names.size();
+        if (!types_match_arity && !typed_by_calls && (!param_types.empty() || target_return_type.has_value())) {
+            const size_t have = own_names.size();
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "this lambda takes " + std::to_string(have) + " parameter" + (have == 1 ? "" : "s") +
+                                          ", but the 'Callable' it is used as is called with " +
+                                          std::to_string(param_types.size()),
+                                      expr.span());
+        }
         for (size_t i = 0; i < own_names.size(); ++i) {
             declare_local(own_names[i], types_match_arity ? param_types[i] : std::nullopt);
         }

@@ -273,10 +273,6 @@ def lambda_a_a_eq_q_c(q: C) -> None:
     y = (lambda a: a) == q  # ERR a function compares only with a function or None: call it to compare its result
 
 
-def fn_or_lambda_a_a() -> None:
-    y = fn or (lambda a: a)  # ERR incompatible type: a function is not assignable to 'int'
-
-
 def p_eq_fn_iterable_int(p: Iterable[int]) -> None:
     y = p == fn  # ERR a function compares only with a function or None: call it to compare its result
 

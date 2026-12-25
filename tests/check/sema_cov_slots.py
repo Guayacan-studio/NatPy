@@ -308,5 +308,17 @@ def as_callable_exception_callable_int_none_set_callable_callable_int_none_excep
     y = lambda q: q  # ERR incompatible type: 'Exception' is not assignable to 'Callable[[int], None]'
 
 
+def lambda_with_too_few_parameters() -> None:
+    y: Callable[[int, str], int] = lambda a: a  # ERR this lambda takes 1 parameter, but the 'Callable' it is used as is called with 2
+
+
+def lambda_with_too_many_parameters() -> None:
+    y: Callable[[], int] = lambda a: 1  # ERR this lambda takes 1 parameter, but the 'Callable' it is used as is called with 0
+
+
+def lambda_with_other_parameters_than_the_function_beside_it() -> None:
+    y = fn or (lambda a: a)  # ERR this lambda takes 1 parameter, but the 'Callable' it is used as is called with 2
+
+
 def __main__() -> int:
     return 0
