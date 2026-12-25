@@ -2684,6 +2684,17 @@ void emit_value_struct(std::ostringstream& out, const ClassInterface& ci, const 
         else if (m.name == "__rrshift__") emit_value_friend_operator(out, ci, ctx, m, ">>");
     }
 
+    // What `is` asks of two values of a type parameter (natpy_same_object): every field, and never a user's `__eq__`.
+    if (ci.emit_cpp.empty()) {
+        out << "    template <typename Same>\n    bool natpy_same_fields([[maybe_unused]] const " << ci.name
+            << "& other, [[maybe_unused]] const Same& same) const {\n        return ";
+        for (const ResolvedField& f : all_fields) {
+            const std::string name = cpp_safe_identifier(f.name);
+            out << "same(this->" << name << ", other." << name << ") && ";
+        }
+        out << "true;\n    }\n";
+    }
+
     std::vector<ResolvedField> compared_fields;
     for (const ResolvedField& f : all_fields) {
         if (f.compare) compared_fields.push_back(f);
@@ -2702,7 +2713,9 @@ void emit_value_struct(std::ostringstream& out, const ClassInterface& ci, const 
                 for (size_t i = 0; i < compared_fields.size(); ++i) {
                     if (i != 0) out << " && ";
                     std::string fn = cpp_safe_identifier(compared_fields[i].name);
-                    out << "(" << fn << " == other." << fn << ")";
+                    // A field of a base that depends on a type parameter is found through `this` alone.
+                    const char* own = ci.type_params.empty() || ci.bases.empty() ? "" : "this->";
+                    out << "(" << own << fn << " == other." << fn << ")";
                 }
             }
             out << "; }\n";

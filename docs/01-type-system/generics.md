@@ -174,7 +174,7 @@ What a `T`-typed expression can do depends on how `T` was declared:
 
 | Declaration | What the body may do with a `T` |
 |-------------|--------------------------------|
-| `[T]` (unbounded) | what `object` offers: `is`/`is not` (equality where `T` stands for a type whose values have no identity, `natpy_same_object`), `==`/`!=`, `str()`/`repr()`/`print()`/`hash()`, truthiness, storing it in a `list[T]`/`dict[K, T]`, passing it to a `T`/`T \| None`/`object` slot, `isinstance` narrowing |
+| `[T]` (unbounded) | what `object` offers: `is`/`is not` (where `T` stands for a type whose values have no identity, whether one is a copy of the other, field by field and never through a user's `__eq__`: `natpy_same_object`), `==`/`!=`, `str()`/`repr()`/`print()`/`hash()`, truthiness, storing it in a `list[T]`/`dict[K, T]`, passing it to a `T`/`T \| None`/`object` slot, `isinstance` narrowing |
 | `[T: SomeBase]` (bounded, nominal) | everything above, plus every member `SomeBase` declares — methods, fields and properties, dispatched virtually |
 | `[T: SomeProtocol]` (bounded, structural) | everything the protocol declares, on a type argument that merely *has* those members — a primitive, a `@value_type` struct or a reference class, with no inheritance involved |
 | `[T: Enum]` (enum-kind bound, implicit from a bare plain-`Enum` parameter annotation — see [value-vs-reference.md §7](value-vs-reference.md) point 7) | `.name` (`str`), `.value` (the erased `object`, since the admissible classes disagree on their value shape), `==`/`!=`. Exact: it admits plain `Enum` classes only — `IntEnum`/`StrEnum` erase to `int`/`str` and are annotated bare instead, needing no bound at all |

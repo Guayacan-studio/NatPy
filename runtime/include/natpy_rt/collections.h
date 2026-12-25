@@ -645,17 +645,47 @@ template <typename U> inline constexpr bool natpy_is_optional_v<std::optional<U>
 template <typename T>
 inline constexpr bool natpy_is_handle_v = is_ref<T>::value || is_nullable_ref<T>::value || std::is_pointer_v<T>;
 
-// `a is b` of two values of a type parameter: one object, or for a type whose values have no identity, equal ones.
+// `a is b` of two values of a type parameter, either of which may be None: one object, or for a type whose values have no
+// identity, one a copy of the other. Runs no user code: the analyses take `is` for a comparison of two pointers.
 template <typename A, typename B>
 bool natpy_same_object(const A& a, const B& b) {
-    if constexpr (natpy_is_handle_v<A> && natpy_is_handle_v<B>) {
+    constexpr bool pointers = std::is_pointer_v<A> && std::is_pointer_v<B> && !std::is_convertible_v<A, const object*>;
+    if constexpr (natpy_is_optional_v<A> && natpy_is_optional_v<B>) {
+        return a.has_value() && b.has_value() ? natpy_same_object(*a, *b) : a.has_value() == b.has_value();
+    } else if constexpr (natpy_is_optional_v<A>) {
+        return a.has_value() && natpy_same_object(*a, b);
+    } else if constexpr (natpy_is_optional_v<B>) {
+        return b.has_value() && natpy_same_object(a, *b);
+    } else if constexpr (pointers) {  // a `cython.pointer`
+        return a == b;
+    } else if constexpr (natpy_is_handle_v<A> && natpy_is_handle_v<B>) {
         const auto pointer = [](const auto& x) -> object* {
             if constexpr (std::is_pointer_v<std::decay_t<decltype(x)>>) return x;
             else return x.get();
         };
         return natpy_view_target_or_null(pointer(a)) == natpy_view_target_or_null(pointer(b));
-    } else {
+    } else if constexpr (variance_detail::is_std_tuple<A>::value && variance_detail::is_std_tuple<B>::value) {
+        if constexpr (std::tuple_size_v<A> != std::tuple_size_v<B>) {
+            return false;
+        } else {
+            return [&]<size_t... I>(std::index_sequence<I...>) {
+                return (natpy_same_object(std::get<I>(a), std::get<I>(b)) && ...);
+            }(std::make_index_sequence<std::tuple_size_v<A>>{});
+        }
+    } else if constexpr (natpy_is_function_v<A> || natpy_is_function_v<B>) {
         return PythonEquator{}(a, b);
+    } else if constexpr (!std::is_same_v<A, B>) {
+        if constexpr (std::is_arithmetic_v<A> && std::is_arithmetic_v<B>) return PythonEquator{}(a, b);
+        else return false;
+    } else if constexpr (requires { a.natpy_same_fields(b, [](const auto&, const auto&) { return true; }); }) {
+        return a.natpy_same_fields(b, [](const auto& x, const auto& y) { return natpy_same_object(x, y); });
+    } else if constexpr (std::is_empty_v<A>) {
+        return true;
+    } else if constexpr (std::is_floating_point_v<A> || std::has_unique_object_representations_v<A>) {
+        // A number, an enum member, a struct of C++ fields: every byte is part of the value, and a NaN is itself.
+        return std::memcmp(&a, &b, sizeof(A)) == 0;
+    } else {
+        return std::addressof(a) == std::addressof(b);
     }
 }
 
