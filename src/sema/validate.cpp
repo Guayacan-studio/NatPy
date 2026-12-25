@@ -774,9 +774,8 @@ std::string inline_rejection(const FunctionSig& fn, const ClassInterface* ci) {
 
 void check_inline_members(const ModuleOutline& outline, const ResolvedInterface& own, DiagnosticSink& diagnostics) {
     const auto check = [&](const FunctionSig& fn, const ClassInterface* ci) {
-        const bool on_stub = std::any_of(fn.overloads.begin(), fn.overloads.end(), [](const FunctionSig& o) { return o.is_inline; });
-        if (!(fn.is_inline || on_stub) || !fn.type_params.empty()) return;  // a generic is header-only already
-        const std::string why = on_stub ? "an @overload stub has no body; mark the implementation instead" : inline_rejection(fn, ci);
+        if (!fn.is_inline || !fn.type_params.empty()) return;  // a generic is header-only already
+        const std::string why = inline_rejection(fn, ci);
         if (why.empty()) return;
         diagnostics.emplace_back(Severity::Error, Stage::Resolve,
                                  (ci != nullptr ? "method '" + ci->name + "." : "'") + fn.name + "' cannot be @__inline__: " + why +

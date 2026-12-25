@@ -326,7 +326,7 @@ position: it may sit inside a branch or a loop, run more than once, or follow
 any statement at all. Where no base has a constructor (a root class, one over `ABC`), `super().__init__()` reaches
 `object.__init__`, which does nothing, and its statement is dropped; passing
 it an argument is the same `TypeError` CPython raises, reported statically
-(`sema/validate.cpp`'s `check_root_super_init_args`).
+(`sema/validate.cpp`'s `check_super_init_args`).
 
 **Reading a field before its assigning statement runs.** CPython raises
 `AttributeError` (the attribute does not exist yet). NatPy has no

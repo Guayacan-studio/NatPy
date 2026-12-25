@@ -1245,6 +1245,9 @@ std::optional<ResolvedFunction> resolve_overload(const FunctionSig& impl_sig, co
             return reject("an @overload signature names one type per parameter (unions.md)");
         }
     }
+    if (stub.is_inline) {
+        return reject("@__inline__ goes on the implementation, which makes every overload inline, its own bodies included");
+    }
     if (stub.has_own_body) {
         bool native = false;
         for (const ResolvedParam& p : ov.params) native = native || names_native_type(p.type.id);
@@ -1252,10 +1255,6 @@ std::optional<ResolvedFunction> resolve_overload(const FunctionSig& impl_sig, co
             return reject("only an overload whose parameters name a 'cython.*' type may have a body of its own: CPython "
                           "never runs an @overload's body, so every call it can make must run the implementation's "
                           "(functions-and-calls.md §11a)");
-        }
-        if (stub.is_inline) {
-            return reject("@__inline__ goes on the implementation, which makes every overload inline, its own bodies "
-                          "included");
         }
     }
     if (ov.params.size() != impl.params.size()) {

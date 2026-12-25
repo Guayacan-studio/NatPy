@@ -1,7 +1,7 @@
 # natpy-test: kind=error expect=error
 # summary: members a class body cannot declare, over bases and decorators of every kind
-# expect-error: method 'Inline.g' cannot be @__inline__: an @overload stub has no body
-# expect-error: 'g' cannot be @__inline__: an @overload stub has no body
+# expect-error: @overload of 'h' is not supported: @__inline__ goes on the implementation
+# expect-error: @overload of 'g' is not supported: @__inline__ goes on the implementation
 # expect-error: 'B' in the body of class 'Body' is not supported
 # expect-error: '__slots__' in the body of class 'Body' is not supported
 # expect-error: class 'Failing' defines '__next__' without '__value__'
@@ -32,10 +32,10 @@ def g(x: int | str) -> int | str:
 class Inline:
     @__inline__
     @overload
-    def g(self, x: int) -> int: ...
+    def h(self, x: int) -> int: ...
     @overload
-    def g(self, x: str) -> str: ...
-    def g(self, x: int | str) -> int | str:
+    def h(self, x: str) -> str: ...
+    def h(self, x: int | str) -> int | str:
         return x
 
     @__inline__
