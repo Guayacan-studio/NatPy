@@ -15501,7 +15501,8 @@ private:
                 concrete_types.push_back(*tp.default_value);
             } else {
                 for (size_t i = 0; i < fn.params.size(); ++i) {
-                    if (filled(i) && type_id_mentions(fn.params[i].type.id, tp.name)) all_bound = false;
+                    const TypeId& slot = fn.params[i].type.id;  // a `type[T] | None` with nothing to say holds None
+                    if (filled(i) && slot.name != "type" && type_id_mentions(slot, tp.name)) all_bound = false;
                 }
                 concrete_types.push_back(make_reference("object"));
             }
@@ -20467,7 +20468,7 @@ private:
         if (expr.kind() != "Attribute") return true;
         const size_t mark = diagnostics_.size();
         const std::optional<ResolvedType> type = type_expr(expr).type;
-        const bool typed = diagnostics_.size() == mark && type.has_value() && type->id.name != "type";
+        const bool typed = diagnostics_.size() == mark && type.has_value();
         diagnostics_.erase(diagnostics_.begin() + static_cast<std::ptrdiff_t>(mark), diagnostics_.end());
         return typed;
     }
@@ -22141,7 +22142,7 @@ private:
         bool open = false;
         for (TypedNode* part : parts) {
             const std::optional<ResolvedType> type = part_type(*part);
-            if (!type.has_value() || type->is_generator) return std::nullopt;
+            if (!type.has_value()) return std::nullopt;
             if (type->is_none_marker) continue;
             open = open || is_fixed_tuple_type(*type) || is_open_type(type->id);
             merged = valued.empty() ? slot_id(*type) : merge_open_types(*merged, slot_id(*type));

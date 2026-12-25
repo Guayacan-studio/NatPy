@@ -30,6 +30,10 @@ def optional_class[T](x: T, t: type[T] | None = None) -> T:
     return x
 
 
+def with_number[T](t: type[T], n: int) -> int:
+    return n
+
+
 def show(f: Callable[[int], object]) -> None:
     pass
 
@@ -56,6 +60,7 @@ def variable_tuples(b: bool) -> None:
 
 def class_values() -> None:
     named(type(1))  # ERR incompatible type: 'type' is not assignable to 'type[T]': nothing says which class it is
+    with_number(type(1), 2)  # ERR incompatible type: 'type' is not assignable to 'type[T]': nothing says which class it is
     named(type(fn))  # ERR incompatible type: 'type' is not assignable to 'type[T]': nothing says which class it is
 
 
