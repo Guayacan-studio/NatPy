@@ -1,7 +1,7 @@
 # Loops over tuples and what is no iterable, and unpacking what is no sequence: each line's exact diagnostics (testing.md §4).
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from typing import ClassVar
 
 
@@ -71,16 +71,38 @@ def unpacked_values(u: tuple[()], q: tuple[int, int] | None, n: int) -> None:
 def unpacked_into_a_none(t: tuple[int, int]) -> None:
     a: None = None
     a, b = t  # ERR incompatible type: 'int' is not assignable to 'None'
+    c = HoldsNone()
+    c.n, b = t  # ERR incompatible type: 'int' is not assignable to 'None'
 
 
-def no_iterables(t: type, g: GivesList) -> None:
+class HoldsNone:
+    n: None
+
+
+class OnlyItems:
+    def __getitem__(self, i: int) -> int:
+        return i
+
+
+def no_iterables(t: type, g: GivesList, i: OnlyItems, r: range | None, o: object) -> None:
+    for e in i:  # ERR 'OnlyItems' object is not iterable: '__getitem__' alone does not make it one here, declare '__iter__'
+        pass
+    for f in r:  # ERR cannot iterate over a possibly-None value of type 'range | None': narrow it first ('if x is not None:' or 'assert x is not None')
+        pass
+    for h in type(o):  # ERR 'type' object is not iterable
+        pass
+    for j in KeyError:  # ERR 'type' object is not iterable
+        pass
+    for k in list:
+        pass
+    *m = r
     for a in t:  # ERR 'type' object is not iterable
         pass
     for b in int:  # ERR 'type' object is not iterable
         pass
     for c in C:  # ERR 'type[C]' object is not iterable
         pass
-    for d in g:
+    for d in g:  # ERR 'GivesList' object is not iterable: its '__iter__' does not return an 'Iterator[T]'
         print(d)
 
 
@@ -106,6 +128,34 @@ def loops_store_into_what_was_declared(o: object, s: str, c: C, d: D, xs: list[i
         pass
     for f in (1, 2):
         pass
+
+
+def loops_into_narrower_slots[T](a: Iterable[C], b: T, c: C, n: None, u: T | None) -> None:
+    for a in ([D()], [D()]):  # ERR the loop stores 'list[D]' into 'a', which already holds '_Iterable[C]' -- use another name
+        pass
+    for a in [[D()]]:
+        pass
+    for b in [1]:  # ERR the loop stores 'int' into 'b', which already holds 'T' -- use another name
+        pass
+    for c in [None]:  # ERR the loop stores '_NoneType' into 'c', which already holds 'C' -- use another name
+        pass
+    for c in missing:  # ERR name 'missing' is not defined
+        pass
+    for n in [1]:  # ERR the loop stores 'int' into 'n', which already holds 'None' -- use another name
+        pass
+    for u in [b]:  # ERR the loop stores 'int' into 'u', which already holds 'T | None' -- use another name
+        pass
+    for z in ([] for _ in [1]):  # ERR cannot infer element type of empty list literal '[]' -- add an explicit annotation, e.g. 'x: list[int] = []'
+        pass
+    y: list[int] = []
+    for y in ([] for _ in [1]):  # ERR the loop stores 'list' into 'y', which already holds 'list[int]' -- use another name
+        pass
+    for c.x, w in missing:  # ERR name 'missing' is not defined  # ERR cannot unpack a value whose type is not known
+        pass
+
+
+def yields_from_nothing() -> int:
+    yield from ()
 
 
 def displays_that_say_nothing() -> None:

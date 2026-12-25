@@ -8621,7 +8621,7 @@ private:
         retarget_value_to_target(trial, want);
         const bool clean = diagnostics_.size() == mark;
         diagnostics_.erase(diagnostics_.begin() + static_cast<std::ptrdiff_t>(mark), diagnostics_.end());
-        if (!clean || !trial.type.has_value()) return false;
+        if (!clean) return false;
         const std::optional<TypeId> base = find_base_instantiation(trial.type->id, want.id.module, want.id.name);
         return base.has_value() && same_slots(*base, want.id);
     }
@@ -8879,7 +8879,7 @@ private:
                    !t.is_type_param;
         };
         if (!is_class_like(have) || !is_class_like(target)) return;
-        if (is_bare_object_id(have.id) || is_bare_object_id(target.id)) return;
+        if (is_bare_object_id(have.id)) return;
         if (same_type_identity(have, target) && have.id.args == target.id.args) return;
         bool both_callable = have.id.module.empty() && have.id.name == "Callable" && target.id.module.empty() &&
                              target.id.name == "Callable";
@@ -9313,10 +9313,8 @@ private:
         if (same_class_identity(a, b)) {
             ResolvedType joined = a;
             joined.is_number = a.is_number && b.is_number;
-            joined.set_nullable(a.nullable || b.nullable);
             return joined;
         }
-        if (a.nullable || b.nullable) return std::nullopt;
         if (a.is_type_param || b.is_type_param) return std::nullopt;
         // An int or a float, whichever it is: turning it into a float would change what it prints.
         const auto number = [](const ResolvedType& t) { return t.is_number || is_numeric_primitive(t); };
@@ -9404,10 +9402,9 @@ private:
         const std::optional<std::string> key = narrow_env_.empty() ? std::nullopt : narrowing_key_for_expr(base);
         if (!key.has_value() || !node.type.has_value() || is_object_level_member(attr)) return;
         const auto declares = [&](const TypeId& id) {
-            const ClassInterface* ci = find_class_interface(id);
-            return ci != nullptr && (find_method_in_class_or_bases(*ci, attr) != nullptr ||
-                                     find_property_in_class_or_bases(*ci, attr) != nullptr ||
-                                     find_field_in_class_or_bases(*ci, attr) != nullptr);
+            const ClassInterface& ci = *find_class_interface(id);  // isinstance_facts asks for one of both classes
+            return find_method_in_class_or_bases(ci, attr) != nullptr || find_property_in_class_or_bases(ci, attr) != nullptr ||
+                   find_field_in_class_or_bases(ci, attr) != nullptr;
         };
         const std::string prefix = *key + ".<is ";
         for (auto it = narrow_env_.lower_bound(prefix); it != narrow_env_.end() && it->first.rfind(prefix, 0) == 0; ++it) {
@@ -9478,7 +9475,7 @@ private:
     // correct, but less specific) meet path instead.
     bool isinstance_statically_licensed(const ResolvedType& cur, const TypeId& target) {
         if (cur.category != TypeCategory::Reference && cur.category != TypeCategory::Interface) return false;
-        if (cur.is_type_param || cur.id.args.empty() || target.args.empty()) return false;
+        if (cur.id.args.empty() || target.args.empty()) return false;
         if (cur.id.module != target.module || cur.id.name != target.name) return false;
         if (cur.id.args == target.args) return false;  // no real narrowing to fold to constant-true
         return plan_conversion(cur.id, target, variance_lookup(), variance_bound_lookup()).has_value();
@@ -9558,14 +9555,14 @@ private:
             if (child.ast == &args[0].as_node()) operand = &child;
             if (child.ast == &args[1].as_node()) dynamic_target = &child;
         }
-        if (operand == nullptr || !operand->type.has_value()) return facts;
+        if (!operand->type.has_value()) return facts;
         std::optional<std::string> key = condition_operand_key(*operand);
         if (!key.has_value()) return facts;
         const ResolvedType& cur = *operand->type;
         // `isinstance(x, t)` with `t: type[C]`: whatever class `t` holds at run time is `C` or one of its
         // subclasses, so a true test proves `x` is a `C` -- `x: T` for `t: type[T]`. A flat `type` proves nothing.
         if (call.annotations.isinstance_dynamic_target) {
-            if (dynamic_target == nullptr || !dynamic_target->type.has_value() ||
+            if (!dynamic_target->type.has_value() ||
                 !is_type_value_type(dynamic_target->type->id) || dynamic_target->type->nullable) {
                 return facts;
             }
@@ -9625,12 +9622,12 @@ private:
             case TypedNodeKind::Attribute:
             case TypedNodeKind::NamedExpr: {
                 std::optional<std::string> key = condition_operand_key(test);
-                if (key.has_value() && test.type.has_value() && test.type->nullable && !test.type->is_none_marker) {
+                if (key.has_value() && test.type.has_value() && test.type->nullable) {
                     facts.if_true[*key] = without_none(*test.type);
                 } else if (key.has_value() && test.kind == TypedNodeKind::NamedExpr && test.type.has_value()) {
                     // `(line := line.strip()) and ...`: what it was given is no None, whichever way the test goes.
                     const std::optional<ResolvedType> declared = lookup_local(*key);
-                    if (declared.has_value() && declared->nullable && !declared->is_none_marker) {
+                    if (declared->nullable) {
                         facts.if_true[*key] = facts.if_false[*key] = without_none(*declared);
                     }
                 }
@@ -9678,8 +9675,7 @@ private:
                 if (lhs_none == rhs_none) return facts;
                 const TypedNode& operand = lhs_none ? rhs : lhs;
                 std::optional<std::string> key = condition_operand_key(operand);
-                if (!key.has_value() || !operand.type.has_value() || !operand.type->nullable ||
-                    operand.type->is_none_marker) {
+                if (!key.has_value() || !operand.type.has_value() || !operand.type->nullable) {
                     return facts;
                 }
                 (is_ne ? facts.if_true : facts.if_false)[*key] = without_none(*operand.type);
@@ -9707,7 +9703,7 @@ private:
     void bind_narrow_key(const std::string& key, const std::optional<ResolvedType>& declared,
                          const std::optional<ResolvedType>& value_type, bool value_is_none_literal) {
         invalidate_narrow_key(narrow_env_, key);
-        if (!declared.has_value() || !declared->nullable || declared->is_none_marker || value_is_none_literal) return;
+        if (!declared.has_value() || !declared->nullable || value_is_none_literal) return;
         if (!value_type.has_value() || value_type->nullable || value_type->is_none_marker) return;
         narrow_env_[key] = without_none(*declared);
     }
@@ -9914,9 +9910,7 @@ private:
         return kJumps.count(cpp.substr(start, cpp.find_first_of(" \t\r\n;", start) - start)) != 0;
     }
     bool block_always_exits(const std::vector<AstValue>& stmts) {
-        if (stmts.empty()) return false;
-        const AstValue& last = stmts.back();
-        return stmt_always_exits(last.as_node());
+        return stmt_always_exits(stmts.back().as_node());
     }
 
     // Types a condition (an `if`/`while`/`assert` test, a ternary's test, a comprehension `if`
@@ -10490,7 +10484,7 @@ private:
         place_part(iter_node, items);
     }
     std::optional<ResolvedType> tuple_display_element_type(const TypedNode& iter_node) {
-        if (iter_node.kind != TypedNodeKind::TupleExpr || !iter_node.type.has_value() || iter_node.children.empty()) return std::nullopt;
+        if (iter_node.kind != TypedNodeKind::TupleExpr || iter_node.children.empty()) return std::nullopt;
         const std::vector<TypeId>& slots = iter_node.type->id.args;
         if (!slots.empty() && !is_open_type(iter_node.type->id)) return std::nullopt;
         std::optional<ResolvedType> acc;
@@ -10595,7 +10589,6 @@ private:
         if (ci == nullptr) return std::nullopt;
         ChainMethodLookup lookup = find_method_with_chain_subst(*ci, receiver.id, name);
         if (lookup.method == nullptr) return std::nullopt;
-        if (lookup.declaring_ci == nullptr) return *lookup.method;
         return substitute_function_via_declaring_class(*lookup.method, lookup.declaring_ci->type_params,
                                                        lookup.declaring_args);
     }
@@ -10675,7 +10668,7 @@ private:
         } else {
             as_seq = generic_base_instantiation(value.id, seq_id);
         }
-        if (!as_seq.has_value() || as_seq->args.size() != 1 || contains_out_of_scope_type_param(as_seq->args[0])) {
+        if (!as_seq.has_value() || contains_out_of_scope_type_param(as_seq->args[0])) {
             return std::nullopt;
         }
         return type_from_id(as_seq->args[0]);
@@ -10898,16 +10891,18 @@ private:
             block.push_back(last_block_ + 1);  // the loop's body, walked next
             return;
         }
-        if (!item.has_value() || held->is_none_marker) return;
-        const bool none = (item->nullable || item->is_none_marker) && !held->nullable && !held->is_type_param;
+        if (!item.has_value() || complete_partial_none(name, item).has_value()) return;
+        const bool none = (item->nullable || item->is_none_marker) && !held->nullable && !held->is_none_marker;
+        const bool other = held->is_none_marker ? !item->is_none_marker
+                                                : held->is_type_param && !item->is_none_marker && item->id.name != held->id.name;
         // The item is stored as it is: a value would have to be boxed into the `object`.
         const bool unboxed = is_object_id(held->id) && item->category == TypeCategory::Value;
         // So is a `list[D]`, which no view turns into the `Iterable[C]` it converts to elsewhere.
         const bool viewed = is_class_like_type(*item) && !held_unchanged(without_none(*item), without_none(*held));
-        if (!none && !unboxed && !viewed && !assignability_mismatch(*item, *held).has_value()) return;
+        if (!none && !other && !unboxed && !viewed && !assignability_mismatch(*item, *held).has_value()) return;
         diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                   "the loop stores '" + (item->is_none_marker ? "None" : shown_type(*item)) + "' into '" + name +
-                                      "', which already holds '" + shown_type(*held) + "' -- use another name",
+                                      "', which already holds '" + (held->is_none_marker ? "None" : shown_type(*held)) + "' -- use another name",
                                   target.span());
     }
     // The block being walked, as the numbers of the blocks around it and its own, and per function being walked the
@@ -10963,7 +10958,7 @@ private:
             }
             target_node.annotations.unpack = plan;
             target_node.type = value_type;
-            if (target_node.type.has_value()) target_node.type->set_nullable(false);
+            target_node.type->set_nullable(false);
             const std::vector<AstValue>& elts = target.list("elts");
             for (size_t i = 0; i < elts.size(); ++i) {
                 const AstNode& elt = elts[i].as_node();
@@ -11006,17 +11001,16 @@ private:
             return;
         }
         const ResolvedType& t = *iter_node.type;
-        // A generic class without its type arguments (`[]`) has its own diagnostic.
+        if (awaits_type_args(t.id)) return;  // `[]` has a diagnostic of its own
         const ClassInterface* ci = find_class_interface(t.id);
-        const bool iterates = ci != nullptr && (awaits_type_args(t.id) ||
-                                                find_method_in_class_or_bases(*ci, "__iter__") != nullptr ||
-                                                find_method_in_class_or_bases(*ci, "__getitem__") != nullptr);
-        if (!iterates) {
-            diagnostics_.emplace_back(Severity::Error, Stage::Check,
-                                      "'" + (t.is_none_marker ? std::string("None") : type_identity_display(t)) +
-                                          "' object is not iterable",
-                                      iter_node.span);
-        }
+        const auto declares = [&](const char* dunder) { return ci != nullptr && find_method_in_class_or_bases(*ci, dunder) != nullptr; };
+        diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                  "'" + (t.is_none_marker ? std::string("None") : type_identity_display(t)) +
+                                      "' object is not iterable" +
+                                      (declares("__iter__")      ? ": its '__iter__' does not return an 'Iterator[T]'"
+                                       : declares("__getitem__") ? ": '__getitem__' alone does not make it one here, declare '__iter__'"
+                                                                 : ""),
+                                  iter_node.span);
     }
 
     // A stored `range` value iterated by a `for`/comprehension takes the ordinary Iterable path
@@ -11690,8 +11684,7 @@ private:
             if (!is_store && is_builtin_class_value(get_id(expr))) node.annotations.builtin_class_value = true;
             // `except BaseException` names the runtime root `Exception` (exceptions.md §1); there is no class of
             // that name for a value to denote.
-            if (!is_store && get_id(expr) == "BaseException" && !lookup_local("BaseException").has_value() &&
-                own_.variables.count("BaseException") == 0 && !user_bound_name("BaseException")) {
+            if (!is_store && get_id(expr) == "BaseException" && !user_bound_name("BaseException")) {
                 diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                           "'BaseException' is only an 'except' target in NatPy; use 'Exception'",
                                           expr.span());
@@ -12105,7 +12098,7 @@ private:
             // What takes a `*expr` unwraps it, so one typed as a value reached a call that cannot.
             if (k == "Starred" && !is_store &&
                 std::none_of(diagnostics_.begin(), diagnostics_.end(), [&](const natpy::diagnostics::Diagnostic& d) {
-                    return d.span.has_value() && d.span->line == expr.span().line && d.span->column == expr.span().column;
+                    return d.span->line == expr.span().line && d.span->column == expr.span().column;
                 })) {
                 diagnostics_.emplace_back(Severity::Error, Stage::Check, spread_message("this call"), expr.span());
             }
@@ -12140,16 +12133,13 @@ private:
         if (n.children.empty() || !n.children[0].type.has_value()) return false;
         const ResolvedType& base = *n.children[0].type;
         if (n.kind == TypedNodeKind::Attribute) {
-            const ClassInterface* ci = find_class_interface(base.id);
-            if (ci != nullptr && find_property_in_class_or_bases(*ci, n.ast->string_field("attr").value_or("")) != nullptr) {
-                return false;
-            }
+            if (property_of_attribute_target(*n.ast, n) != nullptr) return false;
             return base.category != TypeCategory::Value || is_value_place(n.children[0]);
         }
         if (n.kind != TypedNodeKind::Subscript) return false;
-        if (base.is_native_cpp || is_native_cpp_module(base.id.module)) return true;
+        if (base.is_native_cpp) return true;
         if (is_fixed_tuple_type(base)) return is_value_place(n.children[0]);
-        return (base.id.module.empty() || base.id.module == "builtins") && (base.id.name == "list" || base.id.name == "dict");
+        return base.id.module == "builtins" && (base.id.name == "list" || base.id.name == "dict");
     }
 
     // `x.f = v` where nothing may assign `f`: a field of a frozen dataclass outside its own `__init__`
@@ -13295,7 +13285,6 @@ private:
     ResolvedType substitute_via_declaring_class(const ResolvedType& raw, const ClassInterface& ci,
                                                 const TypeId& receiver_id, const std::string& method) {
         ChainMethodLookup lookup = find_method_with_chain_subst(ci, receiver_id, method);
-        if (lookup.declaring_ci == nullptr) return substitute_via_receiver(raw, ci, receiver_id);
         return substitute_resolved_type_with_params(raw, lookup.declaring_ci->type_params, lookup.declaring_args);
     }
 
