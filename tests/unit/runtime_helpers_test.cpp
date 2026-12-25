@@ -301,7 +301,7 @@ void test_callables() {
     NATPY_CHECK(!equal(lambda, named));
     NATPY_CHECK(raises<rt::ValueError>([&] { equal(lambda, lambda); }));
     NATPY_CHECK_EQ(hash(empty), size_t{0});
-    NATPY_CHECK_EQ(hash(named), hash(twice));
+    NATPY_CHECK_EQ(hash(named), hash(Fn(twice)));
     NATPY_CHECK(raises<rt::ValueError>([&] { hash(lambda); }));
 }
 
