@@ -38,8 +38,8 @@ class Q1(DC):
 
 class Q2(C):
     def go(self) -> None:
-        super().s(1)  # ERR cannot call 'super().s(...)': a static or class method is called through its class
-        super().make()  # ERR cannot call 'super().make(...)': a static or class method is called through its class
+        super().s(1)
+        super().make()
         super().__eq__()  # ERR cannot call 'super().__eq__(...)': no base class has such a method taking these arguments
         super().__hash__(k=1)  # ERR cannot call 'super().__hash__(...)': no base class has such a method taking these arguments
         super().__hash__()

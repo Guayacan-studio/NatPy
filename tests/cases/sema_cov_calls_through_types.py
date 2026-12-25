@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections import OrderedDict
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from enum import Enum
 from functools import lru_cache, partial
 from math import sqrt
@@ -165,7 +165,29 @@ class ByBase:
         return k.v
 
 
+class ByItems:
+    stored: int
+
+    def __init__(self) -> None:
+        self.stored = 0
+
+    def __getitem__(self, k: Sequence[int]) -> int:
+        return len(k)
+
+    def __setitem__(self, k: Sequence[int], v: int) -> None:
+        self.stored = len(k) * v
+
+
+class ByFunction:
+    def __getitem__(self, k: Callable[[int], int]) -> int:
+        return k(4)
+
+
 def test_item_keys_convert_like_arguments() -> None:
+    items = ByItems()
+    items[(1, 2, 3)] = 4
+    assert items.stored == 12 and items[1, 2] == 2 and items[[1]] == 1
+    assert ByFunction()[double] == 8 and ByFunction()[lambda q: q] == 4
     assert ByFloat()[3] == 1.5
     assert ByFloat()[True] == 0.5
     assert ByName()[None] == "none"
@@ -229,6 +251,21 @@ class Echo:
         return a
 
 
+class Statics:
+    @staticmethod
+    def plus(a: int, b: int = 3) -> int:
+        return a + b
+
+    @classmethod
+    def label(cls) -> str:
+        return "statics"
+
+
+class MoreStatics(Statics):
+    def both(self) -> str:
+        return super().label() + str(super().plus(1)) + str(super().plus(b=1, a=1))
+
+
 class LoudEcho(Echo):
     def both(self) -> str:
         return super().say("b") + Echo.say(self, "q")
@@ -237,6 +274,7 @@ class LoudEcho(Echo):
 def test_overloads_of_a_base() -> None:
     assert Echo.say(Echo(), 3) == 3 and LoudEcho.say(LoudEcho(), "a") == "a"
     assert LoudEcho().both() == "bq"
+    assert MoreStatics().both() == "statics42"
 
 
 def raised(make: Callable[[str], ValueError]) -> str:
