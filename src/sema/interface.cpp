@@ -11,6 +11,7 @@
 #include "validate.h"
 #include "generic_dispatch.h"
 #include "instantiation_growth.h"
+#include "interface_io.h"
 #include "override_binding.h"
 #include "variance.h"
 
@@ -143,7 +144,7 @@ namespace {
 
 // Infers one type parameter's variance from every occurrence across `ci`'s
 // own fields, (non-constructor) method parameter/return types, and its own
-// base clauses (audit #2) -- `__init__`/`__new__` are exempt, matching real
+// base clauses (audit #2) -- `__init__` is exempt, matching real
 // mypy's own carve-out (a constructor's parameters run before any
 // covariant/contravariant "view" of the not-yet-constructed instance could
 // exist, so they can never be reached through one -- generic-variance.md's
@@ -355,8 +356,7 @@ struct OverrideParamMismatch {
 // its true signature in `ci`'s own concrete terms -- no comparison happens here. Mirrors
 // emit_header.cpp's find_base_method_substituted exactly (this file's own established duplicate,
 // not shared -- see override_find_base_method's own header comment), which is why this has to be
-// a genuinely separate composing pass rather than comparing at each recursive hop as the previous
-// version of this function did: an intermediate base that is itself still generic and merely
+// a genuinely separate composing pass rather than comparing at each recursive hop: an intermediate base that is itself still generic and merely
 // passes its own type parameter through unresolved (`class IO[T](Writer[T])`, natpy_stdlib's own
 // io.py) would otherwise be compared against a concrete override type (`FileIO`'s own
 // `write(data: bytes)`) one hop too early, before the outer chain's own substitution
@@ -1747,13 +1747,7 @@ bool class_constant_initializer_is_pure(const AstNode& expr, TypeResolver& resol
     return false;
 }
 
-// Does this class-body `Final[T] = <init>` field lower to a real C++ `static
-// inline const` class member instead of per-instance storage? See
-// ClassInterface::class_constants for the full contract. `ci` must already
-// carry its dataclass/enum flags (resolve_class sets both before the field
-// loop runs).
-
-// `ClassVar[T]` / `typing.ClassVar[T]` as a class-body annotation: nullopt when the annotation is something else,
+// `ClassVar[T]` as a class-body annotation: nullopt when the annotation is something else,
 // nullptr for a bare `ClassVar`, otherwise `T`.
 std::optional<const AstNode*> classvar_inner_impl(const AstNode* ann) {
     auto names_classvar = [](const AstNode& n) { return n.string_field("id") == "ClassVar"; };
@@ -1765,6 +1759,10 @@ std::optional<const AstNode*> classvar_inner_impl(const AstNode* ann) {
     return std::nullopt;
 }
 
+// Does this class-body `Final[T] = <init>` field lower to a real C++ `static
+// inline const` class member instead of per-instance storage? See
+// ClassInterface::class_constants for the full contract. `ci` must already
+// carry its dataclass flag (resolve_class sets it before the field loop runs).
 bool is_class_constant_field(const ClassInterface& ci, const ResolvedField& f, TypeResolver& resolver) {
     if (!f.is_final || f.default_expr == nullptr) return false;
     // A dataclass field's class-body default is its synthesized
@@ -2212,23 +2210,6 @@ std::string join_type_params(const std::vector<ResolvedTypeParam>& type_params) 
     return out;
 }
 
-std::string canonical_decorator_default(const AstNode* node) {
-    if (node == nullptr) return "-";
-    if (node->kind() == "UnaryOp") {
-        const AstNode& operand = node->node("operand");
-        const AstNode& op = node->node("op");
-        if (op.kind() == "USub") return "neg(" + canonical_decorator_default(&operand) + ")";
-    }
-    if (node->kind() != "Constant") return "?" + node->kind();
-    const AstValue* value = node->get("value");
-    if (value->is_null()) return "None";
-    if (value->is_bool()) return value->as_bool() ? "True" : "False";
-    if (value->is_int()) return "i" + std::to_string(value->as_int());
-    if (value->is_double()) return "f" + std::to_string(value->as_double());
-    if (value->is_string()) return "s" + value->as_string();
-    return "?";
-}
-
 std::string canonical_store_summary(const StoreSummary& s) {
     std::string out = std::string(s.top ? "T" : "") + (s.type_callbacks ? "C" : "") + (s.receiver_callbacks ? "R" : "") +
                       (s.synchronizes ? "S" : "") + "[";
@@ -2334,7 +2315,7 @@ std::string canonical_interface_string(const ResolvedInterface& iface, const Mod
         out << "decorator:" << name << ":module=" << schema.defining_module
             << ":origin=" << schema.origin_name << ":factory=" << schema.is_factory << ":args=";
         for (const DecoratorCustomArg& arg : schema.custom_args) {
-            out << arg.name << ":default=" << canonical_decorator_default(arg.default_expr)
+            out << arg.name << ":default=" << (arg.default_expr != nullptr ? ast_text(*arg.default_expr) : "-")
                 << ",";
         }
         out << ":metadata=";
@@ -2362,7 +2343,7 @@ std::string canonical_interface_string(const ResolvedInterface& iface, const Mod
             if (i != 0) out << ",";
             out << gai.type_param_names[i];
         }
-        out << "):value=" << gai.value->kind()
+        out << "):value=" << ast_text(*gai.value)
             << (gai.resolved.has_value() ? ":" + canonical_type_ref(*gai.resolved) : "") << "\n";
     }
     out << "]\n";

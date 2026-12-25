@@ -578,7 +578,22 @@ def products(items: Iterator[tuple[int, int]]) -> int:
     return n
 
 
+class Sums:
+    total: int = 0
+
+    @property
+    def items(self) -> Iterator[tuple[int, int]]:
+        return pairs()
+
+    @items.setter
+    def items(self, items: Iterator[tuple[int, int]]) -> None:
+        self.total += products(items)
+
+
 def test_elements_of_iteration() -> None:
+    sums = Sums()
+    sums.items = pairs()
+    assert sums.total == 2
     assert [n for n in Open()] == [0]
     s: Source[bool] = BoolSource()
     assert s.get() and [f for f in flags()] == [True, False]

@@ -29,6 +29,9 @@
 # expect-error: decorator custom argument 'name' on '@factory' must be a compile-time constant
 # expect-error: decorator '@factory' does not take a custom argument 'missing' (function-decorators.md §7)
 # expect-error: parameter 'name' has no type annotation; NatPy requires an explicit annotation on every parameter
+# expect-error: the default value of parameter 'a' of 'constructs_nothing' passes keyword argument 'x', which the callee has no parameter for
+# expect-error: the default value of parameter 'b' of 'constructs_nothing' passes keyword argument 'x', which the callee has no parameter for
+# expect-error: the default value of parameter 'c' of 'constructs_nothing' passes keyword argument 'text', which the callee has no parameter for
 from __future__ import annotations
 
 import cython
@@ -280,7 +283,13 @@ class NoFields:
     x: int = 1
 
 
-def constructs_nothing(a: object = NoConstructor(Unknown()), b: object = NoFields(Unknown())) -> int:
+class NoMessage(Exception):
+    pass
+
+
+def constructs_nothing(
+    a: object = NoConstructor(x=1), b: object = NoFields(x=1), c: Exception = NoMessage(text="a")
+) -> int:
     return 1
 
 

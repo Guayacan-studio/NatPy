@@ -202,16 +202,9 @@ struct ResolvedFunction {
     // annotation resolved to, for anything that wants the "as annotated"
     // shape) and `co_yield`/`co_return` statement lowering.
     bool is_generator = false;
-    // Only meaningful when is_generator: the resolved element type T for
-    // the synthesized `Generator<T>` (control-flow.md §3) -- the first type
-    // argument of an `-> Iterator[T]` / `-> Generator[T, None, None]`-shaped
-    // return annotation, resolved with full category information (unlike
-    // TypeId::args, which only carries bare type identity, not
-    // Value/Reference/Interface category -- see interface.cpp's
-    // resolve_generator_element_type). Falls back to `object` (Reference
-    // category) when the annotation isn't one of those two recognized
-    // generator-shaped subscripts, or is absent -- best-effort, matching
-    // this pass's general "never crash on odd input" policy.
+    // Only meaningful when is_generator: the type T of what it yields, for `Generator<T>` (control-flow.md §3), with the
+    // category a TypeId argument of the return type lacks. `object` where the declared return names none
+    // (interface.cpp's set_element_type).
     std::optional<ResolvedType> element_type;
     // PEP 695 bracketed type parameters, resolved from
     // frontend::FunctionSig::type_params (see interface.cpp's
