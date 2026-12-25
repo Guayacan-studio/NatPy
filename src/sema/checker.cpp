@@ -641,6 +641,7 @@ public:
           resolver_(build_symbol_context(outline, build_external_views(imports))) {}
 
     TypedModule run() {
+        const size_t before = diagnostics_.size();
         TypedModule mod;
         mod.dotted_name = outline_.dotted_name;
 
@@ -672,6 +673,7 @@ public:
         complete_displays(mod.top_level);
         for (auto& [name, fn] : mod.functions) complete_displays(fn.body);
         settle_conversions(mod, [this](const TypeId& id) { return type_from_id(id); });
+        if (diagnostics_.size() == before) check_values_typed(mod);
         check_instantiation_growth(mod, own_, [this](const TypeId& id) { return find_class_interface(id); }, diagnostics_);
         for (const auto& [ast, where] : big_literals_) {
             diagnostics_.emplace_back(Severity::Error, Stage::Check,
@@ -714,6 +716,8 @@ private:
     // Integer literals past int64_t (type_of_constant) that no slot has accepted yet; run() reports
     // what is left.
     std::map<const AstNode*, std::pair<SourceSpan, std::string>> big_literals_;
+    // The names read that are no value, and why (note_name_without_value); check_values_typed reports those left in one.
+    std::map<const AstNode*, std::string> names_without_value_;
     // select_overload's first pass: a native scalar parameter or argument binds only its exact type.
     bool overload_native_strict_ = false;
 
@@ -5677,6 +5681,74 @@ private:
                                   "incompatible type: '" + shown + "' is not assignable to '" +
                                       type_identity_display(target) + "'",
                                   value.span);
+    }
+
+    // Every value of a module without errors has a type, or is a function or a lambda, whose C++ type `auto` or a
+    // `Callable` slot gives: codegen has nothing to spell another one with (pipeline.md S5). A module, a class or
+    // `super()` is the receiver of an attribute, never a value.
+    void check_values_typed(const TypedModule& mod) {
+        check_value_typed(mod.top_level);
+        for (const auto& [name, fn] : mod.functions) check_value_typed(fn.body);
+        for (const auto& [name, def] : mod.default_values) check_value_typed(def.value);
+    }
+
+    void check_value_typed(const TypedNode& node) {
+        if (!node.type.has_value() && is_value_node(node)) {
+            if (std::optional<std::string> why = untyped_value_error(node)) {
+                diagnostics_.emplace_back(Severity::Error, Stage::Check, *why, node.ast->span());
+                return;
+            }
+            if (node.kind == TypedNodeKind::Lambda) return;  // a C++ generic lambda: each call types its body
+        }
+        const AstNode* callee = node.kind == TypedNodeKind::Call ? &node.ast->node("func") : nullptr;
+        for (const TypedNode& child : node.children) {
+            const bool receiver = node.kind == TypedNodeKind::Attribute || node.kind == TypedNodeKind::Subscript ||
+                                  (callee != nullptr && (child.ast == callee || child.ast == callee->child("value")));
+            if (receiver && child.kind == TypedNodeKind::Name && !child.type.has_value()) continue;
+            check_value_typed(child);
+        }
+    }
+
+    // Whether `node` is an expression that is read: not a statement, a target being stored to, a slice or `super()`.
+    static bool is_value_node(const TypedNode& node) {
+        if (node.ast == nullptr || node.kind < TypedNodeKind::EmitCppExpr || node.kind == TypedNodeKind::SliceExpr) return false;
+        static const std::set<std::string> kStatements = {"TypeAlias", "Global", "Nonlocal", "ClassDef", "FunctionDef"};
+        if (kStatements.count(node.ast->kind()) != 0 || is_super_zero_arg_call(*node.ast)) return false;
+        const AstNode* ctx = node.ast->child("ctx");
+        return ctx == nullptr || ctx->kind() == "Load";
+    }
+
+    // Why the untyped `node` is no value, or nullopt for a function or a lambda where one may stand.
+    std::optional<std::string> untyped_value_error(const TypedNode& node) {
+        const std::optional<ResolvedType>& slot = node.annotations.slot;
+        if (node.kind == TypedNodeKind::Name || node.kind == TypedNodeKind::Lambda) {
+            if (is_callable_type(slot)) return std::nullopt;
+            if (auto it = names_without_value_.find(node.ast); it != names_without_value_.end()) return it->second;
+            if (!slot.has_value() || slot->is_type_param) return std::nullopt;
+            return "incompatible type: a function is not assignable to '" + type_identity_display(*slot) + "'";
+        }
+        const TypedNode* receiver = node.children.empty() ? nullptr : &node.children[0];
+        const AstNode& named = node.kind == TypedNodeKind::Call ? node.ast->node("func") : *node.ast;
+        if (named.kind() == "Attribute" && receiver != nullptr && receiver->type.has_value()) {
+            return "'" + type_identity_display(*receiver->type) + "' object has no attribute '" +
+                   named.string_field("attr").value_or("") + "'";
+        }
+        return std::string("the type of this expression is not known: it applies an operation its operands do not have");
+    }
+
+    // Records why the bound name `id`, which has no type, is no value either: a module, a generic class or function.
+    void note_name_without_value(const AstNode& expr, const std::string& id) {
+        std::string why;
+        if (imported_module_spelled(expr).has_value()) {
+            why = "'" + id + "' is a module, not a value (modules.md §2)";
+        } else if (const ResolvedFunction* fn = referenced_function(&expr)) {
+            if (!fn->type_params.empty()) why = unslotted_function_message(id);
+        } else if (class_type_id_by_name(id).has_value()) {
+            why = "'" + id + "' is a generic class: as a value it needs its type arguments, e.g. '" + id + "[int]'";
+        } else if (type_param_info(id) != nullptr) {
+            why = "'" + id + "' is a type parameter, not a value";
+        }
+        if (!why.empty()) names_without_value_.emplace(&expr, std::move(why));
     }
 
     // A function's name or a lambda where an `object` is wanted: nothing says which `Callable` it is.
@@ -12275,6 +12347,8 @@ private:
                                           "'" + id + "' is not supported by NatPy: " + *why, expr.span());
             } else if (!name_is_bound(id)) {
                 diagnostics_.emplace_back(Severity::Error, Stage::Check, "name '" + id + "' is not defined", expr.span());
+            } else {
+                note_name_without_value(expr, id);
             }
         }
         return std::nullopt;
@@ -12843,13 +12917,13 @@ private:
         // the case where `type_of_name` found nothing.
         if (attr == "__name__" && !base_type.has_value() && base.kind() == "Name") {
             std::string base_id = base.string_field("id").value_or("");
-            auto fit = own_.functions.find(base_id);
-            if (fit != own_.functions.end()) {
+            if (own_.functions.count(base_id) != 0) {
                 node.annotations.direct_function_name = base_id;
-                ResolvedType rt;
-                rt.id = TypeId{"builtins", "str", {}};
-                rt.category = TypeCategory::Reference;
-                return rt;
+                return make_reference_with_module("builtins", "str");
+            }
+            // `Box.__name__`, a generic class without type arguments: a name of the class, not of a value.
+            if (std::optional<TypeId> cid = class_type_id_by_name(base_id); cid.has_value()) {
+                return make_reference_with_module("builtins", "str");
             }
         }
 
@@ -20147,7 +20221,7 @@ private:
                     for (const CallKeywordArg& k : kw_args) {
                         if (k.value != nullptr) node.children.push_back(type_expr(*k.value));
                     }
-                    return std::nullopt;
+                    return make_none_marker();
                 }
             }
 
@@ -20563,7 +20637,7 @@ private:
                     for (const CallKeywordArg& k : kw_args) {
                         if (k.value != nullptr) node.children.push_back(type_expr(*k.value));
                     }
-                    return std::nullopt;
+                    return make_none_marker();
                 }
             }
             if (m == nullptr) {
@@ -21223,7 +21297,7 @@ private:
                 return (ctx_dunder.has_value() ? select_for_key(*getitem) : selected)->return_type;
             }
         }
-        if ((ci != nullptr || is_numeric_primitive(*base_type)) && !base_type->is_type_param) {
+        if (!base_type->is_type_param) {
             diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                       "'" + type_identity_display(*base_type) + "' object is not subscriptable",
                                       expr.span());

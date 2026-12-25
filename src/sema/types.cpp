@@ -1414,8 +1414,10 @@ std::optional<ResolvedType> TypeResolver::resolve_subscript(const AstNode& node,
         if (alias_result.has_value()) return alias_result;
     }
 
+    // `list[int]` in a module whose own variable or function takes the name `list` is still the builtin class.
+    static const std::set<std::string> kBuiltinContainers = {"list", "dict", "set", "frozenset"};
     ResolvedType rt;
-    rt.id = TypeId{"", base_name, std::move(args)};
+    rt.id = TypeId{kBuiltinContainers.count(base_name) != 0 ? "builtins" : "", base_name, std::move(args)};
     rt.category = TypeCategory::Reference;  // containers are always heap-allocated
     rt.nullable = false;
     return rt;
