@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cstring>
 #include <fstream>
+#include <regex>
 #include <sstream>
 #include <string_view>
 
@@ -46,7 +48,7 @@ std::vector<ResponseToken> tokenize_response_file(const std::string& contents) {
         current.text += contents[i];
         ++i;
       }
-      if (i < n) ++i;  // consume closing quote
+      ++i;  // consume the closing quote, or step past the end where there is none
       continue;
     }
     if (std::isspace(static_cast<unsigned char>(c))) {
@@ -73,7 +75,6 @@ std::vector<ResponseToken> tokenize_response_file(const std::string& contents) {
 // matching the --cxxflags / --ldflags space-separated semantics (docs §2).
 void append_split_whitespace(const std::string& value,
                              std::vector<std::string>& dst) {
-  if (value.empty()) return;
   std::istringstream iss(value);
   std::string tok;
   while (iss >> tok) {
@@ -81,26 +82,11 @@ void append_split_whitespace(const std::string& value,
   }
 }
 
-// Parse a strictly-integer string; returns false on non-numeric input.
+// Parse a strictly-integer string; false for anything else, a number that does not fit an int included.
 bool parse_int(const std::string& s, int& out) {
-  if (s.empty()) return false;
-  size_t i = 0;
-  if (s[0] == '+' || s[0] == '-') {
-    if (s.size() == 1) return false;  // lone sign
-    ++i;
-  }
-  for (; i < s.size(); ++i) {
-    if (s[i] < '0' || s[i] > '9') return false;
-  }
-  try {
-    size_t pos = 0;
-    long v = std::stol(s, &pos);
-    if (pos != s.size()) return false;
-    out = static_cast<int>(v);
-  } catch (...) {
-    return false;
-  }
-  return true;
+  const char* const end = s.data() + s.size();
+  const std::from_chars_result parsed = std::from_chars(s.data(), end, out);
+  return parsed.ec == std::errc() && parsed.ptr == end;
 }
 
 // Marks `result` as a usage error (exit 2) with `message`; "natpy: " is prepended.
@@ -172,7 +158,7 @@ bool expand_response_files(const std::vector<std::string>& raw_args,
 
 // ---------------------------------------------------------------------------------------------------------------
 // Options that map onto one ParsedArgs field. parse_args reads them and to_argv renders them from the same rows, so
-// the two cannot drift apart. `name` is the entry the option adds to ParsedArgs::given (nullptr: none), `alias` a
+// the two cannot drift apart. `name` is the entry the option adds to ParsedArgs::given, `alias` a
 // second accepted spelling that to_argv never renders.
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -180,44 +166,34 @@ bool expand_response_files(const std::vector<std::string>& raw_args,
 // valid. `option` is the spelling the user wrote.
 using Check = std::string (*)(const std::string& option, const std::string& value);
 
-std::string check_error_format(const std::string&, const std::string& value) {
-  if (value == "human" || value == "json" || value == "msvc") return {};
-  return "--error-format must be 'human', 'json' or 'msvc', got '" + value + "'";
+constexpr const char* kErrorFormats[] = {"human", "json", "msvc"};
+constexpr const char* kColorModes[] = {"auto", "off", "on"};
+constexpr const char* kVsVersions[] = {"2022", "2026", "auto"};
+constexpr const char* kVsBackends[] = {"gc", "no_gc"};
+constexpr const char* kAstBridges[] = {"native", "python"};
+constexpr const char* kLinkages[] = {"static", "shared"};
+constexpr const char* kWindowsToolchains[] = {"mingw", "msvc", "clang-cl"};
+constexpr const char* kSanitizers[] = {"address", "undefined", "thread"};
+constexpr const char* kOptimizeLevels[] = {"0", "1", "2", "3", "s", "z"};
+constexpr const char* kEmitKinds[] = {"binary", "static", "shared", "library", "cpp", "wheel", "umbrella-wheel"};
+
+template <std::size_t N>
+bool is_one_of(const std::string& value, const char* const (&choices)[N]) {
+  return std::find(std::begin(choices), std::end(choices), value) != std::end(choices);
 }
 
-std::string check_color(const std::string&, const std::string& value) {
-  if (parse_color_mode(value).has_value()) return {};
-  return "--color must be 'auto', 'off' or 'on', got '" + value + "'";
-}
-
-std::string check_vs_version(const std::string&, const std::string& value) {
-  if (value == "2022" || value == "2026" || value == "auto") return {};
-  return "--vs-version must be 2022, 2026 or auto, got '" + value + "'";
-}
-
-std::string check_vs_backend(const std::string&, const std::string& value) {
-  if (value == "gc" || value == "no_gc") return {};
-  return "--vs-backend must be gc or no_gc, got '" + value + "'";
+template <const auto& Choices>
+std::string check_choice(const std::string& option, const std::string& value) {
+  if (is_one_of(value, Choices)) return {};
+  std::string message = option + " must be one of ";
+  for (const char* choice : Choices) message += std::string(choice) + "|";
+  message.back() = ',';
+  return message + " got '" + value + "'";
 }
 
 std::string check_not_empty(const std::string& option, const std::string& value) {
   if (!value.empty()) return {};
   return option + " must not be empty";
-}
-
-std::string check_ast_bridge(const std::string&, const std::string& value) {
-  if (value == "native" || value == "python") return {};
-  return "--ast-bridge must be one of native|python, got '" + value + "'";
-}
-
-std::string check_linkage(const std::string&, const std::string& value) {
-  if (value == "static" || value == "shared") return {};
-  return "invalid --linkage '" + value + "' (expected 'static' or 'shared')";
-}
-
-std::string check_windows_toolchain(const std::string&, const std::string& value) {
-  if (value == "mingw" || value == "msvc" || value == "clang-cl") return {};
-  return "invalid --windows-toolchain '" + value + "' (expected 'mingw', 'msvc' or 'clang-cl')";
 }
 
 // A sanitizer must come through -fsanitize=<list>: the stdlib flavor is derived from that list, so a flag that
@@ -232,11 +208,6 @@ std::string check_bundle_id(const std::string& option, const std::string& value)
   return option + " '" + value + "' is not a bundle identifier (letters, digits, '-' and '.', as in org.example.lib)";
 }
 
-std::string check_lock_path(const std::string& option, const std::string& value) {
-  if (!value.empty()) return {};
-  return option + " must name a uv.lock, got an empty argument";
-}
-
 std::string check_require_tag(const std::string& option, const std::string& value) {
   if (!value.empty()) return {};
   return option + " must not be empty: a release gate that accepts everything would silently disable itself";
@@ -247,10 +218,6 @@ std::string check_entry_name(const std::string& option, const std::string& value
   std::string why;
   if (is_valid_entry_name(value, &why)) return {};
   return option + " '" + value + "' " + why;
-}
-
-bool is_optimize_level(std::string_view value) {
-  return value == "0" || value == "1" || value == "2" || value == "3" || value == "s" || value == "z";
 }
 
 std::string check_extra_source(const std::string&, const std::string& value) {
@@ -268,8 +235,8 @@ struct BoolOption {
 };
 
 constexpr BoolOption kBoolOptions[] = {
-    {"-h", "--help", &ParsedArgs::show_help, nullptr, true},
-    {"--version", nullptr, &ParsedArgs::show_version, nullptr, true},
+    {"-h", "--help", &ParsedArgs::show_help, "show_help", true},
+    {"--version", nullptr, &ParsedArgs::show_version, "show_version", true},
     {"-v", "--verbose", &ParsedArgs::verbose, "verbose", true},
     {"--check", nullptr, &ParsedArgs::check, "check", true},
     {"--clean", nullptr, &ParsedArgs::clean, "clean", true},
@@ -320,15 +287,15 @@ struct StringOption {
 };
 
 constexpr StringOption kStringOptions[] = {
-    {"--error-format", nullptr, &ParsedArgs::error_format, "error_format", false, check_error_format},
-    {"--color", nullptr, &ParsedArgs::color, "color", false, check_color},
+    {"--error-format", nullptr, &ParsedArgs::error_format, "error_format", false, check_choice<kErrorFormats>},
+    {"--color", nullptr, &ParsedArgs::color, "color", false, check_choice<kColorModes>},
     {"--main", nullptr, &ParsedArgs::main_module, "main_module", false, nullptr},
     {"--entry-name", nullptr, &ParsedArgs::entry_name, "entry_name", false, check_entry_name},
     {"-o", "--output", &ParsedArgs::output, "output", false, nullptr},
     {"--out-dir", nullptr, &ParsedArgs::out_dir, "out_dir", false, nullptr},
     {"--emit-vcxproj", nullptr, &ParsedArgs::emit_vcxproj, "emit_vcxproj", false, check_not_empty},
     {"--vs-project-name", nullptr, &ParsedArgs::vs_project_name, "vs_project_name", false, check_not_empty},
-    {"--vs-version", nullptr, &ParsedArgs::vs_version, "vs_version", false, check_vs_version},
+    {"--vs-version", nullptr, &ParsedArgs::vs_version, "vs_version", false, check_choice<kVsVersions>},
     {"--vs-platform", nullptr, &ParsedArgs::vs_platform, "vs_platform", false, check_not_empty},
     {"--vs-config-name", nullptr, &ParsedArgs::vs_config_name, "vs_config_name", false, check_not_empty},
     {"--vs-debug-dir", nullptr, &ParsedArgs::vs_debug_dir, "vs_debug_dir", false, nullptr},
@@ -336,11 +303,11 @@ constexpr StringOption kStringOptions[] = {
     {"--vs-game-config", nullptr, &ParsedArgs::vs_game_config, "vs_game_config", false, nullptr},
     {"--vs-gdk-edition", nullptr, &ParsedArgs::vs_gdk_edition, "vs_gdk_edition", false, nullptr},
     {"--vs-regen", nullptr, &ParsedArgs::vs_regen, "vs_regen", false, nullptr},
-    {"--vs-backend", nullptr, &ParsedArgs::vs_backend, "vs_backend", false, check_vs_backend},
+    {"--vs-backend", nullptr, &ParsedArgs::vs_backend, "vs_backend", false, check_choice<kVsBackends>},
     {"--cache-dir", nullptr, &ParsedArgs::cache_dir, "cache_dir", false, nullptr},
     {"--compile-cache", nullptr, &ParsedArgs::compile_cache, "compile_cache", false, check_not_empty},
     {"--target", nullptr, &ParsedArgs::target, "target", false, nullptr},
-    {"--linkage", nullptr, &ParsedArgs::linkage, "linkage", false, check_linkage},
+    {"--linkage", nullptr, &ParsedArgs::linkage, "linkage", false, check_choice<kLinkages>},
     {"--lib-name", nullptr, &ParsedArgs::lib_name, "lib_name", false, nullptr},
     {"--lib-version", nullptr, &ParsedArgs::lib_version, "lib_version", false, nullptr},
     {"--require-tag", nullptr, &ParsedArgs::require_tag, "require_tag", false, check_require_tag},
@@ -351,13 +318,13 @@ constexpr StringOption kStringOptions[] = {
     {"--cc", nullptr, &ParsedArgs::cc, "cc", false, nullptr},
     {"--ar", nullptr, &ParsedArgs::ar, "ar", false, nullptr},
     {"--windows-toolchain", nullptr, &ParsedArgs::windows_toolchain, "windows_toolchain", false,
-     check_windows_toolchain},
+     check_choice<kWindowsToolchains>},
     {"--lto-cache", nullptr, &ParsedArgs::lto_cache, "lto_cache", true, nullptr},
-    {"--ast-bridge", nullptr, &ParsedArgs::ast_bridge, "ast_bridge", true, check_ast_bridge},
+    {"--ast-bridge", nullptr, &ParsedArgs::ast_bridge, "ast_bridge", true, check_choice<kAstBridges>},
     {"--venv", nullptr, &ParsedArgs::venv, "venv", false, nullptr},
     {"--project", nullptr, &ParsedArgs::project, "project", false, nullptr},
     {"--variant", nullptr, &ParsedArgs::variant, "variant", false, nullptr},
-    {"--lock", nullptr, &ParsedArgs::lock, "lock", false, check_lock_path},
+    {"--lock", nullptr, &ParsedArgs::lock, "lock", false, check_not_empty},
 };
 
 // A repeatable option: every occurrence appends one argument to the list. `plural` is the spelling whose single
@@ -403,11 +370,6 @@ const BoolOption* find_bool_option(const std::string& arg) {
   return nullptr;
 }
 
-bool is_emit_kind(const std::string& value) {
-  return value == "binary" || value == "static" || value == "shared" || value == "library" || value == "cpp" ||
-         value == "wheel" || value == "umbrella-wheel";
-}
-
 // Response-file spelling of one token (see format_response_file).
 std::string quote_response_token(const std::string& token) {
   const bool has_double = token.find('"') != std::string::npos;
@@ -436,11 +398,8 @@ std::string quote_response_token(const std::string& token) {
 }  // namespace
 
 bool is_bundle_id(std::string_view value) {
-  bool ok = !value.empty() && value.front() != '.' && value.back() != '.' && value.find("..") == std::string_view::npos;
-  for (char c : value) {
-    ok = ok && (std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '-' || c == '.');
-  }
-  return ok;
+  static const std::regex pattern(R"([A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*)");
+  return std::regex_match(value.begin(), value.end(), pattern);
 }
 
 bool is_valid_entry_name(std::string_view name, std::string* why) {
@@ -500,9 +459,7 @@ ArgsResult parse_args(int argc, char** argv) {
   }
 
   ParsedArgs& parsed = result.args;
-  auto record = [&parsed](const char* name) {
-    if (name != nullptr) parsed.given.insert(name);
-  };
+  auto record = [&parsed](const char* name) { parsed.given.insert(name); };
 
   size_t i = 0;
   // The argument of the option at args[i] is the next token; a missing one is a usage error.
@@ -540,14 +497,13 @@ ArgsResult parse_args(int argc, char** argv) {
       std::string value;
       if (is_spelling(arg, option.spelling, option.alias)) {
         if (!take_value(arg, value)) return result;
-      } else if (option.glued && arg.size() > std::strlen(option.spelling) && arg.starts_with(option.spelling) &&
-                 arg[std::strlen(option.spelling)] == '=') {
+      } else if (option.glued && arg.starts_with(option.spelling + std::string("="))) {
         value = arg.substr(std::strlen(option.spelling) + 1);
       } else {
         continue;
       }
       if (option.check != nullptr) {
-        const std::string message = option.check(arg, value);
+        const std::string message = option.check(option.spelling, value);
         if (!message.empty()) return usage_error(result, message);
       }
       parsed.*(option.field) = value;
@@ -667,8 +623,8 @@ ArgsResult parse_args(int argc, char** argv) {
           if (value.empty()) return usage_error(result, "--group-glob expects a glob, got an empty argument");
           group.globs.push_back(value);
         } else if (arg == "--group-optimize") {
-          if (!is_optimize_level(value)) {
-            return usage_error(result, "--group-optimize must be one of 0|1|2|3|s|z, got '" + value + "'");
+          if (const std::string message = check_choice<kOptimizeLevels>(arg, value); !message.empty()) {
+            return usage_error(result, message);
           }
           group.optimize = value;
         } else {
@@ -693,7 +649,7 @@ ArgsResult parse_args(int argc, char** argv) {
       std::stringstream list(arg.substr(std::string("-fsanitize=").size()));
       std::string item;
       while (std::getline(list, item, ',')) {
-        if (item != "address" && item != "undefined" && item != "thread") {
+        if (!is_one_of(item, kSanitizers)) {
           return usage_error(result, "-fsanitize supports address|undefined|thread, got '" + item + "'");
         }
         if (std::find(parsed.sanitizers.begin(), parsed.sanitizers.end(), item) == parsed.sanitizers.end()) {
@@ -709,9 +665,8 @@ ArgsResult parse_args(int argc, char** argv) {
     if (arg == "--emit") {
       std::string value;
       if (!take_value(arg, value)) return result;
-      if (!is_emit_kind(value)) {
-        return usage_error(result, "--emit must be one of binary|static|shared|library|cpp|wheel|umbrella-wheel, got '" +
-                                       value + "'");
+      if (const std::string message = check_choice<kEmitKinds>(arg, value); !message.empty()) {
+        return usage_error(result, message);
       }
       parsed.emit = value;
       parsed.compile_only = (value == "cpp");
@@ -744,32 +699,25 @@ ArgsResult parse_args(int argc, char** argv) {
       continue;
     }
 
-    // -O <value> (spaced form — the must-have per spec). Validates the level.
+    // -O <level>, and the glued -O2 / -Os / -Oz.
     if (arg == "-O") {
       std::string value;
       if (!take_value(arg, value)) return result;
-      if (!is_optimize_level(value)) {
-        return usage_error(result, "-O must be one of 0|1|2|3|s|z, got '" + value + "'");
+      if (const std::string message = check_choice<kOptimizeLevels>(arg, value); !message.empty()) {
+        return usage_error(result, message);
       }
       parsed.optimize = value;
       record("optimize");
       continue;
     }
-
-    // Glued short form like -O2 / -Os / -Oz (trivial extra support per spec).
-    if (arg.size() >= 3 && arg[0] == '-' && arg[1] == 'O' &&
-        arg[2] != '-' && arg.find('=') == std::string::npos) {
-      std::string value = arg.substr(2);
-      if (is_optimize_level(value)) {
-        parsed.optimize = value;
-        record("optimize");
-        continue;
-      }
-      // Falls through to the unknown-flag handling below.
+    if (arg.starts_with("-O") && is_one_of(arg.substr(2), kOptimizeLevels)) {
+      parsed.optimize = arg.substr(2);
+      record("optimize");
+      continue;
     }
 
     // Unknown flag.
-    if (arg[0] == '-') {
+    if (arg.starts_with('-')) {
       return usage_error(result, "unknown option '" + arg + "'");
     }
 
@@ -1001,7 +949,7 @@ std::vector<std::string> to_argv(const ParsedArgs& args) {
   // An option is rendered when its field differs from the default or when it was given, so an explicit
   // `-O 0` or `-g0` survives the trip.
   auto wanted = [&args](const char* name, bool differs) {
-    return differs || (name != nullptr && args.given.count(name) != 0);
+    return differs || args.given.count(name) != 0;
   };
   auto add = [&argv](const char* option, const std::string& value) {
     argv.push_back(option);
@@ -1010,7 +958,7 @@ std::vector<std::string> to_argv(const ParsedArgs& args) {
 
   // --emit X also fixes compile_only, and -c is only another spelling of --emit cpp.
   const std::string emit = args.compile_only ? std::string("cpp") : args.emit;
-  if (wanted("emit", emit != defaults.emit) || wanted("compile_only", false)) add("--emit", emit);
+  if (wanted("emit", emit != defaults.emit)) add("--emit", emit);
 
   for (const BoolOption& option : kBoolOptions) {
     if (args.*(option.field) != option.value) continue;  // another row spells the field's current value

@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "../../src/cli/args.h"
+#include "../../src/discovery/module_map.h"
 #include "../../src/driver/backend_settings.h"
 #include "../../src/driver/host_flags.h"
 #include "../../src/driver/request_checks.h"
@@ -619,6 +620,38 @@ void test_vs_project_files() {
     NATPY_CHECK(contains(write_visual_studio_project(in.view(), in.sink, project), "cannot write the regeneration command"));
 }
 
+// Which files the inputs name, as `name=path shown in diagnostics`.
+std::string discovered(const Names& roots, const Names& inputs) {
+    std::string out;
+    for (const auto& [name, entry] : natpy::discovery::discover_modules(roots, inputs)) {
+        NATPY_CHECK_EQ(name, entry.dotted_name);
+        out += name + "=" + fs::path(entry.display_path).generic_string() + " ";
+    }
+    return out;
+}
+
+void test_module_discovery() {
+    TempDir dir;
+    const fs::path base = fs::canonical(dir.path());
+    for (const char* file : {"src/app.py", "src/pkg/__init__.py", "src/pkg/a.py", "src/pkg.py", "src/pkg/notes.txt", "lib/app.py",
+                             "lib/only.py", "loose/one.py", "loose/a..b.py"}) {
+        write(base / file, "");
+    }
+    const std::string src = (base / "src").string(), lib = (base / "lib").string(), loose = (base / "loose").string();
+    NATPY_CHECK_EQ(natpy::discovery::dotted_name_to_path("a.b", "r"), (fs::path("r") / "a" / "b.py").string());
+    NATPY_CHECK_EQ(natpy::discovery::path_to_dotted_name(src + "/pkg/__init__.py", src), "pkg");
+    NATPY_CHECK_EQ(natpy::discovery::path_to_dotted_name(src + "/pkg/notes.txt", src), "");
+    NATPY_CHECK_EQ(natpy::discovery::path_to_dotted_name(lib + "/app.py", src), "");
+    // The first root wins, and a package over a module, in whatever order they are found.
+    NATPY_CHECK_EQ(discovered({src, lib}, {lib, src}), "app=app.py only=only.py pkg=pkg/__init__.py pkg.a=pkg/a.py ");
+    NATPY_CHECK_EQ(discovered({src, lib}, {src, lib}), discovered({src, lib}, {lib, src}));
+    // A dotted name; one that no root has is left for the import graph to report.
+    NATPY_CHECK_EQ(discovered({lib, src}, {"pkg", "only", "app", "none"}), "app=app.py only=only.py pkg=pkg/__init__.py ");
+    // Outside every root a directory is one of its own, and a lone file is shown by its full path.
+    NATPY_CHECK_EQ(discovered({src}, {loose}), "one=one.py ");
+    NATPY_CHECK_EQ(discovered({}, {loose + "/one.py", src + "/pkg/notes.txt"}), "one=" + (base / "loose" / "one.py").generic_string() + " ");
+}
+
 }  // namespace
 
 int main() {
@@ -632,5 +665,6 @@ int main() {
     test_run_host_flags();
     test_vs_configuration();
     test_vs_project_files();
+    test_module_discovery();
     return natpy::test::finish("driver_requests_test");
 }
