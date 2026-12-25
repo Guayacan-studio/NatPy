@@ -306,6 +306,9 @@ void test_locate_toolchain() {
     NATPY_CHECK(resolve_toolchain(link, linux_host).links_with_lld);
     link.cxx = script(dir.path() / "own" / "gnu", "echo clang; echo ' \"/usr/bin/ld\" \"-o\"'; echo ' \"unterminated'");
     NATPY_CHECK(!resolve_toolchain(link, linux_host).links_with_lld);
+    link.emit_kind = EmitKind::Object;
+    NATPY_CHECK(!resolve_toolchain(link, linux_host).links_with_lld);
+    link.emit_kind = EmitKind::Shared;
     link.lto_cache.clear();
     NATPY_CHECK(!resolve_toolchain(link, linux_host).links_with_lld);
     link.flto = false;

@@ -176,6 +176,22 @@ std::string wheel_escape(std::string_view name) {
 // Versions
 // ---------------------------------------------------------------------------------------------------------------
 
+namespace {
+
+// {a|b|rc}N, with the spellings alpha, beta, c, pre and preview.
+void read_pre_release(Cursor& c, Version& version) {
+    Cursor ahead = c;
+    ahead.skip_separator();
+    for (const Spelling& spelling : kPreReleaseSpellings) {
+        if (!ahead.consume_word(spelling.word)) continue;
+        version.pre = PreRelease{spelling.kind, ahead.optional_number()};
+        c = ahead;
+        return;
+    }
+}
+
+}  // namespace
+
 std::optional<Version> parse_version(std::string_view text, std::string* error) {
     const auto fail = [&](const std::string& why) -> std::optional<Version> {
         if (error != nullptr) *error = "invalid PEP 440 version '" + std::string(text) + "': " + why;
@@ -200,31 +216,16 @@ std::optional<Version> parse_version(std::string_view text, std::string* error) 
     }
 
     // N(.N)*
-    {
-        std::uint64_t part = 0;
-        if (!c.number(part)) return fail("a version starts with a number");
+    std::uint64_t part = 0;
+    if (!c.number(part)) return fail("a version starts with a number");
+    version.release.push_back(part);
+    while (c.peek() == '.' && is_digit(c.peek(1))) {
+        c.consume('.');
+        c.number(part);
         version.release.push_back(part);
-        while (c.peek() == '.' && is_digit(c.peek(1))) {
-            c.consume('.');
-            c.number(part);
-            version.release.push_back(part);
-        }
     }
 
-    // {a|b|rc}N, with the spellings alpha, beta, c, pre and preview
-    {
-        Cursor ahead = c;
-        ahead.skip_separator();
-        for (const Spelling& spelling : kPreReleaseSpellings) {
-            if (!ahead.consume_word(spelling.word)) continue;
-            PreRelease pre;
-            pre.kind = spelling.kind;
-            pre.number = ahead.optional_number();
-            version.pre = pre;
-            c = ahead;
-            break;
-        }
-    }
+    read_pre_release(c, version);
 
     // .postN, with the spellings -N, rev and r
     {

@@ -4971,6 +4971,8 @@ void test_project_metadata_forms() {
     EXPECT_REFUSED(dir, with("description = \"a\\rb\""), "'description' must be a single line");
 
     NATPY_CHECK_EQ(load_clean(dir, with("readme = \"notes.txt\"")).project.readme_content_type, "text/plain");
+    load_clean(dir, with("readme = { file = \"LICENSE\", content-type = \" \\ttext/plain\\t ; charset=UTF-8\" }"));
+    EXPECT_REFUSED(dir, with("readme = { file = \"LICENSE\", content-type = \" ;x\" }"), "the readme content type must be");
     NATPY_CHECK_EQ(load_clean(dir, with("readme = \"notes.markdown\"")).project.readme_content_type, "text/markdown");
     const std::string outside = (g_root / "outside.md").generic_string();
     for (const std::string& readme : {std::string(), outside}) {

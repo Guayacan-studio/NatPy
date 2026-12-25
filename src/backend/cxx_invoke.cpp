@@ -584,12 +584,8 @@ std::vector<std::string> build_msvc_argv(const CxxInvokeRequest& req,
     if (req.flto) argv.push_back("/LTCG");
     // Before the user's flags, so an `/OPT:` in --ldflags still wins. Identical-code folding is withheld from a debug
     // link and from one that carries a sanitizer.
-    if (is_link(req)) {
-        const bool icf = !req.debug && !names_sanitizer(req.cxxflags) && !names_sanitizer(req.ldflags);
-        for (std::string& flag : section_gc_msvc_link_flags(req.section_gc, req.optimize, icf)) {
-            argv.push_back(std::move(flag));
-        }
-    }
+    const bool icf = !req.debug && !names_sanitizer(req.cxxflags) && !names_sanitizer(req.ldflags);
+    for (std::string& flag : section_gc_msvc_link_flags(req.section_gc, req.optimize, icf)) argv.push_back(std::move(flag));
     if (req.emit_kind == EmitKind::Binary) argv.push_back("/STACK:" + std::to_string(kWindowsStackReserve));
     append_flags(argv, req.ldflags);
     return argv;
@@ -646,9 +642,7 @@ std::vector<std::string> build_cxx_argv(const CxxInvokeRequest& req,
     }
 
     // -O<level>, one glued token (e.g. -O0, -O2, -Os) -- NOT "-O 2".
-    if (!req.optimize.empty()) {
-        argv.push_back("-O" + req.optimize);
-    }
+    argv.push_back("-O" + req.optimize);
 
     // One section per function and data object, so the link can drop what nothing references (section_gc.h). An
     // object compile only: Clang and GCC check -O against the PCH (it takes it above) but no section option, and a
