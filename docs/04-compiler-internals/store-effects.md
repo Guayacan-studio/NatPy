@@ -221,9 +221,6 @@ published, so a module built with the flag and one built without it interoperate
 stdlib wheel keeps the pins it was built with (the flag affects only the modules this build emits). The
 bundle manifest's `traits` do not record it.
 
-The debug variable `NATPY_STORE_EFFECTS_AB=all|none` (bench only) is separate: `none` clears every decision,
-the `assign_value_first` hoist included, so it is not the same code as the flag, which keeps that hoist.
-
 ## 4. Soundness and limits
 
 - **Field names, not objects.** A store to `other.part` pins `self.part`'s
@@ -244,11 +241,11 @@ the `assign_value_first` hoist included, so it is not the same code as the flag,
 
 `bench/store_effects_ab.py` (`bench/run_store_effects_ab.sh`) runs a
 field-heavy loop over `@final` classes -- receivers, appends, value-type
-fields, dict lookups -- built three ways: the analysis, every candidate pinned
-(`NATPY_STORE_EFFECTS_AB=all`) and nothing pinned (`=none`, the code before the
-pass). The analysis leaves that loop without a single `natpy_copy`: its TU is
-byte-identical to `none`'s. Pinning all 13 candidate reads instead costs, best
-of 5 interleaved runs (llvm-mingw, -O2, Windows 11 dev box):
+fields, dict lookups -- built with the analysis and with nothing pinned
+(`-fno-store-effect-pins`). The analysis leaves that loop without a single
+`natpy_copy`: the two TUs are byte-identical. Pinning all 13 candidate reads
+instead, measured while the pass was written, costs, best of 5 interleaved runs
+(llvm-mingw, -O2, Windows 11 dev box):
 
 | Backend | analysis | all pinned | none |
 |---|---|---|---|

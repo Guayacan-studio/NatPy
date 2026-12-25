@@ -17,6 +17,7 @@
 #include "../frontend/glue_call.h"
 #include "../ir/typed_ir.h"
 #include "../sema/interface.h"
+#include "noexcept_inference.h"
 
 namespace natpy::analysis {
 
@@ -1095,8 +1096,8 @@ bool check_definite_assignment(TypedModule& typed, const std::map<std::string, R
 
         // What may follow the body (control-flow.md §5): a `-> NoReturn` function never returns, and a function
         // returning a value never falls off its end (an implicit `return None`, which its C++ has no value for).
-        // A generator's end is its StopIteration; an abstract method, an `@overload` stub and a body the checker
-        // left untyped (`@__opaque_body__`) have no body of their own to check.
+        // A generator's end is its StopIteration; the stub of an abstract or a protocol method raises there; an
+        // `@overload` stub and a body the checker left untyped (`@__opaque_body__`) have no body of their own to check.
         if (rf->is_noreturn) {
             for (const AstNode* ret : analyzer.reachable_returns()) {
                 diagnostics.emplace_back(Severity::Error, Stage::Check,
@@ -1109,8 +1110,8 @@ bool check_definite_assignment(TypedModule& typed, const std::map<std::string, R
                                          rf->span);
                 ok = false;
             }
-        } else if (!rf->returns_none && !rf->is_generator && !rf->is_abstract && !rf->is_overload &&
-                   !in_protocol_class(iface_it->second, qname) && !tfb.body.children.empty() &&
+        } else if (!rf->returns_none && !rf->is_generator && !rf->is_overload && !tfb.body.children.empty() &&
+                   !((rf->is_abstract || in_protocol_class(iface_it->second, qname)) && is_stub_body(tfb.body)) &&
                    analyzer.end_reachable()) {
             diagnostics.emplace_back(Severity::Error, Stage::Check,
                                      "missing return statement: '" + rf->name +

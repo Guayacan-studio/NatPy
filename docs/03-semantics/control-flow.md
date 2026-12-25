@@ -1155,8 +1155,8 @@ function (undefined behavior). The same path analysis decides it, so a
 `return`/`raise` on every path, a constant-true `while` without `break`, a
 `NoReturn` call or an exhaustive `if`/`elif`/`else` all satisfy it:
 `missing return statement: 'f' can reach the end of its body without
-returning a value`. A generator (its end is the end of iteration), a `Protocol` member, an
-abstract method, an `@overload` stub and an `@__opaque_body__` body are not
+returning a value`. A generator (its end is the end of iteration), a `Protocol` member or an
+abstract method that is only declared (`...`, `pass`, a docstring), an `@overload` stub and an `@__opaque_body__` body are not
 checked, and an `__emit_cpp__` block that returns is trusted to return on the
 paths it does not fall through.
 
