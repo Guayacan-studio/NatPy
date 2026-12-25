@@ -350,6 +350,63 @@ def test_basic_config() -> None:
     _clear_root()
 
 
+class _Counting(logging.StreamHandler):
+    failed: list[str]
+
+    def __init__(self, stream: io.StringIO) -> None:
+        super().__init__(stream)
+        self.failed = []
+
+    def handleError(self, record: logging.LogRecord) -> None:
+        self.failed.append(record.msg)
+
+
+def test_wrong_calls_are_reported() -> None:
+    cap: _Capture = _Capture("cov.wrong")
+    log: logging.Logger = cap.logger
+    log.info("few %s", "x", 9)
+    log.info("bad %d", "x")
+    log.info("fine")
+    assert cap.take() == "fine\n"
+    buf: io.StringIO = io.StringIO()
+    counting: _Counting = _Counting(buf)
+    log.removeHandler(cap.handler)
+    log.addHandler(counting)
+    log.info("few %s", "x", 9)
+    log.info("fine %s", 1)
+    assert counting.failed == ["few %s"] and buf.getvalue() == "fine 1\n"
+    base: str = "stdlib_cov_logging_wrong.log"
+    fh: logging.FileHandler = logging.FileHandler(base, "w")
+    log.addHandler(fh)
+    log.info("bad %d", "x")
+    log.info("fine")
+    fh.close()
+    log.removeHandler(fh)
+    assert _read(base) == "fine\n"
+    os.remove(base)
+
+
+def test_percent_before_a_name() -> None:
+    cap: _Capture = _Capture("cov.percent")
+    cap.logger.info("50%%(x) %s", (1, 2))
+    cap.logger.info("50%%(x) %s", "a")
+    cap.logger.info("50%%(x) %(x)s", {"x": 1})
+    assert cap.take() == "50%(x) (1, 2)\n50%(x) a\n50%(x) 1\n"
+
+
+def test_empty_format() -> None:
+    cap: _Capture = _Capture("cov.empty", "")
+    cap.logger.info("text")
+    assert cap.take() == "text\n"
+    root: logging.Logger = logging.getLogger()
+    _clear_root()
+    buf: io.StringIO = io.StringIO()
+    logging.basicConfig(format="", stream=buf)
+    logging.warning("text")
+    assert buf.getvalue() == "text\n"
+    _clear_root()
+
+
 def test_unconfigured() -> None:
     root: logging.Logger = logging.getLogger()
     _clear_root()
@@ -378,3 +435,6 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_adapter, test_adapter.__name__)
     registry.add_test_method(test_basic_config, test_basic_config.__name__)
     registry.add_test_method(test_unconfigured, test_unconfigured.__name__)
+    registry.add_test_method(test_wrong_calls_are_reported, test_wrong_calls_are_reported.__name__)
+    registry.add_test_method(test_percent_before_a_name, test_percent_before_a_name.__name__)
+    registry.add_test_method(test_empty_format, test_empty_format.__name__)
