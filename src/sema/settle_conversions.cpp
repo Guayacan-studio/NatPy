@@ -107,6 +107,7 @@ void settle(TypedNode& node, const TypeOf& type_of) {
 ConversionChain conversion_steps(const ResolvedType& from, const ResolvedType& to) {
     ConversionChain chain;
     if (from.is_none_marker || to.is_none_marker) return chain;
+    if (from.is_generator && to.is_generator) return chain;  // one raw handle or the other
     ResolvedType have = from;
     if (have.nullable && !to.nullable) {
         have = non_null(have);

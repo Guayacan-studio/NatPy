@@ -5010,7 +5010,7 @@ private:
 
     static bool is_range_type(const ResolvedType& t) {
         return t.category == TypeCategory::Value && (t.id.module.empty() || t.id.module == "builtins") &&
-               t.id.name == "range";
+               t.id.name == "range" && !t.is_generator;
     }
 
     // The `_RangeSequence` view a `range` value is converted to where it flows into a slot that
@@ -10421,7 +10421,9 @@ private:
     std::optional<ResolvedType> element_type_of_iterable(const std::optional<ResolvedType>& iter_type) {
         if (!iter_type.has_value()) return std::nullopt;
         if (const ResolvedType* bound = class_bound(*iter_type)) return element_type_of_iterable(*bound);
-        if (std::optional<ResolvedType> held = enum_implicit_primitive(*iter_type)) return element_type_of_iterable(held);
+        if (std::optional<ResolvedType> held = iter_type->is_generator ? std::nullopt : enum_implicit_primitive(*iter_type)) {
+            return element_type_of_iterable(held);
+        }
         if (iter_type->is_generator) {
             // A Generator<T>-typed range-expression (control-flow.md §3):
             // this ResolvedType already *is* the element type T, just
@@ -14013,7 +14015,7 @@ private:
             // __contains__ a compile error instead of silently falling
             // through to codegen's hardcoded always-false/-true fallback.
             if (rt.has_value()) {
-                bool is_builtin_container_name =
+                bool is_builtin_container_name = !rt->is_generator &&
                     (rt->id.module.empty() || rt->id.module == "builtins") &&
                     (rt->id.name == "list" || rt->id.name == "dict" || rt->id.name == "set" ||
                      rt->id.name == "frozenset" || rt->id.name == "str" || rt->id.name == "range");
@@ -14021,10 +14023,10 @@ private:
                 // fixed, compile-time-known arity -- emit_source.cpp's own In/NotIn
                 // lowering unrolls it into an OR-chain of per-element comparisons
                 // instead of needing a runtime __contains__ at all.
-                bool is_tuple_rhs = rt->id.module.empty() && rt->id.name == "tuple";
+                bool is_tuple_rhs = !rt->is_generator && rt->id.module.empty() && rt->id.name == "tuple";
                 // `x in some_str` is a substring test: CPython raises TypeError for
                 // any other left operand, so a statically non-str one is rejected.
-                bool rhs_is_str = (rt->id.module.empty() || rt->id.module == "builtins") && rt->id.name == "str";
+                bool rhs_is_str = !rt->is_generator && (rt->id.module.empty() || rt->id.module == "builtins") && rt->id.name == "str";
                 if (rhs_is_str && lt.has_value() && !lt->is_type_param) {
                     std::optional<ResolvedType> as_prim = enum_implicit_primitive(*lt);
                     const ResolvedType& l = as_prim.has_value() ? *as_prim : *lt;
@@ -14041,12 +14043,14 @@ private:
                                       find_class_interface(lt->id) != nullptr &&
                                       find_class_interface(lt->id)->enum_kind != EnumKind::None;
                 if (!is_builtin_container_name && !is_tuple_rhs && !own_enum) {
-                    const ClassInterface* ci = find_class_interface(rt->id);
+                    const ClassInterface* ci = rt->is_generator ? nullptr : find_class_interface(rt->id);
                     if (ci == nullptr || find_method_in_class_or_bases(*ci, "__contains__") == nullptr) {
                         diagnostics_.emplace_back(
                             Severity::Error, Stage::Check,
                             "'in' requires a builtin container or a class defining '__contains__'" +
-                                (ci != nullptr ? ", not '" + rt->id.name + "'" : ""),
+                                (rt->is_generator ? ", not '" + type_identity_display(*rt) + "': test its items with any()"
+                                 : ci != nullptr  ? ", not '" + rt->id.name + "'"
+                                                  : ""),
                             expr.span());
                     }
                 }
@@ -19233,7 +19237,7 @@ private:
                 }
                 TypedNode arg0 = type_expr(*pos_ast[0]);
                 bool arg0_is_range =
-                    arg0.type.has_value() && arg0.type->category == TypeCategory::Value && arg0.type->id.name == "range";
+                    arg0.type.has_value() && !arg0.type->is_generator && arg0.type->category == TypeCategory::Value && arg0.type->id.name == "range";
                 if (arg0_is_range) {
                     node.children.push_back(std::move(arg0));
                     TypeId result_id = *container_tid;
