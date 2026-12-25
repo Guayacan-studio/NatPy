@@ -1,11 +1,12 @@
 // json_test.cpp -- unit tests of src/frontend/json.{h,cpp}: the writer-side `json_quote` and its round trip through
-// the parser.
+// the parser; and of AstNode::node (src/frontend/ast.h).
 //
 // Registered directly as its own SCons-built/run executable (builder/scons_main.py, test_cpp), like the other
 // unit tests; not part of tests/harness/run_tests.py, which drives whole `natpy` invocations over .py fixtures.
 
 #include <string>
 
+#include "../../src/frontend/ast.h"
 #include "../../src/frontend/json.h"
 #include "test_check.h"
 
@@ -46,6 +47,21 @@ int main() {
         const auto* found = value.find("k\"ey");
         NATPY_REQUIRE(found != nullptr);
         NATPY_CHECK_EQ(found->as_string(), "v\nal");
+    }
+
+    // AstNode::node: the child itself, or an error naming the field a wrongly built tree lacks.
+    {
+        using namespace natpy::frontend;
+        AstNode expr("Expr", {});
+        expr.set_field("value", AstValue(std::make_unique<AstNode>("Name", natpy::diagnostics::SourceSpan{})));
+        NATPY_CHECK(&expr.node("value") == expr.child("value"));
+        std::string error;
+        try {
+            expr.node("test");
+        } catch (const AstBuildError& e) {
+            error = e.what();
+        }
+        NATPY_CHECK_EQ(error, "Expr without its 'test' node");
     }
 
     return natpy::test::finish("json_test");
