@@ -5117,6 +5117,10 @@ private:
             elem.is_generator = false;
             const bool iter_shaped =
                 want.id.module == "builtins" && (want.id.name == "_Iterable" || want.id.name == "_Iterator");
+            if (iter_shaped && want.id.args.empty()) {
+                return "'" + type_identity_display(want) + "' does not say what it yields: write 'Iterable[" +
+                       type_identity_display(elem) + "]'";
+            }
             if (iter_shaped && !assignability_mismatch(elem, type_from_id(want.id.args[0])).has_value()) return std::nullopt;
             return "a generator of '" + type_identity_display(elem) + "' is not assignable to '" +
                    type_identity_display(want) + "' (a generator is only an Iterable)";
