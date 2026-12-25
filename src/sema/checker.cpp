@@ -2954,7 +2954,7 @@ private:
                 std::vector<ResolvedType> elem_types = display_element_types(*it);
                 if (elem_types.empty()) return std::nullopt;
                 for (const ResolvedType& t : elem_types) {
-                    if (!is_numeric_primitive(t)) return std::nullopt;
+                    if (!is_numeric_primitive(t) || t.nullable) return std::nullopt;
                 }
             }
             return type_from_id(target_elem);
@@ -2969,7 +2969,7 @@ private:
                 std::vector<ResolvedType> elem_types = display_element_types(*it);
                 if (elem_types.empty()) return std::nullopt;
                 for (const ResolvedType& t : elem_types) {
-                    if (!is_numeric_primitive(t) && native_scalar_cpp(t).empty()) return std::nullopt;
+                    if (t.nullable || (!is_numeric_primitive(t) && native_scalar_cpp(t).empty())) return std::nullopt;
                 }
             }
             return native;
@@ -3518,7 +3518,7 @@ private:
     // between two `std::tuple`s covers a promoted number, an upcast handle and an added `None`, not a boxed value,
     // a handle that is both upcast and made nullable, or a nested tuple of another kind.
     bool fixed_tuple_needs_conversion(const TypeId& have, const TypeId& want) {
-        for (size_t i = 0; i < have.args.size(); ++i) {
+        for (size_t i = 0; i < have.args.size() && i < want.args.size(); ++i) {
             const TypeId& h = have.args[i];
             const TypeId& w = want.args[i];
             if (same_slots(h, w)) continue;
@@ -5165,7 +5165,7 @@ private:
         // it derives from no user class and satisfies no Protocol (it has no structural view to convert through).
         bool have_rt_exc = have_ci == nullptr && is_runtime_exception_id(have.id);
         bool want_rt_exc = want_ci == nullptr && is_runtime_exception_id(want.id);
-        if (want_rt_exc || have_rt_exc) {
+        if (want_rt_exc || (have_rt_exc && want_ci != nullptr)) {
             return class_derives_from(have.id, want.id) ? std::nullopt : std::optional<std::string>(shown());
         }
         if (want_ci == nullptr || have_ci == nullptr) return std::nullopt;
