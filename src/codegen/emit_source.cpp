@@ -9265,8 +9265,10 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // An operand as the chain's own type, which both arms of a conditional must have.
         auto arm = [&](const std::string& text, const TypedNode& operand) {
             const std::string coerced = boolop_coerce_operand(text, operand, result_type);
-            return stands_as(operand, result_type) || coerced.starts_with(storage_type + "(") ? coerced
-                                                                                              : storage_type + "(" + coerced + ")";
+            if (stands_as(operand, result_type) || coerced.starts_with(storage_type + "(")) return coerced;
+            // `unsigned long long` and `int*` are no names to construct with.
+            const bool named = storage_type.find_first_of(" *") == std::string::npos;
+            return named ? storage_type + "(" + coerced + ")" : "static_cast<" + storage_type + ">(" + coerced + ")";
         };
         // The first operand is always evaluated; the others only while no earlier one decided, each inside the arm that
         // reaches it.
