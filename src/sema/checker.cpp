@@ -3169,12 +3169,13 @@ private:
         const AstNode* func = node.kind == TypedNodeKind::Call ? node.ast->child("func") : nullptr;
         if (func == nullptr || func->kind() != "Name" || node.annotations.callee_name_rebound || !node.type.has_value() ||
             node.type->id.module != "builtins" || node.type->id.name != "list" || want.id.module != "builtins" ||
-            want.id.name != "list" || node.type->id.args.size() != 1 || node.type->id.args == want.id.args) {
+            want.id.name != "list" || node.type->id.args.size() != 1 || want.id.args.size() != 1 ||
+            node.type->id.args == want.id.args) {
             return false;
         }
         const std::string name = get_id(*func);
         const std::vector<AstValue>& args = node.ast->list("args");
-        if (name != "sorted" && name != "list") return false;
+        if (name != "sorted" && !(name == "list" && args.size() == 1)) return false;  // `list(iterable=x)` has none
         const ResolvedType have = type_from_id(node.type->id.args[0]);
         const ResolvedType item = type_from_id(want.id.args[0]);
         if ((have.nullable && !item.nullable) || !slot_assignable(have, item)) {
@@ -3214,7 +3215,7 @@ private:
             return;
         }
         const std::optional<ResolvedType>& src = node.children[0].type;
-        if (src->nullable || src->is_generator) return;
+        if (!src.has_value() || src->nullable || src->is_generator) return;
         if (want.is_type_param || want.id.module != node.type->id.module || want.id.name != node.type->id.name) return;
         const ResolvedType elem = type_from_id(want.id.args[0]);
         const std::vector<ResolvedType> elem_types = unpack_element_types(*src);
@@ -3287,7 +3288,7 @@ private:
     void retarget_inferred_call(TypedNode& node, const ResolvedType& want) {
         // A result a variance conversion already views at the slot's type stays as its arguments gave it.
         if (node.kind != TypedNodeKind::Call || node.annotations.inferred_signature == nullptr ||
-            node.annotations.conversions.has(ConversionKind::Variance) ||
+            node.annotations.conversions.has(ConversionKind::Variance) || !node.type.has_value() ||
             want.is_type_param || want.id.args.empty() ||
             (!node.type->id.args.empty() && same_slots(node.type->id, want.id))) {
             return;

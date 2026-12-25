@@ -32,6 +32,7 @@
 # expect-error: generic class 'Box' needs its type arguments here: 'Box[T]'
 # expect-error: generic class 'Itself' needs its type arguments here: 'Itself[T]'
 # expect-error: type argument 'str' is not a member of the constraint set of type parameter 'N' of 'Num' -- must be one of (int, float)
+# expect-error: a 'Callable' lists its parameter types, then names its result: 'Callable[[A, B], R]'
 from __future__ import annotations
 
 import builtins
@@ -124,6 +125,9 @@ def modules(a: cython.nope, b: math.Nope, c: math.Nope[int], d: builtins.nope, e
 
 
 def constrained(a: Num[str], b: Num[int], c: Num2[int], d: BadDefault, e: Itself, f: Num2[()]) -> None: ...
+
+
+def empty_callable(f: Callable[()]) -> None: ...
 
 
 def __main__() -> int:
