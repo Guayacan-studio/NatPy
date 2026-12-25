@@ -487,6 +487,10 @@ explicit `None`, and is rejected (`default it to None and build the object in
 the body`). An empty tuple default of such a type (`xs: Iterable[T] = ()`) is hoisted too, so a call that skips it to
 pass a later argument passes the sentinel; where the parameter also accepts `None` it stays an inline C++ default, and
 such a call is rejected (`pass the argument explicitly`).
+A fixed tuple or a `Callable` is held by value and has no `nullptr`, so a default of one that depends on a type parameter
+and is evaluated once (`pair: tuple[list[T], int] = ([], 1)`) is rejected as well.
+A generic value type's default (`p: Pair[T] = Pair(None, 7)`) is written at a call that skips it with the receiver's type
+arguments, which takes a constructor call of literals; anything else is rejected there.
 
 A class-body value (`x: T = value` in a class body) is evaluated the same way,
 once, where the class body states it -- see

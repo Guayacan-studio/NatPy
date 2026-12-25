@@ -32,7 +32,6 @@ struct SsaValue {
     Kind kind = Kind::Undef;
     std::string var;                       // source-level name
     uint32_t block = 0;                    // defining block (Phi: the block it sits in)
-    const natpy::frontend::AstNode* def_site = nullptr;   // Def: the target Name/handler node
     const natpy::frontend::AstNode* def_value = nullptr;  // Def: the bound RHS expr (may be null)
     std::vector<SsaValueId> phi_operands;  // Phi: one entry per predecessor, in cfg pred order
     std::vector<const Event*> uses;        // read events that resolve to this value

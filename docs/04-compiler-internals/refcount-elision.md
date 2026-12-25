@@ -163,7 +163,8 @@ move-assignment operator.
 
 A read moves only when it is its statement's one read of the name: `f(p.name, p)` and `print(p, [p])` may read `p` through
 a reference after C++ has built the later argument. The value stored by `obj.f = x` and the one a `yield` hands out are
-sinks too, and `__emit_cpp__` glue counts as a read of every name its text mentions.
+sinks too, and `__emit_cpp__` glue counts as a read of every name its text mentions,
+or of its arguments when it has any.
 
 **A loop holds what it reads through.** The last use of a name on a way out of a loop -- before a `break`, in a
 `return` -- is no move when the loop, without binding the name itself, iterates it or subscripts it

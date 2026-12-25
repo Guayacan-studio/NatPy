@@ -76,16 +76,7 @@ void collect_metadata_reads(const AstNode& node, const std::string& func_param, 
             return;  // do not descend into the receiver (a bare name)
         }
     }
-    for (const auto& [field_name, field_value] : node.fields()) {
-        (void)field_name;
-        if (field_value.is_node()) {
-            collect_metadata_reads(field_value.as_node(), func_param, out);
-        } else if (field_value.is_list()) {
-            for (const AstValue& v : field_value.as_list()) {
-                if (v.is_node()) collect_metadata_reads(v.as_node(), func_param, out);
-            }
-        }
-    }
+    for_each_child(node, [&](const AstNode& c) { collect_metadata_reads(c, func_param, out); });
 }
 
 struct WrapperParamInfo {
@@ -102,9 +93,7 @@ std::optional<WrapperParamInfo> validate_wrapper(const AstNode& wrapper_def, con
                                                  DiagnosticSink& diagnostics) {
     // `@wraps(<func_param>)` must decorate the wrapper.
     bool has_wraps = false;
-    for (const AstValue& d_value : wrapper_def.list("decorator_list")) {
-        if (!d_value.is_node()) continue;
-        const AstNode& d = d_value.as_node();
+    for (const AstNode& d : wrapper_def.nodes("decorator_list")) {
         if (d.kind() != "Call") continue;
         const AstNode* df = d.child("func");
         if (df == nullptr || !is_name(*df, "wraps")) continue;
@@ -122,11 +111,6 @@ std::optional<WrapperParamInfo> validate_wrapper(const AstNode& wrapper_def, con
     }
 
     const AstNode* args = wrapper_def.child("args");
-    if (args == nullptr) {
-        diagnostics.emplace_back(Severity::Error, Stage::Resolve,
-                                  "decorator wrapper has no parameter list", wrapper_def.span());
-        return std::nullopt;
-    }
     if (!args->list("posonlyargs").empty() || !args->list("args").empty() || !args->list("kwonlyargs").empty()) {
         diagnostics.emplace_back(
             Severity::Error, Stage::Resolve,
@@ -186,9 +170,7 @@ std::optional<WrapperParamInfo> validate_wrapper(const AstNode& wrapper_def, con
 // first parameter, which is correct for shape A).
 std::string innermost_wrapper_callable_name(const DecoratorSchema& schema) {
     if (schema.innermost_wrapper != nullptr) {
-        for (const AstValue& d : schema.innermost_wrapper->list("decorator_list")) {
-            if (!d.is_node()) continue;
-            const AstNode& dec = d.as_node();
+        for (const AstNode& dec : schema.innermost_wrapper->nodes("decorator_list")) {
             if (dec.kind() != "Call") continue;
             const AstNode* df = dec.child("func");
             if (df == nullptr || !is_name(*df, "wraps")) continue;
@@ -206,12 +188,6 @@ std::optional<DecoratorSchema> validate_decorator_definition(
     const AstNode& template_def, DiagnosticSink& diagnostics) {
     std::string deco_name = template_def.string_field("name").value_or("");
     const AstNode* args_node = template_def.child("args");
-    if (args_node == nullptr) {
-        diagnostics.emplace_back(Severity::Error, Stage::Resolve,
-                                  "decorator '" + deco_name + "' has no parameter list", template_def.span());
-        return std::nullopt;
-    }
-
     // First positional-or-keyword parameter: `func` / `actual_func`.
     const std::vector<AstValue>& normal = args_node->list("args");
     if (!args_node->list("posonlyargs").empty() || normal.size() != 1 || !normal[0].is_node()) {
@@ -282,9 +258,7 @@ std::optional<DecoratorSchema> validate_decorator_definition(
         // with the right kinds (`**P` ParamSpec, `R` TypeVar).
         bool saw_pspec = false;
         bool saw_typevar = false;
-        for (const AstValue& tp_value : template_def.list("type_params")) {
-            if (!tp_value.is_node()) continue;
-            const AstNode& tp = tp_value.as_node();
+        for (const AstNode& tp : template_def.nodes("type_params")) {
             std::string tp_name = tp.string_field("name").value_or("");
             if (tp.kind() == "ParamSpec" && tp_name == pspec) saw_pspec = true;
             if (tp.kind() == "TypeVar" && tp_name == typevar) saw_typevar = true;
@@ -334,9 +308,7 @@ std::optional<DecoratorSchema> validate_decorator_definition(
             }
         }
         // The custom args of shape B are the keyword-only parameters.
-        for (const AstValue& kw_value : args_node->list("kwonlyargs")) {
-            if (!kw_value.is_node()) continue;
-            const AstNode& kw = kw_value.as_node();
+        for (const AstNode& kw : args_node->nodes("kwonlyargs")) {
             DecoratorCustomArg custom;
             custom.name = kw.string_field("arg").value_or("");
             custom.type_ann = kw.child("annotation");
@@ -375,11 +347,6 @@ std::optional<DecoratorSchema> validate_decorator_definition(
 
     // Body shape (function-decorators.md §3 rules 1-2).
     const std::vector<AstValue>& body = template_def.list("body");
-    if (body.empty() || !body[0].is_node()) {
-        diagnostics.emplace_back(Severity::Error, Stage::Resolve,
-                                  "decorator '" + deco_name + "' has an empty body", template_def.span());
-        return std::nullopt;
-    }
     const AstNode& inner = body[0].as_node();
     if (inner.kind() != "FunctionDef") {
         diagnostics.emplace_back(
@@ -525,23 +492,12 @@ std::optional<DecoratorSchema> validate_decorator_definition(
     // recovered from the mandatory `@wraps(<name>)` marker.
     if (schema.innermost_wrapper != nullptr) {
         std::string wrapper_func = innermost_wrapper_callable_name(schema);
-        for (const AstValue& s : schema.innermost_wrapper->list("body")) {
-            if (s.is_node()) collect_metadata_reads(s.as_node(), wrapper_func, schema.read_metadata);
+        for (const AstNode& s : schema.innermost_wrapper->nodes("body")) {
+            collect_metadata_reads(s, wrapper_func, schema.read_metadata);
         }
     }
 
     return schema;
-}
-
-// True iff `decorator` (a decorator AST node) is the bare-name/call shape
-// naming `name` -- same scope as outline.cpp's decorator_name_is.
-bool decorator_is_bare_name(const AstNode& decorator, const std::string& name) {
-    if (decorator.kind() == "Name") return get_id(decorator) == name;
-    if (decorator.kind() == "Call") {
-        const AstNode* func = decorator.child("func");
-        return func != nullptr && func->kind() == "Name" && get_id(*func) == name;
-    }
-    return false;
 }
 
 bool decorator_arg_is_constant(const AstNode* value) {

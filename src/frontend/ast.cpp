@@ -175,4 +175,49 @@ std::unique_ptr<AstNode> clone_ast_node(const AstNode& src) {
     return clone;
 }
 
+namespace {
+
+void walk_name_bindings(const AstNode& node, bool nested, bool comprehension_target,
+                        const std::function<void(NameBinding, const std::string&)>& visit) {
+    const std::string& k = node.kind();
+    if (k == "Name") {
+        const AstNode* ctx = node.child("ctx");
+        if (ctx == nullptr || ctx->kind() == "Load") return;
+        visit(comprehension_target   ? NameBinding::ComprehensionTarget
+              : ctx->kind() == "Del" ? NameBinding::Delete
+                                     : NameBinding::Store,
+              node.string_field("id").value_or(""));
+        return;
+    }
+    if (k == "FunctionDef" || k == "Lambda") {
+        if (k == "FunctionDef") visit(NameBinding::Definition, node.string_field("name").value_or(""));
+        if (!nested) return;
+    } else if (k == "arg") {
+        visit(NameBinding::Parameter, node.string_field("arg").value_or(""));
+    } else if (k == "ExceptHandler") {
+        if (std::optional<std::string> name = node.string_field("name")) visit(NameBinding::Handler, *name);
+    } else if (k == "Global" || k == "Nonlocal") {
+        const NameBinding kind = k == "Global" ? NameBinding::Global : NameBinding::Nonlocal;
+        for (const AstValue& v : node.list("names")) visit(kind, v.as_string());
+        return;
+    }
+    for (const auto& [field, value] : node.fields()) {
+        const bool target = comprehension_target || (k == "comprehension" && field == "target");
+        if (value.is_node()) {
+            walk_name_bindings(value.as_node(), nested, target, visit);
+        } else if (value.is_list()) {
+            for (const AstValue& v : value.as_list()) {
+                if (v.is_node()) walk_name_bindings(v.as_node(), nested, target, visit);
+            }
+        }
+    }
+}
+
+}  // namespace
+
+void visit_name_bindings(const AstNode& node, bool nested,
+                         const std::function<void(NameBinding, const std::string&)>& visit) {
+    walk_name_bindings(node, nested, /*comprehension_target=*/false, visit);
+}
+
 }  // namespace natpy::frontend

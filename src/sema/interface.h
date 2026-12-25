@@ -84,13 +84,14 @@ struct ResolvedParam {
     // recomputing the rule twice. See emit_header.cpp/emit_source.cpp.
     bool should_hoist_default = false;
     // The default's once-evaluated cell (functions-and-calls.md §6): when non-empty, the default is not
-    // re-evaluated per call but read from `NatPy::<default_cell_module>::<default_cell>()`, an accessor
+    // re-evaluated per call but read from `NatPy::<default_module>::<default_cell>()`, an accessor
     // over a function-local static that the declaring module's `__natpy_init_module__` evaluates where the
     // `def` stands in the source -- CPython's def-time evaluation. Set by S4 (assign_default_cells) on every
     // default that is not a literal, `None` or a `Final` module constant, and carried by the `.ntpi`, so
     // another module (or a library consumer) fills a skipped default by reading the same cell.
     std::string default_cell;
-    std::string default_cell_module;
+    // The module the default is written in, whose names it uses.
+    std::string default_module;
     // True iff the Python source rebinds this exact parameter name anywhere
     // in the function/method's own body (outline.h's Param::
     // is_reassigned_in_body, copied through unchanged at S4). Only actually
@@ -218,14 +219,6 @@ struct ResolvedFunction {
     // ordinary function. A method may carry its own type params in addition
     // to the enclosing class's (carried on ClassInterface::type_params below).
     std::vector<ResolvedTypeParam> type_params;
-    // Only meaningful when `name == "__init__"`: S2's syntactic ground truth
-    // for this constructor's own leading `super().__init__(...)` call
-    // (outline.h's SuperInitCallShape), carried through unchanged from
-    // FunctionSig -- codegen's `collect_transitive_vbase_inits`
-    // (emit_source.cpp) uses this instead of guessing forwarding from
-    // signature shape when it's available, including across the .ntpi
-    // interface firewall (interface_io.cpp serializes it).
-    std::optional<natpy::frontend::SuperInitCallShape> super_init_call;
     // `typing.overload` signatures (functions-and-calls.md §11), resolved
     // from frontend::FunctionSig::overloads, in declaration order. Non-empty
     // only on an overloaded name's implementation entry, whose own
@@ -293,7 +286,6 @@ struct ResolvedField {
     const natpy::frontend::AstNode* default_expr = nullptr;
     // The field's own annotation AST: the target `default_expr`/`default_factory` is typed against and emitted for.
     const natpy::frontend::AstNode* annotation = nullptr;
-    bool should_hoist_default = false;
     // `= field(default_factory=...)`/`compare=`/`hash=` (frontend::Field). default_factory, like
     // default_expr, does not survive the .ntpi firewall; has_default_factory does.
     const natpy::frontend::AstNode* default_factory = nullptr;
@@ -392,8 +384,7 @@ struct ClassInterface {
     // always also has category == TypeCategory::Value and is_value_type ==
     // true -- it rides the ordinary value-type box/unbox/pass-by-const-ref
     // machinery; enum_kind only selects the extra codegen (Value enum
-    // class, implicit conversion operators, EnumType/IntEnumType/
-    // StrEnumType marker base) layered on top.
+    // class, EnumType marker base) layered on top.
     EnumKind enum_kind = EnumKind::None;
     EnumValueShape enum_value_shape = EnumValueShape::AllStr;
     std::vector<ResolvedEnumMember> enum_members;
@@ -597,8 +588,6 @@ struct ResolvedInterface {
     // FP_iface(m): a deterministic hash over a canonical rendering of the
     // above, folding in the imported modules' own FP_iface values so
     // interface fingerprints chain through the import DAG (pipeline.md §3).
-    // Not persisted/cached yet (no cache store exists); recomputed per run,
-    // same status as outline.h's fp_out.
     uint64_t fp_iface = 0;
 };
 
@@ -733,10 +722,27 @@ bool is_aggregate_param_type(const ResolvedType& type);
 std::optional<ParamPassing> aggregate_param_passing(const ResolvedType& type, bool in_generator,
                                                     const ClassLookup& lookup);
 
+// Replaces every type of a parameter list, or of a whole signature, by what `f` makes of it.
+template <typename F>
+void map_types(std::vector<ResolvedParam>& params, F&& f) {
+    for (ResolvedParam& p : params) {
+        p.type = f(p.type);
+        if (p.variadic_element_type.has_value()) p.variadic_element_type = f(*p.variadic_element_type);
+    }
+}
+template <typename F>
+void map_types(ResolvedFunction& fn, F&& f) {
+    map_types(fn.params, f);
+    fn.return_type = f(fn.return_type);
+    if (fn.element_type.has_value()) fn.element_type = f(*fn.element_type);
+}
+
+// The parameters of the `__init__` a dataclass synthesizes from its `fields` (dataclass_fields), less the `init=False`
+// ones; `owner`, the class constructed, owns each default (ResolvedParam::dataclass_default_owner).
+std::vector<ResolvedParam> dataclass_init_params(const std::vector<ResolvedField>& fields, const TypeId& owner);
+
 // The parameters a call constructing `ci` binds against, found as CPython finds `__init__`:
-// the nearest class of `ci`'s chain declaring one, or the nearest dataclass (its synthesized
-// constructor takes its dataclass_fields list, less the `init=False` ones, each defaulted field's default owned by
-// `ci` -- ResolvedParam::dataclass_default_owner). nullopt when no class in the chain declares
+// the nearest class of `ci`'s chain declaring one, or the nearest dataclass (dataclass_init_params). nullopt when no class in the chain declares
 // either (`object()`'s empty constructor).
 std::optional<std::vector<ResolvedParam>> constructor_params(const ClassInterface& ci, const ClassLookup& find_class);
 
@@ -767,16 +773,9 @@ ResolvedInterface resolve_interface(const natpy::frontend::ModuleOutline& outlin
                                      const std::map<std::string, ResolvedInterface>& already_resolved_imports,
                                      natpy::diagnostics::DiagnosticSink& diagnostics);
 
-// The concrete builtin container a container display (`display_kind` "List"/
-// "Tuple"/"Set"/"Dict") builds when it is the default of a parameter/field
-// of type `target` (functions-and-calls.md §6): the target's own
-// `list`/`set`/`frozenset`/`dict`/fixed `tuple`/`_VarTuple`, or, for an
-// abstract read-only view the display's own type implements
-// (`Sequence[T]`, `Iterable[T]`, `Collection[T]`, `Mapping[K, V]`, ...), the
-// display's own type -- a tuple display builds a `tuple[T, ...]`, not a list.
-// std::nullopt when the display cannot fill `target`. Shared by S4's
-// validation and the header emitter, so both agree on what gets built.
-std::optional<TypeId> default_display_container(const std::string& display_kind, const TypeId& target);
+// The indices of the members iterating an enum yields: a member repeating an earlier one's value is that member's alias
+// (value-vs-reference.md §7) and is left out.
+std::vector<size_t> iterated_enum_members(const ClassInterface& ci);
 
 // Recomputes `iface.fp_iface` over its current (possibly post-S4-mutated)
 // contents -- used after S5.5 stamps `ResolvedParam::ownership`, so the

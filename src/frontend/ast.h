@@ -13,6 +13,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -38,6 +39,7 @@ public:
 };
 
 class AstNode;
+class NodeRange;
 
 // One field value in an AstNode's `fields` map. Mirrors exactly what
 // ast.iter_fields() can produce once serialized to JSON by
@@ -94,13 +96,12 @@ public:
     const AstNode& as_node() const { return *std::get<std::unique_ptr<AstNode>>(storage_); }
     const std::vector<AstValue>& as_list() const { return std::get<std::vector<AstValue>>(storage_); }
     // Mutable access to a list value -- used only where a caller owns the
-    // AstValue and needs to extend an in-place list (e.g. AstNode::
-    // append_list_item). Undefined behavior if this value is not a list.
+    // AstValue and needs to extend an in-place list. Undefined behavior if this value is not a list.
     std::vector<AstValue>& as_list_mutable() { return std::get<std::vector<AstValue>>(storage_); }
     // Mutable access to an owned child node -- used by frontend desugaring
     // passes (e.g. src/frontend/desugar_with.cpp's `with` -> `try` lowering)
     // that need to rewrite a subtree's fields in place after the initial
-    // parse, rather than only ever appending (append_list_item) or replacing
+    // parse, rather than only ever replacing
     // whole list elements. Undefined behavior if this value is not a node.
     AstNode& as_node_mutable() { return *std::get<std::unique_ptr<AstNode>>(storage_); }
 
@@ -134,23 +135,6 @@ public:
     const natpy::diagnostics::SourceSpan& span() const { return span_; }
 
     void set_field(std::string name, AstValue value) { fields_.emplace_back(std::move(name), std::move(value)); }
-
-    // Appends `child` to the list stored at `field_name`, creating the list
-    // (with `child` as its only element) when the field is absent. Used by S2
-    // to splice synthesized ClassDef nodes into a module's `body` (Phase B of
-    // the @property plan) -- the one place the pipeline mutates an owned AST
-    // after the initial read-only outline walk.
-    void append_list_item(const std::string& field_name, AstNode child) {
-        for (auto& [name, value] : fields_) {
-            if (name == field_name && value.is_list()) {
-                value.as_list_mutable().push_back(AstValue(std::make_unique<AstNode>(std::move(child))));
-                return;
-            }
-        }
-        std::vector<AstValue> list;
-        list.push_back(AstValue(std::make_unique<AstNode>(std::move(child))));
-        fields_.emplace_back(field_name, AstValue(std::move(list)));
-    }
 
     // All fields, in declaration order. Rarely needed directly -- prefer
     // get()/child()/list() below -- but useful for generic walks (e.g. a
@@ -207,6 +191,10 @@ public:
         return value->as_list();
     }
 
+    // The nodes of the list at `field_name`: every element, but for the holes of `kw_defaults` and a dict display's
+    // `keys`, and the plain strings of `global`'s `names`.
+    NodeRange nodes(const std::string& field_name) const;
+
     // Scalar convenience accessors: nullopt if the field is absent, null, or
     // not of the requested type. These cover the very common case of
     // reading a plain identifier/flag/number without touching AstValue
@@ -233,14 +221,6 @@ public:
             return std::nullopt;
         }
         return value->as_bool();
-    }
-
-    std::optional<double> double_field(const std::string& field_name) const {
-        const AstValue* value = get(field_name);
-        if (value == nullptr || !value->is_double()) {
-            return std::nullopt;
-        }
-        return value->as_double();
     }
 
 private:
@@ -294,5 +274,77 @@ inline FinalAnnotation final_annotation_kind(const AstNode* annotation) {
     }
     return FinalAnnotation::None;
 }
+
+// The elements of an AST list that are nodes (AstNode::nodes).
+class NodeRange {
+public:
+    explicit NodeRange(const std::vector<AstValue>& items) : items_(items) {}
+
+    class iterator {
+    public:
+        iterator(const AstValue* at, const AstValue* end) : at_(at), end_(end) { skip(); }
+        const AstNode& operator*() const { return at_->as_node(); }
+        iterator& operator++() {
+            ++at_;
+            skip();
+            return *this;
+        }
+        bool operator!=(const iterator& other) const { return at_ != other.at_; }
+
+    private:
+        void skip() {
+            while (at_ != end_ && !at_->is_node()) ++at_;
+        }
+        const AstValue* at_;
+        const AstValue* end_;
+    };
+
+    iterator begin() const { return {items_.data(), items_.data() + items_.size()}; }
+    iterator end() const { return {items_.data() + items_.size(), items_.data() + items_.size()}; }
+
+private:
+    const std::vector<AstValue>& items_;
+};
+
+inline NodeRange AstNode::nodes(const std::string& field_name) const { return NodeRange(list(field_name)); }
+
+// Whether `pred` holds for a direct child of `node`, in source order of its fields.
+template <typename Pred>
+bool any_child(const AstNode& node, Pred&& pred) {
+    for (const auto& [field, value] : node.fields()) {
+        if (value.is_node() && pred(value.as_node())) return true;
+        if (!value.is_list()) continue;
+        for (const AstNode& child : NodeRange(value.as_list())) {
+            if (pred(child)) return true;
+        }
+    }
+    return false;
+}
+
+template <typename Visit>
+void for_each_child(const AstNode& node, Visit&& visit) {
+    any_child(node, [&](const AstNode& child) {
+        visit(child);
+        return false;
+    });
+}
+
+// How a name gets bound in a scope. A function body holds no import, class, `match` or `async` construct
+// (unsupported_syntax.h) and no `with` (desugar_with.h).
+enum class NameBinding {
+    Store,                // an assignment, `for` or walrus target
+    Delete,               // `del x`
+    ComprehensionTarget,  // a comprehension's own target
+    Handler,              // `except E as x`
+    Definition,           // a nested `def`
+    Parameter,            // a nested `def`'s or lambda's parameter
+    Global,               // declared by `global x`
+    Nonlocal,             // declared by `nonlocal x`
+};
+
+// Calls `visit` once per name binding in the subtree of `node`, a statement or an expression. What belongs to a nested
+// function or lambda (its parameters, defaults and body) is left out unless `nested`.
+void visit_name_bindings(const AstNode& node, bool nested,
+                         const std::function<void(NameBinding kind, const std::string& name)>& visit);
 
 }  // namespace natpy::frontend

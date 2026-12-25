@@ -2,26 +2,8 @@
 // both emit_header.cpp (S6a) and emit_source.cpp (S6b), so the two stages
 // agree on exactly the same spellings (mapping-tables.md §1-§2).
 //
-// Two independent code paths exist here, and both are needed:
-//   - cpp_storage_type / cpp_param_type: map an already-resolved
-//     sema::ResolvedType (what ResolvedField/ResolvedParam/ResolvedFunction
-//     carry) to a C++ type string. Correct for every *top-level* type, but
-//     a generic container's element type is stored as a bare TypeId (see
-//     sema/types.h's own header comment: TypeId::args is
-//     std::vector<TypeId>, not std::vector<ResolvedType>) -- so nested
-//     nullability (`list[A | None]`) is not representable through this path
-//     alone.
-//   - render_type_annotation: walks the *raw annotation AST* directly
-//     (Name / Attribute / Subscript / `X | None` BinOp -- the same shapes
-//     frontend::TypeExpr covers) and therefore *can* recover nested
-//     nullability, because it never round-trips through TypeId. S6b uses
-//     this for local variable declarations, where the annotation AST is
-//     always reachable via TypedNode::ast (an AnnAssign's "annotation"
-//     field, or a parameterized constructor call's Subscript callee, e.g.
-//     `list[A | None]()`).
-// Header emission (S6a) only ever needs the first path: no fixture in this
-// battery declares a field or parameter of a nested-nullable-generic type,
-// so the ResolvedType-based mapping's blind spot never triggers there.
+// Every spelling comes from a resolved type (sema::ResolvedType, whose nested TypeIds carry their own nullability);
+// no annotation AST is read here.
 #pragma once
 
 #include <map>
@@ -198,31 +180,20 @@ std::optional<std::string> cpp_aggregate_param_type(const natpy::sema::ResolvedT
 std::string cpp_param_type_by_rule(const natpy::sema::ResolvedType& type, const std::string& current_module,
                                    const AnnotationContext& ctx);
 
-// Everything render_type_annotation needs to classify a bare class Name (own
-// module or cross-module) into (defining module, is_value_type). Unlike S4/
+// Everything the renderers need to look a class up, its own module's or another's. Unlike S4/
 // S5, S6 has the *entire* build's resolved interfaces available (driver.cpp
 // threads the whole map through), not just this module's own imports.
 struct AnnotationContext {
     const natpy::frontend::ModuleOutline* outline = nullptr;
     const natpy::sema::ResolvedInterface* own_interface = nullptr;
     const std::map<std::string, natpy::sema::ResolvedInterface>* all_interfaces = nullptr;
-    // Names of the type parameters (generics.md §4, e.g. `T` in `class
-    // Box[T]`/`def first[T](...)`) currently in scope, when this
-    // AnnotationContext is used to render a raw annotation AST *inside* a
-    // generic class's/function's own body. render_type_annotation's Name
-    // case (bare_type_of, type_mapping.cpp) consults this set before falling
-    // through to its ordinary class-name resolution, so an opaque `T` used
-    // in a local-variable annotation (`previous: T = ...`) or a nested
-    // container annotation (`out: list[T] = []`) renders bare -- exactly the
-    // same "never Ref<T>/optional<T>-wrapped" treatment cpp_storage_type's
-    // ResolvedType::is_type_param path already gives a param/return/field
-    // position. Empty (the default) everywhere outside a generic body, so
-    // this is a strict no-op addition for every non-generic annotation.
+    // The type parameters (generics.md §4) in scope of the body being emitted, its class's included; empty outside
+    // a generic one.
     std::set<std::string> active_type_params;
     // The .cpp emitter's local alias table (module::name -> local `using`
     // alias, e.g. "builtins::str" -> "str"). When non-null, the type-mapping
-    // qualified-name paths (qualified_class_name, qualified_generic_class_name,
-    // bare_type_of) substitute the local alias instead of spelling a
+    // qualified-name paths (qualified_class_name, qualified_generic_class_name)
+    // substitute the local alias instead of spelling a
     // fully-qualified `NatPy::...::Name`, matching the `using` declarations
     // the .cpp emitter places before the bodies. Always null in the header
     // emitter (emit_header.cpp), which must keep every cross-module reference
@@ -285,20 +256,6 @@ std::string library_api_macro(const std::string& library_name);
 // static linkage, so one header serves every linkage (shared-libraries.md I7).
 std::string library_api_prologue(const std::string& library_name);
 
-// See header comment: walks a raw type-annotation AST directly to a C++
-// type string, preserving nested generic-argument nullability. `as_param`
-// selects parameter-passing spelling (ConstRef for non-nullable value
-// types) vs. storage spelling (bare value) at the *top* level only --
-// nested generic args are always storage-spelled (a list element is never
-// itself a "parameter").
-std::string render_type_annotation(const natpy::frontend::AstNode* annotation, const AnnotationContext& ctx,
-                                    bool as_param = false);
-
-// True iff `annotation`'s top-level classification is a @value_type class or
-// primitive (constructed directly,
-// `T(...)`, rather than through `natpy_make_ref<T>(...)`).
-bool is_value_type_annotation(const natpy::frontend::AstNode* annotation, const AnnotationContext& ctx);
-
 // Looks up a class's ClassInterface anywhere in the build: `ctx.own_interface`
 // if `id.module` names the emitting module, else `ctx.all_interfaces`.
 // Returns nullptr if not found (best-effort callers degrade gracefully).
@@ -315,6 +272,10 @@ bool descriptor_is_erased(const natpy::sema::ClassInterface& ci, const Annotatio
 // through an annotation AST) classified into a full ResolvedType: its category
 // from the class it names, its nullability from the TypeId itself.
 natpy::sema::ResolvedType classify_nested_type_id(const natpy::sema::TypeId& id, const AnnotationContext& ctx);
+// `t` with each of `params` replaced by its entry of `args` (sema::substitute_type_params).
+natpy::sema::ResolvedType substitute_type_params(const natpy::sema::ResolvedType& t,
+                                                 const std::vector<natpy::sema::ResolvedTypeParam>& params,
+                                                 const std::vector<natpy::sema::TypeId>& args, const AnnotationContext& ctx);
 
 // True iff `id` names natpy_stdlib/builtins.py's own `Iterator[T]` class, or
 // any class that (recursively) inherits it -- see type_mapping.cpp's fuller
@@ -322,6 +283,9 @@ natpy::sema::ResolvedType classify_nested_type_id(const natpy::sema::TypeId& id,
 // a redundant `.__iter__()` call when the iterated expression is already an
 // `Iterator[T]`.
 bool is_builtin_iterator_type(const natpy::sema::TypeId& id, const AnnotationContext& ctx);
+
+// True when `module` names the builtins module, which a type may also leave empty.
+inline bool is_builtins_module(const std::string& module) { return module.empty() || module == "builtins"; }
 
 // True iff `id` names natpy_stdlib/builtins.py's own `list[T]` class (final, so no subclass exists).
 bool is_builtin_list_type(const natpy::sema::TypeId& id);
@@ -333,18 +297,6 @@ bool is_exception_derived_class(const natpy::sema::ClassInterface& ci, const Ann
 // True when `ci`'s constructor is a builtin exception's own (Python `*args`) one:
 // no `__init__` anywhere between `ci` and that builtin base.
 bool exception_ctor_is_builtin(const natpy::sema::ClassInterface& ci, const AnnotationContext& ctx);
-
-// The flattened field list a dataclass's (value or reference) generated
-// constructor takes, in constructor-argument order: every dataclass
-// ancestor's own fields (recursively, base-first, reached through non-
-// dataclass bases too), then this class's own fields, a redeclared field
-// keeping its original position -- CPython's dataclass field order. Mirrors
-// sema/checker.cpp's collect_dataclass_fields (duplicated here for the same
-// reason dotted_prefix_and_leaf is: that helper is private to checker.cpp's
-// BodyChecker).
-// A generic argument (`int` in `list[int]`) as a full ResolvedType, its category looked up
-// through `ctx` when given.
-natpy::sema::ResolvedType resolved_type_of_type_arg(const natpy::sema::TypeId& id, const AnnotationContext* ctx);
 
 // interface.h's dataclass_init_is_method over this context's classes.
 bool dataclass_init_is_method(const natpy::sema::ClassInterface& ci, const AnnotationContext& ctx);
@@ -363,14 +315,10 @@ std::string render_string_literal(const std::string& value);
 // The runtime base every instantiation of the generic exception class `id` shares (exceptions.md §2).
 std::string exception_family_cpp_type(const natpy::sema::TypeId& id);
 
-// Number of Unicode codepoints in `value`, which is UTF-8 bytes. Equal to the
-// number of `char32_t` code units the matching `U"..."` literal produces.
-size_t utf8_codepoint_count(const std::string& value);
-
 // Renders `value` as a `NatPy::rt::StaticStr` aggregate literal --
 // `NatPy::rt::StaticStr{"caf\303\251", 5, 4}` -- pairing the escaped byte
 // text (render_string_literal) with the exact byte count and codepoint
-// count (utf8_codepoint_count), both known at compile time. Safe for a
+// count, both known at compile time. Safe for a
 // `value` carrying an embedded NUL with no special-casing: unlike a bare
 // `const char*`, which decays from the literal and would truncate at the
 // first NUL, `StaticStr::nbytes` is explicit, so the constant still spans
@@ -477,9 +425,6 @@ std::set<std::string> constexpr_eligible_final_module_vars(
     const natpy::frontend::ModuleOutline& outline, const natpy::sema::ResolvedInterface& iface,
     const std::map<std::string, natpy::sema::ResolvedInterface>* all_interfaces);
 
-// True for a `Final` type that can be a `constexpr` (a scalar or an eligible tuple, see above).
-bool is_constexpr_final_type(const natpy::sema::ResolvedType& type);
-
 // A constexpr tuple type whose slots all spell the same C++ type (`tuple[float, float]` x N, nested tuples of
 // one shape included): that element type's C++ text, and the slot count. The header emitter gives such a `Final`
 // a companion `<name>__natpy_arr` (`std::array<E, N>`), which a runtime-indexed `T[i]` reads (tuple.md §4).
@@ -490,32 +435,9 @@ struct HomogeneousTupleShape {
 };
 std::optional<HomogeneousTupleShape> constexpr_homogeneous_tuple_shape(const natpy::sema::ResolvedType& type);
 
-// Resolves a bare `Name` expression (e.g. a parameter default `= _COUNT`) to
-// a module-level `Final[int|float|bool]` constant's rendered value, when
-// `name_node` names one and that constant is itself constexpr-eligible per
-// `constexpr_eligible_final_module_vars`' own rules (walked here directly
-// over `ctx.outline`'s raw AST, since callers of this -- default-argument
-// codegen -- only ever have an AnnotationContext, not a TypedModule).
-// Returns nullopt for anything else (unknown name, non-Final, non-scalar
-// type, non-compile-time-constant initializer, or no ctx available) so
-// callers keep their pre-existing `{}` fallback unchanged in that case.
-//
-// `owner_module`, when non-null and different from `ctx`'s own module (its
-// `own_interface->dotted_name`), names the module `name_node` actually lives
-// in -- needed when the default expression being rendered was borrowed from
-// a DIFFERENT module than the one we're emitting into (a synthesized
-// delegating constructor's declaration reusing an ancestor class's own
-// Final-constant-defaulted param, emit_header.cpp's find_inherited_init: the
-// Name only resolves in the declaring module's own scope, never the
-// subclass's). In that case this consults `ctx.all_interfaces`' driver-
-// precomputed `ResolvedInterface::constexpr_final_var_text` map (built for
-// every module, not just the caller's own -- see driver.cpp) instead of
-// walking raw AST, which only ever sees `ctx.outline`'s own module. Omitted
-// (or equal to `ctx`'s own module) preserves the original same-module
-// raw-AST walk unchanged.
-std::optional<std::string> render_final_name_default(const natpy::frontend::AstNode& name_node,
-                                                       const AnnotationContext& ctx,
-                                                       const std::string* owner_module = nullptr);
+// How this module spells `name` as `module` reads it, following its imports: the text of a `Final` constant
+// (ResolvedInterface::constexpr_final_var_text), or the qualified name of a variable. nullopt when it is neither.
+std::optional<std::string> render_foreign_name(std::string name, std::string module, const AnnotationContext& ctx);
 
 // --- Keyword-only parameter struct/bitfield lowering ---------------------
 // docs/03-semantics/functions-and-calls.md's keyword-only-parameter section:
@@ -623,46 +545,9 @@ std::string kwonly_struct_usage_name(const std::string& function_or_method_name,
                                       const std::vector<natpy::sema::ResolvedParam>& params,
                                       bool nested_in_generic_class = false);
 
-// True iff `id` (or any nested generic argument of it) is/mentions a bare
-// type parameter (`is_type_param`) -- i.e. `id`'s own C++ spelling would be
-// a dependent name were it written inside a template. Used by
-// emit_source.cpp's kwonly_call_struct_type to decide whether a call site's
-// `Class<Args>::name__KwOnly` qualifier needs a leading `typename` (only
-// required/legal when the qualifier is genuinely dependent on the
-// enclosing generic function's/method's own template parameter -- an
-// unconditional `typename` would be rejected on a manifestly non-dependent
-// qualifier, e.g. a concrete `list<int64_t>::` reached from inside some
-// unrelated generic body).
-bool type_id_references_any_type_param(const natpy::sema::TypeId& id);
-
 
 // The name of the trailing struct-typed function/method parameter that
 // carries the bundle (the parameter itself, not the struct type).
 inline std::string kwonly_arg_name() { return "__kw"; }
-
-// A walrus (`:=`) target nested inside a `super().__init__()` argument (known-gaps.md's
-// walrus-in-super-init-arg fix, emit_source.cpp's emit_constructor/emit_delegating_walrus_ctor):
-// every such target, however many are nested inside each other, is bundled into ONE
-// std::tuple, computed exactly once by the ordinary delegating overload and forwarded as a
-// single extra trailing argument -- these name that argument and its deduced template type
-// parameter, shared between emit_header.cpp's declaration and emit_source.cpp's definition.
-inline std::string walrus_tuple_arg_name() { return "__natpy_walrus"; }
-inline std::string walrus_tuple_type_param_name() { return "__NatPyWalrusTuple"; }
-
-// A `__vbase_arg_*` helper (emit_header.cpp's collect_vbase_arg_helper_specs, emit_source.cpp's
-// matching definition) is a `static` member function -- required by C++'s virtual-base-init rule
-// (a deeper subclass must be able to recompute a virtual base's constructor arguments itself,
-// before `this` of the intermediate class declaring the helper exists) -- so it has no `this` of
-// its own, yet its body is a verbatim copy of an expression that was originally rendered inside
-// an ordinary (non-static) constructor, where a bare `self` renders as the literal text `this`
-// (is_bare_self_or_cls_name's `this`/`NatPy::rt::natpy_self_ref(this)` renderings). This extra
-// trailing parameter carries "the instance under construction" into the helper -- every call
-// site (always emitted inside some real, non-static constructor: either the declaring class's
-// own, or a deeper subclass's via collect_transitive_vbase_inits) passes its own real `this`,
-// implicitly upcast to the helper-declaring class's pointer type by ordinary C++ base-pointer
-// conversion -- and the helper's body substitutes this parameter's name for every literal `this`
-// token the copied expression contains, the same textual-marker approach already used for a
-// walrus target's own value (see this file's own `walrus_tuple_arg_name`).
-inline std::string vbase_arg_self_param_name() { return "__natpy_vbase_self"; }
 
 }  // namespace natpy::codegen

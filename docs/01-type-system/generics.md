@@ -266,6 +266,11 @@ Two things stay unchecked, deliberately:
   a constraint that has no spelling at all — "a `T` whose values compare
   against an int literal", say. No stdlib module needs it today.
 
+A call through the bound may leave out trailing defaulted parameters, which the type argument's own method then fills. It
+cannot leave one out ahead of a given argument (`t.draw(n=4)` of a `draw(self, x: int = 1, n: int = 3)`): C++ has to be
+told `x`, whose default is the one of the class behind `T` and not the Protocol's, so that is a check error. Through a
+nominal bound it works, since an override keeps its base's defaults.
+
 ## 4. Interaction with existing features
 
 - **Inheritance.** A generic class can be a base (`class Box[T](object):` is

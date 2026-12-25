@@ -49,10 +49,9 @@ struct ModuleSymbolRef {
 // references in place:
 //   - a re-exported `m.X` is retargeted at the origin module (`os.PathLike` -> `builtins._PathLike`),
 //     imported under the alias `@<module>`, which no source identifier can collide with;
-//   - a class used as the base of another attribute (`m.Cls.make`, `m.Color.RED`) and a function
-//     used as a value (`f = m.helper`, `apply(os.getcwd)`) become a bare name bound by a
-//     synthesized implicit `from <module> import <name> as _q_...`, so they take the same path as
-//     the from-imported spelling.
+//   - a class, and a function used as a value (`f = m.helper`, `apply(os.getcwd)`), become a bare name
+//     (module_reference_name, outline.h) bound by a synthesized implicit `from <module> import <name>`,
+//     so they take the same path as the from-imported spelling.
 void resolve_module_qualified_references(
     natpy::frontend::ModuleOutline& outline,
     const std::function<std::optional<ModuleSymbolRef>(const std::string&, const std::string&)>& resolve_symbol);

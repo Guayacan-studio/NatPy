@@ -10,7 +10,7 @@ import collections
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import Enum, IntEnum
 from typing import Literal
 
 from test_registry import ITestRegistry
@@ -114,6 +114,67 @@ def test_names_of_an_inner_comprehension() -> None:
         assert g() == [0, 1, 2, 3]
 
 
+def statements(d: dict[str, int], xs: list[int]) -> int:
+    (1, 2)
+    [1, "a"]
+    {1: 2}
+    {3}
+    ...
+    d["a"]: int = 3
+    xs[+1]: int = 4
+    return d["a"] + xs[+1]
+
+
+def bools(a: bool, b: bool, o: object) -> list[bool]:
+    return [a & b, a | b, a ^ b, True is o, o is not False, False is not o]
+
+
+class Compass(IntEnum):
+    N = 1
+    S = 2
+
+
+def loops(names: list[str], start: int) -> str:
+    out = ""
+    for i, name in enumerate(names, start):
+        out += f"{i}{name}"
+    for i, name in enumerate(names, start + 1):
+        out += f"{i}{name}"
+    d = Direction.SOUTH
+    for d in Direction:
+        out += d.name[0]
+    for c in Compass:
+        out += str(c)
+    return out + d.name
+
+
+def test_statements_and_loops() -> None:
+    assert statements({}, [1, 2]) == 7
+    assert bools(True, False, True) == [False, True, True, True, True, True]
+    assert loops(["a", "b"], 2) == "2a3b3a4bNS12SOUTH"
+    pair = (1, 2)
+    assert type(pair).__name__ == "tuple"
+
+
+def callable_values(f: Callable[[int], int] | None) -> int:
+    boxed: object = lambda: 1
+    g = f or (lambda q: q + 1)
+    late: int
+    late = 3
+    b = 3 if boxed is not None and not False else 4
+    xs: list[int] = [1, 2, 3, 4]
+    xs[+1] = 7
+    xs[1:3] = [9]
+    xs[-1] += 2
+    del xs[0]
+    return g(1) + late + b + sum(xs)
+
+
+def test_callable_values_and_late_locals() -> None:
+    assert callable_values(None) == 23
+    assert callable_values(lambda q: q * 10) == 31
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_enum_classmethods, test_enum_classmethods.__name__)
     registry.add_test_method(test_literal_annotations, test_literal_annotations.__name__)
@@ -121,3 +182,5 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_qualified_factories, test_qualified_factories.__name__)
     registry.add_test_method(test_update_with_a_display, test_update_with_a_display.__name__)
     registry.add_test_method(test_names_of_an_inner_comprehension, test_names_of_an_inner_comprehension.__name__)
+    registry.add_test_method(test_statements_and_loops, test_statements_and_loops.__name__)
+    registry.add_test_method(test_callable_values_and_late_locals, test_callable_values_and_late_locals.__name__)

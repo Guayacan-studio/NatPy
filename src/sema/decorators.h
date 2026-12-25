@@ -73,10 +73,6 @@ std::optional<DecoratorSchema> validate_decorator_definition(
 // mandatory `@wraps(<name>)` marker, which always names it.
 std::string innermost_wrapper_callable_name(const DecoratorSchema& schema);
 
-// True iff `decorator` (a decorator AST node) is the bare-name/call shape
-// naming `name` -- same scope as outline.cpp's decorator_name_is.
-bool decorator_is_bare_name(const natpy::frontend::AstNode& decorator, const std::string& name);
-
 // True iff `value` is a compile-time constant (function-decorators.md §7):
 // a bool/int/float/str literal, `None`, or a unary-`-` numeric constant.
 bool decorator_arg_is_constant(const natpy::frontend::AstNode* value);

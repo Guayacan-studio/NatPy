@@ -210,14 +210,17 @@ private:
         }
     }
 
-    // `default_factory=threading.Lock` written as `lambda: threading.Lock()`: a default is an expression of its own module.
-    static void call_qualified_factory(AstNode& field_call) {
+    // `default_factory=list` written as `lambda: list()`: a default is an expression of its own module.
+    static void call_named_factory(AstNode& field_call) {
         AstValue* keywords = field_call.get_mutable("keywords");
         if (keywords == nullptr || !keywords->is_list()) return;
         for (AstValue& kw : keywords->as_list_mutable()) {
             if (!kw.is_node() || kw.as_node().string_field("arg") != "default_factory") continue;
             AstValue* factory = kw.as_node_mutable().get_mutable("value");
-            if (factory == nullptr || !factory->is_node() || factory->as_node().kind() != "Attribute") continue;
+            if (factory == nullptr || !factory->is_node() ||
+                (factory->as_node().kind() != "Name" && factory->as_node().kind() != "Attribute")) {
+                continue;
+            }
             const SourceSpan span = factory->as_node().span();
             AstNode call("Call", span);
             call.set_field("func", std::move(*factory));
@@ -298,7 +301,7 @@ private:
                 if (value == nullptr || !value->is_node() || value->as_node().kind() != "Call") continue;
                 if (qualified_name(callee_of(value->as_node())) == std::optional<std::string>(kDataclassFieldMarker)) {
                     set_callee(*value, kDataclassFieldMarker);
-                    call_qualified_factory(value->as_node_mutable());
+                    call_named_factory(value->as_node_mutable());
                 }
             }
         }

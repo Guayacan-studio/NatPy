@@ -28,14 +28,7 @@ bool binds(const AstNode& n, const std::string& name) {
         const AstNode* ctx = n.child("ctx");
         return ctx != nullptr && ctx->kind() != "Load";
     }
-    for (const auto& [_, value] : n.fields()) {
-        if (value.is_node() && binds(value.as_node(), name)) return true;
-        if (!value.is_list()) continue;
-        for (const AstValue& v : value.as_list()) {
-            if (v.is_node() && binds(v.as_node(), name)) return true;
-        }
-    }
-    return false;
+    return any_child(n, [&](const AstNode& c) { return binds(c, name); });
 }
 
 void rename(AstNode& n, const std::string& from, const std::string& to) {

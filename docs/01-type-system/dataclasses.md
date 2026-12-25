@@ -174,7 +174,8 @@ synthesized constructor and dunders. The call is `dataclasses.field` by its impo
 ordinary default.
 
 - `default=` -- the same as a plain `= value`.
-- `default_factory=` -- a class, a function or a no-parameter lambda, called
+- `default_factory=` -- a no-parameter lambda, or the name of anything callable
+  without arguments (`default_factory=list` is `lambda: list()`), called
   on every construction that omits the field, so each instance gets a fresh
   value (the only way to give a field a mutable default).
 - `compare=` -- whether the field takes part in `__eq__`/ordering
@@ -200,7 +201,7 @@ A `default_factory` helper calls the factory each time; a lambda factory's
 body is type-checked against the field's own annotated type like a `return` value
 (`lambda: [Left()] if FLAG else []` for a `list[Base]` field builds a `list[Base]`; nested
 literals and ternaries retarget as at every other use site,
-generic-variance.md), and a class or function factory is called as written. Any other non-literal
+generic-variance.md). Any other non-literal
 default is evaluated once, on first use, and shared by every instance, as
 CPython evaluates it once when the class is created; a literal (number,
 string, `None`, enum member) is simply returned. As in CPython, a mutable

@@ -13,6 +13,7 @@
 #pragma once
 
 #include <map>
+#include <ostream>
 #include <string>
 
 #include "../frontend/outline.h"
@@ -93,11 +94,6 @@ bool member_defined_in_header(const natpy::sema::ClassInterface& ci, const natpy
 // True iff `ci` declares a method named `name` directly (no base recursion).
 bool has_own_method(const natpy::sema::ClassInterface& ci, const std::string& name);
 
-// value-vs-reference.md §2a: returns `ci`'s own `__init__` when `ci` is a
-// `@value_type` class that declares one -- the struct's constructor, in place
-// of the mechanical field one. Else nullptr.
-const natpy::sema::ResolvedFunction* value_type_custom_init(const natpy::sema::ClassInterface& ci);
-
 // Whether a reference `ci` is built empty and its `__init__` run on it (`natpy_make_init`), rather than by the field
 // constructor of a dataclass (`natpy_make_ref`).
 bool constructs_through_init(const natpy::sema::ClassInterface& ci, const AnnotationContext& ctx);
@@ -111,11 +107,6 @@ std::string erased_enum_helper(const natpy::sema::ClassInterface& eci, const cha
 // handful of lines) since that one is private to sema/checker.cpp.
 const natpy::sema::ResolvedFunction* find_method_recursive(const natpy::sema::ClassInterface& ci,
                                                              const std::string& name, const AnnotationContext& ctx);
-
-// True iff some base of `ci` (recursively) declares a method named `name` --
-// used to decide whether an override's C++ declaration needs `override`.
-bool base_declares_method(const natpy::sema::ClassInterface& ci, const std::string& name,
-                           const AnnotationContext& ctx);
 
 // True iff `m` is a generator-shaped method (`is_generator`, compiled to a
 // literal `GeneratorImpl<T>` return type per control-flow.md §3) that shares
@@ -198,19 +189,9 @@ std::string covariant_call_name(const natpy::sema::ClassInterface& recv, const s
 // inner type names use the .cpp emitter's local aliases (`Ref<str>` over
 // `Ref<NatPy::builtins::str>`); the header emitter leaves it null so its
 // declarations stay fully-qualified.
-// `owner_module`, when non-null, is the module `p`'s own default-value AST
-// actually lives in -- ordinarily the same as `current_module` (a param
-// default is normally rendered in the module that declares it), but not for
-// a synthesized delegating constructor's declaration (a class with no own
-// `__init__`, emit_header.cpp's find_inherited_init), which borrows an
-// ancestor class's `ResolvedParam` list verbatim while being emitted into
-// the SUBCLASS's own module -- a `Name` default referencing a `Final`
-// constant only resolves in the ancestor's own module scope. Threaded down
-// into render_final_name_default (type_mapping.cpp); every other default
-// shape ignores it. Omitted (or equal to `current_module`) is a no-op.
+// `at_call`: written at a call that leaves `p` out, whose type is the one the receiver gives it.
 std::string render_default_value_expr(const natpy::sema::ResolvedParam& p, const std::string& current_module,
-                                      const AnnotationContext* ctx = nullptr,
-                                      const std::string* owner_module = nullptr);
+                                      const AnnotationContext* ctx, bool at_call = false);
 
 // The once-evaluated default cells (ResolvedParam::default_cell, functions-and-calls.md §6) that `fn` -- with its
 // overloads -- declares in this module: one parameter per cell, the first variant that names it.

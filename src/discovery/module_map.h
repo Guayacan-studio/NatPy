@@ -14,17 +14,7 @@ struct ModuleEntry {
                                 // diagnostics/#line -- stable across checkouts,
                                 // unlike file_path); falls back to file_path
                                 // when no source root matched
-    uint64_t src_hash = 0;     // content hash of the file's bytes (see hash_file_contents)
 };
-
-// Deterministic 64-bit FNV-1a hash over raw bytes. Not cryptographic; chosen
-// only for stability across runs/platforms until a real content-addressed
-// cache (Phase 8) picks a final algorithm -- see pipeline.md §3's SrcHash.
-uint64_t fnv1a_hash(const std::string& bytes);
-
-// Reads the file at `path` and returns fnv1a_hash of its raw bytes. Throws
-// std::runtime_error if the file cannot be read.
-uint64_t hash_file_contents(const std::string& path);
 
 // Given a dotted module name and a source root directory, returns the
 // filesystem path the module maps to: "a.b.c" under root "src" -> "src/a/b/c.py".

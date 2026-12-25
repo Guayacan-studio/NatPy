@@ -1,5 +1,6 @@
 #include "conditional_imports.h"
 
+#include <cstddef>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -83,7 +84,6 @@ public:
                     spliced.push_back(std::move(v));
                 }
                 body = std::move(spliced);
-                outline.fp_out = natpy::frontend::compute_outline_fingerprint(outline);
             }
         }
         state_[module] = 2;
@@ -131,9 +131,8 @@ private:
         if (kind == "BoolOp") {
             bool is_and = node.child("op") != nullptr && node.child("op")->kind() == "And";
             std::optional<LiteralConst> last;
-            for (const AstValue& v : node.list("values")) {
-                if (!v.is_node()) continue;
-                last = eval(v.as_node(), bindings);
+            for (const AstNode& v : node.nodes("values")) {
+                last = eval(v, bindings);
                 if (!last.has_value()) return std::nullopt;
                 if (truthy(*last) != is_and) return last;
             }

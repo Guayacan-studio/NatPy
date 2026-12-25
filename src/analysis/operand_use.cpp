@@ -34,7 +34,7 @@ struct OperandUse {
     // The signature `call` binds its arguments to, when the checker recorded it.
     const ResolvedFunction* callee(const TypedNode& call) const {
         const TypedAnnotations& a = call.annotations;
-        const std::string key = a.callee_qualified_name.value_or(a.callee.has_value() ? a.callee->key : "");
+        const std::string key = a.callee.has_value() ? a.callee->key : "";
         const size_t sep = key.find("::");
         if (sep == std::string::npos) return nullptr;
         auto [name, arm] = natpy::sema::split_overload_body_key(key.substr(sep + 2));
@@ -67,7 +67,6 @@ struct OperandUse {
     }
 
     void call_operands(TypedNode& call) const {
-        if (call.ast == nullptr) return;
         const TypedAnnotations& a = call.annotations;
         // The pieces of a format read an argument as often as the template names it.
         if (a.str_format.has_value() || a.percent_format) return;
@@ -77,7 +76,7 @@ struct OperandUse {
         const bool passes = (is_name(func, "print") || is_name(func, "next")) && !a.callee_name_rebound;
         const ResolvedFunction* fn = binds ? callee(call) : nullptr;
         for (TypedNode& c : call.children) {
-            if (c.ast == nullptr || c.ast == func) continue;
+            if (c.ast == func) continue;
             if (c.ast == receiver_ast) {
                 if (!is_super_call(receiver_ast)) set(c, Use::Object);
                 continue;
@@ -109,7 +108,7 @@ struct OperandUse {
     }
 
     void compare_operands(TypedNode& compare) const {
-        if (compare.ast == nullptr || compare.children.size() != 2) return;
+        if (compare.children.size() != 2) return;
         const std::vector<AstValue>& ops = compare.ast->list("ops");
         if (ops.empty() || !ops[0].is_node()) return;
         const std::string& op = ops[0].as_node().kind();
@@ -135,19 +134,12 @@ struct OperandUse {
             const AstNode* args = n.child("args");
             for (const char* list : {"posonlyargs", "args", "kwonlyargs"}) {
                 if (args == nullptr) break;
-                for (const AstValue& a : args->list(list)) {
-                    if (a.is_node() && a.as_node().string_field("arg").value_or("") == receiver) return false;
+                for (const AstNode& a : args->nodes(list)) {
+                    if (a.string_field("arg").value_or("") == receiver) return false;
                 }
             }
         }
-        for (const auto& [name, value] : n.fields()) {
-            if (value.is_node() && mentions_receiver(value.as_node())) return true;
-            if (!value.is_list()) continue;
-            for (const AstValue& item : value.as_list()) {
-                if (item.is_node() && mentions_receiver(item.as_node())) return true;
-            }
-        }
-        return false;
+        return any_child(n, [&](const AstNode& c) { return mentions_receiver(c); });
     }
 
     void visit(TypedNode& n) {

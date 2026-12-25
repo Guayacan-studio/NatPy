@@ -66,6 +66,10 @@ struct ImportedSymbol {
 // `from a.b.c import S [as T], ...` produces one ImportDecl for the target
 // module `a.b.c` carrying one ImportedSymbol per imported name. These
 // doubles as S3's import-graph edges (pipeline.md S2's own framing).
+// The local name that stands for `X` of `mod.X` in the rewritten AST (graph/module_refs.h). No source name has a dot.
+inline std::string module_reference_name(const std::string& module, const std::string& name) { return module + "." + name; }
+inline bool is_module_reference_name(const std::string& local) { return local.find('.') != std::string::npos; }
+
 struct ImportDecl {
     ImportKind kind = ImportKind::Import;
     std::string module;                        // dotted target module name ("a.b.c")
@@ -152,52 +156,6 @@ struct DecoratorApplication {
     natpy::diagnostics::SourceSpan span;
 };
 
-// S2's purely syntactic (pre-type-check) read of an `__init__`'s own leading
-// `super().__init__(...)` call, if it has one as its first real statement
-// (past a leading docstring). This is the ONE place codegen (emit_source.cpp
-// `collect_transitive_vbase_inits`) can get GROUND TRUTH about what a
-// cross-module ancestor's constructor forwards to *its own* base, instead of
-// guessing from signature shape alone (comparing param name lists) -- the
-// guess is unsound whenever a base parameter this class doesn't itself
-// declare is simply never mentioned by the call (left at its own default,
-// always safe) vs. actually computed and silently dropped (classes-
-// inheritance.md). Absent (`nullopt` on FunctionSig::super_init_call) when
-// `__init__`'s first statement isn't a `super().__init__(...)` call at all;
-// codegen falls back to its existing conservative signature-shape heuristic
-// in that case.
-struct SuperInitCallShape {
-    // True iff the call has zero positional and zero keyword arguments
-    // (`super().__init__()`) -- every one of the base's own constructor
-    // parameters is then safely left at its own default.
-    bool is_bare = false;
-    // One entry per argument in the call's own source order (positional
-    // first, matching AST convention -- see extract_super_init_call_shape).
-    struct Arg {
-        // Empty for a positional argument; the keyword name otherwise.
-        std::string keyword;
-        // The referenced `Name`'s id when this argument is literally a bare
-        // `Name` -- almost always one of this `__init__`'s own parameters
-        // (checker.cpp/emit_source.cpp resolve/validate that elsewhere; S2
-        // does not have param scoping information to confirm it here, only
-        // syntax). Empty when the argument is any other expression (a
-        // literal, a computed call, `x + 1`, ...) -- not statically
-        // forwardable across the module boundary, since S2 cannot see or
-        // reproduce that expression's value from a different module.
-        std::string name_ref;
-    };
-    std::vector<Arg> args;
-    // Target names of any `(name := value)` walrus assignment nested
-    // anywhere inside this call's own argument expressions (e.g. inside a
-    // list-literal argument's element), in encounter (source, left-to-right)
-    // order -- purely syntactic, no type information needed. Empty for the
-    // overwhelmingly common case (no walrus in the call at all). Drives the
-    // delegating-constructor lowering in emit_header.cpp/emit_source.cpp for
-    // compiler-gap #2 (a walrus assigned inside a super().__init__()
-    // argument, read again afterward in the constructor body) -- see
-    // emit_source.cpp's emit_constructor for the mechanism.
-    std::vector<std::string> walrus_target_names;
-};
-
 // What a function's `@__noexcept__` decorator says, if anything: `Default` leaves the decision to
 // noexcept inference (noexcept-inference.md), `On` is a trusted assertion, `Off` forbids `noexcept`.
 enum class NoexceptSpec : uint8_t { Default, On, Off };
@@ -228,9 +186,6 @@ struct FunctionSig {
     // @__noexcept__ / @__noexcept__(True) -> On, @__noexcept__(False) -> Off (noexcept-inference.md).
     NoexceptSpec noexcept_spec = NoexceptSpec::Default;
     bool noexcept_malformed = false;  // an argument other than one literal bool
-    // @__opaque_body__ -- leave this generic body unchecked against its own
-    // type parameters, deferring to the C++ instantiation (cpp-glue.md).
-    bool is_opaque_body = false;
     // `@functools.lru_cache(maxsize=N)` / `@lru_cache` / `@cache` (docs/05-stdlib/modules.md's `functools` row):
     // the function's results are memoized per argument tuple. `lru_cache_maxsize` is the entry count kept (least
     // recently used evicted first), -1 for an unbounded cache. `lru_cache_malformed` is set when an argument is
@@ -249,11 +204,6 @@ struct FunctionSig {
     // (interface.cpp's resolve_function) and S6's `co_yield`/`co_return`
     // statement lowering (emit_source.cpp).
     bool is_generator = false;
-    // Only meaningful when `name == "__init__"`: see SuperInitCallShape above.
-    // Another exception to "never enter a function body" for the same reason
-    // as `is_generator` -- a single syntactic read here, reused by every
-    // later stage instead of re-walked.
-    std::optional<SuperInitCallShape> super_init_call;
     // PEP 695 bracketed type parameters (`def first[T](...)`), each carrying
     // its own optional bound/default (generics.md's "Resolved" section).
     // Empty for an ordinary (non-generic) function. A *method* may also carry
@@ -542,11 +492,6 @@ struct ModuleOutline {
     // keyed by the *local* bound name (post-`as`-alias) -> canonical
     // primitive name actually imported.
     std::map<std::string, std::string> natpy_symbol_imports;
-    // `import natpy` / `import natpy as X` -- the local bound module name,
-    // if this file imported the module itself (enables
-    // `natpy.__emit_cpp__(...)` module-qualified usage); nullopt if never
-    // imported.
-    std::optional<std::string> natpy_module_import;
     std::vector<ClassDecl> classes;
     std::vector<FunctionSig> functions;
     std::vector<ModuleVar> variables;
@@ -560,12 +505,6 @@ struct ModuleOutline {
     // in source order. A name in here is what a FunctionSig's
     // `decorator_apps` may legally reference.
     std::vector<DecoratorTemplate> decorators;
-
-    // FP_out(m): a deterministic hash over a canonical (formatting/comment/
-    // body-content independent) rendering of the above -- see
-    // canonical_outline_string() in outline.cpp. Not persisted/cached yet
-    // (no cache store exists); recomputed on every run.
-    uint64_t fp_out = 0;
 };
 
 // Extracts the ModuleOutline for `dotted_name` from `module_ast` (the root
@@ -595,9 +534,5 @@ void extract_import_statement(const AstNode& stmt, ModuleOutline& outline,
 // (a docstring; `...` reaches here as the string "Ellipsis") and `pass` -- that overload's own body
 // (FunctionSig::has_own_body, functions-and-calls.md §11a).
 bool overload_stub_has_own_body(const AstNode& func_def);
-
-// FP_out over the outline's current state; S2.6 recomputes it once a module's conditional imports
-// are selected, so the fingerprint reflects the imports actually taken.
-uint64_t compute_outline_fingerprint(const ModuleOutline& outline);
 
 }  // namespace natpy::frontend

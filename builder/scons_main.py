@@ -49,6 +49,7 @@ NATPY_SOURCES = [
     "src/frontend/json.cpp",
     "src/frontend/canonical_markers.cpp",
     "src/frontend/outline.cpp",
+    "src/frontend/glue_call.cpp",
     "src/frontend/desugar_enum_cls.cpp",
     "src/frontend/desugar_literal.cpp",
     "src/frontend/desugar_with.cpp",

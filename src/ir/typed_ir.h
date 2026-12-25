@@ -78,13 +78,11 @@ enum class TypedNodeKind {
     FunctionDef,  // children = [Block body]; the function's own ResolvedFunction
                   // lives in the owning module's ResolvedInterface, looked up by
                   // name -- not duplicated here
-    ClassDef,     // children = [FunctionDef ...] (methods only; fields are
-                  // already fully described by ClassInterface)
     Assign,       // children = [target expr, value expr]
     AnnAssign,    // children = [target expr, value expr?] (value omitted if
                   // the source had no initializer, e.g. `x: int` alone)
     AugAssign,    // children = [target expr, value expr]; see
-                  // TypedAnnotations::augmented_op for the expansion
+                  // TypedAnnotations::augmented_has_inplace_dunder
     Return,       // children = [value expr]? (empty children = bare `return`)
     Yield,        // children = [value expr] (control-flow.md §3: `yield
                   // <expr>` used as a bare statement -- `Expr(value=Yield(
@@ -118,7 +116,8 @@ enum class TypedNodeKind {
              //     expressions are walked) but emits nothing.
     EmitCpp,      // `__emit_cpp__("raw text")` (docs/04-compiler-internals/
                   // cpp-glue.md): a compiler-primitive statement recognized
-                  // by sema/checker.cpp. children unused; `ast` points at the
+                  // by sema/checker.cpp. children: the arguments the text
+                  // reads (frontend/glue_call.h); `ast` points at the
                   // original `Expr(Call(...))` node -- codegen pulls the
                   // literal string constant back out of `ast`'s Call's first
                   // arg and emits it verbatim, bypassing normal expression
@@ -130,7 +129,7 @@ enum class TypedNodeKind {
                   // per-expression form -- recognized by sema/checker.cpp's
                   // type_of_call (the Subscript-callee branch), which
                   // resolves `T` (trusted verbatim, same spirit as
-                  // `typing.cast`) as this node's `type`. children unused;
+                  // `typing.cast`) as this node's `type`. children as for EmitCpp;
                   // `ast` points at the whole `Call(func=Subscript(Name(
                   // '__emit_cpp__'), T), args=[Constant(str)])` node --
                   // codegen pulls the literal string constant back out of
@@ -139,7 +138,7 @@ enum class TypedNodeKind {
                   // bare, unsubscripted `__emit_cpp__("text")` statement
                   // form is unrelated -- see the `EmitCpp` statement kind
                   // above.
-    Name, Constant, BinOp, BoolOp, UnaryOp, Compare, Call, Keyword, Attribute,
+    Name, Constant, BinOp, BoolOp, UnaryOp, Compare, Call, Attribute,
     // `func(*args, **kwargs)` -- the wrapper body's forwarding call
     // (function-decorators.md §6): the *only* legal call through the
     // decorator template's `Callable[P, R]` parameter. children unused;
@@ -315,7 +314,7 @@ struct UnpackPlan {
 // implementation (static dispatch, a non-overridable method, or a final/value receiver) rather than whichever
 // override the receiver's dynamic class has.
 struct CalleeRef {
-    enum class Kind { Function, SynthesizedDataclassCtor, TrivialCtor, LocalClosure };
+    enum class Kind { Function, SynthesizedDataclassCtor, TrivialCtor };
     Kind kind = Kind::Function;
     std::string key;
     bool exact = false;
@@ -376,6 +375,12 @@ struct TypedAnnotations {
     // The nested `def` a FunctionDef node declares, or a `local_def_args` call binds to: unique in its module, it
     // names the def's default holders (`__natpy_def<id>_<param>`).
     std::optional<size_t> nested_def_id;
+    // An AnnAssign: the type its annotation names, or the one a bare `Final` takes from its value.
+    std::optional<natpy::sema::ResolvedType> declared_type;
+    // A nested `def` (FunctionDef node): its parameters in declaration order, keyword-only ones last, a type per
+    // annotated one, and its result (nullopt for `-> None` or no annotation).
+    std::vector<std::pair<std::string, std::optional<natpy::sema::ResolvedType>>> nested_def_params;
+    std::optional<natpy::sema::ResolvedType> nested_def_return;
     // A nested `def` (FunctionDef node): the parameters, in declaration order, whose defaults are this node's
     // children after the body -- evaluated where the `def` runs, as in CPython.
     std::vector<std::string> nested_def_defaults;
@@ -466,12 +471,8 @@ struct TypedAnnotations {
     // (primitives.md §2.1): codegen renders it in that type (`2.0f`) rather than as `int64_t`/`double`.
     std::optional<natpy::sema::ResolvedType> literal_native_type;
 
-    // Augmented-assignment expansion (operators-dunders.md §4): the
-    // equivalent binary operator spelling (e.g. "+") that `x OP= y`
-    // expands to (`x = x OP y`), and whether an in-place dunder
-    // (`__iadd__`, ...) was found on the target's type and should be
-    // honored instead of the assignment fallback.
-    std::optional<std::string> augmented_op;
+    // Augmented assignment (operators-dunders.md §4): whether an in-place dunder (`__iadd__`, ...) was found on the
+    // target's type and is called instead of expanding `x OP= y` to `x = x OP y`.
     bool augmented_has_inplace_dunder = false;
 
     // `range(...)`'s CPython-shaped 1/2/3-arg constructor overload set
@@ -791,6 +792,10 @@ struct TypedAnnotations {
     // spelled from a class name, which would be nonsense here since the
     // "name" isn't a type at all.
     bool isinstance_dynamic_target = false;
+    // The classes any other `isinstance(x, ...)` names, one per element of a tuple: `int`, `float`, `bool`, `tuple`,
+    // `type` and the runtime's exceptions with no module; a builtin container named bare has no arguments, and takes the
+    // operand's.
+    std::vector<natpy::sema::TypeId> isinstance_targets;
 
     // Set on an `Attribute` read node recognized as a decorator wrapper's
     // metadata read `func.__name__`/`.__qualname__`/`.__module__`/
@@ -992,14 +997,9 @@ struct TypedAnnotations {
     // target of one plus a literal) -- the loop is emitted with NATPY_UNROLL_FULL (refcount-elision.md Phase 3d).
     bool unroll_full = false;
 
-    // Refcount elision (S5.5, Phase 4). On a `Call` node resolved to a
-    // free function / `@staticmethod`, the callee's cross-module key
-    // "<defining module>::<name>" -- the call-graph edge the borrowed-
-    // parameter escape analysis follows, so it never re-implements the
-    // checker's own name resolution. Absent for method calls, calls through
-    // a value, and unresolved callees (each an opaque sink that keeps every
-    // argument owned).
-    std::optional<std::string> callee_qualified_name;
+    // Refcount elision (S5.5, Phase 4): the call reaches exactly `callee`, a free function, a `@staticmethod` or a
+    // statically dispatched method, whose parameters may borrow their arguments. Any other call keeps them owned.
+    bool callee_may_borrow = false;
     // The checker's record of what this node reaches, for S5.7 (CalleeRef above); absent when unknown, which
     // S5.7 treats as "may throw".
     std::optional<CalleeRef> callee;
@@ -1093,9 +1093,9 @@ struct TypedNode {
     std::optional<natpy::sema::ResolvedType> type;
     TypedAnnotations annotations;
     // Back-pointer into the (unmutated) source AST this node was derived
-    // from -- see header comment. Never null for a node actually produced
-    // by the checker (synthetic nodes, if any are ever introduced, are the
-    // one exception and must document it locally).
+    // from -- see header comment. Null only for a Block and for the two
+    // Unpack slots of a dict display's `**src`, which have no syntax of their
+    // own (checked under NATPY_VERIFY_IR, conversion-ir.md §4).
     const natpy::frontend::AstNode* ast = nullptr;
     std::vector<TypedNode> children;
 };
@@ -1105,7 +1105,6 @@ struct TypedNode {
 inline std::vector<const natpy::frontend::AstNode*> positional_args(const TypedNode& call) {
     if (call.annotations.expanded_args != nullptr) return call.annotations.expanded_args->args;
     std::vector<const natpy::frontend::AstNode*> out;
-    if (call.ast == nullptr) return out;
     for (const natpy::frontend::AstValue& a : call.ast->list("args")) {
         if (a.is_node()) out.push_back(&a.as_node());
     }
@@ -1123,9 +1122,8 @@ struct TypedFunctionBody {
     // reserved keyword, so this is whatever the method actually wrote).
     // Empty for a free function or a static method, which have no receiver.
     std::string receiver_name;
-    // Names declared `global` directly in this function's own body (checker
-    // .cpp's collect_global_names, stopping descent at a nested FunctionDef/
-    // Lambda -- a nested def's own `global` is that def's own concern). Used
+    // Names declared `global` directly in this function's own body (a
+    // nested def's own `global` is that def's concern). Used
     // by emit_source.cpp's emit_free_function/emit_method to mark_declared
     // these up front, exactly like a parameter, so a later plain `name =
     // value` assignment to one of them (declare_or_assign_name) emits a

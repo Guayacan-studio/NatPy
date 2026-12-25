@@ -117,7 +117,9 @@ The writer checks two more things: §4's one spelling, and that a closure which 
 
 `addr = data.buffer_info()[0]` followed by `__emit_cpp__('...addr...')` never names `data` again, and nothing in the IR
 links the two. It is safe because a local lives to the end of its C++ block and `buffer_info()` is no ownership sink:
-its receiver is an `Object` use, so the read of `data` is not a move.
+its receiver is an `Object` use, so the read of `data` is not a move. Glue that is given the buffer itself as an argument
+(`data=data`, [cpp-glue.md](cpp-glue.md)) has no such gap: the argument is a child of the glue's node, and its owner is
+held until the C++ has run.
 
 **Constraint.** If a pass ever destroys a local right after its last read, instead of letting it live to the end
 of its block, the owner of an address must stay alive as long as the address: a local on which `buffer_info()`,
@@ -129,7 +131,7 @@ itself keeps raw pointers into: the source of a cursor, a hoisted storage, a bor
 These are spelling, not ownership: they never decide who owns a value or whether there is a local.
 
 - Parentheses, literal suffixes and redundant casts (`strip_one_paren_if_full`, `plain_int_literal`, `spells_type`,
-  `drop_redundant_parens`, `without_optional`, `maybe_upcast_arg`'s test for a value already upcast).
+  `drop_redundant_parens`, `maybe_upcast_arg`'s test for a value already upcast).
 - `this`: a bare receiver is rendered as the raw pointer, and a consumer that needs a handle or a value asks whether it
   got one. In a closure that owns its receiver, `retarget_this` writes the captured handle in its place;
   `closure_reads_self` decided the capture.

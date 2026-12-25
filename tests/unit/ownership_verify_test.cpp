@@ -34,8 +34,10 @@ const ResolvedType kPart = type(TypeId{"m", "Part", {}});
 const ResolvedType kInt = type(TypeId{"", "int", {}}, TypeCategory::Value);
 
 TypedNode node(TypedNodeKind kind, std::vector<TypedNode> children = {}) {
+    static const natpy::frontend::AstNode syntax("Name", {});
     TypedNode n;
     n.kind = kind;
+    n.ast = &syntax;
     n.type = kPart;
     n.children = std::move(children);
     return n;
