@@ -11742,7 +11742,7 @@ private:
             // `int64_t` and *does* need wrapping, so nullability must be
             // part of the test).
             if (params != nullptr && i < params->size() && arg_node.type.has_value() &&
-                (*params)[i].type.nullable && (*params)[i].type.is_type_param &&
+                (*params)[i].type.nullable && (*params)[i].type.is_type_param && !arg_node.type->is_none_marker &&
                 !(arg_node.type->nullable && is_optional_storage(*arg_node.type))) {
                 // `arg_node.type` is the argument's own PRE-boxing static type (e.g. `int`), but
                 // when checker.cpp marked the argument ConversionKind::Box (the type param resolved to `object`
@@ -13824,7 +13824,7 @@ private:
                 bool has_keyword_args =
                     !node.ast->list("keywords").empty();
                 const ResolvedFunction* base_method =
-                    base_ci != nullptr ? find_method_recursive(*base_ci, attr, ctx_) : nullptr;
+                    bound_signature(base_ci != nullptr ? find_method_recursive(*base_ci, attr, ctx_) : nullptr, node);
                 // A dataclass base's synthesized `__init__` shadows any inherited one and has no declaration to
                 // find: bind against its field signature, as a construction of that base would.
                 ResolvedFunction synthesized_init;
