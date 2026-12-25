@@ -7,6 +7,7 @@ import functools
 import cython
 from collections import OrderedDict
 from collections.abc import Iterable, Iterator, Mapping
+from copy import deepcopy
 from dataclasses import asdict, dataclass
 from enum import Enum, IntEnum, StrEnum
 from math import sqrt

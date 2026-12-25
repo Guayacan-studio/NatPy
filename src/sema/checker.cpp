@@ -2459,6 +2459,13 @@ private:
         return fn != nullptr ? function_value_type(*fn) : std::nullopt;
     }
 
+    // A function's name where nothing states a slot for it is the `Callable` of its signature.
+    void type_as_callable_value(TypedNode& node) {
+        if (node.type.has_value() || referenced_function(node.ast) == nullptr) return;
+        node.type = displayed_value_type(node);
+        if (node.type.has_value()) node.annotations.conversions.set(ConversionKind::ExactCast, *node.type);
+    }
+
     static bool display_has_unpack(const TypedNode& node) {
         for (const TypedNode& c : node.children) {
             if (c.kind == TypedNodeKind::Unpack) return true;
@@ -16349,8 +16356,8 @@ private:
             std::string params;
             for (const auto& [name, type] : m->params) params += (params.empty() ? "" : ", ") + name;
             diagnostics_.emplace_back(Severity::Error, Stage::Check,
-                                      "'" + type_id_display(tid, /*with_nullable=*/true) + "." + method + "' takes (" + params +
-                                          "), in this order",
+                                      "'" + type_id_display(tid, /*with_nullable=*/true) + "." + method + "' takes " +
+                                          (params.empty() ? "no arguments" : "(" + params + "), in this order"),
                                       expr.span());
             return native_method_type(m->result, tid);
         }
@@ -16521,7 +16528,7 @@ private:
     // reference upcast, which C++ ranks equal for every base overload.
     std::optional<ResolvedType> overload_arg_conversion(const ResolvedType& want,
                                                         const std::optional<ResolvedType>& have) {
-        if (!have.has_value() || want.is_type_param || have->is_type_param) return std::nullopt;
+        if (!have.has_value() || want.is_type_param) return std::nullopt;
         // A bare `None` literal argument (unions.md: `mtd(None)` selects the
         // first union-expanded overload in declaration order) converts
         // equally well to every nullable arm's own C++ type -- an otherwise
@@ -17132,8 +17139,7 @@ private:
             // above could not see it (e.g. the call failed to bind).
             result_type.id.args = {node.children[0].type->id};
         } else if (tid.args.empty() && ci->type_params.size() == 1 && node.children.size() == 1 &&
-            node.children[0].type.has_value() && !node.children[0].type->id.args.empty() &&
-            !contains_out_of_scope_type_param(node.children[0].type->id.args[0])) {
+            node.children[0].type.has_value() && !node.children[0].type->id.args.empty()) {
             // A single-type-param call whose argument's type leaves the declared shape
             // unmatched falls back to that argument's own first type argument.
             result_type.id.args = {node.children[0].type->id.args[0]};
@@ -17438,7 +17444,7 @@ private:
         for (const AstNode& stmt : outline_.ast.nodes("body")) {
             if (stmt.kind() == "ImportFrom") {
                 std::string module = stmt.string_field("module").value_or("");
-                if (stmt.int_field("level").value_or(0) != 0 || !is_external_intrinsic_module(module)) continue;
+                if (!is_external_intrinsic_module(module)) continue;
                 for (const AstValue& a : stmt.list("names")) {
                     std::string name = a.as_node().string_field("name").value_or("");
                     if (module == "copy" && name != "deepcopy") report_copy_member(name, a.as_node().span());
@@ -17995,13 +18001,6 @@ private:
         } else if (target.kind() == "Attribute") {
             const AstNode& base = target.node("value");
             const std::string attr = target.string_field("attr").value_or("");
-            if (base.kind() == "Name" && !names_variable(get_id(base))) {
-                if (const ResolvedInterface* module = imported_module(get_id(base)).second) {
-                    if (auto fit = module->functions.find(attr); fit != module->functions.end()) {
-                        return plain_partial_target(fit->second) ? std::optional<ResolvedFunction>(fit->second) : std::nullopt;
-                    }
-                }
-            }
             DiagnosticSink dropped;
             std::swap(dropped, diagnostics_);
             TypedNode receiver = type_expr(base);
@@ -19958,7 +19957,7 @@ private:
                 const size_t mark = diagnostics_.size();
                 std::optional<ResolvedType> ctype = resolver_.resolve(&func, diagnostics_);
                 const ClassInterface* cci = find_class_interface(ctype.value_or(ResolvedType{}).id);
-                if (cci != nullptr && !cci->type_params.empty()) {
+                if (cci != nullptr) {
                     return type_of_constructor_call_for_tid(ctype->id, sub_base.string_field("attr").value_or(""),
                                                             expr, node, pos_ast, kw_args);
                 }
@@ -20734,7 +20733,7 @@ private:
         if (diagnostics_.size() == mark && key.type.has_value()) {
             check_assignment_compatibility(param, key.type->is_none_marker, key.span, key.type);
         }
-        if (diagnostics_.size() == mark && (key.type.has_value() || is_callable_type(param))) {
+        if (diagnostics_.size() == mark) {
             retarget_value_to_target(key, param);
             mark_upcast_into_nullable(key, param);
         } else if (!key.type.has_value() || !key.type->is_type_param) {
@@ -20872,7 +20871,7 @@ private:
         // shape a plain "subscript used as a value" needs.
         if (!base_type.has_value() && base->kind() == "Name") {
             const std::string base_name = get_id(*base);
-            const std::optional<TypeId> cid = names_variable(base_name) ? std::nullopt : class_type_id_by_name(base_name);
+            const std::optional<TypeId> cid = class_type_id_by_name(base_name);
             if (const ClassInterface* cci = cid.has_value() ? find_class_interface(*cid) : nullptr) {
                 std::vector<TypeId> concrete_args;
                 if (slice.kind() == "Tuple") {
@@ -21416,10 +21415,7 @@ private:
             if (i > 0 && typed[0].has_value()) expect_lambdas_like(*raw[i], typed[0]->type);
             typed[i] = truth_test ? type_truth_test(*raw[i]) : type_expr(*raw[i]);
             if (!truth_test && i + 1 < raw.size()) check_has_truth_value(*typed[i]);
-            if (!truth_test && !typed[i]->type.has_value() && referenced_function(raw[i]) != nullptr) {  // `fn or inc`
-                typed[i]->type = displayed_value_type(*typed[i]);
-                if (typed[i]->type.has_value()) typed[i]->annotations.conversions.set(ConversionKind::ExactCast, *typed[i]->type);
-            }
+            if (!truth_test) type_as_callable_value(*typed[i]);  // `fn or inc`
             if (ends_boolop(*typed[i], is_and)) {
                 // The remaining operands never run (a statically decided
                 // isinstance()): they are neither typed nor emitted.
@@ -21596,7 +21592,7 @@ private:
     // `Box` for a `class Box[T]`, without type arguments.
     bool names_generic_class(const AstNode& a) {
         const std::string id = a.kind() == "Name" ? get_id(a) : std::string();
-        if (id.empty() || lookup_local(id).has_value()) return false;
+        if (id.empty()) return false;
         const std::optional<TypeId> tid = class_type_id_by_name(id);
         const ClassInterface* ci = tid.has_value() && tid->module != "builtins" ? find_class_interface(*tid) : nullptr;
         return ci != nullptr && !ci->type_params.empty() && !ci->is_protocol;
@@ -22076,10 +22072,9 @@ private:
         if (order_keys_.count(&expr) != 0) compute_as_float(node.children.back());  // only compared
         // `lambda _: inc`: the result of a slot that names none is the function's own `Callable`.
         TypedNode& result = node.children.back();
-        if (!result.type.has_value() && referenced_function(result.ast) != nullptr && !is_unslotted_function(result) &&
+        if (!is_unslotted_function(result) &&
             (!target_return_type.has_value() || target_return_type->is_type_param)) {
-            result.type = displayed_value_type(result);
-            if (result.type.has_value()) result.annotations.conversions.set(ConversionKind::ExactCast, *result.type);
+            type_as_callable_value(result);
         }
         // `lambda x: Opt(str(x))` for a `Callable[[T], Opt[U]]`: the body says what the call's own `U` is.
         const std::optional<ResolvedType>& given = node.children.back().type;
