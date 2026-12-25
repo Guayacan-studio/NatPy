@@ -13441,12 +13441,13 @@ private:
         if (opkind == "Div") return make_primitive("float");
         // A shift has its promoted left operand's type.
         if (is_shift_opkind(opkind)) return promoted_native_int(lt);
-        const NativeIntShape a = *native_int_shape(lt);  // a `cython.bint` is computed with as a `bool`
-        const NativeIntShape b = *native_int_shape(rt);
+        const std::optional<NativeIntShape> a = native_int_shape(lt);
+        const std::optional<NativeIntShape> b = native_int_shape(rt);
+        if (!a.has_value() || !b.has_value()) return lt;  // one that may be None, which is reported
         // Integer promotion to `int`, then the wider type, an unsigned one winning a tie.
         auto promote = [](NativeIntShape s) { return s.bits < 32 ? NativeIntShape{32, true} : s; };
-        NativeIntShape pa = promote(a);
-        NativeIntShape pb = promote(b);
+        NativeIntShape pa = promote(*a);
+        NativeIntShape pb = promote(*b);
         NativeIntShape r;
         if (pa.is_signed == pb.is_signed) {
             r = pa.bits >= pb.bits ? pa : pb;
@@ -13455,8 +13456,8 @@ private:
             const NativeIntShape& sg = pa.is_signed ? pa : pb;
             r = u.bits >= sg.bits ? u : sg;
         }
-        if (a == r) return lt;
-        if (b == r) return rt;
+        if (*a == r) return lt;
+        if (*b == r) return rt;
         return promoted_native_int(lt);  // both were promoted
     }
 

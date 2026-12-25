@@ -5,7 +5,7 @@ import cython
 from collections import OrderedDict
 from collections.abc import Iterable, Iterator
 from cython.libc.stdint import int32_t, int64_t, uint32_t, uint64_t, uint8_t
-from cython.libcpp import vector
+from cython.libcpp import unordered_set, vector
 from dataclasses import dataclass
 from enum import Enum
 from typing import Callable, ClassVar, overload
@@ -331,6 +331,45 @@ def containers_compared(
     i = n > (1 if c else "a")
     j = x > y  # ERR '>' not supported between 'list[object]' and 'list[cython.libc.stdint.uint8_t]'
     k = o <= t
+
+
+def native_numbers_or_none(u: uint64_t, v: uint64_t | None, b: cython.bint) -> None:
+    a = u - v  # ERR a 'cython.libc.stdint.uint64_t' value cannot be None: convert it to a Python type first, e.g. with int(...)
+    c = v - u  # ERR a 'cython.libc.stdint.uint64_t' value cannot be None: convert it to a Python type first, e.g. with int(...)  # ERR cannot apply operator '-' to a possibly-None value of type 'cython.libc.stdint.uint64_t | None': narrow it first ('if x is not  # ERR a 'cython.libc.stdint.uint64_t' value cannot be None: convert it to a Python type first, e.g. with int(...)
+    d = b % v  # ERR a 'cython.libc.stdint.uint64_t' value cannot be None: convert it to a Python type first, e.g. with int(...)  # ERR a 'cython.libc.stdint.uint64_t' value cannot be None: convert it to a Python type first, e.g. with int(...)
+
+
+def containers_ordered[T](
+    a: list[T], b: list[int], c: list[list[C]], d: list[list[int]], e: tuple[tuple[int | None, int], int], f: tuple[T, int],
+    g: tuple[int, int], x: list[object], y: list[uint64_t]
+) -> None:
+    h = a > b
+    i = b > a
+    j = c > d  # ERR '>' not supported between 'list[list[C]]' and 'list[list[int]]'
+    k = e < e
+    l = f <= ()
+    m = g <= f
+    n = x <= y  # ERR '<=' not supported between 'list[object]' and 'list[cython.libc.stdint.uint64_t]'
+    o = y <= x  # ERR '<=' not supported between 'list[cython.libc.stdint.uint64_t]' and 'list[object]'
+    p = e < ((1, 2), 3)
+
+
+def displays_of_other_shapes(
+    a: list[type[C]], b: tuple[int, int, int], c: tuple[C, ...], d: unordered_set[int], e: tuple[uint8_t, uint64_t], f: list[uint64_t],
+    g: tuple[uint64_t, int] | None
+) -> None:
+    h = {(1, 2)} == a
+    i = {"a": (1, 2)} < b
+    j = c != {1: []}  # ERR incompatible type: 'int' is not assignable to 'C'
+    k = f != [1, 2.5]
+    l = {(1, 2)} != d  # ERR cannot compare 'set[tuple[int, int]]' and 'cython.libcpp.unordered_set[int]' with '!='
+    m = (1, None) == b  # ERR cannot compare incompatible types 'tuple[int, None]' and 'tuple[int, int, int]' with '==': neither is a subtype of the other
+    n = (1, None) == e  # ERR cannot compare incompatible types 'tuple[int, None]' and 'tuple[cython.libc.stdint.uint8_t, cython.libc.stdint.uint64_t]' with
+    o = b == g  # ERR cannot compare incompatible types 'tuple[int, int, int]' and 'tuple[cython.libc.stdint.uint64_t, int]' with '==': their elements
+
+
+def chained(a: C | None, b: object, c: uint8_t) -> None:
+    d = a in b == c  # ERR 'in' requires a builtin container or a class defining '__contains__'
 
 
 def members_of_a_parameter[T](x: T, t: type[T]) -> None:

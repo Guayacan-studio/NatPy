@@ -5,8 +5,8 @@ import math
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Iterator
 from cython.libc.stdint import uint8_t
-from enum import Enum
-from typing import Callable, ClassVar, Protocol, overload
+from enum import Enum, IntEnum
+from typing import Callable, ClassVar, Protocol, cast, overload
 
 
 class C:
@@ -278,6 +278,48 @@ def quieted[T](f: Callable, a: T) -> T:
 
 def noisy[T](f: Callable[[int], T | None], a: T) -> T:
     return a
+
+
+def either[T: Box[int]](a: T | None, b: T | None) -> None:
+    pass
+
+
+def level_of[T: IntEnum](a: Callable[[T], T | None]) -> T:
+    raise Err()
+
+
+def level_in[T: IntEnum](a: tuple[T, ...]) -> T:
+    return a[0]
+
+
+def level_at[T: IntEnum, U](a: tuple[T, U]) -> list[T]:
+    return [a[0]]
+
+
+def level_from[T: IntEnum](a: Callable[[], T], b: T) -> list[T]:
+    return [b]
+
+
+def text_or_number[T: (int, str)](a: T, b: list[T] = []) -> None:
+    pass
+
+
+def number_after[T: (int, float)](a: list[T], b: T) -> None:
+    pass
+
+
+def arguments_that_do_not_fit(f: Callable[[D], D], g: Callable[[], int | None], m: dict[str, C], k: Sink[D], c: bool) -> None:
+    either(C.s, f)  # ERR type parameter 'T' has conflicting inferred types 'Callable[[int], int]' and 'Callable[[D], D]'  # ERR cannot convert 'Callable[[D], D]' to 'Callable[[int], int] | None': its result: 'D' does not convert to 'int'  # ERR type parameter 'T' has conflicting inferred types 'Callable[[int], int]' and 'Callable[[D], D]'  # ERR type argument 'Callable[[int], int]' does not satisfy the bound 'Box' of type parameter 'T' of 'either'
+    either(C().m, (1, None))  # ERR type argument 'object' does not satisfy the bound 'Box' of type parameter 'T' of 'either'
+    either(None, None)  # ERR type argument '_NoneType' does not satisfy the bound 'Box' of type parameter 'T' of 'either'
+    a = level_of(g)
+    b = level_in(())  # ERR argument of type 'object' cannot bind 'level_in', declared 'IntEnum': only a class declared 'class X(IntEnum)' is accepted here
+    d = level_in(gen(1))  # ERR incompatible type: a generator of 'int' is not assignable to '_VarTuple[T]' (a generator is only an Iterable)
+    e = level_at(())  # ERR incompatible type: 'tuple' is not assignable to 'tuple[T, U]'
+    h = level_from((1, 2), m)  # ERR incompatible type: 'tuple[int, int]' is not assignable to 'Callable[[], object]'  # ERR argument of type 'dict' cannot bind parameter 'b' of 'level_from', declared 'IntEnum': only a class declared 'class X(IntEnum)'
+    text_or_number([lambda x: x])  # ERR type argument 'list' is not a member of the constraint set of type parameter 'T' of 'text_or_number' -- must be one of (int, str)
+    text_or_number(cast(object, 1))  # ERR type argument 'object' is not a member of the constraint set of type parameter 'T' of 'text_or_number' -- must be one of (int,
+    number_after(k, c or 2.5)  # ERR incompatible type: 'Sink[D]' is not assignable to 'list[float]'
 
 
 def results_of_none() -> None:
