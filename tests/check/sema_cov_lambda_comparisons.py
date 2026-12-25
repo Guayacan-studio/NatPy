@@ -12,6 +12,10 @@ def with_none_or_in_a_list(g: Callable[[int], int]) -> None:
     print((lambda q: q) is None, (lambda q: q) != None, (lambda q: q) in [g])
 
 
+def of_known_type(h: Callable[[], int]) -> None:
+    print((lambda: 1) == h)
+
+
 def with_a_function(g: Callable[[int], int]) -> None:
     print((lambda q: q) == g)  # ERR a lambda is a new function each time: it is nothing else
     print(fn != (lambda q: q))  # ERR a lambda is a new function each time: it is nothing else
