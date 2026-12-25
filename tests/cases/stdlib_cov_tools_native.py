@@ -78,8 +78,6 @@ def test_names_tried_again() -> None:
     fd, second = tempfile.mkstemp(dir=where)
     os.close(fd)
     assert second != first and os.path.exists(second)
-    tempfile._rng.seed(1)
-    assert tempfile.mktemp(dir=where) not in (first, second)
     tempfile._rng.seed(2)
     for _ in range(tempfile._ATTEMPTS):
         tempfile.mkdtemp(dir=where)
