@@ -369,6 +369,49 @@ def test_fromkeys_and_union() -> None:
     assert sqrt(4.0) == 2.0
 
 
+class Tally:
+    total: int
+
+    def __init__(self) -> None:
+        self.total = 0
+
+    def add(self, n: int, times: int = 1) -> None:
+        self.total += n * times
+
+
+def feed(f: Callable[[int], None]) -> None:
+    f(3)
+
+
+def first_of(f: Callable[[int], Iterator[int]]) -> int:
+    return [n for n in f(3)][0]
+
+
+def from_int(n: int) -> Iterator[int]:
+    yield n
+
+
+def from_any[T](x: T) -> Iterator[T]:
+    yield x
+
+
+def test_functions_without_a_plain_result_as_values() -> None:
+    tally = Tally()
+    feed(tally.add)
+    add: Callable[[int], None] = tally.add
+    add(4)
+    feed(print)
+    feed(nothing_returned)
+    assert tally.total == 7
+    makers: list[Callable[[int], Iterator[int]]] = [from_int, from_any, lambda n: from_int(n + 1)]
+    assert [first_of(maker) for maker in makers] == [3, 3, 4]
+    assert first_of(from_int) + first_of(from_any) == 6
+
+
+def nothing_returned[T](x: T) -> None:
+    pass
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_method_through_subclass_of_generic, test_method_through_subclass_of_generic.__name__)
     registry.add_test_method(test_cls_of_generic_constructs, test_cls_of_generic_constructs.__name__)
@@ -386,3 +429,6 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_self_is_callable, test_self_is_callable.__name__)
     registry.add_test_method(test_cache_statistics_through_paths, test_cache_statistics_through_paths.__name__)
     registry.add_test_method(test_fromkeys_and_union, test_fromkeys_and_union.__name__)
+    registry.add_test_method(
+        test_functions_without_a_plain_result_as_values, test_functions_without_a_plain_result_as_values.__name__
+    )

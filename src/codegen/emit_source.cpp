@@ -15305,7 +15305,10 @@ private:
                     declare_unassigned_local(locals, 1, name, cpp_storage_type(*part.type, own_.dotted_name, &ctx_));
                 }
                 const Led body = led(result, Lifetime::Block,
-                                     [&] { return upcast_into_marked_slot(emit_stored_value_expr(result), result); });
+                                     [&] {
+                                         return generator_into_slot(
+                                             upcast_into_marked_slot(emit_stored_value_expr(result), result), result, std::nullopt);
+                                     });
                 std::ostringstream statements;
                 statements << locals.str();
                 write_prelude(statements, body.prelude, 1);

@@ -75,6 +75,8 @@ def callees(h: Kinds, s: str, dc: dict[str, set[int]], ds: dict[str, int], *x: i
 class AbsM(ABC):
     @abstractmethod
     def m(self) -> int: ...
+
+
 class ExcAbs(Exception, AbsM):
     pass
 

@@ -76,10 +76,14 @@ gx: list[type[C]] = [C]
 class AE(Exception, ABC):
     @abstractmethod
     def m(self) -> int: ...
+
+
 class AP(ABC):
     @property
     @abstractmethod
     def p(self) -> int: ...
+
+
 class AQ(AP):
     @property
     def p(self) -> int:

@@ -5346,8 +5346,8 @@ private:
                 if (is_fixed_tuple_type(have) || is_runtime_exception_id(have.id)) return shown();
                 const ClassInterface* hci = find_class_interface(have.id);
                 if (hci == nullptr) return std::nullopt;
-                return find_method_in_class_or_bases(*hci, "__call__") != nullptr ? std::nullopt
-                                                                                  : std::optional<std::string>(shown());
+                const ResolvedFunction* call = find_method_in_class_or_bases(*hci, "__call__");  // a template has no signature
+                return call != nullptr && call->type_params.empty() ? std::nullopt : std::optional<std::string>(shown());
             }
             const bool unrelated = want_ci != nullptr || is_fixed_tuple_type(want) || is_runtime_exception_id(want.id) ||
                                    is_type_value_type(want.id);
@@ -21763,7 +21763,8 @@ private:
                                !lookup_local(id).has_value() && own_.variables.count(id) == 0 &&
                                own_.functions.count(id) == 0 && (id != "id" || !user_bound_name(id));
         const ResolvedFunction* generic = a.kind() == "Name" ? referenced_function(&a) : nullptr;
-        if (generic != nullptr && (generic->type_params.empty() || generic->is_generator || generic->returns_none)) generic = nullptr;
+        // A generator function returns its coroutine, which only the adapter's body turns into the slot's iterator.
+        if (generic != nullptr && generic->type_params.empty() && !generic->is_generator) generic = nullptr;
         const std::shared_ptr<const AstNode> method = method_value_callee(a, slot.id.args.size() - 1);
         static const std::set<std::string> kMakesEmpty = {"int", "float", "bool", "str"};
         static const std::set<std::string> kContainers = {"list", "dict", "set", "frozenset"};
@@ -21775,7 +21776,7 @@ private:
             return std::nullopt;
         }
         const std::string shown = intrinsic            ? "the builtin '" + id + "'"
-                                  : generic != nullptr ? "the generic function '" + id + "'"
+                                  : generic != nullptr ? "the function '" + id + "'"
                                   : method != nullptr  ? "the method '" + method->string_field("attr").value_or("") + "'"
                                                        : "the class";
         const size_t arity = slot.id.args.size() - 1;
@@ -21818,14 +21819,7 @@ private:
         // return type, and an argument the callee rejects (`abs` over a
         // `str`, a constructor of a different arity, ...) has already produced
         // that callee's own diagnostic.
-        if (typed.children[0].type.value_or(make_none_marker()).is_none_marker) {
-            if (intrinsic) {
-                diagnostics_.emplace_back(Severity::Error, Stage::Check,
-                                          "the builtin '" + id + "' has no usable result for '" +
-                                              type_identity_display(type_from_id(slot.id.args[0])) +
-                                              "', so it cannot be passed as a value here",
-                                          a.span());
-            }
+        if (!typed.children[0].type.has_value()) {
             TypedNode failed;
             failed.kind = TypedNodeKind::Name;
             failed.span = a.span();
@@ -21841,7 +21835,7 @@ private:
         ResolvedType callable;
         callable.id = TypeId{"", "Callable", {}};
         for (size_t i = 0; i < arity; ++i) callable.id.args.push_back(slot.id.args[i]);
-        callable.id.args.push_back(typed.children[0].type->id);
+        callable.id.args.push_back(displayed_value_type(typed.children[0])->id);
         callable.category = TypeCategory::Reference;
         typed.type = callable;
         // `.ast` stays the ORIGINAL node, not the synthetic lambda: every
@@ -21864,7 +21858,7 @@ private:
         }
         const ClassInterface* ci = find_class_interface(node.type->id);
         const ResolvedFunction* m = ci != nullptr ? find_method_in_class_or_bases(*ci, "__call__") : nullptr;
-        if (m == nullptr || !m->type_params.empty() || m->is_static || m->is_classmethod) return false;
+        if (m == nullptr || !m->type_params.empty()) return false;
         const ResolvedFunction signature = bound_method(find_method_with_chain_subst(*ci, node.type->id, "__call__"));
         TypedNode bound;
         ResolvedType callable = make_reference("Callable");
@@ -22268,7 +22262,10 @@ private:
             node.annotations.callable_branch_mismatch = unslotted_function_message(get_id(*arm->ast));
             return std::nullopt;
         }
-        if (!b.has_value() && !o.has_value() && body.kind() == "Lambda" && orelse.kind() == "Lambda") {
+        const auto holds_open_lambda = [&](const TypedNode& arm) {
+            return arm.kind == TypedNodeKind::Lambda ? !arm.type.has_value() : untyped_lambda_in_display(arm) != nullptr;
+        };
+        if (holds_open_lambda(body_arm) && holds_open_lambda(orelse_arm)) {
             node.annotations.callable_branch_mismatch =
                 "cannot infer the type of a lambda that is a branch next to another one: annotate the target, e.g. "
                 "'f: Callable[[int], int]'";
