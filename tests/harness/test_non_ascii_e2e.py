@@ -172,6 +172,7 @@ def check_3_source_text(args, root: Path) -> str:
             expect(fragment in proc.stdout + proc.stderr, f"{module} ({bridge}): no {fragment!r}", proc)
 
     if os.name != "nt" and os.geteuid() != 0:  # root reads every file
+        check_identifier(args, root)
         check_bridge_failures(args, root)
 
     for module, source, fragment, has_line in cases:
@@ -188,6 +189,15 @@ def check_3_source_text(args, root: Path) -> str:
         expect(("line" in matching[0]) == has_line,
                f"{module}: the error {'lacks' if has_line else 'has'} a line: {matching[0]}", proc)
     return "a lone surrogate checks clean; a truncated escape and an unknown encoding are parse errors"
+
+
+def check_identifier(args, root: Path) -> None:
+    """An identifier outside ASCII needs `unicodedata`, which only the host python3 has: the native bridge says so."""
+    path = root / "identifier" / "names.py"
+    write(path, "a\u00f1o: int = 1\n")
+    for bridge, code, fragment in (("native", 1, "is read only with '--ast-bridge python'"), ("python", 0, "")):
+        proc = run([args.natpy, "--check", "--ast-bridge", bridge, path])
+        expect(proc.returncode == code and fragment in proc.stdout + proc.stderr, f"identifier ({bridge}): exit {proc.returncode}", proc)
 
 
 def check_bridge_failures(args, root: Path) -> None:

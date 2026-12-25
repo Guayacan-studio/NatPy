@@ -4369,11 +4369,8 @@ private:
     // read-only accessors. `unordered_map.__getitem__` is `operator[]`, which inserts, and an iterator from a const
     // container is a `const_iterator` the declared iterator type does not accept.
     static bool native_op_needs_mutable(const TypeId& tid, const std::string& method) {
-        if (tid.module != "cython.libcpp") return false;
-        if (tid.name == "vector") return method != "size" && method != "capacity" && method != "__getitem__";
-        if (tid.name == "unordered_map") return method != "size";
-        if (tid.name == "unordered_set") return method != "size" && method != "count";
-        return false;
+        const NativeMethod* m = native_method(tid, method);
+        return m != nullptr && !m->reads && (tid.name == "vector" || tid.name == "unordered_map" || tid.name == "unordered_set");
     }
 
     // `expr`, an attribute/subscript chain (`values`, `b.items`, `t[0]`), is used through `op`, an operation
@@ -9624,7 +9621,10 @@ private:
     // operand's declared members, which the guarded code may still use.
     std::optional<ResolvedType> isinstance_meet(const ResolvedType& cur, const TypeId& target) {
         const ResolvedType target_type = without_none(type_from_id(target));
-        if (cur.is_type_param) return std::nullopt;
+        if (cur.is_type_param) {
+            const ResolvedType* bound = class_bound(cur);
+            return bound != nullptr ? isinstance_meet(*bound, target) : std::nullopt;
+        }
         if (cur.id.module.empty() && cur.id.name == "object") return target_type;
         // A statically-licensed widening (contravariant, or a mixed class widened in more than
         // one slot at once) narrows to the isinstance target itself -- the more specific,
@@ -10637,8 +10637,16 @@ private:
     // yielding bare keys) yields nullopt -- not an error, just "unknown
     // element type", the same contract every other best-effort lookup in
     // this checker follows.
+    // The bound of the type parameter `t` is, when it is a class: what every value of `t` is one of.
+    const ResolvedType* class_bound(const ResolvedType& t) {
+        const ResolvedTypeParam* tp = t.is_type_param && !t.is_generator ? type_param_info(t.id.name) : nullptr;
+        if (tp == nullptr || !tp->constraints.empty() || !tp->bound.has_value()) return nullptr;
+        return is_class_like_type(*tp->bound) && !is_object_id(tp->bound->id) ? &*tp->bound : nullptr;
+    }
+
     std::optional<ResolvedType> element_type_of_iterable(const std::optional<ResolvedType>& iter_type) {
         if (!iter_type.has_value()) return std::nullopt;
+        if (const ResolvedType* bound = class_bound(*iter_type)) return element_type_of_iterable(*bound);
         if (std::optional<ResolvedType> held = enum_implicit_primitive(*iter_type)) return element_type_of_iterable(held);
         if (iter_type->is_generator) {
             // A Generator<T>-typed range-expression (control-flow.md §3):
@@ -14048,6 +14056,9 @@ private:
         if (std::optional<ResolvedType> prim = enum_implicit_primitive(*ot); prim.has_value() && is_numeric_primitive(*prim)) {
             return *prim;
         }
+        if (const ResolvedType* bound = class_bound(*ot)) {
+            if (std::optional<ResolvedFunction> m = find_chain_substituted_method(*bound, dunder)) return m->return_type;
+        }
         if (ot->is_type_param || (is_native_scalar(*ot) && opkind != "Invert")) return ot;
         std::string symbol = opkind == "USub" ? "-" : opkind == "Invert" ? "~" : "+";
         diagnostics_.emplace_back(Severity::Error, Stage::Check,
@@ -16115,10 +16126,13 @@ private:
     }
 
     // A method of a `cython.libcpp` type (primitives.md §3): its parameters and its result, a `cython` scalar, an
-    // iterator or a pointer over the receiver's type arguments, `0` or `1` for one of these, or `None`.
+    // iterator or a pointer over the receiver's type arguments, `0` or `1` for one of these, `self` or `None`. The last
+    // `optional` parameters may be left out; a `reads` method leaves its receiver as it is.
     struct NativeMethod {
         std::vector<std::string> params;
         std::string result;
+        bool reads = false;
+        size_t optional = 0;
     };
 
     static const NativeMethod* native_method(const TypeId& receiver, const std::string& name) {
@@ -16128,9 +16142,18 @@ private:
               {"pop_back", {{}, "None"}},
               {"clear", {{}, "None"}},
               {"reserve", {{"size_t"}, "None"}},
-              {"size", {{}, "size_t"}},
-              {"capacity", {{}, "size_t"}},
-              {"__getitem__", {{"size_t"}, "0"}},
+              {"resize", {{"size_t", "0"}, "None", false, 1}},
+              {"shrink_to_fit", {{}, "None"}},
+              {"insert", {{"vector_iterator", "0"}, "vector_iterator"}},
+              {"erase", {{"vector_iterator", "vector_iterator"}, "vector_iterator", false, 1}},
+              {"swap", {{"self"}, "None"}},
+              {"size", {{}, "size_t", true}},
+              {"capacity", {{}, "size_t", true}},
+              {"empty", {{}, "bint", true}},
+              {"front", {{}, "0", true}},
+              {"back", {{}, "0", true}},
+              {"at", {{"size_t"}, "0", true}},
+              {"__getitem__", {{"size_t"}, "0", true}},
               {"__setitem__", {{"size_t", "0"}, "None"}},
               {"begin", {{}, "vector_iterator"}},
               {"end", {{}, "vector_iterator"}},
@@ -16140,7 +16163,13 @@ private:
              {{"insert", {{"0", "1"}, "None"}},
               {"erase", {{"0"}, "None"}},
               {"clear", {{}, "None"}},
-              {"size", {{}, "size_t"}},
+              {"reserve", {{"size_t"}, "None"}},
+              {"swap", {{"self"}, "None"}},
+              {"size", {{}, "size_t", true}},
+              {"empty", {{}, "bint", true}},
+              {"count", {{"0"}, "size_t", true}},
+              {"contains", {{"0"}, "bint", true}},
+              {"at", {{"0"}, "1", true}},
               {"__getitem__", {{"0"}, "1"}},
               {"__setitem__", {{"0", "1"}, "None"}},
               {"find", {{"0"}, "unordered_map_iterator"}},
@@ -16151,8 +16180,13 @@ private:
              {{"insert", {{"0"}, "None"}},
               {"erase", {{"0"}, "None"}},
               {"clear", {{}, "None"}},
-              {"size", {{}, "size_t"}},
-              {"count", {{"0"}, "size_t"}},
+              {"reserve", {{"size_t"}, "None"}},
+              {"swap", {{"self"}, "None"}},
+              {"size", {{}, "size_t", true}},
+              {"empty", {{}, "bint", true}},
+              {"count", {{"0"}, "size_t", true}},
+              {"contains", {{"0"}, "bint", true}},
+              {"find", {{"0"}, "unordered_set_iterator"}},
               {"begin", {{}, "unordered_set_iterator"}},
               {"end", {{}, "unordered_set_iterator"}}}}};
         if (receiver.module != "cython.libcpp" || receiver.args.empty()) return nullptr;
@@ -16166,7 +16200,8 @@ private:
         if (spelled == "None") return make_none_marker();
         if (spelled == "int") return make_primitive("int");
         if (spelled == "0" || spelled == "1") return type_from_id(receiver.args[spelled == "1" ? 1 : 0]);
-        if (spelled == "size_t") return type_from_id(TypeId{"cython", spelled, {}});
+        if (spelled == "self") return type_from_id(receiver);
+        if (spelled == "size_t" || spelled == "bint") return type_from_id(TypeId{"cython", spelled, {}});
         return type_from_id(TypeId{spelled == "pointer" ? "cython" : "cython.libcpp", spelled, receiver.args});
     }
 
@@ -16184,7 +16219,7 @@ private:
         const NativeMethod* m = native_method(tid, method);
         if (m == nullptr) return std::nullopt;
         const size_t given = node.children.size() - 1;
-        if (!kw_args.empty() || given != m->params.size()) {
+        if (!kw_args.empty() || given > m->params.size() || given + m->optional < m->params.size()) {
             diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                       "'" + type_id_display(tid, /*with_nullable=*/true) + "." + method + "' takes " +
                                           std::to_string(m->params.size()) + " positional argument(s), not " +
@@ -16764,7 +16799,8 @@ private:
     void check_enum_lookup(const ClassInterface& ci, const TypedNode& node, const std::vector<CallKeywordArg>& kw_args,
                            const AstNode& expr) {
         const ResolvedType want = enum_value_property_type(ci);
-        const bool one = node.children.size() == 1 && kw_args.empty() && !node.children[0].annotations.is_spread_arg;
+        const bool named = kw_args.size() == 1 && kw_args[0].name == "value";  // CPython's `EnumType.__call__(cls, value)`
+        const bool one = node.children.size() == 1 && (kw_args.empty() || named) && !node.children[0].annotations.is_spread_arg;
         const std::optional<ResolvedType> given = one ? node.children[0].type : std::nullopt;
         if (one && !given.has_value() && referenced_function(node.children[0].ast) == nullptr) return;  // has its own diagnostic
         const bool lookup = ci.enum_value_shape != EnumValueShape::Mixed;
@@ -16785,6 +16821,22 @@ private:
                                                                    const AstNode& expr, TypedNode& node,
                                                                    const std::vector<const AstNode*>& pos_ast,
                                                                    const std::vector<CallKeywordArg>& kw_args) {
+        const size_t mark = diagnostics_.size();
+        const std::optional<ResolvedType> built = construct_class(tid, name, expr, node, pos_ast, kw_args);
+        const bool container = tid.module == "builtins" && (tid.name == "list" || tid.name == "_VarTuple");
+        if (!container || pos_ast.size() != 1 || pos_ast[0]->kind() == "Starred" || node.children.size() != 1) return built;
+        // `list(x)` of what has no items: said of `x` itself, not of the parameter it does not convert to.
+        const size_t bound = diagnostics_.size();
+        check_iterable_source(node.children[0], element_type_of_iterable(node.children[0].type));
+        if (diagnostics_.size() == bound) return built;
+        diagnostics_.erase(diagnostics_.begin() + static_cast<std::ptrdiff_t>(mark),
+                           diagnostics_.begin() + static_cast<std::ptrdiff_t>(bound));
+        return std::nullopt;
+    }
+
+    std::optional<ResolvedType> construct_class(const TypeId& tid, const std::string& name, const AstNode& expr, TypedNode& node,
+                                                const std::vector<const AstNode*>& pos_ast,
+                                                const std::vector<CallKeywordArg>& kw_args) {
         node.annotations.constructs_class = true;
         if (tid.module == "builtins" && tid.name == "str") {  // `str(x)` is an intrinsic, handled before
             type_arguments(node, pos_ast, kw_args);
@@ -16799,15 +16851,6 @@ private:
                 Severity::Error, Stage::Check,
                 "property(...) constructor syntax is not supported; use the @property decorator", expr.span());
             return std::nullopt;
-        }
-
-        const bool container = tid.module == "builtins" && (tid.name == "list" || tid.name == "_VarTuple");
-        if (container && pos_ast.size() == 1 && pos_ast[0]->kind() != "Starred") {
-            const size_t mark = diagnostics_.size();
-            const TypedNode source = type_expr(*pos_ast[0]);
-            diagnostics_.erase(diagnostics_.begin() + static_cast<std::ptrdiff_t>(mark), diagnostics_.end());
-            check_iterable_source(source, element_type_of_iterable(source.type));
-            if (diagnostics_.size() != mark) return std::nullopt;
         }
 
         if (tid.module == "builtins" && tid.name == "dict" && pos_ast.size() == 1 && kw_args.empty() &&
@@ -17123,7 +17166,10 @@ private:
             {"likely", {1, "1 argument: a condition"}},
             {"unlikely", {1, "1 argument: a condition"}}};
         const auto& [arity, what] = kArguments.at(fn);
-        if (pos_ast.size() != arity || !kw_args.empty()) {
+        // `cast(T, x, typecheck=True)` asks for a test only where `T` is a Python class, which NatPy's cast has not.
+        const bool typecheck = fn == "cast" && kw_args.size() == 1 && kw_args[0].name == "typecheck" &&
+                               kw_args[0].value->bool_field("value").has_value();
+        if (pos_ast.size() != arity || (!kw_args.empty() && !typecheck)) {
             type_arguments(node, pos_ast, kw_args);
             diagnostics_.emplace_back(Severity::Error, Stage::Check, fn + "() takes exactly " + what, expr.span());
             return std::nullopt;
@@ -20649,7 +20695,8 @@ private:
     // native overload at all -- AGENTS.md's "every C++ error is a NatPy bug" rule).
     // The key of `v[i]` or `p[i]`, a `vector` or a pointer: one integer.
     void check_native_position(const TypedNode& node, const ResolvedType& base, const AstNode& slice) {
-        const std::optional<ResolvedType>& key = node.children[1].type;
+        std::optional<ResolvedType> key = node.children[1].type;
+        if (std::optional<ResolvedType> held = key.has_value() && !key->nullable ? enum_implicit_primitive(*key) : std::nullopt) key = held;
         if (slice.kind() != "Slice" && !is_function_value(node.children[1]) &&
             (!key.has_value() || key->is_type_param ||
              (!key->nullable && !key->is_generator && key->id.name != "float" &&
@@ -20753,6 +20800,15 @@ private:
         if (!base_type.has_value()) return std::nullopt;
 
         if (base_type->is_generator) return std::nullopt;  // it has the items' type, but not their items
+
+        // An item of a value whose type parameter is bounded by a builtin container: C++ finds the member once it knows
+        // the class.
+        if (const ResolvedType* bound = class_bound(*base_type);
+            bound != nullptr && bound->id.module == "builtins" && slice.kind() != "Slice" && !force_getitem &&
+            expr.node("ctx").kind() == "Load") {
+            if (bound->id.name == "str") return *bound;
+            if (!bound->id.args.empty()) return type_from_id(bound->id.args.back());
+        }
 
         // An item of a native C++ value (primitives.md §3), read or stored to: codegen decides which from the context.
         if (base_type->is_native_cpp) {

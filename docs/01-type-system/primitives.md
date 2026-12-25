@@ -429,6 +429,14 @@ both for the scalar/stdint/libcpp-container types). The native *functions*
 - `cython.libcpp.vector[T].capacity(self) -> cython.size_t`
 - `cython.libcpp.vector[T].reserve(self, n: cython.size_t) -> None`
 - `cython.libcpp.vector[T].clear(self) -> None`
+- `cython.libcpp.vector[T].empty(self) -> cython.bint`
+- `cython.libcpp.vector[T].front(self) -> T`, `cython.libcpp.vector[T].back(self) -> T`
+- `cython.libcpp.vector[T].at(self, i: cython.size_t) -> T`
+- `cython.libcpp.vector[T].resize(self, n: cython.size_t, x: T = T()) -> None`
+- `cython.libcpp.vector[T].shrink_to_fit(self) -> None`
+- `cython.libcpp.vector[T].insert(self, at: cython.libcpp.vector_iterator[T], x: T) -> cython.libcpp.vector_iterator[T]`
+- `cython.libcpp.vector[T].erase(self, first: cython.libcpp.vector_iterator[T], last: ... = first + 1) -> cython.libcpp.vector_iterator[T]`
+- `cython.libcpp.vector[T].swap(self, other: cython.libcpp.vector[T]) -> None`
 - `cython.libcpp.vector[T].__getitem__(self, i: cython.size_t) -> T`
 - `cython.libcpp.vector[T].__setitem__(self, i: cython.size_t, x: T) -> None`
 - `cython.libcpp.vector[T].begin(self) -> cython.libcpp.vector_iterator[T]`
@@ -480,8 +488,8 @@ As a **parameter**, a `cython.libcpp` container is a value like a `@value_type`
 the C++ parameter is `const std::vector<T>&`, and a body that changes it, or
 needs it as a non-const C++ object, works on its own copy made on entry, so the
 caller's container never changes. Besides a store (`v[i] = x`), that is every
-container method other than the read-only accessors (`size`, `capacity`,
-`__getitem__` of a `vector`, `count` of an `unordered_set`): `push_back`,
+container method other than the read-only accessors (`size`, `capacity`, `empty`,
+`front`, `back`, `at`, `count`, `contains`, `__getitem__` of a `vector`): `push_back`,
 `data()`, `begin()`, `find`, an `unordered_map` read `m[k]` (C++ `operator[]`
 inserts a missing key), and `cython.address(v)`, whether on the parameter or a
 chain rooted at it (`b.items.data()` on a `@value_type` parameter `b`). A
@@ -498,6 +506,11 @@ C++, where the iterators of a hash container just step.
 - `cython.libcpp.unordered_map[K, V].find(self, k: K) -> cython.libcpp.unordered_map_iterator[K, V]`
 - `cython.libcpp.unordered_map[K, V].size(self) -> cython.size_t`
 - `cython.libcpp.unordered_map[K, V].clear(self) -> None`
+- `cython.libcpp.unordered_map[K, V].empty(self) -> cython.bint`
+- `cython.libcpp.unordered_map[K, V].count(self, k: K) -> cython.size_t`, `cython.libcpp.unordered_map[K, V].contains(self, k: K) -> cython.bint`
+- `cython.libcpp.unordered_map[K, V].at(self, k: K) -> V`
+- `cython.libcpp.unordered_map[K, V].reserve(self, n: cython.size_t) -> None`
+- `cython.libcpp.unordered_map[K, V].swap(self, other: cython.libcpp.unordered_map[K, V]) -> None`
 - `cython.libcpp.unordered_map[K, V].__getitem__(self, k: K) -> V`
 - `cython.libcpp.unordered_map[K, V].__setitem__(self, k: K, v: V) -> None`
 - `cython.libcpp.unordered_map[K, V].begin(self) -> cython.libcpp.unordered_map_iterator[K, V]`
@@ -537,6 +550,10 @@ float val = it->second;
 - `cython.libcpp.unordered_set[K].size(self) -> cython.size_t`
 - `cython.libcpp.unordered_set[K].count(self, k: K) -> cython.size_t`
 - `cython.libcpp.unordered_set[K].clear(self) -> None`
+- `cython.libcpp.unordered_set[K].empty(self) -> cython.bint`, `cython.libcpp.unordered_set[K].contains(self, k: K) -> cython.bint`
+- `cython.libcpp.unordered_set[K].find(self, k: K) -> cython.libcpp.unordered_set_iterator[K]`
+- `cython.libcpp.unordered_set[K].reserve(self, n: cython.size_t) -> None`
+- `cython.libcpp.unordered_set[K].swap(self, other: cython.libcpp.unordered_set[K]) -> None`
 - `cython.libcpp.unordered_set[K].begin(self) -> cython.libcpp.unordered_set_iterator[K]`
 - `cython.libcpp.unordered_set[K].end(self) -> cython.libcpp.unordered_set_iterator[K]`
 
