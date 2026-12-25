@@ -15252,7 +15252,8 @@ private:
                 concrete_types.push_back(*tp.default_value);
             } else {
                 for (size_t i = 0; i < fn.params.size(); ++i) {
-                    if (filled(i) && type_id_mentions(fn.params[i].type.id, tp.name)) all_bound = false;
+                    const TypeId& slot = fn.params[i].type.id;  // a `type[T] | None` with nothing to say holds None
+                    if (filled(i) && slot.name != "type" && type_id_mentions(slot, tp.name)) all_bound = false;
                 }
                 concrete_types.push_back(make_reference("object"));
             }
@@ -19615,12 +19616,6 @@ private:
             if (ctype.has_value() && ctype->id.name == "_VarTuple") {  // `tuple[int, ...](xs)`
                 return type_of_constructor_call_for_tid(ctype->id, "tuple", expr, node, pos_ast, kw_args);
             }
-            if (ctype.has_value() && ctype->id.name == "pointer") {
-                type_arguments(node, pos_ast, kw_args);
-                diagnostics_.emplace_back(Severity::Error, Stage::Check,
-                                          "a pointer is not constructed: cython.address(x) and cython.cast(...) give one", expr.span());
-                return std::nullopt;
-            }
             for (const AstNode* a : pos_ast) node.children.push_back(type_expr(*a));
             // Only a native template is built this way: every generic class was bound above.
             if (ctype.has_value() && !ctype->is_native_cpp) {
@@ -20269,7 +20264,7 @@ private:
         if (expr.kind() != "Attribute") return true;
         const size_t mark = diagnostics_.size();
         const std::optional<ResolvedType> type = type_expr(expr).type;
-        const bool typed = diagnostics_.size() == mark && type.has_value() && type->id.name != "type";
+        const bool typed = diagnostics_.size() == mark && type.has_value();
         diagnostics_.erase(diagnostics_.begin() + static_cast<std::ptrdiff_t>(mark), diagnostics_.end());
         return typed;
     }
@@ -21955,7 +21950,7 @@ private:
         bool open = false;
         for (TypedNode* part : parts) {
             const std::optional<ResolvedType> type = part_type(*part);
-            if (!type.has_value() || type->is_generator) return std::nullopt;
+            if (!type.has_value()) return std::nullopt;
             if (type->is_none_marker) continue;
             open = open || is_fixed_tuple_type(*type) || is_open_type(type->id);
             merged = valued.empty() ? slot_id(*type) : merge_open_types(*merged, slot_id(*type));

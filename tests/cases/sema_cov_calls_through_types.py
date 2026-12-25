@@ -420,10 +420,21 @@ def same[T](x: T, t: type[T] | None = None) -> T:
     return x
 
 
+def has_class[T](t: type[T] | None) -> int:
+    return 0 if t is None else 1
+
+
+def test_generator_beside_another_value() -> None:
+    for flag in [True, False]:
+        mixed = from_int(1) if flag else 5
+        assert (mixed == 5) == (not flag)
+
+
 def test_classes_of_the_runtime_as_type_arguments() -> None:
     assert named(ValueError) == "ValueError" and named(object) == "object" and named(int) == "int"
     assert str(same(ValueError("a"), ValueError)) == "a"
     assert same(double)(4) == 8
+    assert has_class(None) == 0 and has_class(ValueError) == 1
 
 
 def test_variable_length_tuple_is_built_from_its_argument() -> None:
@@ -458,3 +469,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(
         test_variable_length_tuple_is_built_from_its_argument, test_variable_length_tuple_is_built_from_its_argument.__name__
     )
+    registry.add_test_method(test_generator_beside_another_value, test_generator_beside_another_value.__name__)

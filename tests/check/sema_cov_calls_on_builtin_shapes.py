@@ -30,6 +30,10 @@ def optional_class[T](x: T, t: type[T] | None = None) -> T:
     return x
 
 
+def with_number[T](t: type[T], n: int) -> int:
+    return n
+
+
 def show(f: Callable[[int], object]) -> None:
     pass
 
@@ -56,6 +60,7 @@ def variable_tuples(b: bool) -> None:
 
 def class_values() -> None:
     named(type(1))  # ERR incompatible type: 'type' is not assignable to 'type[T]': nothing says which class it is
+    with_number(type(1), 2)  # ERR incompatible type: 'type' is not assignable to 'type[T]': nothing says which class it is
     named(type(fn))  # ERR incompatible type: 'type' is not assignable to 'type[T]': nothing says which class it is
 
 
@@ -66,7 +71,7 @@ def function_attributes() -> None:
 
 def subscripted_callees() -> None:
     builtins.tuple[int, str]()  # ERR 'tuple' takes no type arguments
-    cython.pointer[cython.int]()  # ERR a pointer is not constructed: cython.address(x) and cython.cast(...) give one
+    cython.pointer[cython.int]()
 
 
 def generators_in_branches(b: bool) -> None:

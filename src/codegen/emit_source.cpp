@@ -15321,6 +15321,7 @@ private:
         // C++ gives `x = a ? b : c` to the assignment, and `a ? b : c ? d : e` to the last arm.
         if (node.children[0].kind == TypedNodeKind::NamedExpr || node.children[0].kind == TypedNodeKind::IfExp) test = "(" + test + ")";
         auto arm_text = [&](const TypedNode& arm) {
+            if (node.type->id.name == "object") return emit_stored_value_expr(arm);  // joined() boxes the generator itself
             return generator_into_slot(emit_stored_value_expr(arm), arm, node.type);
         };
         std::string true_expr = arm_text(node.children[1]);
