@@ -262,7 +262,7 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
             natpy::frontend::parse_module(entry.file_path, r.diagnostics,
                                           config.ast_bridge == "python" ? natpy::frontend::AstBridge::Python
                                                                         : natpy::frontend::AstBridge::Native,
-                                          config.verbose, find_ast_dump_script(executable_path), natpy::frontend::kHostPython,
+                                          config.verbose, find_ast_dump_script(executable_path),
                                           entry.display_path);
         // Before any desugaring: `async with` would otherwise become a plain `with`.
         if (!ast.has_value() || natpy::frontend::reject_unsupported_syntax(*ast, r.diagnostics)) {
@@ -297,7 +297,7 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
         natpy::frontend::desugar_with_statements(outline.ast);
         // Statement-form `yield from E` -> `for x in E: yield x` (control-flow.md §3).
         natpy::frontend::desugar_yield_from_statements(outline.ast);
-        r.outline = std::move(outline);
+        r.outline.emplace(std::move(outline));
     });
 
     for (std::size_t i = 0; i < module_order.size(); ++i) {

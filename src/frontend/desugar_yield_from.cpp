@@ -21,28 +21,20 @@ AstNode make_name(const std::string& id, const char* ctx_kind, const SourceSpan&
 // True iff `stmt` is exactly `Expr(value=YieldFrom(...))`.
 bool is_yield_from_stmt(const AstNode& stmt) {
     if (stmt.kind() != "Expr") return false;
-    const AstNode* v = stmt.child("value");
-    return v != nullptr && v->kind() == "YieldFrom";
+    const AstNode& v = stmt.node("value");
+    return v.kind() == "YieldFrom";
 }
 
 class Desugarer {
 public:
     void walk(AstNode& node) {
-        for (auto& [name, value] : node.fields_mutable()) {
-            (void)name;
-            if (value.is_node()) {
-                walk(value.as_node_mutable());
-            } else if (value.is_list()) {
-                for (AstValue& item : value.as_list_mutable()) {
-                    if (!item.is_node()) continue;
-                    if (is_yield_from_stmt(item.as_node())) {
-                        item = node_val(build_loop(item.as_node_mutable()));
-                    } else {
-                        walk(item.as_node_mutable());
-                    }
-                }
+        for_each_child_value(node, [&](AstValue& child, const std::string&) {
+            if (is_yield_from_stmt(child.as_node())) {
+                child = node_val(build_loop(child.as_node_mutable()));
+            } else {
+                walk(child.as_node_mutable());
             }
-        }
+        });
     }
 
 private:
@@ -50,8 +42,7 @@ private:
 
     AstNode build_loop(AstNode& stmt) {
         SourceSpan span = stmt.span();
-        AstNode& yf = stmt.get_mutable("value")->as_node_mutable();
-        AstValue iterable = std::move(*yf.get_mutable("value"));
+        AstValue iterable = std::move(stmt.field("value").as_node_mutable().field("value"));
         // The delegated iterable may itself contain a nested `yield from`
         // expression; the checker rejects that, nothing to rewrite here.
         std::string var = "__yield_from_" + std::to_string(counter_++);

@@ -73,7 +73,6 @@ inline bool is_module_reference_name(const std::string& local) { return local.fi
 struct ImportDecl {
     ImportKind kind = ImportKind::Import;
     std::string module;                        // dotted target module name ("a.b.c")
-    int level = 0;                              // relative-import dot count; 0 = absolute
     std::optional<std::string> module_alias;    // `import a.b.c as x`
     std::vector<ImportedSymbol> symbols;        // populated for FromImport only
     // True only for the S2.5 synthesized `from builtins import <name>` edge
@@ -475,7 +474,6 @@ struct ModuleOutline {
     ModuleOutline(const ModuleOutline&) = delete;
     ModuleOutline& operator=(const ModuleOutline&) = delete;
     ModuleOutline(ModuleOutline&&) = default;
-    ModuleOutline& operator=(ModuleOutline&&) = default;
 
     std::string dotted_name;
     AstNode ast;  // owns the tree every TypeExpr/AstNode* below points into

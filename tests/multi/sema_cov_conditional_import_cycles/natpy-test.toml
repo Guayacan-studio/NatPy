@@ -1,0 +1,8 @@
+kind = "error"
+expect = "error"
+error-stage = "graph"
+main = "main"
+source-paths = ["."]
+summary = "a condition whose constant only cyclic re-exports or another unfinished selection provide is an error, not a hang"
+exercises = ["modules.md"]
+expect-error = ["re-export chain too deep resolving", "cyclic conditional import: resolving 'left.X'", "module 'left' has no constant 'NOWHERE'"]

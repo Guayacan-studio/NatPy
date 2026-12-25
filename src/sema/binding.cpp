@@ -82,8 +82,8 @@ std::variant<BindingPlan, BindingError> bind_call_arguments(const ResolvedFuncti
         // working), so by_ast lookups keyed on this pointer agree.
         for (size_t i = positional_used; i < positional_args.size(); ++i) {
             const AstNode* arg = positional_args[i];
-            if (arg->kind() == "Starred" && arg->child("value") != nullptr) {
-                vararg_collected.push_back(arg->child("value"));
+            if (arg->kind() == "Starred") {
+                vararg_collected.push_back(&arg->node("value"));
                 vararg_spread_flags.push_back(true);
             } else {
                 vararg_collected.push_back(arg);

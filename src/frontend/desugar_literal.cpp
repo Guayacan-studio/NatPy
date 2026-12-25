@@ -36,10 +36,9 @@ LiteralNames literal_names(const AstNode& module_ast) {
     for (const AstNode& stmt : module_ast.nodes("body")) {
         const bool from = stmt.kind() == "ImportFrom" && is_typing(stmt.string_field("module").value_or(""));
         if (!from && stmt.kind() != "Import") continue;
-        for (const AstValue& a : stmt.list("names")) {
-            if (!a.is_node()) continue;
-            const std::string name = a.as_node().string_field("name").value_or("");
-            const std::string local = a.as_node().string_field("asname").value_or(name);
+        for (const AstNode& alias : stmt.nodes("names")) {
+            const std::string name = alias.string_field("name").value_or("");
+            const std::string local = alias.string_field("asname").value_or(name);
             if (from && name == "Literal") out.names.insert(local);
             if (!from && is_typing(name)) out.modules.insert(local);
         }
@@ -48,45 +47,36 @@ LiteralNames literal_names(const AstNode& module_ast) {
 }
 
 bool is_literal_form(const AstNode& n, const LiteralNames& literal) {
-    const AstNode* base = n.kind() == "Subscript" ? n.child("value") : nullptr;
-    if (base == nullptr) return false;
-    if (base->kind() == "Name") return literal.names.count(base->string_field("id").value_or("")) != 0;
-    const AstNode* module = base->kind() == "Attribute" && base->string_field("attr") == "Literal" ? base->child("value") : nullptr;
-    return module != nullptr && module->kind() == "Name" && literal.modules.count(module->string_field("id").value_or("")) != 0;
-}
-
-bool is_none(const AstNode& n) {
-    const AstValue* v = n.kind() == "Constant" ? n.get("value") : nullptr;
-    return v != nullptr && v->is_null();
+    if (n.kind() != "Subscript") return false;
+    const AstNode& base = n.node("value");
+    if (base.kind() == "Name") return literal.names.count(base.string_field("id").value_or("")) != 0;
+    if (base.string_field("attr") != "Literal") return false;  // only an attribute has an `attr`
+    return literal.modules.count(base.node("value").string_field("id").value_or("")) != 0;
 }
 
 // The name of the type of one listed value: a constant's builtin, or the enum of `Color.RED`.
 std::string type_name_of(const AstNode& value) {
-    const AstNode* leaf = value.kind() == "UnaryOp" ? value.child("operand") : &value;
-    if (leaf == nullptr) return "";
-    if (leaf->kind() == "Attribute" && leaf->child("value") != nullptr) {
-        return leaf->child("value")->string_field("id").value_or("");
-    }
-    const AstValue* v = leaf->kind() == "Constant" ? leaf->get("value") : nullptr;
-    if (v == nullptr) return "";
+    if (value.kind() == "Attribute") return value.node("value").string_field("id").value_or("");
+    const AstNode& leaf = value.kind() == "UnaryOp" ? value.node("operand") : value;
+    const AstValue* v = leaf.get("value");
+    if (leaf.kind() != "Constant") return "";
     return v->is_bool() ? "bool" : v->is_int() ? "int" : v->is_string() ? "str" : v->is_bytes() ? "bytes" : "";
 }
 
 std::optional<AstNode> type_of_literal(const AstNode& form, DiagnosticSink& diagnostics) {
-    const AstNode* slice = form.child("slice");
-    if (slice == nullptr) return std::nullopt;
+    const AstNode& slice = form.node("slice");
     std::vector<const AstNode*> values;
-    if (slice->kind() == "Tuple") {
-        for (const AstNode& v : slice->nodes("elts")) {
+    if (slice.kind() == "Tuple") {
+        for (const AstNode& v : slice.nodes("elts")) {
             values.push_back(&v);
         }
     } else {
-        values.push_back(slice);
+        values.push_back(&slice);
     }
     std::string type;
     bool nullable = false;
     for (const AstNode* value : values) {
-        if (is_none(*value)) {
+        if (is_none_literal(*value)) {
             nullable = true;
             continue;
         }
@@ -100,11 +90,11 @@ std::optional<AstNode> type_of_literal(const AstNode& form, DiagnosticSink& diag
         }
         type = name;
     }
-    if (type.empty()) return std::nullopt;
     if (!nullable) return name_node(type, form);
     AstNode none("Constant", form.span());
     none.set_field("value", AstValue());
     none.set_field("kind", AstValue());
+    if (type.empty()) return none;  // `Literal[None]`
     AstNode either("BinOp", form.span());
     either.set_field("left", node_value(name_node(type, form)));
     either.set_field("op", node_value(AstNode("BitOr", form.span())));
@@ -113,19 +103,13 @@ std::optional<AstNode> type_of_literal(const AstNode& form, DiagnosticSink& diag
 }
 
 void rewrite(AstNode& node, const LiteralNames& literal, DiagnosticSink& diagnostics) {
-    auto visit = [&](AstValue& value) {
-        if (!value.is_node()) return;
-        if (is_literal_form(value.as_node(), literal)) {
-            if (std::optional<AstNode> type = type_of_literal(value.as_node(), diagnostics)) value = node_value(std::move(*type));
-            return;
+    for_each_child_value(node, [&](AstValue& value, const std::string&) {
+        if (!is_literal_form(value.as_node(), literal)) {
+            rewrite(value.as_node_mutable(), literal, diagnostics);
+        } else if (std::optional<AstNode> type = type_of_literal(value.as_node(), diagnostics)) {
+            value = node_value(std::move(*type));
         }
-        rewrite(value.as_node_mutable(), literal, diagnostics);
-    };
-    for (auto& [_, value] : node.fields_mutable()) {
-        visit(value);
-        if (!value.is_list()) continue;
-        for (AstValue& item : value.as_list_mutable()) visit(item);
-    }
+    });
 }
 
 }  // namespace

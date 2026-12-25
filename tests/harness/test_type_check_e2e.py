@@ -10,6 +10,10 @@ nothing.
 
 Expected diagnostics are the `# ERR <substring>` markers in the source below:
 the diagnostic reported on that line must contain the substring.
+
+Every file of `tests/check/` is held to the same markers, one per diagnostic of
+the line, and its functions without a marker are built together: what the
+checker accepts must compile.
 """
 from __future__ import annotations
 
@@ -242,6 +246,52 @@ def run_check(natpy: str, work: Path) -> tuple[list[tuple[int, str]], str]:
     return got, p.stdout + p.stderr
 
 
+CHECK_DIR = REPO_ROOT / "tests" / "check"
+MARKERS = re.compile(r"# ERR (.*?)(?=  # ERR |$)", re.MULTILINE)
+
+
+def check_file(natpy: str, path: Path) -> list[str]:
+    """The differences between the diagnostics natpy gives for `path` and its markers."""
+    p = subprocess.run([natpy, "--check", "--error-format", "json", str(path)], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
+    got = [(d["line"], d["message"]) for raw in (p.stdout + p.stderr).splitlines() if raw.startswith("{")
+           for d in [json.loads(raw)] if d.get("severity") == "error" and "line" in d]
+    lines = path.read_text(encoding="utf-8").splitlines()
+    want = [(i, m.strip()) for i, line in enumerate(lines, start=1) for m in MARKERS.findall(line)]
+    where = f"{path.name}:"
+    failures = [f"{where}{line}: missing: {sub}" for line, sub in want
+                if not any(at == line and sub in message for at, message in got)]
+    failures += [f"{where}{at}: unexpected: {message}" for at, message in got
+                 if not any(line == at and sub in message for line, sub in want)]
+    return failures if want or not got else failures + [f"{where} no marker"]
+
+
+def accepted_part(path: Path) -> str:
+    """The module without the functions that hold a marker."""
+    parts = re.split(r"\n{3}(?=def )", path.read_text(encoding="utf-8").rstrip("\n"))
+    return "\n\n\n".join(part for part in parts if not MARKERS.search(part)) + "\n"
+
+
+def check_directory(args: argparse.Namespace) -> list[str]:
+    paths = sorted(CHECK_DIR.glob("*.py"))
+    failures = [f for path in paths for f in check_file(args.natpy, path)]
+    src = Path(args.workdir) / "accepted"
+    src.mkdir(parents=True, exist_ok=True)
+    for path in paths:
+        (src / path.name).write_text(accepted_part(path), encoding="utf-8")
+    cmd = [args.natpy, str(src), "--main", paths[0].stem, "--no-gc", "-O0", "--out-dir", str(src / "out"),
+           "-o", str(src / "program")]
+    if args.cxx:
+        cmd += ["--cxx", args.cxx]
+    if args.windows_toolchain:
+        cmd += ["--windows-toolchain", args.windows_toolchain]
+    built = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if built.returncode != 0:
+        failures.append("the accepted functions do not compile:\n" + (built.stdout + built.stderr)[:4000])
+    print(f"[type_check] {len(paths)} files of tests/check")
+    return failures
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--cxx")
@@ -260,6 +310,7 @@ def main() -> int:
     for g_line, msg in got:
         if g_line not in want:
             failures.append(f"unexpected diagnostic at line {g_line}: {msg}")
+    failures += check_directory(args)
     print(f"[type_check] expected {len(want)}, got {len(got)}")
     if failures:
         print(raw[-3000:])

@@ -659,8 +659,8 @@ std::string cpp_param_type(const ResolvedType& type, const std::string& current_
         // classes -- qualified_class_name below would mis-namespace them (see
         // cpp_storage_type's matching is_native_cpp branch). passing() still
         // reports ConstRef for these (Value category, non-builtin-primitive
-        // name), so this must win over the switch below. A numeric scalar passes by value.
-        if (!native_scalar_cpp_type(type).empty()) return cpp_storage_type(type, current_module, ctx);
+        // name), so this must win over the switch below. A numeric scalar and a pointer pass by value.
+        if (!native_scalar_cpp_type(type).empty() || (type.id.module == "cython" && type.id.name == "pointer")) return cpp_storage_type(type, current_module, ctx);
         return "const " + cpp_storage_type(type, current_module, ctx) + "&";
     }
     switch (type.passing()) {

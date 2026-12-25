@@ -31,11 +31,11 @@ bool is_none(const AstNode* node) {
 // `Callable` and whose slice is a 2-element Tuple of two bare Names.
 bool is_callable_pspec(const AstNode& node, const std::string& pspec, const std::string& typevar) {
     if (node.kind() != "Subscript") return false;
-    const AstNode* base = node.child("value");
-    const AstNode* slice = node.child("slice");
-    if (base == nullptr || slice == nullptr || !is_name(*base, "Callable")) return false;
-    if (slice->kind() != "Tuple") return false;
-    const std::vector<AstValue>& elts = slice->list("elts");
+    const AstNode& base = node.node("value");
+    const AstNode& slice = node.node("slice");
+    if (!is_name(base, "Callable")) return false;
+    if (slice.kind() != "Tuple") return false;
+    const std::vector<AstValue>& elts = slice.list("elts");
     if (elts.size() != 2 || !elts[0].is_node() || !elts[1].is_node()) return false;
     return is_name(elts[0].as_node(), pspec) && is_name(elts[1].as_node(), typevar);
 }
@@ -43,19 +43,19 @@ bool is_callable_pspec(const AstNode& node, const std::string& pspec, const std:
 // `X | None` -- a BinOp whose operator is BitOr, left `X`, right bare `None`.
 const AstNode* union_none_lhs(const AstNode& node) {
     if (node.kind() != "BinOp") return nullptr;
-    const AstNode* op = node.child("op");
-    const AstNode* left = node.child("left");
-    const AstNode* right = node.child("right");
-    if (op == nullptr || op->kind() != "BitOr") return nullptr;
-    if (!is_none(right)) return nullptr;
-    return left;
+    const AstNode& op = node.node("op");
+    const AstNode& left = node.node("left");
+    const AstNode& right = node.node("right");
+    if (op.kind() != "BitOr") return nullptr;
+    if (!is_none(&right)) return nullptr;
+    return &left;
 }
 
 // `P.args` / `P.kwargs` attribute-of-bare-name shapes.
 bool is_pspec_attr(const AstNode& node, const std::string& pspec, const std::string& attr) {
     if (node.kind() != "Attribute") return false;
-    const AstNode* value = node.child("value");
-    if (value == nullptr || !is_name(*value, pspec)) return false;
+    const AstNode& value = node.node("value");
+    if (!is_name(value, pspec)) return false;
     return node.string_field("attr").value_or("") == attr;
 }
 
@@ -69,9 +69,9 @@ const std::set<std::string> kMetadataAttrs = {"__name__", "__qualname__", "__mod
 // is still found.
 void collect_metadata_reads(const AstNode& node, const std::string& func_param, std::set<std::string>& out) {
     if (node.kind() == "Attribute") {
-        const AstNode* value = node.child("value");
+        const AstNode& value = node.node("value");
         std::string attr = node.string_field("attr").value_or("");
-        if (value != nullptr && is_name(*value, func_param) && kMetadataAttrs.count(attr) != 0) {
+        if (is_name(value, func_param) && kMetadataAttrs.count(attr) != 0) {
             out.insert(attr);
             return;  // do not descend into the receiver (a bare name)
         }
@@ -95,8 +95,8 @@ std::optional<WrapperParamInfo> validate_wrapper(const AstNode& wrapper_def, con
     bool has_wraps = false;
     for (const AstNode& d : wrapper_def.nodes("decorator_list")) {
         if (d.kind() != "Call") continue;
-        const AstNode* df = d.child("func");
-        if (df == nullptr || !is_name(*df, "wraps")) continue;
+        const AstNode& df = d.node("func");
+        if (!is_name(df, "wraps")) continue;
         const std::vector<AstValue>& args = d.list("args");
         if (args.size() == 1 && args[0].is_node() && is_name(args[0].as_node(), func_param)) has_wraps = true;
     }
@@ -110,8 +110,8 @@ std::optional<WrapperParamInfo> validate_wrapper(const AstNode& wrapper_def, con
         return std::nullopt;
     }
 
-    const AstNode* args = wrapper_def.child("args");
-    if (!args->list("posonlyargs").empty() || !args->list("args").empty() || !args->list("kwonlyargs").empty()) {
+    const AstNode& args = wrapper_def.node("args");
+    if (!args.list("posonlyargs").empty() || !args.list("args").empty() || !args.list("kwonlyargs").empty()) {
         diagnostics.emplace_back(
             Severity::Error, Stage::Resolve,
             "decorator wrapper must declare exactly '*args: " + pspec +
@@ -119,8 +119,8 @@ std::optional<WrapperParamInfo> validate_wrapper(const AstNode& wrapper_def, con
             wrapper_def.span());
         return std::nullopt;
     }
-    const AstNode* vararg = args->child("vararg");
-    const AstNode* kwarg = args->child("kwarg");
+    const AstNode* vararg = args.child("vararg");
+    const AstNode* kwarg = args.child("kwarg");
     if (vararg == nullptr || kwarg == nullptr) {
         diagnostics.emplace_back(
             Severity::Error, Stage::Resolve,
@@ -172,8 +172,8 @@ std::string innermost_wrapper_callable_name(const DecoratorSchema& schema) {
     if (schema.innermost_wrapper != nullptr) {
         for (const AstNode& dec : schema.innermost_wrapper->nodes("decorator_list")) {
             if (dec.kind() != "Call") continue;
-            const AstNode* df = dec.child("func");
-            if (df == nullptr || !is_name(*df, "wraps")) continue;
+            const AstNode& df = dec.node("func");
+            if (!is_name(df, "wraps")) continue;
             const std::vector<AstValue>& args = dec.list("args");
             if (args.size() == 1 && args[0].is_node() && args[0].as_node().kind() == "Name") {
                 std::string n = args[0].as_node().string_field("id").value_or("");
@@ -187,10 +187,10 @@ std::string innermost_wrapper_callable_name(const DecoratorSchema& schema) {
 std::optional<DecoratorSchema> validate_decorator_definition(
     const AstNode& template_def, DiagnosticSink& diagnostics) {
     std::string deco_name = template_def.string_field("name").value_or("");
-    const AstNode* args_node = template_def.child("args");
+    const AstNode& args_node = template_def.node("args");
     // First positional-or-keyword parameter: `func` / `actual_func`.
-    const std::vector<AstValue>& normal = args_node->list("args");
-    if (!args_node->list("posonlyargs").empty() || normal.size() != 1 || !normal[0].is_node()) {
+    const std::vector<AstValue>& normal = args_node.list("args");
+    if (!args_node.list("posonlyargs").empty() || normal.size() != 1 || !normal[0].is_node()) {
         diagnostics.emplace_back(
             Severity::Error, Stage::Resolve,
             "decorator '" + deco_name +
@@ -220,7 +220,7 @@ std::optional<DecoratorSchema> validate_decorator_definition(
         if (union_lhs != nullptr) callable = union_lhs;  // `Callable[P, R] | None`
         const AstNode* maybe_nullable_ann = func_ann;
         if (callable != func_ann) maybe_nullable_ann = callable;
-        if (callable == nullptr || callable->kind() != "Subscript" || !is_name(*callable->child("value"), "Callable")) {
+        if (callable == nullptr || callable->kind() != "Subscript" || !is_name(callable->node("value"), "Callable")) {
             diagnostics.emplace_back(
                 Severity::Error, Stage::Resolve,
                 "decorator '" + deco_name + "' parameter '" + func_param +
@@ -228,15 +228,15 @@ std::optional<DecoratorSchema> validate_decorator_definition(
                 func_arg.span());
             return std::nullopt;
         }
-        const AstNode* slice = callable->child("slice");
-        if (slice == nullptr || slice->kind() != "Tuple") {
+        const AstNode& slice = callable->node("slice");
+        if (slice.kind() != "Tuple") {
             diagnostics.emplace_back(Severity::Error, Stage::Resolve,
                                       "decorator '" + deco_name + "' parameter '" + func_param +
                                           "' must be annotated 'Callable[P, R]' (function-decorators.md §3)",
                                       func_arg.span());
             return std::nullopt;
         }
-        const std::vector<AstValue>& elts = slice->list("elts");
+        const std::vector<AstValue>& elts = slice.list("elts");
         if (elts.size() != 2 || !elts[0].is_node() || !elts[1].is_node() ||
             elts[0].as_node().kind() != "Name" || elts[1].as_node().kind() != "Name") {
             diagnostics.emplace_back(Severity::Error, Stage::Resolve,
@@ -308,20 +308,20 @@ std::optional<DecoratorSchema> validate_decorator_definition(
             }
         }
         // The custom args of shape B are the keyword-only parameters.
-        for (const AstNode& kw : args_node->nodes("kwonlyargs")) {
+        for (const AstNode& kw : args_node.nodes("kwonlyargs")) {
             DecoratorCustomArg custom;
             custom.name = kw.string_field("arg").value_or("");
             custom.type_ann = kw.child("annotation");
             schema.custom_args.push_back(std::move(custom));
         }
-        const std::vector<AstValue>& kw_defaults = args_node->list("kw_defaults");
+        const std::vector<AstValue>& kw_defaults = args_node.list("kw_defaults");
         for (size_t i = 0; i < kw_defaults.size() && i < schema.custom_args.size(); ++i) {
             if (!kw_defaults[i].is_null()) {
                 schema.custom_args[i].default_expr = kw_defaults[i].is_node() ? &kw_defaults[i].as_node() : nullptr;
             }
         }
         // Shape B: `func` must default to None.
-        const std::vector<AstValue>& defaults = args_node->list("defaults");
+        const std::vector<AstValue>& defaults = args_node.list("defaults");
         bool func_defaults_none = defaults.size() == 1 && defaults[0].is_node() &&
                                   is_none(&defaults[0].as_node());
         if (schema.is_factory && !func_defaults_none) {
@@ -399,19 +399,15 @@ std::optional<DecoratorSchema> validate_decorator_definition(
             return std::nullopt;
         }
         const AstNode& if_node = body[1].as_node();
-        const AstNode* test = if_node.child("test");
+        const AstNode& test = if_node.node("test");
         const std::vector<AstValue>& if_body = if_node.list("body");
-        if (test == nullptr || test->kind() != "Compare" || !if_body.empty() && if_body.size() == 1 &&
-            if_body[0].is_node() && if_body[0].as_node().kind() == "Return") {
-            // shape check falls through to the explicit checks below
-        }
         {
-            bool ok_test = test != nullptr && test->kind() == "Compare";
+            bool ok_test = test.kind() == "Compare";
             if (ok_test) {
-                const AstNode* left = test->child("left");
-                const std::vector<AstValue>& ops = test->list("ops");
-                const std::vector<AstValue>& comps = test->list("comparators");
-                ok_test = left != nullptr && is_name(*left, func_param) && ops.size() == 1 && ops[0].is_node() &&
+                const AstNode& left = test.node("left");
+                const std::vector<AstValue>& ops = test.list("ops");
+                const std::vector<AstValue>& comps = test.list("comparators");
+                ok_test = is_name(left, func_param) && ops.size() == 1 && ops[0].is_node() &&
                           ops[0].as_node().kind() == "IsNot" &&
                           comps.size() == 1 && comps[0].is_node() && is_none(&comps[0].as_node());
             }
@@ -420,8 +416,7 @@ std::optional<DecoratorSchema> validate_decorator_definition(
             if (ok_body) {
                 const AstNode* ret_value = if_body[0].as_node().child("value");
                 ok_body = ret_value != nullptr && ret_value->kind() == "Call" &&
-                          ret_value->child("func") != nullptr &&
-                          is_name(*ret_value->child("func"), schema.wrapper_param);
+                          is_name(ret_value->node("func"), schema.wrapper_param);
                 const std::vector<AstValue>& call_args = ret_value->list("args");
                 ok_body = ok_body && call_args.size() == 1 && call_args[0].is_node() &&
                           is_name(call_args[0].as_node(), func_param);
@@ -451,10 +446,10 @@ std::optional<DecoratorSchema> validate_decorator_definition(
         std::string inner_pspec = pspec;
         std::string inner_typevar = typevar;
         // Recover `actual_func` from the decorador's own first parameter.
-        const AstNode* inner_args = inner.child("args");
+        const AstNode& inner_args = inner.node("args");
         std::optional<WrapperParamInfo> wrapper;
-        if (inner_args != nullptr && inner_args->list("args").size() == 1 && inner_args->list("args")[0].is_node()) {
-            inner_func_param = inner_args->list("args")[0].as_node().string_field("arg").value_or("");
+        if (inner_args.list("args").size() == 1 && inner_args.list("args")[0].is_node()) {
+            inner_func_param = inner_args.list("args")[0].as_node().string_field("arg").value_or("");
         }
         // The decorador's body must itself be [def wrapper, return wrapper].
         const std::vector<AstValue>& inner_body = inner.list("body");
@@ -508,9 +503,9 @@ bool decorator_arg_is_constant(const AstNode* value) {
     }
     if (value->kind() == "Name" && get_id(*value) == "None") return true;
     if (value->kind() == "UnaryOp") {
-        const AstNode* op = value->child("op");
-        const AstNode* operand = value->child("operand");
-        if (op != nullptr && op->kind() == "USub" && operand != nullptr && operand->kind() == "Constant") {
+        const AstNode& op = value->node("op");
+        const AstNode& operand = value->node("operand");
+        if (op.kind() == "USub" && operand.kind() == "Constant") {
             return true;
         }
     }

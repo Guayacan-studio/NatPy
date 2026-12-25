@@ -185,8 +185,9 @@ ordinary default.
 - `repr=` -- whether the field shows in the synthesized `__repr__`.
 - `init=` -- `False` makes the field no constructor parameter (§6a).
 
-Every other option (`kw_only=`, `metadata=`) and positional
-arguments are compile errors, as is `default` together with
+`compare`, `hash`, `repr` and `init` take a literal `True` or `False` (`hash` also
+`None`, its default), since they shape the generated code. Every other option
+(`kw_only=`, `metadata=`) and positional arguments are compile errors, as is `default` together with
 `default_factory`, and `field(...)` on a class that is not a `@dataclass`
 (validate.cpp's `validate_dataclasses`).
 

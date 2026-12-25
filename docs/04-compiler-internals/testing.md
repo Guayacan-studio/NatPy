@@ -56,6 +56,7 @@ tests/
 ├── errors/                 # single-module NEGATIVE fixtures (must be rejected)
 │   ├── err_assign_none_to_ref.py
 │   └── …
+├── check/                  # modules checked line by line against their `# ERR` markers (test_type_check_e2e.py)
 ├── multi/                  # multi-module PROJECTS (a directory each)
 │   ├── basic_import/
 │   │   ├── natpy-test.toml  # project-level expectations
@@ -656,7 +657,8 @@ reports one `PASS <n>` or `FAIL <n>: reason` line:
 3. source text the native AST bridge reports instead of crashing on: a lone
    surrogate in a `str` literal checks clean, a truncated `\x` escape and an
    encoding declaration naming a codec the bridge cannot decode are parse
-   errors with CPython's message (the latter without a position);
+   errors with CPython's message (the latter without a position); an unreadable
+   source and a host `python3` that is missing or prints no AST are internal errors;
 4. project mode: `tests/multi/project_app` (a native C and a C++ source, an
    include directory) copied under the directory, its variant `alpha` built
    through `--project` and run.
@@ -695,7 +697,9 @@ and without `-fno-noexcept-inference`), `test_definite_assignment_e2e.py`
 jumps out of a `finally`, with the shapes that must stay silent) and
 `test_type_check_e2e.py` (the exact set of S5 type-check diagnostics, each
 `# ERR <substring>` marker in its source, with the well-typed shapes beside
-them silent) and `test_assignability_matrix_e2e.py` (every source type against
+them silent; every file of `tests/check/` is held to such markers too, one per
+diagnostic of the line, and its functions without one must compile) and
+`test_assignability_matrix_e2e.py` (every source type against
 every target type in every kind of typed slot: `--check` must report exactly the
 flows its own small relation forbids, and every flow it allows must compile).
 A new kind of type or slot belongs in that matrix. Behavioural coverage of the passes lives in

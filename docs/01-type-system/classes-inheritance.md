@@ -408,6 +408,13 @@ class Cart:
         self.items = []
 ```
 
+A class body only declares: methods, annotated names, `type` aliases, the `NAME = value` members of an Enum (one per
+statement: neither `A = B = 1` nor unpacking), other names of a method (§4d), a docstring, `...` and `pass`, and the
+glue call `__emit_cpp__("...")`. Any other statement -- a call, a loop, a nested class, `Other.x: int = 1` -- is a compile
+error: CPython runs a class body, NatPy does not. A method declares its receiver (`self`, or the class in a
+`@classmethod`); without one it is a compile error unless it is a `@staticmethod`, where CPython raises `TypeError` at
+the call.
+
 ## 4c. Class-body values and `ClassVar`
 
 In CPython, `x: T = value` in a class body creates a **class attribute**,

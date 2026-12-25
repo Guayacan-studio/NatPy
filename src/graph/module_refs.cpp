@@ -24,7 +24,7 @@ using DefinesFn = std::function<bool(const std::string&, const std::string&)>;
 void convert_from_imports(ModuleOutline& outline, const ExistsFn& module_exists, const DefinesFn& defines_symbol) {
     std::vector<ImportDecl> added;
     for (ImportDecl& imp : outline.imports) {
-        if (imp.kind != ImportKind::FromImport || imp.implicit || imp.level != 0) continue;
+        if (imp.kind != ImportKind::FromImport) continue;
         std::vector<ImportedSymbol> kept;
         for (ImportedSymbol& sym : imp.symbols) {
             const std::string submodule = imp.module + "." + sym.name;
@@ -45,8 +45,7 @@ void convert_from_imports(ModuleOutline& outline, const ExistsFn& module_exists,
     if (!added.empty()) {
         outline.imports.erase(std::remove_if(outline.imports.begin(), outline.imports.end(),
                                              [](const ImportDecl& i) {
-                                                 return i.kind == ImportKind::FromImport && !i.implicit &&
-                                                        i.symbols.empty();
+                                                 return i.kind == ImportKind::FromImport && i.symbols.empty();
                                              }),
                               outline.imports.end());
         for (ImportDecl& decl : added) outline.imports.push_back(std::move(decl));
@@ -58,7 +57,7 @@ public:
     ChainRewriter(ModuleOutline& outline, const ExistsFn& module_exists, const DefinesFn& defines_symbol)
         : outline_(outline), module_exists_(module_exists), defines_symbol_(defines_symbol) {
         for (const ImportDecl& imp : outline.imports) {
-            if (imp.kind != ImportKind::Import || imp.implicit || imp.level != 0) continue;
+            if (imp.kind != ImportKind::Import) continue;
             if (imp.module_alias.has_value()) {
                 bindings_[*imp.module_alias] = imp.module;
             } else {
@@ -77,8 +76,7 @@ private:
         const AstNode* cur = &node;
         while (cur->kind() == "Attribute") {
             names.push_back(cur->string_field("attr").value_or(""));
-            cur = cur->child("value");
-            if (cur == nullptr) return {};
+            cur = &cur->node("value");
         }
         if (cur->kind() != "Name") return {};
         names.push_back(cur->string_field("id").value_or(""));
@@ -114,7 +112,7 @@ private:
         for (size_t j = 1; j < names.size() - 1; ++j) {
             if (module_exists_(prefix) && defines_symbol_(prefix, names[j])) break;
             prefix += "." + names[j];
-            if (module_exists_(prefix) && prefix != outline_.dotted_name) {
+            if (module_exists_(prefix)) {
                 found = j;
                 module = prefix;
             }
@@ -125,16 +123,14 @@ private:
         // The node spelling `names[0..found]` sits (names.size() - 1 - found) levels below the root.
         AstNode* target = &chain_root;
         for (size_t k = 0; k < names.size() - 1 - found; ++k) {
-            target = &target->get_mutable("value")->as_node_mutable();
+            target = &target->field("value").as_node_mutable();
         }
         const SourceSpan span = target->span();
         add_import(module, local, span);
-        const AstNode* ctx = target->child("ctx");
+        const AstNode& ctx = target->node("ctx");
         AstNode name("Name", span);
         name.set_field("id", AstValue(local));
-        if (ctx != nullptr) {
-            name.set_field("ctx", AstValue(std::make_unique<AstNode>(ctx->kind(), ctx->span())));
-        }
+        name.set_field("ctx", AstValue(std::make_unique<AstNode>(ctx.kind(), ctx.span())));
         *target = std::move(name);
     }
 
@@ -143,16 +139,7 @@ private:
             rewrite_chain(node);
             if (!flatten(node).empty()) return;  // a pure chain has nothing else beneath it
         }
-        for (auto& [name, value] : node.fields_mutable()) {
-            (void)name;
-            if (value.is_node()) {
-                walk(value.as_node_mutable());
-            } else if (value.is_list()) {
-                for (AstValue& item : value.as_list_mutable()) {
-                    if (item.is_node()) walk(item.as_node_mutable());
-                }
-            }
-        }
+        for_each_child_value(node, [&](AstValue& child, const std::string&) { walk(child.as_node_mutable()); });
     }
 
     ModuleOutline& outline_;
@@ -168,7 +155,7 @@ public:
 
     QualifiedRewriter(ModuleOutline& outline, const ResolveFn& resolve) : outline_(outline), resolve_(resolve) {
         for (const ImportDecl& imp : outline.imports) {
-            if (imp.kind != ImportKind::Import || imp.implicit || imp.level != 0) continue;
+            if (imp.kind != ImportKind::Import) continue;
             bindings_[imp.module_alias.value_or(imp.module)] = imp.module;
             // `import a.b` also binds `a`; the dotted spelling is the local name of `a.b` itself.
             if (!imp.module_alias.has_value()) {
@@ -220,21 +207,20 @@ private:
     static AstNode make_name(const std::string& id, const AstNode& like) {
         AstNode name("Name", like.span());
         name.set_field("id", AstValue(id));
-        if (const AstNode* ctx = like.child("ctx")) {
-            name.set_field("ctx", AstValue(std::make_unique<AstNode>(ctx->kind(), ctx->span())));
-        }
+        const AstNode& ctx = like.node("ctx");
+        name.set_field("ctx", AstValue(std::make_unique<AstNode>(ctx.kind(), ctx.span())));
         return name;
     }
 
     void rewrite(AstNode& attribute, const std::string& parent_kind, const std::string& field) {
-        const AstNode* base = attribute.child("value");
-        if (base == nullptr || base->kind() != "Name") return;
-        auto bound = bindings_.find(base->string_field("id").value_or(""));
+        const AstNode& base = attribute.node("value");
+        if (base.kind() != "Name") return;
+        auto bound = bindings_.find(base.string_field("id").value_or(""));
         if (bound == bindings_.end()) return;
         const std::string attr = attribute.string_field("attr").value_or("");
         std::optional<ModuleSymbolRef> ref = resolve_(bound->second, attr);
         if (!ref.has_value() || ref->module == outline_.dotted_name) return;
-        const bool is_store = attribute.child("ctx") != nullptr && attribute.child("ctx")->kind() != "Load";
+        const bool is_store = attribute.node("ctx").kind() != "Load";
         const bool call_callee = parent_kind == "Call" && field == "func";
         const bool wants_name =
             !is_store && (ref->kind == ModuleSymbolRef::Kind::Class ||
@@ -245,25 +231,17 @@ private:
             attribute = make_name(local, attribute);
             return;
         }
-        if (ref->module == bound->second && ref->name == attr) return;  // declared where it is named
+        if (ref->module == bound->second) return;  // declared where it is named
         const std::string local = "@" + ref->module;
         add_module_import(ref->module, local, attribute.span());
-        *attribute.get_mutable("value") = AstValue(std::make_unique<AstNode>(make_name(local, *base)));
-        *attribute.get_mutable("attr") = AstValue(ref->name);
+        attribute.field("value") = AstValue(std::make_unique<AstNode>(make_name(local, base)));
+        attribute.field("attr") = AstValue(ref->name);
     }
 
     void walk(AstNode& node, const std::string& parent_kind, const std::string& field) {
         if (node.kind() == "Attribute") rewrite(node, parent_kind, field);
         const std::string kind = node.kind();
-        for (auto& [name, value] : node.fields_mutable()) {
-            if (value.is_node()) {
-                walk(value.as_node_mutable(), kind, name);
-            } else if (value.is_list()) {
-                for (AstValue& item : value.as_list_mutable()) {
-                    if (item.is_node()) walk(item.as_node_mutable(), kind, name);
-                }
-            }
-        }
+        for_each_child_value(node, [&](AstValue& child, const std::string& name) { walk(child.as_node_mutable(), kind, name); });
     }
 
     ModuleOutline& outline_;

@@ -55,8 +55,8 @@ bool instantiated_on_use(const ClassInterface& ci, const ResolvedFunction& m, co
 }
 
 bool calls_member(const TypedNode& node, const std::string& name) {
-    const AstNode* func = node.kind == TypedNodeKind::Call ? node.ast->child("func") : nullptr;
-    if (func != nullptr && func->kind() == "Attribute" && func->string_field("attr").value_or("") == name) return true;
+    // Only an attribute has an `attr`.
+    if (node.kind == TypedNodeKind::Call && node.ast->node("func").string_field("attr") == name) return true;
     return std::any_of(node.children.begin(), node.children.end(), [&](const TypedNode& c) { return calls_member(c, name); });
 }
 
@@ -97,21 +97,19 @@ struct Growth {
 
     // The template a call instantiates on its own, besides the class of its receiver or result.
     void add_call(const std::string& from, const TypedNode& call, const ResolvedFunction* method) {
-        const AstNode* func = call.ast->child("func");
-        if (func != nullptr && func->kind() == "Subscript") func = func->child("value");
-        if (func == nullptr) return;
+        const AstNode& func = natpy::frontend::callee_without_type_args(*call.ast);
         std::vector<TypeId> own_args;
         if (call.annotations.explicit_call_type_args.has_value()) {
             for (const ResolvedType& t : *call.annotations.explicit_call_type_args) own_args.push_back(t.id);
         }
-        std::string name = func->string_field(func->kind() == "Name" ? "id" : "attr").value_or("");
+        std::string name = func.string_field(func.kind() == "Name" ? "id" : "attr").value_or("");
         const TypeId* receiver = nullptr;
         if (call.annotations.constructs_class) {
             name = "__init__";
             if (call.type.has_value()) receiver = &call.type->id;
         } else if (call.annotations.static_call_class.has_value()) {
             receiver = &*call.annotations.static_call_class;
-        } else if (func->kind() == "Attribute" && !call.children.empty() && call.children[0].type.has_value()) {
+        } else if (func.kind() == "Attribute" && !call.children.empty() && call.children[0].type.has_value()) {
             receiver = &call.children[0].type->id;
         }
         if (receiver == nullptr) {
