@@ -45,6 +45,14 @@ def is_function(f: Callable[[], int]) -> str:
     return f"{isinstance(f, Callable)} {isinstance(f, (int, Callable))} {isinstance(f, int)} {isinstance(f, object)}"
 
 
+def of_maybe(x: Counter | None, d: D | None) -> str:
+    return f"{isinstance(x, object)} {isinstance(d, (str, object))} {isinstance(d, A)}"
+
+
+def test_isinstance_of_what_may_be_none() -> None:
+    assert of_maybe(None, None) == "True True False" and of_maybe(Counter(), D()) == "True True True"
+
+
 def test_isinstance_of_functions_and_calls() -> None:
     c = Counter()
     assert not isinstance(c.bump(), int) and c.n == 1
@@ -257,6 +265,21 @@ def collected[T: A](x: T, others: list[T]) -> list[T]:
     return [x]
 
 
+def in_displays[T: A](x: T, y: T | None) -> int:
+    if isinstance(x, D) and isinstance(y, D):
+        ds: list[D] = [x, D()]
+        by_name: dict[str, D] = {"x": x}
+        pair: tuple[D, int] = (x, 1)
+        what: object = x
+        picked: D = x if len(ds) > 2 else y
+        return len(ds) + len(by_name) + pair[1] + picked.y + (1 if what is not None else 0)
+    return 0
+
+
+def test_a_tested_value_in_displays() -> None:
+    assert in_displays(D(), D()) == 7 and in_displays(D(), None) == 0
+
+
 def test_a_tested_value_stays_of_its_parameter() -> None:
     assert either(D(), D()).me() == "D" and either(A(), D()).me() == "D"
     more: list[A] = [A()]
@@ -316,3 +339,5 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_calls_that_bind_nothing, test_calls_that_bind_nothing.__name__)
     registry.add_test_method(test_a_tested_value_stays_of_its_parameter, test_a_tested_value_stays_of_its_parameter.__name__)
     registry.add_test_method(test_bounds_with_type_arguments, test_bounds_with_type_arguments.__name__)
+    registry.add_test_method(test_isinstance_of_what_may_be_none, test_isinstance_of_what_may_be_none.__name__)
+    registry.add_test_method(test_a_tested_value_in_displays, test_a_tested_value_in_displays.__name__)

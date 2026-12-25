@@ -314,11 +314,6 @@ public:
             skip();
             return *this;
         }
-        iterator operator++(int) {
-            iterator before = *this;
-            ++*this;
-            return before;
-        }
         bool operator==(const iterator& other) const { return at_ == other.at_; }
 
     private:
