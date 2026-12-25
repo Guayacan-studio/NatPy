@@ -78,7 +78,7 @@ void settle(TypedNode& node, const TypeOf& type_of) {
     for (TypedNode& c : node.children) settle(c, type_of);
     if (!node.type.has_value()) return;
     const std::vector<TypeId>& args = node.type->id.args;
-    if (node.kind == TypedNodeKind::DictExpr) {
+    if (node.kind == TypedNodeKind::DictExpr && args.size() == 2) {  // a display nothing gave types has none
         const size_t keys = node.children.size() / 2;  // all the keys, then all the values
         for (size_t i = 0; i < node.children.size(); ++i) settle_element(node.children[i], args[i < keys ? 0 : 1], type_of);
     } else if ((node.kind == TypedNodeKind::ListExpr || node.kind == TypedNodeKind::SetExpr) && args.size() == 1) {
