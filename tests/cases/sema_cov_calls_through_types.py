@@ -1,0 +1,273 @@
+# natpy-test: kind=case expect=run
+# summary: calls whose argument or result types come from the receiver, a slot or another argument -- a method called
+#   through a subclass of a generic class, an explicit `__getitem__` with a slice, a lambda typed by a `*` spread, a
+#   function bound by `partial`, an item dunder whose key converts as an argument does, `cls(...)` of a generic class
+# exercises: functions-and-calls.md, generics.md, operators-dunders.md
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from collections import OrderedDict
+from collections.abc import Iterable, Iterator
+from enum import Enum
+from functools import lru_cache, partial
+from math import sqrt
+from typing import Callable, overload
+import functools as ft
+import math
+
+
+class Box[T]:
+    v: T
+
+    def __init__(self, v: T) -> None:
+        self.v = v
+
+    def put(self, v: T) -> T:
+        self.v = v
+        return v
+
+    @classmethod
+    def make(cls, v: T) -> Box[T]:
+        return cls(v)
+
+    @staticmethod
+    def zero() -> int:
+        return 0
+
+
+class IntBox(Box[int]):
+    pass
+
+
+class ObjectBox(Box[object]):
+    pass
+
+
+def test_method_through_subclass_of_generic() -> None:
+    b = IntBox(1)
+    x: int = IntBox.put(b, 5)
+    assert x == 5 and b.v == 5
+    o = ObjectBox(1)
+    y: object = ObjectBox.put(o, 6)
+    assert y == 6 and o.v == 6
+
+
+def test_cls_of_generic_constructs() -> None:
+    b = Box[int].make(3)
+    assert b.v == 3
+    assert Box[str].make("a").v == "a"
+    assert Box[int].zero() == 0
+
+
+def test_explicit_getitem_keeps_the_container() -> None:
+    xs = [1, 2, 3]
+    ys: list[int] = xs.__getitem__(slice(0, 2))
+    ys.append(9)
+    assert ys == [1, 2, 9] and xs == [1, 2, 3]
+    assert xs.__getitem__(1) == 2
+    s: str = "abc".__getitem__(slice(1, 3))
+    assert s == "bc"
+    b: bytes = b"abc".__getitem__(slice(0, 2))
+    assert b == b"ab"
+
+
+def apply_all[T](f: Callable[[T], int], *xs: T) -> list[int]:
+    return [f(x) for x in xs]
+
+
+def test_spread_types_the_lambda() -> None:
+    words = ["a", "bcd"]
+    assert apply_all(lambda w: len(w) + 1, *words) == [2, 4]
+    assert apply_all(lambda w: len(w), "x", *words) == [1, 1, 3]
+
+
+def make[T, U](t: type[T], f: Callable[[U], T], u: U) -> T:
+    return f(u)
+
+
+def with_optional_class[T, U](u: U, t: type[T] | None = None) -> U:
+    return u
+
+
+def test_class_values_and_lambdas() -> None:
+    b = make(IntBox, lambda q: IntBox(q), 4)
+    assert b.v == 4
+    assert with_optional_class(3) == 3
+
+
+def app(f: Callable[[int], int], x: int) -> int:
+    return f(x)
+
+
+def double(x: int) -> int:
+    return x * 2
+
+
+def scaled(x: int, *, by: list[float], times: int = 1) -> float:
+    return x * by[0] * times
+
+
+@overload
+def shape(a: int) -> int: ...
+@overload
+def shape(a: str) -> str: ...
+def shape(a: object) -> object:
+    return a
+
+
+class Holder:
+    cb: Callable[[int], int]
+
+    def __init__(self) -> None:
+        self.cb = double
+
+
+def noop(x: int) -> None:
+    pass
+
+
+handler: Callable[[int], int] = double
+
+
+def test_partial_of_functions() -> None:
+    assert partial(app, double)(4) == 8
+    assert partial(app, f=double, x=5)() == 10
+    assert ft.partial(double, 3)() == 6
+    assert partial(scaled, 2, by=[1.5])() == 3.0
+    assert partial(scaled, 2, by=[1.5], times=2)() == 6.0
+    assert partial(math.comb, 4)(2) == 6
+    assert partial(IntBox(3).put, 4)() == 4
+    assert partial(handler, 4)() == 8
+
+    def local(a: int, b: int) -> int:
+        return a - b
+
+    assert partial(local, 5)(3) == 2
+    assert partial(local, b=5, a=7)() == 2
+    done: Callable[[int], None] = noop
+    partial(done, 1)()
+
+
+class ByFloat:
+    def __getitem__(self, k: float) -> float:
+        return k / 2
+
+
+class ByName:
+    def __getitem__(self, k: str | None) -> str:
+        return "none" if k is None else k
+
+
+class ByBase:
+    def __getitem__(self, k: Box[int]) -> int:
+        return k.v
+
+
+def test_item_keys_convert_like_arguments() -> None:
+    assert ByFloat()[3] == 1.5
+    assert ByFloat()[True] == 0.5
+    assert ByName()[None] == "none"
+    assert ByName()["a"] == "a"
+    assert ByBase()[IntBox(7)] == 7
+    pairs: dict[tuple[object, object], int] = {(1, "a"): 2}
+    key = (1, "a")
+    assert pairs[key] == 2
+
+
+class Countdown:
+    def __iter__(self) -> Iterator[int]:
+        yield 1
+        yield 2
+
+    def __reversed__(self) -> Iterable[int]:
+        yield 2
+        yield 1
+
+
+def test_reversed_generator_with_iterable_result() -> None:
+    assert [x for x in reversed(Countdown())] == [2, 1]
+
+
+class Named(ABC):
+    @property
+    @abstractmethod
+    def name(self) -> str: ...
+
+
+class Thing(Named):
+    @property
+    def name(self) -> str:
+        return "thing"
+
+
+def test_abstract_property_is_implemented() -> None:
+    assert Thing().name == "thing"
+
+
+class Doubler:
+    def __call__(self, n: int) -> int:
+        return n if n > 10 else self(n * 2)
+
+
+def test_self_is_callable() -> None:
+    assert Doubler()(3) == 12
+
+
+class Cached:
+    calls: int
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    @lru_cache(maxsize=None)
+    def slow(self, n: int) -> int:
+        self.calls += 1
+        return n
+
+
+class Owner:
+    inner: Cached
+
+    def __init__(self) -> None:
+        self.inner = Cached()
+
+
+@lru_cache(maxsize=None)
+def square(n: int) -> int:
+    return n * n
+
+
+def test_cache_statistics_through_paths() -> None:
+    o = Owner()
+    assert o.inner.slow(1) == 1 and o.inner.slow(1) == 1
+    assert o.inner.calls == 1
+    assert o.inner.slow.cache_info().hits >= 1
+    Cached.slow.cache_clear()
+    assert o.inner.slow.cache_info().hits == 0
+    square(2)
+    square(2)
+    assert square.cache_info().hits == 1
+
+
+def test_fromkeys_and_union() -> None:
+    assert OrderedDict.fromkeys(["b", "a"], 1) == OrderedDict([("b", 1), ("a", 1)])
+    assert sorted(frozenset().union([2, 1])) == [1, 2]
+    assert sorted(set().union(*[[3], [1]])) == [1, 3]
+    assert sqrt(4.0) == 2.0
+
+
+def __main__() -> int:
+    test_method_through_subclass_of_generic()
+    test_cls_of_generic_constructs()
+    test_explicit_getitem_keeps_the_container()
+    test_spread_types_the_lambda()
+    test_class_values_and_lambdas()
+    test_partial_of_functions()
+    test_item_keys_convert_like_arguments()
+    test_reversed_generator_with_iterable_result()
+    test_abstract_property_is_implemented()
+    test_self_is_callable()
+    test_cache_statistics_through_paths()
+    test_fromkeys_and_union()
+    print("ok")
+    return 0
