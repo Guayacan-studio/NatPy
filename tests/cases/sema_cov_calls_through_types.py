@@ -463,11 +463,11 @@ def byte_item[T: bytes](x: T) -> int:
 
 def list_items[T: list[int]](x: T) -> int:
     x[0] += 1
-    return x[0] + len(x[0:1])
+    return x[0] + (x[0:1] + [5])[1]
 
 
 def test_items_of_a_bounded_type_parameter() -> None:
-    assert text_items("abc") == "aab" and byte_item(b"ab") == 97 and list_items([1]) == 3
+    assert text_items("abc") == "aab" and byte_item(b"ab") == 97 and list_items([1]) == 7
 
 
 def test_discovery(registry: ITestRegistry) -> None:

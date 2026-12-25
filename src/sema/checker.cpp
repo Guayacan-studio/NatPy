@@ -20506,9 +20506,9 @@ private:
         // An item of a value whose type parameter is bounded by a builtin container: C++ finds the member once it knows
         // the class.
         if (const ResolvedType* bound = class_bound(*base_type);
-            bound != nullptr && bound->id.module == "builtins" && slice.kind() != "Slice" && !force_getitem &&
+            bound != nullptr && bound->id.module == "builtins" && !force_getitem &&
             expr.node("ctx").kind() == "Load") {
-            if (bound->id.name == "str") return *bound;
+            if (bound->id.name == "str" || slice.kind() == "Slice") return *bound;
             if (!bound->id.args.empty()) return type_from_id(bound->id.args.back());
         }
 
