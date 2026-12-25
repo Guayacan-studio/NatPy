@@ -238,7 +238,9 @@ void test_locate_toolchain() {
     NATPY_CHECK(!rt.found && rt.cxx_path == "clang++.exe" && rt.how == "autodetect:windows");
     rt = locate(host_of(HostPlatform::Windows), "", WindowsToolchain::Msvc);
     NATPY_CHECK(!rt.found && rt.cxx_path == "cl.exe" && uses_cl_syntax(rt) && rt.cache.exe.empty());
-    rt = locate(host_of(HostPlatform::Windows), "", WindowsToolchain::ClangCl);
+    // The machine running this may have a Visual Studio of its own.
+    const std::pair<const std::string, std::string> no_studio{"ProgramFiles(x86)", (dir.path() / "none").string()};
+    rt = locate(host_of(HostPlatform::Windows, {no_studio}), "", WindowsToolchain::ClangCl);
     NATPY_CHECK(!rt.found && rt.msvc_target && rt.how.find("was found, pass --cxx") != std::string::npos);
     rt = locate(host_of(HostPlatform::MacOS));
     NATPY_CHECK(rt.cxx_path == "/usr/bin/clang++" && rt.linker_style == LinkerStyle::AppleLd);
@@ -265,7 +267,7 @@ void test_locate_toolchain() {
     };
     rt = clang_cl({{"VCINSTALLDIR", (dir.path() / "VC").string()}});
     NATPY_CHECK(rt.found && rt.ar_path.find("llvm-ar.exe") != std::string::npos && rt.linker_style == LinkerStyle::LldLink);
-    NATPY_CHECK(!clang_cl({{"VCINSTALLDIR", (dir.path() / "none").string()}}).found);
+    NATPY_CHECK(!clang_cl({no_studio, {"VCINSTALLDIR", (dir.path() / "none").string()}}).found);
 #if !defined(_WIN32)
     const auto visual_studio = [&](const std::string& program_files, const std::string& body) {
         script(dir.path() / program_files / "Microsoft Visual Studio" / "Installer" / "vswhere.exe", body);

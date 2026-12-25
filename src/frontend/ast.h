@@ -12,8 +12,10 @@
 // hand-roll `std::visit`/`std::get` everywhere.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -298,6 +300,13 @@ public:
 
     class iterator {
     public:
+        using iterator_category = std::forward_iterator_tag;
+        using value_type = AstNode;
+        using difference_type = std::ptrdiff_t;
+        using pointer = const AstNode*;
+        using reference = const AstNode&;
+
+        iterator() = default;
         iterator(const AstValue* at, const AstValue* end) : at_(at), end_(end) { skip(); }
         const AstNode& operator*() const { return at_->as_node(); }
         iterator& operator++() {
@@ -305,14 +314,19 @@ public:
             skip();
             return *this;
         }
-        bool operator!=(const iterator& other) const { return at_ != other.at_; }
+        iterator operator++(int) {
+            iterator before = *this;
+            ++*this;
+            return before;
+        }
+        bool operator==(const iterator& other) const { return at_ == other.at_; }
 
     private:
         void skip() {
             while (at_ != end_ && !at_->is_node()) ++at_;
         }
-        const AstValue* at_;
-        const AstValue* end_;
+        const AstValue* at_ = nullptr;
+        const AstValue* end_ = nullptr;
     };
 
     iterator begin() const { return {items_.data(), items_.data() + items_.size()}; }
