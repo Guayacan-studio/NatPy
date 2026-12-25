@@ -3815,9 +3815,10 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             const TypedNode& t = target.children[i];
             const TypedNode& v = value.children[i];
             const std::string name = t.kind == TypedNodeKind::Name ? t.ast->string_field("id").value_or("") : "";
-            const bool plain = v.type.has_value() && v.type->id == t.type->id && !v.type->nullable &&
-                               !t.type->nullable && !v.type->is_generator && !v.type->is_none_marker &&
-                               v.kind != TypedNodeKind::Lambda && v.annotations.conversions.empty();
+            // A function by its name has no type (check_values_typed).
+            const bool plain = v.type.has_value() && v.type->id == t.type->id && !v.type->nullable && !t.type->nullable &&
+                               !v.type->is_generator && !v.type->is_none_marker && v.kind != TypedNodeKind::Lambda &&
+                               v.annotations.conversions.empty();
             if (name.empty() || !plain || is_declared(name) || own_.variables.count(name) != 0 || !names.insert(name).second ||
                 t.annotations.discarded_target || t.annotations.storage == TypedAnnotations::Storage::Borrow) {
                 return false;
@@ -11443,7 +11444,8 @@ private:
             // `int64_t` and *does* need wrapping, so nullability must be
             // part of the test).
             if (i < params->size() && arg_node.type.has_value() && (*params)[i].type.nullable &&
-                (*params)[i].type.is_type_param && !(arg_node.type->nullable && is_optional_storage(*arg_node.type))) {
+                (*params)[i].type.is_type_param && !arg_node.type->is_none_marker &&
+                !(arg_node.type->nullable && is_optional_storage(*arg_node.type))) {
                 // `arg_node.type` is the argument's own PRE-boxing static type (e.g. `int`), but
                 // when checker.cpp marked the argument ConversionKind::Box (the type param resolved to `object`
                 // and the argument's own type doesn't already match it, e.g. `dict[str,
@@ -11893,11 +11895,13 @@ private:
                     for (size_t i = 0; i < types.size(); ++i) {
                         if (!out.empty()) out += ", ";
                         if (type_param_used_as_type_descriptor(tps[i].name, params)) {
-                            // The slot is `Ref<T__desc>`; an enclosing `type[U]` parameter's U has its `U__desc`.
+                            // The slot is `Ref<T__desc>`; an enclosing `type[U]` parameter's U has its `U__desc`. The
+                            // slot of a T nothing binds is empty, so any descriptor serves.
+                            const bool unbound = types[i].id.module.empty() && types[i].id.name == "object";
                             const bool primitive =
                                 types[i].id.module.empty() && natpy::sema::is_builtin_primitive_name(types[i].id.name);
                             out += (types[i].is_type_param || types[i].id.is_type_param) ? types[i].id.name + "__desc, "
-                                   : primitive
+                                   : primitive || unbound
                                        ? "NatPy::rt::type, "
                                        : bare_reference_inner_type(types[i], own_.dotted_name, &ctx_) + "::type_npy7, ";
                         }
@@ -13288,30 +13292,10 @@ private:
                 return *generic_call;
             }
 
-            TypeId cid = class_id_for_name(base_name);
-            if (!cid.name.empty()) {
-                if (const ClassInterface* ci = find_class_interface(cid, ctx_); !ci->type_params.empty()) {
-                    // `node.type` is the instantiation (`Box[int](...)`); `cid` names the bare class.
-                    return emit_constructor_call(*ci, node, by_ast, node.type->id);
-                }
-            }
-            // `mod.Box[int](5)`: the module-qualified constructor call, typed by the checker as the
-            // instantiated class itself.
-            // A native cpp libcpp container/pointer constructor call
-            // (`vector[cython.int]()`, `cython.libcpp.unordered_map[K,
-            // V]()`, bare-imported or dotted alike): checker.cpp's
-            // type_of_call already resolved this Subscript-callee call to
-            // the native container's own ResolvedType (is_native_cpp, via
-            // resolver_.resolve on the Subscript itself) once it determined
-            // `base_name` doesn't name a real user-defined generic class --
-            // render that type directly and default-construct it, rather
-            // than falling through to the list/dict/set/frozenset
-            // literal-constructor fallback below, which otherwise
-            // (wrongly) assumes any other bracketed, non-generic-class
-            // constructor call must be one of those four.
-            return cpp_storage_type(*node.type, own_.dotted_name, &ctx_) + "()";
-            if (!node.type.has_value()) return "0";
-            return "NatPy::rt::natpy_make_init<" + bare_reference_inner_type(*node.type, own_.dotted_name, &ctx_) + ">()";
+            // The type the checker gave the call is what it constructs: a native container (`vector[cython.int]()`), or
+            // the instantiated class of `Box[int](...)` and `mod.Box[int](...)`.
+            if (node.type->is_native_cpp) return cpp_storage_type(*node.type, own_.dotted_name, &ctx_) + "()";
+            return emit_constructor_call(*find_class_interface(node.type->id, ctx_), node, by_ast, node.type->id);
         }
 
         if (func.kind() == "Attribute") {
@@ -13407,7 +13391,7 @@ private:
                 bool has_keyword_args =
                     !node.ast->list("keywords").empty();
                 const ResolvedFunction* base_method =
-                    base_ci != nullptr ? find_method_recursive(*base_ci, attr, ctx_) : nullptr;
+                    bound_signature(base_ci != nullptr ? find_method_recursive(*base_ci, attr, ctx_) : nullptr, node);
                 // A dataclass base's synthesized `__init__` shadows any inherited one and has no declaration to
                 // find: bind against its field signature, as a construction of that base would.
                 ResolvedFunction synthesized_init;

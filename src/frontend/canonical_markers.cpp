@@ -75,20 +75,24 @@ public:
     }
 
 private:
-    // `from typing import Callable as Cb`: `Cb[[int], str]` is spelled `Callable[[int], str]` from here on.
+    // The names later stages recognize by spelling, in whatever way the module spells them (`Cb` after `from typing import
+    // Callable as Cb`, `typing.ClassVar`, `enum.Enum`), are spelled by their own name from here on.
     void name_special_forms(AstNode& node) {
+        for_each_child_value(node, [&](AstValue& child, const std::string&) { name_special_form(child); });
+    }
+
+    void name_special_form(AstValue& value) {
         static const std::set<std::string> kForms = {
             "typing.Callable", "collections.abc.Callable", "typing.Optional", "typing.Union", "typing.Final",
-            "typing.ClassVar",
+            "typing.ClassVar", "typing.Protocol", "typing.NoReturn", "typing.Never", "enum.Enum", "enum.IntEnum",
+            "enum.StrEnum", "enum.auto",
         };
-        if (node.kind() == "Subscript") {
-            AstNode& base = node.field("value").as_node_mutable();
-            const auto symbol = symbols_.find(id_of(base));
-            if (symbol != symbols_.end() && kForms.count(symbol->second) != 0) {
-                base.field("id") = AstValue(symbol->second.substr(symbol->second.rfind('.') + 1));
-            }
-        }
-        for_each_child_value(node, [&](AstValue& child, const std::string&) { name_special_forms(child.as_node_mutable()); });
+        AstNode& node = value.as_node_mutable();
+        const std::optional<std::string> qualified = qualified_name(node);
+        if (!qualified.has_value() || kForms.count(*qualified) == 0) return name_special_forms(node);
+        const std::string name = qualified->substr(qualified->rfind('.') + 1);
+        const auto other = symbols_.find(name);  // the module's own `Final` keeps the name
+        if (other == symbols_.end() || other->second == *qualified) value = name_node(name, node.span());
     }
 
     static bool is_def(const AstNode& n) { return n.kind() == "FunctionDef"; }

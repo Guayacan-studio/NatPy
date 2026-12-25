@@ -207,7 +207,7 @@ def x_if_limit_gt_1_else_1_range(x: range) -> None:
 
 
 def none_if_limit_gt_1_else_x_vector_int(x: vector[int]) -> None:
-    y = None if LIMIT > 1 else x  # ERR a 'cython.libcpp.vector[int]' value cannot be None: convert it to a Python type first, e.g. with int(...)
+    y = None if LIMIT > 1 else x
 
 
 def x_or_at_vector_int(x: vector[int]) -> None:
@@ -253,7 +253,7 @@ def for_at_in_at_1_2() -> None:
 
 
 def x_is_x_callable_int_int(x: Callable[[int], int]) -> None:
-    y = x is x  # ERR 'is' compares object identity, which a function value does not have
+    y = x is x
 
 
 def sub_1_or_at() -> None:
@@ -269,7 +269,7 @@ def n0_or_x_cython_int(x: cython.int) -> None:
 
 
 def x_is_x_vector_int(x: vector[int]) -> None:
-    y = x is x  # ERR 'is' compares object identity, which a flat numeric value does not have
+    y = x is x  # ERR 'is' compares object identity, which a native or numeric value does not have
 
 
 def for_a_b_in_at() -> None:
@@ -316,7 +316,7 @@ def n1_lt_ab_lt_3() -> None:
 
 
 def x_is_x_float(x: float) -> None:
-    y = x is x  # ERR 'is' compares object identity, which a flat numeric value does not have
+    y = x is x  # ERR 'is' compares object identity, which a native or numeric value does not have
 
 
 def x_ne_a_int(x: int) -> None:

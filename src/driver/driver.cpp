@@ -28,6 +28,7 @@
 #include "../codegen/emit_source.h"
 #include "../codegen/type_mapping.h"
 #include "../discovery/module_map.h"
+#include "../frontend/desugar_del.h"
 #include "../frontend/desugar_method_alias.h"
 #include "../frontend/desugar_tstring.h"
 #include "../frontend/desugar_with.h"
@@ -274,6 +275,7 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
         // synthesized `import string.templatelib` joins the import graph (strings.md §9).
         natpy::frontend::desugar_template_strings(*ast);
         natpy::frontend::desugar_method_aliases(*ast);
+        natpy::frontend::desugar_del_targets(*ast);
         verbose_log(config, "  S2: extracting outline for " + dotted_name);
 
         std::vector<Diagnostic> outline_diagnostics;

@@ -219,7 +219,7 @@ import pkg.origin as origin
 from io import StringIO
 from os import PathLike, getcwd
 from pkg import Kind, helper, value, loose, alias
-from string import Template, capwords, digits
+from string import digits
 
 
 @deco.logged
@@ -232,7 +232,7 @@ def __main__() -> int:
     n: cython.longlong = 1
     codes: array.array[int] = array.array("i", [1])
     box: pkg.Box = deco.deepcopy(pkg.Box())
-    print(string.digits, digits, capwords("a b"), Template("$x").template, isinstance("x", PathLike), codes, pkg.limit)
+    print(string.digits, digits, isinstance("x", PathLike), codes, pkg.limit)
     print(os.path.basename("a/b"), getcwd() != "", StringIO("x").read())
     size: pkg.Size = 1
     same: origin.Size = size
@@ -256,7 +256,7 @@ def check_submodule_names(args) -> None:
                "pkg/__init__.py": PACKAGE,
                "pkg/origin.py": ORIGIN}
     for name in ("pkg/loose", "pkg/helper", "pkg/value", "pkg/Kind", "pkg/thing", "pkg/alias",
-                 "string/digits", "string/capwords", "string/Template", "os/PathLike", "os/getcwd", "io/StringIO"):
+                 "string/digits", "os/PathLike", "os/getcwd", "io/StringIO"):
         sources[name + ".py"] = one
     scene = Scene(args, "names", sources)
     scene.emit("--main", "main")

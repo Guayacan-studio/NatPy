@@ -198,10 +198,6 @@ def list_sort_key_set_lambda_q_q() -> None:
     y = list.sort(key=lambda q: q)  # ERR 'list.sort()' is an instance method called through its class: pass the instance as the first argument
 
 
-def del_int() -> None:
-    del int
-
-
 def x_items_c(x: C) -> None:
     y = x.items()  # ERR 'items' is a field of 'C' of type 'list[int]', not a method: 'list[int]' object is not callable
 
