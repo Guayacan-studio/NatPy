@@ -102,11 +102,25 @@ NatPy/
 │   ├── cli/                     # S0 front door
 │   │   ├── args.{h,cpp}         #   flag parsing (cli.md §2); `to_argv` / `format_response_file`
 │   │   │                        #   render a merged recipe back into a child's response file
-│   │   ├── config.{h,cpp}       #   effective config + config hash
+│   │   ├── config.{h,cpp}       #   effective config
 │   │   └── terminal.{h,cpp}     #   `--color`: terminal detection, NO_COLOR/FORCE_COLOR, Windows VT and
 │   │                            #   UTF-8 console setup, the colored/emoji decoration of human output
 │   ├── driver/                  # orchestration (pipeline §6)
-│   │   ├── driver.{h,cpp}       #   builds the task DAG, owns the run
+│   │   ├── driver.{h,cpp}       #   owns the run: discovery, the front end (cold or incremental), S6
+│   │   ├── request_checks.{h,cpp} # what a command line cannot ask for, before any work
+│   │   ├── install_layout.{h,cpp} # where the runtime, the stdlib and the caches are (§4a)
+│   │   ├── backend_build.{h,cpp} #  S7: PCH, compiles, archive or link, the bundle
+│   │   ├── backend_settings.{h,cpp} # the settings every compile and link of a build shares
+│   │   ├── library_bundle.{h,cpp}, bundle_manifest.{h,cpp}, bundle_files.h
+│   │   │                        #   loading a `.natpylib`; its manifest, read and written in one place
+│   │   ├── bundle_writer.{h,cpp}, bundle_merge.{h,cpp}
+│   │   │                        #   `--emit library`; `--bundle-merge` (library-bundles.md §5.4a)
+│   │   ├── deployment.{h,cpp}   #   the run-time files of shared libraries beside the output
+│   │   ├── host_flags.{h,cpp}   #   `--host-flags`
+│   │   ├── vs_project.{h,cpp}   #   the Visual Studio configuration of a build (visual-studio.md)
+│   │   ├── compile_cache.{h,cpp} #  `--compile-cache` (pipeline.md §7b)
+│   │   ├── atomic_file.h        #   header-only: files and trees that appear whole or not at all
+│   │   ├── json_member.h, log.h #   header-only: reading natpy's own JSON; the `-v` log
 │   │   ├── thread_pool.h        #   worker pool behind the `-j` fan-out (`parallel_for`;
 │   │   │                        #   thread_pool_impl.h)
 │   │   ├── incremental.{h,cpp}  #   the build state an incremental build reuses work from (pipeline.md §7)
@@ -126,6 +140,10 @@ NatPy/
 │   │   ├── pyproject.{h,cpp}    #   pyproject.toml model: find/load, variants, recipes, layers,
 │   │   │                        #   interpolation (reads TOML through third_party/tomlplusplus)
 │   │   ├── recipe_file.{h,cpp}  #   the recipe file an umbrella wheel publishes (project-config.md §12)
+│   │   ├── build_environment.{h,cpp} # what `vcvars`, `env-script` and `env` give a variant's children
+│   │   ├── umbrella_marker.{h,cpp} # `lib/natpy/dists/<dist>.json`, written and read
+│   │   ├── project_wheels.{h,cpp} # the contents of the payload and umbrella wheels
+│   │   ├── files.h              #   header-only: the file and environment queries the directory shares
 │   │   ├── git_version.{h,cpp}  #   `--lib-version git` / `version-source = "git"`: `git describe` in the
 │   │   │                        #   project directory, mapped to PEP 440 (pep.cpp)
 │   │   ├── installed_docs.{h,cpp} # the docs and assets NatPy wheels install, `--list-docs`
@@ -136,7 +154,7 @@ NatPy/
 │   ├── package/                 # wheels (wheel-distribution.md)
 │   │   ├── pep.{h,cpp}          #   PEP 440/503/508/685 names, versions, requirements; git describe, release gate
 │   │   ├── sha256.{h,cpp}       #   SHA-256 and URL-safe base64 for RECORD
-│   │   ├── zip_writer.{h,cpp}   #   deterministic, streaming ZIP over miniz
+│   │   ├── zip_writer.{h,cpp}   #   deterministic, streaming ZIP over miniz; digests what it stores
 │   │   └── wheel.{h,cpp}        #   METADATA/WHEEL/RECORD, payload and umbrella wheels
 │   ├── discovery/               # S0
 │   │   └── module_map.{h,cpp}   #   dotted name ↔ path, source hashing
@@ -544,7 +562,7 @@ stdlib's `.py` sources are not shipped at all — the stdlib is a bundle of
 headers, serialized interfaces and archives — and there is no
 `include/natpy_stdlib/` or umbrella header.
 
-`resolve_install_prefix()` in `driver.cpp` identifies an install/package
+`resolve_install_prefix()` in `src/driver/install_layout.cpp` identifies an install/package
 prefix by probing candidate directories for `include/natpy_rt/object.h`
 (including a `Contents/Resources` fallback for the macOS bundle layout
 above), then locates the stdlib bundles at the fixed
@@ -565,7 +583,7 @@ build/scons/<cache_key>/stdlib/bundles/natpy_stdlib-<natpy version>+<flavor>.nat
 
 The build tree nests the executable two levels deep (`<cache_key>/bin/`) and
 keeps the stdlib bundles in a sibling `stdlib/bundles/` directory, which is
-why `resolve_stdlib_bundle_root()` (`driver.cpp`) includes the fixed
+why `resolve_stdlib_bundle_root()` (`install_layout.cpp`) includes the fixed
 `<exe>/../stdlib/bundles/` candidate next to the install-prefix one
 (`<prefix>/lib/natpy/stdlib/`, plus executable-relative `lib/natpy/stdlib`
 offsets). A build tree holds the flavor of its own mode (`o0` for

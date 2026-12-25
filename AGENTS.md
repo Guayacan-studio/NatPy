@@ -346,7 +346,7 @@ For a quick lookup while implementing, jump to `99-codegen-reference/mapping-tab
    that's where NatPy's own stdlib module names live (`string`, `math`,
    `types`, ...) — out of any directory that could ever appear on an
    angle-bracket search path, which is what lets a cross-module import
-   resolve via a plain `-I`/`/I` (`req.include_dirs`, driver.cpp) on every
+   resolve via a plain `-I`/`/I` (backend_settings.cpp) on every
    backend uniformly, MSVC included (MSVC's `/I` has no quote-only mode,
    unlike Clang/GCC's `-iquote`). `import m` emits only the include;
    `from m import S` emits the include plus a per-symbol alias

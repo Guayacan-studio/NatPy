@@ -216,7 +216,7 @@ lives only to the end of its own declaration). So with the flag a hoisted handle
 common case, and the flag is as unsafe there as it is inline.
 
 The flag changes emitted `.cpp`, so it is part of the build-options key of the incremental build (a change
-rebuilds everything) and of `global_config_hash`. It changes no `.ntpi`: the summaries are still computed and
+rebuilds everything). It changes no `.ntpi`: the summaries are still computed and
 published, so a module built with the flag and one built without it interoperate, and a prebuilt library or
 stdlib wheel keeps the pins it was built with (the flag affects only the modules this build emits). The
 bundle manifest's `traits` do not record it.

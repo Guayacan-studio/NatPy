@@ -15,7 +15,8 @@
 > unchanged: it is what every variant lowers to.
 
 *Status: implemented. The model is `src/project/pyproject.{h,cpp}` and the
-build loop `src/project/project_mode.{h,cpp}`; the bundle-side pieces are in
+build loop `src/project/project_mode.{h,cpp}`, with the children's environment in
+`build_environment.{h,cpp}` and the wheels in `project_wheels.{h,cpp}`; the bundle-side pieces are in
 [library-bundles.md §10](library-bundles.md#10-implementation-status) and what
 tests them in [testing.md §8](testing.md#8-library-bundle-round-trip).*
 
