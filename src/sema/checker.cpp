@@ -537,6 +537,18 @@ void collect_bound_names(const AstNode& node, std::set<std::string>& out) {
     });
 }
 
+// The names the body of the function `def` binds in the function's own scope, not in a comprehension's, a lambda's or a
+// nested function's.
+void collect_scope_names(const AstNode& def, std::set<std::string>& out) {
+    for (const AstNode& stmt : def.nodes("body")) {
+        natpy::frontend::visit_name_bindings(stmt, /*nested=*/false, [&](NameBinding kind, const std::string& name) {
+            if (kind != NameBinding::Global && kind != NameBinding::Nonlocal && kind != NameBinding::ComprehensionTarget) {
+                out.insert(name);
+            }
+        });
+    }
+}
+
 // Whether `node` reads or deletes `name` (a Load or Del of a bare Name) anywhere in its subtree, nested
 // functions, lambdas and comprehensions included: a nested scope that binds the name itself only makes
 // the answer conservative.
@@ -962,7 +974,8 @@ private:
     // type_of_attribute. Empty outside a wrapper body.
     std::optional<std::string> decorator_forward_func_;
     std::optional<std::string> decorator_forward_ret_;
-    // Every name the function body being walked binds anywhere (collect_bound_names).
+    // The names of the scopes being walked, wherever their body binds them (collect_scope_names): the function's and
+    // those of the nested functions around the current statement.
     std::set<std::string> function_bound_names_;
     // The names a lambda, a nested function or a `partial(...)` of the function being checked reads.
     std::set<std::string> function_captured_names_;
@@ -6051,7 +6064,7 @@ private:
     // is made active (opaque, codegen-deferred like any generic body).
     void walk_decorator_template(const AstNode& template_def, TypedModule& mod) {
         function_bound_names_.clear();
-        collect_bound_names(template_def, function_bound_names_);
+        collect_scope_names(template_def, function_bound_names_);
         UnderscoreReadScope underscore_scope(function_reads_underscore_, function_reads_name(template_def, "_"));
         std::string name = template_def.string_field("name").value_or("");
         auto dit = own_.decorators.find(name);
@@ -6542,7 +6555,7 @@ private:
     void walk_free_function_body(const AstNode& func_def, const ResolvedFunction* rf, const std::string& name,
                                  TypedModule& mod) {
         function_bound_names_.clear();
-        collect_bound_names(func_def, function_bound_names_);
+        collect_scope_names(func_def, function_bound_names_);
         function_captured_names_.clear();
         collect_captured_names(func_def, function_captured_names_, /*captured=*/false);
         collect_rebound_names(func_def);
@@ -7052,7 +7065,7 @@ private:
     void walk_method_body(const AstNode& func_def, const ClassInterface* ci, const ResolvedFunction* rf,
                           const std::string& qname, TypedModule& mod) {
         function_bound_names_.clear();
-        collect_bound_names(func_def, function_bound_names_);
+        collect_scope_names(func_def, function_bound_names_);
         function_captured_names_.clear();
         collect_captured_names(func_def, function_captured_names_, /*captured=*/false);
         collect_rebound_names(func_def);
@@ -11779,7 +11792,10 @@ private:
         NarrowFacts outer_facts = narrow_env_;
         ++narrow_effects_;  // the body runs later
         narrow_env_ = closure_entry_facts(body_locals);
+        const std::set<std::string> enclosing_names = function_bound_names_;
+        collect_scope_names(stmt, function_bound_names_);
         node.children.push_back(walk_block_stmts(stmt.list("body"), false));
+        function_bound_names_ = enclosing_names;
         for (TypedNode& d : typed_defaults) node.children.push_back(std::move(d));
         node.annotations.nested_def_defaults = std::move(default_names);
         narrow_env_ = std::move(outer_facts);
@@ -12658,6 +12674,8 @@ private:
         // A `_` in an unpacking target binds nothing unless the function reads `_` (discarded_target_leaves_),
         // so only then does the function's own binding of it count.
         if ((id != "_" || function_reads_underscore_) && function_bound_names_.count(id) != 0) return true;
+        // A parameter, a comprehension's target: declared where its scope opens, with or without a type.
+        if (std::any_of(scopes_.begin(), scopes_.end(), [&](const auto& scope) { return scope.count(id) != 0; })) return true;
         if (!module_import_names_.has_value()) {
             // Every top-level import binds a name, external ones (`cython`, `natpy`) included.
             module_import_names_.emplace();
