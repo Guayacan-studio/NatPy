@@ -1282,6 +1282,7 @@ def main() -> None:
 
     interface_io_test = _compile_and_link_cpp_test("interface_io_roundtrip_test", [_src("sema", "interface_io.cpp")])
     cxx_invoke_test = _compile_and_link_cpp_test("cxx_invoke_msvc_test", cxx_invoke_sources + process_sources)
+    driver_toolchain_test = _compile_and_link_cpp_test("driver_toolchain_test", cxx_invoke_sources + process_sources)
     json_test = _compile_and_link_cpp_test("json_test", json_sources)
     vcxproj_test = _compile_and_link_cpp_test(
         "vcxproj_test",
@@ -1313,6 +1314,22 @@ def main() -> None:
         + flavor_sources
         + process_sources,
     )
+    # The driver's and project mode's own tests link natpy's objects, all but main's: what they test calls into most of
+    # the compiler.
+    def _link_against_natpy(name: str):
+        objects = unit_test_env.Object(
+            target=str(unit_test_obj_dir / (name + unit_test_env["OBJSUFFIX"])),
+            source=str(repo_root / "tests" / "unit" / f"{name}.cpp"),
+        )
+        return link_env.Program(
+            target=str(directories.output_dir / name),
+            source=objects + natpy_objects[1:] + windows_resources + cpython_ast_lib,
+            LIBS=link_libs,
+        )
+
+    driver_bundles_test = _link_against_natpy("driver_bundles_test")
+    driver_layout_test = _link_against_natpy("driver_layout_test")
+    driver_requests_test = _link_against_natpy("driver_requests_test")
     terminal_test = _compile_and_link_cpp_test("terminal_test", terminal_sources + [_src("diagnostics", "render.cpp")])
     incremental_test = _compile_and_link_cpp_test("incremental_test", [_src("driver", "incremental.cpp")] + json_sources)
     compile_cache_test = _compile_and_link_cpp_test(
@@ -1395,6 +1412,7 @@ def main() -> None:
     for test_name, test_exe in (
         ("natpy_interface_io_roundtrip_test", interface_io_test),
         ("natpy_cxx_invoke_msvc_test", cxx_invoke_test),
+        ("natpy_driver_toolchain_test", driver_toolchain_test),
         ("natpy_json_test", json_test),
         ("natpy_vcxproj_test", vcxproj_test),
         ("natpy_cli_args_test", cli_args_test),
@@ -1402,6 +1420,9 @@ def main() -> None:
         ("natpy_package_test", package_test),
         ("natpy_pyproject_test", pyproject_test),
         ("natpy_bundle_search_test", bundle_search_test),
+        ("natpy_driver_bundles_test", driver_bundles_test),
+        ("natpy_driver_layout_test", driver_layout_test),
+        ("natpy_driver_requests_test", driver_requests_test),
         ("natpy_incremental_test", incremental_test),
         ("natpy_compile_cache_test", compile_cache_test),
         ("natpy_noexcept_check_test", noexcept_check_test),
