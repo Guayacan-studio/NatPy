@@ -7667,13 +7667,15 @@ private:
     // value must be a fixed tuple or a sequence. The swap idiom `a[i], a[j] = a[j], a[i]` is why
     // an element may be an `Attribute`/`Subscript`, not just a `Name`.
     void check_tuple_target_assign(const AstNode& target, TypedNode& target_node, const AstNode* value,
-                                    const TypedNode* value_node) {
+                                    const TypedNode* value_node, bool single) {
         if (value == nullptr || value_node == nullptr) {
             diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                        "tuple/list-unpacking assignment requires a value", target.span());
             return;
         }
-        bind_target(target, target_node, value_node->type, value_node, TargetKind::Assign, false);
+        // The items of a display that several targets share are converted to each target's as any other value's are;
+        // place_unpacked_display did it for a single one.
+        bind_target(target, target_node, value_node->type, single ? value_node : nullptr, TargetKind::Assign, false);
     }
 
     // `xs[a:b] = value` on a `list[T]`: the slot the value
@@ -7800,7 +7802,8 @@ private:
                 if (value_node.has_value() && stmt.list("targets").size() == 1) {
                     place_unpacked_display(target, target_node, *value_node);
                 }
-                check_tuple_target_assign(target, target_node, value, value_node.has_value() ? &*value_node : nullptr);
+                check_tuple_target_assign(target, target_node, value, value_node.has_value() ? &*value_node : nullptr,
+                                          stmt.list("targets").size() == 1);
             } else if (target.kind() == "Name") {
                 std::string tname = get_id(target);
                 std::optional<ResolvedType> existing = assigned_variable(tname);
