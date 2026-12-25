@@ -3,6 +3,7 @@
 // variance views and run-time targets, and a type binds once under concurrent first use. Built once per memory
 // backend, with tests/unit/rt_state_tu.cpp as the state's owner.
 #include <atomic>
+#include <chrono>
 #include <thread>
 #include <tuple>
 #include <vector>
@@ -293,6 +294,26 @@ void test_concurrent_first_use_binds_once() {
     NATPY_CHECK((natpy_type_info<Fresh>()->flags.load() & NatPy::rt::NATPY_TI_UNBOUND) == 0);
 }
 
+// The threads above rarely meet inside the binding itself, so here one is left in the middle of it.
+void test_a_binder_waits_for_the_thread_that_binds() {
+    auto* ti = const_cast<NatPy::rt::TypeInfo*>(natpy_type_info<Fresh>());
+    const uint32_t half_bound = NatPy::rt::NATPY_TI_UNBOUND | NatPy::rt::NATPY_TI_BINDING;
+    ti->flags.fetch_or(half_bound);
+    std::atomic<bool> started{false};
+    std::atomic<bool> finished{false};
+    std::thread waiter([&] {
+        started = true;
+        NatPy::rt::natpy_rt_bind_type(*ti, nullptr, nullptr, NatPy::rt::NatpyBindPlan{}, nullptr, nullptr);
+        finished = true;
+    });
+    while (!started) std::this_thread::yield();
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    NATPY_CHECK(!finished);
+    ti->flags.fetch_and(~half_bound);
+    waiter.join();
+    NATPY_CHECK(finished);
+}
+
 void test_type_argument_ids() {
     using NatPy::rt::NullableRef;
     using NatPy::rt::Ref;
@@ -342,6 +363,7 @@ int main() {
     test_views_and_dynamic_targets();
     test_stateless_over_primary_base();
     test_concurrent_first_use_binds_once();
+    test_a_binder_waits_for_the_thread_that_binds();
     test_type_argument_ids();
     return natpy::test::finish("type_info_test");
 }

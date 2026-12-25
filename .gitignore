@@ -20,6 +20,10 @@ dist/
 .natpy-test-work/
 natpy-out/
 
+# What an artifact of the coverage job holds beside the files to commit, and that job's own output
+/tests/coverage/report.txt
+/coverage/
+
 # Python bytecode (test harness + shim)
 __pycache__/
 *.pyc

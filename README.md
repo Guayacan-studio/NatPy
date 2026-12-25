@@ -1,5 +1,7 @@
 # NatPy
 
+[![Coverage](https://raw.githubusercontent.com/Guayacan-studio/NatPy/main/tests/coverage/badge.svg)](https://github.com/Guayacan-studio/NatPy/blob/main/tests/coverage/README.md)
+
 An ahead-of-time compiler that transpiles statically-typed Python modules into idiomatic, native C++.
 
 ## Status
