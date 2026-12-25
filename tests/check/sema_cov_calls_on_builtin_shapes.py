@@ -83,5 +83,10 @@ def adapters() -> None:
     nothing_passed(zip)  # ERR zip() takes one to five iterables (0 given)
 
 
+def keywords(b: bool) -> None:
+    x = list([1], iterable=[2])  # ERR duplicate argument for parameter 'iterable' of '__init__' (supplied more than once, by position and/or keyword)  # ERR cannot infer the type arguments of 'list()' -- write them, e.g. 'list[object]()', or annotate the variable
+    y = cython.cast(int, 1, typecheck=b)  # ERR cast() takes exactly 2 arguments: a type and a value
+
+
 def __main__() -> int:
     return 0
