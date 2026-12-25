@@ -13,6 +13,7 @@
 #include "../../src/driver/bundle_manifest.h"
 #include "../../src/driver/bundle_merge.h"
 #include "../../src/driver/deployment.h"
+#include "../../src/driver/driver.h"
 #include "../../src/driver/flavor.h"
 #include "../../src/driver/library_bundle.h"
 #include "../../src/sema/interface_io.h"
@@ -87,6 +88,25 @@ fs::path write_bundle(const fs::path& parent, const BundleManifest& manifest) {
         }
     }
     return dir;
+}
+
+// A whole --check through the driver over bundles that share a module: the first one given wins.
+void test_overlapping_bundles() {
+    TempDir dir;
+    const std::string first = write_bundle(dir.path(), manifest_of("one")).string();
+    BundleManifest other = manifest_of("two");
+    other.modules = {{"one", "9"}, {"two", "9"}};
+    const std::string second = write_bundle(dir.path(), other).string();
+    write(dir.path() / "src" / "app.py", "import one\nimport two\n\n\ndef f() -> int:\n    return 1\n");
+    Config config = config_for();
+    config.check_only = true;
+    config.lib_paths = {first, second};
+    config.source_paths = {(dir.path() / "src").string()};
+    config.inputs = config.source_paths;
+    config.out_dir = (dir.path() / "out").string();
+    const RunResult result = run(config, "");
+    NATPY_CHECK_EQ(messages(result.diagnostics), "");
+    NATPY_CHECK_EQ(result.exit_code, 0);
 }
 
 void test_manifest_round_trip() {
@@ -618,6 +638,7 @@ void test_deployment() {
 
 int main() {
     test_manifest_round_trip();
+    test_overlapping_bundles();
     test_flavors();
     test_compat_mismatch();
     test_load_library_bundle();

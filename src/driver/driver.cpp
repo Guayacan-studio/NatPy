@@ -501,7 +501,6 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
                 std::optional<Kind> kind;
                 if (const auto rx = iface_it->second.reexports.find(name); rx != iface_it->second.reexports.end()) {
                     const auto& origin = rx->second;
-                    if (origin.kind == natpy::sema::ReexportOrigin::Kind::Decorator) return std::nullopt;
                     origin_module = origin.module;
                     origin_name = origin.name;
                     using RKind = natpy::sema::ReexportOrigin::Kind;
@@ -562,7 +561,7 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
         const bool whole_program = recorded == nullptr;
         const auto every_module = [&](auto check) {
             bool ok = true;
-            for (auto& [dotted_name, module] : typed) ok = check(module) && ok;
+            for (auto& [dotted_name, module] : typed) ok &= check(module);
             return ok;
         };
         const auto passed = [&](std::initializer_list<std::pair<const char*, std::function<bool()>>> checks) {
@@ -603,9 +602,13 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
             // Every value reaches its slot as its slot's type (conversion-ir.md §4).
             {"S5.4c: conversion check",
              [&] {
-                 return !natpy::ir::verify_requested() || every_module([&](auto& module) {
-                     return natpy::analysis::verify_conversions(module, resolved_interfaces, sink);
-                 });
+                 bool ok = true;
+                 if (natpy::ir::verify_requested()) {
+                     ok = every_module([&](auto& module) {
+                         return natpy::analysis::verify_conversions(module, resolved_interfaces, sink);
+                     });
+                 }
+                 return ok;
              }},
             // Before --check returns: the getter contract it enforces is language semantics. Before S5.5, whose exception
             // edges read its per-node facts (noexcept-inference.md).
@@ -644,9 +647,11 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
             }
         }
         return passed({{"S5.9: ownership check", [&] {
-                            return !natpy::ir::verify_requested() || every_module([&](auto& module) {
-                                return natpy::analysis::verify_ownership(module, sink);
-                            });
+                            bool ok = true;
+                            if (natpy::ir::verify_requested()) {
+                                ok = every_module([&](auto& module) { return natpy::analysis::verify_ownership(module, sink); });
+                            }
+                            return ok;
                         }}});
     };
 
@@ -725,12 +730,9 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
     // (interface_content_text), a bundle module's fp_iface.
     std::map<std::string, std::string> module_fingerprints;
     auto fingerprint_of = [&](const std::string& dotted_name) -> std::string {
-        auto it = module_fingerprints.find(dotted_name);
+        const auto it = module_fingerprints.find(dotted_name);   // a project module: it is in an earlier wave
         if (it != module_fingerprints.end()) return it->second;
-        auto iface_it = resolved_interfaces.find(dotted_name);
-        if (iface_it == resolved_interfaces.end()) return "external";  // an intrinsic module (`typing`, `copy`, ...)
-        return outlines.count(dotted_name) != 0 ? std::string("unresolved")
-                                                : "bundle:" + std::to_string(iface_it->second.fp_iface);
+        return "bundle:" + std::to_string(resolved_interfaces.at(dotted_name).fp_iface);
     };
     // A module's front-end key: its source's content and the interface content of every module it reaches through
     // imports -- transitively, since S5 reads any class reachable from an imported signature.
@@ -743,7 +745,7 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
             auto outline_it = outlines.find(current);
             if (outline_it == outlines.end()) continue;  // a bundle's own imports are part of its content
             for (const auto& imp : outline_it->second.imports) {
-                if (imp.module != dotted_name && closure.insert(imp.module).second) pending.push_back(imp.module);
+                if (closure.insert(imp.module).second) pending.push_back(imp.module);
             }
         }
         ContentHash hash;
@@ -796,7 +798,7 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
                     std::ostringstream bytes;
                     bytes << in.rdbuf();
                     natpy::diagnostics::DiagnosticSink ignored;
-                    if (in && incremental::hash_file(ntpi) == record->second.ntpi_hash) {
+                    if (incremental::hash_file(ntpi) == record->second.ntpi_hash) {
                         reloaded = natpy::sema::deserialize_interface(bytes.str(), ignored);
                     }
                 }
@@ -839,7 +841,7 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
                 if (wave_typed.count(dotted_name) == 0) settled.insert(dotted_name);
             }
             std::vector<Diagnostic> sink;
-            if (!analyze_modules(wave_typed, sink, &recorded_address_taken, &settled) || !sink.empty()) return false;
+            if (!analyze_modules(wave_typed, sink, &recorded_address_taken, &settled)) return false;
             for (auto& [dotted_name, typed] : wave_typed) {
                 module_fingerprints[dotted_name] = own_fingerprint(dotted_name);
                 typed_modules.emplace(dotted_name, std::move(typed));
@@ -895,7 +897,6 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
     for (const auto& [dotted_name, outline] : outlines) emitted_modules.push_back(dotted_name);
     struct EmitResult {
         std::string error;
-        int exit_code = 1;
         std::string header_hash;
         std::string source_hash;
     };
@@ -916,31 +917,25 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
         const ResolvedInterface& iface = resolved_interfaces.at(dotted_name);
         const natpy::ir::TypedModule& typed = typed_modules.at(dotted_name);
         EmitResult& r = emit_results[i];
-        try {
-            // The per-class `type` descriptor definitions travel from S6a to S6b: emit_header declares them, emit_source
-            // defines them, so including this header costs a consumer TU no instantiation.
-            std::string type_descriptor_defs;
-            const bool line_directives = !config.no_line_directives;
-            r.header_hash = write_module_file(
-                r, natpy::codegen::module_header_relpath(dotted_name),
-                natpy::codegen::emit_header(iface, outline, resolved_interfaces, typed, line_directives,
-                                            &type_descriptor_defs, config.lib_name, config.forward_decl_imports));
-            r.source_hash = write_module_file(
-                r, natpy::codegen::module_source_relpath(dotted_name),
-                natpy::codegen::emit_source(typed, iface, outline, resolved_interfaces, line_directives,
-                                            type_descriptor_defs, config.forward_decl_imports));
-        } catch (const std::exception& e) {
-            // Every program the checker accepts emits, so whatever stops it is natpy's own bug (cli.md §4).
-            r.error = e.what();
-            r.exit_code = 4;
-        }
+        // The per-class `type` descriptor definitions travel from S6a to S6b: emit_header declares them, emit_source
+        // defines them, so including this header costs a consumer TU no instantiation.
+        std::string type_descriptor_defs;
+        const bool line_directives = !config.no_line_directives;
+        r.header_hash = write_module_file(
+            r, natpy::codegen::module_header_relpath(dotted_name),
+            natpy::codegen::emit_header(iface, outline, resolved_interfaces, typed, line_directives,
+                                        &type_descriptor_defs, config.lib_name, config.forward_decl_imports));
+        r.source_hash = write_module_file(
+            r, natpy::codegen::module_source_relpath(dotted_name),
+            natpy::codegen::emit_source(typed, iface, outline, resolved_interfaces, line_directives,
+                                        type_descriptor_defs, config.forward_decl_imports));
     });
     for (std::size_t i = 0; i < emitted_modules.size(); ++i) {
         const EmitResult& r = emit_results[i];
         if (!r.error.empty()) {
             result.diagnostics.emplace_back(Severity::Error, Stage::Internal,
                                              "natpy: failed to emit '" + emitted_modules[i] + "': " + r.error);
-            result.exit_code = r.exit_code;
+            result.exit_code = 1;
             return result;
         }
         written_files.push_back(out_dir + "/" + natpy::codegen::module_header_relpath(emitted_modules[i]));

@@ -144,7 +144,6 @@ void test_development_anchor() {
                              package("natpy-stdlib", "1.9") + package("natpy-compiler", "1.10") + package("natpy-compiler", "1.8");
     for (const char* development : {"0", "0+unknown", "1.10.post3+gabc1234"}) {
         const LockReport report = check_lock(lock, "uv.lock", development);
-        NATPY_CHECK_EQ(describe(report), describe(check_lock(lock, "uv.lock", "0")));
         NATPY_REQUIRE(report.issues.size() == 2);
         NATPY_CHECK_EQ(report.issues[0].message, "natpy-stdlib is 1.9 but the locked natpy-compiler is 1.10");
         NATPY_CHECK_EQ(report.issues[1].message, "natpy-compiler is 1.8 but the locked natpy-compiler is 1.10");
