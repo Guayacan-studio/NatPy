@@ -494,19 +494,6 @@ bool needs_argument(const ResolvedParam& p) {
     return !p.has_default && p.kind != natpy::frontend::ParamKind::VarArg && p.kind != natpy::frontend::ParamKind::KwArg;
 }
 
-// Whether what an `__iter__` returns can be advanced: an `Iterator[T]`, or a class that has `__next__`.
-bool returns_iterator(const ResolvedFunction& iter_method, const ClassLookup& lookup) {
-    if (iter_method.is_generator) return true;
-    for (const TypeId& id : class_mro(iter_method.return_type.id, lookup)) {
-        const ClassInterface* ci = lookup(id);
-        if (ci == nullptr) continue;
-        for (const ResolvedFunction& m : ci->methods) {
-            if (m.name == "__next__") return true;
-        }
-    }
-    return false;
-}
-
 void synthesize_structural_iterable_bases(const std::string& module_dotted_name,
                                           std::map<std::string, ClassInterface>& classes,
                                           const std::map<std::string, ResolvedInterface>& already_resolved_imports,
@@ -524,17 +511,6 @@ void synthesize_structural_iterable_bases(const std::string& module_dotted_name,
         }
         if (iter_method == nullptr) continue;
         const std::vector<ResolvedParam>& params = iter_method->params;
-        if (std::any_of(params.begin(), params.end(), [](const ResolvedParam& p) { return needs_argument(p); })) {
-            diagnostics.emplace_back(Severity::Error, Stage::Resolve,
-                                     "'" + ci.name + ".__iter__' takes a parameter that 'for' and 'iter()' give no argument for",
-                                     iter_method->span);
-        }
-        if (!returns_iterator(*iter_method, lookup)) {
-            diagnostics.emplace_back(Severity::Error, Stage::Resolve,
-                                     "'" + ci.name + ".__iter__' must return an iterator: declare '-> Iterator[T]' and "
-                                     "'yield' the elements, or return 'iter(...)' of a container",
-                                     iter_method->span);
-        }
         const TypeId& ret = iter_method->return_type.id;
         if (ret.module != "builtins" || ret.name != "_Iterator" || !params.empty() || ret.args.empty()) continue;
         if (find_base_instantiation(lookup, ci.id, "builtins", "_Iterable").has_value()) {
@@ -3401,11 +3377,6 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
             result.variables.emplace(var.name, ResolvedType{});
             bare_final_vars.push_back(&var);
             continue;
-        }
-        // Another declaration of a Final name is an assignment to it, which the checker reports.
-        if (auto it = result.variables.find(var.name); it != result.variables.end() && !it->second.is_final) {
-            diagnostics.emplace_back(Severity::Error, Stage::Resolve,
-                                     "variable '" + var.name + "' is declared twice in the module", var.span);
         }
         std::optional<ResolvedType> resolved = resolver.resolve(var.type, diagnostics);
         if (resolved.has_value()) {

@@ -805,6 +805,25 @@ def test_super_past_the_first_base() -> None:
     assert str(e) == "a!" and e.label() == "named"
 
 
+class OfAnyType[T]:
+    v: T
+
+    def __init__(self, v: T) -> None:
+        self.v = v
+
+
+def class_of(c: type[Cat], d: type[Cat] | None, e: type) -> str:
+    return f"{type(c).__name__} {type(d).__name__} {type(e).__name__} {type(type(c)) is type(c)}"
+
+
+def test_class_of_a_class() -> None:
+    assert class_of(Cat, Cat, Cat) == "type type type True"
+    assert class_of(Cat, None, int) == "type NoneType type True"
+    assert type(OfAnyType).__name__ == "type" and type(OfAnyType) is type(int)
+    assert not (OfAnyType is None) and OfAnyType is not None and None != OfAnyType
+    assert type(Cat()).__name__ == "Cat" and type(OfAnyType(1).v) is int
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_narrowed_returns_through_the_base, test_narrowed_returns_through_the_base.__name__)
     registry.add_test_method(test_wider_parameters, test_wider_parameters.__name__)
@@ -823,3 +842,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_undeclared_and_unassigned, test_undeclared_and_unassigned.__name__)
     registry.add_test_method(test_noexcept_through_two_overrides, test_noexcept_through_two_overrides.__name__)
     registry.add_test_method(test_super_past_the_first_base, test_super_past_the_first_base.__name__)
+    registry.add_test_method(test_class_of_a_class, test_class_of_a_class.__name__)

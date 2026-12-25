@@ -140,8 +140,8 @@ static bool ast_may_rebind_name(const AstNode& n, const std::string& id) {
             if (ast_may_rebind_name(value.as_node(), id)) return true;
         } else if (value.is_list()) {
             for (const AstValue& e : value.as_list()) {
-                if (ast_may_rebind_name(e.as_node(), id)) return true;
-                if (e.is_string() && field == "names" && e.as_string() == id) return true;
+                if (e.is_node() && ast_may_rebind_name(e.as_node(), id)) return true;
+                if (e.is_string() && e.as_string() == id) return true;  // `global id`
             }
         }
     }
@@ -12831,10 +12831,15 @@ private:
                     std::string inner = at.category == TypeCategory::Value ? "(*__natpy_v)" : "__natpy_v";
                     return "([&](const auto& __natpy_v) -> NatPy::rt::Ref<NatPy::rt::type> { if (!__natpy_v) "
                            "return NatPy::rt::natpy_none_class(); return " +
-                           emit_type_value(inner, at.id) + "; }(" + emit_expr(node.children[0]) + "))";
+                           (at.id.name == "type" ? "NatPy::rt::__type()" : emit_type_value(inner, at.id)) + "; }(" + emit_expr(node.children[0]) + "))";
+                }
+                // The class of a class; naming one computes nothing.
+                if (at.id.name == "type") {
+                    return node.children[0].kind == TypedNodeKind::Name
+                               ? "NatPy::rt::__type()"
+                               : "(static_cast<void>(" + emit_expr(node.children[0]) + "), NatPy::rt::__type())";
                 }
                 return emit_type_value(emit_expr(node.children[0]), at.id);
-                return "NatPy::rt::__type()";
             }
             // `from cython import cast` & co.: the checker dispatched by the import's origin module.
             if (node.annotations.cython_native_call.has_value()) return emit_cython_native_call(node);
