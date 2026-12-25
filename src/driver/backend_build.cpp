@@ -44,11 +44,6 @@ namespace fs = std::filesystem;
 
 namespace {
 
-bool path_exists(const std::string& path) {
-    std::error_code ec;
-    return fs::exists(extended_path(fs::path(path)), ec);
-}
-
 void remove_file(const std::string& path) {
     std::error_code ec;
     fs::remove(extended_path(fs::path(path)), ec);
@@ -512,12 +507,14 @@ private:
             return true;
         }
         verbose_log(config_, "S7: generating shared precompiled header " + pch.path);
-        // Two builds racing on it both compile it; one rename wins.
+        // Two builds racing on it both compile it and one places it; Windows refuses to replace a header the other has
+        // open, and that one is as good as this build's.
         request.source_files = {header.generic_string()};
-        return update_file(header, wrapper) && place_atomically(pch.path, [&](const fs::path& temp) {
-                   request.output = temp.generic_string();
-                   return compile_pch(request);
-               });
+        const bool placed = update_file(header, wrapper) && place_atomically(pch.path, [&](const fs::path& temp) {
+            request.output = temp.generic_string();
+            return compile_pch(request);
+        });
+        return placed || path_exists(pch.path);
     }
 
     // Every file to compile: the sources of collect_sources, then the extra native sources (project-config.md §7), each

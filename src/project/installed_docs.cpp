@@ -43,7 +43,7 @@ InstalledFiles read_files(const fs::path& dir) {
 std::map<std::string, UmbrellaMarker> read_markers(const fs::path& dists) {
     std::map<std::string, UmbrellaMarker> markers;
     std::error_code ec;
-    for (const fs::directory_entry& entry : fs::directory_iterator(driver::extended_path(dists), ec)) {
+    for (const fs::directory_entry& entry : driver::directory_entries(dists, ec)) {
         std::string ignored;
         std::optional<UmbrellaMarker> marker = read_marker(dists / entry.path().filename(), ignored);
         if (marker.has_value() && !marker->dist.empty()) markers[marker->dist] = std::move(*marker);
@@ -129,7 +129,7 @@ DocsListing list_installed_docs(const std::string& venv, const std::string& self
         std::set<std::string> names;
         for (const char* kind : {"docs", "assets"}) {
             std::error_code ec;
-            for (const fs::directory_entry& entry : fs::directory_iterator(driver::extended_path(natpy_dir / kind), ec)) {
+            for (const fs::directory_entry& entry : driver::directory_entries(natpy_dir / kind, ec)) {
                 if (dir_exists(entry.path())) names.insert(utf8(entry.path().filename()));
             }
         }

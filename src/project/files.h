@@ -20,10 +20,7 @@ inline std::string utf8(const std::filesystem::path& path) {
     return std::string(text.begin(), text.end());
 }
 
-inline bool path_exists(const std::filesystem::path& path) {
-    std::error_code ec;
-    return std::filesystem::exists(driver::extended_path(path), ec);
-}
+using driver::path_exists;
 
 inline bool dir_exists(const std::filesystem::path& path) {
     std::error_code ec;

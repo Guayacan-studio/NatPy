@@ -32,9 +32,4 @@ inline void remove_tree(const std::filesystem::path& path) {
     std::filesystem::remove_all(extended_path(path), ec);
 }
 
-inline bool path_exists(const std::filesystem::path& path) {
-    std::error_code ec;
-    return std::filesystem::exists(extended_path(path), ec);
-}
-
 }  // namespace natpy::driver

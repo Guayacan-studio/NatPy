@@ -91,7 +91,7 @@ has the wanted bundle wins):
    virtual environment (the prefix holds a `pyvenv.cfg`);
 4. the fixed directory: `<prefix>/lib/natpy/stdlib/` for an installed natpy,
    `<exe>/../stdlib/bundles/` in an SCons dev tree
-   (`resolve_stdlib_bundle_root`, `src/driver/install_layout.cpp`).
+   (`stdlib_locations`, `src/driver/install_layout.cpp`).
 
 The install prefix is recognized by `include/natpy_rt/object.h`
 ([project-layout.md §4a](../04-compiler-internals/project-layout.md)). A stdlib

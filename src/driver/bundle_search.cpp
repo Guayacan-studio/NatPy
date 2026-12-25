@@ -232,7 +232,7 @@ StdlibChoice choose_stdlib(const SearchRequest& request, const std::vector<Stdli
 std::vector<BundleCandidate> scan_bundle_dir(const std::string& dir, DiagnosticSink& diagnostics) {
     std::vector<BundleCandidate> found;
     std::error_code ec;  // a missing directory, or an empty name, lists nothing
-    for (const fs::directory_entry& entry : fs::directory_iterator(extended_path(fs::path(dir)), ec)) {
+    for (const fs::directory_entry& entry : directory_entries(dir, ec)) {
         const std::string leaf = entry.path().filename().string();
         if (!entry.is_directory(ec) || !leaf.ends_with(".natpylib")) continue;
         const fs::path bundle_dir = fs::path(dir) / leaf;
