@@ -129,7 +129,7 @@ def test_cast_with_typecheck() -> None:
 def test_pointer_truth() -> None:
     n: cython.int = 3
     p = cython.address(n)
-    empty = cython.pointer[cython.int]()
+    empty = cython.cast(cython.pointer[cython.int], 0)
     assert bool(p) and not bool(empty)
     assert (empty or p) == p and (empty and p) == empty
 

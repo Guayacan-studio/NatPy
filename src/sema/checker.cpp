@@ -5116,8 +5116,8 @@ private:
                 if (is_fixed_tuple_type(have) || is_runtime_exception_id(have.id)) return shown();
                 const ClassInterface* hci = find_class_interface(have.id);
                 if (hci == nullptr) return std::nullopt;
-                return find_method_in_class_or_bases(*hci, "__call__") != nullptr ? std::nullopt
-                                                                                  : std::optional<std::string>(shown());
+                const ResolvedFunction* call = find_method_in_class_or_bases(*hci, "__call__");  // a template has no signature
+                return call != nullptr && call->type_params.empty() ? std::nullopt : std::optional<std::string>(shown());
             }
             const bool unrelated = want_ci != nullptr || is_fixed_tuple_type(want) || is_runtime_exception_id(want.id) ||
                                    is_type_value_type(want.id);
@@ -5482,12 +5482,14 @@ private:
             // A C++ generic lambda: each call types its body.
             if (node.kind == TypedNodeKind::Lambda && !raw_param_names(node.ast->node("args")).empty()) return;
         }
-        // `f: Callable[[int], C] = C` builds a `C`; a `type[C]` variable cannot be called.
-        if (node.type.has_value() && is_type_value_type(node.type->id) && is_callable_type(node.annotations.slot)) {
+        // `f: Callable[[int], C] = C` is an adapter that builds a `C`; a class value cannot be called.
+        if (node.type.has_value() && node.type->id.name == "type" && is_callable_type(node.annotations.slot)) {
             diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                       "incompatible type: '" + type_identity_display(*node.type) + "' is not assignable to '" +
                                           type_identity_display(*node.annotations.slot) +
-                                          "': a class value constructs nothing, only a class's own name does",
+                                          (class_names_read_.count(node.ast) != 0 || node.annotations.builtin_class_value
+                                               ? "'"
+                                               : "': a class value constructs nothing, only a class's own name does"),
                                       node.span);
             return;
         }
@@ -5689,6 +5691,10 @@ private:
             why = "'" + id + "' is a generic class: as a value it needs its type arguments, e.g. '" + id + "[int]'";
         } else if (type_param_info(id) != nullptr) {
             why = "'" + id + "' is a type parameter, not a value";
+        } else if (build_external_imports(); external_module_bindings_->count(id) != 0) {
+            why = "'" + id + "' is a module, not a value (modules.md §2)";
+        } else if (!user_bound_name(id)) {
+            why = "the builtin '" + id + "' is no value here: wrap the call in a lambda";
         }
         if (!why.empty()) names_without_value_.emplace(&expr, std::move(why));
     }
@@ -14979,7 +14985,7 @@ private:
         }
         if (arg.annotations.builtin_class_value) {  // the `int` of a `type[T]` parameter, whose own type is `type`
             const std::string name = arg.ast->string_field("id").value_or("");
-            if (natpy::sema::is_builtin_primitive_name(name)) type.id.args = {TypeId{"", name, {}}};
+            if (name != "type") type.id.args = {TypeId{"", name, {}}};
         }
         return type;
     }
@@ -15204,7 +15210,19 @@ private:
             const ResolvedParam& p = fn.params[i];
             if (filled(i) && p.type.id.name == "type" && p.type.id.args.size() == 1 && p.type.id.args[0].is_type_param) {
                 auto bit = bindings.find(p.type.id.args[0].name);
-                if (bit == bindings.end()) continue;  // has its own diagnostic
+                if (bit == bindings.end()) {
+                    for (const TypedNode& arg : node.children) {
+                        if (arg.ast != node.annotations.call_binding->args_in_param_order[i] || !arg.type.has_value() ||
+                            arg.type->id.name != "type") {
+                            continue;
+                        }
+                        diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                                  "incompatible type: 'type' is not assignable to '" +
+                                                      type_id_display(p.type.id, true) + "': nothing says which class it is",
+                                                  arg.span);
+                    }
+                    continue;
+                }
                 if (bit->second.is_type_param) {
                     if (!enclosing_type_descriptor_param(bit->second.name)) binds_type_descriptor = true;
                 } else {
@@ -15214,8 +15232,7 @@ private:
                         return &q != &p && type_id_mentions(q.type.id, p.type.id.args[0].name);
                     });
                     // The nullable handle of a `type[T] | None` parameter is no deduced context.
-                    const bool primitive = bit->second.module.empty() && natpy::sema::is_builtin_primitive_name(bit->second.name);
-                    if (!primitive && (bound == nullptr || !(elsewhere || p.type.nullable || class_descriptor_is_erased(*bound, lookup)))) {
+                    if (bound != nullptr && !(elsewhere || p.type.nullable || class_descriptor_is_erased(*bound, lookup))) {
                         binds_type_descriptor = true;
                     }
                 }
@@ -15795,7 +15812,7 @@ private:
     // iterator or a pointer over the receiver's type arguments, `0` or `1` for one of these, `self` or `None`. The last
     // `optional` parameters may be left out; a `reads` method leaves its receiver as it is.
     struct NativeMethod {
-        std::vector<std::string> params;
+        std::vector<std::pair<std::string, std::string>> params;  // name, type
         std::string result;
         bool reads = false;
         size_t optional = 0;
@@ -15804,55 +15821,55 @@ private:
     static const NativeMethod* native_method(const TypeId& receiver, const std::string& name) {
         static const std::map<std::string, std::map<std::string, NativeMethod>> kMethods = {
             {"vector",
-             {{"push_back", {{"0"}, "None"}},
+             {{"push_back", {{{"x", "0"}}, "None"}},
               {"pop_back", {{}, "None"}},
               {"clear", {{}, "None"}},
-              {"reserve", {{"size_t"}, "None"}},
-              {"resize", {{"size_t", "0"}, "None", false, 1}},
+              {"reserve", {{{"n", "size_t"}}, "None"}},
+              {"resize", {{{"n", "size_t"}, {"x", "0"}}, "None", false, 1}},
               {"shrink_to_fit", {{}, "None"}},
-              {"insert", {{"vector_iterator", "0"}, "vector_iterator"}},
-              {"erase", {{"vector_iterator", "vector_iterator"}, "vector_iterator", false, 1}},
-              {"swap", {{"self"}, "None"}},
+              {"insert", {{{"at", "vector_iterator"}, {"x", "0"}}, "vector_iterator"}},
+              {"erase", {{{"first", "vector_iterator"}, {"last", "vector_iterator"}}, "vector_iterator", false, 1}},
+              {"swap", {{{"other", "self"}}, "None"}},
               {"size", {{}, "size_t", true}},
               {"capacity", {{}, "size_t", true}},
               {"empty", {{}, "bint", true}},
               {"front", {{}, "0", true}},
               {"back", {{}, "0", true}},
-              {"at", {{"size_t"}, "0", true}},
-              {"__getitem__", {{"size_t"}, "0", true}},
-              {"__setitem__", {{"size_t", "0"}, "None"}},
+              {"at", {{{"i", "size_t"}}, "0", true}},
+              {"__getitem__", {{{"i", "size_t"}}, "0", true}},
+              {"__setitem__", {{{"i", "size_t"}, {"x", "0"}}, "None"}},
               {"begin", {{}, "vector_iterator"}},
               {"end", {{}, "vector_iterator"}},
               {"data", {{}, "pointer"}}}},
-            {"vector_iterator", {{"__add__", {{"int"}, "vector_iterator"}}}},
+            {"vector_iterator", {{"__add__", {{{"i", "int"}}, "vector_iterator"}}}},
             {"unordered_map",
-             {{"insert", {{"0", "1"}, "None"}},
-              {"erase", {{"0"}, "None"}},
+             {{"insert", {{{"k", "0"}, {"v", "1"}}, "None"}},
+              {"erase", {{{"k", "0"}}, "None"}},
               {"clear", {{}, "None"}},
-              {"reserve", {{"size_t"}, "None"}},
-              {"swap", {{"self"}, "None"}},
+              {"reserve", {{{"n", "size_t"}}, "None"}},
+              {"swap", {{{"other", "self"}}, "None"}},
               {"size", {{}, "size_t", true}},
               {"empty", {{}, "bint", true}},
-              {"count", {{"0"}, "size_t", true}},
-              {"contains", {{"0"}, "bint", true}},
-              {"at", {{"0"}, "1", true}},
-              {"__getitem__", {{"0"}, "1"}},
-              {"__setitem__", {{"0", "1"}, "None"}},
-              {"find", {{"0"}, "unordered_map_iterator"}},
+              {"count", {{{"k", "0"}}, "size_t", true}},
+              {"contains", {{{"k", "0"}}, "bint", true}},
+              {"at", {{{"k", "0"}}, "1", true}},
+              {"__getitem__", {{{"k", "0"}}, "1"}},
+              {"__setitem__", {{{"k", "0"}, {"v", "1"}}, "None"}},
+              {"find", {{{"k", "0"}}, "unordered_map_iterator"}},
               {"begin", {{}, "unordered_map_iterator"}},
               {"end", {{}, "unordered_map_iterator"}}}},
             {"unordered_map_iterator", {{"first", {{}, "0"}}, {"second", {{}, "1"}}}},
             {"unordered_set",
-             {{"insert", {{"0"}, "None"}},
-              {"erase", {{"0"}, "None"}},
+             {{"insert", {{{"k", "0"}}, "None"}},
+              {"erase", {{{"k", "0"}}, "None"}},
               {"clear", {{}, "None"}},
-              {"reserve", {{"size_t"}, "None"}},
-              {"swap", {{"self"}, "None"}},
+              {"reserve", {{{"n", "size_t"}}, "None"}},
+              {"swap", {{{"other", "self"}}, "None"}},
               {"size", {{}, "size_t", true}},
               {"empty", {{}, "bint", true}},
-              {"count", {{"0"}, "size_t", true}},
-              {"contains", {{"0"}, "bint", true}},
-              {"find", {{"0"}, "unordered_set_iterator"}},
+              {"count", {{{"k", "0"}}, "size_t", true}},
+              {"contains", {{{"k", "0"}}, "bint", true}},
+              {"find", {{{"k", "0"}}, "unordered_set_iterator"}},
               {"begin", {{}, "unordered_set_iterator"}},
               {"end", {{}, "unordered_set_iterator"}}}}};
         if (receiver.module != "cython.libcpp" || receiver.args.empty()) return nullptr;
@@ -15881,34 +15898,30 @@ private:
     // A call of `method` on a native C++ value, whose typed arguments follow the receiver in `node`. No binding plan:
     // codegen emits them in source order.
     std::optional<ResolvedType> type_of_native_call(const TypeId& tid, const std::string& method, const AstNode& expr,
-                                                    const TypedNode& node, const std::vector<CallKeywordArg>& kw_args) {
+                                                    TypedNode& node, const std::vector<CallKeywordArg>& kw_args) {
         const NativeMethod* m = native_method(tid, method);
         if (m == nullptr) return std::nullopt;
         const size_t given = node.children.size() - 1;
-        if (!kw_args.empty() || given > m->params.size() || given + m->optional < m->params.size()) {
+        bool fits = given <= m->params.size() && given + m->optional >= m->params.size();
+        for (size_t i = 0; fits && i < kw_args.size(); ++i) {
+            fits = kw_args[i].name == m->params[given - kw_args.size() + i].first;  // C++ takes them as they are written
+        }
+        if (!fits) {
+            std::string params;
+            for (const auto& [name, type] : m->params) params += (params.empty() ? "" : ", ") + name;
             diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                       "'" + type_id_display(tid, /*with_nullable=*/true) + "." + method + "' takes " +
-                                          std::to_string(m->params.size()) + " positional argument(s), not " +
-                                          (kw_args.empty() ? std::to_string(given) : "keyword arguments"),
+                                          (params.empty() ? "no arguments" : "(" + params + "), in this order"),
                                       expr.span());
             return native_method_type(m->result, tid);
         }
         for (size_t i = 0; i < given; ++i) {
-            const TypedNode& arg = node.children[i + 1];
-            const ResolvedType want = native_method_type(m->params[i], tid);
-            if (!arg.type.has_value()) {
-                if (is_function_value(arg)) {
-                    diagnostics_.emplace_back(Severity::Error, Stage::Check,
-                                              method + "() argument: a function is not assignable to '" +
-                                                  type_identity_display(want) + "'",
-                                              arg.span);
-                }
-                continue;
-            }
-            check_assignment_compatibility(want, arg.type->is_none_marker, arg.span, arg.type);
-            if (std::optional<std::string> why = assignability_mismatch(*arg.type, want)) {
-                diagnostics_.emplace_back(Severity::Error, Stage::Check, method + "() argument: " + *why, arg.span);
-            }
+            TypedNode& arg = node.children[i + 1];
+            const ResolvedType want = native_method_type(m->params[i].second, tid);
+            if (is_callable_type(want)) arg = type_callable_slot_arg(*arg.ast, want);
+            check_assignment_compatibility(want, arg.type.has_value() && arg.type->is_none_marker, arg.span, arg.type);
+            maybe_mark_box(arg, want);
+            retarget_value_to_target(arg, want);
         }
         return native_method_type(m->result, tid);
     }
@@ -16069,7 +16082,7 @@ private:
     // reference upcast, which C++ ranks equal for every base overload.
     std::optional<ResolvedType> overload_arg_conversion(const ResolvedType& want,
                                                         const std::optional<ResolvedType>& have) {
-        if (!have.has_value() || want.is_type_param || have->is_type_param) return std::nullopt;
+        if (!have.has_value() || want.is_type_param) return std::nullopt;
         // A bare `None` literal argument (unions.md: `mtd(None)` selects the
         // first union-expanded overload in declaration order) converts
         // equally well to every nullable arm's own C++ type -- an otherwise
@@ -16688,8 +16701,7 @@ private:
             // above could not see it (e.g. the call failed to bind).
             result_type.id.args = {node.children[0].type->id};
         } else if (tid.args.empty() && ci->type_params.size() == 1 && node.children.size() == 1 &&
-            node.children[0].type.has_value() && !node.children[0].type->id.args.empty() &&
-            !contains_out_of_scope_type_param(node.children[0].type->id.args[0])) {
+            node.children[0].type.has_value() && !node.children[0].type->id.args.empty()) {
             // A single-type-param call whose argument's type leaves the declared shape
             // unmatched falls back to that argument's own first type argument.
             result_type.id.args = {node.children[0].type->id.args[0]};
@@ -16997,7 +17009,7 @@ private:
         for (const AstNode& stmt : outline_.ast.nodes("body")) {
             if (stmt.kind() == "ImportFrom") {
                 std::string module = stmt.string_field("module").value_or("");
-                if (stmt.int_field("level").value_or(0) != 0 || !is_external_intrinsic_module(module)) continue;
+                if (!is_external_intrinsic_module(module)) continue;
                 for (const AstValue& a : stmt.list("names")) {
                     std::string name = a.as_node().string_field("name").value_or("");
                     if (module == "copy" && name != "deepcopy") report_copy_member(name, a.as_node().span());
@@ -17411,8 +17423,7 @@ private:
             const std::string id = get_id(expr);
             if (names_variable(id)) return {};
             const auto sym = own_.symbol_table.find(id);
-            if (sym == own_.symbol_table.end()) return of_module(own_.dotted_name, own_, id);
-            const auto iface = imports_.find(sym->second.module);
+            const auto iface = sym != own_.symbol_table.end() ? imports_.find(sym->second.module) : imports_.end();
             return iface != imports_.end() ? of_module(sym->second.module, iface->second, sym->second.name)
                                            : of_module(own_.dotted_name, own_, id);
         }
@@ -17554,13 +17565,6 @@ private:
         } else if (target.kind() == "Attribute") {
             const AstNode& base = target.node("value");
             const std::string attr = target.string_field("attr").value_or("");
-            if (base.kind() == "Name" && !names_variable(get_id(base))) {
-                if (const ResolvedInterface* module = imported_module(get_id(base)).second) {
-                    if (auto fit = module->functions.find(attr); fit != module->functions.end()) {
-                        return plain_partial_target(fit->second) ? std::optional<ResolvedFunction>(fit->second) : std::nullopt;
-                    }
-                }
-            }
             DiagnosticSink dropped;
             std::swap(dropped, diagnostics_);
             TypedNode receiver = type_expr(base);
@@ -18275,9 +18279,9 @@ private:
                 if (std::optional<TypeId> enum_tid = peek_enum_class_argument(*pos_ast[0])) {
                     enum_class_positions_.insert(pos_ast[0]);
                     node.children.push_back(type_expr(*pos_ast[0]));
-                    const AstNode* key_ast = nullptr;
-                    const AstNode* reverse_ast = nullptr;
-                    bool known = pos_ast.size() == 1;  // both are keyword-only
+                    const AstNode* key_ast = pos_ast.size() >= 2 ? pos_ast[1] : nullptr;
+                    const AstNode* reverse_ast = pos_ast.size() >= 3 ? pos_ast[2] : nullptr;
+                    bool known = pos_ast.size() <= 3;
                     for (const CallKeywordArg& kw : kw_args) {
                         if (kw.name == "key") key_ast = kw.value;
                         else if (kw.name == "reverse") reverse_ast = kw.value;
@@ -18285,7 +18289,7 @@ private:
                     }
                     if (!known) {
                         diagnostics_.emplace_back(Severity::Error, Stage::Check,
-                                                  "sorted() takes one iterable and the keywords 'key' and 'reverse'", expr.span());
+                                                  "sorted() takes an iterable, a 'key' and 'reverse'", expr.span());
                     }
                     node.annotations.enum_class_builtin_call = TypedAnnotations::EnumClassBuiltinCall::Sorted;
                     node.annotations.enum_class_builtin_type = *enum_tid;
@@ -18309,6 +18313,10 @@ private:
                         TypedNode key = type_callable_slot_arg(*key_ast, key_slot);
                         if (const ResolvedFunction* fn = key.type.has_value() ? nullptr : referenced_function(key_ast)) {
                             key.type = function_value_type(*fn);
+                        }
+                        if (is_callable_type(key.type)) {
+                            key_slot.id.args.back() = key.type->id.args.back();
+                            maybe_mark_variance_conversion(key, key_slot);
                         }
                         node.children.push_back(std::move(key));
                         node.annotations.enum_class_sorted_has_key = true;
@@ -19378,8 +19386,6 @@ private:
                 return r;
             }
 
-            if (!shadowed && imported_variable(fname)) return type_of_value_call(expr, node, pos_ast, kw_args);
-
             // A ternary of lambdas or generic functions takes its types from the callee's parameter.
             if (const std::optional<ResolvedType> called = lookup_local(fname); is_callable_type(called)) {
                 for (size_t i = 0; i < pos_ast.size() && i + 1 < called->id.args.size(); ++i) {
@@ -19532,7 +19538,7 @@ private:
                 const size_t mark = diagnostics_.size();
                 std::optional<ResolvedType> ctype = resolver_.resolve(&func, diagnostics_);
                 const ClassInterface* cci = find_class_interface(ctype.value_or(ResolvedType{}).id);
-                if (cci != nullptr && !cci->type_params.empty()) {
+                if (cci != nullptr) {
                     return type_of_constructor_call_for_tid(ctype->id, sub_base.string_field("attr").value_or(""),
                                                             expr, node, pos_ast, kw_args);
                 }
@@ -19556,8 +19562,7 @@ private:
             // now -- or `cython.libcpp.vector[int]()`) falls through
             // untouched to the existing fallback below.
             const AstNode& slice_node = func.node("slice");
-            if (sub_base.kind() == "Name" && !lookup_local(base_name).has_value() &&
-                imported_module(base_name).first.empty()) {
+            if (sub_base.kind() == "Name" && !lookup_local(base_name).has_value()) {
                 if (const ResolvedFunction* rf = find_free_function_by_name(base_name)) {
                     return type_of_explicit_generic_call(*rf, slice_node, expr, node, pos_ast, kw_args, false, nullptr,
                                                           nullptr);
@@ -19591,9 +19596,18 @@ private:
             }
 
             std::optional<ResolvedType> ctype = resolver_.resolve(&func, diagnostics_);
+            if (ctype.has_value() && ctype->id.name == "_VarTuple") {  // `tuple[int, ...](xs)`
+                return type_of_constructor_call_for_tid(ctype->id, "tuple", expr, node, pos_ast, kw_args);
+            }
+            if (ctype.has_value() && ctype->id.name == "pointer") {
+                type_arguments(node, pos_ast, kw_args);
+                diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                          "a pointer is not constructed: cython.address(x) and cython.cast(...) give one", expr.span());
+                return std::nullopt;
+            }
             for (const AstNode* a : pos_ast) node.children.push_back(type_expr(*a));
-            // Only a container or a native template is built this way: every generic class was bound above.
-            if (ctype.has_value() && !ctype->is_native_cpp && (ctype->id.module != "builtins" || ctype->id.name == "type")) {
+            // Only a native template is built this way: every generic class was bound above.
+            if (ctype.has_value() && !ctype->is_native_cpp) {
                 diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                           "'" + (base_name.empty() ? sub_base.string_field("attr").value_or("this") : base_name) +
                                               "' takes no type arguments", expr.span());
@@ -20303,12 +20317,13 @@ private:
     // The key of a user class's item dunder is an argument like any other.
     void check_subscript_key(TypedNode& key, const ResolvedType& param, const ClassInterface& ci, const AstNode& expr) {
         if (!key.type.has_value() && !is_function_value(key)) return;  // has its own diagnostic
+        if (is_callable_type(param)) key = type_callable_slot_arg(*key.ast, param);
         const size_t mark = diagnostics_.size();
         maybe_mark_box(key, param);
         if (diagnostics_.size() == mark && key.type.has_value()) {
             check_assignment_compatibility(param, key.type->is_none_marker, key.span, key.type);
         }
-        if (diagnostics_.size() == mark && (key.type.has_value() || is_callable_type(param))) {
+        if (diagnostics_.size() == mark) {
             retarget_value_to_target(key, param);
             mark_upcast_into_nullable(key, param);
         } else if (!key.type.has_value() || !key.type->is_type_param) {
@@ -20447,7 +20462,7 @@ private:
         // shape a plain "subscript used as a value" needs.
         if (!base_type.has_value() && base->kind() == "Name") {
             const std::string base_name = get_id(*base);
-            const std::optional<TypeId> cid = names_variable(base_name) ? std::nullopt : class_type_id_by_name(base_name);
+            const std::optional<TypeId> cid = class_type_id_by_name(base_name);
             if (const ClassInterface* cci = cid.has_value() ? find_class_interface(*cid) : nullptr) {
                 std::vector<TypeId> concrete_args;
                 if (slice.kind() == "Tuple") {
@@ -20765,7 +20780,7 @@ private:
         if (lambda.kind() != "Lambda") return;
         const std::vector<AstValue>& params = lambda.node("args").list("args");
         if (params.size() + 1 != slot.id.args.size()) return;  // type_lambda reports it
-        for (size_t i = 0; i < params.size() && i + 1 < slot.id.args.size(); ++i) {
+        for (size_t i = 0; i < params.size(); ++i) {
             const std::string name = params[i].as_node().string_field("arg").value_or("");
             if (!contains_out_of_scope_type_param(slot.id.args[i])) continue;
             diagnostics_.emplace_back(Severity::Error, Stage::Check,
@@ -21159,14 +21174,8 @@ private:
         return callee;
     }
 
-    bool imported_variable(const std::string& name) {
-        const auto sym = own_.symbol_table.find(name);
-        if (sym == own_.symbol_table.end() || sym->second.module == own_.dotted_name) return false;
-        const auto from = imports_.find(sym->second.module);
-        return from != imports_.end() && from->second.variables.count(sym->second.name) != 0;
-    }
     bool names_variable(const std::string& id) {
-        return lookup_local(id).has_value() || own_.variables.count(id) != 0 || imported_variable(id);
+        return lookup_local(id).has_value() || module_variable_type(id).has_value();
     }
     // Whether `n` is a variable, an attribute or an item of one, or a call, rather than a class or a generic's instance.
     bool reads_object(const AstNode& n) {
@@ -21178,7 +21187,7 @@ private:
     // `Box` for a `class Box[T]`, without type arguments.
     bool names_generic_class(const AstNode& a) {
         const std::string id = a.kind() == "Name" ? get_id(a) : std::string();
-        if (id.empty() || lookup_local(id).has_value()) return false;
+        if (id.empty()) return false;
         const std::optional<TypeId> tid = class_type_id_by_name(id);
         const ClassInterface* ci = tid.has_value() && tid->module != "builtins" ? find_class_interface(*tid) : nullptr;
         return ci != nullptr && !ci->type_params.empty() && !ci->is_protocol;
@@ -21349,7 +21358,8 @@ private:
                                !lookup_local(id).has_value() && own_.variables.count(id) == 0 &&
                                own_.functions.count(id) == 0 && (id != "id" || !user_bound_name(id));
         const ResolvedFunction* generic = a.kind() == "Name" ? referenced_function(&a) : nullptr;
-        if (generic != nullptr && (generic->type_params.empty() || generic->is_generator || generic->returns_none)) generic = nullptr;
+        // A generator function returns its coroutine, which only the adapter's body turns into the slot's iterator.
+        if (generic != nullptr && generic->type_params.empty() && !generic->is_generator) generic = nullptr;
         const std::shared_ptr<const AstNode> method = method_value_callee(a, slot.id.args.size() - 1);
         static const std::set<std::string> kMakesEmpty = {"int", "float", "bool", "str"};
         static const std::set<std::string> kContainers = {"list", "dict", "set", "frozenset"};
@@ -21361,7 +21371,7 @@ private:
             return std::nullopt;
         }
         const std::string shown = intrinsic            ? "the builtin '" + id + "'"
-                                  : generic != nullptr ? "the generic function '" + id + "'"
+                                  : generic != nullptr ? "the function '" + id + "'"
                                   : method != nullptr  ? "the method '" + method->string_field("attr").value_or("") + "'"
                                                        : "the class";
         const size_t arity = slot.id.args.size() - 1;
@@ -21404,14 +21414,7 @@ private:
         // return type, and an argument the callee rejects (`abs` over a
         // `str`, a constructor of a different arity, ...) has already produced
         // that callee's own diagnostic.
-        if (typed.children[0].type.value_or(make_none_marker()).is_none_marker) {
-            if (intrinsic) {
-                diagnostics_.emplace_back(Severity::Error, Stage::Check,
-                                          "the builtin '" + id + "' has no usable result for '" +
-                                              type_identity_display(type_from_id(slot.id.args[0])) +
-                                              "', so it cannot be passed as a value here",
-                                          a.span());
-            }
+        if (!typed.children[0].type.has_value()) {
             TypedNode failed;
             failed.kind = TypedNodeKind::Name;
             failed.span = a.span();
@@ -21427,7 +21430,7 @@ private:
         ResolvedType callable;
         callable.id = TypeId{"", "Callable", {}};
         for (size_t i = 0; i < arity; ++i) callable.id.args.push_back(slot.id.args[i]);
-        callable.id.args.push_back(typed.children[0].type->id);
+        callable.id.args.push_back(displayed_value_type(typed.children[0])->id);
         callable.category = TypeCategory::Reference;
         typed.type = callable;
         // `.ast` stays the ORIGINAL node, not the synthetic lambda: every
@@ -21450,7 +21453,7 @@ private:
         }
         const ClassInterface* ci = find_class_interface(node.type->id);
         const ResolvedFunction* m = ci != nullptr ? find_method_in_class_or_bases(*ci, "__call__") : nullptr;
-        if (m == nullptr || !m->type_params.empty() || m->is_static || m->is_classmethod) return false;
+        if (m == nullptr || !m->type_params.empty()) return false;
         const ResolvedFunction signature = bound_method(find_method_with_chain_subst(*ci, node.type->id, "__call__"));
         TypedNode bound;
         ResolvedType callable = make_reference("Callable");
@@ -21578,15 +21581,20 @@ private:
     void type_of_lambda(const AstNode& expr, TypedNode& node) {
         const AstNode& args = expr.node("args");
         const AstNode& body = expr.node("body");
-        if (!args.list("defaults").empty()) {
+        const std::vector<AstValue>& kw_defaults = args.list("kw_defaults");
+        if (!args.list("defaults").empty() ||
+            std::any_of(kw_defaults.begin(), kw_defaults.end(), [](const AstValue& d) { return d.is_node(); })) {
             diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                       "unsupported default value expression: a lambda parameter cannot have a "
                                       "default value -- use a nested 'def' instead",
                                       expr.span());
         }
-        if (!args.list("kwonlyargs").empty()) {
+        std::set<std::string> read;
+        collect_referenced_names(body, read);
+        if (std::any_of(args.nodes("kwonlyargs").begin(), args.nodes("kwonlyargs").end(),
+                        [&](const AstNode& p) { return read.count(p.string_field("arg").value_or("")) != 0; })) {
             diagnostics_.emplace_back(Severity::Error, Stage::Check,
-                                      "a lambda cannot have keyword-only parameters: a call through a value passes positional "
+                                      "a lambda cannot read a keyword-only parameter: a call through a value passes positional "
                                       "arguments only (control-flow.md §2a) -- use a nested 'def' instead",
                                       expr.span());
         }
@@ -21663,10 +21671,9 @@ private:
         if (order_keys_.count(&expr) != 0) compute_as_float(node.children.back());  // only compared
         // `lambda _: inc`: the result of a slot that names none is the function's own `Callable`.
         TypedNode& result = node.children.back();
-        if (!result.type.has_value() && referenced_function(result.ast) != nullptr && !is_unslotted_function(result) &&
+        if (!is_unslotted_function(result) &&
             (!target_return_type.has_value() || target_return_type->is_type_param)) {
-            result.type = displayed_value_type(result);
-            if (result.type.has_value()) result.annotations.conversions.set(ConversionKind::ExactCast, *result.type);
+            type_as_callable_value(result);
         }
         // `lambda x: Opt(str(x))` for a `Callable[[T], Opt[U]]`: the body says what the call's own `U` is.
         const std::optional<ResolvedType>& given = node.children.back().type;
@@ -21861,7 +21868,10 @@ private:
             node.annotations.callable_branch_mismatch = unslotted_function_message(get_id(*arm->ast));
             return std::nullopt;
         }
-        if (!b.has_value() && !o.has_value() && body.kind() == "Lambda" && orelse.kind() == "Lambda") {
+        const auto holds_open_lambda = [&](const TypedNode& arm) {
+            return arm.kind == TypedNodeKind::Lambda ? !arm.type.has_value() : untyped_lambda_in_display(arm) != nullptr;
+        };
+        if (holds_open_lambda(body_arm) && holds_open_lambda(orelse_arm)) {
             node.annotations.callable_branch_mismatch =
                 "cannot infer the type of a lambda that is a branch next to another one: annotate the target, e.g. "
                 "'f: Callable[[int], int]'";

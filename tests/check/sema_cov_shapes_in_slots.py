@@ -311,7 +311,7 @@ def takes_c_v_callable_t_t_2[T](v: Callable[[T], T]) -> None:
 
 
 def a18043001_pick() -> None:
-    takes_c_v_callable_t_t_2(pick)  # ERR cannot infer the argument type for the generic function 'pick' passed as a value here -- pass an explicitly typed callable instead, e.g. a lambda with the surrounding call's element type known
+    takes_c_v_callable_t_t_2(pick)  # ERR cannot infer the argument type for the function 'pick' passed as a value here -- pass an explicitly typed callable instead, e.g. a lambda with the surrounding call's element type known
 
 
 def takes_c_v_callable_t_t_3[T](v: Callable[[T], T]) -> None:
