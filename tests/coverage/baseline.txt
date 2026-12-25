@@ -2,7 +2,7 @@
 # `scons coverage_baseline mode=testing coverage=1`, or an artifact of a CI run (testing.md section 11).
 # platforms: macos-arm64
 # figure of: macos-arm64
-# total compiler: lines 3827 of 73178, conditions 10730 of 32810, unreachable 0, elsewhere 803
+# total compiler: lines 3827 of 73178, conditions 10734 of 32810, unreachable 0, elsewhere 803
 # total runtime: lines 657 of 7603, conditions 529 of 1855, unreachable 0, elsewhere 244
 # total stdlib: lines 1256 of 9407, conditions 995 of 2643, unreachable 0, elsewhere 6
 # lines conditions  file
@@ -104,7 +104,7 @@
     57        120  src/backend/vcxproj.cpp
     33         57  src/cli/args.cpp
      0          1  src/cli/args.h
-     1          5  src/cli/config.cpp
+     1          6  src/cli/config.cpp
      2         10  src/cli/terminal.cpp
      0         72  src/codegen/cpp_text.cpp
      7          3  src/codegen/emit_bootstrap.cpp
@@ -121,8 +121,8 @@
     19         13  src/diagnostics/render.cpp
      4          8  src/discovery/module_map.cpp
     12         36  src/driver/bundle_search.cpp
-    12         23  src/driver/compile_cache.cpp
-   969        615  src/driver/driver.cpp
+    12         24  src/driver/compile_cache.cpp
+   969        617  src/driver/driver.cpp
      0          2  src/driver/file_groups.h
     32         49  src/driver/flavor.cpp
      0          9  src/driver/glob.h
