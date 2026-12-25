@@ -718,6 +718,7 @@ private:
     std::map<const AstNode*, std::pair<SourceSpan, std::string>> big_literals_;
     // The names read that are no value, and why (note_name_without_value); check_values_typed reports those left in one.
     std::map<const AstNode*, std::string> names_without_value_;
+    std::set<const AstNode*> class_names_read_;  // the names read that are a class's own
     // select_overload's first pass: a native scalar parameter or argument binds only its exact type.
     bool overload_native_strict_ = false;
 
@@ -5289,6 +5290,17 @@ private:
             want.id.name != have.id.name && is_opaque_type_param(have.id) && (!want.is_type_param || is_opaque_type_param(want.id))) {
             return "'" + type_identity_display(have) + "' is not assignable to '" + type_identity_display(want) + "'";
         }
+        // A bounded parameter's value is one of its bound.
+        if (have.is_type_param && !want.is_type_param && !have.is_generator && !want.is_generator && !is_object_id(want.id)) {
+            const ResolvedTypeParam* tp = type_param_info(have.id.name);
+            if (tp != nullptr && tp->constraints.empty() && tp->bound.has_value()) {
+                ResolvedType bound = *tp->bound;
+                bound.set_nullable(have.nullable);
+                if (assignability_mismatch(bound, want, depth + 1).has_value()) {
+                    return "'" + type_identity_display(have) + "' is not assignable to '" + type_identity_display(want) + "'";
+                }
+            }
+        }
         if (have.is_type_param || want.is_type_param || have.is_generator || want.is_generator) return std::nullopt;
         if (is_object_id(want.id)) return std::nullopt;
         if (std::optional<ResolvedType> prim = enum_implicit_primitive(have)) {
@@ -5321,7 +5333,7 @@ private:
         if (want_callable || have_callable) {
             if (want_callable && have_callable) return std::nullopt;  // signature variance: maybe_mark_variance_conversion
             if (want_callable) {
-                if (is_type_value_type(have.id)) return std::nullopt;  // a class as a constructing callable
+                if (is_type_value_type(have.id)) return std::nullopt;  // check_value_typed: only a class's name is adapted
                 if (is_fixed_tuple_type(have) || is_runtime_exception_id(have.id)) return shown();
                 const ClassInterface* hci = find_class_interface(have.id);
                 if (hci == nullptr) return std::nullopt;
@@ -5337,7 +5349,7 @@ private:
         if (have_tuple || want_tuple) {
             if (!(have_tuple && want_tuple)) {
                 // A fixed tuple converts into `tuple[T, ...]` and the classes it derives from (tuple.md §6).
-                if (have_tuple && (want_ci == nullptr ||
+                if (have_tuple && ((want_ci == nullptr && !is_runtime_exception_id(want.id)) ||
                                    fixed_tuple_conversion_target(have, want, SourceSpan{}, /*quiet=*/true).has_value())) {
                     return std::nullopt;
                 }
@@ -5355,7 +5367,8 @@ private:
         bool want_type_value = want.id.name == "type" && (want.id.module.empty() || want.id.module == "builtins");
         if (have_type_value || want_type_value) {
             if (!(have_type_value && want_type_value)) {
-                const bool judged = want_ci != nullptr || (have_type_value && is_runtime_exception_id(want.id));
+                const bool judged = want_ci != nullptr || (have_type_value && is_runtime_exception_id(want.id)) ||
+                                    (want_type_value && find_class_interface(have.id) != nullptr);
                 return judged ? std::optional<std::string>(shown()) : std::nullopt;
             }
             if (!is_type_value_type(want.id) || !is_type_value_type(have.id)) return std::nullopt;  // flat `type`
@@ -5700,6 +5713,20 @@ private:
             }
             if (node.kind == TypedNodeKind::Lambda) return;  // a C++ generic lambda: each call types its body
         }
+        // `f: Callable[[int], C] = C` builds a `C`; a `type[C]` variable cannot be called.
+        if (node.type.has_value() && is_type_value_type(node.type->id) && is_callable_type(node.annotations.slot) &&
+            class_names_read_.count(node.ast) == 0) {
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "incompatible type: '" + type_identity_display(*node.type) + "' is not assignable to '" +
+                                          type_identity_display(*node.annotations.slot) +
+                                          "': a class value constructs nothing, only a class's own name does",
+                                      node.span);
+            return;
+        }
+        if (node.type.has_value() && is_empty_display(node) && awaits_type_args(node.type->id)) {
+            check_empty_container_literal_inference(*node.ast, std::nullopt);
+            return;
+        }
         const AstNode* callee = node.kind == TypedNodeKind::Call ? &node.ast->node("func") : nullptr;
         for (const TypedNode& child : node.children) {
             const bool receiver = node.kind == TypedNodeKind::Attribute || node.kind == TypedNodeKind::Subscript ||
@@ -5715,15 +5742,18 @@ private:
         static const std::set<std::string> kStatements = {"TypeAlias", "Global", "Nonlocal", "ClassDef", "FunctionDef"};
         if (kStatements.count(node.ast->kind()) != 0 || is_super_zero_arg_call(*node.ast)) return false;
         const AstNode* ctx = node.ast->child("ctx");
-        return ctx == nullptr || ctx->kind() == "Load";
+        return ctx == nullptr || ctx->kind() == "Load" || node.kind == TypedNodeKind::Attribute;
     }
 
     // Why the untyped `node` is no value, or nullopt for a function or a lambda where one may stand.
     std::optional<std::string> untyped_value_error(const TypedNode& node) {
         const std::optional<ResolvedType>& slot = node.annotations.slot;
         if (node.kind == TypedNodeKind::Name || node.kind == TypedNodeKind::Lambda) {
-            if (is_callable_type(slot)) return std::nullopt;
-            if (auto it = names_without_value_.find(node.ast); it != names_without_value_.end()) return it->second;
+            const auto unnamed = names_without_value_.find(node.ast);
+            if (is_callable_type(slot) && (unnamed == names_without_value_.end() || referenced_function(node.ast) != nullptr)) {
+                return std::nullopt;
+            }
+            if (unnamed != names_without_value_.end()) return unnamed->second;
             if (!slot.has_value() || slot->is_type_param) return std::nullopt;
             return "incompatible type: a function is not assignable to '" + type_identity_display(*slot) + "'";
         }
@@ -10525,6 +10555,7 @@ private:
     // this checker follows.
     std::optional<ResolvedType> element_type_of_iterable(const std::optional<ResolvedType>& iter_type) {
         if (!iter_type.has_value()) return std::nullopt;
+        if (std::optional<ResolvedType> held = enum_implicit_primitive(*iter_type)) return element_type_of_iterable(held);
         if (iter_type->is_generator) {
             // A Generator<T>-typed range-expression (control-flow.md §3):
             // this ResolvedType already *is* the element type T, just
@@ -11030,17 +11061,20 @@ private:
     // None, or a class with neither `__iter__` nor `__getitem__` -- is CPython's TypeError.
     void check_iterable_source(const TypedNode& iter_node, const std::optional<ResolvedType>& elem_type) {
         if (iter_node.type.has_value()) require_non_null_receiver(iter_node, "iterate over", iter_node.span);
-        if (elem_type.has_value() || !iter_node.type.has_value()) return;
-        const ResolvedType& t = *iter_node.type;
-        if (t.is_type_param || t.is_native_cpp || t.is_generator) return;
-        bool not_iterable = t.is_none_marker || is_numeric_primitive(t);
-        if (!not_iterable) {
-            const ClassInterface* ci = find_class_interface(t.id);
-            not_iterable = ci != nullptr && (t.id.module.empty() || t.id.module != "builtins") &&
-                           find_method_in_class_or_bases(*ci, "__iter__") == nullptr &&
-                           find_method_in_class_or_bases(*ci, "__getitem__") == nullptr;
+        if (elem_type.has_value()) return;
+        if (!iter_node.type.has_value()) {
+            if (iter_node.kind == TypedNodeKind::Lambda || referenced_function(iter_node.ast) != nullptr) {
+                diagnostics_.emplace_back(Severity::Error, Stage::Check, "a function is not iterable", iter_node.span);
+            }
+            return;
         }
-        if (not_iterable) {
+        const ResolvedType& t = *iter_node.type;
+        // A generic class without its type arguments (`[]`) has its own diagnostic.
+        const ClassInterface* ci = find_class_interface(t.id);
+        const bool iterates = ci != nullptr && (awaits_type_args(t.id) ||
+                                                find_method_in_class_or_bases(*ci, "__iter__") != nullptr ||
+                                                find_method_in_class_or_bases(*ci, "__getitem__") != nullptr);
+        if (!iterates) {
             diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                       "'" + (t.is_none_marker ? std::string("None") : type_identity_display(t)) +
                                           "' object is not iterable",
@@ -11633,6 +11667,14 @@ private:
         // `Final` belongs to the name, not to the value read from it (modules.md §8).
         if (node.type.has_value() && !is_store) node.type->is_final = false;
         if (node.type.has_value()) check_hashed_value_types(*node.type, expr.span());
+        if (node.type.has_value() && node.type->is_native_cpp && node.type->nullable) {
+            ResolvedType held = *node.type;
+            held.set_nullable(false);
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "a '" + type_identity_display(held) + "' value cannot be None: convert it to a Python "
+                                          "type first, e.g. with int(...)",
+                                      expr.span());
+        }
         return node;
     }
 
@@ -12296,6 +12338,7 @@ private:
         // not disturb instantiation. Shadowed names (a local/module variable
         // of the same name) keep the variable interpretation.
         if (std::optional<ResolvedType> desc = class_name_as_type_value(id)) {
+            class_names_read_.insert(&expr);
             return desc;
         }
         if (is_builtin_class_value(id)) {
@@ -13575,6 +13618,13 @@ private:
                                                      const AstNode* l_expr = nullptr, const AstNode* r_expr = nullptr,
                                                      OperandPlan* plan = nullptr) {
         if (!lt.has_value() || !rt.has_value()) return std::nullopt;
+        if (lt->is_generator || rt->is_generator) {
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "unsupported operand types for '" + python_symbol_for(opkind) + "': '" +
+                                          type_identity_display(*lt) + "' and '" + type_identity_display(*rt) + "'",
+                                      span);
+            return std::nullopt;
+        }
         // `cython.bint` is C++ `bool`, which arithmetic promotes exactly as a Python `bool`.
         if (native_scalar_cpp(*lt) == "bool") lt = make_primitive("bool");
         if (native_scalar_cpp(*rt) == "bool") rt = make_primitive("bool");
@@ -13678,8 +13728,6 @@ private:
                 if (!is_bitwise_opkind(opkind) || (!is_native_floating(*lt) && !is_native_floating(*rt))) {
                     return native_pair_result(opkind, *lt, *rt);
                 }
-            } else {
-                return *lt;
             }
         }
         if (arith && is_native_scalar(*lt) && is_numeric_primitive(*rt)) {
@@ -13983,7 +14031,9 @@ private:
             const AstValue* v = operand.kind() == "Constant" ? operand.get("value") : nullptr;
             if (v != nullptr && v->big_int_digits() == "9223372036854775808") big_literals_.erase(&operand);
         }
-        if (is_numeric_primitive(*ot)) return ot->id.name == "bool" ? make_primitive("int") : *ot;
+        if (is_numeric_primitive(*ot) && !ot->is_generator && !(opkind == "Invert" && ot->id.name == "float")) {
+            return ot->id.name == "bool" ? make_primitive("int") : *ot;
+        }
         // A native integer is promoted first, as C++ does (`-u8` is an `int32_t`); `cython.bint` is a bool.
         if (native_scalar_cpp(*ot) == "bool") return make_primitive("int");
         if (native_int_shape(*ot).has_value()) return promoted_native_int(*ot);
@@ -14004,7 +14054,7 @@ private:
         if (std::optional<ResolvedType> prim = enum_implicit_primitive(*ot); prim.has_value() && is_numeric_primitive(*prim)) {
             return *prim;
         }
-        if (ot->is_type_param || ot->is_native_cpp) return ot;
+        if (ot->is_type_param || (is_native_scalar(*ot) && !(opkind == "Invert" && is_native_floating(*ot)))) return ot;
         std::string symbol = opkind == "USub" ? "-" : opkind == "Invert" ? "~" : "+";
         diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                   "bad operand type for unary " + symbol + ": '" + type_identity_display(*ot) +
@@ -14192,14 +14242,23 @@ private:
             if (!lt.has_value() || !rt.has_value()) return;
             if (lt->is_none_marker || rt->is_none_marker) return;
             auto numeric_identity_operand = [](const ResolvedType& t) {
-                return t.category == TypeCategory::Value && t.id.module.empty() && (t.id.name == "int" || t.id.name == "float");
+                return is_native_scalar(t) || (t.category == TypeCategory::Value && t.id.module.empty() && (t.id.name == "int" || t.id.name == "float"));
             };
             const bool tuples = is_fixed_tuple_type(*lt) || is_fixed_tuple_type(*rt);
-            if (tuples || numeric_identity_operand(*lt) || numeric_identity_operand(*rt)) {
+            auto value_class = [&](const ResolvedType& t) {
+                const ClassInterface* ci = find_class_interface(t.id);
+                return ci != nullptr && ci->is_value_type && ci->enum_kind == EnumKind::None;
+            };
+            const bool values = value_class(*lt) || value_class(*rt);
+            const bool functions = is_callable_type(lt) || is_callable_type(rt);
+            if (tuples || values || functions || numeric_identity_operand(*lt) || numeric_identity_operand(*rt)) {
                 diagnostics_.emplace_back(
                     Severity::Error, Stage::Check,
                     std::string("'") + (opkind == "Is" ? "is" : "is not") +
-                        "' compares object identity, which a " + (tuples ? "fixed tuple" : "flat numeric value") +
+                        "' compares object identity, which a " + (tuples      ? "fixed tuple"
+                                                                    : functions ? "function value"
+                                                                    : values ? "@value_type"
+                                                                             : "flat numeric value") +
                         " does not have -- use '" +
                         (opkind == "Is" ? "==" : "!=") + "' instead",
                     expr.span());
@@ -14314,6 +14373,16 @@ private:
                                           expr.span());
                 return;
             }
+        }
+
+        if ((opkind == "Lt" || opkind == "LtE" || opkind == "Gt" || opkind == "GtE") &&
+            (lt->is_none_marker || rt->is_none_marker || lt->is_generator || rt->is_generator)) {
+            auto shown = [&](const ResolvedType& t) { return t.is_none_marker ? "None" : type_identity_display(t); };
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "'" + python_symbol_for_compare(opkind) + "' not supported between '" + shown(*lt) +
+                                          "' and '" + shown(*rt) + "'",
+                                      expr.span());
+            return;
         }
 
         static const std::map<std::string, std::string> kOrderings = {
@@ -15224,6 +15293,13 @@ private:
     void collect_arg_type_param_bindings(const TypeId& declared, const ResolvedType& arg_type,
                                           std::map<std::string, TypeParamBinding>& out,
                                           std::vector<std::string>& conflicts) {
+        // A StrEnum value is a plain str: an `Iterable[str]`.
+        if (!declared.is_type_param && !arg_type.is_type_param) {
+            if (std::optional<ResolvedType> held = enum_implicit_primitive(arg_type)) {
+                collect_arg_type_param_bindings(declared, *held, out, conflicts);
+                return;
+            }
+        }
         if (arg_type.is_generator && declared.args.size() == 1) {
             collect_type_param_bindings_joined(declared.args[0], arg_type.id, VariancePosition::Covariant, out, conflicts);
             return;
@@ -16938,6 +17014,16 @@ private:
             return std::nullopt;
         }
 
+        const bool container = tid.module == "builtins" && (tid.name == "list" || tid.name == "set" || tid.name == "frozenset" ||
+                                                            tid.name == "_VarTuple");
+        if (container && pos_ast.size() == 1 && pos_ast[0]->kind() != "Starred") {
+            const size_t mark = diagnostics_.size();
+            const TypedNode source = type_expr(*pos_ast[0]);
+            diagnostics_.erase(diagnostics_.begin() + static_cast<std::ptrdiff_t>(mark), diagnostics_.end());
+            check_iterable_source(source, element_type_of_iterable(source.type));
+            if (diagnostics_.size() != mark) return std::nullopt;
+        }
+
         if (tid.module == "builtins" && tid.name == "dict" && pos_ast.size() == 1 && kw_args.empty() &&
             type_dict_of_mapping(tid, node, *pos_ast[0])) {
             return node.type;
@@ -17302,6 +17388,16 @@ private:
                                           "pointer, not '" +
                                               type_identity_display(is_pointer(target_type) ? *source : *target_type) +
                                               "'",
+                                          pos_ast[1]->span());
+            }
+            const bool to_number = is_numeric_primitive(*target_type) || is_native_scalar(*target_type);
+            if (to_number && !is_pointer(source) &&
+                !(source.has_value() && !source->nullable && !source->is_generator &&
+                  (source->is_type_param || is_numeric_primitive(*source) || is_native_scalar(*source) ||
+                   enum_implicit_primitive(*source).has_value()))) {
+                diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                          "cython.cast to '" + type_identity_display(*target_type) + "' needs a number, not '" +
+                                              (source.has_value() ? type_identity_display(*source) : "a function") + "'",
                                           pos_ast[1]->span());
             }
             return target_type;
@@ -19332,6 +19428,12 @@ private:
                 node.children.push_back(std::move(a0));
                 node.children.push_back(std::move(a1));
                 if (native_result.has_value()) return native_result;
+                for (const TypedNode& n : node.children) {
+                    if (!n.type.has_value() || n.type->is_type_param || (is_numeric_primitive(*n.type) && !n.type->is_generator)) continue;
+                    if (std::optional<ResolvedType> prim = enum_implicit_primitive(*n.type); prim.has_value() && is_numeric_primitive(*prim)) continue;
+                    diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                              "pow() takes numbers, not '" + type_identity_display(*n.type) + "'", n.span);
+                }
                 return make_primitive(both_int && !is_negative_int_literal(pos_ast[1]) ? "int" : "float");
             }
             // `max(*xs)` is `max(xs)`.
@@ -20985,6 +21087,21 @@ private:
     // `SupportsIndex`-implementing value, marked here so codegen calls its `__index__()`
     // first rather than passing the `Ref<T>` handle straight through (which has no viable
     // native overload at all -- AGENTS.md's "every C++ error is a NatPy bug" rule).
+    // The key of `v[i]` or `p[i]`, a `vector` or a pointer: one integer.
+    void check_native_position(const TypedNode& node, const ResolvedType& base, const AstNode& slice) {
+        const std::optional<ResolvedType>& key = node.children[1].type;
+        if (slice.kind() != "Slice" &&
+            (!key.has_value() || key->is_type_param ||
+             (!key->nullable && !key->is_generator && key->id.name != "float" &&
+              (is_numeric_primitive(*key) || native_int_shape(*key).has_value() || native_scalar_cpp(*key) == "bool")))) {
+            return;
+        }
+        diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                  "'" + type_identity_display(base) + "' is indexed with an integer, not " +
+                                      (slice.kind() == "Slice" ? "a slice" : "'" + type_identity_display(*key) + "'"),
+                                  slice.span());
+    }
+
     void check_native_index_key(TypedNode& node, bool is_slice_key) {
         if (is_slice_key || node.children.size() <= 1) return;
         TypedNode& key = node.children[1];
@@ -21083,6 +21200,7 @@ private:
             if (native_op_needs_mutable(base_type->id, store ? "__setitem__" : "__getitem__")) {
                 note_native_mutable_use(base, store ? "an item assignment" : "'[]' (C++ operator[], which inserts)");
             }
+            if (base_type->id.name != "unordered_map") check_native_position(node, *base_type, slice);
             return type_of_native_call(base_type->id, "__getitem__");
         }
 
@@ -21549,7 +21667,11 @@ private:
     // operand itself a truth test -- never the value-preserving join `a or b` has as a value, which
     // would test the *joined* type's truthiness instead of each operand's own.
     TypedNode type_truth_test(const AstNode& expr) {
-        if (expr.kind() != "BoolOp") return type_expr(expr);
+        if (expr.kind() != "BoolOp") {
+            TypedNode operand = type_expr(expr);
+            check_has_truth_value(operand);
+            return operand;
+        }
         TypedNode node;
         node.ast = &expr;
         node.span = expr.span();
@@ -21557,6 +21679,19 @@ private:
         node.children = type_boolop_children(expr, /*truth_test=*/true);
         node.type = make_primitive("bool");
         return node;
+    }
+
+    // A libcpp container converts to no C++ `bool`, and a lambda or a generator is always true.
+    void check_has_truth_value(const TypedNode& operand) {
+        std::string why;
+        if (operand.kind == TypedNodeKind::Lambda) {
+            why = "a lambda is always true: call it, or drop the test";
+        } else if (operand.type.has_value() && operand.type->is_generator) {
+            why = "a generator is always true: iterate it, or test a list made from it";
+        } else if (operand.type.has_value() && operand.type->is_native_cpp && operand.type->id.module == "cython.libcpp") {
+            why = "'" + type_identity_display(*operand.type) + "' has no truth value: test its 'size()'";
+        }
+        if (!why.empty()) diagnostics_.emplace_back(Severity::Error, Stage::Check, why, operand.span);
     }
 
     std::vector<TypedNode> type_boolop_children(const AstNode& expr, bool truth_test = false) {
@@ -21578,6 +21713,7 @@ private:
             const uint64_t since = narrow_effects_;
             if (i > 0 && typed[0].has_value()) expect_lambdas_like(*raw[i], typed[0]->type);
             typed[i] = truth_test ? type_truth_test(*raw[i]) : type_expr(*raw[i]);
+            if (!truth_test && i + 1 < raw.size()) check_has_truth_value(*typed[i]);
             if (!truth_test && !typed[i]->type.has_value() && referenced_function(raw[i]) != nullptr) {  // `fn or inc`
                 typed[i]->type = displayed_value_type(*typed[i]);
                 if (typed[i]->type.has_value()) typed[i]->annotations.conversions.set(ConversionKind::ExactCast, *typed[i]->type);
@@ -22169,6 +22305,9 @@ private:
             if (child.type.has_value()) {
                 const std::vector<ResolvedType> items = unpack_element_types(*child.type);
                 if (!items.empty()) child.annotations.spread_item = items.front();
+                if (!is_fixed_tuple_type(*child.type)) {
+                    check_iterable_source(child, items.empty() ? std::nullopt : std::optional<ResolvedType>(items.front()));
+                }
             }
             return child;
         }
