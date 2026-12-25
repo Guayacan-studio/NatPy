@@ -15,11 +15,6 @@ namespace fs = std::filesystem;
 
 namespace {
 
-bool path_exists(const fs::path& path) {
-    std::error_code ec;
-    return fs::exists(path, ec);
-}
-
 // The value of a variable, empty when it is unset too: an empty path variable means "not set" everywhere here.
 std::string env_text(const EnvLookup& env, const char* name) { return env(name).value_or(""); }
 

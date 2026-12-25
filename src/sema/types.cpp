@@ -356,7 +356,9 @@ std::string cpp_libcpp_method_expression(const std::string& libcpp_type, const s
     if (method == "first" || method == "second") return receiver + "->" + method;
     // `std::unordered_map::insert` takes one pair.
     if (libcpp_type == "unordered_map" && method == "insert") return receiver + ".insert({" + args[0] + ", " + args[1] + "})";
-    return receiver + "." + method + "(" + (args.empty() ? "" : args[0]) + ")";
+    std::string out = receiver + "." + method + "(";
+    for (size_t i = 0; i < args.size(); ++i) out += (i == 0 ? "" : ", ") + args[i];
+    return out + ")";
 }
 
 ParamPassing ResolvedType::passing() const {
@@ -1096,6 +1098,9 @@ std::optional<ResolvedType> TypeResolver::resolve_subscript(const AstNode& node,
         for (const AstNode& elt : slice.nodes("elts")) push_arg(elt);
     } else {
         push_arg(slice);
+    }
+    if (form == "Callable" && written == 0) {
+        return error("a 'Callable' lists its parameter types, then names its result: 'Callable[[A, B], R]'");
     }
     const auto wrong_count = [&](size_t expected) {
         error("'" + base_name + "[...]' expects " + std::to_string(expected) + " type argument(s), got " +

@@ -208,4 +208,4 @@ def cast(typ: type, val: object) -> object:
     to `NatPy::rt::natpy_cast_object<T>`, raising on a genuine mismatch
     (value-vs-reference.md §6).
     """
-    return val
+    raise NotImplementedError("typing.cast is a compiler intrinsic")

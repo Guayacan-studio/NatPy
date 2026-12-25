@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections import OrderedDict
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from enum import Enum
 from functools import lru_cache, partial
 from math import sqrt
@@ -165,7 +165,29 @@ class ByBase:
         return k.v
 
 
+class ByItems:
+    stored: int
+
+    def __init__(self) -> None:
+        self.stored = 0
+
+    def __getitem__(self, k: Sequence[int]) -> int:
+        return len(k)
+
+    def __setitem__(self, k: Sequence[int], v: int) -> None:
+        self.stored = len(k) * v
+
+
+class ByFunction:
+    def __getitem__(self, k: Callable[[int], int]) -> int:
+        return k(4)
+
+
 def test_item_keys_convert_like_arguments() -> None:
+    items = ByItems()
+    items[(1, 2, 3)] = 4
+    assert items.stored == 12 and items[1, 2] == 2 and items[[1]] == 1
+    assert ByFunction()[double] == 8 and ByFunction()[lambda q: q] == 4
     assert ByFloat()[3] == 1.5
     assert ByFloat()[True] == 0.5
     assert ByName()[None] == "none"
@@ -229,6 +251,21 @@ class Echo:
         return a
 
 
+class Statics:
+    @staticmethod
+    def plus(a: int, b: int = 3) -> int:
+        return a + b
+
+    @classmethod
+    def label(cls) -> str:
+        return "statics"
+
+
+class MoreStatics(Statics):
+    def both(self) -> str:
+        return super().label() + str(super().plus(1)) + str(super().plus(b=1, a=1))
+
+
 class LoudEcho(Echo):
     def both(self) -> str:
         return super().say("b") + Echo.say(self, "q")
@@ -237,6 +274,7 @@ class LoudEcho(Echo):
 def test_overloads_of_a_base() -> None:
     assert Echo.say(Echo(), 3) == 3 and LoudEcho.say(LoudEcho(), "a") == "a"
     assert LoudEcho().both() == "bq"
+    assert MoreStatics().both() == "statics42"
 
 
 def raised(make: Callable[[str], ValueError]) -> str:
@@ -331,6 +369,69 @@ def test_fromkeys_and_union() -> None:
     assert sqrt(4.0) == 2.0
 
 
+class Tally:
+    total: int
+
+    def __init__(self) -> None:
+        self.total = 0
+
+    def add(self, n: int, times: int = 1) -> None:
+        self.total += n * times
+
+
+def feed(f: Callable[[int], None]) -> None:
+    f(3)
+
+
+def first_of(f: Callable[[int], Iterator[int]]) -> int:
+    return [n for n in f(3)][0]
+
+
+def from_int(n: int) -> Iterator[int]:
+    yield n
+
+
+def from_any[T](x: T) -> Iterator[T]:
+    yield x
+
+
+def test_functions_without_a_plain_result_as_values() -> None:
+    tally = Tally()
+    feed(tally.add)
+    add: Callable[[int], None] = tally.add
+    add(4)
+    feed(print)
+    feed(nothing_returned)
+    assert tally.total == 7
+    makers: list[Callable[[int], Iterator[int]]] = [from_int, from_any, lambda n: from_int(n + 1)]
+    assert [first_of(maker) for maker in makers] == [3, 3, 4]
+    assert first_of(from_int) + first_of(from_any) == 6
+
+
+def nothing_returned[T](x: T) -> None:
+    pass
+
+
+def named[T](t: type[T]) -> str:
+    return t.__name__
+
+
+def same[T](x: T, t: type[T] | None = None) -> T:
+    return x
+
+
+def test_classes_of_the_runtime_as_type_arguments() -> None:
+    assert named(ValueError) == "ValueError" and named(object) == "object" and named(int) == "int"
+    assert str(same(ValueError("a"), ValueError)) == "a"
+    assert same(double)(4) == 8
+
+
+def test_variable_length_tuple_is_built_from_its_argument() -> None:
+    assert tuple[int, ...]([1, 2]) == (1, 2)
+    assert tuple[int, ...](n + 1 for n in [1, 2]) == (2, 3)
+    assert len(tuple[object, ...]()) == 0
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_method_through_subclass_of_generic, test_method_through_subclass_of_generic.__name__)
     registry.add_test_method(test_cls_of_generic_constructs, test_cls_of_generic_constructs.__name__)
@@ -348,3 +449,12 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_self_is_callable, test_self_is_callable.__name__)
     registry.add_test_method(test_cache_statistics_through_paths, test_cache_statistics_through_paths.__name__)
     registry.add_test_method(test_fromkeys_and_union, test_fromkeys_and_union.__name__)
+    registry.add_test_method(
+        test_functions_without_a_plain_result_as_values, test_functions_without_a_plain_result_as_values.__name__
+    )
+    registry.add_test_method(
+        test_classes_of_the_runtime_as_type_arguments, test_classes_of_the_runtime_as_type_arguments.__name__
+    )
+    registry.add_test_method(
+        test_variable_length_tuple_is_built_from_its_argument, test_variable_length_tuple_is_built_from_its_argument.__name__
+    )

@@ -125,8 +125,10 @@ def export_program(program: Path, profiles: list[Path], compiler: str = "clang++
     with tempfile.TemporaryDirectory() as scratch:
         inputs, merged = Path(scratch) / "inputs.txt", Path(scratch) / "merged.profdata"
         inputs.write_text("\n".join(p.as_posix() for p in profiles) + "\n", encoding="utf-8")
-        subprocess.run([llvm_tool("llvm-profdata", compiler), "merge", "-sparse", "-f", str(inputs), "-o", str(merged)],
-                       check=True, capture_output=True)
+        merge = subprocess.run([llvm_tool("llvm-profdata", compiler), "merge", "-sparse", "-f", str(inputs), "-o",
+                                str(merged)], capture_output=True)
+        if merge.returncode != 0:
+            raise RuntimeError(f"llvm-profdata merge for {program}: {merge.stderr.decode('utf-8', 'replace')}")
         proc = subprocess.run(
             [llvm_tool("llvm-cov", compiler), "export", str(program), f"-instr-profile={merged}", "-skip-functions",
              "-skip-expansions", f"-ignore-filename-regex={IGNORED}"], capture_output=True)

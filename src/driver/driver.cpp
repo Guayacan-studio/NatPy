@@ -110,12 +110,12 @@ std::string build_config_key(const natpy::cli::Config& config, const std::string
 }
 
 // --clean: removes every file and directory the last recorded build of `out_dir` wrote, and its build state. Nothing
-// else is touched, so a user's own files survive; the recorded paths are absolute (save_build_state), so the directory
-// --clean runs from does not matter.
+// else is touched, so a user's own files survive. The recorded paths are absolute (save_build_state); an entry of a
+// damaged state that is not would name something relative to the working directory, and is left alone.
 void clean_recorded_outputs(const std::string& out_dir) {
     std::error_code ec;
     for (const std::string& path : natpy::driver::incremental::recorded_files(out_dir)) {
-        fs::remove_all(extended_path(fs::path(path)), ec);
+        if (fs::path(path).is_absolute()) fs::remove_all(extended_path(fs::path(path)), ec);
     }
     fs::remove_all(extended_path(natpy::driver::incremental::state_dir(out_dir)), ec);
 }
@@ -899,6 +899,7 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
     for (const auto& [dotted_name, outline] : outlines) emitted_modules.push_back(dotted_name);
     struct EmitResult {
         std::string error;
+        int exit_code = 1;
         std::string header_hash;
         std::string source_hash;
     };
@@ -923,21 +924,26 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
         // defines them, so including this header costs a consumer TU no instantiation.
         std::string type_descriptor_defs;
         const bool line_directives = !config.no_line_directives;
-        r.header_hash = write_module_file(
-            r, natpy::codegen::module_header_relpath(dotted_name),
-            natpy::codegen::emit_header(iface, outline, resolved_interfaces, typed, line_directives,
-                                        &type_descriptor_defs, config.lib_name, config.forward_decl_imports));
-        r.source_hash = write_module_file(
-            r, natpy::codegen::module_source_relpath(dotted_name),
-            natpy::codegen::emit_source(typed, iface, outline, resolved_interfaces, line_directives,
-                                        type_descriptor_defs, config.forward_decl_imports));
+        try {
+            r.header_hash = write_module_file(
+                r, natpy::codegen::module_header_relpath(dotted_name),
+                natpy::codegen::emit_header(iface, outline, resolved_interfaces, typed, line_directives,
+                                            &type_descriptor_defs, config.lib_name, config.forward_decl_imports));
+            r.source_hash = write_module_file(
+                r, natpy::codegen::module_source_relpath(dotted_name),
+                natpy::codegen::emit_source(typed, iface, outline, resolved_interfaces, line_directives,
+                                            type_descriptor_defs, config.forward_decl_imports));
+        } catch (const std::exception& e) {
+            r.error = e.what();
+            r.exit_code = 4;  // cli.md §4: checked code that cannot be emitted is natpy's bug
+        }
     });
     for (std::size_t i = 0; i < emitted_modules.size(); ++i) {
         const EmitResult& r = emit_results[i];
         if (!r.error.empty()) {
             result.diagnostics.emplace_back(Severity::Error, Stage::Internal,
                                              "natpy: failed to emit '" + emitted_modules[i] + "': " + r.error);
-            result.exit_code = 1;
+            result.exit_code = r.exit_code;
             return result;
         }
         written_files.push_back(out_dir + "/" + natpy::codegen::module_header_relpath(emitted_modules[i]));

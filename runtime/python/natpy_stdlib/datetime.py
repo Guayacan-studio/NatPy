@@ -212,6 +212,13 @@ def _checked_instant(us: int) -> int:
     return us
 
 
+def _whole_and_us(t: float) -> tuple[int, int]:
+    """A timestamp's whole seconds and the microseconds (0 to 999999) after them, rounded to the nearest."""
+    whole: int = int(t)
+    us: int = round((t - whole) * 1e6)
+    return whole + us // _US_PER_SECOND, us % _US_PER_SECOND
+
+
 def _expand_format(fmt: str, us: int) -> str:
     """``strftime``'s directives that ``time.strftime`` lacks: ``%f``, and the empty ``%z``/``%Z`` of a naive value."""
     out: list[str] = []
@@ -615,27 +622,13 @@ class datetime:
 
     @classmethod
     def now(cls) -> datetime:
-        t: float = time.time()
-        whole: int = int(t)
-        frac_us: int = round((t - whole) * 1e6)
-        if frac_us >= _US_PER_SECOND:
-            frac_us = _US_PER_SECOND - 1
-        if frac_us < 0:
-            frac_us = 0
-        return datetime._from_struct(time.localtime(t), frac_us)
+        return datetime.fromtimestamp(time.time())
 
     @classmethod
     def utcnow(cls) -> datetime:
         """Deprecated in CPython 3.12+; kept as the naive-UTC snapshot.
         Prefer ``now()`` for local wall time."""
-        t: float = time.time()
-        whole: int = int(t)
-        frac_us: int = round((t - whole) * 1e6)
-        if frac_us >= _US_PER_SECOND:
-            frac_us = _US_PER_SECOND - 1
-        if frac_us < 0:
-            frac_us = 0
-        return datetime._from_struct(time.gmtime(t), frac_us)
+        return datetime.utcfromtimestamp(time.time())
 
     @classmethod
     def today(cls) -> datetime:
@@ -643,23 +636,13 @@ class datetime:
 
     @classmethod
     def fromtimestamp(cls, t: float) -> datetime:
-        whole: int = int(t)
-        frac_us: int = round((t - whole) * 1e6)
-        if frac_us >= _US_PER_SECOND:
-            frac_us = _US_PER_SECOND - 1
-        if frac_us < 0:
-            frac_us = 0
-        return datetime._from_struct(time.localtime(t), frac_us)
+        whole, us = _whole_and_us(t)
+        return datetime._from_struct(time.localtime(whole), us)
 
     @classmethod
     def utcfromtimestamp(cls, t: float) -> datetime:
-        whole: int = int(t)
-        frac_us: int = round((t - whole) * 1e6)
-        if frac_us >= _US_PER_SECOND:
-            frac_us = _US_PER_SECOND - 1
-        if frac_us < 0:
-            frac_us = 0
-        return datetime._from_struct(time.gmtime(t), frac_us)
+        whole, us = _whole_and_us(t)
+        return datetime._from_struct(time.gmtime(whole), us)
 
     @classmethod
     def fromordinal(cls, n: int) -> datetime:

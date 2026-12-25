@@ -182,7 +182,8 @@ private:
     StoreSummary summary_of(const std::string& key) {
         auto it = facts_.find(key);
         if (it != facts_.end()) return it->second.value;
-        return function_of(interfaces_, key).store_effects;
+        const ResolvedFunction* rf = find_function(interfaces_, key);
+        return rf != nullptr ? rf->store_effects : StoreSummary{};  // unknown: top
     }
 
     // ---- what releasing / calling back into a value may store ----
@@ -225,7 +226,7 @@ private:
         std::string key = ci->id.module + "::" + ci->name + "#" + std::to_string(static_cast<int>(reach));
         for (const TypeId& a : id.args) key += "," + natpy::sema::canonical_type_id(a);
         if (!seen.insert(key).second) return;
-        const bool sealed = ci->is_final || ci->is_value_type;
+        const bool sealed = (ci->is_final || ci->is_value_type) && !ci->is_interface && !ci->is_protocol;
         if (!sealed) {
             return e.mark_top("open class " + ci->id.module + "::" + ci->name);
         }
@@ -287,6 +288,7 @@ private:
             for (std::string declaration; std::getline(declarations, declaration, ';');) {
                 if (declaration.find_first_of("(){}<>[]~#&,\"'") != std::string::npos) return false;
                 declaration.erase(std::min(declaration.find('='), declaration.size()));
+                if (declaration.find('/') != std::string::npos) return false;  // a comment may hold a '*'
                 if (declaration.find('*') != std::string::npos) continue;  // a raw pointer of any pointee owns nothing
                 std::istringstream stream(declaration);
                 std::vector<std::string> words{std::istream_iterator<std::string>(stream), {}};
@@ -324,6 +326,7 @@ private:
             e.receiver_callbacks = true;
             return;
         }
+        if (!n.type.has_value()) return e.mark_top("a receiver without a type");
         std::set<std::string> seen;
         type_effect(n.type->id, Reach::Methods, e, seen);
     }
@@ -378,7 +381,9 @@ private:
     bool is_self(const TypedNode& n) const {
         return n.kind == TypedNodeKind::Name && !receiver_.empty() && name_of(n) == receiver_;
     }
-    static bool is_super_call(const TypedNode& n) { return n.kind == TypedNodeKind::Call && func_name(n) == "super"; }
+    static bool is_super_call(const TypedNode& n) {
+        return n.kind == TypedNodeKind::Call && n.children.empty() && func_name(n) == "super";
+    }
 
     // The module variable a Name reads, "<module>::<name>", or "".
     // A class variable's or class-body value's cell (TypedAnnotations::class_attr_cell): process-wide storage like a
@@ -388,7 +393,9 @@ private:
         return n.annotations.class_attr_cell_module + "::" + n.annotations.class_attr_cell;
     }
 
-    std::string global_key(const TypedNode& n) const { return global_key_of(name_of(n)); }
+    std::string global_key(const TypedNode& n) const {
+        return n.kind == TypedNodeKind::Name ? global_key_of(name_of(n)) : std::string();
+    }
     std::string global_key_of(const std::string& id) const {
         if (frame_names_.count(id) != 0 && global_names_.count(id) == 0) return "";
         return module_variable(id);
@@ -420,15 +427,18 @@ private:
         if (c.kind == CalleeRef::Kind::TrivialCtor) return;
         if (c.kind == CalleeRef::Kind::SynthesizedDataclassCtor) {
             // The field defaults it evaluates; the stores initialize the fresh object.
-            const auto chain = class_chain(interfaces_, class_of(interfaces_, c.key));
+            const ClassInterface* made = class_of(interfaces_, c.key);
+            const auto chain = made != nullptr ? class_chain(interfaces_, *made) : std::nullopt;
             if (!chain.has_value()) return e.mark_top("a base of " + c.key);
             for (const ClassInterface* k : *chain) {
                 for (const ResolvedFunction& m : k->methods) {
                     if (m.name == "__post_init__") e.deps.insert({k->id.module + "::" + k->name + ".__post_init__", Mode::Ctor});
                 }
                 for (const natpy::sema::ResolvedField& f : k->fields) {
-                    // Any other default is a literal or was evaluated once, when the class was made.
+                    // A default with a cell was evaluated once, when the class was made.
                     if (f.has_default_factory) default_into(k->id.module, f.default_factory, /*factory=*/true, e);
+                    if (f.has_default && f.default_cell.empty() && f.default_expr != nullptr)
+                        default_into(k->id.module, f.default_expr, /*factory=*/false, e);
                 }
             }
             return;
@@ -445,7 +455,9 @@ private:
             return;
         }
         std::string key = c.key;
-        const ResolvedFunction& rf = function_of(interfaces_, key);
+        const ResolvedFunction* found = find_function(interfaces_, key);
+        if (found == nullptr) return e.mark_top("unknown " + key);
+        const ResolvedFunction& rf = *found;
         if (!rf.overloads.empty()) {
             if (!selected_overload.has_value()) {
                 e.mark_top("L473");
@@ -489,7 +501,7 @@ private:
     static bool lent(const TypedNode& call, const TypedNode& arg, const ResolvedFunction& rf) {
         if (!call.annotations.call_binding.has_value() || !rf.overloads.empty()) return false;
         const auto& slots = call.annotations.call_binding->args_in_param_order;
-        for (size_t i = 0; i < slots.size(); ++i) {
+        for (size_t i = 0; i < slots.size() && i < rf.params.size(); ++i) {
             if (slots[i] == arg.ast) return rf.params[i].ownership == natpy::sema::ParamOwnership::Borrowed;
         }
         return false;
@@ -498,16 +510,18 @@ private:
     // A compound default value evaluated at the call (`def f(x=make())`, a dataclass `default_factory`).
     void default_into(const std::string& module, const AstNode* expr, bool factory, Eff& e) {
         // Another module's default: its typed tree is not here, nor its syntax when the module is a library's.
+        // A `default_factory` is a lambda (canonical_markers.cpp) whose body a construction runs.
+        if (factory && expr != nullptr) expr = expr->child("body");
         if (expr == nullptr) return e.mark_top("a library's default");
-        if (factory)
-            expr = expr->child("body");  // always a lambda (canonical_markers.cpp); a construction runs its body
         const std::string& k = expr->kind();
         if (k == "Constant" || k == "Name" || k == "Attribute" ||
             (k == "UnaryOp" && expr->node("operand").kind() == "Constant")) {
             return;
         }
         if (module != module_) return e.mark_top("a default of " + module);
-        TypedNode& value = current_typed_->default_values.at(expr).value;
+        const auto typed = current_typed_->default_values.find(expr);
+        if (typed == current_typed_->default_values.end()) return e.mark_top("an untyped default");
+        TypedNode& value = typed->second.value;
         std::string saved_receiver = receiver_;
         receiver_.clear();
         e.merge(walk_value(value));
@@ -526,7 +540,7 @@ private:
 
     Mode call_mode(const TypedNode& call) const {
         const natpy::ir::TypedAnnotations& a = call.annotations;
-        bool has_receiver = a.call_binding.has_value() && a.call_binding->has_receiver;
+        bool has_receiver = a.call_binding.has_value() && a.call_binding->has_receiver && !call.children.empty();
         if (has_receiver && (is_self(call.children[0]) || is_super_call(call.children[0]))) return Mode::Self;
         if (!has_receiver && a.callee->kind == CalleeRef::Kind::Function) {
             const std::string& k = a.callee->key;
@@ -584,7 +598,7 @@ private:
     std::pair<bool, bool> callee_callbacks(const std::string& key) {
         auto it = facts_.find(key);
         if (it != facts_.end()) return {it->second.local.type_callbacks, it->second.local.receiver_callbacks};
-        const StoreSummary& known = function_of(interfaces_, key).store_effects;
+        const StoreSummary known = summary_of(key);
         return {known.type_callbacks, known.receiver_callbacks};
     }
 
@@ -604,7 +618,8 @@ private:
         }
         if (fname == "len") {
             // `len` of a builtin container or string measures its storage; anything else runs `__len__`.
-            if (!n.children[0].type->is_type_param &&
+            if (n.children.empty()) return false;
+            if (n.children[0].type.has_value() && !n.children[0].type->is_type_param &&
                 (is_builtin_container(n.children[0].type->id) || is_inert_builtin(n.children[0].type->id))) {
                 return true;
             }
@@ -689,17 +704,19 @@ private:
     // The stdlib's own `array.array` (in the stdlib's build, the module being compiled).
     bool stdlib_array(const TypeId& id) const {
         if (id.module != "array" || id.name != "array") return false;
-        return interfaces_.at("array").from_stdlib;
+        const auto array = interfaces_.find("array");
+        return array != interfaces_.end() && (array->second.from_stdlib || trusted_glue_);
     }
     static bool int_key(const TypedNode& k) {
+        if (!k.type.has_value() || k.type->nullable) return false;
         if (k.type->is_native_cpp) return natpy::sema::find_native_scalar(k.type->id) != nullptr;
         return is_builtin_named(k.type->id, "int") || is_builtin_named(k.type->id, "bool");
     }
     // `x[k]` (a load) of a list, tuple, str, bytes, bytearray or the stdlib's array at an int index or a slice.
     bool sequence_read(const TypedNode& n) const {
-        if (!n.children[0].type.has_value() || ctx_of(n) != "Load") return false;
+        if (n.children.size() < 2 || !n.children[0].type.has_value() || ctx_of(n) != "Load") return false;
         const ResolvedType& b = *n.children[0].type;
-        if (b.is_native_cpp) return false;
+        if (b.is_native_cpp || b.nullable || b.is_generator) return false;
         const TypeId& id = b.id;
         const bool seq = is_builtin_named(id, "list") || is_builtin_named(id, "tuple") ||
                          is_builtin_named(id, "_VarTuple") || is_builtin_named(id, "str") ||
@@ -729,23 +746,24 @@ private:
     }
     // `x[k] = v` of a bytearray or the stdlib's array at an int index: one number replaces another.
     bool number_store(const TypedNode& target) const {
+        if (target.children.size() < 2 || !target.children[0].type.has_value()) return false;
         const ResolvedType& b = *target.children[0].type;
-        if (b.is_type_param || b.is_native_cpp) return false;
+        if (b.is_type_param || b.is_native_cpp || b.nullable) return false;
         return (is_builtin_named(b.id, "bytearray") || stdlib_array(b.id)) && int_key(target.children[1]);
     }
 
     // ---- pin candidates ----
 
     static bool ref_like(const std::optional<ResolvedType>& t) {
-        if (t->is_native_cpp || t->is_none_marker) return false;
+        if (!t.has_value() || t->is_native_cpp || t->is_none_marker) return false;
         return t->category == TypeCategory::Reference || t->category == TypeCategory::Interface;
     }
     // A `@value_type` struct: passed by const reference, so it is held like a handle.
     bool value_struct(const std::optional<ResolvedType>& t) const {
-        if (t->is_native_cpp || t->category != TypeCategory::Value) return false;
+        if (!t.has_value() || t->is_native_cpp || t->category != TypeCategory::Value) return false;
         if (t->id.module.empty() || t->id.module == "builtins") return t->id.name == "tuple";
         const ClassInterface* ci = find_class(t->id);
-        return ci->enum_kind == natpy::sema::EnumKind::None;
+        return ci != nullptr && ci->enum_kind == natpy::sema::EnumKind::None;
     }
     // `x.f` of a `T | None` field, narrowed to `T` and nothing more.
     static bool narrowed_field_read(const TypedNode& n) {
@@ -821,7 +839,7 @@ private:
         c.effect = effect;
         if (func.kind() == "Attribute") {
             const bool has_receiver = a.call_binding.has_value() && a.call_binding->has_receiver;
-            if (!has_receiver || a.attr_dunder_call) return;
+            if (!has_receiver || call.children.empty() || a.attr_dunder_call) return;
             c.chain.insert(func.string_field("attr").value_or(""));
             TypedNode* base = &call.children[0];
             while (plain_field_read(*base)) {
@@ -964,7 +982,7 @@ private:
         case TypedNodeKind::Lambda:
             e = walk_children(n, 1);
             // The closure object releases its captures when it goes.
-            if (a.closure.has_value()) capture_release(n, e);
+            capture_release(n, e);
             nested_body(n);
             return e;
         case TypedNodeKind::Assign:
@@ -997,7 +1015,7 @@ private:
         case TypedNodeKind::Attribute: {
             Eff own;
             if (a.callee.has_value()) {
-                Mode m = is_self(n.children[0]) ? Mode::Self : Mode::Full;
+                Mode m = !n.children.empty() && is_self(n.children[0]) ? Mode::Self : Mode::Full;
                 callee_into(*a.callee, std::nullopt, m, own, n);
                 release_of(n.type, own);
             } else if (!(a.field_access || !a.class_attr_cell.empty() || a.bound_method_value ||
@@ -1023,7 +1041,7 @@ private:
             Eff own;
             if (a.resolved_dunder.has_value() || a.percent_format) {
                 if (a.callee.has_value()) {
-                    Mode m = is_self(n.children[0]) ? Mode::Self : Mode::Full;
+                    Mode m = !n.children.empty() && is_self(n.children[0]) ? Mode::Self : Mode::Full;
                     callee_into(*a.callee, a.selected_overload, m, own, n);
                 } else {
                     for (const TypedNode& c : n.children) callbacks_of_node(c, own);
@@ -1072,7 +1090,6 @@ private:
                 type_effect(n.children[0].type->id.args[0], Reach::Dunders, own, seen);
                 return walk_children_held(n, own);
             }
-            bool builtin_base = base.has_value() && (is_builtin_container(base->id) || is_inert_builtin(base->id));
             if (base.has_value() && base->id.name != "list" && base->id.name != "_VarTuple" &&
                 !is_inert_builtin(base->id)) {
                 callbacks_of_node(n.children[0], own);  // a dict hashes and compares its key
@@ -1127,7 +1144,7 @@ private:
             // Declarations that evaluate nothing; anything else unmodeled may do anything.
             if (n.kind == TypedNodeKind::Other) {
                 const std::string& k = n.ast->kind();
-                if (k == "Global" || k == "TypeAlias") {
+                if (k == "Global" || k == "Nonlocal" || k == "TypeAlias") {
                     return e;
                 }
             }
@@ -1147,12 +1164,8 @@ private:
     // or `__len__`): a sealed class runs its own (inherited) ones, or none; anything that may be subclassed may run
     // an override.
     void named_dunders(const std::optional<ResolvedType>& t, std::initializer_list<const char*> names, Eff& e) {
-        if (t->is_type_param) {
-            callbacks_of(t, e);
-            return;
-        }
-        const ClassInterface* ci = find_class(t->id);
-        if (ci == nullptr || !(ci->is_final || ci->is_value_type)) {
+        const ClassInterface* ci = t.has_value() && !t->is_generator ? find_class(t->id) : nullptr;
+        if (ci == nullptr || !(ci->is_final || ci->is_value_type) || ci->is_interface || ci->is_protocol) {
             callbacks_of(t, e);
             return;
         }
@@ -1178,20 +1191,22 @@ private:
         const natpy::ir::TypedAnnotations& a = iter.annotations;
         if (a.is_range_ctor_call) return;
         const std::optional<ResolvedType>& t = iter.type;
-        if (t->is_generator) {
+        if (t.has_value() && t->is_generator) {
             if (iter.kind == TypedNodeKind::Call && a.callee.has_value() && a.callee->exact) {
                 return;  // the call's own effect is the generator body's (call_own)
             }
             e.mark_top("L1080");
             return;
         }
-        if (!a.iteration_element_type.has_value() && (is_builtin_container(t->id) || is_inert_builtin(t->id))) {
+        if (t.has_value() && !a.iteration_element_type.has_value() &&
+            (is_builtin_container(t->id) || is_inert_builtin(t->id))) {
             return;
         }
         callbacks_of(t, e);
     }
 
     void capture_release(const TypedNode& closure, Eff& e) {
+        if (!closure.annotations.closure.has_value()) return;
         const std::vector<std::string>& names = closure.annotations.closure->captured_names;
         capture_release(closure.children[0], std::set<std::string>(names.begin(), names.end()), e);
     }
@@ -1207,7 +1222,10 @@ private:
         // A name it binds itself is not the outer closure of that name.
         natpy::frontend::visit_name_bindings(*closure.ast, /*nested=*/true,
                                              [&](NameBinding, const std::string& name) { closures_.erase(name); });
-        if (closure.kind == TypedNodeKind::FunctionDef) global_names_ = closure.annotations.closure->global_names;
+        if (closure.kind == TypedNodeKind::FunctionDef) {
+            global_names_.clear();
+            if (closure.annotations.closure.has_value()) global_names_ = closure.annotations.closure->global_names;
+        }
         walk_body();
         closures_ = outer_closures;
         global_names_ = outer_globals;
@@ -1240,7 +1258,7 @@ private:
             // `v` first. When `v` may store into `x`'s chain, the value is evaluated first (assign_value_first).
             bool call_target = target.kind == TypedNodeKind::Subscript ||
                                (target.kind == TypedNodeKind::Attribute && !target.annotations.field_access);
-            if (call_target && n.kind == TypedNodeKind::Assign) {
+            if (call_target && n.kind == TypedNodeKind::Assign && !target.children.empty()) {
                 pin(target.children[0], value, &n);  // the decision lands on the statement
             }
             store_into(target, e);
@@ -1255,13 +1273,21 @@ private:
         TypedNode& target = n.children[0];
         const natpy::ir::TypedAnnotations& a = n.annotations;
         if (a.augmented_has_inplace_dunder || a.resolved_dunder.has_value()) {
-            callee_into(*a.callee, a.selected_overload, Mode::Full, e, n);
+            if (a.callee.has_value()) {
+                callee_into(*a.callee, a.selected_overload, Mode::Full, e, n);
+            } else {
+                callbacks_of_node(target, e);
+                callbacks_of_node(n.children[1], e);
+            }
         }
         // The target's receiver is read before the value runs and used until the store: a global name there is
         // copied first when the value may rebind it; a field chain (`self.ui.revision += 1`) is held through an owning
         // copy only when the statement may store one of its fields, else through its raw pointer (emit_aug_assign).
-        const bool has_receiver = target.kind == TypedNodeKind::Attribute || target.kind == TypedNodeKind::Subscript;
-        if (target.kind == TypedNodeKind::Attribute && target.annotations.callee.has_value()) {
+        const bool has_receiver =
+            (target.kind == TypedNodeKind::Attribute || target.kind == TypedNodeKind::Subscript) &&
+            !target.children.empty();
+        if (target.kind == TypedNodeKind::Attribute && target.annotations.callee.has_value() &&
+            !target.annotations.field_access) {
             CalleeRef setter = *target.annotations.callee;
             setter.key = setter_key(setter.key);
             callee_into(setter, std::nullopt, Mode::Full, e, target);
@@ -1411,7 +1437,7 @@ private:
             if (!cursor_binding(s) || chains.count(name_of(s.children[0])) != 0) continue;
             const std::string name = name_of(s.children[0]);
             FieldCursor c;
-            // Every binding reads a chain that starts at a local (refcount_elision.cpp's FieldCursors::root_of).
+            bool ok = true;
             auto bind = [&](TypedNode& binding) {
                 c.targets.push_back(&binding.children[0]);
                 const TypedNode* base = &binding.children[1];
@@ -1419,12 +1445,15 @@ private:
                     c.chain.insert(base->ast->string_field("attr").value_or(""));
                     base = &base->children[0];
                 }
-                if (auto outer = chains.find(name_of(*base)); outer != chains.end()) {
+                if (base->kind != TypedNodeKind::Name || !global_key(*base).empty()) {
+                    ok = false;
+                } else if (auto outer = chains.find(name_of(*base)); outer != chains.end()) {
                     c.chain.insert(outer->second.begin(), outer->second.end());
                 }
             };
             bind(s);
             for (size_t j = i + 1; j < block.children.size(); ++j) each_binding(block.children[j], name, bind);
+            if (!ok) continue;
             chains[name] = c.chain;
             size_t last = i;
             for (size_t j = i + 1; j < block.children.size(); ++j) {

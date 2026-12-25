@@ -2,6 +2,8 @@
 # summary: every method of the cython.libcpp containers and iterators, called by name too, and numbers converted to native elements
 from __future__ import annotations
 
+from enum import IntEnum
+
 import cython
 from cython.libc.stdint import uint8_t
 from cython.libcpp import (
@@ -80,10 +82,54 @@ def raw(p: cython.pointer) -> bool:
     return p is None
 
 
+class Slot(IntEnum):
+    FIRST = 0
+    SECOND = 1
+
+
+def last_of(v: vector[int]) -> int:
+    return v.back() if not v.empty() else -1
+
+
+def test_more_vector_methods() -> None:
+    v: vector[int] = vector[int]()
+    assert v.empty() and last_of(v) == -1
+    v.resize(2)
+    v.resize(3, 7)
+    assert v.front() == 0 and last_of(v) == 7 and v.at(2) == 7 and v[Slot.SECOND] == 0
+    v.insert(v.begin(), 5)
+    v.erase(v.begin() + 1)
+    assert v.size() == 3 and v[Slot.FIRST] == 5
+    v.erase(v.begin(), v.begin() + 2)
+    v.shrink_to_fit()
+    other: vector[int] = vector[int]()
+    other.swap(v)
+    assert v.empty() and other.size() == 1
+
+
+def test_more_hash_methods() -> None:
+    m: unordered_map[int, int] = unordered_map[int, int]()
+    m.reserve(4)
+    m[1] = 2
+    assert m.count(1) == 1 and m.contains(1) and not m.contains(2) and m.at(1) == 2 and not m.empty()
+    s: unordered_set[int] = unordered_set[int]()
+    s.reserve(4)
+    s.insert(3)
+    assert s.contains(3) and not s.empty() and not (s.find(3) == s.end())
+    t: unordered_set[int] = unordered_set[int]()
+    t.swap(s)
+    assert s.empty() and t.size() == 1
+
+
+def test_cast_with_typecheck() -> None:
+    n: cython.int = 3
+    assert cython.cast(cython.double, n, typecheck=True) == 3.0
+
+
 def test_pointer_truth() -> None:
     n: cython.int = 3
     p = cython.address(n)
-    empty = cython.pointer[cython.int]()
+    empty = cython.cast(cython.pointer[cython.int], 0)
     assert bool(p) and not bool(empty)
     assert (empty or p) == p and (empty and p) == empty
 
@@ -94,4 +140,7 @@ def __main__() -> int:
     test_set_methods()
     test_numbers_in_displays()
     test_pointer_truth()
+    test_more_vector_methods()
+    test_more_hash_methods()
+    test_cast_with_typecheck()
     return 0

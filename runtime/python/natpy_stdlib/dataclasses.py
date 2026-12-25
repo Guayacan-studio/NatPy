@@ -14,8 +14,7 @@ so each stub's *declaration* is genuinely emitted as a real C++ function
 (just never called from generated code); a bare `...` body compiles to an
 empty function with a non-`bool`/non-`object` return type, which MSVC
 rejects outright (C4716 "must return a value" -- stricter than Clang/GCC's
-matching case, which only warns) -- hence the trivial `return` in each one
-below. They exist so `from dataclasses import ...` resolves each name for
+matching case, which only warns) -- hence the `raise` in each one below. They exist so `from dataclasses import ...` resolves each name for
 readability (`dataclasses` is already in outline.cpp's
 `is_recognized_external_module` whitelist, so none of this is strictly
 required for import resolution either).
@@ -24,16 +23,16 @@ from __future__ import annotations
 
 
 def is_dataclass(x: object) -> bool:
-    return False
+    raise NotImplementedError("dataclasses.is_dataclass is a compiler intrinsic")
 
 
 def astuple(x: object) -> object:
-    return x
+    raise NotImplementedError("dataclasses.astuple is a compiler intrinsic")
 
 
 def asdict(x: object) -> object:
-    return x
+    raise NotImplementedError("dataclasses.asdict is a compiler intrinsic")
 
 
 def replace(x: object) -> object:
-    return x
+    raise NotImplementedError("dataclasses.replace is a compiler intrinsic")

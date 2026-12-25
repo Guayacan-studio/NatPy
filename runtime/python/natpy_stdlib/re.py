@@ -47,9 +47,6 @@ _NO_ENGINE: Final[str] = "the re module has no matching engine yet (see runtime/
 class error(Exception):
     """Raised for an invalid pattern (CPython's `re.error`)."""
 
-    def __init__(self, msg: str) -> None:
-        super().__init__(msg)
-
 
 class Match:
     """A match of a `Pattern` against a string. Type surface only: no engine produces one."""

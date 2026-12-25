@@ -18,7 +18,7 @@ EscapeResult compute_escape(const FunctionCfg& cfg, const SsaResult& ssa) {
     std::vector<SsaValueId> worklist;
 
     auto mark = [&](SsaValueId v) {
-        if (v < ssa.values.size() && result.escaping.insert(v).second) {
+        if (v != kNoValue && v < ssa.values.size() && result.escaping.insert(v).second) {
             worklist.push_back(v);
         }
     };
@@ -73,7 +73,9 @@ EscapeResult compute_escape(const FunctionCfg& cfg, const SsaResult& ssa) {
                 auto dit = ssa.def_value_id.find(&e);
                 if (dit != ssa.def_value_id.end()) {
                     for (SsaValueId src : pending_rhs) {
-                        sources_of[dit->second].push_back(src);
+                        if (src != kNoValue) {
+                            sources_of[dit->second].push_back(src);
+                        }
                     }
                 }
                 saw_def = true;

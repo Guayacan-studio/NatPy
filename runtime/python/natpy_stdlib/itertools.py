@@ -115,8 +115,9 @@ def islice[T](
 
     it: Iterator[T] = iterable.__iter__()
     i: int = 0
+    # Items up to `start` are taken even when `stop` comes first; none of those is yielded.
     while i < (stop if stop > start else start) and it.__next__():
-        if start <= i < stop and (i - start) % step == 0:
+        if i >= start and (i - start) % step == 0:
             yield it.__value__()
         i += 1
 
@@ -451,12 +452,9 @@ def dropwhile[T](predicate: Callable[[T], bool], iterable: Iterable[T]) -> Itera
 
 
 def filterfalse[T](predicate: Callable[[T], bool] | None, iterable: Iterable[T]) -> Iterator[T]:
-    """Yield the elements for which *predicate* is false (with `None`, the falsy elements are not kept: use
-    ``predicate=lambda x: bool(x)`` -- a truthiness test needs a static type)."""
+    """Yield the elements for which *predicate* is false; with `None`, the elements that are."""
     for x in iterable:
-        if predicate is None:
-            yield x
-        elif not predicate(x):
+        if not (bool(x) if predicate is None else predicate(x)):
             yield x
 
 

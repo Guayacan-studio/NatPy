@@ -242,7 +242,7 @@ def tr_if_a1_else_tr_if_c_else_1_none(c: bool, a1: int, tr: tuple[range, int]) -
 
 
 def td2_type_x_td2_d[T](x: T, d: type[T]) -> None:
-    td2(type(x))
+    td2(type(x))  # ERR incompatible type: 'type' is not assignable to 'type[X]': nothing says which class it is
     td2(d)
 
 

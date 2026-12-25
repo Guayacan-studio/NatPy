@@ -172,7 +172,7 @@ struct ZipWriter::Impl {
         return self->output_good() ? count : 0;
     }
 
-    // Adds one entry of at most `size` bytes.
+    // Adds one entry of exactly `size` bytes.
     bool add(std::string_view entry_name, std::istream& in, std::uint64_t size, EntryDigest* digest) {
         const std::string name(entry_name);
         std::string why = name_problem(name);
@@ -184,8 +184,11 @@ struct ZipWriter::Impl {
                                                  flags, nullptr, 0, nullptr, 0)) {
             return fail("cannot add the entry '" + name + "' to '" + display_path(shown_path) + "': " + problem());
         }
-        // miniz stores however many bytes it was given, so a read error would silently give a short entry.
-        if (in.bad()) return fail("cannot add the entry '" + name + "': reading its data failed");
+        // miniz stores however many bytes it was given, up to `size`: a read error, or another process writing the file
+        // meanwhile, would silently give a partial entry.
+        if (in.bad() || source.size != size || in.peek() != std::char_traits<char>::eof()) {
+            return fail("cannot add the entry '" + name + "': its data cannot be read whole, or is being written");
+        }
         if (digest != nullptr) *digest = {source.hasher.finish(), source.size};
         return true;
     }

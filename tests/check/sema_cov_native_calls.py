@@ -102,13 +102,13 @@ def cython_functions(o: object, c: bool, it: int | None, ptr: cython.pointer[cyt
 def vector_methods_rejected(v: vector[cython.int], xs: list[int], vc: vector[C], cn: C | None, i: int | None) -> None:
     v.push_back(None)  # ERR cannot assign None to a value of type 'int': its type is not nullable here (write 'int | None' on the target to allow None)
     v.push_back(missing)  # ERR name 'missing' is not defined
-    v.push_back(fn)  # ERR push_back() argument: a function is not assignable to 'cython.int'
-    v.push_back(lambda: 1)  # ERR push_back() argument: 'Callable[[], int]' is not assignable to 'cython.int'
+    v.push_back(fn)  # ERR incompatible type: 'Callable[[int, str], int]' is not assignable to 'cython.int'
+    v.push_back(lambda: 1)  # ERR incompatible type: 'Callable[[], int]' is not assignable to 'cython.int'
     v.push_back(i)  # ERR cannot use a possibly-None value of type 'int | None' where 'int' (not nullable) is expected: narrow it first (e.g. 'assert x is not None')
     vc.push_back(cn)  # ERR cannot use a possibly-None value of type 'C | None' where 'C' (not nullable) is expected: narrow it first (e.g. 'assert x is not None')
-    v.push_back(none_fn(1))  # ERR cannot assign None to a value of type 'int': its type is not nullable here (write 'int | None' on the target to allow None)
-    v.push_back(k=1)  # ERR 'cython.libcpp.vector[cython.int].push_back' takes 1 positional argument(s), not keyword arguments
-    v.push_back(1, 2)  # ERR 'cython.libcpp.vector[cython.int].push_back' takes 1 positional argument(s), not 2
+    v.push_back(none_fn(1))  # ERR cannot assign None to a value of type 'int': its type is not nullable here (write 'int | None' on the target to allow None)  # ERR cannot assign None to a value of type 'cython.int': its type is not nullable here (write 'cython.int | None' on the target to allow None)
+    v.push_back(k=1)  # ERR 'cython.libcpp.vector[cython.int].push_back' takes (x), in this order
+    v.push_back(1, 2)  # ERR 'cython.libcpp.vector[cython.int].push_back' takes (x), in this order
 
 
 def cython_functions_rejected(o: object, c: bool, it: int | None, ptr: cython.pointer[cython.int], vec: vector[cython.int], lv: Level) -> None:

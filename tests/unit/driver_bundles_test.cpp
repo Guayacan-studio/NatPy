@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "../../src/driver/atomic_file.h"
 #include "../../src/driver/bundle_manifest.h"
 #include "../../src/driver/bundle_merge.h"
 #include "../../src/driver/deployment.h"
@@ -632,6 +633,20 @@ void test_deployment() {
     NATPY_CHECK((shared_library_side_files((dir.path() / "s").string(), {"m.dll", "m.lib", "m.pdb"}) ==
                  Names{(dir.path() / "s" / "m.lib").string(), (dir.path() / "s" / "m.exp").string()}));
     NATPY_CHECK(shared_library_side_files((dir.path() / "s").string(), {"libs.so", "libs.so", ""}).empty());
+    // Without a program database the linker is not MSVC's, and an export list beside the library is the user's.
+    write(dir.path() / "s" / "libs.exp", "_mine");
+    NATPY_CHECK(shared_library_side_files((dir.path() / "s").string(), {"libs.so", "libs.so", ""}).empty());
+
+#if defined(_WIN32)
+    // A tree with an open file cannot give way to another: it stays, whole.
+    const fs::path busy = dir.path() / "busy";
+    write(busy / "held", "old");
+    {
+        std::ifstream held(busy / "held");
+        NATPY_CHECK(!copy_whole(dir.path() / "s" / "S.framework", busy));
+    }
+    NATPY_CHECK_EQ(read(busy / "held"), std::string("old"));
+#endif
 }
 
 }  // namespace

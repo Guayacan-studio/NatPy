@@ -66,7 +66,7 @@ real — an `.app` copied into `/Applications`, a package manager's
 read-only install location — that tree may not be writable by a standard
 user, and `natpy` has no business writing into it anyway (see §2's note on
 signed bundles). So the first time `natpy` runs from an installed/packaged
-location, `bootstrap_home_prefix` (`install_layout.cpp`) copies those
+location, `home_prefix` (`install_layout.cpp`) copies those
 directories once into a per-user cache that's guaranteed writable:
 
 - macOS: `~/Library/Caches/co.skivent.natpy/stdlib/<stdlib_version>/`
@@ -115,7 +115,7 @@ pipeline on top of this build's native staging:
    every platform uses), moves the executable to
    `Contents/MacOS/natpy`, and writes an `Info.plist`
    (`CFBundleIdentifier` `co.skivent.natpy` — the same identifier
-   `bootstrap_home_prefix`'s cache-directory convention above assumes).
+   `user_cache_dir`'s cache-directory convention above assumes).
 2. If `SIGNING_IDENTITY` is set in the environment (a `Developer ID
    Application: ...` identity string), `codesign_macos_app()` signs the
    bundle with the hardened runtime (`codesign --deep --force --sign

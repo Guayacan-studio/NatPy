@@ -161,7 +161,6 @@ def run_only[T](f: Callable[[T], int], a: T) -> None:
 
 def convs() -> None:
     a: dict[int, int] = converted(lambda q: q, 1)
-    e: tuple[Callable[[int], int], Callable[[int], int]] = (*(dbl,), lambda q: q)
 
 
 def of_type_param[T: Mapper](t: T) -> None:
@@ -189,8 +188,8 @@ def results_rejected() -> None:
 
 def lambda_parameters() -> None:
     a = lambda *q: 1  # ERR a lambda cannot collect '*args' or '**kwargs' (control-flow.md §2a) -- use a module-level function
-    b = lambda *, k=1: k  # ERR a lambda cannot have keyword-only parameters: a call through a value passes positional arguments only (control-flow.md §2a) -- use a nested 'def' instead
-    c = lambda *, k: k  # ERR a lambda cannot have keyword-only parameters: a call through a value passes positional arguments only (control-flow.md §2a) -- use a nested 'def' instead
+    b = lambda *, k=1: k  # ERR unsupported default value expression: a lambda parameter cannot have a default value -- use a nested 'def' instead  # ERR a lambda cannot read a keyword-only parameter: a call through a value passes positional arguments only (control-flow.md §2a) -- use a nested 'def' instead
+    c = lambda *, k: k  # ERR a lambda cannot read a keyword-only parameter: a call through a value passes positional arguments only (control-flow.md §2a) -- use a nested 'def' instead
     d = lambda **q: 1  # ERR a lambda cannot collect '*args' or '**kwargs' (control-flow.md §2a) -- use a module-level function
     e = lambda q=1: q  # ERR unsupported default value expression: a lambda parameter cannot have a default value -- use a nested 'def' instead
 

@@ -95,7 +95,9 @@ std::string deploy_files(const std::vector<DeployedFile>& plan, const std::strin
 std::vector<std::string> shared_library_side_files(const std::string& dir, const SharedLibraryNames& names) {
     std::vector<std::string> found;
     std::error_code ec;
-    for (const std::string& name : {names.link, names.debug, fs::path(names.dso).stem().string() + ".exp"}) {
+    // Only MSVC's linker, the one with a program database, writes an export file; elsewhere `<stem>.exp` is the user's.
+    const std::string exports = names.debug.empty() ? "" : fs::path(names.dso).stem().string() + ".exp";
+    for (const std::string& name : {names.link, names.debug, exports}) {
         const fs::path file = fs::path(dir) / name;
         if (name != names.dso && !name.empty() && fs::exists(extended_path(file), ec)) found.push_back(file.string());
     }
