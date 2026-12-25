@@ -12204,8 +12204,11 @@ private:
                     for (size_t i = 0; i < types.size(); ++i) {
                         if (!out.empty()) out += ", ";
                         if (i < tps.size() && type_param_used_as_type_descriptor(tps[i].name, params)) {
-                            // The slot is `Ref<T__desc>`; an enclosing `type[U]` parameter's U has its `U__desc`.
-                            out += (types[i].is_type_param || types[i].id.is_type_param)
+                            // The slot is `Ref<T__desc>`; an enclosing `type[U]` parameter's U has its `U__desc`. The
+                            // slot of a T nothing binds is empty, so any descriptor serves.
+                            const bool unbound = types[i].id.module.empty() && types[i].id.name == "object";
+                            out += unbound ? "NatPy::rt::type, "
+                                   : (types[i].is_type_param || types[i].id.is_type_param)
                                        ? types[i].id.name + "__desc, "
                                        : bare_reference_inner_type(types[i], own_.dotted_name, &ctx_) + "::type_npy7, ";
                         }
