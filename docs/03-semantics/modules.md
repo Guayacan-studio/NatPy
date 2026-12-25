@@ -262,8 +262,9 @@ Before the import graph is built (`src/graph/module_refs.cpp`), an attribute cha
 names a module is rewritten to a single `Name` spelling the dotted module (`os.path`), and the
 import is added when the source did not write it, so the checker and codegen resolve it like any
 other import binding and emit `NatPy::os::path::join(...)`. `from a import b` where `a.b` is a
-module becomes `import a.b as b`. A symbol a module declares under the same name always wins over
-a submodule. Deviation from CPython: `import os` followed by `os.path` works whenever the module
+module becomes `import a.b as b`. A symbol a module imports under the same name (`from .tool import
+tool` in a package) always wins over a submodule; one it declares itself is a compile error, since the submodule's
+namespace and the symbol would be one C++ name. Deviation from CPython: `import os` followed by `os.path` works whenever the module
 `os.path` exists, even for a package that does not import its own submodule (CPython would raise
 `AttributeError`). Intermediate packages need not be modules (`shapes` and `shapes.util` here are
 plain directories). A package with an `__init__.py` is the module of the package's name (`shapes/__init__.py`

@@ -36,6 +36,7 @@ struct ImportGraph {
 //
 // Emits Stage::Graph diagnostics for:
 //   - an import that resolves to no module in `outlines` ("unknown module");
+//   - a class, function or variable with the name of a submodule of its module;
 //   - any import cycle (a directed cycle in the graph, found via a DFS
 //     white/gray/black walk -- equivalent in power to Tarjan's SCC algorithm
 //     for the purpose of "does a cycle exist, and which modules are on it").
@@ -61,12 +62,5 @@ struct ImportGraph {
 ImportGraph build_import_graph(const std::map<std::string, natpy::frontend::ModuleOutline>& outlines,
                                 const std::set<std::string>& external_modules,
                                 natpy::diagnostics::DiagnosticSink& diagnostics);
-
-// Convenience overload for the common case (no library-bundle modules
-// registered) -- equivalent to passing an empty `external_modules`.
-inline ImportGraph build_import_graph(const std::map<std::string, natpy::frontend::ModuleOutline>& outlines,
-                                       natpy::diagnostics::DiagnosticSink& diagnostics) {
-    return build_import_graph(outlines, std::set<std::string>{}, diagnostics);
-}
 
 }  // namespace natpy::graph

@@ -171,6 +171,9 @@ def check_3_source_text(args, root: Path) -> str:
             expect(proc.returncode == returncode, f"{module} ({bridge}): --check exited {proc.returncode}", proc)
             expect(fragment in proc.stdout + proc.stderr, f"{module} ({bridge}): no {fragment!r}", proc)
 
+    if os.name != "nt" and os.geteuid() != 0:  # root reads every file
+        check_bridge_failures(args, root)
+
     for module, source, fragment, has_line in cases:
         path = root / "text" / f"{module}.py"
         write(path, source)
@@ -185,6 +188,29 @@ def check_3_source_text(args, root: Path) -> str:
         expect(("line" in matching[0]) == has_line,
                f"{module}: the error {'lacks' if has_line else 'has'} a line: {matching[0]}", proc)
     return "a lone surrogate checks clean; a truncated escape and an unknown encoding are parse errors"
+
+
+def check_bridge_failures(args, root: Path) -> None:
+    """A source that cannot be read and a host python3 that is missing or prints no AST are internal errors, not crashes."""
+    path = root / "bridge" / "good.py"
+    write(path, "x: int = 1\n")
+    fake = root / "bridge" / "bin"
+    write(fake / "python3", "#!/bin/sh\necho 'no JSON'\n")
+    (fake / "python3").chmod(0o755)
+    unreadable = root / "bridge" / "unreadable.py"
+    write(unreadable, "x: int = 1\n")
+    unreadable.chmod(0)
+    for bridge, source, path_variable, fragment in (
+        ("python", path, str(root / "bridge" / "none"), "python3"),
+        ("python", path, os.pathsep.join([str(fake), "/usr/bin", "/bin"]), "json: invalid literal"),
+        ("python", unreadable, os.environ.get("PATH", ""), "exited with status 2"),
+        ("native", unreadable, os.environ.get("PATH", ""), "could not read"),
+    ):
+        proc = run([args.natpy, "--check", "--verbose", "--ast-bridge", bridge, source],
+                   env=dict(os.environ, PATH=path_variable))
+        text = proc.stdout + proc.stderr
+        expect(proc.returncode == 1 and "the CPython AST bridge failed: " in text and fragment in text,
+               f"{source.name} ({bridge}): exit {proc.returncode}, no {fragment!r}", proc)
 
 
 def check_4_project(args, root: Path) -> str:
