@@ -24,6 +24,13 @@ class Runs:
     a = b = 1  # ERR this statement in the body of class 'Runs' is not supported
     c, d = 1, 2  # ERR this statement in the body of class 'Runs' is not supported
     print("hi")  # ERR this statement in the body of class 'Runs' is not supported
+    Other  # ERR this statement in the body of class 'Runs' is not supported
+    Other.x  # ERR this statement in the body of class 'Runs' is not supported
+    -1  # ERR this statement in the body of class 'Runs' is not supported
+    ()  # ERR this statement in the body of class 'Runs' is not supported
+    lambda: 1  # ERR this statement in the body of class 'Runs' is not supported
+    x or 1  # ERR this statement in the body of class 'Runs' is not supported
+    __emit_cpp__  # ERR this statement in the body of class 'Runs' is not supported
     x += 1  # ERR this statement in the body of class 'Runs' is not supported
     if True:  # ERR this statement in the body of class 'Runs' is not supported
         y: int = 1
