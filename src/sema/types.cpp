@@ -1420,6 +1420,11 @@ std::optional<ResolvedType> TypeResolver::resolve_subscript(const AstNode& node,
         if (alias_result.has_value()) return alias_result;
     }
 
+    static const std::set<std::string> kStructural = {"tuple", "Callable", "InitVar", "list", "dict", "set", "frozenset"};
+    if (kStructural.count(base_name) == 0 && base_module.empty()) {
+        diagnostics.emplace_back(Severity::Error, Stage::Resolve, "unresolved type name '" + base_name + "'", node.span());
+        return std::nullopt;
+    }
     ResolvedType rt;
     rt.id = TypeId{"", base_name, std::move(args)};
     rt.category = TypeCategory::Reference;  // containers are always heap-allocated
