@@ -20575,9 +20575,9 @@ private:
         // An item of a value whose type parameter is bounded by a builtin container: C++ finds the member once it knows
         // the class.
         if (const ResolvedType* bound = class_bound(*base_type);
-            bound != nullptr && bound->id.module == "builtins" && slice.kind() != "Slice" && !force_getitem &&
+            bound != nullptr && bound->id.module == "builtins" && !force_getitem &&
             expr.node("ctx").kind() == "Load") {
-            if (bound->id.name == "str") return *bound;
+            if (bound->id.name == "str" || slice.kind() == "Slice") return *bound;
             if (!bound->id.args.empty()) return type_from_id(bound->id.args.back());
         }
 
@@ -20924,18 +20924,20 @@ private:
             expect_lambdas(value.node("orelse"), slot);
         } else if (k == "BoolOp") {
             for (const AstNode& v : value.nodes("values")) expect_lambdas(v, slot);
+        } else if (is_fixed_tuple_type(slot) && (k == "List" || k == "Set" || k == "Tuple")) {
+            // What a spread adds is not known here: the items before the first take the first slots, those after the
+            // last the last ones.
+            const std::vector<AstValue>& elts = value.list("elts");
+            const auto spread = [](const AstValue& e) { return e.as_node().kind() == "Starred"; };
+            const size_t before = std::find_if(elts.begin(), elts.end(), spread) - elts.begin();
+            const size_t after = std::find_if(elts.rbegin(), elts.rend(), spread) - elts.rbegin();
+            for (size_t i = 0; i < before; ++i) item(elts[i].as_node(), i);
+            if (before == elts.size()) return;
+            for (size_t i = 1; i <= after; ++i) item(elts[elts.size() - i].as_node(), slot.id.args.size() - i);
         } else if (k == "List" || k == "Set" || k == "Tuple") {
-            const bool fixed = is_fixed_tuple_type(slot);
-            size_t i = 0;
             for (const AstNode& elt : value.nodes("elts")) {
-                if (elt.kind() != "Starred") {
-                    item(elt, fixed ? i : 0);
-                } else if (fixed) {
-                    break;
-                } else {
-                    expect_lambdas(elt.node("value"), slot);  // its items are of the same type
-                }
-                ++i;
+                if (elt.kind() == "Starred") expect_lambdas(elt.node("value"), slot);  // its items are of the same type
+                else item(elt, 0);
             }
         } else if (k == "ListComp" || k == "SetComp" || k == "GeneratorExp") {
             item(value.node("elt"), 0);

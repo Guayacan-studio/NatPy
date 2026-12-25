@@ -443,6 +443,33 @@ def test_variable_length_tuple_is_built_from_its_argument() -> None:
     assert len(tuple[object, ...]()) == 0
 
 
+def two_numbers() -> tuple[int, int]:
+    return (1, 2)
+
+
+def test_lambdas_beside_a_spread() -> None:
+    last: tuple[int, int, Callable[[int], int]] = (*two_numbers(), lambda q: q)
+    both: tuple[Callable[[int], int], int, int, Callable[[int], int]] = (lambda q: q, *two_numbers(), lambda q: q + 1)
+    assert last[2](4) == 4 and both[0](4) + both[3](4) == 9
+
+
+def text_items[T: str](x: T) -> str:
+    return x[0] + x[0:2]
+
+
+def byte_item[T: bytes](x: T) -> int:
+    return x[0]
+
+
+def list_items[T: list[int]](x: T) -> int:
+    x[0] += 1
+    return x[0] + (x[0:1] + [5])[1]
+
+
+def test_items_of_a_bounded_type_parameter() -> None:
+    assert text_items("abc") == "aab" and byte_item(b"ab") == 97 and list_items([1]) == 7
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_method_through_subclass_of_generic, test_method_through_subclass_of_generic.__name__)
     registry.add_test_method(test_cls_of_generic_constructs, test_cls_of_generic_constructs.__name__)
@@ -470,3 +497,5 @@ def test_discovery(registry: ITestRegistry) -> None:
         test_variable_length_tuple_is_built_from_its_argument, test_variable_length_tuple_is_built_from_its_argument.__name__
     )
     registry.add_test_method(test_generator_beside_another_value, test_generator_beside_another_value.__name__)
+    registry.add_test_method(test_lambdas_beside_a_spread, test_lambdas_beside_a_spread.__name__)
+    registry.add_test_method(test_items_of_a_bounded_type_parameter, test_items_of_a_bounded_type_parameter.__name__)
