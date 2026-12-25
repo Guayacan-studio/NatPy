@@ -20395,12 +20395,14 @@ private:
                 // key can still legitimately store None even though the caller's own default
                 // isn't, so the result must stay nullable regardless of the default's type.
                 if (!v_already_nullable && default_arg != nullptr) {
-                    const TypedNode& default_node = *std::find_if(node.children.begin(), node.children.end(),
-                                                                  [&](const TypedNode& c) { return c.ast == default_arg; });
+                    // A call that does not bind has no node for the argument.
+                    const auto default_node = std::find_if(node.children.begin(), node.children.end(),
+                                                           [&](const TypedNode& c) { return c.ast == default_arg; });
                     // Only narrow when the argument's own type is itself provably non-nullable --
                     // passing a `str | None`-typed variable as the default must NOT narrow away the
                     // real possibility of a None result.
-                    if (default_node.type.has_value() && !default_node.type->nullable && !default_node.type->is_none_marker) {
+                    if (default_node != node.children.end() && default_node->type.has_value() && !default_node->type->nullable &&
+                        !default_node->type->is_none_marker) {
                         bound_result->set_nullable(false);
                         node.annotations.is_narrowed_dict_get_pop_call = true;
                     }
