@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "../../src/cli/args.h"
+#include "../../src/codegen/cpp_text.h"
 #include "../../src/discovery/module_map.h"
 #include "../../src/driver/backend_settings.h"
 #include "../../src/driver/host_flags.h"
@@ -580,7 +581,10 @@ void test_vs_configuration() {
     in.config.windows_toolchain = "msvc";
     in.config.vs_version = "2047";
     in.configuration();
-    NATPY_CHECK(contains(messages(in.sink), "note: "));
+    // Said only on a machine without Visual Studio.
+    std::string note;
+    backend::vs::toolset_for_version("2047", note);
+    NATPY_CHECK_EQ(messages(in.sink), note.empty() ? std::string() : "note: " + note + "\n");
 }
 
 void test_vs_project_files() {
@@ -598,7 +602,7 @@ void test_vs_project_files() {
 
     const std::string abs = absolute_string("out/a.cpp");
     NATPY_CHECK_EQ(absolute_line_resets("#line 3 \"a.py\"\nx\n#line 9 \"a.cpp\"\n// \"a.cpp\"\n", "a.cpp", "out/a.cpp"),
-                   "#line 3 \"a.py\"\nx\n#line 9 \"" + abs + "\"\n// \"a.cpp\"\n");
+                   "#line 3 \"a.py\"\nx\n#line 9 \"" + natpy::codegen::escape_line_directive_path(abs) + "\"\n// \"a.cpp\"\n");
     NATPY_CHECK((vs_regeneration_arguments({"--color", "on", "a.py", "--error-format", "json", "-v"}) ==
                  Names{"--error-format", "msvc", "a.py", "-v"}));
 

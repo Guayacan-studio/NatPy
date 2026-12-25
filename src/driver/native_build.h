@@ -325,7 +325,7 @@ inline std::vector<std::string> shared_library_link_flags(ObjectFormat format, b
     }
     if (is_framework_name(names.dso)) {
         // Embedded in an app's Frameworks/ beside the frameworks it needs; an app finds it there too.
-        return {"-Wl,-install_name,@rpath/" + framework_binary(names.dso), "-Wl,-headerpad_max_install_names",
+        return {"-Wl,-install_name,@rpath/" + std::filesystem::path(framework_binary(names.dso)).generic_string(), "-Wl,-headerpad_max_install_names",
                 "-Wl,-rpath,@loader_path/..", "-Wl,-rpath,@executable_path/Frameworks"};
     }
     if (format == ObjectFormat::MachO) {

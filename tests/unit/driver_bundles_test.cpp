@@ -418,7 +418,7 @@ void test_load_build_bundles() {
     result = {};
     NATPY_CHECK(!load_build_bundles(config, "/x/bin/natpy", "", false, false, bundles, result));
     NATPY_CHECK(contains(messages(result.diagnostics), "no stdlib bundles found (looked in: "));
-    NATPY_CHECK(contains(messages(result.diagnostics), "stdlib/bundles"));
+    NATPY_CHECK(contains(messages(result.diagnostics), (fs::path("stdlib") / "bundles").string()));
 }
 
 LoadedLibraryBundle loaded(const std::string& name, const std::vector<BundleDependency>& dependencies = {}) {

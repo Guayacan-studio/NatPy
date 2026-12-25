@@ -322,7 +322,8 @@ void test_children() {
     NATPY_CHECK_EQ(run(app, {"-c"}).err, "");
     ran = run(app, {"-v", "--color", "off", "--out-dir", (root.path() / "o").string()});
     EXPECT(ran, 0, "running: ");
-    NATPY_CHECK(contains(ran.err, "--color off @"));
+    // A path with `\\` is quoted in the log.
+    NATPY_CHECK(contains(ran.err, "--color off @") || contains(ran.err, "--color off '@"));
     {
         const ChildPlays play("exe");
         EXPECT(run(app, {"-o", (root.path() / "bin" / "tool").string()}), 0, "tool.exe");

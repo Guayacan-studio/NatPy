@@ -264,7 +264,8 @@ void test_installed_visual_studio() {
     std::filesystem::remove_all(dir);
     std::string note;
     natpy::backend::ToolchainHost host;
-    host.env = [](const char*) { return std::nullopt; };
+    // An empty Program Files, not this machine's.
+    host.env = [&](const char*) { return std::optional<std::string>((dir / "none").string()); };
     NATPY_CHECK_EQ(vs::toolset_for_version("auto", note, host), "v143");
     NATPY_CHECK(contains(note, "no Visual Studio 2022 or 2026"));
 #if !defined(_WIN32)

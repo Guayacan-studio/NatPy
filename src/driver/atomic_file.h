@@ -85,10 +85,13 @@ inline bool write_atomically(const std::filesystem::path& path, std::string_view
 // Gives `path` the content `text`, leaving a file that already has it untouched, its time included; false when it could
 // not be written.
 inline bool update_file(const std::filesystem::path& path, std::string_view text) {
-    std::ifstream in(extended_path(path), std::ios::binary);
-    std::ostringstream current;
-    current << in.rdbuf();
-    return (in.is_open() && current.str() == text) || write_atomically(path, text);
+    {
+        std::ifstream in(extended_path(path), std::ios::binary);
+        std::ostringstream current;
+        current << in.rdbuf();
+        if (in.is_open() && current.str() == text) return true;
+    }  // closed before the rename: Windows replaces no file that is open
+    return write_atomically(path, text);
 }
 
 // Replaces the directory `to` with a copy of `from`. A directory cannot be renamed over a non-empty one, so the old one
