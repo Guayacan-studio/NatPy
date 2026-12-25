@@ -13,6 +13,7 @@
 #include "../ir/typed_ir.h"
 #include "../sema/interface.h"
 #include "cfg.h"
+#include "interface_lookup.h"
 
 namespace natpy::analysis {
 
@@ -41,16 +42,6 @@ void index_typed_nodes(TypedNode& tn, std::unordered_map<const AstNode*, TypedNo
     }
 }
 
-const ClassInterface* find_class(const std::map<std::string, ResolvedInterface>& interfaces,
-                                 const natpy::sema::TypeId& id) {
-    auto mit = interfaces.find(id.module);
-    if (mit == interfaces.end()) {
-        return nullptr;
-    }
-    auto cit = mit->second.classes.find(id.name);
-    return cit == mit->second.classes.end() ? nullptr : &cit->second;
-}
-
 // Whether a field of type `t` starts out holding a sentinel that nothing may
 // observe, so leaving it unassigned is a real defect rather than the
 // documented deterministic empty state (classes-inheritance.md §4a).
@@ -59,13 +50,8 @@ const ClassInterface* find_class(const std::map<std::string, ResolvedInterface>&
 // AttributeError". CPython raises for an `int` field read early too, but its
 // empty state here is a legitimate `0` that the spec already promises, and
 // flagging it would reject a large amount of correct code -- including much
-// of the stdlib -- for no safety gain. `depth` bounds the recursion through
-// a self-referential value-type shape.
-bool empty_state_is_unsafe(const ResolvedType& t, const std::map<std::string, ResolvedInterface>& interfaces,
-                           int depth = 0) {
-    if (depth > 8) {
-        return false;
-    }
+// of the stdlib -- for no safety gain.
+bool empty_state_is_unsafe(const ResolvedType& t, const std::map<std::string, ResolvedInterface>& interfaces) {
     // `T | None` and any other optional slot: `None` is a real value of the
     // field's own type.
     if (t.nullable) {
@@ -100,16 +86,13 @@ bool empty_state_is_unsafe(const ResolvedType& t, const std::map<std::string, Re
         // lands on a reference, and it is caught by the category test above.
         return false;
     }
-    if (ci->is_value_type) {
-        // Member-wise empty: unsafe exactly when one of its own members is.
-        for (const ResolvedField& f : ci->fields) {
-            if (empty_state_is_unsafe(f.type, interfaces, depth + 1)) {
-                return true;
-            }
-        }
-        return false;
-    }
-    return false;
+    // A value type, member-wise empty: unsafe exactly when one of its own members, or of its bases', is. No value type
+    // holds itself, so the recursion ends.
+    const auto chain = class_chain(interfaces, *ci);
+    return chain.has_value() && std::any_of(chain->begin(), chain->end(), [&](const ClassInterface* c) {
+               return std::any_of(c->fields.begin(), c->fields.end(),
+                                  [&](const ResolvedField& f) { return empty_state_is_unsafe(f.type, interfaces); });
+           });
 }
 
 // A `@property` whose setter does nothing but assign straight through to one
@@ -120,28 +103,25 @@ bool empty_state_is_unsafe(const ResolvedType& t, const std::map<std::string, Re
 std::optional<std::string> simple_setter_backing_field(const ClassInterface& ci, const std::string& prop_name,
                                                        const TypedModule& typed) {
     for (const natpy::sema::PropertyInfo& p : ci.properties) {
-        if (p.name != prop_name || !p.setter.has_value() || *p.setter >= ci.methods.size()) {
+        if (p.name != prop_name || !p.setter.has_value()) {
             continue;
         }
         auto bit = typed.functions.find(ci.name + "." + ci.methods[*p.setter].name);
-        if (bit == typed.functions.end()) {
-            return std::nullopt;
-        }
+        if (bit == typed.functions.end()) return std::nullopt;
         const std::vector<TypedNode>& stmts = bit->second.body.children;
         if (stmts.size() != 1 || stmts[0].ast->kind() != "Assign") {
             return std::nullopt;
         }
         const std::vector<natpy::frontend::AstValue>& targets = stmts[0].ast->list("targets");
-        if (targets.size() != 1 || !targets[0].is_node()) {
+        if (targets.size() != 1) {
             return std::nullopt;
         }
         const AstNode& tgt = targets[0].as_node();
         if (tgt.kind() != "Attribute") {
             return std::nullopt;
         }
-        const AstNode* base = tgt.child("value");
-        if (base == nullptr || base->kind() != "Name" ||
-            base->string_field("id").value_or("") != bit->second.receiver_name) {
+        const AstNode& base = tgt.node("value");
+        if (base.kind() != "Name" || base.string_field("id").value_or("") != bit->second.receiver_name) {
             return std::nullopt;
         }
         return tgt.string_field("attr").value_or("");
@@ -169,8 +149,8 @@ void collect_self_field_stores(const AstNode& n, const std::string& receiver, st
         if (tgt.kind() != "Attribute") {
             return;
         }
-        const AstNode* base = tgt.child("value");
-        if (base != nullptr && base->kind() == "Name" && base->string_field("id").value_or("") == receiver) {
+        const AstNode& base = tgt.node("value");
+        if (base.kind() == "Name" && base.string_field("id").value_or("") == receiver) {
             out.insert(tgt.string_field("attr").value_or(""));
         }
     };
@@ -179,9 +159,8 @@ void collect_self_field_stores(const AstNode& n, const std::string& receiver, st
             note_target(tv);
         }
     } else if (k == "AnnAssign" || k == "AugAssign") {
-        if (const AstNode* tgt = n.child("target"); tgt != nullptr) {
-            note_target(*tgt);
-        }
+        const AstNode& tgt = n.node("target");
+        note_target(tgt);
     }
     for_each_child(n, [&](const AstNode& c) { collect_self_field_stores(c, receiver, out); });
 }
@@ -193,11 +172,6 @@ bool calls_super_post_init(const TypedNode& n) {
     }
     return std::any_of(n.children.begin(), n.children.end(), calls_super_post_init);
 }
-
-struct Finding {
-    std::string field;
-    const AstNode* site = nullptr;  // null for the end of the body
-};
 
 // A field one of the class's own methods reads through its receiver: the method, the read.
 struct MemberRead {
@@ -232,7 +206,7 @@ public:
         std::map<std::string, MemberRead>& out = cache_[member];  // empty while in progress: breaks recursion
         const std::string method = method_for(member);
         auto bit = method.empty() ? typed_.functions.end() : typed_.functions.find(class_name_ + "." + method);
-        if (bit == typed_.functions.end() || bit->second.receiver_name.empty()) {
+        if (bit == typed_.functions.end()) {
             return out;
         }
         const std::string& receiver = bit->second.receiver_name;
@@ -246,7 +220,7 @@ public:
         std::map<std::string, MemberRead> result;
         for (const AstNode* load : loads) {
             std::string attr = load->string_field("attr").value_or("");
-            if (stores.count(attr) == 0 && is_own_field(attr)) {
+            if (stores.count(attr) == 0) {
                 result.emplace(attr, MemberRead{member, load});
             }
         }
@@ -275,7 +249,7 @@ private:
     std::string method_for(const std::string& member) const {
         for (const natpy::sema::PropertyInfo& p : ci_.properties) {
             if (p.name == member) {
-                return p.getter < ci_.methods.size() ? ci_.methods[p.getter].name : std::string();
+                return ci_.methods[p.getter].name;
             }
         }
         for (const ResolvedFunction& m : ci_.methods) {
@@ -295,10 +269,10 @@ private:
             return;
         }
         if (k == "Attribute") {
-            const AstNode* base = n.child("value");
-            const AstNode* ctx = n.child("ctx");
-            const bool is_load = ctx == nullptr || ctx->kind() == "Load";
-            if (is_load && base != nullptr && base->kind() == "Name" && base->string_field("id").value_or("") == receiver) {
+            const AstNode& base = n.node("value");
+            const AstNode& ctx = n.node("ctx");
+            const bool is_load = ctx.kind() == "Load";
+            if (is_load && base.kind() == "Name" && base.string_field("id").value_or("") == receiver) {
                 std::string attr = n.string_field("attr").value_or("");
                 if (is_own_field(attr)) {
                     loads.push_back(&n);
@@ -311,11 +285,11 @@ private:
         }
         if (k == "AugAssign") {
             // `<receiver>.f += v` reads `f` although its target is a store.
-            if (const AstNode* tgt = n.child("target"); tgt != nullptr && tgt->kind() == "Attribute") {
-                const AstNode* base = tgt->child("value");
+            if (const AstNode& tgt = n.node("target"); tgt.kind() == "Attribute") {
+                const AstNode* base = tgt.child("value");
                 if (base != nullptr && base->kind() == "Name" && base->string_field("id").value_or("") == receiver &&
-                    is_own_field(tgt->string_field("attr").value_or(""))) {
-                    loads.push_back(tgt);
+                    is_own_field(tgt.string_field("attr").value_or(""))) {
+                    loads.push_back(&tgt);
                 }
             }
         }
@@ -325,9 +299,7 @@ private:
                 collect_loads(value.as_node(), receiver, loads, members, is_callee);
             } else if (value.is_list()) {
                 for (const natpy::frontend::AstValue& v : value.as_list()) {
-                    if (v.is_node()) {
-                        collect_loads(v.as_node(), receiver, loads, members);
-                    }
+                    if (v.is_node()) collect_loads(v.as_node(), receiver, loads, members);
                 }
             }
         }
@@ -340,9 +312,6 @@ bool check_definite_field_init(const TypedModule& typed,
                                const std::map<std::string, ResolvedInterface>& interfaces,
                                DiagnosticSink& diagnostics) {
     auto own = interfaces.find(typed.dotted_name);
-    if (own == interfaces.end()) {
-        return true;
-    }
     bool ok = true;
 
     const natpy::sema::ClassLookup lookup = [&](const natpy::sema::TypeId& id) { return find_class(interfaces, id); };
@@ -436,7 +405,7 @@ bool check_definite_field_init(const TypedModule& typed,
         std::map<std::string, std::string> property_writes;  // prop -> backing field
         std::set<std::string> opaque_setter_fields;
         for (const natpy::sema::PropertyInfo& p : ci.properties) {
-            if (!p.setter.has_value() || *p.setter >= ci.methods.size()) {
+            if (!p.setter.has_value()) {
                 continue;
             }
             if (std::optional<std::string> backing = simple_setter_backing_field(ci, p.name, typed)) {
@@ -444,9 +413,7 @@ bool check_definite_field_init(const TypedModule& typed,
                 continue;
             }
             auto sit = typed.functions.find(class_name + "." + ci.methods[*p.setter].name);
-            if (sit == typed.functions.end()) {
-                continue;
-            }
+            if (sit == typed.functions.end()) continue;
             for (const TypedNode& st : sit->second.body.children) {
                 collect_self_field_stores(*st.ast, sit->second.receiver_name, opaque_setter_fields);
             }
@@ -489,7 +456,7 @@ bool check_definite_field_init(const TypedModule& typed,
         in_set[cfg.entry].assign(n, false);
 
         bool changed = true;
-        for (int round = 0; changed && round < 64; ++round) {
+        while (changed) {
             changed = false;
             for (size_t b = 0; b < cfg.blocks.size(); ++b) {
                 std::vector<bool> cur;
@@ -540,9 +507,8 @@ bool check_definite_field_init(const TypedModule& typed,
                 message += ": '" + via->method + "' reads it";
             }
             message += " -- its empty state is a sentinel no read may observe; assign it first";
-            diagnostics.emplace_back(Severity::Error, Stage::Check, message,
-                                     site != nullptr ? site->span() : natpy::diagnostics::SourceSpan{});
-            if (via != nullptr && via->site != nullptr) {
+            diagnostics.emplace_back(Severity::Error, Stage::Check, message, site->span());
+            if (via != nullptr) {
                 diagnostics.emplace_back(Severity::Note, Stage::Check, "'" + field + "' is read here", via->site->span());
             }
         };
@@ -583,47 +549,21 @@ bool check_definite_field_init(const TypedModule& typed,
             }
         }
 
-        // The earliest offending checkpoint per field, in block order.
-        std::map<std::string, Finding> findings;
-        auto note = [&](size_t i, const AstNode* site) {
-            if (findings.count(required[i]) != 0) {
-                return;
-            }
-            findings[required[i]] = Finding{required[i], site};
-        };
-
+        std::set<std::string> unassigned;  // fields some normal exit leaves empty
         for (size_t b = 0; b < cfg.blocks.size(); ++b) {
-            if (cfg.blocks[b].pred.empty() && b != cfg.entry) {
-                continue;  // unreachable
-            }
-            if (!cfg.blocks[b].is_exit_normal) {
-                continue;
-            }
+            if (!cfg.blocks[b].is_exit_normal || (cfg.blocks[b].pred.empty() && b != cfg.entry)) continue;
             for (size_t i = 0; i < n; ++i) {
-                if (!in_set[b][i]) {
-                    note(i, nullptr);
-                }
+                if (!in_set[b][i]) unassigned.insert(required[i]);
             }
         }
 
-        for (const auto& [field_name, f] : findings) {
+        for (const std::string& field_name : unassigned) {
             ok = false;
             std::string message = "field '" + field_name + "' of class '" + class_name +
                                   "' is not assigned on every path through '" + method + "' -- it has no default "
                                   "and its empty state is a sentinel no read may observe, so assign it on "
                                   "every path or give it a 'T | None' type";
-            // The body Block node carries no AST of its own; fall back to
-            // the first statement, so the diagnostic still points into the
-            // right file and `__init__`.
-            const AstNode* span_node = f.site;
-            if (span_node == nullptr) {
-                span_node = body.body.ast;
-            }
-            if (span_node == nullptr && !body.body.children.empty()) {
-                span_node = body.body.children.front().ast;
-            }
-            diagnostics.emplace_back(Severity::Error, Stage::Check, message,
-                                     span_node != nullptr ? span_node->span() : natpy::diagnostics::SourceSpan{});
+            diagnostics.emplace_back(Severity::Error, Stage::Check, message, body.body.children.front().span);
         }
     }
     return ok;

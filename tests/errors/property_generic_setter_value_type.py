@@ -4,7 +4,7 @@
 #          setter's value is a compile error even though the descriptor is
 #          reached through `type(...).v`
 # exercises: classes-inheritance.md properties (typed descriptor), generics.md
-# expect-error: does not match concrete parameter type
+# expect-error: incompatible type: 'str' is not assignable to 'int'
 from __future__ import annotations
 
 class A[T]:

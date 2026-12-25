@@ -1,7 +1,7 @@
 # natpy-test: kind=error expect=error
 # summary: the functions whose union parameter cannot expand into overloads
 # expect-error: union parameter of '__contains__' is not supported: only the binary operator dunders (and ordinary methods, functions, and the item-access/__init__ dunders) can be overloaded
-# expect-error: union parameter of '__natpy_set_size': a property accessor cannot be overloaded
+# expect-error: union parameter of 'size': a property accessor cannot be overloaded
 # expect-error: union parameter of 'decorated': a function with a user-defined decorator cannot be overloaded
 # expect-error: union parameter of 'generic' cannot expand over a type parameter: 'generic' declares its own type parameters
 # expect-error: union parameters of 'many' expand to 81 signatures (limit 64)

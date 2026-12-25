@@ -208,7 +208,9 @@ Trade-off: the `natpy` binary embeds a
 fixed CPython-3.14.6-derived parser, so the accepted syntax is locked to that
 version until the vendored subset is upgraded. The `--ast-bridge python`
 fallback exists for cases where an in-process parse is undesirable, at the
-cost of reintroducing the host-`python3` dependency for that invocation.
+cost of reintroducing the host-`python3` dependency for that invocation. An identifier with characters outside ASCII
+needs it too: CPython normalizes such a name with `unicodedata`, which the vendored subset leaves out, so the native
+bridge rejects it with a diagnostic that says so.
 
 ## Module output shape
 

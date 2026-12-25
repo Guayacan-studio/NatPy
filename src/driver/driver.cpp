@@ -28,6 +28,7 @@
 #include "../codegen/emit_source.h"
 #include "../codegen/type_mapping.h"
 #include "../discovery/module_map.h"
+#include "../frontend/desugar_del.h"
 #include "../frontend/desugar_method_alias.h"
 #include "../frontend/desugar_tstring.h"
 #include "../frontend/desugar_with.h"
@@ -262,7 +263,7 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
             natpy::frontend::parse_module(entry.file_path, r.diagnostics,
                                           config.ast_bridge == "python" ? natpy::frontend::AstBridge::Python
                                                                         : natpy::frontend::AstBridge::Native,
-                                          config.verbose, find_ast_dump_script(executable_path), natpy::frontend::kHostPython,
+                                          config.verbose, find_ast_dump_script(executable_path),
                                           entry.display_path);
         // Before any desugaring: `async with` would otherwise become a plain `with`.
         if (!ast.has_value() || natpy::frontend::reject_unsupported_syntax(*ast, r.diagnostics)) {
@@ -274,6 +275,7 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
         // synthesized `import string.templatelib` joins the import graph (strings.md §9).
         natpy::frontend::desugar_template_strings(*ast);
         natpy::frontend::desugar_method_aliases(*ast);
+        natpy::frontend::desugar_del_targets(*ast);
         verbose_log(config, "  S2: extracting outline for " + dotted_name);
 
         std::vector<Diagnostic> outline_diagnostics;
@@ -297,7 +299,7 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
         natpy::frontend::desugar_with_statements(outline.ast);
         // Statement-form `yield from E` -> `for x in E: yield x` (control-flow.md §3).
         natpy::frontend::desugar_yield_from_statements(outline.ast);
-        r.outline = std::move(outline);
+        r.outline.emplace(std::move(outline));
     });
 
     for (std::size_t i = 0; i < module_order.size(); ++i) {

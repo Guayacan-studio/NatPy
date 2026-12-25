@@ -10,6 +10,7 @@
 
 #include "emit_source.h"
 #include "type_mapping.h"
+#include "../analysis/interface_lookup.h"
 #include "../sema/generic_dispatch.h"
 #include "../sema/override_binding.h"
 #include "../sema/redefinitions.h"
@@ -1054,8 +1055,8 @@ namespace {
 // (generic functions/methods/classes -- a bundle struct would itself need to
 // be a template, not implemented; see functions-and-calls.md's own note).
 std::string render_params(const std::vector<ResolvedParam>& params, const std::string& current_module,
-                           bool with_defaults, const AnnotationContext* ctx = nullptr,
-                           const std::string& kwonly_struct_type = "", size_t first_default = 0) {
+                          bool with_defaults, const AnnotationContext* ctx, const std::string& kwonly_struct_type = "",
+                          size_t first_default = 0) {
     // C++ requires every parameter after the first defaulted one to have a default too, so the trailing `__kw` bundle needs
     // one: the empty bundle, when every keyword-only parameter has a default. A required one leaves the bundle without a
     // default, and then no earlier parameter may keep its own; a call always spells them all there (render_bound_args).
@@ -1333,7 +1334,7 @@ std::optional<TypeId> base_instantiation(const ClassInterface& ci, const ClassIn
                                          int budget = 64) {
     for (const ResolvedBase& b : ci.bases) {
         const ClassInterface* bci = find_class_interface(b.id, ctx);
-        if (bci == nullptr || budget == 0) continue;
+        if (bci == nullptr || budget == 0) continue;  // an exception class of the runtime library
         if (bci->id == base.id) return b.id;
         if (std::optional<TypeId> found = base_instantiation(*bci, base, ctx, budget - 1)) {
             for (TypeId& a : found->args) a = natpy::sema::substitute_type_params(a, bci->type_params, b.id.args);
@@ -2128,7 +2129,7 @@ void emit_type_descriptor(std::ostringstream& out, const ClassInterface& ci, con
         }
         generic_suffix += ">";
     }
-    std::string class_cpp_name = qualified_class_name(ci.id, current_module) + generic_suffix;
+    std::string class_cpp_name = qualified_class_name(ci.id, current_module, &ctx) + generic_suffix;
     std::string instance_ref = "NatPy::rt::Ref<" + class_cpp_name + ">";
 
     if (!is_value_type && descriptor_is_erased(ci, ctx)) {
@@ -2685,7 +2686,12 @@ void emit_value_struct(std::ostringstream& out, const ClassInterface& ci, const 
     }
     if (ci.dataclass.present && !has_explicit_eq) {
         if (ci.dataclass.eq) {
-            out << "    bool operator==(const " << ci.name << "& other) const noexcept { return ";
+            const bool nothrow =
+                std::all_of(compared_fields.begin(), compared_fields.end(), [&](const ResolvedField& f) {
+                    return !f.type.is_type_param && natpy::analysis::eq_nothrow(*ctx.all_interfaces, f.type.id);
+                });
+            const char* specifiers = nothrow ? ") const noexcept { return " : ") const { return ";
+            out << "    bool operator==(const " << ci.name << "& other" << specifiers;
             if (compared_fields.empty()) {
                 out << "true";
             } else {
@@ -2696,8 +2702,7 @@ void emit_value_struct(std::ostringstream& out, const ClassInterface& ci, const 
                 }
             }
             out << "; }\n";
-            out << "    bool operator!=(const " << ci.name << "& other) const noexcept { return !(*this == other); "
-                   "}\n";
+            out << "    bool operator!=(const " << ci.name << "& other" << specifiers << "!(*this == other); }\n";
         } else {
             out << "    bool operator==(const " << ci.name << "& other) const = delete;\n";
             out << "    bool operator!=(const " << ci.name << "& other) const = delete;\n";
@@ -3231,7 +3236,8 @@ void emit_glue_pair(std::ostringstream& out, const ClassInterface& ci, const Ann
         }
         generic_suffix += ">";
     }
-    std::string self_type = "NatPy::rt::Ref<" + qualified_class_name(ci.id, current_module) + generic_suffix + ">";
+    std::string self_type =
+        "NatPy::rt::Ref<" + qualified_class_name(ci.id, current_module, &ctx) + generic_suffix + ">";
     for (const ResolvedFunction* fwd : fwds) {
         std::string ret = render_return_type(*fwd, current_module, &ctx);
         // The other operand is a non-deduced context: the class's own type parameters
@@ -3761,6 +3767,11 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
             out << "    virtual " << render_return_type(m, current_module, &ctx) << " " << slot_name << "("
                 << render_params(m.params, current_module, true, &ctx, kw_struct_type, first_default) << ")"
                 << (emits_noexcept(m) ? " noexcept" : "") << " = 0;\n";
+            // Its body, which only a subclass's `super()` runs, is defined after the class like any member of a template.
+            if (is_generic && !m.is_stub) {
+                std::ostringstream declared_above;
+                defer_member_template(declared_above, typed, ci, m, ctx, "");
+            }
             emit_forwarders();
             continue;
         }
@@ -4706,7 +4717,7 @@ std::string emit_header(const ResolvedInterface& iface, const ModuleOutline& out
         auto var_it = iface.variables.find(decl.name);
         if (var_it == iface.variables.end()) continue;
         std::string t = cpp_storage_type(var_it->second, iface.dotted_name, &ctx);
-        out << "inline constexpr " << t << " " << cpp_safe_identifier(decl.name) << " = " << decl.text << ";\n";
+        out << "inline constexpr " << t << " " << cpp_safe_identifier(decl.name) << " = " << decl.initializer << ";\n";
         // A tuple whose slots are all one type also gets its slots as a `std::array`, which a runtime-indexed
         // `T[i]` reads instead of the per-slot accessor table (tuple.md §4); never odr-used, it costs nothing
         // where nobody indexes. An importer spells it `<module>::<name>__natpy_arr`.
@@ -4829,18 +4840,6 @@ std::string emit_header(const ResolvedInterface& iface, const ModuleOutline& out
     // agree with.
     for (const auto& [name, vtype] : iface.variables) {
         if (constexpr_final_vars.count(name) != 0) continue;
-        // `&ctx` (not the ctx-less overload): passing ctx lets
-        // guess_category_of (type_mapping.cpp, consulted for a nested
-        // generic-argument TypeId like `Box[Point2D]`'s `Point2D`) do a
-        // real ClassInterface lookup instead of a name-based guess -- needed
-        // so a nested @value_type dataclass argument renders bare here
-        // exactly like it does in the matching .cpp definition
-        // (emit_source.cpp), not wrongly `Ref<...>`-wrapped. This is safe
-        // in a header (which must never emit a type alias) only because
-        // imported_class_alias now itself gates on `ctx->import_aliases`
-        // (null in header context, per AnnotationContext's own doc
-        // comment) before returning a bare from-import alias spelling --
-        // see that function's own comment.
         std::string t = cpp_storage_type(vtype, iface.dotted_name, &ctx);
         std::string id = cpp_safe_identifier(name);
         out << "extern " << ctx.export_api << t << "& " << id << ";\n";

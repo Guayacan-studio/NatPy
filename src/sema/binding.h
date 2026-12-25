@@ -74,7 +74,6 @@ struct BindingPlan {
             floor = *vararg_param_index + 1;
         }
         while (n > floor && args_in_param_order[n - 1] == nullptr) --n;
-        if (n < floor) n = floor;
         return n;
     }
 };

@@ -392,6 +392,12 @@ template <typename F>
 constexpr bool natpy_truthy(F*) {
     return true;
 }
+// A `cython.pointer[T]`: true unless null, as in C.
+template <typename T>
+    requires(!std::is_function_v<T>)
+constexpr bool natpy_truthy(T* p) {
+    return p != nullptr;
+}
 // A callable reached through a type parameter: always truthy unless empty (None).
 template <typename R, typename... Args>
 bool natpy_truthy(const Function<R(Args...)>& f) {

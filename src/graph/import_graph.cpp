@@ -28,22 +28,12 @@ void add_edge(std::map<std::string, std::vector<std::string>>& edges, const std:
     }
 }
 
-// Finds the span of the first import in `from`'s outline that targets `to`,
-// so a cycle diagnostic can point at an actual import statement rather than
-// being spanless. Falls back to nullopt (a file-level diagnostic) if for
-// some reason it can't be found -- this should not happen given how `edges`
-// is built, but a missing span is far better than a crash.
-std::optional<SourceSpan> find_import_span(const std::map<std::string, ModuleOutline>& outlines,
-                                            const std::string& from, const std::string& to) {
-    auto it = outlines.find(from);
-    if (it == outlines.end()) return std::nullopt;
-    for (const ImportDecl& imp : it->second.imports) {
-        if (imp.module == to) return imp.span;
-    }
-    return std::nullopt;
+// The first import of `to` in a module whose edges say there is one, for a cycle diagnostic to point at.
+const SourceSpan& import_span(const ModuleOutline& from, const std::string& to) {
+    return std::find_if(from.imports.begin(), from.imports.end(), [&](const ImportDecl& imp) { return imp.module == to; })->span;
 }
 
-enum class Color { White, Gray, Black };
+enum class Color { White, Gray, Black };  // White, not visited yet, is what a new map entry starts as
 
 // DFS white/gray/black cycle detection: a directed graph has a cycle iff
 // this walk ever follows an edge into a node that is currently Gray (i.e.
@@ -59,36 +49,19 @@ void dfs_detect_cycles(const std::string& node, const std::map<std::string, std:
     color[node] = Color::Gray;
     stack.push_back(node);
 
-    auto it = edges.find(node);
-    if (it != edges.end()) {
-        for (const std::string& dep : it->second) {
-            Color dep_color = Color::White;
-            auto color_it = color.find(dep);
-            if (color_it != color.end()) dep_color = color_it->second;
-
-            if (dep_color == Color::White) {
-                dfs_detect_cycles(dep, edges, color, stack, outlines, found_cycle, diagnostics);
-            } else if (dep_color == Color::Gray) {
-                found_cycle = true;
-                // The cycle is the suffix of `stack` starting at `dep`
-                // (still on the stack, since it's Gray), closed by
-                // returning to `dep`.
-                auto pos = std::find(stack.begin(), stack.end(), dep);
-                std::vector<std::string> cycle(pos, stack.end());
-                cycle.push_back(dep);
-
-                std::string message = "import cycle detected: ";
-                for (size_t i = 0; i < cycle.size(); ++i) {
-                    if (i > 0) message += " -> ";
-                    message += cycle[i];
-                }
-
-                std::optional<SourceSpan> span = find_import_span(outlines, node, dep);
-                diagnostics.emplace_back(Severity::Error, Stage::Graph, message, span);
-            }
-            // Color::Black: already fully explored via some other path; no
-            // cycle can run back through it from here.
+    for (const std::string& dep : edges.at(node)) {
+        if (color[dep] == Color::White) {
+            dfs_detect_cycles(dep, edges, color, stack, outlines, found_cycle, diagnostics);
+        } else if (color[dep] == Color::Gray) {
+            found_cycle = true;
+            // The cycle is the suffix of `stack` starting at `dep` (still on
+            // the stack, since it's Gray), closed by returning to `dep`.
+            std::string message = "import cycle detected: ";
+            for (auto it = std::find(stack.begin(), stack.end(), dep); it != stack.end(); ++it) message += *it + " -> ";
+            diagnostics.emplace_back(Severity::Error, Stage::Graph, message + dep, import_span(outlines.at(node), dep));
         }
+        // Color::Black: already fully explored via some other path; no
+        // cycle can run back through it from here.
     }
 
     stack.pop_back();
@@ -103,16 +76,32 @@ int compute_wave(const std::string& node, const std::map<std::string, std::vecto
     auto memo_it = memo.find(node);
     if (memo_it != memo.end()) return memo_it->second;
 
-    memo[node] = 0;  // placeholder in case of unexpected self-reference; overwritten below
     int wave = 0;
-    auto it = edges.find(node);
-    if (it != edges.end()) {
-        for (const std::string& dep : it->second) {
-            wave = std::max(wave, 1 + compute_wave(dep, edges, memo));
-        }
-    }
+    for (const std::string& dep : edges.at(node)) wave = std::max(wave, 1 + compute_wave(dep, edges, memo));
     memo[node] = wave;
     return wave;
+}
+
+// `NatPy::pkg::tool` cannot be both a namespace and what module `pkg` declares as `tool` (modules.md §2a). Only an
+// import of the submodule brings its header, and so the namespace, next to the package's.
+void report_submodule_name_clashes(const std::map<std::string, ModuleOutline>& outlines,
+                                   const std::map<std::string, std::vector<std::string>>& edges, DiagnosticSink& diagnostics) {
+    std::set<std::string> imported;
+    for (const auto& [module, imports] : edges) imported.insert(imports.begin(), imports.end());
+    for (const auto& [module, outline] : outlines) {
+        const auto check = [&, &module = module](const auto& declarations) {
+            for (const auto& d : declarations) {
+                if (imported.count(module + "." + d.name) == 0) continue;
+                diagnostics.emplace_back(Severity::Error, Stage::Graph,
+                                         "'" + d.name + "' of module '" + module + "' has the name of its submodule '" + module +
+                                             "." + d.name + "', and both are one C++ name: rename one of them (modules.md §2a)",
+                                         d.span);
+            }
+        };
+        check(outline.classes);
+        check(outline.functions);
+        check(outline.variables);
+    }
 }
 
 }  // namespace
@@ -145,12 +134,14 @@ ImportGraph build_import_graph(const std::map<std::string, ModuleOutline>& outli
         }
     }
 
+    report_submodule_name_clashes(outlines, graph.edges, diagnostics);
+
     std::map<std::string, Color> color;
     std::vector<std::string> stack;
     bool found_cycle = false;
     for (const auto& [dotted_name, outline] : outlines) {
         (void)outline;
-        if (color.find(dotted_name) == color.end() || color[dotted_name] == Color::White) {
+        if (color[dotted_name] == Color::White) {
             dfs_detect_cycles(dotted_name, graph.edges, color, stack, outlines, found_cycle, diagnostics);
         }
     }

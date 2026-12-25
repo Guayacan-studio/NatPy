@@ -1,0 +1,8 @@
+kind = "error"
+expect = "error"
+error-stage = "graph"
+main = "main"
+source-paths = ["."]
+summary = "what a package declares under the name of one of its modules would be one C++ name with it"
+exercises = ["modules.md"]
+expect-error = ["'tool' of module 'pkg' has the name of its submodule 'pkg.tool'", "'Kind' of module 'pkg' has the name", "'level' of module 'pkg' has the name"]

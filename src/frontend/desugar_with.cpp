@@ -124,88 +124,36 @@ constexpr const char* kWithExitTestField = "__natpy_with_exit_test";
 
 class Desugarer {
 public:
-    void run(AstNode& module_ast) {
-        if (AstValue* body = module_ast.get_mutable("body"); body != nullptr && body->is_list()) {
-            desugar_stmt_list(body->as_list_mutable());
-        }
-    }
+    void run(AstNode& module_ast) { desugar_stmt_list(module_ast.field("body").as_list_mutable()); }
 
 private:
     size_t counter_ = 0;
 
     std::string fresh(const std::string& prefix) { return prefix + std::to_string(counter_++); }
 
-    // Recurses into every statement-list-bearing field of `stmt` (a
-    // statement that is NOT itself a With/AsyncWith -- those are handled,
-    // and their body already recursed into, by desugar_stmt_list directly).
-    void recurse_into_nested_lists(AstNode& stmt) {
-        const std::string& k = stmt.kind();
-        auto recurse_field = [&](const char* field) {
-            if (AstValue* v = stmt.get_mutable(field); v != nullptr && v->is_list()) {
-                desugar_stmt_list(v->as_list_mutable());
-            }
-        };
-        if (k == "If") {
-            recurse_field("body");
-            recurse_field("orelse");
-        } else if (k == "For" || k == "AsyncFor" || k == "While") {
-            recurse_field("body");
-            recurse_field("orelse");
-        } else if (k == "Try" || k == "TryStar") {
-            recurse_field("body");
-            recurse_field("orelse");
-            recurse_field("finalbody");
-            if (AstValue* handlers = stmt.get_mutable("handlers"); handlers != nullptr && handlers->is_list()) {
-                for (AstValue& hv : handlers->as_list_mutable()) {
-                    if (!hv.is_node()) continue;
-                    AstNode& handler = hv.as_node_mutable();
-                    if (AstValue* hb = handler.get_mutable("body"); hb != nullptr && hb->is_list()) {
-                        desugar_stmt_list(hb->as_list_mutable());
-                    }
+    // Walks `stmts` in place, replacing every With element with its desugared
+    // sibling-statement sequence, and recursing into the statement lists of
+    // every statement.
+    void desugar_stmt_list(std::vector<AstValue>& stmts) {
+        std::vector<AstValue> out;
+        for (AstValue& value : stmts) {
+            AstNode& stmt = value.as_node_mutable();
+            for (auto& [name, field] : stmt.fields_mutable()) {
+                if (name == "body" || name == "orelse" || name == "finalbody" || name == "handlers") {
+                    desugar_stmt_list(field.as_list_mutable());
                 }
             }
-        } else if (k == "FunctionDef" || k == "AsyncFunctionDef" || k == "ClassDef") {
-            recurse_field("body");
-        }
-        // Every other statement kind (Assign, Return, Expr, Raise, ...) has
-        // no nested statement-list field, so there is nothing further to
-        // walk -- any With/AsyncWith it might syntactically contain (it
-        // can't; With only nests inside statement lists) doesn't apply.
-    }
-
-    // Walks `stmts` in place, replacing every With/AsyncWith element with
-    // its desugared sibling-statement sequence (splicing 1 element out, N
-    // elements in), and recursing into every other statement's own nested
-    // statement lists.
-    void desugar_stmt_list(std::vector<AstValue>& stmts) {
-        for (size_t i = 0; i < stmts.size();) {
-            if (!stmts[i].is_node()) {
-                ++i;
+            if (stmt.kind() != "With") {
+                out.push_back(std::move(value));
                 continue;
             }
-            AstNode& stmt = stmts[i].as_node_mutable();
-            if (stmt.kind() == "With" || stmt.kind() == "AsyncWith") {
-                SourceSpan span = stmt.span();
-                std::vector<AstValue> body;
-                if (AstValue* b = stmt.get_mutable("body"); b != nullptr && b->is_list()) {
-                    desugar_stmt_list(b->as_list_mutable());  // nested `with`s inside the body first
-                    body = std::move(b->as_list_mutable());
-                }
-                std::vector<AstValue> items;
-                if (AstValue* it = stmt.get_mutable("items"); it != nullptr && it->is_list()) {
-                    items = std::move(it->as_list_mutable());
-                }
-                std::vector<AstValue> replacement = build_with_chain(items, 0, std::move(body), span);
-                stmts.erase(stmts.begin() + static_cast<std::ptrdiff_t>(i));
-                stmts.insert(stmts.begin() + static_cast<std::ptrdiff_t>(i),
-                              std::make_move_iterator(replacement.begin()),
-                              std::make_move_iterator(replacement.end()));
-                i += replacement.size();
-            } else {
-                recurse_into_nested_lists(stmt);
-                ++i;
+            const SourceSpan span = stmt.span();
+            for (AstValue& replacement : build_with_chain(stmt.field("items").as_list_mutable(), 0,
+                                                          std::move(stmt.field("body").as_list_mutable()), span)) {
+                out.push_back(std::move(replacement));
             }
         }
+        stmts = std::move(out);
     }
 
     // `with a, b: BODY` desugars to `with a: with b: BODY` (nested),
@@ -215,15 +163,10 @@ private:
     std::vector<AstValue> build_with_chain(std::vector<AstValue>& items, size_t idx, std::vector<AstValue> body,
                                             const SourceSpan& span) {
         if (idx >= items.size()) return body;
-        if (!items[idx].is_node()) return build_with_chain(items, idx + 1, std::move(body), span);
         AstNode& item = items[idx].as_node_mutable();
-        AstValue context_expr;
-        if (AstValue* ce = item.get_mutable("context_expr"); ce != nullptr) context_expr = std::move(*ce);
-        AstValue optional_vars;
-        if (AstValue* ov = item.get_mutable("optional_vars"); ov != nullptr) optional_vars = std::move(*ov);
-
         std::vector<AstValue> inner_body = build_with_chain(items, idx + 1, std::move(body), span);
-        return build_single_with(std::move(context_expr), std::move(optional_vars), std::move(inner_body), span);
+        return build_single_with(std::move(item.field("context_expr")), std::move(item.field("optional_vars")),
+                                 std::move(inner_body), span);
     }
 
     // `with EXPR as NAME: BODY` (single context manager) becomes PEP 343's shape:

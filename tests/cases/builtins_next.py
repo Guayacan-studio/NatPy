@@ -18,6 +18,7 @@
 # exercises: 05-stdlib/builtins.md, 03-semantics/control-flow.md
 
 from __future__ import annotations
+from collections.abc import Iterator
 from test_registry import ITestRegistry
 
 

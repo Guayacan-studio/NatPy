@@ -14,9 +14,9 @@ namespace {
 // UTF-8 on the way out (correct behavior for an ordinary JSON string) --
 // so a byte like 0xff round-trips through `ÿ` and comes back out as
 // the two-byte UTF-8 sequence 0xC3 0xBF, not the single original byte.
-// This decodes that UTF-8 back into one output byte per input code point
-// (every code point here is guaranteed <= 0xFF by construction, since it
-// originated from a single latin-1 byte), completing the round trip.
+// This decodes that UTF-8 back into one output byte per input code point,
+// completing the round trip: every code point comes from one latin-1 byte, so
+// it is at most 0xFF and takes one or two UTF-8 bytes.
 std::string decode_latin1_bytes_marker(const std::string& utf8) {
     std::string out;
     out.reserve(utf8.size());
@@ -26,91 +26,51 @@ std::string decode_latin1_bytes_marker(const std::string& utf8) {
         if (c < 0x80) {
             out.push_back(static_cast<char>(c));
             i += 1;
-        } else if ((c >> 5) == 0x6 && i + 1 < utf8.size()) {
-            unsigned char c1 = static_cast<unsigned char>(utf8[i + 1]);
-            uint32_t cp = (static_cast<uint32_t>(c & 0x1F) << 6) | (c1 & 0x3F);
-            out.push_back(static_cast<char>(cp & 0xFF));
-            i += 2;
         } else {
-            // Not a genuine latin-1 marker (a code point above 0xFF, which
-            // this encoding never produces) -- pass the byte through
-            // verbatim rather than crash on malformed input.
-            out.push_back(static_cast<char>(c));
-            i += 1;
+            unsigned char c1 = static_cast<unsigned char>(utf8[i + 1]);
+            out.push_back(static_cast<char>(((c & 0x1F) << 6) | (c1 & 0x3F)));
+            i += 2;
         }
     }
     return out;
 }
 
-AstValue clone_ast_value(const AstValue& value);
+AstValue number_value(double value, const std::string& big_int_digits) {
+    AstValue v(value);
+    v.set_big_int_digits(big_int_digits);
+    return v;
+}
 
 // Deep-copies one AstValue, recursively (see clone_ast_node in ast.h).
 AstValue clone_ast_value(const AstValue& value) {
     if (value.is_null()) return AstValue();
     if (value.is_bool()) return AstValue(value.as_bool());
     if (value.is_int()) return AstValue(value.as_int());
-    if (value.is_double()) {
-        AstValue v(value.as_double());
-        v.set_big_int_digits(value.big_int_digits());
-        return v;
-    }
+    if (value.is_double()) return number_value(value.as_double(), value.big_int_digits());
     if (value.is_string()) return AstValue(value.as_string());
     if (value.is_bytes()) return AstValue(AstValue::BytesTag{value.as_bytes()});
     if (value.is_node()) return AstValue(clone_ast_node(value.as_node()));
-    if (value.is_list()) {
-        std::vector<AstValue> items;
-        items.reserve(value.as_list().size());
-        for (const AstValue& item : value.as_list()) items.push_back(clone_ast_value(item));
-        return AstValue(std::move(items));
-    }
-    return AstValue();
+    std::vector<AstValue> items;
+    items.reserve(value.as_list().size());
+    for (const AstValue& item : value.as_list()) items.push_back(clone_ast_value(item));
+    return AstValue(std::move(items));
 }
 
-// Reads an optional integer field (line/col offsets are `int | null` in
-// natpy_ast_dump.py's output). `nullptr` (field absent) and JSON `null` both
-// map to nullopt.
-std::optional<int> optional_int(const json::JsonValue* value) {
-    if (value == nullptr || value->is_null()) {
-        return std::nullopt;
-    }
-    if (value->type() == json::JsonType::Int) {
-        return static_cast<int>(value->as_int());
-    }
-    if (value->type() == json::JsonType::Double) {
-        return static_cast<int>(value->as_double());
-    }
-    throw AstBuildError("expected an integer or null for a line/column field");
+// A line or column, null in a node without a position.
+std::optional<int> optional_int(const json::JsonValue& value) {
+    if (value.is_null()) return std::nullopt;
+    return static_cast<int>(value.as_int());
 }
+
+AstNode convert_node(const json::JsonValue& node_json, const std::string& file);
 
 AstValue convert_value(const json::JsonValue& value, const std::string& file);
 
-AstNode convert_node(const json::JsonValue& node_json, const std::string& file) {
-    if (node_json.type() != json::JsonType::Object) {
-        throw AstBuildError("expected an AST node object");
-    }
-    const json::JsonValue* kind = node_json.find("kind");
-    if (kind == nullptr || kind->type() != json::JsonType::String) {
-        throw AstBuildError("AST node JSON is missing a string 'kind' field");
-    }
-
-    natpy::diagnostics::SourceSpan span(file);
-    span.line = optional_int(node_json.find("lineno"));
-    span.column = optional_int(node_json.find("col_offset"));
-    span.end_line = optional_int(node_json.find("end_lineno"));
-    span.end_column = optional_int(node_json.find("end_col_offset"));
-
-    AstNode node(kind->as_string(), std::move(span));
-
-    const json::JsonValue* fields = node_json.find("fields");
-    if (fields != nullptr) {
-        if (fields->type() != json::JsonType::Object) {
-            throw AstBuildError("AST node 'fields' is not an object");
-        }
-        for (const auto& [name, field_value] : fields->as_object()) {
-            node.set_field(name, convert_value(field_value, file));
-        }
-    }
-    return node;
+AstValue convert_list(const json::JsonArray& array, const std::string& file) {
+    std::vector<AstValue> items;
+    items.reserve(array.size());
+    for (const json::JsonValue& item : array) items.push_back(convert_value(item, file));
+    return AstValue(std::move(items));
 }
 
 AstValue convert_value(const json::JsonValue& value, const std::string& file) {
@@ -121,51 +81,39 @@ AstValue convert_value(const json::JsonValue& value, const std::string& file) {
             return AstValue(value.as_bool());
         case json::JsonType::Int:
             return AstValue(value.as_int());
-        case json::JsonType::Double: {
-            AstValue v(value.as_double());
-            v.set_big_int_digits(value.big_int_digits());
-            return v;
-        }
+        case json::JsonType::Double:
+            return number_value(value.as_double(), value.big_int_digits());
         case json::JsonType::String:
             return AstValue(value.as_string());
-        case json::JsonType::Array: {
-            std::vector<AstValue> items;
-            items.reserve(value.as_array().size());
-            for (const auto& item : value.as_array()) {
-                items.push_back(convert_value(item, file));
+        case json::JsonType::Array:
+            return convert_list(value.as_array(), file);
+        default:  // an object
+            // `{"__bytes__": "..."}` holds the raw data of a `b"..."` literal, which tells it from a str literal;
+            // every other object is a node.
+            if (const json::JsonValue* bytes = value.find("__bytes__")) {
+                return AstValue(AstValue::BytesTag{decode_latin1_bytes_marker(bytes->as_string())});
             }
-            return AstValue(std::move(items));
-        }
-        case json::JsonType::Object: {
-            // A `{"__bytes__": "..."}` marker (natpy_ast_dump.py's encoding
-            // of a `b"..."` literal's raw byte data, distinguishing it from
-            // an otherwise-identical str literal) is not an AST node -- it
-            // has no "kind"/"fields" shape -- so it's intercepted here
-            // before falling through to the generic node case below.
-            const json::JsonValue* bytes_marker = value.find("__bytes__");
-            if (bytes_marker != nullptr && bytes_marker->type() == json::JsonType::String) {
-                return AstValue(AstValue::BytesTag{decode_latin1_bytes_marker(bytes_marker->as_string())});
-            }
-            // Every other object in a natpy_ast_dump.py payload other than
-            // the top-level {"error": ...} shape (which parser.h intercepts
-            // before reaching here) is itself an AST node.
             return AstValue(std::make_unique<AstNode>(convert_node(value, file)));
-        }
     }
-    throw AstBuildError("unreachable JSON value type");
+}
+
+AstNode convert_node(const json::JsonValue& node_json, const std::string& file) {
+    natpy::diagnostics::SourceSpan span(file);
+    span.line = optional_int(node_json.at("lineno"));
+    span.column = optional_int(node_json.at("col_offset"));
+    span.end_line = optional_int(node_json.at("end_lineno"));
+    span.end_column = optional_int(node_json.at("end_col_offset"));
+
+    AstNode node(node_json.at("kind").as_string(), std::move(span));
+    for (const auto& [name, field_value] : node_json.at("fields").as_object()) {
+        node.set_field(name, convert_value(field_value, file));
+    }
+    return node;
 }
 
 }  // namespace
 
-AstNode build_ast_from_json(const std::string& json_text, const std::string& file) {
-    json::JsonValue document;
-    try {
-        document = json::parse(json_text);
-    } catch (const json::JsonParseError& e) {
-        throw AstBuildError(std::string("failed to parse AST JSON: ") + e.what());
-    }
-    return convert_node(document, file);
-}
+AstNode build_ast(const json::JsonValue& document, const std::string& file) { return convert_node(document, file); }
 
 std::unique_ptr<AstNode> clone_ast_node(const AstNode& src) {
     auto clone = std::make_unique<AstNode>(src.kind(), src.span());
@@ -181,10 +129,10 @@ void walk_name_bindings(const AstNode& node, bool nested, bool comprehension_tar
                         const std::function<void(NameBinding, const std::string&)>& visit) {
     const std::string& k = node.kind();
     if (k == "Name") {
-        const AstNode* ctx = node.child("ctx");
-        if (ctx == nullptr || ctx->kind() == "Load") return;
+        const AstNode& ctx = node.node("ctx");
+        if (ctx.kind() == "Load") return;
         visit(comprehension_target   ? NameBinding::ComprehensionTarget
-              : ctx->kind() == "Del" ? NameBinding::Delete
+              : ctx.kind() == "Del" ? NameBinding::Delete
                                      : NameBinding::Store,
               node.string_field("id").value_or(""));
         return;

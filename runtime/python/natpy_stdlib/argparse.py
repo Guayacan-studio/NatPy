@@ -541,7 +541,7 @@ class ArgumentParser:
             self.error(f"argument {a.names()}: invalid {a.type} value: {text!r}")
         choices: list[str] | None = a.choices
         if choices is not None and text not in choices:
-            self.error(f"argument {a.names()}: invalid choice: {text!r} (choose from {', '.join(choices)})")
+            self.error(f"argument {a.names()}: invalid choice: {text!r} (choose from {', '.join([repr(c) for c in choices])})")
         return value
 
     # -- effects -------------------------------------------------------

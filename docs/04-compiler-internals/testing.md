@@ -56,6 +56,7 @@ tests/
 ├── errors/                 # single-module NEGATIVE fixtures (must be rejected)
 │   ├── err_assign_none_to_ref.py
 │   └── …
+├── check/                  # modules checked line by line against their `# ERR` markers (test_type_check_e2e.py)
 ├── multi/                  # multi-module PROJECTS (a directory each)
 │   ├── basic_import/
 │   │   ├── natpy-test.toml  # project-level expectations
@@ -656,7 +657,8 @@ reports one `PASS <n>` or `FAIL <n>: reason` line:
 3. source text the native AST bridge reports instead of crashing on: a lone
    surrogate in a `str` literal checks clean, a truncated `\x` escape and an
    encoding declaration naming a codec the bridge cannot decode are parse
-   errors with CPython's message (the latter without a position);
+   errors with CPython's message (the latter without a position); an unreadable
+   source and a host `python3` that is missing or prints no AST are internal errors;
 4. project mode: `tests/multi/project_app` (a native C and a C++ source, an
    include directory) copied under the directory, its variant `alpha` built
    through `--project` and run.
@@ -695,7 +697,9 @@ and without `-fno-noexcept-inference`), `test_definite_assignment_e2e.py`
 jumps out of a `finally`, with the shapes that must stay silent) and
 `test_type_check_e2e.py` (the exact set of S5 type-check diagnostics, each
 `# ERR <substring>` marker in its source, with the well-typed shapes beside
-them silent) and `test_assignability_matrix_e2e.py` (every source type against
+them silent; every file of `tests/check/` is held to such markers too, one per
+diagnostic of the line, and its functions without one must compile) and
+`test_assignability_matrix_e2e.py` (every source type against
 every target type in every kind of typed slot: `--check` must report exactly the
 flows its own small relation forbids, and every flow it allows must compile).
 A new kind of type or slot belongs in that matrix. Behavioural coverage of the passes lives in
@@ -827,7 +831,8 @@ Fixture builds share a compile cache ([pipeline.md §7b](pipeline.md#7b-the-comp
 `~/.cache/natpy/compile-cache`, which outlives the work directory and the
 checkout, so a run recompiles only the translation units whose inputs
 changed since any earlier run on the machine. It is emptied whole before a
-run once it holds more than `--compile-cache-limit` MiB (8 GiB): nothing
+run once it holds more than `--compile-cache-limit` MiB (8 GiB), unless another
+run on the machine is using it (a lock file beside it says so): nothing
 records which entries are used, and a file's times decide nothing
 (AGENTS.md rule 11).
 
@@ -979,11 +984,25 @@ and leaves the figure as it was, since a figure needs all of them. The exact fil
 `coverage-baseline` artifact of its CI run:
 
 ```bash
-gh run download <run id> -n coverage-baseline -D tests/coverage
+gh run download <run id> -n coverage-baseline -D build/coverage-ci    # gh overwrites no file
+cp build/coverage-ci/* tests/coverage/
 ```
 
 Take either side of a merge conflict in `tests/coverage/` and do the same. `report.txt`, beside the artifact's files and
 in the build tree's `coverage/`, lists everything uncovered; it is not committed.
+
+To raise the coverage of the stdlib or the runtime without a battery for each try, put the new cases and
+`test_registry.py` in `<dir>/cases/`, and ask what they still leave on top of a whole battery's measurement:
+
+```bash
+B=build/scons/testing-macos-desktop-clang-coverage
+scons coverage_stdlib mode=testing coverage=1
+python3 tests/harness/run_tests.py --natpy $B/bin/natpy --cxx clang++ --mode testing --tests-dir <dir> \
+    --workdir <dir>/work --no-fuzz --no-library-bundle-e2e \
+    --coverage-stdlib $B/stdlib/coverage/bundles --coverage-out <dir>/programs.json
+python3 tools/coverage_gate.py left <measurement.json> --build $B --programs <dir>/programs.json \
+    --file '*natpy_stdlib/statistics.py'
+```
 
 `coverage=1` has a tree of its own (`builder/coverage_support.py`), for `toolchain=clang` and `mingw`, `mode=testing`:
 
@@ -1009,7 +1028,7 @@ What would make two runs differ is kept out:
   fixture is added;
 - the harness starts without the build states and the compile cache of earlier runs, which skip work of natpy;
 - a path that is taken only when two threads or builds meet has a test that makes them meet (`check_compile_cache` in
-  `test_incremental_e2e.py`, `stdlib_cov_futures_blocked.py`); give the next one that comes and goes the same;
+  `test_incremental_e2e.py`, `stdlib_cov_condition_blocked.py`); give the next one that comes and goes the same;
 - the counters are atomic, because the count of one side of a condition is a difference of two counters.
 
 ### 11.5 In CI, and in SGCL

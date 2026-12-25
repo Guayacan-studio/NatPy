@@ -5,6 +5,8 @@
 #include <set>
 #include <vector>
 
+#include "interface_lookup.h"
+
 namespace natpy::analysis {
 namespace {
 
@@ -24,7 +26,7 @@ bool is_name(const AstNode* n, const std::string& id) {
 }
 
 bool is_super_call(const AstNode* n) {
-    return n != nullptr && n->kind() == "Call" && is_name(n->child("func"), "super");
+    return n != nullptr && n->kind() == "Call" && is_name(&n->node("func"), "super");
 }
 
 struct OperandUse {
@@ -34,24 +36,10 @@ struct OperandUse {
     // The signature `call` binds its arguments to, when the checker recorded it.
     const ResolvedFunction* callee(const TypedNode& call) const {
         const TypedAnnotations& a = call.annotations;
-        const std::string key = a.callee.has_value() ? a.callee->key : "";
-        const size_t sep = key.find("::");
-        if (sep == std::string::npos) return nullptr;
-        auto [name, arm] = natpy::sema::split_overload_body_key(key.substr(sep + 2));
-        auto module = interfaces.find(key.substr(0, sep));
-        if (module == interfaces.end()) return nullptr;
-        const ResolvedFunction* fn = nullptr;
-        if (const size_t dot = name.find('.'); dot == std::string::npos) {
-            auto it = module->second.functions.find(name);
-            if (it != module->second.functions.end()) fn = &it->second;
-        } else if (auto cls = module->second.classes.find(name.substr(0, dot)); cls != module->second.classes.end()) {
-            for (const ResolvedFunction& m : cls->second.methods) {
-                if (fn == nullptr && m.name == name.substr(dot + 1)) fn = &m;
-            }
-        }
-        const std::optional<size_t> overload = arm.has_value() ? arm : a.selected_overload;
-        if (fn == nullptr || !overload.has_value()) return fn;
-        return *overload < fn->overloads.size() ? &fn->overloads[*overload] : nullptr;
+        if (!a.callee.has_value() || a.callee->kind != natpy::ir::CalleeRef::Kind::Function) return nullptr;
+        const ResolvedFunction* fn = find_function(interfaces, a.callee->key);
+        if (fn == nullptr || !a.selected_overload.has_value()) return fn;
+        return *a.selected_overload < fn->overloads.size() ? &fn->overloads[*a.selected_overload] : nullptr;
     }
 
     static void set(TypedNode& operand, Use use) {
@@ -70,8 +58,8 @@ struct OperandUse {
         const TypedAnnotations& a = call.annotations;
         // The pieces of a format read an argument as often as the template names it.
         if (a.str_format.has_value() || a.percent_format) return;
-        const AstNode* func = call.ast->child("func");
-        const AstNode* receiver_ast = func != nullptr && func->kind() == "Attribute" ? func->child("value") : nullptr;
+        const AstNode* func = &call.ast->node("func");
+        const AstNode* receiver_ast = func->kind() == "Attribute" ? func->child("value") : nullptr;
         const bool binds = a.call_binding.has_value();
         const bool passes = (is_name(func, "print") || is_name(func, "next")) && !a.callee_name_rebound;
         const ResolvedFunction* fn = binds ? callee(call) : nullptr;
@@ -91,7 +79,8 @@ struct OperandUse {
             const auto slot = std::find(slots.begin(), slots.end(), c.ast);
             if (slot != slots.end()) {
                 const size_t i = static_cast<size_t>(slot - slots.begin());
-                const bool lent = fn != nullptr && i < fn->params.size() && fn->params[i].ownership == ParamOwnership::Borrowed;
+                const bool lent =
+                    fn != nullptr && i < fn->params.size() && fn->params[i].ownership == ParamOwnership::Borrowed;
                 set(c, lent ? Use::Object : Use::Whole);
                 // A borrowed parameter takes nothing over, unless the argument is converted into a new object first.
                 using natpy::ir::ConversionKind;
@@ -109,9 +98,7 @@ struct OperandUse {
 
     void compare_operands(TypedNode& compare) const {
         if (compare.children.size() != 2) return;
-        const std::vector<AstValue>& ops = compare.ast->list("ops");
-        if (ops.empty() || !ops[0].is_node()) return;
-        const std::string& op = ops[0].as_node().kind();
+        const std::string& op = compare.ast->list("ops")[0].as_node().kind();
         // `x in c` passes `x` to the container.
         // A comparison by value or by Python's `==` is a call too, and one at a common class converts its operand into a
         // handle of that class.
@@ -131,10 +118,9 @@ struct OperandUse {
         if (is_name(&n, receiver) || is_super_call(&n)) return true;
         if (n.kind() == "Lambda" || n.kind() == "FunctionDef") {
             // A parameter of that name hides it.
-            const AstNode* args = n.child("args");
+            const AstNode& args = n.node("args");
             for (const char* list : {"posonlyargs", "args", "kwonlyargs"}) {
-                if (args == nullptr) break;
-                for (const AstNode& a : args->nodes(list)) {
+                for (const AstNode& a : args.nodes(list)) {
                     if (a.string_field("arg").value_or("") == receiver) return false;
                 }
             }
@@ -168,7 +154,8 @@ struct OperandUse {
                 if (n.children.empty()) break;
                 TypedNode* read = &n.children[0];
                 // `.value` of an enum whose members are plain numbers or strings is the member itself.
-                if (read->kind == TypedNodeKind::Attribute && read->annotations.conversions.empty() && !read->children.empty()) {
+                if (read->kind == TypedNodeKind::Attribute && read->annotations.conversions.empty() &&
+                    !read->children.empty()) {
                     read = &read->children[0];
                 }
                 TypedNode& value = *read;

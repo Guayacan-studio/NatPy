@@ -75,10 +75,10 @@ public:
     bool has(ConversionKind kind) const { return find(kind) != nullptr; }
     bool boxes() const { return has(ConversionKind::Box) || has(ConversionKind::Unbox); }
 
-    // The type a step yields, or nullptr without that step.
+    // The type a step of a kind that names one yields, or nullptr without that step.
     const natpy::sema::ResolvedType* target(ConversionKind kind) const {
         const Conversion* c = find(kind);
-        return c != nullptr && c->to.has_value() ? &*c->to : nullptr;
+        return c != nullptr ? &c->to.value() : nullptr;
     }
 
     // Adds a step, or replaces the one of its kind.

@@ -4,6 +4,7 @@
 #include <functional>
 #include <map>
 #include <set>
+#include <tuple>
 
 namespace natpy::sema {
 
@@ -34,31 +35,30 @@ std::string get_id(const AstNode& node) { return node.string_field("id").value_o
 // needing full module resolution (own-module base lookups and the "ABC"
 // marker both only need this).
 std::optional<std::string> simple_name_of(TypeExpr expr) {
-    if (expr == nullptr) return std::nullopt;
     if (expr->kind() == "Name") return get_id(*expr);
     if (expr->kind() == "Attribute") return expr->string_field("attr");
     return std::nullopt;
 }
 
-// Reconstructs the dotted prefix + leaf attribute name of an Attribute chain
+// Reconstructs the dotted prefix + leaf attribute name of `node`, an Attribute chain
 // (`core_math.Token` -> ("core_math", "Token"); `pkg.mod.Token` ->
 // ("pkg.mod", "Token")). Returns nullopt for any shape deeper than a chain
 // of Name/Attribute nodes (e.g. a subscripted or called base expression).
 std::optional<std::pair<std::string, std::string>> dotted_prefix_and_leaf(const AstNode& node) {
-    if (node.kind() != "Attribute") return std::nullopt;
     std::string leaf = node.string_field("attr").value_or("");
-    const AstNode* value = node.child("value");
-    if (value == nullptr) return std::nullopt;
-    if (value->kind() == "Name") {
-        return std::make_pair(get_id(*value), leaf);
+    const AstNode& value = node.node("value");
+    if (value.kind() == "Name") {
+        return std::make_pair(get_id(value), leaf);
     }
-    if (value->kind() == "Attribute") {
-        std::optional<std::pair<std::string, std::string>> inner = dotted_prefix_and_leaf(*value);
+    if (value.kind() == "Attribute") {
+        std::optional<std::pair<std::string, std::string>> inner = dotted_prefix_and_leaf(value);
         if (!inner.has_value()) return std::nullopt;
         return std::make_pair(inner->first + "." + inner->second, leaf);
     }
     return std::nullopt;
 }
+
+bool is_ellipsis(const AstNode& node) { return node.kind() == "Constant" && node.string_field("value") == "Ellipsis"; }
 
 }  // namespace
 
@@ -233,7 +233,6 @@ ResolvedType substitute_type_params(const ResolvedType& t, const TypeArgs& args,
     if (it == args.end()) return t;
     ResolvedType out = type_of(it->second);
     out.set_nullable(out.nullable || t.nullable);
-    out.is_generator = out.is_generator || t.is_generator;
     return out;
 }
 
@@ -345,96 +344,21 @@ bool is_native_cpp(const ResolvedType& type) {
     return is_native_cpp_module(type.id.module);
 }
 
-bool is_cython_libcpp_iterator_name(const std::string& name) {
-    const NativeTypeInfo* info = find_native_type("cython.libcpp", name);
-    return info != nullptr && info->kind == NativeKind::Iterator;
-}
-
 bool is_cython_native_function_name(const std::string& name) {
     return kNativeFunctions.count(name) != 0;
 }
 
-std::optional<std::string> cpp_libcpp_method_expression(const std::string& libcpp_type,
-                                                          const std::string& method_name,
-                                                          const std::string& receiver_text,
-                                                          const std::vector<std::string>& arg_texts) {
-    auto args_joined = [&]() -> std::string {
-        std::string s;
-        for (size_t i = 0; i < arg_texts.size(); ++i) {
-            if (i != 0) s += ", ";
-            s += arg_texts[i];
-        }
-        return s;
-    };
-    auto call = [&](const std::string& cpp_method) -> std::string {
-        return receiver_text + "." + cpp_method + "(" + args_joined() + ")";
-    };
-    auto subscript_get = [&]() -> std::string {
-        if (arg_texts.size() != 1) return "";
-        return receiver_text + "[" + arg_texts[0] + "]";
-    };
-    auto subscript_set = [&]() -> std::string {
-        if (arg_texts.size() != 2) return "";
-        return receiver_text + "[" + arg_texts[0] + "] = " + arg_texts[1];
-    };
-    auto add = [&]() -> std::string {
-        if (arg_texts.size() != 1) return "";
-        return receiver_text + " + " + arg_texts[0];
-    };
-    auto first_second = [&](const std::string& field) -> std::string {
-        return receiver_text + "->" + field;
-    };
-
-    if (libcpp_type == "vector") {
-        if (method_name == "push_back") return call("push_back");
-        if (method_name == "pop_back") return call("pop_back");
-        if (method_name == "size") return call("size");
-        if (method_name == "capacity") return call("capacity");
-        if (method_name == "reserve") return call("reserve");
-        if (method_name == "clear") return call("clear");
-        if (method_name == "__getitem__") return subscript_get();
-        if (method_name == "__setitem__") return subscript_set();
-        if (method_name == "begin") return call("begin");
-        if (method_name == "end") return call("end");
-        if (method_name == "data") return call("data");
-    }
-    if (libcpp_type == "unordered_map") {
-        if (method_name == "insert") {
-            // `unordered_map[K, V].insert(self, k: K, v: V) -> None`
-            // (primitives.md §3.2) takes the key/value as two separate
-            // Python arguments, but `std::unordered_map::insert` takes one
-            // `value_type` (a `std::pair<const K, V>`) -- wrap them into a
-            // brace-init pair rather than passing two plain arguments
-            // (which `call("insert")` would, and no such 2-argument
-            // overload exists).
-            if (arg_texts.size() == 2) return receiver_text + ".insert({" + arg_texts[0] + ", " + arg_texts[1] + "})";
-            return call("insert");
-        }
-        if (method_name == "erase") return call("erase");
-        if (method_name == "find") return call("find");
-        if (method_name == "size") return call("size");
-        if (method_name == "clear") return call("clear");
-        if (method_name == "__getitem__") return subscript_get();
-        if (method_name == "__setitem__") return subscript_set();
-        if (method_name == "begin") return call("begin");
-        if (method_name == "end") return call("end");
-    }
-    if (libcpp_type == "unordered_set") {
-        if (method_name == "insert") return call("insert");
-        if (method_name == "erase") return call("erase");
-        if (method_name == "size") return call("size");
-        if (method_name == "count") return call("count");
-        if (method_name == "clear") return call("clear");
-        if (method_name == "begin") return call("begin");
-        if (method_name == "end") return call("end");
-    }
-    if (libcpp_type == "vector_iterator" || libcpp_type == "unordered_map_iterator" ||
-        libcpp_type == "unordered_set_iterator") {
-        if (method_name == "__add__") return add();
-        if (method_name == "first") return first_second("first");
-        if (method_name == "second") return first_second("second");
-    }
-    return std::nullopt;
+std::string cpp_libcpp_method_expression(const std::string& libcpp_type, const std::string& method,
+                                         const std::string& receiver, const std::vector<std::string>& args) {
+    if (method == "__getitem__") return receiver + "[" + args[0] + "]";
+    if (method == "__setitem__") return receiver + "[" + args[0] + "] = " + args[1];
+    if (method == "__add__") return receiver + " + " + args[0];
+    if (method == "first" || method == "second") return receiver + "->" + method;
+    // `std::unordered_map::insert` takes one pair.
+    if (libcpp_type == "unordered_map" && method == "insert") return receiver + ".insert({" + args[0] + ", " + args[1] + "})";
+    std::string out = receiver + "." + method + "(";
+    for (size_t i = 0; i < args.size(); ++i) out += (i == 0 ? "" : ", ") + args[i];
+    return out + ")";
 }
 
 ParamPassing ResolvedType::passing() const {
@@ -483,13 +407,10 @@ ModuleSymbolContext build_symbol_context(const ModuleOutline& outline,
                 // itself only re-exported this name, resolve straight to the
                 // canonical origin so the per-module ExternalModuleView
                 // lookups (classes/type_aliases) still hit.
-                auto mv = ctx.imported_modules.find(imp.module);
-                if (mv != ctx.imported_modules.end()) {
-                    auto rx = mv->second.reexports.find(sym.name);
-                    if (rx != mv->second.reexports.end()) {
-                        tgt_module = rx->second.first;
-                        tgt_name = rx->second.second;
-                    }
+                const ExternalModuleView& view = ctx.imported_modules.at(imp.module);
+                if (auto rx = view.reexports.find(sym.name); rx != view.reexports.end()) {
+                    tgt_module = rx->second.first;
+                    tgt_name = rx->second.second;
                 }
                 ctx.from_import_aliases[local] = std::make_pair(tgt_module, tgt_name);
             }
@@ -504,9 +425,7 @@ ModuleSymbolContext build_symbol_context(const ModuleOutline& outline,
     // `import cython as cy`.
     for (const AstNode& stmt : outline.ast.nodes("body")) {
         if (stmt.kind() == "Import") {
-            for (const AstValue& alias_val : stmt.list("names")) {
-                if (!alias_val.is_node()) continue;
-                const AstNode& alias_node = alias_val.as_node();
+            for (const AstNode& alias_node : stmt.nodes("names")) {
                 std::string mod = alias_node.string_field("name").value_or("");
                 if (!is_virtual_module_name(mod)) continue;
                 ctx.module_bindings[alias_node.string_field("asname").value_or(mod)] = mod;
@@ -516,11 +435,8 @@ ModuleSymbolContext build_symbol_context(const ModuleOutline& outline,
         if (stmt.kind() != "ImportFrom") continue;
         std::string mod = stmt.string_field("module").value_or("");
         if (!is_virtual_module_name(mod)) continue;
-        for (const AstValue& alias_val : stmt.list("names")) {
-            if (!alias_val.is_node()) continue;
-            const AstNode& alias_node = alias_val.as_node();
-            std::string sym_name = alias_node.string_field("name").value_or("");
-            if (sym_name.empty()) continue;
+        for (const AstNode& alias_node : stmt.nodes("names")) {
+            std::string sym_name = *alias_node.string_field("name");
             std::string local = alias_node.string_field("asname").value_or(sym_name);
             ctx.from_import_aliases[local] = std::make_pair(mod, sym_name);
         }
@@ -531,7 +447,6 @@ ModuleSymbolContext build_symbol_context(const ModuleOutline& outline,
 // ---- TypeResolver -----------------------------------------------------
 
 TypeResolver::TypeResolver(ModuleSymbolContext ctx) : ctx_(std::move(ctx)) {
-    if (ctx_.own_outline == nullptr) return;
     for (const ClassDecl& cls : ctx_.own_outline->classes) {
         own_classes_by_name_[cls.name] = &cls;
     }
@@ -540,9 +455,7 @@ TypeResolver::TypeResolver(ModuleSymbolContext ctx) : ctx_(std::move(ctx)) {
     }
     for (const AstNode& stmt : ctx_.own_outline->ast.nodes("body")) {
         if (stmt.kind() != "TypeAlias") continue;
-        const AstNode* name_node = stmt.child("name");
-        if (name_node == nullptr || name_node->kind() != "Name") continue;
-        own_type_alias_ast_by_name_[get_id(*name_node)] = &stmt;
+        own_type_alias_ast_by_name_[get_id(stmt.node("name"))] = &stmt;
     }
 }
 
@@ -551,13 +464,22 @@ const ClassDecl* TypeResolver::find_own_class(const std::string& name) const {
     return it != own_classes_by_name_.end() ? it->second : nullptr;
 }
 
+const ExternalClassInfo* TypeResolver::find_imported_class(const std::string& name) const {
+    auto alias = ctx_.from_import_aliases.find(name);
+    if (alias == ctx_.from_import_aliases.end()) return nullptr;
+    auto module = ctx_.imported_modules.find(alias->second.first);
+    if (module == ctx_.imported_modules.end()) return nullptr;
+    auto cls = module->second.classes.find(alias->second.second);
+    return cls != module->second.classes.end() ? &cls->second : nullptr;
+}
+
 std::optional<TypeCategory> TypeResolver::classify_class_by_name(const std::string& name) {
     // `Generic` / `Protocol` (from `class Box(Generic[T]):` /
     // `class P(Protocol):`) are compile-time-only markers -- a class using
     // one as a base gets no base from it. `ABC` is NOT here: it is a real
     // (empty) class in `abc.py` now, resolved through the ordinary import
     // path below.
-    if (name == "Generic" || name == "Protocol") return std::nullopt;
+    if (is_marker_class(name)) return std::nullopt;
 
     auto cached = class_category_cache_.find(name);
     if (cached != class_category_cache_.end()) return cached->second;
@@ -628,26 +550,8 @@ std::optional<TypeCategory> TypeResolver::classify_class_by_name(const std::stri
         return category;
     }
 
-    auto alias_it = ctx_.from_import_aliases.find(name);
-    if (alias_it != ctx_.from_import_aliases.end()) {
-        const std::string& module = alias_it->second.first;
-        const std::string& symbol = alias_it->second.second;
-        auto mod_it = ctx_.imported_modules.find(module);
-        if (mod_it != ctx_.imported_modules.end()) {
-            auto cls_it = mod_it->second.classes.find(symbol);
-            if (cls_it != mod_it->second.classes.end()) {
-                class_category_cache_[name] = cls_it->second.category;
-                return cls_it->second.category;
-            }
-        }
-    }
-
+    if (const ExternalClassInfo* imported = find_imported_class(name)) return imported->category;
     return std::nullopt;
-}
-
-bool TypeResolver::is_value_type_class(const std::string& name) {
-    std::optional<TypeCategory> cat = classify_class_by_name(name);
-    return cat.has_value() && *cat == TypeCategory::Value;
 }
 
 void TypeResolver::set_active_type_params(std::vector<std::string> names) {
@@ -664,14 +568,7 @@ std::vector<std::string> TypeResolver::class_type_params_by_name(const std::stri
         for (const auto& tp : own->type_params) names.push_back(tp.name);
         return names;
     }
-    auto alias_it = ctx_.from_import_aliases.find(name);
-    if (alias_it != ctx_.from_import_aliases.end()) {
-        auto mod_it = ctx_.imported_modules.find(alias_it->second.first);
-        if (mod_it != ctx_.imported_modules.end()) {
-            auto cls_it = mod_it->second.classes.find(alias_it->second.second);
-            if (cls_it != mod_it->second.classes.end()) return cls_it->second.type_params;
-        }
-    }
+    if (const ExternalClassInfo* imported = find_imported_class(name)) return imported->type_params;
     return {};
 }
 
@@ -691,24 +588,7 @@ std::vector<std::vector<TypeId>> TypeResolver::class_type_param_constraints_by_n
         }
         return sets;
     }
-    auto alias_it = ctx_.from_import_aliases.find(name);
-    if (alias_it != ctx_.from_import_aliases.end()) {
-        auto mod_it = ctx_.imported_modules.find(alias_it->second.first);
-        if (mod_it != ctx_.imported_modules.end()) {
-            auto cls_it = mod_it->second.classes.find(alias_it->second.second);
-            if (cls_it != mod_it->second.classes.end()) return cls_it->second.type_param_constraints;
-        }
-    }
-    return {};
-}
-
-std::optional<std::vector<std::string>> TypeResolver::own_class_method_names(const std::string& name) {
-    const ClassDecl* decl = find_own_class(name);
-    if (decl == nullptr) return std::nullopt;
-    std::vector<std::string> names;
-    names.reserve(decl->methods.size());
-    for (const auto& m : decl->methods) names.push_back(m.name);
-    return names;
+    return find_imported_class(name)->type_param_constraints;
 }
 
 std::vector<std::optional<TypeId>> TypeResolver::class_type_param_defaults_by_name(const std::string& name) {
@@ -725,13 +605,7 @@ std::vector<std::optional<TypeId>> TypeResolver::class_type_param_defaults_by_na
         resolving_defaults_.erase(name);
         return defaults;
     }
-    if (auto alias_it = ctx_.from_import_aliases.find(name); alias_it != ctx_.from_import_aliases.end()) {
-        if (auto mod_it = ctx_.imported_modules.find(alias_it->second.first); mod_it != ctx_.imported_modules.end()) {
-            auto cls_it = mod_it->second.classes.find(alias_it->second.second);
-            if (cls_it != mod_it->second.classes.end()) return cls_it->second.type_param_defaults;
-        }
-    }
-    return {};
+    return find_imported_class(name)->type_param_defaults;
 }
 
 bool TypeResolver::append_default_type_args(const std::string& name, std::vector<TypeId>& args) {
@@ -739,7 +613,7 @@ bool TypeResolver::append_default_type_args(const std::string& name, std::vector
     if (args.size() >= count) return true;
     const std::vector<std::optional<TypeId>> defaults = class_type_param_defaults_by_name(name);
     for (size_t i = args.size(); i < count; ++i) {
-        if (i >= defaults.size() || !defaults[i].has_value()) return false;
+        if (!defaults[i].has_value()) return false;
         args.push_back(*defaults[i]);
     }
     return true;
@@ -754,25 +628,14 @@ std::optional<ResolvedType> TypeResolver::resolve_class_reference(const std::str
     std::optional<TypeCategory> category = classify_class_by_name(name);
     if (!category.has_value()) return std::nullopt;
 
-    const ClassDecl* own = find_own_class(name);
-    if (own != nullptr) {
-        ResolvedType rt;
-        rt.id = TypeId{ctx_.own_outline->dotted_name, name, default_type_args(name)};
-        rt.category = *category;
-        rt.nullable = false;
-        return rt;
-    }
-
-    auto alias_it = ctx_.from_import_aliases.find(name);
-    if (alias_it != ctx_.from_import_aliases.end()) {
-        ResolvedType rt;
-        rt.id = TypeId{alias_it->second.first, alias_it->second.second, default_type_args(name)};
-        rt.category = *category;
-        rt.nullable = false;
-        return rt;
-    }
-
-    return std::nullopt;  // unreachable given classify_class_by_name's own contract
+    // A classified class is this module's or an imported one.
+    const std::pair<std::string, std::string> origin = find_own_class(name) != nullptr
+                                                           ? std::make_pair(ctx_.own_outline->dotted_name, name)
+                                                           : ctx_.from_import_aliases.at(name);
+    ResolvedType rt;
+    rt.id = TypeId{origin.first, origin.second, default_type_args(name)};
+    rt.category = *category;
+    return rt;
 }
 
 // The compiler-known builtin types spelled `int`/`float`/`bool`/`object`/`type`/`str` -- reached
@@ -795,6 +658,19 @@ static std::optional<ResolvedType> builtin_primitive_type(const std::string& id)
         return rt;
     }
     return std::nullopt;
+}
+
+std::string TypeResolver::library_name(const std::string& name) const {
+    if (find_own_class(name) != nullptr) return "";
+    auto alias = ctx_.from_import_aliases.find(name);
+    if (alias == ctx_.from_import_aliases.end()) return name;
+    static const std::set<std::string> kModules = {"builtins", "typing", "typing_extensions", "types", "collections.abc"};
+    return kModules.count(alias->second.first) != 0 ? alias->second.second : "";
+}
+
+bool TypeResolver::is_marker_class(const std::string& name) const {
+    static const std::set<std::string> kMarkers = {"Generic", "Protocol"};
+    return kMarkers.count(library_name(name)) != 0;
 }
 
 std::optional<ResolvedType> TypeResolver::resolve_name(const std::string& id, DiagnosticSink& diagnostics,
@@ -826,7 +702,8 @@ std::optional<ResolvedType> TypeResolver::resolve_name(const std::string& id, Di
         }
     }
     if (std::optional<ResolvedType> builtin = builtin_primitive_type(id)) return builtin;
-    if (id == "LiteralString") {
+    const std::string form = library_name(id);
+    if (form == "LiteralString") {
         // PEP 675 / mypy semantics: LiteralString is str plus a compile-time-only
         // constraint on argument *provenance*, not a distinct runtime representation
         // (03-semantics). It erases to the identical `builtins.str` ResolvedType the
@@ -882,7 +759,7 @@ std::optional<ResolvedType> TypeResolver::resolve_name(const std::string& id, Di
     // builtins import ...` synthesis (driver.cpp) already provides).
     // `NoReturn`/`Never` (typing): a function so annotated returns nothing at all -- the `None` marker, with
     // interface.cpp's is_noreturn_annotation recording that it never returns either.
-    if (id == "None" || id == "NoneType" || id == "NoReturn" || id == "Never") {
+    if (form == "NoneType" || form == "NoReturn" || form == "Never") {
         // `types.NoneType` (whitelisted no-op import, outline.cpp's
         // is_recognized_external_module) is the same marker as a bare
         // `None` annotation -- CPython's own `type(None)` identity, not a
@@ -893,7 +770,7 @@ std::optional<ResolvedType> TypeResolver::resolve_name(const std::string& id, Di
         rt.is_none_marker = true;
         return rt;
     }
-    if (id == "TracebackType" && !resolve_class_reference(id).has_value()) {
+    if (form == "TracebackType") {
         // `types.TracebackType` (a whitelisted no-op import): NatPy has no traceback objects, so the third
         // parameter of `__exit__` always receives None (dunder-methods.md §9). `TracebackType | None` -- the
         // conventional annotation -- is `object | None`; nothing else ever reaches it.
@@ -902,7 +779,7 @@ std::optional<ResolvedType> TypeResolver::resolve_name(const std::string& id, Di
         rt.category = TypeCategory::Reference;
         return rt;
     }
-    if (id == "Any") {
+    if (form == "Any") {
         // `Any` carries no NatPy-native static behavior -- erased to plain
         // `object`, the same treatment an explicitly `object`-typed slot
         // gets. This bare-name special case runs *before* the ordinary
@@ -921,7 +798,7 @@ std::optional<ResolvedType> TypeResolver::resolve_name(const std::string& id, Di
         rt.category = TypeCategory::Reference;
         return rt;
     }
-    if (id == "Generic" || id == "Protocol") {
+    if (is_marker_class(id)) {
         // Recognized non-class markers (a class using one as a base gets no
         // base from it) -- not a real type, but not an error
         // either; silently unresolvable rather than diagnosed.
@@ -983,13 +860,12 @@ std::optional<ResolvedType> TypeResolver::resolve_own_type_alias(const std::stri
     }
     auto it = own_type_alias_ast_by_name_.find(id);
     if (it == own_type_alias_ast_by_name_.end()) return std::nullopt;
-    const AstNode* value = it->second->child("value");
-    if (value == nullptr) return std::nullopt;
+    const AstNode& value = it->second->node("value");
     resolving_alias_.insert(id);
     // The type parameters in force are of the code that names the alias, not of the alias.
     std::set<std::string> outer;
     outer.swap(active_type_params_);
-    std::optional<ResolvedType> result = resolve(value, diagnostics);
+    std::optional<ResolvedType> result = resolve(&value, diagnostics);
     outer.swap(active_type_params_);
     resolving_alias_.erase(id);
     return result;
@@ -1047,185 +923,119 @@ std::optional<ResolvedType> TypeResolver::resolve_attribute(const AstNode& node,
         if (std::optional<ResolvedType> builtin = builtin_primitive_type(leaf)) return builtin;
     }
 
+    // `enum`'s classes are markers the compiler knows by name (natpy_stdlib/enum.py).
+    if (module == "enum" && (is_enum_base_name(leaf) || is_rejected_enum_base_name(leaf))) {
+        return resolve_name(leaf, diagnostics, node.span());
+    }
+
     auto mod_it = ctx_.imported_modules.find(module);
-    if (mod_it == ctx_.imported_modules.end()) {
+    if (mod_it == ctx_.imported_modules.end() && !is_virtual_module_name(module)) {
         diagnostics.emplace_back(Severity::Error, Stage::Resolve,
                                   "unresolved module reference '" + prefix + "' in type expression", node.span());
         return std::nullopt;
     }
     // A class is named by its bare name by now (graph/module_refs.h); what is left is a `type Alias = ...`, under the
     // module that declares it (type-aliases.md §3).
-    if (auto ta = mod_it->second.type_aliases.find(leaf); ta != mod_it->second.type_aliases.end()) return ta->second;
+    if (mod_it != ctx_.imported_modules.end()) {
+        if (auto ta = mod_it->second.type_aliases.find(leaf); ta != mod_it->second.type_aliases.end()) return ta->second;
+    }
     diagnostics.emplace_back(Severity::Error, Stage::Resolve,
                               "unresolved type '" + leaf + "' in module '" + module + "'", node.span());
     return std::nullopt;
 }
 
-// A generic alias whose value was a bare type parameter (`type Maybe[T] = T |
-// None`) is concrete once instantiated: it is no longer opaque, and its
-// category is the argument's, not the Reference default a type param carries.
-void TypeResolver::reclassify_after_substitution(ResolvedType& resolved) {
-    resolved.nullable = resolved.nullable || resolved.id.nullable;
-    resolved.id.nullable = resolved.nullable;
-    if (!resolved.is_type_param || resolved.id.is_type_param) return;
-    resolved.is_type_param = false;
-    const std::string& name = resolved.id.name;
-    if (resolved.id.module.empty() && (name == "int" || name == "float" || name == "bool")) {
-        resolved.category = TypeCategory::Value;
-        return;
+std::optional<GenericAliasInfo> TypeResolver::find_generic_alias(const std::string& name, DiagnosticSink& diagnostics,
+                                                                 const SourceSpan& span) {
+    const frontend::TypeAliasInfo* own = find_own_type_alias(name);
+    if (own == nullptr) {
+        auto origin = ctx_.from_import_aliases.find(name);
+        if (origin == ctx_.from_import_aliases.end()) return std::nullopt;
+        auto module = ctx_.imported_modules.find(origin->second.first);
+        if (module == ctx_.imported_modules.end()) return std::nullopt;
+        auto alias = module->second.generic_type_aliases.find(origin->second.second);
+        if (alias == module->second.generic_type_aliases.end()) return std::nullopt;
+        return alias->second;
     }
-    if (std::optional<TypeCategory> c = classify_class_by_name(name)) resolved.category = *c;
+    if (own->type_params.empty()) return std::nullopt;
+    GenericAliasInfo info;
+    for (const auto& tp : own->type_params) info.type_param_names.push_back(tp.name);
+    if (!resolving_alias_.insert(name).second) {
+        diagnostics.emplace_back(Severity::Error, Stage::Resolve,
+                                  "type alias '" + name + "' is defined in terms of itself", span);
+        return info;
+    }
+    // The type parameters in force are of the code that names the alias, not of the alias.
+    std::set<std::string> outer(info.type_param_names.begin(), info.type_param_names.end());
+    outer.swap(active_type_params_);
+    info.resolved = resolve(own->value, diagnostics);
+    outer.swap(active_type_params_);
+    resolving_alias_.erase(name);
+    return info;
 }
 
-void TypeResolver::substitute_type_params_in_place(TypeId& type,
-                                                      const std::vector<std::string>& type_param_names,
-                                                      const std::vector<TypeId>& concrete_type_ids) {
-    if (type.is_type_param) {
-        for (size_t i = 0; i < type_param_names.size() && i < concrete_type_ids.size(); ++i) {
-            if (type.name == type_param_names[i]) {
-                // The alias slot's own `| None` (`type Maybe[T] = T | None`)
-                // unions with the argument's, and collapses if both carry it.
-                bool slot_nullable = type.nullable;
-                type = concrete_type_ids[i];
-                // Substituting one type parameter for another (`Maybe[T]`
-                // written inside a generic body) leaves the result opaque.
-                type.is_type_param = concrete_type_ids[i].is_type_param;
-                type.nullable = type.nullable || slot_nullable;
-                return;
-            }
-        }
-        return;
+// `info`'s value at `args`. A value that was a bare type parameter (`type Maybe[T] = T | None`) is concrete now, with the
+// argument's category.
+ResolvedType TypeResolver::instantiate_alias(const GenericAliasInfo& info, const std::vector<TypeId>& args) {
+    ResolvedType out = *info.resolved;
+    TypeArgs bound;
+    for (size_t i = 0; i < info.type_param_names.size(); ++i) bound[info.type_param_names[i]] = args[i];
+    out.id = substitute_type_params(out.id, bound);
+    out.set_nullable(out.nullable || out.id.nullable);
+    if (!out.is_type_param || out.id.is_type_param) return out;
+    out.is_type_param = false;
+    if (out.id.module.empty() && is_builtin_primitive_name(out.id.name)) {
+        out.category = TypeCategory::Value;
+    } else if (std::optional<TypeCategory> category = classify_class_by_name(out.id.name)) {
+        out.category = *category;
     }
-    for (TypeId& arg : type.args) {
-        substitute_type_params_in_place(arg, type_param_names, concrete_type_ids);
-    }
-}
-
-std::optional<ResolvedType> TypeResolver::resolve_generic_alias_subscript(const std::string& base_name,
-                                                                             std::vector<TypeId> concrete_args,
-                                                                             DiagnosticSink& diagnostics,
-                                                                             const std::string& base_prefix) {
-    // 1. Try same-module generic alias (a qualified `m.Alias[...]` never names one)
-    const frontend::TypeAliasInfo* alias = base_prefix.empty() ? find_own_type_alias(base_name) : nullptr;
-    bool is_generic = alias != nullptr && !alias->type_params.empty();
-    if (!is_generic) {
-        // 2. Try cross-module: look up the alias's defining module -- the one a `from m import Alias` names, or for
-        // `m.Alias[...]` the module `m` binds.
-        std::optional<std::pair<std::string, std::string>> origin;
-        if (auto alias_it = ctx_.from_import_aliases.find(base_name); alias_it != ctx_.from_import_aliases.end()) {
-            origin = alias_it->second;  // `m.Alias` too: resolve_subscript entered it under its dotted name
-        } else if (!base_prefix.empty()) {
-            auto binding_it = ctx_.module_bindings.find(base_prefix);
-            origin = std::make_pair(binding_it != ctx_.module_bindings.end() ? binding_it->second : base_prefix,
-                                    base_name);
-        }
-        if (origin.has_value()) {
-            auto mod_it = ctx_.imported_modules.find(origin->first);
-            if (mod_it != ctx_.imported_modules.end()) {
-                auto ga_it = mod_it->second.generic_type_aliases.find(origin->second);
-                if (ga_it != mod_it->second.generic_type_aliases.end()) {
-                    const GenericAliasInfo& gai = ga_it->second;
-                    if (gai.resolved.has_value()) {
-                        ResolvedType resolved = *gai.resolved;
-                        substitute_type_params_in_place(resolved.id, gai.type_param_names, concrete_args);
-                        reclassify_after_substitution(resolved);
-                        return resolved;
-                    }
-                }
-            }
-        }
-        return std::nullopt;
-    }
-
-    // Same-module generic alias
-    std::vector<std::string> tparam_names;
-    tparam_names.reserve(alias->type_params.size());
-    for (const auto& tp : alias->type_params) tparam_names.push_back(tp.name);
-
-    std::vector<std::string> prior_params;
-    if (!active_type_params_.empty()) {
-        prior_params.assign(active_type_params_.begin(), active_type_params_.end());
-    }
-    set_active_type_params(tparam_names);
-    std::optional<ResolvedType> resolved = resolve(alias->value, diagnostics);
-    set_active_type_params(prior_params);
-    if (resolved.has_value() && !concrete_args.empty()) {
-        substitute_type_params_in_place(resolved->id, tparam_names, concrete_args);
-        reclassify_after_substitution(*resolved);
-    }
-    return resolved;
+    return out;
 }
 
 std::optional<ResolvedType> TypeResolver::resolve_subscript(const AstNode& node, DiagnosticSink& diagnostics) {
-    const AstNode* base = node.child("value");
-    const AstNode* slice = node.child("slice");
-    if (base == nullptr) {
-        diagnostics.emplace_back(Severity::Error, Stage::Resolve, "malformed generic type expression", node.span());
+    const AstNode& base = node.node("value");
+    const AstNode& slice = node.node("slice");
+    const auto error = [&](const std::string& message) {
+        diagnostics.emplace_back(Severity::Error, Stage::Resolve, message, node.span());
         return std::nullopt;
-    }
+    };
 
-    std::string base_name;
-    std::string base_module;  // non-empty when base is a dotted attribute referencing cython module
-    if (base->kind() == "Name") {
-        base_name = get_id(*base);
-    } else if (base->kind() == "Attribute") {
-        base_name = base->string_field("attr").value_or("?");
-        // Reconstruct the dotted prefix to detect cython.* subscripts
-        std::optional<std::pair<std::string, std::string>> prefix_leaf = dotted_prefix_and_leaf(*base);
-        if (prefix_leaf.has_value()) {
-            base_module = prefix_leaf->first;
+    std::string base_name = get_id(base);
+    std::string base_module;  // the module a dotted base names
+    if (base.kind() == "Attribute") {
+        if (std::optional<std::pair<std::string, std::string>> prefix_leaf = dotted_prefix_and_leaf(base)) {
+            std::tie(base_module, base_name) = *prefix_leaf;
+            auto binding = ctx_.module_bindings.find(base_module);
+            if (binding != ctx_.module_bindings.end()) base_module = binding->second;
         }
-    } else {
-        base_name = "?";
     }
 
-    if ((base_name == "Generic" || base_name == "Protocol") && base_module.empty()) {
-        // `class Box(Generic[T]):` / `class P(Protocol[T]):` -- the
-        // subscripted marker base contributes no base (mirrors the bare
-        // `Generic`/`Protocol` handling in resolve_name /
-        // classify_class_by_name). Without this the `typing.py` placeholder
-        // `class Generic` (no type params) would make `Generic[T]` an
-        // arity error.
-        return std::nullopt;
-    }
-    if (base_name == "Final") {
+    // `builtins.tuple` and `builtins.type`; every other library name is a bare one by now (graph/module_refs.h).
+    const std::string form = base_module.empty() ? library_name(base_name) : base_module == "builtins" ? base_name : "";
+    if (form == "Final") {
         // typing.Final[X] (final-constants.md) -- pure annotation sugar:
         // resolves to X's own type, tagged is_final so codegen emits
         // `const` and checker.cpp enforces write-once. The bare `Final`
         // (no subscript) form is handled separately in checker.cpp's
         // check_ann_assign, since it needs the initializer's inferred type,
         // not just the annotation node.
-        if (slice == nullptr) return std::nullopt;
-        std::optional<ResolvedType> inner = resolve(slice, diagnostics);
+        std::optional<ResolvedType> inner = resolve(&slice, diagnostics);
         if (!inner.has_value()) return std::nullopt;
         inner->is_final = true;
         return inner;
     }
-    if (base_name == "Optional") {
+    if (form == "Optional") {
         // typing.Optional[X] -- pure sugar for `X | None` (nullability.md
         // §3), resolved the same way resolve_binop_union handles the
         // native spelling.
-        if (slice == nullptr) return std::nullopt;
-        std::optional<ResolvedType> inner = resolve(slice, diagnostics);
+        std::optional<ResolvedType> inner = resolve(&slice, diagnostics);
         if (!inner.has_value()) return std::nullopt;
         inner->set_nullable(true);
         return inner;
     }
-    if (base_name == "type" && base_module.empty() && find_own_class("type") == nullptr) {
-        // `type[C]` (classes-inheritance.md's type[C] divergence note): the
-        // concrete, parametrized type-value annotation -- pure annotation
-        // sugar wrapping the slice's own resolved class identity (`resolve`
-        // on a bare class name already produces its ordinary instance-type
-        // reference, exactly what's needed here), not a real generic-class
-        // instantiation (`type` itself declares no type_params). Mirrors
-        // checker.cpp's expression-typing counterpart
-        // (type_value_type_for/is_type_value_type) for `a_typ: type[C] = C`.
-        // Guarded like every other builtin-identity special case in this
-        // codebase ("identity, not spelling"): a module that declares its
-        // own `class type:` shadows the builtin and must not be intercepted
-        // here.
-        if (slice == nullptr) return std::nullopt;
-        std::optional<ResolvedType> inner = resolve(slice, diagnostics);
+    if (form == "type") {
+        // `type[C]`, the value a class name is (checker.cpp's type_value_type_for): no instantiation, `type` declares no
+        // type parameters (classes-inheritance.md §7).
+        std::optional<ResolvedType> inner = resolve(&slice, diagnostics);
         if (!inner.has_value()) return std::nullopt;
         ResolvedType rt;
         rt.id = TypeId{"builtins", "type", {inner->id}};
@@ -1234,196 +1044,137 @@ std::optional<ResolvedType> TypeResolver::resolve_subscript(const AstNode& node,
         if (is_descriptorless_builtin_class(*inner)) rt.id.args.clear();
         return rt;
     }
-    if (base_name == "Union") {
+    if (form == "Union") {
         // typing.Union[X, Y, ...] -- the same union as `X | Y | ...`.
         std::vector<const AstNode*> elts;
-        if (slice != nullptr) {
-            if (slice->kind() == "Tuple") {
-                for (const AstNode& v : slice->nodes("elts")) {
-                    elts.push_back(&v);
-                }
-            } else {
-                elts.push_back(slice);
-            }
-        }
+        for (const AstNode& elt : slice.nodes("elts")) elts.push_back(&elt);
+        if (slice.kind() != "Tuple") elts = {&slice};
         if (elts.empty()) return std::nullopt;
         return resolve_union_of(elts, node.span(), diagnostics);
     }
 
     // `tuple[T, ...]` (tuple.md §6): the homogeneous, variable-length tuple, a
     // stdlib class distinct from the fixed-shape `tuple[A, B]` below.
-    if (base_name == "tuple" && base_module.empty() && slice != nullptr && slice->kind() == "Tuple") {
-        const std::vector<AstValue>& elts = slice->list("elts");
-        if (elts.size() == 2 && elts[1].is_node() && elts[1].as_node().kind() == "Constant") {
-            const AstValue* ev = elts[1].as_node().get("value");
-            if (ev != nullptr && ev->is_string() && ev->as_string() == "Ellipsis" && elts[0].is_node()) {
-                std::optional<ResolvedType> elem = resolve(&elts[0].as_node(), diagnostics);
-                if (!elem.has_value()) return std::nullopt;
-                ResolvedType rt;
-                rt.id = TypeId{"builtins", "_VarTuple", {elem->id}};
-                rt.category = TypeCategory::Reference;
-                return rt;
-            }
-        }
+    const std::vector<AstValue>& elts = slice.list("elts");
+    if (form == "tuple" && elts.size() == 2 && is_ellipsis(elts[1].as_node())) {
+        std::optional<ResolvedType> elem = resolve(&elts[0].as_node(), diagnostics);
+        if (!elem.has_value()) return std::nullopt;
+        ResolvedType rt;
+        rt.id = TypeId{"builtins", "_VarTuple", {elem->id}};
+        rt.category = TypeCategory::Reference;
+        return rt;
     }
 
-    // `mod.Box[int]`, `typing.Sequence[int]`: a module-qualified generic resolves like the same name
-    // from-imported, chasing a re-export to its origin. The dotted key can never collide with a
-    // real name in `from_import_aliases`.
-    if (base->kind() == "Attribute" && !base_module.empty() && !is_virtual_module_name(base_module)) {
-        auto binding_it = ctx_.module_bindings.find(base_module);
-        const std::string module = binding_it != ctx_.module_bindings.end() ? binding_it->second : base_module;
-        if (auto view_it = ctx_.imported_modules.find(module); view_it != ctx_.imported_modules.end()) {
-            std::pair<std::string, std::string> origin{module, base_name};
-            if (auto rx = view_it->second.reexports.find(base_name); rx != view_it->second.reexports.end()) {
-                origin = rx->second;
-            }
-            base_name = base_module + "." + base_name;
-            ctx_.from_import_aliases[base_name] = std::move(origin);
-        }
+    // `mod.Box[int]`, `mod.Pair[int]`: a module-qualified generic resolves like the same name from-imported; a re-exported
+    // one names its origin by now (graph/module_refs.h). The dotted key can never collide with a real name in
+    // `from_import_aliases`.
+    const NativeTypeInfo* native = nullptr;
+    std::pair<std::string, std::string> origin{base_module, base_name};
+    if (base_module.empty()) {
+        auto alias = ctx_.from_import_aliases.find(base_name);
+        if (alias != ctx_.from_import_aliases.end()) origin = alias->second;
+    } else if (ctx_.imported_modules.count(base_module) != 0) {
+        base_name = base_module + "." + base_name;
+        ctx_.from_import_aliases[base_name] = origin;
     }
+    if (is_virtual_module_name(origin.first)) native = find_native_type(origin.first, origin.second);
 
     std::vector<TypeId> args;
-    auto push_arg = [&](const AstNode& elt_node) {
-        if (elt_node.kind() == "List") {
-            // A `Callable[[A, B], R]`-style parameter list: flatten each
-            // element into its own arg rather than modeling a nested
-            // parameter-list type (best-effort -- no fixture needs anything
-            // deeper than "doesn't crash" here).
-            for (const AstNode& v : elt_node.nodes("elts")) {
-                std::optional<ResolvedType> r = resolve(&v, diagnostics);
-                if (r.has_value()) args.push_back(r->id);
-            }
+    // `None` as a class's type argument (`Future[None]`, `list[None]`) is the value type `builtins._NoneType`
+    // (generics.md §7a); a `Callable`'s result keeps its own.
+    size_t written = 0;
+    const std::function<void(const AstNode&)> push_arg = [&](const AstNode& elt) {
+        // The parameter list of a `Callable[[A, B], R]`, whose arguments are `A, B, R`.
+        if (elt.kind() == "List") {
+            for (const AstNode& param : elt.nodes("elts")) push_arg(param);
             return;
         }
-        std::optional<ResolvedType> r = resolve(&elt_node, diagnostics);
+        ++written;
+        std::optional<ResolvedType> r = resolve(&elt, diagnostics);
         if (!r.has_value()) return;
-        // `None` as a class's type argument (`Future[None]`, `list[None]`) is the value type
-        // `builtins._NoneType` (generics.md §7a); the typing forms keep their own `None`.
-        static const std::set<std::string> kKeepsNone = {"Callable", "Generator", "AsyncGenerator", "Coroutine",
-                                                         "Optional", "Union", "Literal", "Final", "ClassVar",
-                                                         "Annotated", "type"};
-        if (r->is_none_marker && kKeepsNone.count(base_name) == 0) {
-            args.push_back(TypeId{"builtins", "_NoneType", {}});
-            return;
-        }
-        args.push_back(r->id);
+        args.push_back(r->is_none_marker && form != "Callable" ? TypeId{"builtins", "_NoneType", {}} : r->id);
+    };
+    if (slice.kind() == "Tuple") {
+        for (const AstNode& elt : slice.nodes("elts")) push_arg(elt);
+    } else {
+        push_arg(slice);
+    }
+    const auto wrong_count = [&](size_t expected) {
+        error("'" + base_name + "[...]' expects " + std::to_string(expected) + " type argument(s), got " +
+              std::to_string(written));
     };
 
-    if (slice != nullptr) {
-        if (slice->kind() == "Tuple") {
-            for (const AstNode& v : slice->nodes("elts")) {
-                push_arg(v);
-            }
-        } else {
-            push_arg(*slice);
+    if (native != nullptr && native->is_template()) {
+        ResolvedType rt;
+        rt.id = TypeId{origin.first, origin.second, args};
+        rt.category = TypeCategory::Value;
+        rt.is_native_cpp = true;
+        return rt;
+    }
+    // `Box[int]` (generics.md §4): every spelling -- annotation, base class, constructor callee -- resolves through here,
+    // so this is the one place a constrained parameter's set is enforced (§6).
+    const std::vector<std::string> param_names = class_type_params_by_name(base_name);
+    if (!param_names.empty()) {
+        // An argument that did not resolve has its own diagnostic.
+        if (args.size() == written && (!append_default_type_args(base_name, args) || args.size() > param_names.size())) {
+            wrong_count(param_names.size());
+            args.resize(param_names.size(), TypeId{"", "object", {}});
         }
+        const std::vector<std::vector<TypeId>> constraint_sets = class_type_param_constraints_by_name(base_name);
+        for (size_t i = 0; i < args.size(); ++i) {
+            if (std::optional<std::string> violation =
+                    constrained_type_arg_violation(base_name, param_names[i], args[i], constraint_sets[i])) {
+                error(*violation);
+            }
+        }
+        if (find_own_class(base_name) != nullptr) origin = {ctx_.own_outline->dotted_name, base_name};
+        ResolvedType rt;
+        rt.id = TypeId{origin.first, origin.second, std::move(args)};
+        rt.category = *classify_class_by_name(base_name);
+        return rt;
     }
 
-    // Handle cython.pointer[T], cython.libcpp.vector[T], etc.
-    // Must come before the generic-class branch below (cython types are
-    // not real classes with type_params).
-    if (!base_module.empty() && is_virtual_module_name(base_module)) {
-        const NativeTypeInfo* nti = find_native_type(base_module, base_name);
-        if (nti != nullptr && nti->is_template()) {
+    // `type Pair[T] = tuple[T, T]`; `Pair[int]` here.
+    if (std::optional<GenericAliasInfo> alias = find_generic_alias(base_name, diagnostics, node.span())) {
+        if (!alias->resolved.has_value() || args.size() != written) return std::nullopt;
+        if (written < alias->type_param_names.size()) {
+            wrong_count(alias->type_param_names.size());
+            return std::nullopt;
+        }
+        return instantiate_alias(*alias, args);
+    }
+
+    // `list[int]` in a module whose own variable or function takes the name `list` is still the builtin class.
+    static const std::set<std::string> kBuiltinContainers = {"list", "dict", "set", "frozenset"};
+    const bool container = kBuiltinContainers.count(base_name) != 0;
+    if (!container && form != "Callable" && form != "tuple") {
+        const auto& functions = ctx_.own_outline->functions;
+        const bool other = ctx_.module_bindings.count(base_name) != 0 ||  // a module or a function
+                           std::any_of(functions.begin(), functions.end(), [&](const auto& fn) { return fn.name == base_name; });
+        DiagnosticSink unnamed;
+        const std::optional<ResolvedType> named = other ? std::nullopt : resolve(&base, unnamed);
+        if (named.has_value() && (named->id.name == "object" || named->id == TypeId{"builtins", "str", {}} ||
+                                  is_builtin_exception_name(named->id.name)) && find_own_class(base_name) == nullptr) {
+            return named;  // CPython evaluates no annotation, and these are the same type whatever follows them
+        }
+        // A generator's return type is read for its element, whatever it is a subscript of.
+        if (generator_return_ && !named.has_value()) {
             ResolvedType rt;
-            rt.id = TypeId{base_module, base_name, args};
-            rt.category = TypeCategory::Value;
-            rt.is_native_cpp = true;
-            rt.nullable = false;
+            rt.id = TypeId{"", base_name, std::move(args)};
             return rt;
         }
-        // Primitive types with args (e.g. cython.int[?]) are not valid; let fall through.
-    }
-    // When base_module is empty and base_name is a from-import alias for a
-    // virtual module type (e.g. `from cython.libcpp import vector_iterator`;
-    // `vector_iterator[cython.int]` in subscript position), resolve it via
-    // the from_import_aliases injected by build_symbol_context.
-    if (base_module.empty()) {
-        auto alias_it = ctx_.from_import_aliases.find(base_name);
-        if (alias_it != ctx_.from_import_aliases.end()) {
-            const std::string& mod = alias_it->second.first;
-            const std::string& sym = alias_it->second.second;
-            if (is_virtual_module_name(mod)) {
-                const NativeTypeInfo* nti = find_native_type(mod, sym);
-                if (nti != nullptr && nti->is_template()) {
-                    ResolvedType rt;
-                    rt.id = TypeId{mod, sym, args};
-                    rt.category = TypeCategory::Value;
-                    rt.is_native_cpp = true;
-                    rt.nullable = false;
-                    return rt;
-                }
-            }
+        if (named.has_value() || other) {
+            const std::string shown = base_module.empty() ? base_name : base_module + "." + base_name;
+            return error("'" + (shown.empty() ? type_id_display(named->id, /*with_nullable=*/false) : shown) +
+                         "' takes no type arguments");
         }
+        diagnostics.insert(diagnostics.end(), unnamed.begin(), unnamed.end());
+        return std::nullopt;
     }
-    // A user-defined generic class instantiation (`Box[int]`, generics.md
-    // §4): only taken when `base_name` both classifies as a real class *and*
-    // declares non-empty bracketed type parameters -- anything else (the
-    // four builtin containers, `Callable`, `tuple`, or a non-generic class
-    // subscripted by mistake) falls through to the container-shaped default
-    // below.
-    if (!class_type_params_by_name(base_name).empty()) {
-        std::optional<TypeCategory> cat = classify_class_by_name(base_name);
-        if (cat.has_value()) {
-            // Every `Box[X]` spelling -- annotation, base class, Subscript-
-            // callee constructor -- resolves through here, so this is the one
-            // place a constrained parameter's set is enforced (generics.md §6).
-            std::vector<std::string> param_names = class_type_params_by_name(base_name);
-            const size_t written = slice == nullptr ? 0 : slice->kind() == "Tuple" ? slice->list("elts").size() : 1;
-            // An argument that did not resolve has its own diagnostic.
-            if (args.size() == written && (!append_default_type_args(base_name, args) || args.size() > param_names.size())) {
-                diagnostics.emplace_back(Severity::Error, Stage::Resolve,
-                                         "'" + base_name + "[...]' expects " + std::to_string(param_names.size()) +
-                                             " type argument(s), got " + std::to_string(written),
-                                         node.span());
-                args.resize(param_names.size(), TypeId{"", "object", {}});
-            }
-            std::vector<std::vector<TypeId>> constraint_sets = class_type_param_constraints_by_name(base_name);
-            for (size_t i = 0; i < args.size() && i < constraint_sets.size(); ++i) {
-                std::optional<std::string> violation =
-                    constrained_type_arg_violation(base_name, param_names[i], args[i], constraint_sets[i]);
-                if (violation.has_value()) {
-                    diagnostics.emplace_back(Severity::Error, Stage::Resolve, *violation, node.span());
-                }
-            }
-            std::string owning_module;
-            std::string owning_name = base_name;
-            if (find_own_class(base_name) != nullptr) {
-                owning_module = ctx_.own_outline->dotted_name;
-            } else {
-                auto alias_it = ctx_.from_import_aliases.find(base_name);
-                if (alias_it != ctx_.from_import_aliases.end()) {
-                    // A `from m import Real as base_name` (or a re-export
-                    // chain that renamed it): the resolved TypeId must carry
-                    // the *canonical* class name, not this module's local
-                    // alias -- otherwise a downstream `find_class_interface`
-                    // looks up a name that doesn't exist in `m`.
-                    owning_module = alias_it->second.first;
-                    owning_name = alias_it->second.second;
-                }
-            }
-            ResolvedType rt;
-            rt.id = TypeId{owning_module, owning_name, args};
-            rt.category = *cat;
-            rt.nullable = false;
-            return rt;
-        }
-    }
-
-    // Generic type alias subscript (`type Pair[T] = tuple[T, T]`; `Pair[int]`
-    // here). Only attempted when `base_name` does NOT name a class with its
-    // own type params (the generic-class branch above already handled that).
-    if (!args.empty()) {
-        std::optional<ResolvedType> alias_result =
-            resolve_generic_alias_subscript(base_name, args, diagnostics, base_module);
-        if (alias_result.has_value()) return alias_result;
-    }
-
+    if (args.size() != written) return std::nullopt;
     ResolvedType rt;
-    rt.id = TypeId{"", base_name, std::move(args)};
-    rt.category = TypeCategory::Reference;  // containers are always heap-allocated
-    rt.nullable = false;
+    rt.id = TypeId{container ? "builtins" : "", container ? base_name : form, std::move(args)};
+    rt.category = TypeCategory::Reference;  // always heap-allocated
     return rt;
 }
 
@@ -1431,10 +1182,9 @@ namespace {
 
 // Flattens an `A | B | ...` chain (parenthesized sub-unions included) into its arm expressions.
 void collect_union_arm_exprs(const AstNode& node, std::vector<const AstNode*>& out) {
-    const AstNode* op = node.kind() == "BinOp" ? node.child("op") : nullptr;
-    if (op != nullptr && op->kind() == "BitOr" && node.child("left") != nullptr && node.child("right") != nullptr) {
-        collect_union_arm_exprs(*node.child("left"), out);
-        collect_union_arm_exprs(*node.child("right"), out);
+    if (node.kind() == "BinOp" && node.node("op").kind() == "BitOr") {
+        collect_union_arm_exprs(node.node("left"), out);
+        collect_union_arm_exprs(node.node("right"), out);
         return;
     }
     out.push_back(&node);
@@ -1443,8 +1193,8 @@ void collect_union_arm_exprs(const AstNode& node, std::vector<const AstNode*>& o
 }  // namespace
 
 std::optional<ResolvedType> TypeResolver::resolve_binop_union(const AstNode& node, DiagnosticSink& diagnostics) {
-    const AstNode* op = node.child("op");
-    if (op == nullptr || op->kind() != "BitOr") {
+    const AstNode& op = node.node("op");
+    if (op.kind() != "BitOr") {
         diagnostics.emplace_back(Severity::Error, Stage::Resolve, "unsupported binary type expression", node.span());
         return std::nullopt;
     }
@@ -1481,9 +1231,8 @@ std::optional<ResolvedType> TypeResolver::resolve_union_of(const std::vector<con
     // A single remaining arm (after None-folding/dedup) is plain nullability
     // -- legal everywhere, not a real union at all (unions.md §1).
     if (arms.size() == 1) {
-        ResolvedType only = arms[0];
-        if (saw_none) only.set_nullable(true);
-        return only;
+        arms[0].set_nullable(saw_none);
+        return arms[0];
     }
     // `object | X` (any arm count) absorbs every other arm -- `object` already
     // accepts anything, so the union collapses to a single `object` slot with
@@ -1526,8 +1275,6 @@ std::optional<ResolvedType> TypeResolver::resolve_union_of(const std::vector<con
 }
 
 std::optional<ResolvedType> TypeResolver::resolve(TypeExpr expr, DiagnosticSink& diagnostics) {
-    if (expr == nullptr) return std::nullopt;
-
     const std::string& kind = expr->kind();
     if (kind == "Constant") {
         if (is_none_literal(*expr)) {
@@ -1548,8 +1295,8 @@ std::optional<ResolvedType> TypeResolver::resolve(TypeExpr expr, DiagnosticSink&
         return std::nullopt;
     }
     if (kind == "Name") {
-        std::string id = get_id(*expr);
-        if (id == "Final") {
+        const std::string id = get_id(*expr);
+        if (library_name(id) == "Final") {
             // Bare `Final` (no subscript) borrows its type from an
             // initializer expression -- meaningful only for a local
             // variable's own `x: Final = value` (checker.cpp's
@@ -1563,7 +1310,7 @@ std::optional<ResolvedType> TypeResolver::resolve(TypeExpr expr, DiagnosticSink&
                                       expr->span());
             return std::nullopt;
         }
-        return resolve_name(get_id(*expr), diagnostics, expr->span());
+        return resolve_name(id, diagnostics, expr->span());
     }
     if (kind == "Attribute") {
         return resolve_attribute(*expr, diagnostics);

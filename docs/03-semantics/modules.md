@@ -262,8 +262,9 @@ Before the import graph is built (`src/graph/module_refs.cpp`), an attribute cha
 names a module is rewritten to a single `Name` spelling the dotted module (`os.path`), and the
 import is added when the source did not write it, so the checker and codegen resolve it like any
 other import binding and emit `NatPy::os::path::join(...)`. `from a import b` where `a.b` is a
-module becomes `import a.b as b`. A symbol a module declares under the same name always wins over
-a submodule. Deviation from CPython: `import os` followed by `os.path` works whenever the module
+module becomes `import a.b as b`. A symbol a module imports under the same name (`from .tool import
+tool` in a package) always wins over a submodule. One it declares itself wins too, but is a compile error when any module
+of the program imports the submodule, since the submodule's namespace and the symbol would be one C++ name. Deviation from CPython: `import os` followed by `os.path` works whenever the module
 `os.path` exists, even for a package that does not import its own submodule (CPython would raise
 `AttributeError`). Intermediate packages need not be modules (`shapes` and `shapes.util` here are
 plain directories). A package with an `__init__.py` is the module of the package's name (`shapes/__init__.py`
@@ -813,11 +814,13 @@ buffer, no placement-new in `__natpy_init_module__`, nothing in the `.cpp`
 header emitter, the `.cpp` emitter and the driver so they cannot disagree):
 
 - **A scalar** (`int`/`float`/`bool`) initialized from literals, unary
-  `+ - ~ not`, `+ - * << >> | & ^`, a literal `**`, an earlier such constant of the
-  same module, or the `len` of a tuple constant (below).
+  `+ - ~ not`, `+ - * << >> | & ^`, an `int` `**`, an earlier such constant of the
+  same module, or the `len` of a `Final` tuple (below). natpy computes the value too, and an operation
+  that leaves the type or raises (`2 ** 63`, `1 << -1`, a `float` overflow) is not a constant: it runs at
+  import, like any other initializer, with the result or the exception it has there.
 - **A fixed tuple** of such scalars, or of nested such tuples
   (`tuple[tuple[float, float], ...]`), initialized from a tuple display of
-  constant leaves (no names inside the display). It renders with its element
+  constant leaves. It renders with its element
   types spelled out, so a `1` in a `float` slot cannot change the type:
   `inline constexpr std::tuple<std::tuple<double, double>, std::tuple<double, double>> _STATIONS = ...{...}`.
 - **`len(NAME)`** of a `Final` fixed tuple declared in this module, imported
@@ -834,10 +837,10 @@ header emitter, the `.cpp` emitter and the driver so they cannot disagree):
   (`(1, 2.5, True)`) has none.
 
 Everything not provably constant (a `str`, a class instance, a call, a tuple of
-`str`, a name read from another module, `/ // % **` of names) keeps the lazy path
+`str`, a name read from another module, `/ // %`) keeps the lazy path
 above unchanged. A constant's rendered text is also recorded in the module's
 interface (`ResolvedInterface::constexpr_final_var_text`, already part of the
-`.ntpi`), so another module's omitted argument defaulting to the constant
+`.ntpi`), with the value in place of each other constant it names, so another module's omitted argument defaulting to the constant
 (`def f(p: tuple[float, float] = ORIGIN)`) renders the same text, not a name that
 only resolves in the defining module.
 
