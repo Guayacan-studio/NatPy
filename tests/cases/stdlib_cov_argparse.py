@@ -121,7 +121,9 @@ def test_required_choices_and_groups() -> None:
     group.add_argument("--in-group", action="store_true")
     p.add_mutually_exclusive_group().add_argument("--alone", action="store_true")
     assert _run(p, "") == "error: the following arguments are required: -r/--req"
-    assert _run(p, "-r z") == "error: argument -r/--req: invalid choice: 'z' (choose from x, y)"
+    # CPython quotes the choices since 3.14.11
+    refused: str = _run(p, "-r z").replace("from x, y", "from 'x', 'y'")
+    assert refused == "error: argument -r/--req: invalid choice: 'z' (choose from 'x', 'y')"
     assert _run(p, "-r x --more a b --in-group --alone") == ""
     assert _run(p, "-r x --more") == "error: argument --more: expected at least one argument"
     assert _run(p, "-r x --more -r y") == "error: argument --more: expected at least one argument"
