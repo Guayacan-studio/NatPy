@@ -21,8 +21,8 @@ AstNode make_name(const std::string& id, const char* ctx_kind, const SourceSpan&
 // True iff `stmt` is exactly `Expr(value=YieldFrom(...))`.
 bool is_yield_from_stmt(const AstNode& stmt) {
     if (stmt.kind() != "Expr") return false;
-    const AstNode* v = stmt.child("value");
-    return v != nullptr && v->kind() == "YieldFrom";
+    const AstNode& v = stmt.node("value");
+    return v.kind() == "YieldFrom";
 }
 
 class Desugarer {

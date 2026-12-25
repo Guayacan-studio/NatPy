@@ -47,13 +47,12 @@ std::optional<std::string> simple_name_of(TypeExpr expr) {
 std::optional<std::pair<std::string, std::string>> dotted_prefix_and_leaf(const AstNode& node) {
     if (node.kind() != "Attribute") return std::nullopt;
     std::string leaf = node.string_field("attr").value_or("");
-    const AstNode* value = node.child("value");
-    if (value == nullptr) return std::nullopt;
-    if (value->kind() == "Name") {
-        return std::make_pair(get_id(*value), leaf);
+    const AstNode& value = node.node("value");
+    if (value.kind() == "Name") {
+        return std::make_pair(get_id(value), leaf);
     }
-    if (value->kind() == "Attribute") {
-        std::optional<std::pair<std::string, std::string>> inner = dotted_prefix_and_leaf(*value);
+    if (value.kind() == "Attribute") {
+        std::optional<std::pair<std::string, std::string>> inner = dotted_prefix_and_leaf(value);
         if (!inner.has_value()) return std::nullopt;
         return std::make_pair(inner->first + "." + inner->second, leaf);
     }
@@ -540,9 +539,9 @@ TypeResolver::TypeResolver(ModuleSymbolContext ctx) : ctx_(std::move(ctx)) {
     }
     for (const AstNode& stmt : ctx_.own_outline->ast.nodes("body")) {
         if (stmt.kind() != "TypeAlias") continue;
-        const AstNode* name_node = stmt.child("name");
-        if (name_node == nullptr || name_node->kind() != "Name") continue;
-        own_type_alias_ast_by_name_[get_id(*name_node)] = &stmt;
+        const AstNode& name_node = stmt.node("name");
+        if (name_node.kind() != "Name") continue;
+        own_type_alias_ast_by_name_[get_id(name_node)] = &stmt;
     }
 }
 
@@ -983,13 +982,12 @@ std::optional<ResolvedType> TypeResolver::resolve_own_type_alias(const std::stri
     }
     auto it = own_type_alias_ast_by_name_.find(id);
     if (it == own_type_alias_ast_by_name_.end()) return std::nullopt;
-    const AstNode* value = it->second->child("value");
-    if (value == nullptr) return std::nullopt;
+    const AstNode& value = it->second->node("value");
     resolving_alias_.insert(id);
     // The type parameters in force are of the code that names the alias, not of the alias.
     std::set<std::string> outer;
     outer.swap(active_type_params_);
-    std::optional<ResolvedType> result = resolve(value, diagnostics);
+    std::optional<ResolvedType> result = resolve(&value, diagnostics);
     outer.swap(active_type_params_);
     resolving_alias_.erase(id);
     return result;
@@ -1157,21 +1155,17 @@ std::optional<ResolvedType> TypeResolver::resolve_generic_alias_subscript(const 
 }
 
 std::optional<ResolvedType> TypeResolver::resolve_subscript(const AstNode& node, DiagnosticSink& diagnostics) {
-    const AstNode* base = node.child("value");
+    const AstNode& base = node.node("value");
     const AstNode* slice = node.child("slice");
-    if (base == nullptr) {
-        diagnostics.emplace_back(Severity::Error, Stage::Resolve, "malformed generic type expression", node.span());
-        return std::nullopt;
-    }
 
     std::string base_name;
     std::string base_module;  // non-empty when base is a dotted attribute referencing cython module
-    if (base->kind() == "Name") {
-        base_name = get_id(*base);
-    } else if (base->kind() == "Attribute") {
-        base_name = base->string_field("attr").value_or("?");
+    if (base.kind() == "Name") {
+        base_name = get_id(base);
+    } else if (base.kind() == "Attribute") {
+        base_name = base.string_field("attr").value_or("?");
         // Reconstruct the dotted prefix to detect cython.* subscripts
-        std::optional<std::pair<std::string, std::string>> prefix_leaf = dotted_prefix_and_leaf(*base);
+        std::optional<std::pair<std::string, std::string>> prefix_leaf = dotted_prefix_and_leaf(base);
         if (prefix_leaf.has_value()) {
             base_module = prefix_leaf->first;
         }
@@ -1270,7 +1264,7 @@ std::optional<ResolvedType> TypeResolver::resolve_subscript(const AstNode& node,
     // `mod.Box[int]`, `typing.Sequence[int]`: a module-qualified generic resolves like the same name
     // from-imported, chasing a re-export to its origin. The dotted key can never collide with a
     // real name in `from_import_aliases`.
-    if (base->kind() == "Attribute" && !base_module.empty() && !is_virtual_module_name(base_module)) {
+    if (base.kind() == "Attribute" && !base_module.empty() && !is_virtual_module_name(base_module)) {
         auto binding_it = ctx_.module_bindings.find(base_module);
         const std::string module = binding_it != ctx_.module_bindings.end() ? binding_it->second : base_module;
         if (auto view_it = ctx_.imported_modules.find(module); view_it != ctx_.imported_modules.end()) {
@@ -1431,10 +1425,9 @@ namespace {
 
 // Flattens an `A | B | ...` chain (parenthesized sub-unions included) into its arm expressions.
 void collect_union_arm_exprs(const AstNode& node, std::vector<const AstNode*>& out) {
-    const AstNode* op = node.kind() == "BinOp" ? node.child("op") : nullptr;
-    if (op != nullptr && op->kind() == "BitOr" && node.child("left") != nullptr && node.child("right") != nullptr) {
-        collect_union_arm_exprs(*node.child("left"), out);
-        collect_union_arm_exprs(*node.child("right"), out);
+    if (node.kind() == "BinOp" && node.node("op").kind() == "BitOr") {
+        collect_union_arm_exprs(node.node("left"), out);
+        collect_union_arm_exprs(node.node("right"), out);
         return;
     }
     out.push_back(&node);
@@ -1443,8 +1436,8 @@ void collect_union_arm_exprs(const AstNode& node, std::vector<const AstNode*>& o
 }  // namespace
 
 std::optional<ResolvedType> TypeResolver::resolve_binop_union(const AstNode& node, DiagnosticSink& diagnostics) {
-    const AstNode* op = node.child("op");
-    if (op == nullptr || op->kind() != "BitOr") {
+    const AstNode& op = node.node("op");
+    if (op.kind() != "BitOr") {
         diagnostics.emplace_back(Severity::Error, Stage::Resolve, "unsupported binary type expression", node.span());
         return std::nullopt;
     }

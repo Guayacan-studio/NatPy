@@ -241,8 +241,8 @@ bool is_self_final_field_target(const AstNode& target, const std::string& receiv
                                  const std::set<std::string>& final_fields, std::string& field_out) {
     if (receiver_name.empty()) return false;
     if (target.kind() != "Attribute") return false;
-    const AstNode* value = target.child("value");
-    if (value == nullptr || value->kind() != "Name" || value->string_field("id").value_or("") != receiver_name) {
+    const AstNode& value = target.node("value");
+    if (value.kind() != "Name" || value.string_field("id").value_or("") != receiver_name) {
         return false;
     }
     std::string attr = target.string_field("attr").value_or("");
@@ -273,11 +273,10 @@ void collect_self_final_field_writes(const AstNode& node, const std::string& rec
             }
         }
     } else if (k == "AugAssign") {
-        if (const AstNode* target = node.child("target")) {
-            std::string field_name;
-            if (is_self_final_field_target(*target, receiver_name, final_fields, field_name)) {
-                counts[field_name]++;
-            }
+        const AstNode& target = node.node("target");
+        std::string field_name;
+        if (is_self_final_field_target(target, receiver_name, final_fields, field_name)) {
+            counts[field_name]++;
         }
     }
     for_each_child(node, [&](const AstNode& c) { collect_self_final_field_writes(c, receiver_name, final_fields, counts); });
@@ -319,14 +318,13 @@ void check_final_fields_not_violated(const ModuleOutline& outline, DiagnosticSin
             }
             std::string receiver_name;
             if (!is_static) {
-                if (const AstNode* args_node = member.child("args")) {
-                    for (const char* field_name : {"posonlyargs", "args"}) {
-                        for (const AstNode& v : args_node->nodes(field_name)) {
-                            receiver_name = v.string_field("arg").value_or("");
-                            break;
-                        }
-                        if (!receiver_name.empty()) break;
+                const AstNode& args_node = member.node("args");
+                for (const char* field_name : {"posonlyargs", "args"}) {
+                    for (const AstNode& v : args_node.nodes(field_name)) {
+                        receiver_name = v.string_field("arg").value_or("");
+                        break;
                     }
+                    if (!receiver_name.empty()) break;
                 }
             }
 
@@ -357,16 +355,16 @@ void check_final_fields_not_violated(const ModuleOutline& outline, DiagnosticSin
 // header between the frontend, sema and codegen).
 bool is_super_init_stmt(const AstNode& stmt) {
     if (stmt.kind() != "Expr") return false;
-    const AstNode* call = stmt.child("value");
-    if (call == nullptr || call->kind() != "Call") return false;
-    const AstNode* func = call->child("func");
-    if (func == nullptr || func->kind() != "Attribute") return false;
-    if (func->string_field("attr").value_or("") != "__init__") return false;
-    const AstNode* base = func->child("value");
-    if (base == nullptr || base->kind() != "Call") return false;
-    const AstNode* base_func = base->child("func");
-    return base_func != nullptr && base_func->kind() == "Name" &&
-           base_func->string_field("id").value_or("") == "super";
+    const AstNode& call = stmt.node("value");
+    if (call.kind() != "Call") return false;
+    const AstNode& func = call.node("func");
+    if (func.kind() != "Attribute") return false;
+    if (func.string_field("attr").value_or("") != "__init__") return false;
+    const AstNode& base = func.node("value");
+    if (base.kind() != "Call") return false;
+    const AstNode& base_func = base.node("func");
+    return base_func.kind() == "Name" &&
+           base_func.string_field("id").value_or("") == "super";
 }
 
 // Rule: a root class's `super().__init__()` reaches `object.__init__`, which
@@ -388,9 +386,8 @@ void check_root_super_init_args(const ModuleOutline& outline, DiagnosticSink& di
             if (member.string_field("name").value_or("") != "__init__") continue;
             for (const AstNode& stmt : member.nodes("body")) {
                 if (!is_super_init_stmt(stmt)) continue;
-                const AstNode* call = stmt.child("value");
-                if (call == nullptr) continue;
-                if (call->list("args").empty() && call->list("keywords").empty()) continue;
+                const AstNode& call = stmt.node("value");
+                if (call.list("args").empty() && call.list("keywords").empty()) continue;
                 diagnostics.emplace_back(Severity::Error, Stage::Check,
                                           "'object.__init__()' takes no arguments -- class '" + cls.name +
                                               "' has no base class to forward them to",
@@ -545,10 +542,9 @@ std::optional<std::string> mutable_default_kind(const AstNode& value, const Reso
     if (kind == "Dict" || kind == "DictComp") return std::string("dict");
     if (kind == "Set" || kind == "SetComp") return std::string("set");
     if (kind != "Call") return std::nullopt;
-    const AstNode* func = value.child("func");
-    if (func != nullptr && func->kind() == "Subscript") func = func->child("value");
-    if (func == nullptr || func->kind() != "Name") return std::nullopt;
-    std::string name = func->string_field("id").value_or("");
+    const AstNode& func = natpy::frontend::callee_without_type_args(value);
+    if (func.kind() != "Name") return std::nullopt;
+    std::string name = func.string_field("id").value_or("");
     std::optional<SymbolEntry> sym = resolve_symbol(name, own);
     if (sym.has_value()) {
         if ((sym->module.empty() || sym->module == "builtins") && is_mutable_builtin_name(sym->name)) return sym->name;
@@ -592,7 +588,7 @@ void check_field_call(const ClassDecl& cls, const Field& field, DiagnosticSink& 
     if (field.default_factory == nullptr) return;
     const AstNode& factory = *field.default_factory;
     // A factory given by name arrives here as the lambda that calls it (canonical_markers.cpp).
-    const AstNode* args = factory.kind() == "Lambda" ? factory.child("args") : nullptr;
+    const AstNode* args = factory.kind() == "Lambda" ? &factory.node("args") : nullptr;
     const bool callable_shape = args != nullptr && args->list("args").empty() && args->list("posonlyargs").empty() &&
                                 args->list("kwonlyargs").empty() && args->child("vararg") == nullptr &&
                                 args->child("kwarg") == nullptr;
@@ -608,9 +604,9 @@ void check_field_call(const ClassDecl& cls, const Field& field, DiagnosticSink& 
 std::optional<std::vector<ResolvedParam>> default_call_params(const AstNode& func, const ResolvedInterface& own,
                                                               const std::map<std::string, ResolvedInterface>& imports) {
     auto lookup = [&](const TypeId& id) { return find_any_class(id, own, imports); };
-    const AstNode* name_node = func.kind() == "Attribute" ? func.child("value") : &func;
-    if (name_node == nullptr || name_node->kind() != "Name") return std::nullopt;
-    std::optional<SymbolEntry> sym = resolve_symbol(name_node->string_field("id").value_or(""), own);
+    const AstNode& name_node = func.kind() == "Attribute" ? func.node("value") : func;
+    if (name_node.kind() != "Name") return std::nullopt;
+    std::optional<SymbolEntry> sym = resolve_symbol(name_node.string_field("id").value_or(""), own);
     if (!sym.has_value()) return std::nullopt;
     const ClassInterface* cls = find_any_class(TypeId{sym->module, sym->name, {}}, own, imports);
     if (func.kind() == "Attribute") {
@@ -649,9 +645,7 @@ void check_default_expr(const AstNode& node, const std::string& owner, const nat
                                   span);
     };
     if (node.kind() == "Call" && !node.list("keywords").empty()) {
-        const AstNode* func = node.child("func");
-        std::optional<std::vector<ResolvedParam>> params =
-            func != nullptr ? default_call_params(*func, own, imports) : std::nullopt;
+        std::optional<std::vector<ResolvedParam>> params = default_call_params(node.node("func"), own, imports);
         if (!params.has_value()) {
             error("calls with keyword arguments something this compiler cannot bind them to; call a class, a "
                   "function or a static method of a non-generic class, or pass the arguments positionally");
@@ -692,10 +686,9 @@ void check_default_values(const ModuleOutline& outline, const ResolvedInterface&
                                    diagnostics);
             }
             if (f.default_factory != nullptr && f.default_factory->kind() == "Lambda") {
-                if (const AstNode* body = f.default_factory->child("body")) {
-                    check_default_expr(*body, "field '" + cls.name + "." + f.name + "'", f.span, own, imports,
-                                       diagnostics);
-                }
+                const AstNode& body = f.default_factory->node("body");
+                check_default_expr(body, "field '" + cls.name + "." + f.name + "'", f.span, own, imports,
+                                   diagnostics);
             }
         }
     }

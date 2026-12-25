@@ -109,8 +109,8 @@ bool rewrite(AstNode& node) {
 bool is_future_import_or_docstring(const AstNode& stmt, bool first) {
     if (stmt.kind() == "ImportFrom") return stmt.string_field("module").value_or("") == "__future__";
     if (first && stmt.kind() == "Expr") {
-        const AstNode* v = stmt.child("value");
-        const AstValue* c = v != nullptr && v->kind() == "Constant" ? v->get("value") : nullptr;
+        const AstNode& v = stmt.node("value");
+        const AstValue* c = v.kind() == "Constant" ? v.get("value") : nullptr;
         return c != nullptr && c->is_string();
     }
     return false;

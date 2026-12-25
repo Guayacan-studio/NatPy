@@ -77,8 +77,7 @@ private:
         const AstNode* cur = &node;
         while (cur->kind() == "Attribute") {
             names.push_back(cur->string_field("attr").value_or(""));
-            cur = cur->child("value");
-            if (cur == nullptr) return {};
+            cur = &cur->node("value");
         }
         if (cur->kind() != "Name") return {};
         names.push_back(cur->string_field("id").value_or(""));
@@ -129,12 +128,10 @@ private:
         }
         const SourceSpan span = target->span();
         add_import(module, local, span);
-        const AstNode* ctx = target->child("ctx");
+        const AstNode& ctx = target->node("ctx");
         AstNode name("Name", span);
         name.set_field("id", AstValue(local));
-        if (ctx != nullptr) {
-            name.set_field("ctx", AstValue(std::make_unique<AstNode>(ctx->kind(), ctx->span())));
-        }
+        name.set_field("ctx", AstValue(std::make_unique<AstNode>(ctx.kind(), ctx.span())));
         *target = std::move(name);
     }
 
@@ -220,21 +217,20 @@ private:
     static AstNode make_name(const std::string& id, const AstNode& like) {
         AstNode name("Name", like.span());
         name.set_field("id", AstValue(id));
-        if (const AstNode* ctx = like.child("ctx")) {
-            name.set_field("ctx", AstValue(std::make_unique<AstNode>(ctx->kind(), ctx->span())));
-        }
+        const AstNode& ctx = like.node("ctx");
+        name.set_field("ctx", AstValue(std::make_unique<AstNode>(ctx.kind(), ctx.span())));
         return name;
     }
 
     void rewrite(AstNode& attribute, const std::string& parent_kind, const std::string& field) {
-        const AstNode* base = attribute.child("value");
-        if (base == nullptr || base->kind() != "Name") return;
-        auto bound = bindings_.find(base->string_field("id").value_or(""));
+        const AstNode& base = attribute.node("value");
+        if (base.kind() != "Name") return;
+        auto bound = bindings_.find(base.string_field("id").value_or(""));
         if (bound == bindings_.end()) return;
         const std::string attr = attribute.string_field("attr").value_or("");
         std::optional<ModuleSymbolRef> ref = resolve_(bound->second, attr);
         if (!ref.has_value() || ref->module == outline_.dotted_name) return;
-        const bool is_store = attribute.child("ctx") != nullptr && attribute.child("ctx")->kind() != "Load";
+        const bool is_store = attribute.node("ctx").kind() != "Load";
         const bool call_callee = parent_kind == "Call" && field == "func";
         const bool wants_name =
             !is_store && (ref->kind == ModuleSymbolRef::Kind::Class ||
@@ -248,7 +244,7 @@ private:
         if (ref->module == bound->second && ref->name == attr) return;  // declared where it is named
         const std::string local = "@" + ref->module;
         add_module_import(ref->module, local, attribute.span());
-        *attribute.get_mutable("value") = AstValue(std::make_unique<AstNode>(make_name(local, *base)));
+        *attribute.get_mutable("value") = AstValue(std::make_unique<AstNode>(make_name(local, base)));
         *attribute.get_mutable("attr") = AstValue(ref->name);
     }
 

@@ -181,10 +181,10 @@ void walk_name_bindings(const AstNode& node, bool nested, bool comprehension_tar
                         const std::function<void(NameBinding, const std::string&)>& visit) {
     const std::string& k = node.kind();
     if (k == "Name") {
-        const AstNode* ctx = node.child("ctx");
-        if (ctx == nullptr || ctx->kind() == "Load") return;
+        const AstNode& ctx = node.node("ctx");
+        if (ctx.kind() == "Load") return;
         visit(comprehension_target   ? NameBinding::ComprehensionTarget
-              : ctx->kind() == "Del" ? NameBinding::Delete
+              : ctx.kind() == "Del" ? NameBinding::Delete
                                      : NameBinding::Store,
               node.string_field("id").value_or(""));
         return;

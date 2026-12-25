@@ -30,9 +30,9 @@ bool decorator_name_is(const AstNode& decorator, const std::string& name) {
         return get_id(decorator) == name;
     }
     if (decorator.kind() == "Call") {
-        const AstNode* func = decorator.child("func");
-        if (func != nullptr && func->kind() == "Name") {
-            return get_id(*func) == name;
+        const AstNode& func = decorator.node("func");
+        if (func.kind() == "Name") {
+            return get_id(func) == name;
         }
     }
     return false;
@@ -42,12 +42,8 @@ bool decorator_name_is(const AstNode& decorator, const std::string& name) {
 // `@module.name(...)` decorator. S4 uses the enclosing AST to resolve whether
 // an Attribute callee is actually an imported module binding.
 std::optional<std::string> decorator_callee_name(const AstNode& decorator) {
-    const AstNode* callee = &decorator;
-    if (decorator.kind() == "Call") callee = decorator.child("func");
-    if (callee == nullptr) return std::nullopt;
-    if (callee->kind() == "Name") return get_id(*callee);
-    if (callee->kind() == "Attribute") return callee->string_field("attr");
-    return std::nullopt;
+    const AstNode& callee = decorator_callee(decorator);
+    return callee.string_field(callee.kind() == "Name" ? "id" : "attr");
 }
 
 // The compiler-recognized decorator names that S2 folds into FunctionSig
@@ -75,15 +71,14 @@ std::optional<DecoratorApplication> extract_decorator_application(
     DecoratorApplication app;
     app.name = *callee;
     app.span = decorator.span();
-    const AstNode* callee_node = &decorator;
-    if (decorator.kind() == "Call") callee_node = decorator.child("func");
-    if (callee_node != nullptr && callee_node->kind() == "Attribute") {
-        const AstNode* base = callee_node->child("value");
-        if (base == nullptr || base->kind() != "Name") return std::nullopt;
-        auto module_it = module_bindings.find(get_id(*base));
+    const AstNode& callee_node = decorator_callee(decorator);
+    if (callee_node.kind() == "Attribute") {
+        const AstNode& base = callee_node.node("value");
+        if (base.kind() != "Name") return std::nullopt;
+        auto module_it = module_bindings.find(get_id(base));
         if (module_it == module_bindings.end()) return std::nullopt;
         app.module = module_it->second;
-        app.name = callee_node->string_field("attr").value_or("");
+        app.name = callee_node.string_field("attr").value_or("");
     } else if (module_fn_names.count(*callee) == 0) {
         return std::nullopt;
     }
@@ -97,7 +92,7 @@ std::optional<DecoratorApplication> extract_decorator_application(
         for (const AstNode& kw : decorator.nodes("keywords")) {
             DecoratorArg arg;
             arg.name = kw.string_field("arg");
-            arg.value = kw.child("value");
+            arg.value = &kw.node("value");
             arg.span = kw.span();
             app.args.push_back(std::move(arg));
         }
@@ -155,16 +150,15 @@ std::optional<CppIncludeSpec> interpret_cpp_include_decorator(const AstNode& dec
     for (const AstNode& kw : decorator.nodes("keywords")) {
         std::string kw_name = kw.string_field("arg").value_or("");
         if (kw_name == "cpp_only") {
-            const AstNode* value_node = kw.child("value");
-            std::optional<bool> b = value_node != nullptr ? constant_bool(*value_node) : std::nullopt;
+            std::optional<bool> b = constant_bool(kw.node("value"));
             if (b.has_value()) spec.cpp_only = *b;
             continue;
         }
         if (kw_name != "undef_capture") continue;
-        const AstNode* dict_node = kw.child("value");
-        if (dict_node == nullptr || dict_node->kind() != "Dict") continue;
-        const std::vector<AstValue>& keys = dict_node->list("keys");
-        const std::vector<AstValue>& values = dict_node->list("values");
+        const AstNode& dict_node = kw.node("value");
+        if (dict_node.kind() != "Dict") continue;
+        const std::vector<AstValue>& keys = dict_node.list("keys");
+        const std::vector<AstValue>& values = dict_node.list("values");
         for (size_t i = 0; i < keys.size() && i < values.size(); ++i) {
             if (!keys[i].is_node() || !values[i].is_node()) continue;
             std::optional<std::string> symbol = constant_string(keys[i].as_node());
@@ -204,8 +198,7 @@ DataclassInfo interpret_dataclass_decorator(const AstNode& decorator, Diagnostic
     if (!decorator.list("args").empty()) error("@dataclass takes keyword options only", decorator.span());
     for (const AstNode& kw : decorator.nodes("keywords")) {
         std::optional<std::string> arg_name = kw.string_field("arg");
-        const AstNode* value = kw.child("value");
-        std::optional<bool> b = value != nullptr ? constant_bool(*value) : std::nullopt;
+        std::optional<bool> b = constant_bool(kw.node("value"));
         if (!arg_name.has_value() || !b.has_value()) {
             error("@dataclass option '" + arg_name.value_or("**") + "' must be a literal True or False", kw.span());
             continue;
@@ -248,22 +241,21 @@ void interpret_dataclass_field_call(const AstNode& call, Field& field) {
     field.has_default = false;
     for (const AstNode& kw : call.nodes("keywords")) {
         std::string name = kw.string_field("arg").value_or("");
-        const AstNode* value = kw.child("value");
-        if (value == nullptr) continue;
+        const AstNode& value = kw.node("value");
         if (name == "default") {
-            field.default_expr = value;
+            field.default_expr = &value;
             field.has_default = true;
         } else if (name == "default_factory") {
-            field.default_factory = value;
+            field.default_factory = &value;
             field.has_default = true;
         } else if (name == "compare") {
-            if (std::optional<bool> b = constant_bool(*value)) field.compare = *b;
+            if (std::optional<bool> b = constant_bool(value)) field.compare = *b;
         } else if (name == "repr") {
-            if (std::optional<bool> b = constant_bool(*value)) field.repr = *b;
+            if (std::optional<bool> b = constant_bool(value)) field.repr = *b;
         } else if (name == "init") {
-            if (std::optional<bool> b = constant_bool(*value)) field.init = *b;
+            if (std::optional<bool> b = constant_bool(value)) field.init = *b;
         } else if (name == "hash") {
-            if (std::optional<bool> b = constant_bool(*value)) field.hash = *b;
+            if (std::optional<bool> b = constant_bool(value)) field.hash = *b;
         }
     }
 }
@@ -401,10 +393,10 @@ bool subtree_uses_cls_value(const AstNode& node, const std::string& cls, bool at
     const std::string& k = node.kind();
     if (k == "Name") return !attribute_base && node.string_field("id").value_or("") == cls;
     if (k == "Call") {
-        const AstNode* func = node.child("func");
-        if (func != nullptr && func->kind() == "Attribute") {
-            const AstNode* base = func->child("value");
-            if (base != nullptr && base->kind() == "Name" && base->string_field("id").value_or("") == cls) return true;
+        const AstNode& func = node.node("func");
+        if (func.kind() == "Attribute") {
+            const AstNode& base = func.node("value");
+            if (base.kind() == "Name" && base.string_field("id").value_or("") == cls) return true;
         }
     }
     for (const auto& [field_name, value] : node.fields()) {
@@ -425,10 +417,9 @@ void collect_super_calls(const AstNode& node, std::vector<std::string>& out) {
     const std::string& k = node.kind();
     if (k == "FunctionDef" || k == "AsyncFunctionDef" || k == "ClassDef") return;
     if (k == "Attribute") {
-        const AstNode* value = node.child("value");
-        const AstNode* func = value != nullptr && value->kind() == "Call" ? value->child("func") : nullptr;
-        if (func != nullptr && func->kind() == "Name" && func->string_field("id").value_or("") == "super" &&
-            value->list("args").empty()) {
+        const AstNode& value = node.node("value");
+        if (value.kind() == "Call" && value.node("func").string_field("id") == "super" &&
+            value.list("args").empty()) {
             std::string attr = node.string_field("attr").value_or("");
             if (std::find(out.begin(), out.end(), attr) == out.end()) out.push_back(attr);
         }
@@ -466,18 +457,18 @@ void collect_rebound_names(const AstNode& node, std::set<std::string>& out) {
             }
         }
     } else if (k == "AugAssign" || k == "AnnAssign") {
-        if (const AstNode* t = node.child("target"); t != nullptr && t->kind() == "Name") {
-            out.insert(t->string_field("id").value_or(""));
+        if (const AstNode& t = node.node("target"); t.kind() == "Name") {
+            out.insert(t.string_field("id").value_or(""));
         }
     } else if (k == "For") {
-        if (const AstNode* t = node.child("target"); t != nullptr && t->kind() == "Name") {
-            out.insert(t->string_field("id").value_or(""));
+        if (const AstNode& t = node.node("target"); t.kind() == "Name") {
+            out.insert(t.string_field("id").value_or(""));
         }
     } else if (k == "NamedExpr") {
         // `(name := value)` rebinds `name` in the enclosing function scope,
         // same as a plain Assign -- counts as a rebind for the same reason.
-        if (const AstNode* t = node.child("target"); t != nullptr && t->kind() == "Name") {
-            out.insert(t->string_field("id").value_or(""));
+        if (const AstNode& t = node.node("target"); t.kind() == "Name") {
+            out.insert(t.string_field("id").value_or(""));
         }
     }
     for_each_child(node, [&](const AstNode& c) { collect_rebound_names(c, out); });
@@ -498,15 +489,14 @@ void collect_written_target_roots(const AstNode& target, bool in_unpacking, std:
     if (k == "Name") {
         if (in_unpacking) out.insert(target.string_field("id").value_or(""));
     } else if (k == "Attribute" || k == "Subscript") {
-        const AstNode* cur = &target;
-        while (cur != nullptr && (cur->kind() == "Attribute" || cur->kind() == "Subscript")) cur = cur->child("value");
-        if (cur != nullptr && cur->kind() == "Name") out.insert(cur->string_field("id").value_or(""));
+        const AstNode& root = access_root(target);
+        if (root.kind() == "Name") out.insert(get_id(root));
     } else if (k == "Tuple" || k == "List") {
         for (const AstNode& e : target.nodes("elts")) {
             collect_written_target_roots(e, true, out);
         }
     } else if (k == "Starred") {
-        if (const AstNode* v = target.child("value")) collect_written_target_roots(*v, true, out);
+        collect_written_target_roots(target.node("value"), true, out);
     }
 }
 
@@ -520,7 +510,7 @@ void collect_mutated_names(const AstNode& node, std::set<std::string>& out) {
             collect_written_target_roots(tv, false, out);
         }
     } else if (k == "AugAssign" || k == "AnnAssign" || k == "For" || k == "AsyncFor") {
-        if (const AstNode* t = node.child("target")) collect_written_target_roots(*t, false, out);
+        collect_written_target_roots(node.node("target"), false, out);
     } else if (k == "withitem") {
         if (const AstNode* t = node.child("optional_vars")) collect_written_target_roots(*t, false, out);
     }
@@ -552,9 +542,7 @@ void fold_noexcept_decorator(const AstNode& deco, FunctionSig& sig) {
 // `@lru_cache`, `@lru_cache(...)`, `@cache`: folds the decorator into `sig`'s lru-cache fields. Returns false when
 // `deco` is not one of those.
 bool fold_lru_cache_decorator(const AstNode& deco, FunctionSig& sig) {
-    const AstNode* callee = deco.kind() == "Call" ? deco.child("func") : &deco;
-    if (callee == nullptr || callee->kind() != "Name") return false;
-    const std::string name = get_id(*callee);
+    const std::string name = decorator_callee(deco).string_field("id").value_or("");
     if (name != "lru_cache" && name != "cache") return false;
     sig.is_lru_cached = true;
     sig.lru_cache_maxsize = name == "cache" ? -1 : 128;
@@ -578,10 +566,10 @@ bool fold_lru_cache_decorator(const AstNode& deco, FunctionSig& sig) {
     if (!args.empty() && args[0].is_node()) set_maxsize(args[0].as_node());
     for (const AstNode& kw : deco.nodes("keywords")) {
         std::string arg = kw.string_field("arg").value_or("");
-        const AstNode* value = kw.child("value");
-        if (arg == "maxsize" && value != nullptr) {
-            set_maxsize(*value);
-        } else if (arg == "typed" && value != nullptr && constant_bool(*value) == std::optional<bool>(false)) {
+        const AstNode& value = kw.node("value");
+        if (arg == "maxsize") {
+            set_maxsize(value);
+        } else if (arg == "typed" && constant_bool(value) == std::optional<bool>(false)) {
             // the default; nothing to record
         } else {
             sig.lru_cache_malformed = true;
@@ -595,9 +583,8 @@ FunctionSig extract_function_sig(const AstNode& func_def, const std::set<std::st
     FunctionSig sig;
     sig.name = func_def.string_field("name").value_or("");
     sig.span = func_def.span();
-    if (const AstNode* args = func_def.child("args")) {
-        sig.params = extract_params(*args);
-    }
+    const AstNode& args = func_def.node("args");
+    sig.params = extract_params(args);
     {
         std::set<std::string> rebound = function_body_rebound_names(func_def);
         std::set<std::string> mutated = function_body_mutated_names(func_def);
@@ -627,9 +614,9 @@ FunctionSig extract_function_sig(const AstNode& func_def, const std::set<std::st
         if (decorator_name_is(deco, "property")) {
             sig.property_kind = PropertyKind::Getter;
         } else if (deco.kind() == "Attribute") {
-            const AstNode* base = deco.child("value");
+            const AstNode& base = deco.node("value");
             std::string attr = deco.string_field("attr").value_or("");
-            if (base != nullptr && base->kind() == "Name" && get_id(*base) == sig.name) {
+            if (base.kind() == "Name" && get_id(base) == sig.name) {
                 if (attr == "setter") {
                     sig.property_kind = PropertyKind::Setter;
                 } else if (attr == "deleter") {
@@ -765,13 +752,13 @@ ClassDecl extract_class(const AstNode& class_def, const std::set<std::string>& m
                 fold_overload_stub(extract_function_sig(item, module_fn_names, module_bindings), pending_overloads);
             if (sig.has_value()) decl.methods.push_back(std::move(*sig));
         } else if (item.kind() == "AnnAssign") {
-            const AstNode* target = item.child("target");
-            if (target == nullptr || target->kind() != "Name") {
+            const AstNode& target = item.node("target");
+            if (target.kind() != "Name") {
                 continue;  // an annotated shape S2 doesn't model (e.g. self.x: int)
             }
             Field field;
-            field.name = get_id(*target);
-            field.type = item.child("annotation");
+            field.name = get_id(target);
+            field.type = &item.node("annotation");
             field.is_final = final_annotation_kind(field.type) != FinalAnnotation::None;
             field.default_expr = item.child("value");
             field.has_default = field.default_expr != nullptr;
@@ -789,18 +776,17 @@ ClassDecl extract_class(const AstNode& class_def, const std::set<std::string>& m
             // as a generic statement list at S5. Exactly one string-literal
             // positional argument; anything else is silently not captured
             // (S2 stays best-effort/lax by design).
-            const AstNode* v = item.child("value");
-            if (v != nullptr && v->kind() == "Call" && v->child("func") != nullptr &&
-                v->child("func")->kind() == "Name" && get_id(*v->child("func")) == "__emit_cpp__") {
-                const std::vector<AstValue>& args = v->list("args");
+            const AstNode& v = item.node("value");
+            if (v.kind() == "Call" && v.node("func").string_field("id") == "__emit_cpp__") {
+                const std::vector<AstValue>& args = v.list("args");
                 if (args.size() == 1 && args[0].is_node() && args[0].as_node().kind() == "Constant") {
                     std::optional<std::string> text = args[0].as_node().string_field("value");
                     if (text.has_value()) decl.emit_cpp.push_back(*text);
                 }
-                if (!v->list("keywords").empty()) {
+                if (!v.list("keywords").empty()) {
                     diagnostics.emplace_back(diagnostics::Severity::Error, diagnostics::Stage::Outline,
                                              "__emit_cpp__() in a class body declares C++ members: it takes the text alone",
-                                             v->span());
+                                             v.span());
                 }
             }
         } else if (item.kind() == "Assign") {
@@ -815,7 +801,7 @@ ClassDecl extract_class(const AstNode& class_def, const std::set<std::string>& m
             if (targets.size() == 1 && targets[0].is_node() && targets[0].as_node().kind() == "Name") {
                 ClassDecl::EnumMember member;
                 member.name = get_id(targets[0].as_node());
-                member.value = item.child("value");
+                member.value = &item.node("value");
                 member.span = item.span();
                 decl.enum_members.push_back(std::move(member));
             }
@@ -1025,10 +1011,10 @@ void extract_import_from(const AstNode& import_from_node, ModuleOutline& outline
 
 void extract_type_alias(const AstNode& stmt, std::vector<TypeAliasInfo>& out) {
     TypeAliasInfo info;
-    const AstNode* name_node = stmt.child("name");
-    if (name_node == nullptr || name_node->kind() != "Name") return;
-    info.name = get_id(*name_node);
-    info.value = stmt.child("value");
+    const AstNode& name_node = stmt.node("name");
+    if (name_node.kind() != "Name") return;
+    info.name = get_id(name_node);
+    info.value = &stmt.node("value");
     info.span = stmt.span();
     info.type_params = extract_type_params(stmt);
     out.push_back(std::move(info));
@@ -1044,13 +1030,13 @@ std::optional<LiteralConst> int_or_bool_literal(const AstNode* node) {
         return std::nullopt;
     }
     if (node->kind() == "UnaryOp") {
-        const AstNode* op = node->child("op");
-        const AstNode* operand = node->child("operand");
-        if (op == nullptr || op->kind() != "USub" || operand == nullptr || operand->kind() != "Constant") {
+        const AstNode& op = node->node("op");
+        const AstNode& operand = node->node("operand");
+        if (op.kind() != "USub" || operand.kind() != "Constant") {
             return std::nullopt;
         }
-        if (operand->bool_field("value").has_value()) return std::nullopt;
-        if (std::optional<int64_t> i = operand->int_field("value")) return LiteralConst{-*i, false};
+        if (operand.bool_field("value").has_value()) return std::nullopt;
+        if (std::optional<int64_t> i = operand.int_field("value")) return LiteralConst{-*i, false};
     }
     return std::nullopt;
 }
@@ -1062,8 +1048,8 @@ std::optional<LiteralConst> literal_final_value(TypeExpr annotation, const AstNo
     if (kind == FinalAnnotation::None) return std::nullopt;
     std::optional<LiteralConst> lit = int_or_bool_literal(value);
     if (!lit.has_value() || kind == FinalAnnotation::Bare) return lit;
-    const AstNode* slice = annotation->child("slice");
-    std::string inner = slice != nullptr && slice->kind() == "Name" ? get_id(*slice) : "";
+    const AstNode& slice = annotation->node("slice");
+    std::string inner = slice.kind() == "Name" ? get_id(slice) : "";
     if (inner == "int") return lit;
     if (inner == "bool" && lit->is_bool) return lit;
     return std::nullopt;
@@ -1071,11 +1057,11 @@ std::optional<LiteralConst> literal_final_value(TypeExpr annotation, const AstNo
 
 void maybe_extract_module_var(const AstNode& stmt, std::vector<ModuleVar>& out) {
     if (stmt.kind() != "AnnAssign") return;
-    const AstNode* target = stmt.child("target");
-    if (target == nullptr || target->kind() != "Name") return;
+    const AstNode& target = stmt.node("target");
+    if (target.kind() != "Name") return;
     ModuleVar var;
-    var.name = get_id(*target);
-    var.type = stmt.child("annotation");
+    var.name = get_id(target);
+    var.type = &stmt.node("annotation");
     var.value = stmt.child("value");
     var.literal_final_value = literal_final_value(var.type, var.value);
     var.span = stmt.span();
@@ -1091,19 +1077,19 @@ void validate_import_condition(const AstNode& node, DiagnosticSink& diagnostics)
     if (kind == "Constant" || kind == "UnaryOp") {
         ok = int_or_bool_literal(&node).has_value();
         if (!ok && kind == "UnaryOp") {
-            const AstNode* op = node.child("op");
-            const AstNode* operand = node.child("operand");
-            if (op != nullptr && op->kind() == "Not" && operand != nullptr) {
-                validate_import_condition(*operand, diagnostics);
+            const AstNode& op = node.node("op");
+            const AstNode& operand = node.node("operand");
+            if (op.kind() == "Not") {
+                validate_import_condition(operand, diagnostics);
                 return;
             }
         }
     } else if (kind == "Name") {
         ok = true;
     } else if (kind == "Attribute") {
-        const AstNode* base = node.child("value");
-        while (base != nullptr && base->kind() == "Attribute") base = base->child("value");
-        ok = base != nullptr && base->kind() == "Name";
+        const AstNode* base = &node.node("value");
+        while (base->kind() == "Attribute") base = &base->node("value");
+        ok = base->kind() == "Name";
     } else if (kind == "BoolOp") {
         for (const AstNode& v : node.nodes("values")) {
             validate_import_condition(v, diagnostics);
@@ -1119,7 +1105,7 @@ void validate_import_condition(const AstNode& node, DiagnosticSink& diagnostics)
             }
         }
         if (ok) {
-            if (const AstNode* left = node.child("left")) validate_import_condition(*left, diagnostics);
+            validate_import_condition(node.node("left"), diagnostics);
             for (const AstNode& v : node.nodes("comparators")) {
                 validate_import_condition(v, diagnostics);
             }
@@ -1138,7 +1124,7 @@ void validate_import_condition(const AstNode& node, DiagnosticSink& diagnostics)
 // A module-level `if` is a conditional-import block (modules.md §9): every arm holds only
 // imports or nested conditional-import blocks. S2.6 later splices the selected arm into the body.
 void validate_conditional_import_block(const AstNode& if_node, DiagnosticSink& diagnostics) {
-    if (const AstNode* test = if_node.child("test")) validate_import_condition(*test, diagnostics);
+    validate_import_condition(if_node.node("test"), diagnostics);
     for (const char* field : {"body", "orelse"}) {
         for (const AstNode& stmt : if_node.nodes(field)) {
             if (stmt.kind() == "If") {
@@ -1187,9 +1173,8 @@ void scan_conditional_arms(const AstNode& if_node, ConditionalArms& arms) {
 
 // A module-level `if` that selects no import is a program's code, not a conditional import: `if __name__ == ...:`.
 void report_module_level_if(const AstNode& if_node, DiagnosticSink& diagnostics) {
-    const AstNode* test = if_node.child("test");
-    const AstNode* left = test != nullptr && test->kind() == "Compare" ? test->child("left") : nullptr;
-    const bool main_guard = left != nullptr && left->kind() == "Name" && get_id(*left) == "__name__";
+    const AstNode& test = if_node.node("test");
+    const bool main_guard = test.kind() == "Compare" && test.node("left").string_field("id") == "__name__";
     diagnostics.emplace_back(
         Severity::Error, Stage::Outline,
         main_guard ? "'if __name__ == ...' is not allowed at module top level, which only declares: the program starts "
@@ -1228,8 +1213,8 @@ void walk_module_body(const AstNode& module_node, ModuleOutline& outline, Diagno
         seen_first_stmt = true;
 
         if (is_first && kind == "Expr") {
-            const AstNode* value = stmt.child("value");
-            if (value != nullptr && constant_string(*value).has_value()) {
+            const AstNode& value = stmt.node("value");
+            if (constant_string(value).has_value()) {
                 continue;
             }
         }
@@ -1269,7 +1254,7 @@ void walk_module_body(const AstNode& module_node, ModuleOutline& outline, Diagno
             continue;
         }
         if (kind == "Expr" && is_module_cpp_include_stmt(stmt)) {
-            const AstNode& call = *stmt.child("value");
+            const AstNode& call = stmt.node("value");
             std::optional<CppIncludeSpec> spec = interpret_cpp_include_decorator(call);
             if (!spec.has_value() || call.list("args").size() != 1) {
                 diagnostics.emplace_back(Severity::Error, Stage::Outline,
@@ -1383,8 +1368,8 @@ bool overload_stub_has_own_body(const AstNode& func_def) {
     for (const AstNode& stmt : func_def.nodes("body")) {
         if (stmt.kind() == "Pass") continue;
         if (stmt.kind() == "Expr") {
-            const AstNode* value = stmt.child("value");
-            const AstValue* c = value != nullptr && value->kind() == "Constant" ? value->get("value") : nullptr;
+            const AstNode& value = stmt.node("value");
+            const AstValue* c = value.kind() == "Constant" ? value.get("value") : nullptr;
             if (c != nullptr && c->is_string()) continue;
         }
         return true;
@@ -1394,10 +1379,10 @@ bool overload_stub_has_own_body(const AstNode& func_def) {
 
 bool is_module_cpp_include_stmt(const AstNode& stmt) {
     if (stmt.kind() != "Expr") return false;
-    const AstNode* value = stmt.child("value");
-    if (value == nullptr || value->kind() != "Call") return false;
-    const AstNode* func = value->child("func");
-    return func != nullptr && func->kind() == "Name" && get_id(*func) == "__cpp_include__";
+    const AstNode& value = stmt.node("value");
+    if (value.kind() != "Call") return false;
+    const AstNode& func = value.node("func");
+    return func.kind() == "Name" && get_id(func) == "__cpp_include__";
 }
 
 namespace {

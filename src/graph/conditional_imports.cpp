@@ -93,9 +93,8 @@ private:
     // Evaluates `if_node`'s condition and moves the selected arm's statements
     // (nested blocks flattened the same way) into `out`.
     void take_arm(AstNode& if_node, Bindings& bindings, std::vector<AstValue>& out) {
-        const AstNode* test = if_node.child("test");
-        if (test == nullptr) return;
-        std::optional<LiteralConst> cond = eval(*test, bindings);
+        const AstNode& test = if_node.node("test");
+        std::optional<LiteralConst> cond = eval(test, bindings);
         if (!cond.has_value()) return;
         AstValue* arm = if_node.get_mutable(truthy(*cond) ? "body" : "orelse");
         if (arm == nullptr || !arm->is_list()) return;
@@ -119,17 +118,16 @@ private:
             return std::nullopt;
         }
         if (kind == "UnaryOp") {
-            const AstNode* op = node.child("op");
-            const AstNode* operand = node.child("operand");
-            if (op == nullptr || operand == nullptr) return std::nullopt;
-            std::optional<LiteralConst> v = eval(*operand, bindings);
+            const AstNode& op = node.node("op");
+            const AstNode& operand = node.node("operand");
+            std::optional<LiteralConst> v = eval(operand, bindings);
             if (!v.has_value()) return std::nullopt;
-            if (op->kind() == "Not") return make_bool(!truthy(*v));
-            if (op->kind() == "USub") return LiteralConst{-v->value, false};
+            if (op.kind() == "Not") return make_bool(!truthy(*v));
+            if (op.kind() == "USub") return LiteralConst{-v->value, false};
             return std::nullopt;
         }
         if (kind == "BoolOp") {
-            bool is_and = node.child("op") != nullptr && node.child("op")->kind() == "And";
+            bool is_and = node.node("op").kind() == "And";
             std::optional<LiteralConst> last;
             for (const AstNode& v : node.nodes("values")) {
                 last = eval(v, bindings);
@@ -139,9 +137,8 @@ private:
             return last;
         }
         if (kind == "Compare") {
-            const AstNode* left_node = node.child("left");
-            if (left_node == nullptr) return std::nullopt;
-            std::optional<LiteralConst> left = eval(*left_node, bindings);
+            const AstNode& left_node = node.node("left");
+            std::optional<LiteralConst> left = eval(left_node, bindings);
             if (!left.has_value()) return std::nullopt;
             const std::vector<AstValue>& ops = node.list("ops");
             const std::vector<AstValue>& rhs = node.list("comparators");
@@ -172,7 +169,7 @@ private:
         if (kind == "Attribute") {
             std::string attr = node.string_field("attr").value_or("");
             std::string dotted;
-            for (const AstNode* base = node.child("value"); base != nullptr; base = base->child("value")) {
+            for (const AstNode* base = node.child("value"); base != nullptr; base = &base->node("value")) {
                 if (base->kind() == "Name") {
                     dotted = base->string_field("id").value_or("") + (dotted.empty() ? "" : "." + dotted);
                     break;

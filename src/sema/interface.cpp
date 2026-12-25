@@ -160,11 +160,10 @@ TypeId dict_class_type_id(TypeResolver& resolver, const std::vector<TypeId>& arg
 std::optional<ResolvedType> resolve_generator_element_type(natpy::frontend::TypeExpr return_type,
                                                             TypeResolver& resolver) {
     if (return_type == nullptr || return_type->kind() != "Subscript") return std::nullopt;
-    const AstNode* slice = return_type->child("slice");
-    if (slice == nullptr) return std::nullopt;
-    const AstNode* elem_expr = slice;
-    if (slice->kind() == "Tuple") {
-        const std::vector<AstValue>& elts = slice->list("elts");
+    const AstNode& slice = return_type->node("slice");
+    const AstNode* elem_expr = &slice;
+    if (slice.kind() == "Tuple") {
+        const std::vector<AstValue>& elts = slice.list("elts");
         if (elts.empty() || !elts[0].is_node()) return std::nullopt;
         elem_expr = &elts[0].as_node();
     }
@@ -1649,9 +1648,8 @@ size_t default_arm_index(const ResolvedParam& p) {
     if (d == nullptr) return 0;
     // A negative number literal is a unary minus over the constant.
     if (d->kind() == "UnaryOp") {
-        const AstNode* operand = d->child("operand");
-        if (operand == nullptr) return 0;
-        d = operand;
+        const AstNode& operand = d->node("operand");
+        d = &operand;
     }
     if (d->kind() != "Constant") return 0;
     const AstValue* v = d->get("value");
@@ -1859,17 +1857,16 @@ bool class_constant_initializer_is_pure(const AstNode& expr, TypeResolver& resol
         return v->is_bool() || v->is_int() || v->is_double();
     }
     if (expr.kind() == "UnaryOp") {
-        const AstNode* op = expr.child("op");
-        const AstNode* operand = expr.child("operand");
-        if (op == nullptr || operand == nullptr) return false;
-        if (op->kind() != "USub" && op->kind() != "UAdd") return false;
-        return class_constant_initializer_is_pure(*operand, resolver);
+        const AstNode& op = expr.node("op");
+        const AstNode& operand = expr.node("operand");
+        if (op.kind() != "USub" && op.kind() != "UAdd") return false;
+        return class_constant_initializer_is_pure(operand, resolver);
     }
     if (expr.kind() == "Call") {
-        const AstNode* func = expr.child("func");
+        const AstNode& func = expr.node("func");
         // A function runs when the class body does, once: its result is no constant.
-        if (func == nullptr || func->kind() != "Name" ||
-            !resolver.classify_class_by_name(func->string_field("id").value_or("")).has_value()) {
+        if (func.kind() != "Name" ||
+            !resolver.classify_class_by_name(func.string_field("id").value_or("")).has_value()) {
             return false;
         }
         if (!expr.list("keywords").empty()) return false;
@@ -1895,17 +1892,17 @@ std::optional<const AstNode*> classvar_inner_impl(const AstNode* ann) {
     auto names_classvar = [](const AstNode& n) {
         if (n.kind() == "Name") return n.string_field("id").value_or("") == "ClassVar";
         if (n.kind() == "Attribute") {
-            const AstNode* base = n.child("value");
-            return n.string_field("attr").value_or("") == "ClassVar" && base != nullptr && base->kind() == "Name" &&
-                   (base->string_field("id").value_or("") == "typing" ||
-                    base->string_field("id").value_or("") == "typing_extensions");
+            const AstNode& base = n.node("value");
+            return n.string_field("attr").value_or("") == "ClassVar" && base.kind() == "Name" &&
+                   (base.string_field("id").value_or("") == "typing" ||
+                    base.string_field("id").value_or("") == "typing_extensions");
         }
         return false;
     };
     if (names_classvar(*ann)) return static_cast<const AstNode*>(nullptr);
     if (ann->kind() == "Subscript") {
-        const AstNode* value = ann->child("value");
-        if (value != nullptr && names_classvar(*value)) return ann->child("slice");
+        const AstNode& value = ann->node("value");
+        if (names_classvar(value)) return &ann->node("slice");
     }
     return std::nullopt;
 }
@@ -1945,25 +1942,23 @@ std::optional<int64_t> eval_enum_int_expr(const AstNode& e, const std::vector<Re
         return std::nullopt;
     }
     if (k == "UnaryOp") {
-        const AstNode* op = e.child("op");
-        const AstNode* operand = e.child("operand");
-        if (op == nullptr || operand == nullptr) return std::nullopt;
-        std::optional<int64_t> v = eval_enum_int_expr(*operand, earlier);
+        const AstNode& op = e.node("op");
+        const AstNode& operand = e.node("operand");
+        std::optional<int64_t> v = eval_enum_int_expr(operand, earlier);
         if (!v.has_value()) return std::nullopt;
-        if (op->kind() == "USub") return *v == INT64_MIN ? std::nullopt : std::optional<int64_t>(-*v);
-        if (op->kind() == "UAdd") return v;
-        if (op->kind() == "Invert") return ~*v;
+        if (op.kind() == "USub") return *v == INT64_MIN ? std::nullopt : std::optional<int64_t>(-*v);
+        if (op.kind() == "UAdd") return v;
+        if (op.kind() == "Invert") return ~*v;
         return std::nullopt;
     }
     if (k == "BinOp") {
-        const AstNode* op = e.child("op");
-        const AstNode* left = e.child("left");
-        const AstNode* right = e.child("right");
-        if (op == nullptr || left == nullptr || right == nullptr) return std::nullopt;
-        std::optional<int64_t> a = eval_enum_int_expr(*left, earlier);
-        std::optional<int64_t> b = eval_enum_int_expr(*right, earlier);
+        const AstNode& op = e.node("op");
+        const AstNode& left = e.node("left");
+        const AstNode& right = e.node("right");
+        std::optional<int64_t> a = eval_enum_int_expr(left, earlier);
+        std::optional<int64_t> b = eval_enum_int_expr(right, earlier);
         if (!a.has_value() || !b.has_value()) return std::nullopt;
-        const std::string& o = op->kind();
+        const std::string& o = op.kind();
         if (o == "BitOr") return *a | *b;
         if (o == "BitAnd") return *a & *b;
         if (o == "BitXor") return *a ^ *b;
@@ -2055,8 +2050,8 @@ ClassInterface resolve_class(const ClassDecl& cls, const std::string& own_module
             rem.name = em.name;
             rem.span = em.span;
             bool is_auto_call = em.value != nullptr && em.value->kind() == "Call" &&
-                                 em.value->child("func") != nullptr && em.value->child("func")->kind() == "Name" &&
-                                 em.value->child("func")->string_field("id").value_or("") == "auto" &&
+                                 em.value->node("func").kind() == "Name" &&
+                                 em.value->node("func").string_field("id").value_or("") == "auto" &&
                                  em.value->list("args").empty();
             if (is_auto_call && ci.enum_kind == EnumKind::StrEnum) {
                 rem.value_type.id = TypeId{"builtins", "str", {}};
@@ -2083,12 +2078,12 @@ ClassInterface resolve_class(const ClassDecl& cls, const std::string& own_module
             const AstNode* value_ast = em.value;
             bool negated = false;
             if (value_ast != nullptr && value_ast->kind() == "UnaryOp") {
-                const AstNode* op = value_ast->child("op");
-                const AstNode* operand = value_ast->child("operand");
-                if (op != nullptr && operand != nullptr && operand->kind() == "Constant" &&
-                    (op->kind() == "USub" || op->kind() == "UAdd")) {
-                    negated = op->kind() == "USub";
-                    value_ast = operand;
+                const AstNode& op = value_ast->node("op");
+                const AstNode& operand = value_ast->node("operand");
+                if (operand.kind() == "Constant" &&
+                    (op.kind() == "USub" || op.kind() == "UAdd")) {
+                    negated = op.kind() == "USub";
+                    value_ast = &operand;
                 }
             }
             const AstValue* value = value_ast != nullptr ? value_ast->get("value") : nullptr;
@@ -2413,9 +2408,9 @@ std::string join_type_params(const std::vector<ResolvedTypeParam>& type_params) 
 std::string canonical_decorator_default(const AstNode* node) {
     if (node == nullptr) return "-";
     if (node->kind() == "UnaryOp") {
-        const AstNode* operand = node->child("operand");
-        const AstNode* op = node->child("op");
-        if (op != nullptr && op->kind() == "USub") return "neg(" + canonical_decorator_default(operand) + ")";
+        const AstNode& operand = node->node("operand");
+        const AstNode& op = node->node("op");
+        if (op.kind() == "USub") return "neg(" + canonical_decorator_default(&operand) + ")";
     }
     if (node->kind() != "Constant") return "?" + node->kind();
     const AstValue* value = node->get("value");
@@ -3013,16 +3008,15 @@ void reject_unknown_decorators(const std::vector<AstValue>& decorator_list, cons
         if (!dv.is_node()) continue;
         const AstNode& deco = dv.as_node();
         std::string callee;
-        const AstNode* callee_node = &deco;
-        if (deco.kind() == "Call") callee_node = deco.child("func");
-        if (callee_node != nullptr && callee_node->kind() == "Name") {
-            callee = callee_node->string_field("id").value_or("");
-        } else if (callee_node != nullptr && callee_node->kind() == "Attribute") {
-            const AstNode* base = callee_node->child("value");
-            std::string attr = callee_node->string_field("attr").value_or("");
+        const AstNode& callee_node = natpy::frontend::decorator_callee(deco);
+        if (callee_node.kind() == "Name") {
+            callee = callee_node.string_field("id").value_or("");
+        } else if (callee_node.kind() == "Attribute") {
+            const AstNode& base = callee_node.node("value");
+            std::string attr = callee_node.string_field("attr").value_or("");
             if (attr == "setter" || attr == "deleter") continue;
-            if (base == nullptr || base->kind() != "Name" ||
-                imported_module_bindings.count(base->string_field("id").value_or("")) == 0) continue;
+            if (base.kind() != "Name" ||
+                imported_module_bindings.count(base.string_field("id").value_or("")) == 0) continue;
             continue;
         } else {
             continue;
@@ -3120,9 +3114,9 @@ bool default_is_evaluated_once(const AstNode& d, const ResolvedInterface& own,
         return var == origin->variables.end() || !var->second.is_final;
     }
     if (k == "Attribute") {
-        const AstNode* base = d.child("value");
-        if (base == nullptr || base->kind() != "Name") return true;
-        std::string base_name = base->string_field("id").value_or("");
+        const AstNode& base = d.node("value");
+        if (base.kind() != "Name") return true;
+        std::string base_name = base.string_field("id").value_or("");
         const ResolvedInterface* origin = resolve_origin(base_name);
         return origin == nullptr || origin->classes.count(base_name) == 0;
     }
@@ -3140,9 +3134,9 @@ bool default_is_spelled_inline(const AstNode& d, const ResolvedType& slot, const
     if (default_is_evaluated_once(d, own, imports)) return false;
     if (k == "Constant" || k == "Tuple") return true;
     if (k == "UnaryOp") {
-        const AstNode* op = d.child("op");
-        const AstNode* operand = d.child("operand");
-        return op != nullptr && op->kind() == "USub" && operand != nullptr && operand->kind() == "Constant";
+        const AstNode& op = d.node("op");
+        const AstNode& operand = d.node("operand");
+        return op.kind() == "USub" && operand.kind() == "Constant";
     }
     auto declares = [&](std::string name, auto&& has) {
         const ResolvedInterface* origin = &own;
@@ -3160,8 +3154,8 @@ bool default_is_spelled_inline(const AstNode& d, const ResolvedType& slot, const
         });
     }
     if (k != "Attribute") return false;
-    const AstNode* base = d.child("value");
-    return declares(base->string_field("id").value_or(""), [&](const ResolvedInterface& origin, const std::string& name) {
+    const AstNode& base = d.node("value");
+    return declares(base.string_field("id").value_or(""), [&](const ResolvedInterface& origin, const std::string& name) {
         auto cls = origin.classes.find(name);
         return cls != origin.classes.end() && cls->second.enum_kind != EnumKind::None &&
                slot.id.module == origin.dotted_name && slot.id.name == name;

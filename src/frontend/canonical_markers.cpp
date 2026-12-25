@@ -46,16 +46,13 @@ constexpr Marker kMarkers[] = {
 
 std::string id_of(const AstNode& name) { return name.string_field("id").value_or(""); }
 
-const AstNode* callee_of(const AstNode& deco) { return deco.kind() == "Call" ? deco.child("func") : &deco; }
-
 // `a.b.c` as written, or nullopt for any other expression.
-std::optional<std::string> dotted_text(const AstNode* node) {
-    if (node == nullptr) return std::nullopt;
-    if (node->kind() == "Name") return id_of(*node);
-    if (node->kind() != "Attribute") return std::nullopt;
-    std::optional<std::string> base = dotted_text(node->child("value"));
+std::optional<std::string> dotted_text(const AstNode& node) {
+    if (node.kind() == "Name") return id_of(node);
+    if (node.kind() != "Attribute") return std::nullopt;
+    std::optional<std::string> base = dotted_text(node.node("value"));
     if (!base.has_value()) return std::nullopt;
-    return *base + "." + node->string_field("attr").value_or("");
+    return *base + "." + node.string_field("attr").value_or("");
 }
 
 class Canonicalizer {
@@ -133,8 +130,8 @@ private:
             } else if (is_def(stmt) || kind == "ClassDef") {
                 symbols_[stmt.string_field("name").value_or("")] = dotted_name_ + "." + stmt.string_field("name").value_or("");
             } else if (kind == "AnnAssign") {
-                const AstNode* target = stmt.child("target");
-                if (target != nullptr && target->kind() == "Name") symbols_[id_of(*target)] = dotted_name_ + "." + id_of(*target);
+                const AstNode& target = stmt.node("target");
+                if (target.kind() == "Name") symbols_[id_of(target)] = dotted_name_ + "." + id_of(target);
             } else if (kind == "Import" || kind == "ImportFrom") {
                 collect_import(stmt);
             }
@@ -160,7 +157,7 @@ private:
 
     // The `module.name` a decorator callee or `field` refers to: nullopt when it is not a dotted name or when nothing
     // in the module binds its first component.
-    std::optional<std::string> qualified_name(const AstNode* callee) const {
+    std::optional<std::string> qualified_name(const AstNode& callee) const {
         std::optional<std::string> text = dotted_text(callee);
         if (!text.has_value()) return std::nullopt;
         const size_t dot = text->find('.');
@@ -202,7 +199,7 @@ private:
 
     static void set_callee(AstValue& expr, const std::string& id) {
         AstNode& node = expr.as_node_mutable();
-        const SourceSpan span = callee_of(node)->span();
+        const SourceSpan span = decorator_callee(node).span();
         if (node.kind() == "Call") {
             *node.get_mutable("func") = name_node(id, span);
         } else {
@@ -239,16 +236,15 @@ private:
 
     // The marker `deco` means, its callee rewritten to the canonical spelling; nullptr when it is none.
     const Marker* canonicalize(AstValue& deco) {
-        const AstNode* callee = callee_of(deco.as_node());
-        if (callee == nullptr) return nullptr;
+        const AstNode& callee = decorator_callee(deco.as_node());
         const std::optional<std::string> qualified = qualified_name(callee);
         const Marker* marker = qualified.has_value()        ? find_marker(*qualified)
-                               : callee->kind() == "Name" ? find_unbound_marker(id_of(*callee))
+                               : callee.kind() == "Name" ? find_unbound_marker(id_of(callee))
                                                           : nullptr;
         if (marker != nullptr && !qualified.has_value() && std::string(marker->name).rfind("__", 0) == 0) {
             error(deco.as_node().span(), missing_natpy_import_message(marker->name));
         }
-        if (marker != nullptr && !(callee->kind() == "Name" && id_of(*callee) == marker->name)) {
+        if (marker != nullptr && !(callee.kind() == "Name" && id_of(callee) == marker->name)) {
             set_callee(deco, marker->name);
         }
         return marker;
@@ -256,7 +252,7 @@ private:
 
     // A decorator whose name one arm of a conditional import binds to a marker and the other to something else.
     bool reject_ambiguous(const AstNode& deco) {
-        const std::optional<std::string> text = dotted_text(callee_of(deco));
+        const std::optional<std::string> text = dotted_text(decorator_callee(deco));
         if (!text.has_value()) return false;
         auto other = ambiguous_.find(*text);
         if (other == ambiguous_.end()) return false;
@@ -270,12 +266,12 @@ private:
     // A bare name that spells a marker but is bound to something else: later stages match the spelling, so it cannot
     // be left in place.
     bool reject_impostor(const AstNode& deco) {
-        const AstNode* callee = callee_of(deco);
-        if (callee == nullptr || callee->kind() != "Name") return false;
-        const Marker* spelled = find_marker_spelled(id_of(*callee));
+        const AstNode& callee = decorator_callee(deco);
+        if (callee.kind() != "Name") return false;
+        const Marker* spelled = find_marker_spelled(id_of(callee));
         const std::optional<std::string> qualified = qualified_name(callee);
         if (spelled == nullptr || !qualified.has_value()) return false;
-        error(deco.span(), "decorator '@" + id_of(*callee) + "' refers to '" + *qualified + "' here, not to '" +
+        error(deco.span(), "decorator '@" + id_of(callee) + "' refers to '" + *qualified + "' here, not to '" +
                                spelled->module + "." + spelled->name +
                                "', whose name NatPy reserves for decorators -- import '" + spelled->name + "' from '" +
                                spelled->module + "', or give your own decorator another name");
@@ -299,7 +295,7 @@ private:
             } else if (item.kind() == "AnnAssign") {
                 AstValue* value = item.get_mutable("value");
                 if (value == nullptr || !value->is_node() || value->as_node().kind() != "Call") continue;
-                if (qualified_name(callee_of(value->as_node())) == std::optional<std::string>(kDataclassFieldMarker)) {
+                if (qualified_name(decorator_callee(value->as_node())) == std::optional<std::string>(kDataclassFieldMarker)) {
                     set_callee(*value, kDataclassFieldMarker);
                     call_named_factory(value->as_node_mutable());
                 }
@@ -313,8 +309,8 @@ private:
         if (marker != nullptr && marker->on_class) return;
         const AstNode& node = deco.as_node();
         if (marker == nullptr && reject_impostor(node)) return;
-        const std::optional<std::string> text = dotted_text(callee_of(node));
-        const std::optional<std::string> qualified = qualified_name(callee_of(node));
+        const std::optional<std::string> text = dotted_text(decorator_callee(node));
+        const std::optional<std::string> qualified = qualified_name(decorator_callee(node));
         if (qualified.has_value() && qualified->rfind("enum.", 0) == 0) {
             error(node.span(), "class '" + cls_name + "' uses unsupported enum decorator '@" + *text +
                                    "' (value-vs-reference.md §7 -- not implemented)");
@@ -337,17 +333,16 @@ private:
     }
 
     void visit_def_decorator(AstValue& deco, const std::string& def_name) {
-        const AstNode* callee = callee_of(deco.as_node());
-        const AstNode* base = callee != nullptr && callee->kind() == "Attribute" ? callee->child("value") : nullptr;
         // `@x.setter` / `@x.deleter`: `x` is the property of that name, which wins over a module called like it.
-        if (base != nullptr && deco.as_node().kind() == "Attribute" && base->kind() == "Name" &&
-            (id_of(*base) == def_name || modules_.count(id_of(*base)) == 0)) {
-            const std::string attr = callee->string_field("attr").value_or("");
-            if (attr == "setter" || attr == "deleter") {
-                if (id_of(*base) == def_name) return;
-                error(deco.as_node().span(), "'@" + id_of(*base) + "." + attr + "' decorates '" + def_name +
-                                                 "': the " + attr + " of property '" + id_of(*base) +
-                                                 "' must be named '" + id_of(*base) + "' too (classes-inheritance.md §7)");
+        if (deco.as_node().kind() == "Attribute") {
+            const std::string property = id_of(deco.as_node().node("value"));
+            const std::string attr = deco.as_node().string_field("attr").value_or("");
+            if ((attr == "setter" || attr == "deleter") && !property.empty() &&
+                (property == def_name || modules_.count(property) == 0)) {
+                if (property == def_name) return;
+                error(deco.as_node().span(), "'@" + property + "." + attr + "' decorates '" + def_name + "': the " + attr +
+                                                 " of property '" + property + "' must be named '" + property +
+                                                 "' too (classes-inheritance.md §7)");
                 return;
             }
         }
@@ -356,19 +351,18 @@ private:
         const AstNode& node = deco.as_node();
         if (marker != nullptr && marker->on_function) return;
         if (marker == nullptr && reject_impostor(node)) return;
-        callee = callee_of(node);
-        if (marker == nullptr && callee != nullptr) {
+        const AstNode& callee = decorator_callee(node);
+        if (marker == nullptr) {
             // S4 validates these as user-defined decorators and reports the ones that are not.
-            if (callee->kind() == "Name") {
-                const Marker* spelled = find_marker_spelled(id_of(*callee));
+            if (callee.kind() == "Name") {
+                const Marker* spelled = find_marker_spelled(id_of(callee));
                 if (spelled == nullptr) return;
-                error(node.span(), "decorator '@" + id_of(*callee) + "' is not a valid user-defined decorator definition: "
+                error(node.span(), "decorator '@" + id_of(callee) + "' is not a valid user-defined decorator definition: "
                                        "import '" + spelled->name + "' from '" + spelled->module +
                                        "' to use it (function-decorators.md §2)");
                 return;
             }
-            const AstNode* module = callee->kind() == "Attribute" ? callee->child("value") : nullptr;
-            if (module != nullptr && module->kind() == "Name" && modules_.count(id_of(*module)) != 0) return;
+            if (callee.kind() == "Attribute" && modules_.count(id_of(callee.node("value"))) != 0) return;
         }
         const std::optional<std::string> text = dotted_text(callee);
         error(node.span(), "decorator " + (text.has_value() ? "'@" + *text + "' " : std::string()) + "on '" + def_name +
@@ -404,7 +398,7 @@ private:
     }
 
     void visit_nested_decorator(AstValue& deco, const std::string& def_name) {
-        const AstNode* callee = callee_of(deco.as_node());
+        const AstNode& callee = decorator_callee(deco.as_node());
         const std::optional<std::string> qualified = qualified_name(callee);
         if (qualified == std::optional<std::string>("functools.wraps")) {
             set_callee(deco, "wraps");

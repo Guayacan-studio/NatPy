@@ -25,8 +25,8 @@ bool is_classmethod(const AstNode& def) {
 bool binds(const AstNode& n, const std::string& name) {
     if (n.kind() == "arg" && n.string_field("arg") == name) return true;
     if (n.kind() == "Name" && n.string_field("id") == name) {
-        const AstNode* ctx = n.child("ctx");
-        return ctx != nullptr && ctx->kind() != "Load";
+        const AstNode& ctx = n.node("ctx");
+        return ctx.kind() != "Load";
     }
     return any_child(n, [&](const AstNode& c) { return binds(c, name); });
 }
@@ -59,9 +59,8 @@ void desugar_enum_cls(AstNode& module_ast) {
         for (AstValue& member : cls.get_mutable("body")->as_list_mutable()) {
             if (!member.is_node() || member.as_node().kind() != "FunctionDef" || !is_classmethod(member.as_node())) continue;
             AstNode& def = member.as_node_mutable();
-            const AstNode* args = def.child("args");
-            if (args == nullptr) continue;
-            const std::vector<AstValue>& first = args->list(args->list("posonlyargs").empty() ? "args" : "posonlyargs");
+            const AstNode& args = def.node("args");
+            const std::vector<AstValue>& first = args.list(args.list("posonlyargs").empty() ? "args" : "posonlyargs");
             if (first.empty() || !first[0].is_node()) continue;
             const std::string receiver = first[0].as_node().string_field("arg").value_or("");
             std::vector<AstValue>& body = def.get_mutable("body")->as_list_mutable();

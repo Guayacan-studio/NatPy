@@ -265,6 +265,24 @@ inline bool is_none_literal(const AstNode& node) {
     return value != nullptr && value->is_null();
 }
 
+// What a decorator names: `d` in `@d` and in `@d(...)`.
+inline const AstNode& decorator_callee(const AstNode& decorator) {
+    return decorator.kind() == "Call" ? decorator.node("func") : decorator;
+}
+
+// The callee of a call, without the type arguments of `f[int](...)`.
+inline const AstNode& callee_without_type_args(const AstNode& call) {
+    const AstNode& func = call.node("func");
+    return func.kind() == "Subscript" ? func.node("value") : func;
+}
+
+// The object at the root of a chain of attributes and subscripts: `a` in `a.b[i].c`.
+inline const AstNode& access_root(const AstNode& expr) {
+    const AstNode* root = &expr;
+    while (root->kind() == "Attribute" || root->kind() == "Subscript") root = &root->node("value");
+    return *root;
+}
+
 // How an annotation spells typing.Final (modules.md §8): not at all, as a bare `Final` (its type
 // is the initializer's, inferred by S4 for a module variable or class-body constant and by S5 for
 // a local), or as `Final[T]`. `typing.Final` is matched like `Final`. Shared by S2, S4, S5 and S6.
@@ -278,8 +296,7 @@ inline FinalAnnotation final_annotation_kind(const AstNode* annotation) {
     };
     if (names_final(*annotation)) return FinalAnnotation::Bare;
     if (annotation->kind() == "Subscript") {
-        const AstNode* base = annotation->child("value");
-        if (base != nullptr && names_final(*base)) return FinalAnnotation::Subscript;
+        if (names_final(annotation->node("value"))) return FinalAnnotation::Subscript;
     }
     return FinalAnnotation::None;
 }

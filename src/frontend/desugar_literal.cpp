@@ -48,11 +48,11 @@ LiteralNames literal_names(const AstNode& module_ast) {
 }
 
 bool is_literal_form(const AstNode& n, const LiteralNames& literal) {
-    const AstNode* base = n.kind() == "Subscript" ? n.child("value") : nullptr;
-    if (base == nullptr) return false;
-    if (base->kind() == "Name") return literal.names.count(base->string_field("id").value_or("")) != 0;
-    const AstNode* module = base->kind() == "Attribute" && base->string_field("attr") == "Literal" ? base->child("value") : nullptr;
-    return module != nullptr && module->kind() == "Name" && literal.modules.count(module->string_field("id").value_or("")) != 0;
+    if (n.kind() != "Subscript") return false;
+    const AstNode& base = n.node("value");
+    if (base.kind() == "Name") return literal.names.count(base.string_field("id").value_or("")) != 0;
+    if (base.string_field("attr") != "Literal") return false;  // only an attribute has an `attr`
+    return literal.modules.count(base.node("value").string_field("id").value_or("")) != 0;
 }
 
 bool is_none(const AstNode& n) {
@@ -62,10 +62,9 @@ bool is_none(const AstNode& n) {
 
 // The name of the type of one listed value: a constant's builtin, or the enum of `Color.RED`.
 std::string type_name_of(const AstNode& value) {
-    const AstNode* leaf = value.kind() == "UnaryOp" ? value.child("operand") : &value;
-    if (leaf == nullptr) return "";
-    if (leaf->kind() == "Attribute" && leaf->child("value") != nullptr) {
-        return leaf->child("value")->string_field("id").value_or("");
+    const AstNode* leaf = value.kind() == "UnaryOp" ? &value.node("operand") : &value;
+    if (leaf->kind() == "Attribute") {
+        return leaf->node("value").string_field("id").value_or("");
     }
     const AstValue* v = leaf->kind() == "Constant" ? leaf->get("value") : nullptr;
     if (v == nullptr) return "";
@@ -73,15 +72,14 @@ std::string type_name_of(const AstNode& value) {
 }
 
 std::optional<AstNode> type_of_literal(const AstNode& form, DiagnosticSink& diagnostics) {
-    const AstNode* slice = form.child("slice");
-    if (slice == nullptr) return std::nullopt;
+    const AstNode& slice = form.node("slice");
     std::vector<const AstNode*> values;
-    if (slice->kind() == "Tuple") {
-        for (const AstNode& v : slice->nodes("elts")) {
+    if (slice.kind() == "Tuple") {
+        for (const AstNode& v : slice.nodes("elts")) {
             values.push_back(&v);
         }
     } else {
-        values.push_back(slice);
+        values.push_back(&slice);
     }
     std::string type;
     bool nullable = false;

@@ -812,11 +812,11 @@ void write_decorator_constant(Writer& w, const natpy::frontend::AstNode* node) {
         return;
     }
     if (node->kind() == "UnaryOp") {
-        const natpy::frontend::AstNode* operand = node->child("operand");
-        const natpy::frontend::AstNode* op = node->child("op");
-        if (op != nullptr && op->kind() == "USub" && operand != nullptr && operand->kind() == "Constant") {
+        const natpy::frontend::AstNode& operand = node->node("operand");
+        const natpy::frontend::AstNode& op = node->node("op");
+        if (op.kind() == "USub" && operand.kind() == "Constant") {
             w.str("neg");
-            write_decorator_constant(w, operand);
+            write_decorator_constant(w, &operand);
             return;
         }
     }
