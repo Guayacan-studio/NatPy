@@ -89,7 +89,7 @@ jobs:
         run: scons $SCONS_ARGS mode=testing
       - name: Test
         id: test
-        run: scons test $SCONS_ARGS mode=testing
+        run: scons -k test $SCONS_ARGS mode=testing   # -k: one run shows every failure
       # The targets this machine compiles for but cannot run in the fixture battery: iOS, and the browser under Node.
       - name: Cross targets
         if: matrix.cross != ''
