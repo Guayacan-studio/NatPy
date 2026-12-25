@@ -5786,12 +5786,22 @@ private:
         return true;
     }
 
+    // `set(empty)` of an empty tuple, whose items nothing says: the slot's (`sorted(set(empty))`).
+    void fill_empty_set(TypedNode& node, const ResolvedType& want) {
+        if (!is_container_constructor_call(node) || !awaits_type_args(node.type->id) || node.children.size() != 1) return;
+        if (!node.children[0].type.has_value() || !is_empty_tuple(*node.children[0].type)) return;
+        if (want.id.args.size() != 1 || mentions_type_param(want.id)) return;
+        const TypeId built{node.type->id.module, node.type->id.name, want.id.args};
+        if (class_derives_from(built, want.id)) node.type->id = built;
+    }
+
     void maybe_mark_box(TypedNode& value_node, const ResolvedType& target_type) {
         // Every typed slot a value flows into -- return, assignment,
         // annotated declaration, bound argument, container element, yield --
         // routes through here: the one place a value's type is checked
         // against its slot, so no ill-typed flow ever reaches the C++ backend.
         iterate_genexpr(value_node, target_type);
+        fill_empty_set(value_node, target_type);
         read_for_slot(value_node, target_type);
         value_node.annotations.slot = target_type;
         check_erased_enum_target(target_type, value_node.type, value_node.span);

@@ -77,7 +77,7 @@ def test_pairs_and_empty_tuples() -> None:
     print(dict(pairs()), dict([("a", 1)]), dict(d.items()), len(dict(Table())), swap(pairs()), swap(d.items()), dict(((1, 2),)))
     print(len(dict(())), len(dict([])), OrderedDict([(1, 2)]), dict(zip("a", [1])), dict(enumerate("a")), swap((x, x) for x in (1,)))
     e: tuple[()] = ()
-    print(sorted(e), len(tuple(e)), len(set(e)), list(e), any(e), all(e), len(dict(e)))
+    print(sorted(e), len(tuple(e)), len(set(e)), list(e), any(e), all(e), len(dict(e)), sorted(set(e)), sorted(frozenset(e)))
 
 
 def test_discovery(registry: ITestRegistry) -> None:
