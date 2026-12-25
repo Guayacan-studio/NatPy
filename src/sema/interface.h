@@ -163,6 +163,7 @@ struct ResolvedFunction {
     bool uses_cls_value = false;
     bool is_overload = false;
     bool is_abstract = false;
+    bool is_stub = false;      // abstract, with a body of nothing but `...`, `pass` or a docstring: C++ has none for it
     bool is_inline = false;    // @__inline__ (see docs/04-compiler-internals/cpp-glue.md)
     // What `@__noexcept__` says (outline.h's NoexceptSpec); the facts below are S5.7's
     // (noexcept-inference.md) and every one is folded into FP_iface.

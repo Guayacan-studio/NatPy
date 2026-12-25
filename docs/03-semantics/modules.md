@@ -813,11 +813,13 @@ buffer, no placement-new in `__natpy_init_module__`, nothing in the `.cpp`
 header emitter, the `.cpp` emitter and the driver so they cannot disagree):
 
 - **A scalar** (`int`/`float`/`bool`) initialized from literals, unary
-  `+ - ~ not`, `+ - * << >> | & ^`, a literal `**`, an earlier such constant of the
-  same module, or the `len` of a tuple constant (below).
+  `+ - ~ not`, `+ - * << >> | & ^`, an `int` `**`, an earlier such constant of the
+  same module, or the `len` of a `Final` tuple (below). natpy computes the value too, and an operation
+  that leaves the type or raises (`2 ** 63`, `1 << -1`, a `float` overflow) is not a constant: it runs at
+  import, like any other initializer, with the result or the exception it has there.
 - **A fixed tuple** of such scalars, or of nested such tuples
   (`tuple[tuple[float, float], ...]`), initialized from a tuple display of
-  constant leaves (no names inside the display). It renders with its element
+  constant leaves. It renders with its element
   types spelled out, so a `1` in a `float` slot cannot change the type:
   `inline constexpr std::tuple<std::tuple<double, double>, std::tuple<double, double>> _STATIONS = ...{...}`.
 - **`len(NAME)`** of a `Final` fixed tuple declared in this module, imported
@@ -834,10 +836,10 @@ header emitter, the `.cpp` emitter and the driver so they cannot disagree):
   (`(1, 2.5, True)`) has none.
 
 Everything not provably constant (a `str`, a class instance, a call, a tuple of
-`str`, a name read from another module, `/ // % **` of names) keeps the lazy path
+`str`, a name read from another module, `/ // %`) keeps the lazy path
 above unchanged. A constant's rendered text is also recorded in the module's
 interface (`ResolvedInterface::constexpr_final_var_text`, already part of the
-`.ntpi`), so another module's omitted argument defaulting to the constant
+`.ntpi`), with the value in place of each other constant it names, so another module's omitted argument defaulting to the constant
 (`def f(p: tuple[float, float] = ORIGIN)`) renders the same text, not a name that
 only resolves in the defining module.
 

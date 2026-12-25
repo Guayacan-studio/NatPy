@@ -318,6 +318,9 @@ std::string canonical_resolved_type(const ResolvedType& type);
 // fall back to this predicate once that lookup comes back empty.
 bool is_builtin_exception_name(const std::string& name);
 
+// `int`, `float` or `bool`.
+bool is_builtin_primitive_name(const std::string& name);
+
 // `int`/`float`/`bool`/`object`/`None` or a runtime exception: a class whose `type` value is a runtime singleton held
 // as the flat `type` (a runtime exception's descriptors are not a per-class chain a `type[C]` could name).
 bool is_descriptorless_builtin_class(const ResolvedType& t);

@@ -92,6 +92,9 @@ stores a fixed tuple of two or more slots (`pair: tuple[int, int]` is a
 Such a struct is otherwise an ordinary value type -- flat, copied, compared,
 hashed and printed like any other; `!is_polymorphic_v` is asserted always.
 
+A value type cannot hold itself -- in a field, a `T | None`, a tuple, its base or a value type it holds -- because the
+instance would have no finite size: a compile error. A `list` of it, or a class with a field of it, holds a reference.
+
 A value type's methods are `const` members: they run on the value read-only.
 Assigning, augmenting or deleting `self.<field>` anywhere but `__init__` is a
 compile error, even on a non-frozen `@value_type` -- the value a method is

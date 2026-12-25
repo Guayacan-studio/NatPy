@@ -180,6 +180,15 @@ public:
         return &value->as_node();
     }
 
+    // The child node at `field_name`, where the grammar requires one (`BinOp.left`, `Call.func`, `If.test`). An optional
+    // field (`Return.value`, `arg.annotation`, a `slice` bound) is read with child(). Throws AstBuildError if it is
+    // missing, which only a tree that natpy itself built wrongly can cause.
+    const AstNode& node(const std::string& field_name) const {
+        const AstNode* found = child(field_name);
+        if (found == nullptr) throw AstBuildError(kind_ + " without its '" + field_name + "' node");
+        return *found;
+    }
+
     // Returns the list stored at `field_name`, or a shared empty list if
     // the field is absent or not a list value.
     const std::vector<AstValue>& list(const std::string& field_name) const {

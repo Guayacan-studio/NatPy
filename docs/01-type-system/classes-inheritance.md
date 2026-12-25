@@ -201,6 +201,10 @@ CPython raises `TypeError` at run time. Methods are looked up in C3 order, so in
 `draw` of a `Mixin` unrelated to `Shape` in `class C(Mixin, Shape)` (§1b). As in CPython, deriving from `ABC` without one
 leaves a class constructible.
 
+An abstract method may have a body, which a subclass runs through `super()` (`super().__init__()`, `super().close()`): it
+is the definition of the pure virtual function. One that is only declared (`...`, `pass` or a docstring) has none, and a
+`super()` call that reaches it is a compile error, where CPython returns `None`.
+
 ## 3. Smart pointer casting (`Ref<T>`)
 
 Because interfaces use C++ multiple inheritance, the physical memory address of the

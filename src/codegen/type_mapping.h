@@ -116,7 +116,6 @@ std::string namespace_close(const std::string& dotted_name);
 struct AnnotationContext;  // forward-declared here, defined fully below
 struct HeaderDepsPlan;     // header_deps.h
 
-std::string qualified_class_name(const natpy::sema::TypeId& id, const std::string& current_module);
 std::string qualified_class_name(const natpy::sema::TypeId& id, const std::string& current_module,
                                  const AnnotationContext* ctx);
 
@@ -149,7 +148,7 @@ std::string cpp_storage_type(const natpy::sema::ResolvedType& type, const std::s
 // generic class `A<int64_t>` itself renders -- see emit_source.cpp's
 // class-attribute-descriptor and `type(x)` paths.
 std::string render_generic_args(const natpy::sema::TypeId& id, const std::string& current_module,
-                                const AnnotationContext* ctx = nullptr);
+                                const AnnotationContext* ctx);
 
 // Bare (unwrapped) C++ spelling for a Reference/Interface-category resolved
 // type -- the same thing cpp_storage_type would put inside `Ref<...>` /
@@ -413,10 +412,11 @@ std::string render_int_literal(int64_t value);
 //
 // The walk is over the module's outline AST (the same top-level `AnnAssign` statements the typed module
 // holds) so the header emitter, the `.cpp` emitter and the driver, which each need the answer, share one
-// computation. `all_interfaces` may be null (then only `len` of this module's own tuples folds).
+// computation.
 struct ConstexprFinalDecl {
     std::string name;
-    std::string text;  // the rendered initializer
+    std::string initializer;  // as the module's own header spells it, naming earlier constants
+    std::string text;  // the same without names of this module, for an importer (constexpr_final_var_text)
 };
 std::vector<ConstexprFinalDecl> constexpr_final_module_decls(
     const natpy::frontend::ModuleOutline& outline, const natpy::sema::ResolvedInterface& iface,
@@ -437,7 +437,8 @@ std::optional<HomogeneousTupleShape> constexpr_homogeneous_tuple_shape(const nat
 
 // How this module spells `name` as `module` reads it, following its imports: the text of a `Final` constant
 // (ResolvedInterface::constexpr_final_var_text), or the qualified name of a variable. nullopt when it is neither.
-std::optional<std::string> render_foreign_name(std::string name, std::string module, const AnnotationContext& ctx);
+std::optional<std::string> render_foreign_name(const std::string& name, const std::string& module,
+                                               const AnnotationContext& ctx);
 
 // --- Keyword-only parameter struct/bitfield lowering ---------------------
 // docs/03-semantics/functions-and-calls.md's keyword-only-parameter section:

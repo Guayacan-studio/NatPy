@@ -740,6 +740,7 @@ private:
         // The name is bound again in its scope (a store, or another `def`), so it may not denote this def when a
         // call runs -- in a loop, even a call written before the rebinding.
         bool rebound = false;
+        const AstNode* def = nullptr;
         // A call that bound keywords or took defaults through the name, which needs it to denote this def.
         std::optional<natpy::diagnostics::SourceSpan> name_bound_call;
     };
@@ -1673,6 +1674,15 @@ private:
     }
 
     // note_callee for a property read (getter) or store (setter) of `prop`, found from `lookup_start`.
+    // `super().<name>` runs the base's own body; an abstract method that is only declared has none.
+    void reject_super_stub(const ResolvedFunction& method, const std::string& name, const natpy::diagnostics::SourceSpan& span) {
+        if (!method.is_stub) return;
+        diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                  "'super()." + name + "' reaches an abstract method with no body to run: give it one in "
+                                  "the base class, or drop the call",
+                                  span);
+    }
+
     void note_property_callee(TypedNode& node, const ClassInterface& lookup_start, const PropertyInfo& prop,
                               bool is_store, bool static_dispatch, const ClassInterface* receiver = nullptr) {
         ++narrow_effects_;
@@ -1686,6 +1696,7 @@ private:
                 if (&p != &prop) continue;
                 std::optional<size_t> index = is_store ? p.setter : std::optional<size_t>(p.getter);
                 if (index.has_value() && *index < c->methods.size()) {
+                    if (static_dispatch) reject_super_stub(c->methods[*index], prop.name, node.ast->span());
                     note_callee(node, *c, &c->methods[*index], static_dispatch, receiver);
                 }
                 return;
@@ -11413,9 +11424,11 @@ private:
             node.annotations.nested_def_return = ret_type;
             callable_args.push_back(ret_type.has_value() ? ret_type->id : TypeId{"", "None", {}});
 
+            sig.def = &stmt;
             if (LocalDefSig* earlier = own_scope_local_def(fname)) {
-                rebind_local_def(fname, stmt.span());
-                sig.rebound = true;
+                // The same `def` again: the scope is walked twice when a call gives a lambda its parameter types.
+                if (earlier->def != &stmt) rebind_local_def(fname, stmt.span());
+                sig.rebound = earlier->rebound;
                 sig.name_bound_call = earlier->name_bound_call;
             }
             ResolvedType callable_type;
@@ -15233,6 +15246,10 @@ private:
             iterable.id.args = {type.id};
             return iterable;
         }
+        if (arg.annotations.builtin_class_value) {  // the `int` of a `type[T]` parameter, whose own type is `type`
+            const std::string name = arg.ast->string_field("id").value_or("");
+            if (natpy::sema::is_builtin_primitive_name(name)) type.id.args = {TypeId{"", name, {}}};
+        }
         return type;
     }
 
@@ -15445,7 +15462,8 @@ private:
         // A `type[T]` descriptor parameter deduces the *descriptor* class in
         // C++ (`Derived::type_npy7`) and recovers T from it, so it is left to
         // deduction -- except when T binds a generic class whose descriptor is
-        // the shared `generic_type`, which names no instance type, or the
+        // the shared `generic_type`, which names no instance type (nor does
+        // the plain `type` of a primitive), or the
         // enclosing function's own `type[U]` parameter's U, which may be one:
         // codegen then spells both template arguments.
         bool binds_type_descriptor = false;
@@ -15463,7 +15481,8 @@ private:
                     const bool elsewhere = std::any_of(fn.params.begin(), fn.params.end(), [&](const ResolvedParam& q) {
                         return &q != &p && type_id_mentions(q.type.id, p.type.id.args[0].name);
                     });
-                    if (bound == nullptr || !(elsewhere || class_descriptor_is_erased(*bound, lookup))) {
+                    const bool primitive = bit->second.module.empty() && natpy::sema::is_builtin_primitive_name(bit->second.name);
+                    if (!primitive && (bound == nullptr || !(elsewhere || class_descriptor_is_erased(*bound, lookup)))) {
                         binds_type_descriptor = true;
                     }
                 }
@@ -20176,6 +20195,7 @@ private:
                                                                           chain_lookup.declaring_args)
                                 : *chain_lookup.method;
                         node.children.push_back(type_expr(*base));
+                        reject_super_stub(*chain_lookup.method, attr + "()", expr.span());
                         note_callee(node, *base_ci, chain_lookup.method, /*static_dispatch=*/true);
                         return type_of_bound_call(substituted_m, expr, node, pos_ast, kw_args, true, base_ci,
                                                   &*base_tid);
@@ -20621,6 +20641,11 @@ private:
                     }
                     return std::nullopt;
                 }
+            }
+            if (!base_type.has_value() && (attr == "__name__" || attr == "__qualname__" || attr == "__module__" || attr == "__doc__")) {
+                diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                          "'" + attr + "' of a function is a 'str', which is not callable", expr.span());
+                return std::nullopt;
             }
             if (m == nullptr) {
                 // No method named `attr` -- fall back to a Callable-typed

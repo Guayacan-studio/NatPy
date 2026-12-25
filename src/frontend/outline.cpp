@@ -653,6 +653,7 @@ FunctionSig extract_function_sig(const AstNode& func_def, const std::set<std::st
         }
         sig.name = prefix + sig.name;
     }
+    sig.has_own_body = overload_stub_has_own_body(func_def);
     for (const AstNode& deco : func_def.nodes("decorator_list")) {
         if (decorator_name_is(deco, "staticmethod")) {
             sig.is_static = true;
@@ -665,7 +666,6 @@ FunctionSig extract_function_sig(const AstNode& func_def, const std::set<std::st
             }
         } else if (decorator_name_is(deco, "overload")) {
             sig.is_overload = true;
-            sig.has_own_body = overload_stub_has_own_body(func_def);
         } else if (decorator_name_is(deco, "abstractmethod")) {
             sig.is_abstract = true;
         } else if (decorator_name_is(deco, "final")) {

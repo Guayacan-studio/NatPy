@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "module constants natpy folds, seen from other modules: an omitted argument whose default is a constant built from others, or a variable, of the module that declares it or of one that re-exports it; `len` of a tuple constant reached through an alias, a re-export or the module's own name, and a module whose `len` is its own function"
+exercises = ["03-semantics/modules.md §6.4a", "03-semantics/functions-and-calls.md §6"]

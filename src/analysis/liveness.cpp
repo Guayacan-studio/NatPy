@@ -94,9 +94,6 @@ LivenessResult compute_liveness(const FunctionCfg& cfg, const SsaResult& ssa) {
                 continue;
             }
             auto& v = use_in_block[it->second];
-            if (v.empty()) {
-                v.assign(n, 0);
-            }
             v[b] = 1;
         }
     }
@@ -106,7 +103,7 @@ LivenessResult compute_liveness(const FunctionCfg& cfg, const SsaResult& ssa) {
             continue;
         }
         const std::vector<uint32_t>& preds = cfg.blocks[val.block].pred;
-        for (size_t k = 0; k < val.phi_operands.size() && k < preds.size(); ++k) {
+        for (size_t k = 0; k < val.phi_operands.size(); ++k) {
             phi_edges[val.phi_operands[k]].push_back({preds[k], val.block});
         }
     }
@@ -129,8 +126,8 @@ LivenessResult compute_liveness(const FunctionCfg& cfg, const SsaResult& ssa) {
             // them again), so only blocks reachable without passing back through
             // that block can still read *this* instance. A value defined in a
             // block that lies on no cycle keeps the plain reachability.
-            const uint32_t def_block = v < ssa.values.size() ? ssa.values[v].block : b;
-            const bool def_on_cycle = def_block < n && reach[def_block][def_block];
+            const uint32_t def_block = ssa.values[v].block;
+            const bool def_on_cycle = reach[def_block][def_block];
             std::vector<char> avoiding;
             if (def_on_cycle) avoiding = reachable_avoiding(cfg, b, def_block);
             auto reaches = [&](uint32_t to) -> bool { return def_on_cycle ? avoiding[to] != 0 : reach[b][to] != 0; };
@@ -141,7 +138,7 @@ LivenessResult compute_liveness(const FunctionCfg& cfg, const SsaResult& ssa) {
             for (size_t j = i + 1; last && j < events.size(); ++j) {
                 if (events[j].kind == Event::Kind::Read) {
                     auto jt = ssa.read_value.find(&events[j]);
-                    if (jt != ssa.read_value.end() && jt->second == v) {
+                    if (jt->second == v) {
                         last = false;
                     }
                 }
@@ -151,11 +148,9 @@ LivenessResult compute_liveness(const FunctionCfg& cfg, const SsaResult& ssa) {
             // block counts -- a loop re-executes an earlier read).
             if (last) {
                 auto uit = use_in_block.find(v);
-                if (uit != use_in_block.end()) {
-                    for (uint32_t b2 = 0; b2 < n && last; ++b2) {
-                        if (uit->second[b2] && reaches(b2)) {
-                            last = false;
-                        }
+                for (uint32_t b2 = 0; b2 < n && last; ++b2) {
+                    if (uit->second[b2] && reaches(b2)) {
+                        last = false;
                     }
                 }
             }
