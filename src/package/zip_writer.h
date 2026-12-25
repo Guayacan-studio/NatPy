@@ -18,7 +18,15 @@
 #include <string>
 #include <string_view>
 
+#include "sha256.h"
+
 namespace natpy::package {
+
+/// The SHA-256 and the size of an entry's data, taken from the bytes that were stored.
+struct EntryDigest {
+    Sha256Digest sha256{};
+    std::uint64_t size = 0;
+};
 
 struct ZipOptions {
     /// Deflate level, 0 (stored) to 9. 6 is zlib's default and what wheels use.
@@ -53,11 +61,11 @@ public:
 
     /// Adds an entry whose bytes are in memory. `entry_name` uses `/` separators and is stored as given; it must be
     /// non-empty, relative, free of control characters and not end in `/` (directory entries are never written),
-    /// and must not repeat an earlier entry.
-    bool add_bytes(std::string_view entry_name, std::string_view contents);
+    /// and must not repeat an earlier entry. `digest`, when given, receives the entry's digest.
+    bool add_bytes(std::string_view entry_name, std::string_view contents, EntryDigest* digest = nullptr);
 
     /// Adds an entry streamed from `source`, under the same rules for `entry_name`.
-    bool add_file(std::string_view entry_name, const std::filesystem::path& source);
+    bool add_file(std::string_view entry_name, const std::filesystem::path& source, EntryDigest* digest = nullptr);
 
     /// Writes the central directory and closes the archive. After a failed call the archive file is removed.
     bool finish();

@@ -9,8 +9,8 @@ namespace natpy::project {
 
 namespace {
 
+// No name a recipe holds is empty.
 bool bare_key(std::string_view key) {
-    if (key.empty()) return false;
     for (const char c : key) {
         const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
         if (!ok) return false;
@@ -57,7 +57,7 @@ void write_plain_key(std::string& out, std::string_view key, const BuildSettings
     } else if (key == "section-gc") {
         if (s.section_gc.has()) out += std::string(key) + " = " + (*s.section_gc.value ? "true" : "false") + "\n";
     } else if (key == "lto-cache") {
-        if (s.lto_cache.has() && s.lto_cache.value->off) out += std::string(key) + " = false\n";
+        if (s.lto_cache.has()) out += std::string(key) + " = false\n";   // a recipe can only switch the cache off
     } else if (key == "include-dirs") {
         write_list(out, key, values_of(s.include_dirs));
     } else if (key == "cflags") {
@@ -140,19 +140,10 @@ std::string render_recipe_file(const RecipeFileHeader& header, const std::vector
         if (!s.defines.empty()) {
             out += "\n[recipes." + key_text(recipe.name) + ".defines]\n";
             for (const DefineEntry& define : s.defines) {
-                out += key_text(define.name) + " = ";
-                switch (define.kind) {
-                    case DefineEntry::Kind::Value:
-                        out += toml_quote(define.value.value);
-                        break;
-                    case DefineEntry::Kind::Defined:
-                        out += "true";
-                        break;
-                    case DefineEntry::Kind::Removed:
-                        out += "false";
-                        break;
-                }
-                out += "\n";
+                const std::string value = define.kind == DefineEntry::Kind::Value     ? toml_quote(define.value.value)
+                                          : define.kind == DefineEntry::Kind::Defined ? "true"
+                                                                                      : "false";
+                out += key_text(define.name) + " = " + value + "\n";
             }
         }
         if (!s.env.empty()) {

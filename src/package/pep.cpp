@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <regex>
 #include <tuple>
 
 namespace natpy::package {
@@ -94,9 +95,8 @@ std::string without_leading_zeros(const std::string& digits) {
     return digits.substr(first);
 }
 
-bool all_digits(const std::string& text) {
-    return !text.empty() && std::all_of(text.begin(), text.end(), is_digit);
-}
+// Whether a local version segment, which is never empty, is a number.
+bool all_digits(const std::string& text) { return std::all_of(text.begin(), text.end(), is_digit); }
 
 bool is_lower_hex(char c) { return is_digit(c) || (c >= 'a' && c <= 'f'); }
 
@@ -111,54 +111,27 @@ bool is_abbreviated_hash(const std::string& text, std::size_t minimum_length) {
            std::all_of(text.begin(), text.end(), is_lower_hex);
 }
 
-// -1, 0 or 1 like strcmp.
-template <typename T>
-int three_way(const T& a, const T& b) {
-    return a < b ? -1 : (b < a ? 1 : 0);
+// A local version segment as it sorts: numeric segments after alphabetic ones, by value; alphabetic ones as text.
+std::tuple<bool, std::size_t, std::string> local_segment_key(const std::string& segment) {
+    if (!all_digits(segment)) return {false, 0, segment};
+    const std::string digits = without_leading_zeros(segment);
+    return {true, digits.size(), digits};
 }
 
-// PEP 440 sorts "no pre-release" and "no dev release" at opposite ends of the pre-release/dev range, which the
-// comparison below models with a rank in front of the value: -1 sorts before every value, 0 holds a value, 1 after.
-struct RankedNumber {
-    int rank = 0;
-    std::uint64_t value = 0;
+struct Spelling {
+    std::string_view word;
+    PreReleaseKind kind;
+};
+constexpr Spelling kPreReleaseSpellings[] = {
+    {"alpha", PreReleaseKind::Alpha},     {"a", PreReleaseKind::Alpha},
+    {"beta", PreReleaseKind::Beta},       {"b", PreReleaseKind::Beta},
+    {"preview", PreReleaseKind::ReleaseCandidate}, {"pre", PreReleaseKind::ReleaseCandidate},
+    {"c", PreReleaseKind::ReleaseCandidate},       {"rc", PreReleaseKind::ReleaseCandidate},
 };
 
-int compare_ranked(const RankedNumber& a, const RankedNumber& b) {
-    if (a.rank != b.rank) return a.rank < b.rank ? -1 : 1;
-    return three_way(a.value, b.value);
-}
-
-// A local version segment: numeric segments sort after alphabetic ones, numerically; alphabetic ones as text.
-int compare_local_segment(const std::string& a, const std::string& b) {
-    const bool a_numeric = all_digits(a);
-    const bool b_numeric = all_digits(b);
-    if (a_numeric != b_numeric) return a_numeric ? 1 : -1;
-    if (a_numeric) {
-        const std::string a_digits = without_leading_zeros(a);
-        const std::string b_digits = without_leading_zeros(b);
-        if (a_digits.size() != b_digits.size()) return a_digits.size() < b_digits.size() ? -1 : 1;
-        return three_way(a_digits, b_digits);
-    }
-    return three_way(a, b);
-}
-
-std::size_t significant_release_size(const std::vector<std::uint64_t>& release) {
-    std::size_t size = release.size();
-    while (size > 0 && release[size - 1] == 0) --size;
-    return size;
-}
-
 const char* pre_release_text(PreReleaseKind kind) {
-    switch (kind) {
-        case PreReleaseKind::Alpha:
-            return "a";
-        case PreReleaseKind::Beta:
-            return "b";
-        case PreReleaseKind::ReleaseCandidate:
-            return "rc";
-    }
-    return "";
+    static const char* const texts[] = {"a", "b", "rc"};
+    return texts[static_cast<int>(kind)];
 }
 
 }  // namespace
@@ -242,17 +215,7 @@ std::optional<Version> parse_version(std::string_view text, std::string* error) 
     {
         Cursor ahead = c;
         ahead.skip_separator();
-        struct Spelling {
-            std::string_view word;
-            PreReleaseKind kind;
-        };
-        static const Spelling spellings[] = {
-            {"alpha", PreReleaseKind::Alpha},     {"a", PreReleaseKind::Alpha},
-            {"beta", PreReleaseKind::Beta},       {"b", PreReleaseKind::Beta},
-            {"preview", PreReleaseKind::ReleaseCandidate}, {"pre", PreReleaseKind::ReleaseCandidate},
-            {"c", PreReleaseKind::ReleaseCandidate},       {"rc", PreReleaseKind::ReleaseCandidate},
-        };
-        for (const Spelling& spelling : spellings) {
+        for (const Spelling& spelling : kPreReleaseSpellings) {
             if (!ahead.consume_word(spelling.word)) continue;
             PreRelease pre;
             pre.kind = spelling.kind;
@@ -347,45 +310,24 @@ std::string to_string(const Version& version) {
 }
 
 int compare_versions(const Version& a, const Version& b) {
-    if (a.epoch != b.epoch) return a.epoch < b.epoch ? -1 : 1;
-
-    // Trailing zeros of the release are insignificant (1.0 == 1.0.0); a release that is a prefix of the other
-    // sorts first.
-    const std::size_t a_size = significant_release_size(a.release);
-    const std::size_t b_size = significant_release_size(b.release);
-    for (std::size_t i = 0; i < std::min(a_size, b_size); ++i) {
-        if (a.release[i] != b.release[i]) return a.release[i] < b.release[i] ? -1 : 1;
-    }
-    if (a_size != b_size) return a_size < b_size ? -1 : 1;
-
-    // A bare dev release of a final sorts before its pre-releases (1.0.dev1 < 1.0a1); no pre-release at all sorts
-    // after every pre-release (1.0rc1 < 1.0).
-    const auto pre_key = [](const Version& v) {
-        if (v.pre.has_value()) {
-            return std::make_tuple(0, static_cast<int>(v.pre->kind), v.pre->number);
-        }
-        const int rank = (!v.post.has_value() && v.dev.has_value()) ? -1 : 1;
-        return std::make_tuple(rank, 0, std::uint64_t{0});
+    const auto key = [](const Version& v) {
+        // Trailing zeros of the release are insignificant (1.0 == 1.0.0); a release that is a prefix of the other sorts
+        // first, as vectors do.
+        std::vector<std::uint64_t> release = v.release;
+        while (!release.empty() && release.back() == 0) release.pop_back();
+        // A bare dev release of a final sorts before its pre-releases (1.0.dev1 < 1.0a1); no pre-release at all sorts
+        // after every pre-release (1.0rc1 < 1.0).
+        const int no_pre = !v.post.has_value() && v.dev.has_value() ? -1 : 1;
+        const auto pre = v.pre.has_value() ? std::make_tuple(0, static_cast<int>(v.pre->kind), v.pre->number)
+                                           : std::make_tuple(no_pre, 0, std::uint64_t{0});
+        // No post-release and no local version sort first, as an empty optional and an empty vector do; no dev release
+        // sorts last.
+        std::vector<std::tuple<bool, std::size_t, std::string>> local;
+        for (const std::string& segment : v.local) local.push_back(local_segment_key(segment));
+        return std::make_tuple(v.epoch, release, pre, v.post, !v.dev.has_value(), v.dev, local);
     };
-    if (const auto a_pre = pre_key(a), b_pre = pre_key(b); a_pre != b_pre) return a_pre < b_pre ? -1 : 1;
-
-    const auto post_key = [](const Version& v) {
-        return v.post.has_value() ? RankedNumber{0, *v.post} : RankedNumber{-1, 0};
-    };
-    if (const int cmp = compare_ranked(post_key(a), post_key(b)); cmp != 0) return cmp;
-
-    const auto dev_key = [](const Version& v) {
-        return v.dev.has_value() ? RankedNumber{0, *v.dev} : RankedNumber{1, 0};
-    };
-    if (const int cmp = compare_ranked(dev_key(a), dev_key(b)); cmp != 0) return cmp;
-
-    // No local segment sorts before any local segment; otherwise segment by segment, a longer label after its prefix.
-    if (a.local.empty() != b.local.empty()) return a.local.empty() ? -1 : 1;
-    for (std::size_t i = 0; i < std::min(a.local.size(), b.local.size()); ++i) {
-        if (const int cmp = compare_local_segment(a.local[i], b.local[i]); cmp != 0) return cmp;
-    }
-    if (a.local.size() != b.local.size()) return a.local.size() < b.local.size() ? -1 : 1;
-    return 0;
+    const auto a_key = key(a), b_key = key(b);
+    return a_key < b_key ? -1 : b_key < a_key ? 1 : 0;
 }
 
 std::optional<std::string> version_from_git_describe(std::string_view describe, std::string* error) {
@@ -395,13 +337,9 @@ std::optional<std::string> version_from_git_describe(std::string_view describe, 
     };
 
     std::string text(trim(describe));
-    bool dirty = false;
     constexpr std::string_view dirty_suffix = "-dirty";
-    if (text.size() >= dirty_suffix.size() &&
-        text.compare(text.size() - dirty_suffix.size(), dirty_suffix.size(), dirty_suffix) == 0) {
-        dirty = true;
-        text.resize(text.size() - dirty_suffix.size());
-    }
+    const bool dirty = text.ends_with(dirty_suffix);
+    if (dirty) text.resize(text.size() - dirty_suffix.size());
 
     Version version;
     if (text == "unknown") {
@@ -417,25 +355,18 @@ std::optional<std::string> version_from_git_describe(std::string_view describe, 
         std::string tag = text;
         std::uint64_t commits = 0;
         std::string hash;
-        const std::size_t g = text.rfind("-g");
-        if (g != std::string::npos && g > 0 && g + 2 < text.size() &&
-            std::all_of(text.begin() + static_cast<std::ptrdiff_t>(g) + 2, text.end(), is_lower_hex)) {
-            const std::size_t dash = text.rfind('-', g - 1);
-            if (dash != std::string::npos && g - dash > 1 &&
-                std::all_of(text.begin() + static_cast<std::ptrdiff_t>(dash) + 1,
-                            text.begin() + static_cast<std::ptrdiff_t>(g), is_digit)) {
-                Cursor digits{std::string_view(text).substr(dash + 1, g - dash - 1)};
-                digits.number(commits);
-                if (digits.overflow) return fail("the commit count in '" + text + "' is too large");
-                hash = text.substr(g + 2);
-                tag = text.substr(0, dash);
-            }
+        static const std::regex suffix("(.*)-([0-9]+)-g([0-9a-f]+)");
+        if (std::smatch parts; std::regex_match(text, parts, suffix)) {
+            const std::string count = parts[2].str();
+            Cursor digits{count};
+            digits.number(commits);
+            if (digits.overflow) return fail("the commit count in '" + text + "' is too large");
+            hash = parts[3].str();
+            tag = parts[1].str();
         }
 
-        std::string tag_text = tag;
-        if (!tag_text.empty() && (tag_text.front() == 'v' || tag_text.front() == 'V')) tag_text.erase(0, 1);
         std::string parse_error;
-        std::optional<Version> parsed = parse_version(tag_text, &parse_error);
+        std::optional<Version> parsed = parse_version(tag, &parse_error);   // a leading v or V is part of the syntax
         if (!parsed.has_value()) {
             // A shorter abbreviation (`--abbrev=4`) that is not a version either.
             const bool bare_hash = hash.empty() && is_abbreviated_hash(text, kMinimumHashLength);
@@ -471,7 +402,7 @@ std::optional<std::string> release_tag_mismatch(std::string_view version, std::s
         return "the release tag " + shown_tag + " is not a PEP 440 version: " + error;
     }
     const std::optional<Version> wanted = parse_version(*tag_version);
-    if (!wanted.has_value() || !wanted->is_public() || wanted->post.has_value()) {
+    if (!wanted->is_public() || wanted->post.has_value()) {
         return "the release tag " + shown_tag + " is not a release: it maps to '" + *tag_version +
                "', which has a local or post-release segment (is it a commit past a tag, or dirty?)";
     }
@@ -486,9 +417,8 @@ std::optional<std::string> release_tag_mismatch(std::string_view version, std::s
     bool dirty = false;
     for (const std::string& segment : actual->local) {
         if (segment == "dirty") dirty = true;
-        if (segment.size() > 1 && segment[0] == 'g') described = true;
-        if (segment.size() > 1 && segment[0] == 'd' &&
-            std::all_of(segment.begin() + 1, segment.end(), is_digit)) {
+        if (segment.starts_with('g')) described = true;
+        if (segment.starts_with('d') && std::all_of(segment.begin() + 1, segment.end(), is_digit)) {
             Cursor digits{std::string_view(segment).substr(1)};
             digits.number(commits);
         }
@@ -535,7 +465,8 @@ bool balanced_marker(std::string_view marker) {
     return depth == 0 && quote == '\0';
 }
 
-// `>=2,<3` (whitespace removed) from `>= 2, < 3`; nullopt when a clause is not `<operator><version>`.
+}  // namespace
+
 std::optional<std::string> normalize_specifier(std::string_view text) {
     static const std::string_view operators[] = {"===", "==", "!=", "<=", ">=", "~=", "<", ">"};
     std::string out;
@@ -566,8 +497,6 @@ std::optional<std::string> normalize_specifier(std::string_view text) {
     }
     return out;
 }
-
-}  // namespace
 
 std::optional<Requirement> parse_requirement(std::string_view text, std::string* error) {
     const auto fail = [&](const std::string& why) -> std::optional<Requirement> {

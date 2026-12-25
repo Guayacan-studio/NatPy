@@ -138,6 +138,22 @@ void test_development_compiler() {
     NATPY_CHECK_EQ(empty.notes.size(), 1u);
 }
 
+// The anchor of a development compiler: the first compiler entry with a version, wherever it stands.
+void test_development_anchor() {
+    const std::string lock = kHeader + "\n[[package]]\nname = \"natpy-compiler\"\nsource = { virtual = \".\" }\n" +
+                             package("natpy-stdlib", "1.9") + package("natpy-compiler", "1.10") + package("natpy-compiler", "1.8");
+    for (const char* development : {"0", "0+unknown", "1.10.post3+gabc1234"}) {
+        const LockReport report = check_lock(lock, "uv.lock", development);
+        NATPY_CHECK_EQ(describe(report), describe(check_lock(lock, "uv.lock", "0")));
+        NATPY_REQUIRE(report.issues.size() == 2);
+        NATPY_CHECK_EQ(report.issues[0].message, "natpy-stdlib is 1.9 but the locked natpy-compiler is 1.10");
+        NATPY_CHECK_EQ(report.issues[1].message, "natpy-compiler is 1.8 but the locked natpy-compiler is 1.10");
+    }
+    // A version that is none agrees with its own text only.
+    const std::string odd = kHeader + package("natpy-compiler", "main") + package("natpy-stdlib", "main") + package("natpy-stdlib-x", "1.0");
+    NATPY_CHECK_EQ(check_lock(odd, "uv.lock", "0").issues.size(), 1u);
+}
+
 void test_umbrella_payloads() {
     // An umbrella's payloads are at its version: the payload of extra `windows-x86-64-msvc` is named
     // `<umbrella>-windows-x86-64-msvc-<flavor>`.
@@ -208,6 +224,10 @@ void test_invalid_documents() {
     NATPY_CHECK(check_lock("[[package]]\nname = 3\nversion = 4\n[[package]]\nversion = \"1\"\n", "uv.lock", "1.10")
                     .consistent());
     NATPY_CHECK(check_lock("[[package]]\nname = \"natpy-compiler\"\nversion = 4\n", "uv.lock", "1.10").consistent());
+    NATPY_CHECK(check_lock("package = [1]\n", "uv.lock", "1.10").consistent());
+    NATPY_CHECK(check_lock(kHeader + package("mylib", "1.0", "k = 3\nj = [1, { name = \"mylib-j-o0\", version = \"1.0\" }]\n"),
+                           "uv.lock", "1.10")
+                    .consistent());
     // Keys and markers uv writes elsewhere are ignored.
     NATPY_CHECK(check_lock(kHeader + "resolution-markers = [\"sys_platform == 'win32'\"]\n[manifest]\nmembers = [\"a\"]\n" +
                                package("natpy-compiler", "1.10"),
@@ -222,6 +242,7 @@ int main() {
     test_stale_entries();
     test_forks();
     test_development_compiler();
+    test_development_anchor();
     test_umbrella_payloads();
     test_invalid_documents();
     return natpy::test::finish("lock_check_test");

@@ -49,9 +49,8 @@ std::optional<std::string> git_describe_version(const std::string& dir, bool ver
     const backend::ProcessResult result =
         backend::run_process({"git", "describe", "--tags", "--always", "--dirty"}, options);
 
-    if (result.exit_code == 127 || !result.spawn_error.empty()) {
-        error = "`--lib-version git` needs git on PATH" +
-                (result.spawn_error.empty() ? std::string() : " (" + result.spawn_error + ")");
+    if (!result.spawn_error.empty()) {
+        error = "`--lib-version git` needs git on PATH (" + result.spawn_error + ")";
         return std::nullopt;
     }
     const std::string answer = last_answer_line(result.output);

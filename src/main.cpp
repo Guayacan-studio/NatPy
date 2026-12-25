@@ -5,13 +5,11 @@
 #include <chrono>
 #include <exception>
 #include <filesystem>
-#include <fstream>
 #include <iostream>
 #include <sstream>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <system_error>
 
 #include "backend/process.h"
 #include "cli/args.h"
@@ -21,6 +19,7 @@
 #include "driver/driver.h"
 #include "driver/host_flags.h"
 #include "package/pep.h"
+#include "project/files.h"
 #include "project/git_version.h"
 #include "project/installed_docs.h"
 #include "project/lock_check.h"
@@ -62,19 +61,14 @@ void report_timing(const natpy::driver::TimingInfo& timing,
 std::string resolve_library_version(natpy::cli::Config& config) {
     const bool wants_git = config.lib_version == "git";
     const bool gated = !config.require_tag.empty();
-    if (!gated && !wants_git) return {};
-    if (config.emit != "library") {
-        return gated ? "--require-tag gates the version of a library: it needs --emit library" : std::string();
-    }
-    if (config.check_only) return {};  // no bundle, no version to publish
+    if (gated && config.emit != "library") return "--require-tag gates the version of a library: it needs --emit library";
+    if (config.emit != "library" || config.check_only) return {};  // no bundle, no version to publish
 
     if (wants_git) {
-        std::error_code ec;
-        const std::string cwd = std::filesystem::current_path(ec).string();
         std::string error;
         std::string warning;
         const std::optional<std::string> version =
-            natpy::project::git_describe_version(ec ? std::string(".") : cwd, config.verbose, error, warning);
+            natpy::project::git_describe_version(natpy::project::current_directory(), config.verbose, error, warning);
         if (!warning.empty()) {
             std::cerr << natpy::cli::status_line("warning: " + warning, natpy::cli::Tone::Warning,
                                                  natpy::cli::terminal_style())
@@ -102,52 +96,23 @@ int run_check_lock(const natpy::cli::ParsedArgs& args, const natpy::cli::Config&
         return 2;
     };
 
-    std::string clash;
-    if (!args.inputs.empty()) {
-        clash = "an input (" + args.inputs.front() + ")";
-    } else if (args.given.count("project") != 0) {
-        clash = "--project";
-    } else if (args.given.count("variant") != 0) {
-        clash = "--variant";
-    } else if (args.list_variants) {
-        clash = "--list-variants";
-    } else if (args.bundle_merge) {
-        clash = "--bundle-merge";
-    } else if (args.check) {
-        clash = "--check";
-    } else if (args.clean) {
-        clash = "--clean";
-    } else if (args.given.count("emit") != 0) {
-        clash = "--emit or -c";
-    }
-    if (!clash.empty()) return usage("--check-lock takes no build options and cannot be combined with " + clash);
-
     // The lock: --lock, else ./uv.lock, else the one beside the pyproject.toml found above the working directory.
-    std::error_code ec;
     std::string lock = args.lock;
-    if (args.given.count("lock") == 0) {
-        const fs::path cwd = fs::current_path(ec);
-        if (!ec && fs::is_regular_file(cwd / "uv.lock", ec)) {
-            lock = "uv.lock";
-        } else {
-            const std::string pyproject = natpy::project::find_project_file(ec ? std::string(".") : cwd.string());
-            if (!pyproject.empty()) {
-                const fs::path beside = fs::path(pyproject).parent_path() / "uv.lock";
-                if (fs::is_regular_file(beside, ec)) lock = beside.string();
-            }
-        }
-        if (lock.empty()) {
+    if (lock.empty() && natpy::project::file_exists("uv.lock")) lock = "uv.lock";
+    if (lock.empty()) {
+        const fs::path beside =
+            fs::path(natpy::project::find_project_file(natpy::project::current_directory())).parent_path() / "uv.lock";
+        if (!natpy::project::file_exists(beside)) {
             return usage("no uv.lock in the working directory or beside the pyproject.toml above it; pass --lock <path>");
         }
+        lock = beside.string();
     }
-    std::ifstream in(fs::path(lock), std::ios::binary);
-    if (!in) return usage("cannot read the lock '" + lock + "'");
-    std::ostringstream text;
-    text << in.rdbuf();
+    const std::optional<std::string> text = natpy::project::read_file(lock);
+    if (!text.has_value()) return usage("cannot read the lock '" + lock + "'");
 
     const std::string compiler =
         natpy::package::version_from_git_describe(config.version).value_or(config.version);
-    const natpy::project::LockReport report = natpy::project::check_lock(text.str(), lock, compiler);
+    const natpy::project::LockReport report = natpy::project::check_lock(*text, lock, compiler);
     if (!report.parse_error.empty()) {
         return usage("'" + lock + "' is not valid TOML: " + report.parse_error);
     }
@@ -159,7 +124,7 @@ int run_check_lock(const natpy::cli::ParsedArgs& args, const natpy::cli::Config&
     }
     for (const natpy::project::LockIssue& issue : report.issues) {
         natpy::diagnostics::SourceSpan span(lock);
-        if (issue.line > 0) span.line = issue.line;
+        span.line = issue.line;
         found.emplace_back(natpy::diagnostics::Severity::Error, natpy::diagnostics::Stage::Resolve, issue.message,
                            std::move(span));
     }
@@ -215,14 +180,10 @@ static int run_main(int argc, char** argv) {
     natpy::cli::Config config = natpy::cli::build_config(parsed.args);
 
     if (parsed.args.check_lock) return run_check_lock(parsed.args, config);
-    if (parsed.args.given.count("lock") != 0) {
-        std::cerr << usage_error_line("--lock needs --check-lock") << "\n";
-        return 2;
-    }
 
     // The program's real location (not argv[0] resolved against the working directory): install-prefix and venv
     // detection, and the child natpy processes project mode starts, depend on it.
-    const std::string exe = natpy::backend::current_executable_path(argc > 0 ? argv[0] : "");
+    const std::string exe = natpy::backend::current_executable_path(argv[0]);
 
     if (parsed.args.list_docs || parsed.args.list_docs_json) {
         return natpy::project::run_list_docs(
@@ -232,14 +193,8 @@ static int run_main(int argc, char** argv) {
     // A distinct mode: no build and no project, just what a host of the selected bundles needs.
     if (config.host_flags) {
         const natpy::driver::RunResult result = natpy::driver::run_host_flags(config, exe);
-        if (config.error_format == "json") {
-            natpy::diagnostics::render_json(result.diagnostics, std::cerr);
-        } else if (config.error_format == "msvc") {
-            natpy::diagnostics::render_msvc(result.diagnostics, std::cerr);
-        } else {
-            natpy::diagnostics::render_human(result.diagnostics, std::cerr, natpy::cli::terminal_style(),
-                                             config.verbose);
-        }
+        natpy::diagnostics::render(result.diagnostics, config.error_format, std::cerr, natpy::cli::terminal_style(),
+                                   config.verbose);
         return result.exit_code;
     }
 
@@ -262,13 +217,9 @@ static int run_main(int argc, char** argv) {
         ? natpy::project_mode::run(*pyproject, parsed.args, config, exe)
         : natpy::driver::run(config, exe);
 
-    if (config.error_format == "json") {
-        natpy::diagnostics::render_json(result.diagnostics, std::cout);
-    } else if (config.error_format == "msvc") {
-        natpy::diagnostics::render_msvc(result.diagnostics, std::cerr);
-    } else {
-        natpy::diagnostics::render_human(result.diagnostics, std::cerr, natpy::cli::terminal_style(), config.verbose);
-    }
+    natpy::diagnostics::render(result.diagnostics, config.error_format,
+                               config.error_format == "json" ? std::cout : std::cerr, natpy::cli::terminal_style(),
+                               config.verbose);
 
     // Timing describes the in-process pipeline, which project mode does not run itself (its children do).
     // Reported in human mode only with --verbose; always in JSON.

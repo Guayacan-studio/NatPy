@@ -127,6 +127,9 @@ NATPY_SOURCES = [
     "src/project/git_version.cpp",
     "src/project/lock_check.cpp",
     "src/project/installed_docs.cpp",
+    "src/project/umbrella_marker.cpp",
+    "src/project/build_environment.cpp",
+    "src/project/project_wheels.cpp",
     "src/project/project_mode.cpp",
 ]
 
@@ -1330,7 +1333,7 @@ def main() -> None:
     driver_bundles_test = _link_against_natpy("driver_bundles_test")
     driver_layout_test = _link_against_natpy("driver_layout_test")
     driver_requests_test = _link_against_natpy("driver_requests_test")
-    terminal_test = _compile_and_link_cpp_test("terminal_test", terminal_sources + [_src("diagnostics", "render.cpp")])
+    terminal_test = _compile_and_link_cpp_test("terminal_test", terminal_sources + [_src("diagnostics", "render.cpp")] + json_sources)
     incremental_test = _compile_and_link_cpp_test("incremental_test", [_src("driver", "incremental.cpp")] + json_sources)
     compile_cache_test = _compile_and_link_cpp_test(
         "compile_cache_test", [_src("driver", "compile_cache.cpp"), _src("driver", "incremental.cpp")] + json_sources

@@ -111,6 +111,35 @@ ArgsResult& usage_error(ArgsResult& result, const std::string& message) {
   return result;
 }
 
+// --check-lock, --list-docs[-json] and --host-flags[-json] are modes of their own, never part of a build: why `args`
+// cannot ask for one together with anything else, or empty.
+std::string distinct_mode_clash(const ParsedArgs& args) {
+  const std::pair<bool, const char*> modes[] = {{args.check_lock, "--check-lock"},
+                                                {args.list_docs, "--list-docs"},
+                                                {args.list_docs_json, "--list-docs-json"},
+                                                {args.host_flags, "--host-flags"},
+                                                {args.host_flags_json, "--host-flags-json"}};
+  std::vector<std::string> asked;
+  for (const auto& [on, name] : modes) {
+    if (on) asked.push_back(name);
+  }
+  if (asked.empty()) return {};
+  const bool docs = args.list_docs || args.list_docs_json;  // --project says whose environment they are in
+  const std::pair<bool, std::string> others[] = {
+      {!args.inputs.empty(), "an input (" + (args.inputs.empty() ? "" : args.inputs.front()) + ")"},
+      {args.given.count("emit") != 0, "--emit or -c"},
+      {args.check, "--check"},
+      {args.clean, "--clean"},
+      {args.bundle_merge, "--bundle-merge"},
+      {args.given.count("project") != 0 && !docs, "--project"},
+      {args.given.count("variant") != 0, "--variant"},
+      {args.list_variants, "--list-variants"}};
+  for (const auto& [on, name] : others) {
+    if (on) asked.push_back(name);
+  }
+  return asked.size() > 1 ? asked[0] + " cannot be combined with " + asked[1] : std::string();
+}
+
 // Expands @response-file arguments (cli.md §1) into `out`, left to right.
 // Response files may not nest: an unquoted `@...` token produced by expanding
 // one response file is a usage error (exit 2). Returns false (with `result`
@@ -752,30 +781,8 @@ ArgsResult parse_args(int argc, char** argv) {
   if (parsed.emit == "shared" && parsed.linkage == "static" && parsed.given.count("linkage") != 0) {
     return usage_error(result, "--emit shared builds a shared library; it cannot be combined with --linkage static");
   }
-  // --host-flags describes bundles, never a build of its own.
-  if (parsed.host_flags || parsed.host_flags_json) {
-    std::string clash;
-    if (parsed.host_flags && parsed.host_flags_json) {
-      clash = "each other";
-    } else if (!parsed.inputs.empty()) {
-      clash = "an input (" + parsed.inputs.front() + ")";
-    } else if (parsed.given.count("emit") != 0) {
-      clash = "--emit or -c";
-    } else if (parsed.check || parsed.clean || parsed.bundle_merge || parsed.check_lock) {
-      clash = parsed.check          ? "--check"
-              : parsed.clean        ? "--clean"
-              : parsed.bundle_merge ? "--bundle-merge"
-                                    : "--check-lock";
-    } else if (!parsed.project.empty() || parsed.given.count("variant") != 0 || parsed.list_variants) {
-      clash = "project mode (--project, --variant, --list-variants)";
-    } else if (parsed.list_docs || parsed.list_docs_json) {
-      clash = "--list-docs";
-    }
-    if (!clash.empty()) {
-      return usage_error(result, std::string(parsed.host_flags ? "--host-flags" : "--host-flags-json") +
-                                     " cannot be combined with " + clash);
-    }
-  }
+  if (const std::string clash = distinct_mode_clash(parsed); !clash.empty()) return usage_error(result, clash);
+  if (parsed.given.count("lock") != 0 && !parsed.check_lock) return usage_error(result, "--lock needs --check-lock");
   return result;
 }
 
