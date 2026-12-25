@@ -883,7 +883,81 @@ It is no part of the battery: its numbers depend on the machine. A change to
 code generation or to the runtime is measured with it before and after, on both
 backends (`--no-gc`), and a program slower than CPython is a finding.
 
-## 11. Coverage of natpy's own sources
+## 11. Coverage
+
+What the tests leave untested is measured, limited per file by a committed baseline, and summed up in one figure, the
+badge of the README. Four components count:
+
+| Component | Files | Exercised by |
+|---|---|---|
+| `compiler` | `src/` without `frontend/cpython_glue/` | the whole battery, the stdlib builds and the C++ unit tests |
+| `runtime` | `runtime/include/natpy_rt/` | the fixtures' programs and the runtime's C++ tests, on both backends |
+| `stdlib` | `runtime/python/natpy_stdlib/**/*.py` | the fixtures' programs, on both backends |
+| `sgcl` | the headers of `third_party/sgcl` | SGCL's own tests, in its own repository |
+
+### 11.1 What is counted
+
+An **item** is a line that has code, or a condition: a leaf of a boolean expression (`a && b` has two).
+
+- A line is covered once any test on any platform executes it.
+- A condition is covered once it was seen true and seen false, whichever tests and platforms saw each side.
+- An item is in the total as soon as one platform of CI compiles it. The platforms are macOS arm64, Windows x64
+  (LLVM-mingw) and Linux x64, so `#ifdef _WIN32` code counts once, and what covers it is the Windows job. No platform
+  can reach 100 % alone; their union can.
+- Instantiations of a template, the overloads natpy expands a union into and the two memory backends are one item
+  each, covered when any of them is.
+- **What no test instantiates is uncovered, never absent.** Clang keeps no counters for a template that no program
+  instantiates, nor for an `if constexpr` arm that none selects; the gate finds their lines and conditions in the
+  source.
+
+**The figure** is `covered items / all items` over lines and conditions of the four components together: a sum of
+items, never a mean of percentages, so a file weighs what its code weighs. It is rounded down to one decimal, and
+100 % means every line and both sides of every condition. The table beside it (`tests/coverage/README.md`) gives lines and
+conditions of each component. SGCL's numbers are the ones its repository committed at the pinned submodule commit; while
+that commit has none, the table says so and the figure leaves SGCL out.
+
+### 11.2 What is left out, and shown
+
+Two things are not in the total. Both are counted next to the figure, never silently dropped.
+
+1. **Code that no platform of CI compiles**: lines under a preprocessor condition that is false on all three (MSVC and
+   clang-cl, consoles, mobile, the browser). It is found, not declared, and listed by file. C++ that CI compiles stays in
+   the total even when it serves such a target: natpy writes a command line for `cl.exe` on any machine, so a unit
+   test can check it.
+2. **Code that cannot run by design**, declared in `tests/coverage/unreachable.txt`. Only two reasons are accepted:
+   - `invariant`: it runs only if natpy or the runtime has a bug. It must end in the failure (abort, throw of an internal
+     error); code that recovers is not one, it is a path to test or to delete.
+   - `system`: it runs only if the system refuses what it never refuses in a healthy process (an allocation, a lock, a
+     thread, the clock), and nothing a test can set up makes it refuse. A missing file, a full pipe, a killed child or a
+     bad argument can be set up, so they are not reasons.
+
+An entry names one file, the reason, a sentence that argues it, and the exact source lines (at most eight). It excuses
+only the uncovered items on those lines. The gate rejects an entry whose text is no longer in the file, or whose items a
+test covers, so the list cannot outlive its cause. It excuses the missing side of a condition only if the other side was
+seen: a check that no test even reaches is untested, not unreachable. There are no ignore comments in the sources, no
+excluded files or directories, and no reason "hard to test".
+
+First ask whether the code should exist: a check that cannot fail because the line above decides it is deleted, not
+listed.
+
+### 11.3 The gate
+
+`tests/coverage/baseline.txt` holds each file's uncovered lines and conditions, over the union. A pull request that
+raises a number fails, and the gate names the new items.
+
+- **Counts, not percentages**: deleting tested code is no regression, and untested new code is one however large its
+  file.
+- **A rise fails**: add a test that reaches the items, or commit the higher baseline, which the pull request then shows.
+- **A fall passes** and asks for a new baseline.
+- **Moved code is not new**: an item one file gained and another lost, with the same text, counts for neither.
+- **A platform without a measurement is no regression.** `tests/coverage/uncovered.txt` holds what each platform saw of
+  every item that some platform leaves uncovered. When a job gave no measurement, the baseline is recomputed for the
+  platforms that did, and those are compared; the gate says which one is missing. This is also how one machine alone
+  checks a change.
+- **An item that depends on a race** gets a test that decides it. One that no test can decide is listed with the reason
+  `race` in `unreachable.txt`: it stays in the total as uncovered, and the gate does not judge it.
+
+### 11.4 Measuring
 
 `tests/coverage/baseline.txt` holds, for each file of `src/` (without `cpython_glue/`), how many lines no test
 executes and how many conditions no test sees both true and false. A condition is a leaf of a boolean expression:
@@ -896,13 +970,6 @@ scons coverage_baseline mode=testing coverage=1   # run the whole battery and wr
 python3 tools/coverage_gate.py self-test
 ```
 
-- **Counts, not percentages**: deleting tested code is no regression, and untested new code is one however large its
-  file.
-- **A rise fails** and names the lines and conditions that are not in the baseline. Add a fixture that reaches them, or
-  commit the higher baseline, which the pull request then shows.
-- **A fall passes** and asks for a new baseline.
-- **Moved code is not new**: `tests/coverage/uncovered.txt` holds a hash of the text of each uncovered item, and an
-  item one file gained and another lost counts for neither. It also tells which items are new; the counts alone decide.
 - **After a merge conflict** in `tests/coverage/`, take either side and write the baseline again, or commit the
   `coverage-baseline` artifact of the CI run.
 
