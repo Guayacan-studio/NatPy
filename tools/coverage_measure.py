@@ -240,7 +240,11 @@ def measure_natpy(build: Path, repo: Path, compiler: str) -> dict:
             of_natpy += profiles
     counts.add(export_program(natpy, of_natpy, compiler))
     counts.load(programs)
+    return natpy_states(counts, build, repo)
 
+
+def natpy_states(counts: Counts, build: Path, repo: Path) -> dict:
+    """The states of natpy's, the runtime's and the stdlib's sources, from the counts of the programs that ran."""
     generated: dict[str, tuple[dict[int, int], Spans]] = {}
     own_files: dict[str, tuple[dict[int, int], Spans]] = {}
     root = repo.resolve().as_posix().rstrip("/") + "/"

@@ -7,6 +7,8 @@
     python tools/coverage_gate.py measure --build build/scons/<key>-coverage --out m.json   what this machine saw
     python tools/coverage_gate.py check m1.json m2.json ...     compares the union of the measurements with the baseline
     python tools/coverage_gate.py update m1.json m2.json ...    records it in tests/coverage/
+    python tools/coverage_gate.py left m.json --build <tree> --programs p.json --file '*statistics*'
+                                                                what a few fixtures leave uncovered (testing.md 11.4)
     python tools/coverage_gate.py self-test
 
 `--root` names the repository to judge, which has a tests/coverage/coverage.toml. SGCL's uses this same file.
@@ -15,6 +17,7 @@ See docs/04-compiler-internals/testing.md section 11.
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import hashlib
 import json
 import os
@@ -685,6 +688,26 @@ def update(project: Project, paths: list[Path]) -> int:
     return 1 if run.problems else 0
 
 
+def left(project: Project, before: Path, build: Path, programs: Path | None, pattern: str) -> int:
+    """Prints what `before` leaves uncovered in the files `pattern` matches, less what the runs in `programs` cover."""
+    files = json.loads(before.read_text(encoding="utf-8"))["files"]
+    if programs is not None:
+        counts = coverage_measure.Counts()
+        counts.load(programs)
+        extra = coverage_measure.natpy_states(counts, build.resolve(), project.root)["files"]
+        for name, now in extra.items():
+            known = files.setdefault(name, now)
+            for n, state in now["lines"].items():
+                known["lines"][n] = max(known["lines"].get(n, "-"), state)
+            for place, (state, shown) in now["conditions"].items():
+                old = known["conditions"].setdefault(place, [state, shown])
+                old[0] = coverage_measure.join_sides(old[0], state)
+    files = {name: one for name, one in files.items() if fnmatch.fnmatch(name, pattern)}
+    sources = {name: (project.root / name).read_text(encoding="utf-8") for name in files}
+    print(full_report(join({"here": files}, ["here"], sources, {}), [0]), end="")
+    return 0
+
+
 # --- self-test -----------------------------------------------------------------------------
 def self_test() -> None:
     def expect(condition: bool, what: object) -> None:
@@ -881,6 +904,11 @@ def main() -> int:
         command.add_argument("measurements", nargs="*", type=Path)
         if name == "check":
             command.add_argument("--out", type=Path, default=Path("coverage"), help="where to write what `update` would")
+    command = commands.add_parser("left", help="what a few fixtures leave uncovered, on top of a measurement")
+    command.add_argument("measurement", type=Path, help="a whole battery's measurement.json")
+    command.add_argument("--build", type=Path, default=Path("."), help="with --programs: the coverage=1 build tree")
+    command.add_argument("--programs", type=Path, help="what run_tests.py --coverage-out wrote")
+    command.add_argument("--file", default="*", help="glob of the sources to report")
     commands.add_parser("self-test")
     args = parser.parse_args()
     root = args.root.resolve()
@@ -897,6 +925,8 @@ def main() -> int:
         args.out.write_text(json.dumps(result), encoding="utf-8")
         return 0
     project = Project.load(root)
+    if args.command == "left":
+        return left(project, args.measurement, args.build, args.programs, args.file)
     return check(project, args.measurements, args.out) if args.command == "check" else update(project, args.measurements)
 
 
