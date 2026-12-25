@@ -62,6 +62,7 @@ struct NatpyFormatSpec {
     int64_t precision = -1;
     char frac_grouping = 0;  // ',' '_' or 0: Python 3.14's fractional-part separator
     char type = 0;
+    int group = 0;  // digits between two separators, 0 for none
 };
 
 [[noreturn]] inline void natpy_format_value_error(const std::string& msg) {
@@ -87,6 +88,28 @@ int64_t natpy_int_from_native(T v) {
 }
 
 inline bool natpy_is_format_align(char c) { return c == '<' || c == '>' || c == '=' || c == '^'; }
+
+// A presentation type as an error message shows it.
+inline std::string natpy_format_code_text(char code) {
+    if (code > ' ' && code <= '~') return std::string(1, code);
+    char hex[8];
+    std::snprintf(hex, sizeof(hex), "\\x%x", static_cast<unsigned>(static_cast<unsigned char>(code)));
+    return hex;
+}
+
+[[noreturn]] inline void natpy_format_unknown_code(char code, std::string_view type_name) {
+    natpy_format_value_error("Unknown format code '" + natpy_format_code_text(code) + "' for object of type '" +
+                             std::string(type_name) + "'");
+}
+
+// Group size for the spec's separator (PEP 378/515), or ValueError for an incompatible type.
+inline int natpy_format_group_size(const NatpyFormatSpec& f, char effective_type) {
+    if (f.grouping == 0) return 0;
+    if (std::string_view("defgEG%F").find(effective_type) != std::string_view::npos) return 3;
+    if (f.grouping == '_' && std::string_view("boxX").find(effective_type) != std::string_view::npos) return 4;
+    natpy_format_value_error(std::string("Cannot specify '") + f.grouping + "' with '" +
+                             natpy_format_code_text(effective_type) + "'.");
+}
 
 // `default_align`: '>' for numbers, '<' for strings (a bare `0` flag implies '=' only for '>').
 inline NatpyFormatSpec natpy_parse_format_spec(std::string_view spec, char default_align,
@@ -149,7 +172,7 @@ inline NatpyFormatSpec natpy_parse_format_spec(std::string_view spec, char defau
         bool has_precision = parse_int(f.precision);
         if (pos < end && (spec[pos] == ',' || spec[pos] == '_')) {
             f.frac_grouping = spec[pos++];
-            if (pos < end && (spec[pos] == ',' || spec[pos] == '_') && spec[pos] != f.frac_grouping) {
+            if (pos < end && spec[pos] == (f.frac_grouping == ',' ? '_' : ',')) {
                 natpy_format_value_error("Cannot specify both ',' and '_'.");
             }
         } else if (!has_precision) {
@@ -161,32 +184,12 @@ inline NatpyFormatSpec natpy_parse_format_spec(std::string_view spec, char defau
                                  std::string(type_name) + "'");
     }
     if (pos < end) f.type = spec[pos];
+    f.group = natpy_format_group_size(f, f.type != 0 ? f.type : default_align == '>' ? 'd' : 's');
     return f;
-}
-
-// Group size for the spec's separator (PEP 378/515), or ValueError for an incompatible type.
-inline int natpy_format_group_size(const NatpyFormatSpec& f, char effective_type) {
-    if (f.grouping == 0) return 0;
-    switch (effective_type) {
-        case 'd': case 'e': case 'f': case 'g': case 'E': case 'G': case '%': case 'F': case 0:
-            return 3;
-        case 'b': case 'o': case 'x': case 'X':
-            if (f.grouping == '_') return 4;
-            break;
-        default:
-            break;
-    }
-    std::string msg = "Cannot specify '";
-    msg += f.grouping;
-    msg += "' with '";
-    msg += effective_type;
-    msg += "'.";
-    natpy_format_value_error(msg);
 }
 
 inline std::string natpy_format_repeat_fill(const std::string& fill, int64_t n) {
     std::string out;
-    if (n <= 0) return out;
     out.reserve(fill.size() * static_cast<size_t>(n));
     for (int64_t i = 0; i < n; ++i) out += fill;
     return out;
@@ -230,12 +233,12 @@ inline std::string natpy_format_group_digits(std::string digits, int group, char
 
 // sign + prefix + integer digits (grouped) + rest ('.frac', 'e+NN', '%').
 inline std::string natpy_format_number(const std::string& sign, const std::string& prefix, std::string digits,
-                                       const std::string& rest, const NatpyFormatSpec& f, int group) {
+                                       const std::string& rest, const NatpyFormatSpec& f) {
     char align = f.align == 0 ? '>' : f.align;
     int64_t fixed = static_cast<int64_t>(sign.size() + prefix.size() + utf8_codepoint_count(rest));
-    const bool number = !digits.empty() && digits[0] >= '0' && digits[0] <= '9';  // no 'inf' or 'nan'
+    const bool number = !digits.empty();  // 'inf', 'nan' and a character are all `rest`
     int64_t min_width = (number && f.fill == "0" && align == '=' && f.width > fixed) ? f.width - fixed : 0;
-    std::string body_digits = natpy_format_group_digits(std::move(digits), group, f.grouping, min_width);
+    std::string body_digits = natpy_format_group_digits(std::move(digits), f.group, f.grouping, min_width);
     int64_t len = fixed + static_cast<int64_t>(utf8_codepoint_count(body_digits));
     if (align == '=') {
         std::string pad = f.width > len ? natpy_format_repeat_fill(f.fill, f.width - len) : std::string();
@@ -277,11 +280,9 @@ inline std::string natpy_float_general(double v, int precision, int exp_threshol
     if (exp10 >= -4 && exp10 < exp_threshold) {
         out = natpy_float_to_chars(v, std::chars_format::fixed, p - 1 - exp10);
         if (!alternate) natpy_strip_trailing_fraction_zeros(out);
-        else if (out.find('.') == std::string::npos) out += '.';
     } else {
         std::string mantissa = sci.substr(0, e);
         if (!alternate) natpy_strip_trailing_fraction_zeros(mantissa);
-        else if (mantissa.find('.') == std::string::npos) mantissa += '.';
         out = mantissa + natpy_float_exponent_text(exp10, upper);
     }
     return out;
@@ -296,10 +297,8 @@ inline std::string natpy_format_float(double value, std::string_view spec, std::
         case 0: case 'e': case 'E': case 'f': case 'F': case 'g': case 'G': case 'n': case '%':
             break;
         default:
-            natpy_format_value_error(std::string("Unknown format code '") + type + "' for object of type '" +
-                                     std::string(type_name) + "'");
+            natpy_format_unknown_code(type, type_name);
     }
-    int group = natpy_format_group_size(f, type);
     bool upper = type == 'E' || type == 'F' || type == 'G';
     bool percent = type == '%';
     double v = percent ? value * 100.0 : value;
@@ -316,25 +315,23 @@ inline std::string natpy_format_float(double value, std::string_view spec, std::
                     text = single ? natpy_float_repr_abs(static_cast<float>(a)) : natpy_float_repr_abs(a);
                 } else {
                     text = natpy_float_general(a, precision, precision == 0 ? 0 : precision - 1, f.alternate, false);
-                    if (text.find('.') == std::string::npos && text.find('e') == std::string::npos) text += ".0";
+                    if (!f.alternate && text.find_first_of(".e") == std::string::npos) text += ".0";
                 }
                 break;
             case 'e': case 'E': {
                 text = natpy_float_to_chars(a, std::chars_format::scientific, precision);
                 size_t e = text.find('e');
-                std::string mantissa = text.substr(0, e);
-                if (f.alternate && mantissa.find('.') == std::string::npos) mantissa += '.';
-                text = mantissa + natpy_float_exponent_text(std::stoi(text.substr(e + 1)), upper);
+                text = text.substr(0, e) + natpy_float_exponent_text(std::stoi(text.substr(e + 1)), upper);
                 break;
             }
             case 'f': case 'F': case '%':
                 text = natpy_float_to_chars(a, std::chars_format::fixed, precision);
-                if (f.alternate && text.find('.') == std::string::npos) text += '.';
                 break;
             default:  // 'g' 'G' 'n'
                 text = natpy_float_general(a, precision, precision == 0 ? 1 : precision, f.alternate, upper);
                 break;
         }
+        if (f.alternate && text.find('.') == std::string::npos) text.insert(std::min(text.find_first_of("eE"), text.size()), ".");
         if (negative && f.coerce_neg_zero && text.find_first_of("123456789") == std::string::npos) negative = false;
     }
     if (f.frac_grouping != 0) {
@@ -355,7 +352,7 @@ inline std::string natpy_format_float(double value, std::string_view spec, std::
     if (int_end == std::string::npos) int_end = text.size();
     std::string digits = text.substr(0, int_end);
     std::string rest = text.substr(int_end);
-    return natpy_format_number(natpy_format_sign(negative, f.sign), "", std::move(digits), rest, f, group);
+    return natpy_format_number(natpy_format_sign(negative, f.sign), "", std::move(digits), rest, f);
 }
 
 // ---- int ---------------------------------------------------------------
@@ -371,18 +368,16 @@ std::string natpy_format_int_parts(bool negative, uint64_t mag, std::string_view
         case 0: case 'd': case 'n': case 'b': case 'o': case 'x': case 'X': case 'c':
             break;
         default:
-            natpy_format_value_error(std::string("Unknown format code '") + type + "' for object of type '" +
-                                     std::string(type_name) + "'");
+            natpy_format_unknown_code(type, type_name);
     }
     if (f.precision >= 0) natpy_format_value_error("Precision not allowed in integer format specifier");
     if (f.coerce_neg_zero) natpy_format_value_error("Negative zero coercion (z) not allowed in integer format specifier");
-    int group = natpy_format_group_size(f, type == 0 ? 'd' : type);
     if (type == 'c') {
         if (f.sign != 0) natpy_format_value_error("Sign not allowed with integer format specifier 'c'");
         if (f.alternate) natpy_format_value_error("Alternate form (#) not allowed with integer format specifier 'c'");
         if (negative || mag > 0x10FFFF) natpy_throw_overflow_error("%c arg not in range(0x110000)");
         std::string ch = utf8_encode_codepoint(static_cast<uint32_t>(mag));
-        return natpy_format_number("", "", "", ch, f, 0);
+        return natpy_format_number("", "", "", ch, f);
     }
     int base = 10;
     std::string prefix;
@@ -396,10 +391,10 @@ std::string natpy_format_int_parts(bool negative, uint64_t mag, std::string_view
     std::string digits(buf, res.ptr);
     if (type == 'X') {
         for (char& c : digits) {
-            if (c >= 'a' && c <= 'f') c = static_cast<char>(c - 'a' + 'A');
+            if (c >= 'a') c = static_cast<char>(c - 'a' + 'A');
         }
     }
-    return natpy_format_number(natpy_format_sign(negative, f.sign), prefix, std::move(digits), "", f, group);
+    return natpy_format_number(natpy_format_sign(negative, f.sign), prefix, std::move(digits), "", f);
 }
 
 template <typename D = void>
@@ -423,13 +418,14 @@ inline std::string natpy_format_str(std::string_view s, std::string_view spec) {
     NatpyFormatSpec f = natpy_parse_format_spec(spec, '<', "str");
     char type = f.type == 0 ? 's' : f.type;
     if (type != 's') {
-        natpy_format_value_error(std::string("Unknown format code '") + type + "' for object of type 'str'");
+        natpy_format_unknown_code(type, "str");
     }
-    if (f.sign != 0) natpy_format_value_error("Sign not allowed in string format specifier");
+    if (f.sign != 0) {
+        natpy_format_value_error(std::string(f.sign == ' ' ? "Space" : "Sign") + " not allowed in string format specifier");
+    }
     if (f.coerce_neg_zero) natpy_format_value_error("Negative zero coercion (z) not allowed in string format specifier");
     if (f.alternate) natpy_format_value_error("Alternate form (#) not allowed in string format specifier");
     if (f.align == '=') natpy_format_value_error("'=' alignment not allowed in string format specifier");
-    natpy_format_group_size(f, 's');
     std::string body;
     int64_t len;
     if (f.precision >= 0 && static_cast<int64_t>(utf8_codepoint_count(s)) > f.precision) {
@@ -931,16 +927,13 @@ std::string natpy_percent_format_impl(std::string_view fmt, std::vector<NatpyPer
                 while (i < n && fmt[i] >= '0' && fmt[i] <= '9') prec = prec * 10 + (fmt[i++] - '0');
             }
         }
-        while (i < n && (fmt[i] == 'h' || fmt[i] == 'l' || fmt[i] == 'L')) ++i;
+        if (i < n && (fmt[i] == 'h' || fmt[i] == 'l' || fmt[i] == 'L')) ++i;
         if (i >= n) natpy_format_value_error("incomplete format");
         char conv = fmt[i];
         size_t conv_index = bytes_mode ? i : utf8_codepoint_count(fmt.substr(0, i));
         ++i;
         NatpyPercentArg& a = has_key ? keyed : next_arg();
         switch (conv) {
-            case '%':
-                out += '%';
-                break;
             case 's': case 'r': case 'a': case 'b': {
                 std::string text;
                 int64_t len = 0;
@@ -983,6 +976,9 @@ std::string natpy_percent_format_impl(std::string_view fmt, std::vector<NatpyPer
                 } else if (a.kind == NatpyPercentKind::Float && !integer_only) {
                     if (std::isnan(a.f)) natpy_format_value_error("cannot convert float NaN to integer");
                     if (std::isinf(a.f)) natpy_throw_overflow_error("cannot convert float infinity to integer");
+                    if (a.f >= 9223372036854775808.0 || a.f < -9223372036854775808.0) {
+                        natpy_throw_overflow_error("float too large to fit in a 64-bit int");
+                    }
                     value = static_cast<int64_t>(a.f);
                 } else {
                     natpy_percent_type_error(std::string("%") + conv + " format: " +
@@ -997,7 +993,7 @@ std::string natpy_percent_format_impl(std::string_view fmt, std::vector<NatpyPer
                 std::string digits(buf, res.ptr);
                 if (conv == 'X') {
                     for (char& ch : digits) {
-                        if (ch >= 'a' && ch <= 'f') ch = static_cast<char>(ch - 'a' + 'A');
+                        if (ch >= 'a') ch = static_cast<char>(ch - 'a' + 'A');
                     }
                 }
                 if (prec > static_cast<int64_t>(digits.size())) digits.insert(0, static_cast<size_t>(prec) - digits.size(), '0');
@@ -1057,7 +1053,8 @@ std::string natpy_percent_format_impl(std::string_view fmt, std::vector<NatpyPer
                     }
                     ch = a.s;
                 } else {
-                    natpy_percent_type_error("%c requires an int or a unicode character, not " + a.type_name);
+                    natpy_percent_type_error("%c requires an int or a unicode character, not " +
+                                             (a.obj != nullptr ? natpy_qualified_type_name(a.obj->__class__()) : a.type_name));
                 }
                 out += natpy_percent_pad(std::move(ch), 1, width, left);
                 break;

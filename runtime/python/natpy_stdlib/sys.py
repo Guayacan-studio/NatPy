@@ -108,13 +108,7 @@ def _get_argv() -> list[str]:
 argv: list[str] = _get_argv()
 
 
-def _first_argv() -> str:
-    if len(argv) > 0:
-        return argv[0]
-    return ""
-
-
-executable: str = _first_argv()
+executable: str = argv[0]
 
 
 platform: str = __emit_cpp__[str]("""
