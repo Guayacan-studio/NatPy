@@ -364,12 +364,12 @@ private:
         return n.ast->string_field("id").value_or("");
     }
     static std::string ctx_of(const TypedNode& n) {
-        const AstNode* ctx = n.ast->child("ctx");
-        return ctx != nullptr ? ctx->kind() : "Load";
+        const AstNode& ctx = n.ast->node("ctx");
+        return ctx.kind();
     }
     static std::string func_name(const TypedNode& call) {
-        const AstNode* f = call.ast->child("func");
-        if (f != nullptr && f->kind() == "Name") return f->string_field("id").value_or("");
+        const AstNode& f = call.ast->node("func");
+        if (f.kind() == "Name") return f.string_field("id").value_or("");
         return "";
     }
     // `self` of a method whose class may be subclassed: its dynamic class is the caller's to name.
@@ -503,7 +503,7 @@ private:
             expr = expr->child("body");  // always a lambda (canonical_markers.cpp); a construction runs its body
         const std::string& k = expr->kind();
         if (k == "Constant" || k == "Name" || k == "Attribute" ||
-            (k == "UnaryOp" && expr->child("operand")->kind() == "Constant")) {
+            (k == "UnaryOp" && expr->node("operand").kind() == "Constant")) {
             return;
         }
         if (module != module_) return e.mark_top("a default of " + module);
@@ -814,16 +814,15 @@ private:
     void callable_callee(TypedNode& call, const Eff& effect) {
         const natpy::ir::TypedAnnotations& a = call.annotations;
         if (a.callee.has_value()) return;
-        const AstNode* func = call.ast->child("func");
-        if (func == nullptr) return;
+        const AstNode& func = call.ast->node("func");
         PinCandidate c;
         c.node = &call;
         c.callee = true;
         c.effect = effect;
-        if (func->kind() == "Attribute") {
+        if (func.kind() == "Attribute") {
             const bool has_receiver = a.call_binding.has_value() && a.call_binding->has_receiver;
             if (!has_receiver || a.attr_dunder_call) return;
-            c.chain.insert(func->string_field("attr").value_or(""));
+            c.chain.insert(func.string_field("attr").value_or(""));
             TypedNode* base = &call.children[0];
             while (plain_field_read(*base)) {
                 c.chain.insert(base->ast->string_field("attr").value_or(""));
@@ -832,8 +831,8 @@ private:
             if (base->kind == TypedNodeKind::Name && !base->annotations.narrowed_from.has_value()) {
                 c.global = global_key(*base);
             }
-        } else if (func->kind() == "Name") {
-            std::string id = func->string_field("id").value_or("");
+        } else if (func.kind() == "Name") {
+            std::string id = func.string_field("id").value_or("");
             if (closures_.count(id) != 0) return;
             c.global = global_key_of(id);
             if (c.global.empty()) return;
@@ -934,7 +933,8 @@ private:
         case TypedNodeKind::NamedExpr: {
             e = walk_children(n);
             std::string target;
-            if (const AstNode* t = n.ast->child("target")) target = t->string_field("id").value_or("");
+            const AstNode& t = n.ast->node("target");
+            target = t.string_field("id").value_or("");
             if (global_names_.count(target) != 0) e.globals.insert(module_ + "::" + target);
             release_of(n.type, e);
             return e;
@@ -1028,8 +1028,7 @@ private:
                 } else {
                     for (const TypedNode& c : n.children) callbacks_of_node(c, own);
                 }
-            } else if (n.kind == TypedNodeKind::UnaryOp && n.ast->child("op") != nullptr &&
-                       n.ast->child("op")->kind() == "Not") {
+            } else if (n.kind == TypedNodeKind::UnaryOp && n.ast->node("op").kind() == "Not") {
                 truth_into(n.children[0].type, own);
             }
             release_of(n.type, own);
@@ -1107,7 +1106,8 @@ private:
             e = walk(n.children[0]);
             const std::set<std::string> outer = frame_names_;
             for (const AstNode& gen : n.ast->nodes("generators")) {
-                if (const AstNode* target = gen.child("target")) collect_ast_bindings(*target, frame_names_);
+                const AstNode& target = gen.node("target");
+                collect_ast_bindings(target, frame_names_);
             }
             e.merge(walk_children(n, 1));
             frame_names_ = outer;
@@ -1325,9 +1325,7 @@ private:
         case TypedNodeKind::AnnAssign:
         case TypedNodeKind::AugAssign: bind(n.children[0], bind); break;
         case TypedNodeKind::For: bind(n.children[1], bind); break;
-        case TypedNodeKind::NamedExpr:
-            if (const AstNode* t = n.ast->child("target")) names.insert(t->string_field("id").value_or(""));
-            break;
+        case TypedNodeKind::NamedExpr: names.insert(n.ast->node("target").string_field("id").value_or("")); break;
         default:
             break;
         }

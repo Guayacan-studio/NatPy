@@ -95,7 +95,7 @@ struct NumericLiteral {
 };
 NumericLiteral numeric_literal(const AstNode* a) {
     NumericLiteral literal;
-    if (a->kind() == "UnaryOp" && a->child("op")->kind() == "USub") {
+    if (a->kind() == "UnaryOp" && a->node("op").kind() == "USub") {
         literal.negated = true;
         a = a->child("operand");
     }
@@ -122,6 +122,43 @@ bool is_constant_true(const AstNode* a) {
     if (a->kind() != "Constant") return false;
     const AstValue* v = a->get("value");
     return v->is_bool() && v->as_bool();
+}
+
+// Whether control never leaves the statement `n` at its end (cfg.cpp builds no block after it).
+bool never_falls_through(const TypedNode& n) {
+    switch (n.kind) {
+        case TypedNodeKind::Return:
+        case TypedNodeKind::Raise:
+        case TypedNodeKind::Break:
+        case TypedNodeKind::Continue: return true;
+        case TypedNodeKind::Block: return std::any_of(n.children.begin(), n.children.end(), never_falls_through);
+        case TypedNodeKind::If:
+            return n.children.size() == 3 && never_falls_through(n.children[1]) && never_falls_through(n.children[2]);
+        case TypedNodeKind::Try: {
+            const auto handlers = n.children.begin() + 1;
+            const auto orelse = handlers + static_cast<std::ptrdiff_t>(n.ast->list("handlers").size());
+            const bool body =
+                never_falls_through(n.children[0]) || (!n.ast->list("orelse").empty() && never_falls_through(*orelse));
+            return body && std::all_of(handlers, orelse, never_falls_through);
+        }
+        default: return false;
+    }
+}
+
+bool yields(const TypedNode& n) {
+    return n.kind == TypedNodeKind::Yield || std::any_of(n.children.begin(), n.children.end(), yields);
+}
+
+// Drops the statements that can never run: no analysis sees them, so none has decided how they read a local. A `yield`
+// among them stays, since it is what makes the function a generator.
+void drop_unreachable(TypedNode& n) {
+    if (n.kind == TypedNodeKind::Block) {
+        const auto last = std::find_if(n.children.begin(), n.children.end(), never_falls_through);
+        if (last != n.children.end() && std::none_of(last + 1, n.children.end(), yields)) {
+            n.children.erase(last + 1, n.children.end());
+        }
+    }
+    for (TypedNode& c : n.children) drop_unreachable(c);
 }
 
 class Analyzer {
@@ -261,8 +298,8 @@ private:
     }
 
     static std::string func_name(const TypedNode& call) {
-        const AstNode* f = call.ast->child("func");
-        if (f != nullptr && f->kind() == "Name") return f->string_field("id").value_or("");
+        const AstNode& f = call.ast->node("func");
+        if (f.kind() == "Name") return f.string_field("id").value_or("");
         return "";
     }
 
@@ -403,10 +440,7 @@ private:
         return e;
     }
 
-    std::string op_kind(const AstNode* ast, const char* field = "op") const {
-        const AstNode* op = ast != nullptr ? ast->child(field) : nullptr;
-        return op != nullptr ? op->kind() : "";
-    }
+    static const std::string& op_kind(const AstNode* ast) { return ast->node("op").kind(); }
 
     // The binary arithmetic operator `op` on `l` and `r`, whose right operand's AST is `rhs`.
     void binop_into(const std::string& op, const std::optional<ResolvedType>& l, const std::optional<ResolvedType>& r,
@@ -835,14 +869,12 @@ private:
             children_into(n, e);
             const std::optional<ResolvedType> base = n.children[0].type;
             if (a.fixed_tuple_slice.has_value()) return e;
-            const AstNode* slice = n.ast->child("slice");
-            bool tuple_get = base.has_value() && is_builtin_named(*base, "tuple") && slice != nullptr &&
-                             slice->kind() == "Constant";
+            const AstNode& slice = n.ast->node("slice");
+            bool tuple_get = base.has_value() && is_builtin_named(*base, "tuple") && slice.kind() == "Constant";
             if (tuple_get) return e;
-            if (slice != nullptr && slice->kind() == "Slice" &&
-                (is_builtin_named(*base, "list") || is_text(base->id) || is_builtin_named(*base, "tuple") ||
-                 is_builtin_named(*base, "_VarTuple"))) {
-                const AstNode* step = slice->child("step");
+            if (slice.kind() == "Slice" && (is_builtin_named(*base, "list") || is_text(base->id) ||
+                                            is_builtin_named(*base, "tuple") || is_builtin_named(*base, "_VarTuple"))) {
+                const AstNode* step = slice.child("step");
                 if (step == nullptr || is_nonzero_literal(step)) return e;
             }
             if (a.resolved_dunder.has_value()) {
@@ -897,7 +929,7 @@ private:
         case TypedNodeKind::AugAssign: bind(n.children[0], bind); break;
         case TypedNodeKind::For: bind(n.children[1], bind); break;
         case TypedNodeKind::NamedExpr:
-            if (const AstNode* t = n.ast->child("target")) frame_names_.insert(t->string_field("id").value_or(""));
+            frame_names_.insert(n.ast->node("target").string_field("id").value_or(""));
             break;
         default:
             break;
@@ -996,6 +1028,7 @@ private:
 
         // Function bodies.
         for (auto& [qname, body] : typed.functions) {
+            drop_unreachable(body.body);
             std::string key = module_ + "::" + qname;
             ResolvedFunction* rf = &function_of(interfaces_, key);
             frame_names_.clear();

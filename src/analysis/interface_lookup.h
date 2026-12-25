@@ -78,6 +78,11 @@ inline sema::ResolvedFunction& function_of(Interfaces& interfaces, const std::st
     return overload.has_value() ? found->overloads.at(*overload) : *found;
 }
 
+inline const sema::ResolvedFunction& function_of(const Interfaces& interfaces, const std::string& key,
+                                                 sema::ClassInterface** owner = nullptr) {
+    return function_of(const_cast<Interfaces&>(interfaces), key, owner);
+}
+
 // The class of a synthesized dataclass constructor's key, "<module>::<class>".
 inline const sema::ClassInterface& class_of(const Interfaces& interfaces, const std::string& key) {
     const std::string::size_type sep = key.find("::");
