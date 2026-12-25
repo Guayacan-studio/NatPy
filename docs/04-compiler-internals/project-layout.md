@@ -305,7 +305,9 @@ NatPy/
 ├── bench/                       # programs measured against CPython (testing.md §10)
 ├── tools/                       # dev utilities
 │   ├── check_installed_wheels.py # installs a release's wheels and builds with them (release.yml)
-│   ├── coverage_gate.py         # the coverage of natpy's own sources against tests/coverage/ (testing.md §11)
+│   ├── coverage_gate.py         # judges the platforms' union against tests/coverage/, writes the badge (testing.md §11)
+│   ├── coverage_measure.py      #   from the profiles of a coverage=1 build to what this platform covered
+│   ├── coverage_source.py       #   code Clang has no counters for; emitted C++ back to its .py
 │   ├── gen_reserved_macros.py   # refreshes src/codegen/reserved_macros.inc from a toolchain's prelude
 │   └── natpy_ast_dump.py        # exists — stdlib-only ast.parse()→JSON dump script,
 │                                 #   the python-fallback bridge's script, invoked as a
@@ -660,9 +662,11 @@ GitHub Actions runs `scons` directly on hosted runners (`.github/workflows/ci.ym
 
 | Job | Runner | Toolchain | `scons test` arguments | Compiled besides |
 |---|---|---|---|---|
-| Windows x64 | `windows-2025` | LLVM-mingw clang | `target_platform=windows-desktop toolchain=mingw` | `web_smoke`: the browser payload, and a program run under Node |
-| macOS arm64 | `macos-15` | Apple Clang | `target_platform=macos-desktop toolchain=clang coverage=1`, then the coverage gate ([testing.md §11](testing.md#11-coverage-of-natpys-own-sources)) | the `ios-*-o0` stdlib bundles |
-| Linux x64 (does not gate) | `ubuntu-24.04` | Clang 19 | `target_platform=linux-desktop` | - |
+| Windows x64 | `windows-2025` | LLVM-mingw clang | `target_platform=windows-desktop toolchain=mingw coverage=1` | `web_smoke`: the browser payload, and a program run under Node |
+| macOS arm64 | `macos-15` | Apple Clang | `target_platform=macos-desktop toolchain=clang coverage=1` | the `ios-*-o0` stdlib bundles |
+| Linux x64 (does not gate) | `ubuntu-24.04` | Clang 19 | `target_platform=linux-desktop coverage=1` | - |
+
+A last job joins what the three measured and runs the coverage gate ([testing.md §11](testing.md#11-coverage)).
 
 Every job builds with `mode=testing` for the host architecture alone; only the release's macOS package passes
 `universal=1`, because a universal compile takes about twice as long per translation unit. `scons test` is the

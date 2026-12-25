@@ -31,6 +31,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from directives import STAGES, Fixture, has_directive_header, parse_case_file, parse_project_file  # noqa: E402
 from scheduler import Job, Scheduler, default_memory_budget_mb, machine_cpus  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "tools"))
+import coverage_measure  # noqa: E402
+
 HARNESS_DIR = Path(__file__).resolve().parent
 
 # Bounds one CPython oracle run, one compiled-binary run, and each helper subprocess.
@@ -492,6 +495,8 @@ def _extra_flags(args, linkage: str = "static", cpus: int = 1) -> list[str]:
     if linkage == "shared":
         # The fixture links the shared stdlib and runs with it deployed beside it (shared-libraries.md).
         flags += ["--linkage", "shared"]
+    elif getattr(args, "coverage_stdlib", None):
+        flags += ["--lib-search", args.coverage_stdlib]
     if args is not None and (getattr(args, 'verbose', False) or getattr(args, 'verbose_failfast', False)):
         flags.append("-v")
     if args is not None and getattr(args, 'windows_toolchain', None):
@@ -564,10 +569,27 @@ def compiler_build(natpy: str, cxx: str, fx: Fixture, workdir: Path, backend: st
     return proc, binary, (time.monotonic() - t0) * 1000
 
 
+def _profile_dir(binary: Path) -> Path:
+    return binary.with_name(binary.name + ".profile")
+
+
 def run_binary(binary: Path, shard: tuple[int, int] | None = None) -> tuple[subprocess.CompletedProcess, float]:
+    env = _shard_env(os.environ.copy(), shard)
+    if "LLVM_PROFILE_FILE" in env:
+        # A coverage run: natpy's own profile stays natpy's, and each program has a directory for its processes.
+        env["LLVM_PROFILE_FILE"] = str(_profile_dir(binary) / "%4m.profraw")
     t0 = time.monotonic()
-    proc = _run_capture([str(binary)], timeout=RUN_TIMEOUT_SECONDS, env=_shard_env(os.environ.copy(), shard))
+    proc = _run_capture([str(binary)], timeout=RUN_TIMEOUT_SECONDS, env=env)
     return proc, (time.monotonic() - t0) * 1000
+
+
+def collect_coverage(binary: Path, args, linkage: str) -> None:
+    """Adds what the program's runs covered of the stdlib and the runtime, and drops its profiles: each is as large as
+    the program's counters."""
+    profiles = sorted(_profile_dir(binary).glob("*.profraw"))
+    if args.program_coverage is not None and linkage == "static" and profiles:
+        args.program_coverage.add(coverage_measure.export_program(binary, profiles, args.cxx or "clang++"))
+        shutil.rmtree(_profile_dir(binary), ignore_errors=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -729,6 +751,7 @@ def run_fixture(fx: Fixture, args, backend: str, linkage: str = "static", cpus: 
     if effective_stage == "build":
         return PASS, "build ok", ""
     run, native_ms = run_binary(binary)
+    collect_coverage(binary, args, linkage)
     timing = (f"python: {orc_ms:.0f}ms  " if fx.kind == "case" else "") + f"build: {build_ms:.0f}ms  native: {native_ms:.0f}ms"
     return _judge_run(run.returncode, run.stdout, run.stderr, False, orc_out, timing)
 
@@ -836,6 +859,7 @@ class AggregatePlan:
         self._lock = threading.Lock()
         self.oracle: dict[int, str] = {}
         self.programs: dict[tuple[str, str], Path] = {}
+        self.shards_left: dict[tuple[str, str], int] = {}
 
     def oracle_job(self, shard: int):
         def run(cpus: int) -> None:
@@ -879,6 +903,7 @@ class AggregatePlan:
             self.reporter.report(PASS, label, "proj", f"{self.fx.name}[build]", build_ms, f"build ok on {cpus} CPU(s)")
             with self._lock:
                 self.programs[(backend, linkage)] = program
+                self.shards_left[(backend, linkage)] = AGGREGATE_SHARDS
                 ready = list(self.oracle)
             for shard in ready:
                 self._submit_run((backend, linkage), program, shard)
@@ -898,6 +923,11 @@ class AggregatePlan:
             status, detail, full = _judge_run(proc.returncode, proc.stdout, proc.stderr, False, self.oracle[shard],
                                               f"native: {native_ms:.0f}ms")
             self.reporter.report(status, label, "proj", name, native_ms, detail, full)
+            with self._lock:
+                self.shards_left[variant] -= 1
+                last = self.shards_left[variant] == 0
+            if last:
+                collect_coverage(program, self.args, variant[1])
 
         self.scheduler.submit(self.make_job(f"{self.fx.name}[{label} {shard + 1}/{AGGREGATE_SHARDS}]", "run-shard",
                                             run, mem_base_mb=_MEM_RUN_MB))
@@ -1014,6 +1044,11 @@ def main() -> int:
     ap.add_argument("--stdlib-bundle", default="",
                      help="the `o0` stdlib bundle this natpy's build produced, which test_stdlib_bundle_e2e checks "
                           "and test_library_bundle_flavors_e2e links instead of building their own")
+    ap.add_argument("--coverage-stdlib", default="", metavar="DIR",
+                     help="link the fixtures of the static battery against the instrumented stdlib bundle in this "
+                          "directory (testing.md §11.4)")
+    ap.add_argument("--coverage-out", default="", metavar="FILE",
+                     help="with --coverage-stdlib: write here what the fixtures' programs covered")
     ap.add_argument("--no-fuzz", action="store_true",
                      help="skip the tests/fuzz/fuzz_frontend.py grammar-fuzzing step")
     ap.add_argument("--fuzz-count", type=int, default=200,
@@ -1045,6 +1080,8 @@ def main() -> int:
     else:
         args.compile_cache = Path(args.compile_cache) if args.compile_cache else _default_compile_cache()
         _limit_compile_cache(args.compile_cache, args.compile_cache_limit)
+
+    args.program_coverage = coverage_measure.Counts() if args.coverage_out else None
 
     fixtures = [f for f in discover(Path(args.tests_dir), args.workdir)
                 if fnmatch.fnmatch(f.name, args.filter)]
@@ -1146,6 +1183,8 @@ def main() -> int:
     started = time.monotonic()
     scheduler.run()
     _save_durations(durations_dir, {**known, **measured})
+    if args.program_coverage is not None:
+        args.program_coverage.save(Path(args.coverage_out))
 
     print()
     for variant in sorted(reporter.tallies):

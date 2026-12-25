@@ -35,6 +35,7 @@ jobs:
       - run: python tools/coverage_gate.py self-test
       - run: python tests/harness/run_tests.py --oracle-only
 
+  # Each of these jobs also measures what its tests cover (coverage=1), and `coverage` below judges their union.
   test:
     name: Test (${{ matrix.name }})
     needs: quick
@@ -48,23 +49,20 @@ jobs:
           - name: Windows x64, LLVM-mingw
             id: windows
             runner: windows-2025
-            scons: target_platform=windows-desktop toolchain=mingw
+            scons: target_platform=windows-desktop toolchain=mingw coverage=1
             cross: web_smoke
             informative: false
           - name: macOS arm64, Apple Clang
             id: macos
             runner: macos-15
-            # The one job that measures the coverage of natpy's own sources: tests/coverage/ holds the numbers of this
-            # platform, and a developer's Mac can write them.
             scons: target_platform=macos-desktop toolchain=clang coverage=1
             cross: stdlib_wheels stdlib_variants=ios-*-o0
-            coverage: true
             informative: false
           # Nothing is released for Linux yet, so a failure is reported without failing the run.
           - name: Linux x64, Clang 19
             id: linux
             runner: ubuntu-24.04
-            scons: target_platform=linux-desktop
+            scons: target_platform=linux-desktop coverage=1
             cross: ""
             informative: true
     env:
@@ -97,18 +95,43 @@ jobs:
           set -f                # stdlib_variants holds patterns for SCons, not for the shell
           rm -rf build/scons/testing-*/test-work
           scons $CROSS $SCONS_ARGS mode=testing
-      # After the cross targets, so that untested code hides no other failure.
-      - name: Coverage
-        id: coverage
-        if: ${{ !cancelled() && matrix.coverage && steps.test.outcome == 'success' }}
-        run: python tools/coverage_gate.py check --build build/scons/testing-macos-desktop-clang-coverage
-      # The files to commit to tests/coverage/ when a rise is deliberate or fewer lines are left untested.
-      - if: ${{ !cancelled() && steps.coverage.outcome != 'skipped' && matrix.coverage }}
+      - if: ${{ !cancelled() && steps.test.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-baseline
-          path: build/scons/testing-macos-desktop-clang-coverage/coverage/
-          retention-days: 30
+          name: measurement-${{ matrix.id }}
+          path: build/scons/testing-*-coverage/coverage/measurement.json
+          retention-days: 7
       - name: Disk left
         if: always()
         run: df -h .
+
+  # Fails a change that leaves more untested, over the platforms together, than tests/coverage/baseline.txt. A platform
+  # whose job failed left no measurement: the others are judged alone, and the summary says so.
+  coverage:
+    name: Coverage
+    needs: test
+    if: ${{ !cancelled() && needs.test.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true      # SGCL's own numbers are in its repository
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: measurement-*
+          path: measurements
+      - name: Compare the platforms' union with the baseline
+        id: check
+        run: |
+          mapfile -t measurements < <(find measurements -name measurement.json | sort)
+          python3 tools/coverage_gate.py check "${measurements[@]}" --out coverage
+      # The files to commit to tests/coverage/ when a rise is deliberate or less code is left untested.
+      - if: ${{ !cancelled() && steps.check.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-baseline
+          path: coverage/
+          if-no-files-found: ignore
+          retention-days: 30

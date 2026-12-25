@@ -959,38 +959,59 @@ raises a number fails, and the gate names the new items.
 
 ### 11.4 Measuring
 
-`tests/coverage/baseline.txt` holds, for each file of `src/` (without `cpython_glue/`), how many lines no test
-executes and how many conditions no test sees both true and false. A condition is a leaf of a boolean expression:
-`a && b` has two. CI's macOS job measures both over its one run of `scons test` and fails when a file has more of
-either than its baseline.
-
 ```bash
-scons coverage mode=testing coverage=1            # run the whole battery and compare with the baseline
-scons coverage_baseline mode=testing coverage=1   # run the whole battery and write the baseline
+scons coverage mode=testing coverage=1            # the whole battery here, compared with the baseline
+scons coverage_baseline mode=testing coverage=1   # the whole battery here, recorded in tests/coverage/
 python3 tools/coverage_gate.py self-test
 ```
 
-- **After a merge conflict** in `tests/coverage/`, take either side and write the baseline again, or commit the
-  `coverage-baseline` artifact of the CI run.
+One machine is one platform. `coverage_baseline` replaces what the baseline holds of it, keeps what the others last saw,
+and leaves the figure as it was, since a figure needs all of them. The exact files of a pull request are the
+`coverage-baseline` artifact of its CI run:
 
-`coverage=1` instruments natpy and the C++ unit tests, in a tree of its own (`builder/coverage_support.py`). Nothing
-natpy links into a program is instrumented, nor CPython's sources. The profiles come from the build of the stdlib
-bundles, the harness with its scripts, and the unit tests; `tools/coverage_gate.py` refuses a tree in which one of them
-failed.
+```bash
+gh run download <run id> -n coverage-baseline -D tests/coverage
+```
+
+Take either side of a merge conflict in `tests/coverage/` and do the same. `report.txt`, beside the artifact's files and
+in the build tree's `coverage/`, lists everything uncovered; it is not committed.
+
+`coverage=1` has a tree of its own (`builder/coverage_support.py`), for `toolchain=clang` and `mingw`, `mode=testing`:
+
+- **natpy** and its unit tests are instrumented. Nothing natpy links into a program is, nor CPython's sources. A digest
+  ties each run's profile to the natpy it ran, and a failed run is refused.
+- **An instrumented stdlib** is built next to the ordinary ones, in `stdlib/coverage/`, from which nothing is packaged.
+  Its bundle exports the compiler flags, so each fixture of the static battery that links it, on both backends, is an
+  instrumented program. The end-to-end scripts and the shared-library runs use the ordinary stdlib, and what only they
+  run of the runtime counts as uncovered. The harness turns each program's profiles into counts when its runs end.
+- **The runtime's C++ tests** are instrumented too.
+
+`tools/coverage_measure.py` turns the counts into `coverage/measurement.json`, what this platform saw of each item.
+Clang places its counters in the C++ natpy emitted and ignores `#line`; `tools/coverage_source.py` applies the
+directives, so an item of the stdlib is a line of a `.py`, or of the C++ inside its `__emit_cpp__`. What natpy adds of
+its own (the loop over an iterator, the sorting of a caught exception) is no item. The same file finds the code that
+Clang has no counters for. Where Clang did measure a line, its word is the one that counts, with one known error: it
+reports the `else` arm of an `if constexpr` as executed although another arm was chosen. A `consteval` function never
+runs in a program and is no item.
 
 What would make two runs differ is kept out:
 
 - the fuzzer runs but is not measured: its seed is the time, and a fixed seed would still give other mutants whenever a
   fixture is added;
 - the harness starts without the build states and the compile cache of earlier runs, which skip work of natpy;
-- a condition that only two builds racing on the compile cache would reach has a test of its own
-  (`check_compile_cache` in `test_incremental_e2e.py`); give the next one that comes and goes the same;
+- a path that is taken only when two threads or builds meet has a test that makes them meet (`check_compile_cache` in
+  `test_incremental_e2e.py`, `stdlib_cov_futures_blocked.py`); give the next one that comes and goes the same;
 - the counters are atomic, because the count of one side of a condition is a difference of two counters.
 
-A baseline belongs to one platform, which it names: the sources have code for each, and the scripts skip what a
-machine lacks. macOS arm64 is measured because its job is required to merge and a developer's Mac can write the
-baseline. There, code under another platform's `#if` is not measured at all, and a condition on the target that only a
-Windows or console build makes true counts as uncovered.
+### 11.5 In CI, and in SGCL
+
+Each `Test` job runs its one battery with `coverage=1` and uploads its measurement; the `Coverage` job joins them and
+judges. It needs no secret, no service and no write access: the badge is an SVG that the tool writes with the baseline,
+and the gate rejects one that does not show the baseline's figure.
+
+SGCL's repository has the same gate over its own tests: its `tests/coverage/coverage.toml` describes the project, and
+its CI runs this `tools/coverage_gate.py` from a pinned commit of NatPy, so there is one copy of the tool. After moving
+the submodule, write the baseline again: the figure includes the numbers of the pinned commit.
 
 ## Open design questions
 
