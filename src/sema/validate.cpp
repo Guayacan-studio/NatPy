@@ -206,99 +206,6 @@ void check_params(const std::vector<Param>& params, bool has_receiver, TypeResol
     }
 }
 
-// Rule: at most one `*args`, at most one `**kwargs`, and both -- when
-// present -- must be trailing in the parameter list (functions-and-calls.md
-// §8). Python's own grammar already enforces most of this shape at parse
-// time (there's no syntax for two `*args` or a `**kwargs` before a later
-// positional parameter), so this is a defensive, NatPy-level restatement of
-// the same rule rather than a check expected to ever legitimately fire on
-// parser-accepted input -- consistent with how check_value_type_inheritance/
-// check_value_type_no_override above restate rules the parser doesn't cover.
-void check_variadic_shape(const std::vector<Param>& params, const std::string& fn_name,
-                           DiagnosticSink& diagnostics) {
-    using natpy::frontend::ParamKind;
-    size_t vararg_count = 0;
-    size_t kwarg_count = 0;
-    std::optional<size_t> vararg_index;
-    std::optional<size_t> kwarg_index;
-    for (size_t i = 0; i < params.size(); ++i) {
-        if (params[i].kind == ParamKind::VarArg) {
-            ++vararg_count;
-            if (!vararg_index.has_value()) vararg_index = i;
-        } else if (params[i].kind == ParamKind::KwArg) {
-            ++kwarg_count;
-            if (!kwarg_index.has_value()) kwarg_index = i;
-        }
-    }
-    if (vararg_count > 1) {
-        diagnostics.emplace_back(Severity::Error, Stage::Resolve,
-                                  "function '" + fn_name + "' declares more than one '*args' parameter",
-                                  params[*vararg_index].span);
-    }
-    if (kwarg_count > 1) {
-        diagnostics.emplace_back(Severity::Error, Stage::Resolve,
-                                  "function '" + fn_name + "' declares more than one '**kwargs' parameter",
-                                  params[*kwarg_index].span);
-    }
-    // Trailing shape: nothing positional-only/positional-or-keyword may
-    // follow a '*args' or '**kwargs' parameter, and '**kwargs' (when
-    // present) must be the very last parameter.
-    if (kwarg_index.has_value() && *kwarg_index != params.size() - 1) {
-        diagnostics.emplace_back(Severity::Error, Stage::Resolve,
-                                  "function '" + fn_name + "': '**kwargs' parameter must be the last parameter",
-                                  params[*kwarg_index].span);
-    }
-    if (vararg_index.has_value()) {
-        for (size_t i = *vararg_index + 1; i < params.size(); ++i) {
-            ParamKind k = params[i].kind;
-            if (k == ParamKind::PositionalOnly || k == ParamKind::PositionalOrKeyword) {
-                diagnostics.emplace_back(
-                    Severity::Error, Stage::Resolve,
-                    "function '" + fn_name + "': parameter '" + params[i].name +
-                        "' follows '*args' but is not keyword-only; only keyword-only parameters or '**kwargs' "
-                        "may follow '*args'",
-                    params[i].span);
-            }
-        }
-    }
-}
-
-// Rule: among PositionalOnly/PositionalOrKeyword parameters, once one
-// carries a default, every later one of that same kind must too --
-// Python's own "non-default argument follows default argument" SyntaxError,
-// restated at this layer the same way check_variadic_shape restates the
-// parser's `*args`/`**kwargs` grammar shape (this file's own top-of-file
-// convention), rather than left to the generated C++ to reject (a
-// non-default C++ parameter can't follow a default one).
-//
-// A KeywordOnly parameter (the `*` marker) is exempt: it may be required or defaulted in any order,
-// since it is either bundled into the keyword-only struct or, unbundled, an ordinary trailing C++
-// parameter whose earlier siblings then carry no C++ default (codegen's first_cpp_default_param_index).
-void check_positional_default_ordering(const std::vector<Param>& params, const std::string& fn_name,
-                                        bool has_receiver, DiagnosticSink& diagnostics) {
-    using natpy::frontend::ParamKind;
-    bool seen_default = false;
-    for (size_t i = 0; i < params.size(); ++i) {
-        const Param& p = params[i];
-        if (i == 0 && has_receiver) continue;
-        if (p.kind == ParamKind::VarArg || p.kind == ParamKind::KwArg) continue;
-        // Keyword-only parameters may mix defaults in any order, bundled or not: an unbundled required one
-        // drops the C++ defaults ahead of it (codegen's first_cpp_default_param_index), since every call
-        // binds those parameters explicitly.
-        if (p.kind == ParamKind::KeywordOnly) continue;
-        if (p.has_default) {
-            seen_default = true;
-        } else if (seen_default) {
-            diagnostics.emplace_back(Severity::Error, Stage::Resolve,
-                                      "parameter '" + p.name + "' of '" + fn_name +
-                                          "' has no default but follows a defaulted parameter; non-default "
-                                          "arguments must not follow default arguments (mark it keyword-only "
-                                          "with a leading '*' if it needs to follow one)",
-                                      p.span);
-        }
-    }
-}
-
 void check_all_functions(const ModuleOutline& outline, TypeResolver& resolver, DiagnosticSink& diagnostics) {
     auto activate = [&](const std::vector<natpy::frontend::TypeParamInfo>& own,
                         const std::vector<natpy::frontend::TypeParamInfo>& enclosing) {
@@ -311,17 +218,12 @@ void check_all_functions(const ModuleOutline& outline, TypeResolver& resolver, D
     for (const FunctionSig& fn : outline.functions) {
         activate(fn.type_params, {});
         check_params(fn.params, /*has_receiver=*/false, resolver, diagnostics);
-        check_variadic_shape(fn.params, fn.name, diagnostics);
-        check_positional_default_ordering(fn.params, fn.name, /*has_receiver=*/false, diagnostics);
     }
     for (const ClassDecl& cls : outline.classes) {
         for (const FunctionSig& method : cls.methods) {
             bool has_receiver = !method.is_static;
             activate(method.type_params, cls.type_params);
             check_params(method.params, has_receiver, resolver, diagnostics);
-            check_variadic_shape(method.params, cls.name + "." + method.name, diagnostics);
-            check_positional_default_ordering(method.params, cls.name + "." + method.name, has_receiver,
-                                               diagnostics);
         }
     }
     resolver.clear_active_type_params();
@@ -362,12 +264,11 @@ void collect_self_final_field_writes(const AstNode& node, const std::string& rec
                                       const std::set<std::string>& final_fields,
                                       std::map<std::string, int>& counts) {
     const std::string& k = node.kind();
-    if (k == "FunctionDef" || k == "AsyncFunctionDef" || k == "Lambda") return;
+    if (k == "FunctionDef" || k == "Lambda") return;
     if (k == "Assign") {
-        for (const AstValue& tv : node.list("targets")) {
-            if (!tv.is_node()) continue;
+        for (const AstNode& tv : node.nodes("targets")) {
             std::string field_name;
-            if (is_self_final_field_target(tv.as_node(), receiver_name, final_fields, field_name)) {
+            if (is_self_final_field_target(tv, receiver_name, final_fields, field_name)) {
                 counts[field_name]++;
             }
         }
@@ -379,22 +280,11 @@ void collect_self_final_field_writes(const AstNode& node, const std::string& rec
             }
         }
     }
-    for (const auto& [field_name, value] : node.fields()) {
-        (void)field_name;
-        if (value.is_node()) {
-            collect_self_final_field_writes(value.as_node(), receiver_name, final_fields, counts);
-        } else if (value.is_list()) {
-            for (const AstValue& v : value.as_list()) {
-                if (v.is_node()) collect_self_final_field_writes(v.as_node(), receiver_name, final_fields, counts);
-            }
-        }
-    }
+    for_each_child(node, [&](const AstNode& c) { collect_self_final_field_writes(c, receiver_name, final_fields, counts); });
 }
 
 const AstNode* find_class_def_ast(const AstNode& module_ast, const std::string& class_name) {
-    for (const AstValue& item : module_ast.list("body")) {
-        if (!item.is_node()) continue;
-        const AstNode& node = item.as_node();
+    for (const AstNode& node : module_ast.nodes("body")) {
         if (node.kind() == "ClassDef" && node.string_field("name").value_or("") == class_name) {
             return &node;
         }
@@ -413,10 +303,8 @@ void check_final_fields_not_violated(const ModuleOutline& outline, DiagnosticSin
         const AstNode* class_ast = find_class_def_ast(outline.ast, cls.name);
         if (class_ast == nullptr) continue;
 
-        for (const AstValue& item : class_ast->list("body")) {
-            if (!item.is_node()) continue;
-            const AstNode& member = item.as_node();
-            if (member.kind() != "FunctionDef" && member.kind() != "AsyncFunctionDef") continue;
+        for (const AstNode& member : class_ast->nodes("body")) {
+            if (member.kind() != "FunctionDef") continue;
             std::string method_name = member.string_field("name").value_or("");
 
             // A @staticmethod has no receiver at all -- find its FunctionSig
@@ -433,9 +321,8 @@ void check_final_fields_not_violated(const ModuleOutline& outline, DiagnosticSin
             if (!is_static) {
                 if (const AstNode* args_node = member.child("args")) {
                     for (const char* field_name : {"posonlyargs", "args"}) {
-                        for (const AstValue& v : args_node->list(field_name)) {
-                            if (!v.is_node()) continue;
-                            receiver_name = v.as_node().string_field("arg").value_or("");
+                        for (const AstNode& v : args_node->nodes(field_name)) {
+                            receiver_name = v.string_field("arg").value_or("");
                             break;
                         }
                         if (!receiver_name.empty()) break;
@@ -444,8 +331,8 @@ void check_final_fields_not_violated(const ModuleOutline& outline, DiagnosticSin
             }
 
             std::map<std::string, int> writes;
-            for (const AstValue& stmt : member.list("body")) {
-                if (stmt.is_node()) collect_self_final_field_writes(stmt.as_node(), receiver_name, final_fields, writes);
+            for (const AstNode& stmt : member.nodes("body")) {
+                collect_self_final_field_writes(stmt, receiver_name, final_fields, writes);
             }
             for (const auto& [field_name, count] : writes) {
                 if (method_name != "__init__") {
@@ -496,20 +383,18 @@ void check_root_super_init_args(const ModuleOutline& outline, DiagnosticSink& di
         if (!cls.bases.empty()) continue;
         const AstNode* class_ast = find_class_def_ast(outline.ast, cls.name);
         if (class_ast == nullptr) continue;
-        for (const AstValue& item : class_ast->list("body")) {
-            if (!item.is_node()) continue;
-            const AstNode& member = item.as_node();
-            if (member.kind() != "FunctionDef" && member.kind() != "AsyncFunctionDef") continue;
+        for (const AstNode& member : class_ast->nodes("body")) {
+            if (member.kind() != "FunctionDef") continue;
             if (member.string_field("name").value_or("") != "__init__") continue;
-            for (const AstValue& stmt : member.list("body")) {
-                if (!stmt.is_node() || !is_super_init_stmt(stmt.as_node())) continue;
-                const AstNode* call = stmt.as_node().child("value");
+            for (const AstNode& stmt : member.nodes("body")) {
+                if (!is_super_init_stmt(stmt)) continue;
+                const AstNode* call = stmt.child("value");
                 if (call == nullptr) continue;
                 if (call->list("args").empty() && call->list("keywords").empty()) continue;
                 diagnostics.emplace_back(Severity::Error, Stage::Check,
                                           "'object.__init__()' takes no arguments -- class '" + cls.name +
                                               "' has no base class to forward them to",
-                                          stmt.as_node().span());
+                                          stmt.span());
             }
         }
     }
@@ -575,7 +460,7 @@ void check_enum_kind_method_params(const ModuleOutline& outline, TypeResolver& r
     }
 }
 
-void check_enum_declaration(const ModuleOutline& outline, TypeResolver& resolver, DiagnosticSink& diagnostics) {
+void check_enum_declaration(const ModuleOutline& outline, DiagnosticSink& diagnostics) {
     auto find_own_class_decl = [&](const std::string& name) -> const ClassDecl* {
         for (const ClassDecl& c : outline.classes) {
             if (c.name == name) return &c;
@@ -680,8 +565,7 @@ bool has_method(const ClassInterface& ci, const std::string& name) {
                        [&](const ResolvedFunction& m) { return m.name == name; });
 }
 
-void check_field_call(const ClassDecl& cls, const Field& field, const ResolvedInterface& own,
-                      DiagnosticSink& diagnostics) {
+void check_field_call(const ClassDecl& cls, const Field& field, DiagnosticSink& diagnostics) {
     const AstNode& call = *field.field_call;
     auto error = [&](const std::string& message) {
         diagnostics.emplace_back(Severity::Error, Stage::Resolve, message, field.span);
@@ -693,9 +577,8 @@ void check_field_call(const ClassDecl& cls, const Field& field, const ResolvedIn
     if (!call.list("args").empty()) error("field() takes keyword arguments only");
     bool has_default = false;
     bool has_factory = false;
-    for (const AstValue& kw_value : call.list("keywords")) {
-        if (!kw_value.is_node()) continue;
-        std::string name = kw_value.as_node().string_field("arg").value_or("");
+    for (const AstNode& kw_value : call.nodes("keywords")) {
+        std::string name = kw_value.string_field("arg").value_or("");
         if (name == "default") {
             has_default = true;
         } else if (name == "default_factory") {
@@ -708,17 +591,11 @@ void check_field_call(const ClassDecl& cls, const Field& field, const ResolvedIn
     if (has_default && has_factory) error("cannot specify both default and default_factory");
     if (field.default_factory == nullptr) return;
     const AstNode& factory = *field.default_factory;
-    bool callable_shape = false;
-    if (factory.kind() == "Lambda") {
-        const AstNode* args = factory.child("args");
-        callable_shape = args == nullptr || (args->list("args").empty() && args->list("posonlyargs").empty() &&
-                                             args->list("kwonlyargs").empty() && args->child("vararg") == nullptr &&
-                                             args->child("kwarg") == nullptr);
-    } else if (factory.kind() == "Name") {
-        std::string name = factory.string_field("id").value_or("");
-        std::optional<SymbolEntry> sym = resolve_symbol(name, own);
-        callable_shape = sym.has_value() || is_mutable_builtin_name(name);
-    }
+    // A factory given by name arrives here as the lambda that calls it (canonical_markers.cpp).
+    const AstNode* args = factory.kind() == "Lambda" ? factory.child("args") : nullptr;
+    const bool callable_shape = args != nullptr && args->list("args").empty() && args->list("posonlyargs").empty() &&
+                                args->list("kwonlyargs").empty() && args->child("vararg") == nullptr &&
+                                args->child("kwarg") == nullptr;
     if (!callable_shape) {
         error("default_factory of '" + cls.name + "." + field.name +
               "' must name a class or a function, or be a lambda with no parameters");
@@ -780,9 +657,8 @@ void check_default_expr(const AstNode& node, const std::string& owner, const nat
                   "function or a static method of a non-generic class, or pass the arguments positionally");
             return;
         }
-        for (const AstValue& kw_value : node.list("keywords")) {
-            if (!kw_value.is_node()) continue;
-            std::string name = kw_value.as_node().string_field("arg").value_or("");
+        for (const AstNode& kw_value : node.nodes("keywords")) {
+            std::string name = kw_value.string_field("arg").value_or("");
             auto it = std::find_if(params->begin(), params->end(),
                                     [&](const ResolvedParam& p) { return p.name == name; });
             if (it == params->end()) {
@@ -795,14 +671,7 @@ void check_default_expr(const AstNode& node, const std::string& owner, const nat
             }
         }
     }
-    for (const auto& [name, value] : node.fields()) {
-        (void)name;
-        if (value.is_node()) check_default_expr(value.as_node(), owner, span, own, imports, diagnostics);
-        if (!value.is_list()) continue;
-        for (const AstValue& item : value.as_list()) {
-            if (item.is_node()) check_default_expr(item.as_node(), owner, span, own, imports, diagnostics);
-        }
-    }
+    for_each_child(node, [&](const AstNode& c) { check_default_expr(c, owner, span, own, imports, diagnostics); });
 }
 
 void check_default_values(const ModuleOutline& outline, const ResolvedInterface& own,
@@ -1117,7 +986,7 @@ void validate_dataclasses(const ModuleOutline& outline, const ResolvedInterface&
     check_default_values(outline, own, already_resolved_imports, diagnostics);
     for (const ClassDecl& cls : outline.classes) {
         for (const Field& field : cls.fields) {
-            if (field.field_call != nullptr) check_field_call(cls, field, own, diagnostics);
+            if (field.field_call != nullptr) check_field_call(cls, field, diagnostics);
         }
         auto ci_it = own.classes.find(cls.name);
         if (ci_it != own.classes.end()) {
@@ -1228,7 +1097,7 @@ void validate_module(const ModuleOutline& outline, TypeResolver& resolver,
     check_value_type_no_override(outline, resolver, already_resolved_imports, diagnostics);
     check_value_type_init_false(outline, diagnostics);
     check_value_type_property_getter_only(outline, diagnostics);
-    check_enum_declaration(outline, resolver, diagnostics);
+    check_enum_declaration(outline, diagnostics);
     check_enum_kind_method_params(outline, resolver, diagnostics);
     check_final_fields_not_violated(outline, diagnostics);
     check_root_super_init_args(outline, diagnostics);

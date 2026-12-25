@@ -2,12 +2,7 @@
 // one lattice, one type-walker and one conversion planner used by every pass
 // that needs to reason about a generic type parameter's declaration-site
 // variance -- S4's inference pass and override-return-widening pass
-// (interface.cpp) today; S5's assignability check (checker.cpp's
-// validate_variance_soundness) and, in a later phase, its own
-// maybe_mark_variance_conversion. Previously each of those kept its own,
-// independently-drifted copy of "does this class derive that one", "look up
-// a class, falling back to builtins", and "is this slot's mismatch sound" --
-// this header is the single place those now live.
+// (interface.cpp), S5's assignability check (checker.cpp's maybe_mark_variance_conversion) and codegen's views.
 #pragma once
 
 #include <functional>
@@ -76,9 +71,9 @@ std::optional<VariancePosition> multiply_position_lattice(VariancePosition pos, 
 // Whether `m`'s own occurrences of a type parameter can ever constrain that parameter's
 // inferred variance, or ever need forwarding through a synthesized variance view -- the single
 // shared answer to "is this member virtual for variance purposes", used by interface.cpp's
-// infer_one_type_param, checker.cpp's validate_variance_soundness, variance.cpp's own
-// view_ineligibility_reason and emit_header.cpp's view_forwardable_method alike, so the four
-// stay in lockstep by construction rather than by four independently-maintained comments.
+// infer_one_type_param, variance.cpp's own view_ineligibility_reason and emit_header.cpp's
+// view_forwardable_method alike, so they
+// stay in lockstep by construction.
 // False for:
 //   - a `@final` method (interface.h's ResolvedFunction::is_final) -- check_final_inheritance
 //     (validate.cpp) rejects any subclass override of it at check time, so its own slot (none
@@ -175,10 +170,8 @@ std::optional<TypeId> find_base_instantiation(const ClassLookup& lookup, const T
 // `working_lookup`, when supplied, is consulted first for every nested
 // generic-class reference's own per-slot variance (VarianceWorkingLookup's
 // own comment above has the full rationale) -- only interface.cpp's fixed
-// point itself supplies this; every other caller (checker.cpp's
-// validate_variance_soundness, running after every class's variance has
-// already settled) omits it and gets the pre-existing, stored-variance-only
-// behavior.
+// point itself supplies this; every other caller runs after every class's
+// variance has settled and omits it.
 // `depth` guards against a pathologically self-referential shape; nothing
 // realistic nests anywhere near the cap.
 void walk_type(const ResolvedType& t, const std::string& param_name, VariancePosition root_pos, VarianceLattice& acc,
@@ -326,8 +319,7 @@ std::optional<ResolvedType> meet_types(const ResolvedType& a, const ResolvedType
 //     parameter) -- a non-generic class has nothing to vary.
 //   - no class in the chain may declare an instance field -- an ordinary
 //     field is both readable and assignable through the class's own static
-//     type (exactly why validate_variance_soundness rejects it from
-//     inference in the first place), which a thin view forwarding to a
+//     type (exactly why it makes the parameter invariant), which a thin view forwarding to a
 //     differently-instantiated `__inner` could never honor soundly.
 //   - no class in the chain may carry an opaque `@__cpp_include__` base --
 //     a view has no hand-written C++ counterpart to be a subclass of.

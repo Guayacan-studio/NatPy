@@ -307,9 +307,85 @@ def test_except_of_a_generic_class() -> None:
         assert str(e) == "short"
 
 
+class Reporter(Protocol):
+    def line(self, x: int = 1, n: float = 3.5, *, k: int = 2, s: str = "s") -> str: ...
+    def total(self, a: int, *rest: int) -> int: ...
+    def show(self, a: object, b: str | None = "q") -> str: ...
+
+
+class ByName:
+    def line(self, x: int = 1, n: float = 3.5, *, k: int = 2, s: str = "s") -> str:
+        return f"{x} {n} {k} {s}"
+
+    def total(self, a: int, *rest: int) -> int:
+        return a + sum(rest)
+
+    def show(self, a: object, b: str | None = "q") -> str:
+        return f"{a} {b}"
+
+
+class ReporterChild(ByName):
+    pass
+
+
+@value_type
+@dataclass
+class Compact:
+    a: int
+
+    def line(self, x: int = 1, n: float = 3.5, *, k: int = 2, s: str = "s") -> str:
+        return f"c{x} {n} {k} {s}"
+
+    def total(self, a: int, *rest: int) -> int:
+        return self.a + a + sum(rest)
+
+    def show(self, a: object, b: str | None = "q") -> str:
+        return f"{a} {b}"
+
+
+class Putter[U](Protocol):
+    def put(self, u: U, n: int = 1, w: U | None = None) -> str: ...
+
+
+class Slot[U]:
+    u: U
+
+    def __init__(self, u: U) -> None:
+        self.u = u
+
+    def put(self, u: U, n: int = 1, w: U | None = None) -> str:
+        return f"{self.u} {u} {n} {w}"
+
+
+def report[T: Reporter](t: T) -> list[str]:
+    return [t.line(), t.line(n=4.5, x=3), t.line(1, 3.5, k=5), t.line(2, 0.5, s="z", k=1), str(t.total(1)),
+            str(t.total(1, 2, 3)), t.show(3), t.show("x", None), t.show(t.total(2), b="w")]
+
+
+def report_child[T: ByName](t: T) -> list[str]:
+    return [t.line(n=4.5), t.line(k=5), t.line(2, s="z")]
+
+
+def put_ints[T: Putter[int]](t: T) -> list[str]:
+    return [t.put(3), t.put(u=2, n=5), t.put(3, 1, w=4)]
+
+
+def put_strs[T: Slot[str]](t: T) -> list[str]:
+    return [t.put("a"), t.put("b", w="c"), t.put(u="d", n=5)]
+
+
+def test_keyword_arguments_on_a_type_parameter() -> None:
+    assert report(ByName()) == ["1 3.5 2 s", "3 4.5 2 s", "1 3.5 5 s", "2 0.5 1 z", "1", "6", "3 q", "x None", "2 w"]
+    assert report(Compact(10))[1:6] == ["c3 4.5 2 s", "c1 3.5 5 s", "c2 0.5 1 z", "11", "16"]
+    assert report_child(ReporterChild()) == ["1 4.5 2 s", "1 3.5 5 s", "2 3.5 2 z"]
+    assert put_ints(Slot[int](0)) == ["0 3 1 None", "0 2 5 None", "0 3 1 4"]
+    assert put_strs(Slot[str]("s")) == ["s a 1 None", "s b 1 c", "s d 5 None"]
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_call_dunder_of_generic_classes, test_call_dunder_of_generic_classes.__name__)
     registry.add_test_method(test_operators_with_type_parameters, test_operators_with_type_parameters.__name__)
     registry.add_test_method(test_members_of_a_type_parameter, test_members_of_a_type_parameter.__name__)
     registry.add_test_method(test_generic_methods_of_a_lambda_parameter, test_generic_methods_of_a_lambda_parameter.__name__)
     registry.add_test_method(test_except_of_a_generic_class, test_except_of_a_generic_class.__name__)
+    registry.add_test_method(test_keyword_arguments_on_a_type_parameter, test_keyword_arguments_on_a_type_parameter.__name__)

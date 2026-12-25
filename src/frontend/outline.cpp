@@ -7,7 +7,6 @@
 #include <algorithm>
 #include <functional>
 #include <set>
-#include <sstream>
 
 namespace natpy::frontend {
 
@@ -89,17 +88,13 @@ std::optional<DecoratorApplication> extract_decorator_application(
         return std::nullopt;
     }
     if (decorator.kind() == "Call") {
-        for (const AstValue& a_value : decorator.list("args")) {
-            if (!a_value.is_node()) continue;
-            const AstNode& a = a_value.as_node();
+        for (const AstNode& a : decorator.nodes("args")) {
             DecoratorArg arg;
             arg.value = &a;
             arg.span = a.span();
             app.args.push_back(std::move(arg));
         }
-        for (const AstValue& kw_value : decorator.list("keywords")) {
-            if (!kw_value.is_node()) continue;
-            const AstNode& kw = kw_value.as_node();
+        for (const AstNode& kw : decorator.nodes("keywords")) {
             DecoratorArg arg;
             arg.name = kw.string_field("arg");
             arg.value = kw.child("value");
@@ -117,13 +112,12 @@ std::optional<DecoratorApplication> extract_decorator_application(
 void collect_decorator_apps(const AstNode& func_def, const std::set<std::string>& module_fn_names,
                             const std::map<std::string, std::string>& module_bindings,
                             std::vector<DecoratorApplication>& out) {
-    for (const AstValue& deco_value : func_def.list("decorator_list")) {
-        if (!deco_value.is_node()) continue;
-        const AstNode* base = deco_value.as_node().kind() == "Attribute" ? deco_value.as_node().child("value") : nullptr;
+    for (const AstNode& deco_value : func_def.nodes("decorator_list")) {
+        const AstNode* base = deco_value.kind() == "Attribute" ? deco_value.child("value") : nullptr;
         // `@x.setter` on `x` is the property's, also where an imported module is called `x`.
         if (base != nullptr && base->kind() == "Name" && get_id(*base) == func_def.string_field("name").value_or("")) continue;
         std::optional<DecoratorApplication> app =
-            extract_decorator_application(deco_value.as_node(), module_fn_names, module_bindings);
+            extract_decorator_application(deco_value, module_fn_names, module_bindings);
         if (app.has_value()) out.push_back(std::move(*app));
     }
 }
@@ -158,9 +152,7 @@ std::optional<CppIncludeSpec> interpret_cpp_include_decorator(const AstNode& dec
     if (!header.has_value()) return std::nullopt;
     CppIncludeSpec spec;
     spec.header = *header;
-    for (const AstValue& kw_value : decorator.list("keywords")) {
-        if (!kw_value.is_node()) continue;
-        const AstNode& kw = kw_value.as_node();
+    for (const AstNode& kw : decorator.nodes("keywords")) {
         std::string kw_name = kw.string_field("arg").value_or("");
         if (kw_name == "cpp_only") {
             const AstNode* value_node = kw.child("value");
@@ -210,9 +202,7 @@ DataclassInfo interpret_dataclass_decorator(const AstNode& decorator, Diagnostic
         diagnostics.emplace_back(Severity::Error, Stage::Outline, message + " (classes-inheritance.md §5)", span);
     };
     if (!decorator.list("args").empty()) error("@dataclass takes keyword options only", decorator.span());
-    for (const AstValue& kw_value : decorator.list("keywords")) {
-        if (!kw_value.is_node()) continue;
-        const AstNode& kw = kw_value.as_node();
+    for (const AstNode& kw : decorator.nodes("keywords")) {
         std::optional<std::string> arg_name = kw.string_field("arg");
         const AstNode* value = kw.child("value");
         std::optional<bool> b = value != nullptr ? constant_bool(*value) : std::nullopt;
@@ -256,9 +246,7 @@ void interpret_dataclass_field_call(const AstNode& call, Field& field) {
     field.field_call = &call;
     field.default_expr = nullptr;
     field.has_default = false;
-    for (const AstValue& kw_value : call.list("keywords")) {
-        if (!kw_value.is_node()) continue;
-        const AstNode& kw = kw_value.as_node();
+    for (const AstNode& kw : call.nodes("keywords")) {
         std::string name = kw.string_field("arg").value_or("");
         const AstNode* value = kw.child("value");
         if (value == nullptr) continue;
@@ -284,9 +272,7 @@ void interpret_dataclass_field_call(const AstNode& call, Field& field) {
 
 void append_params(const AstNode& arguments, ParamKind kind, const std::string& field_name,
                     std::vector<Param>& out) {
-    for (const AstValue& value : arguments.list(field_name)) {
-        if (!value.is_node()) continue;
-        const AstNode& arg = value.as_node();
+    for (const AstNode& arg : arguments.nodes(field_name)) {
         Param p;
         p.name = arg.string_field("arg").value_or("");
         p.kind = kind;
@@ -373,9 +359,7 @@ std::vector<Param> extract_params(const AstNode& arguments) {
 // per generics.md's "Resolved" section on bounded/defaulted type parameters.
 std::vector<TypeParamInfo> extract_type_params(const AstNode& def_node) {
     std::vector<TypeParamInfo> params;
-    for (const AstValue& v : def_node.list("type_params")) {
-        if (!v.is_node()) continue;
-        const AstNode& tp = v.as_node();
+    for (const AstNode& tp : def_node.nodes("type_params")) {
         if (tp.kind() != "TypeVar") continue;  // ParamSpec/TypeVarTuple: not in scope
         std::optional<std::string> name = tp.string_field("name");
         if (!name.has_value()) continue;
@@ -383,8 +367,8 @@ std::vector<TypeParamInfo> extract_type_params(const AstNode& def_node) {
         info.name = *name;
         const AstNode* bound = tp.child("bound");
         if (bound != nullptr && bound->kind() == "Tuple") {
-            for (const AstValue& elt : bound->list("elts")) {
-                if (elt.is_node()) info.constraints.push_back(&elt.as_node());
+            for (const AstNode& elt : bound->nodes("elts")) {
+                info.constraints.push_back(&elt);
             }
         } else {
             info.bound = bound;
@@ -409,17 +393,7 @@ bool subtree_contains_yield(const AstNode& node) {
     const std::string& k = node.kind();
     if (k == "Yield" || k == "YieldFrom") return true;
     if (k == "FunctionDef" || k == "AsyncFunctionDef" || k == "Lambda") return false;
-    for (const auto& [field_name, value] : node.fields()) {
-        (void)field_name;
-        if (value.is_node()) {
-            if (subtree_contains_yield(value.as_node())) return true;
-        } else if (value.is_list()) {
-            for (const AstValue& v : value.as_list()) {
-                if (v.is_node() && subtree_contains_yield(v.as_node())) return true;
-            }
-        }
-    }
-    return false;
+    return any_child(node, [&](const AstNode& c) { return subtree_contains_yield(c); });
 }
 
 // FunctionSig::uses_cls_value: any occurrence of `cls` other than the receiver of a plain attribute read.
@@ -459,98 +433,14 @@ void collect_super_calls(const AstNode& node, std::vector<std::string>& out) {
             if (std::find(out.begin(), out.end(), attr) == out.end()) out.push_back(attr);
         }
     }
-    for (const auto& [field_name, value] : node.fields()) {
-        (void)field_name;
-        if (value.is_node()) {
-            collect_super_calls(value.as_node(), out);
-        } else if (value.is_list()) {
-            for (const AstValue& v : value.as_list()) {
-                if (v.is_node()) collect_super_calls(v.as_node(), out);
-            }
-        }
-    }
+    for_each_child(node, [&](const AstNode& c) { collect_super_calls(c, out); });
 }
 
 bool function_body_contains_yield(const AstNode& func_def) {
-    for (const AstValue& v : func_def.list("body")) {
-        if (v.is_node() && subtree_contains_yield(v.as_node())) return true;
+    for (const AstNode& v : func_def.nodes("body")) {
+        if (subtree_contains_yield(v)) return true;
     }
     return false;
-}
-
-// True iff `call` is syntactically `super().__init__(...)` -- mirrors
-// emit_source.cpp's identical (TypedNode-based) is_super_init_call_stmt, but
-// this one runs here at S2, directly over the raw AST, before any typing.
-bool ast_is_super_init_call(const AstNode& call) {
-    if (call.kind() != "Call") return false;
-    const AstNode* func = call.child("func");
-    if (func == nullptr || func->kind() != "Attribute") return false;
-    if (func->string_field("attr").value_or("") != "__init__") return false;
-    const AstNode* base = func->child("value");
-    if (base == nullptr || base->kind() != "Call") return false;
-    const AstNode* base_func = base->child("func");
-    return base_func != nullptr && base_func->kind() == "Name" &&
-           base_func->string_field("id").value_or("") == "super";
-}
-
-// Forward declaration: defined below (near collect_rebound_names, which it
-// mirrors), used by extract_super_init_call_shape just below.
-void collect_namedexpr_targets(const AstNode& node, std::vector<std::string>& out);
-
-// SuperInitCallShape extraction (outline.h): the call is looked for at every
-// top-level position of `__init__`, not just the first statement -- a
-// docstring may precede it, and so may the field assignments a base
-// initializer is sometimes written after (sema/validate.cpp's
-// check_super_init_position is what rejects every other position).
-std::optional<SuperInitCallShape> extract_super_init_call_shape(const AstNode& func_def) {
-    const std::vector<AstValue>& body = func_def.list("body");
-    const AstNode* call = nullptr;
-    for (const AstValue& item : body) {
-        if (!item.is_node()) continue;
-        const AstNode& stmt = item.as_node();
-        if (stmt.kind() != "Expr") continue;
-        const AstNode* value = stmt.child("value");
-        if (value == nullptr || !ast_is_super_init_call(*value)) continue;
-        call = value;
-        break;
-    }
-    if (call == nullptr) return std::nullopt;
-
-    SuperInitCallShape shape;
-    const std::vector<AstValue>& args = call->list("args");
-    const std::vector<AstValue>& keywords = call->list("keywords");
-    shape.is_bare = args.empty() && keywords.empty();
-    for (const AstValue& av : args) {
-        SuperInitCallShape::Arg a;
-        if (av.is_node() && av.as_node().kind() == "Name") {
-            a.name_ref = av.as_node().string_field("id").value_or("");
-        }
-        shape.args.push_back(std::move(a));
-    }
-    for (const AstValue& kv : keywords) {
-        if (!kv.is_node()) continue;
-        const AstNode& kw = kv.as_node();
-        SuperInitCallShape::Arg a;
-        a.keyword = kw.string_field("arg").value_or("");
-        const AstNode* value = kw.child("value");
-        if (value != nullptr && value->kind() == "Name") {
-            a.name_ref = value->string_field("id").value_or("");
-        }
-        shape.args.push_back(std::move(a));
-    }
-    // walrus_target_names: scan every argument expression (positional, then
-    // keyword values, matching `shape.args`'s own order) for a nested
-    // `(name := value)` -- see collect_namedexpr_targets' own comment.
-    for (const AstValue& av : args) {
-        if (av.is_node()) collect_namedexpr_targets(av.as_node(), shape.walrus_target_names);
-    }
-    for (const AstValue& kv : keywords) {
-        if (!kv.is_node()) continue;
-        if (const AstNode* value = kv.as_node().child("value"); value != nullptr) {
-            collect_namedexpr_targets(*value, shape.walrus_target_names);
-        }
-    }
-    return shape;
 }
 
 // Rebound-name detection (Param::is_reassigned_in_body): a generic recursive
@@ -570,9 +460,9 @@ void collect_rebound_names(const AstNode& node, std::set<std::string>& out) {
     const std::string& k = node.kind();
     if (k == "FunctionDef" || k == "AsyncFunctionDef" || k == "Lambda") return;
     if (k == "Assign") {
-        for (const AstValue& tv : node.list("targets")) {
-            if (tv.is_node() && tv.as_node().kind() == "Name") {
-                out.insert(tv.as_node().string_field("id").value_or(""));
+        for (const AstNode& tv : node.nodes("targets")) {
+            if (tv.kind() == "Name") {
+                out.insert(tv.string_field("id").value_or(""));
             }
         }
     } else if (k == "AugAssign" || k == "AnnAssign") {
@@ -590,49 +480,13 @@ void collect_rebound_names(const AstNode& node, std::set<std::string>& out) {
             out.insert(t->string_field("id").value_or(""));
         }
     }
-    for (const auto& [field_name, value] : node.fields()) {
-        (void)field_name;
-        if (value.is_node()) {
-            collect_rebound_names(value.as_node(), out);
-        } else if (value.is_list()) {
-            for (const AstValue& v : value.as_list()) {
-                if (v.is_node()) collect_rebound_names(v.as_node(), out);
-            }
-        }
-    }
-}
-
-// NamedExpr-target detection (SuperInitCallShape::walrus_target_names): a
-// generic recursive walk mirroring collect_rebound_names' own shape, but
-// collecting only `(name := value)` targets, in encounter order (a
-// std::vector, not a set -- order drives the delegating-constructor
-// template-parameter/argument order in emit_header.cpp/emit_source.cpp).
-// Stops at a nested FunctionDef/AsyncFunctionDef/Lambda for the same
-// scoping reason collect_rebound_names does.
-void collect_namedexpr_targets(const AstNode& node, std::vector<std::string>& out) {
-    const std::string& k = node.kind();
-    if (k == "FunctionDef" || k == "AsyncFunctionDef" || k == "Lambda") return;
-    if (k == "NamedExpr") {
-        if (const AstNode* t = node.child("target"); t != nullptr && t->kind() == "Name") {
-            out.push_back(t->string_field("id").value_or(""));
-        }
-    }
-    for (const auto& [field_name, value] : node.fields()) {
-        (void)field_name;
-        if (value.is_node()) {
-            collect_namedexpr_targets(value.as_node(), out);
-        } else if (value.is_list()) {
-            for (const AstValue& v : value.as_list()) {
-                if (v.is_node()) collect_namedexpr_targets(v.as_node(), out);
-            }
-        }
-    }
+    for_each_child(node, [&](const AstNode& c) { collect_rebound_names(c, out); });
 }
 
 std::set<std::string> function_body_rebound_names(const AstNode& func_def) {
     std::set<std::string> out;
-    for (const AstValue& v : func_def.list("body")) {
-        if (v.is_node()) collect_rebound_names(v.as_node(), out);
+    for (const AstNode& v : func_def.nodes("body")) {
+        collect_rebound_names(v, out);
     }
     return out;
 }
@@ -648,8 +502,8 @@ void collect_written_target_roots(const AstNode& target, bool in_unpacking, std:
         while (cur != nullptr && (cur->kind() == "Attribute" || cur->kind() == "Subscript")) cur = cur->child("value");
         if (cur != nullptr && cur->kind() == "Name") out.insert(cur->string_field("id").value_or(""));
     } else if (k == "Tuple" || k == "List") {
-        for (const AstValue& e : target.list("elts")) {
-            if (e.is_node()) collect_written_target_roots(e.as_node(), true, out);
+        for (const AstNode& e : target.nodes("elts")) {
+            collect_written_target_roots(e, true, out);
         }
     } else if (k == "Starred") {
         if (const AstNode* v = target.child("value")) collect_written_target_roots(*v, true, out);
@@ -662,30 +516,21 @@ void collect_mutated_names(const AstNode& node, std::set<std::string>& out) {
     const std::string& k = node.kind();
     if (k == "FunctionDef" || k == "AsyncFunctionDef" || k == "Lambda" || k == "comprehension") return;
     if (k == "Assign" || k == "Delete") {
-        for (const AstValue& tv : node.list("targets")) {
-            if (tv.is_node()) collect_written_target_roots(tv.as_node(), false, out);
+        for (const AstNode& tv : node.nodes("targets")) {
+            collect_written_target_roots(tv, false, out);
         }
     } else if (k == "AugAssign" || k == "AnnAssign" || k == "For" || k == "AsyncFor") {
         if (const AstNode* t = node.child("target")) collect_written_target_roots(*t, false, out);
     } else if (k == "withitem") {
         if (const AstNode* t = node.child("optional_vars")) collect_written_target_roots(*t, false, out);
     }
-    for (const auto& [field_name, value] : node.fields()) {
-        (void)field_name;
-        if (value.is_node()) {
-            collect_mutated_names(value.as_node(), out);
-        } else if (value.is_list()) {
-            for (const AstValue& v : value.as_list()) {
-                if (v.is_node()) collect_mutated_names(v.as_node(), out);
-            }
-        }
-    }
+    for_each_child(node, [&](const AstNode& c) { collect_mutated_names(c, out); });
 }
 
 std::set<std::string> function_body_mutated_names(const AstNode& func_def) {
     std::set<std::string> out;
-    for (const AstValue& v : func_def.list("body")) {
-        if (v.is_node()) collect_mutated_names(v.as_node(), out);
+    for (const AstNode& v : func_def.nodes("body")) {
+        collect_mutated_names(v, out);
     }
     return out;
 }
@@ -731,9 +576,7 @@ bool fold_lru_cache_decorator(const AstNode& deco, FunctionSig& sig) {
     const std::vector<AstValue>& args = deco.list("args");
     if (args.size() > 1) sig.lru_cache_malformed = true;
     if (!args.empty() && args[0].is_node()) set_maxsize(args[0].as_node());
-    for (const AstValue& kw_value : deco.list("keywords")) {
-        if (!kw_value.is_node()) continue;
-        const AstNode& kw = kw_value.as_node();
+    for (const AstNode& kw : deco.nodes("keywords")) {
         std::string arg = kw.string_field("arg").value_or("");
         const AstNode* value = kw.child("value");
         if (arg == "maxsize" && value != nullptr) {
@@ -765,11 +608,8 @@ FunctionSig extract_function_sig(const AstNode& func_def, const std::set<std::st
     }
     sig.return_type = func_def.child("returns");
     sig.is_generator = function_body_contains_yield(func_def);
-    for (const AstValue& v : func_def.list("body")) {
-        if (v.is_node()) collect_super_calls(v.as_node(), sig.super_calls);
-    }
-    if (sig.name == "__init__") {
-        sig.super_init_call = extract_super_init_call_shape(func_def);
+    for (const AstNode& v : func_def.nodes("body")) {
+        collect_super_calls(v, sig.super_calls);
     }
     sig.type_params = extract_type_params(func_def);
     // Custom decorator applications (function-decorators.md §3): recorded
@@ -783,9 +623,7 @@ FunctionSig extract_function_sig(const AstNode& func_def, const std::set<std::st
     // non-Name base) is ignored best-effort, per S2's charter. The rename
     // below happens after the loop so the decorator-base match compares
     // against the method's *original* (un-renamed) name.
-    for (const AstValue& deco_value : func_def.list("decorator_list")) {
-        if (!deco_value.is_node()) continue;
-        const AstNode& deco = deco_value.as_node();
+    for (const AstNode& deco : func_def.nodes("decorator_list")) {
         if (decorator_name_is(deco, "property")) {
             sig.property_kind = PropertyKind::Getter;
         } else if (deco.kind() == "Attribute") {
@@ -815,16 +653,14 @@ FunctionSig extract_function_sig(const AstNode& func_def, const std::set<std::st
         }
         sig.name = prefix + sig.name;
     }
-    for (const AstValue& deco_value : func_def.list("decorator_list")) {
-        if (!deco_value.is_node()) continue;
-        const AstNode& deco = deco_value.as_node();
+    for (const AstNode& deco : func_def.nodes("decorator_list")) {
         if (decorator_name_is(deco, "staticmethod")) {
             sig.is_static = true;
         } else if (decorator_name_is(deco, "classmethod")) {
             sig.is_classmethod = true;
             if (!sig.params.empty()) {
-                for (const AstValue& v : func_def.list("body")) {
-                    if (v.is_node() && subtree_uses_cls_value(v.as_node(), sig.params[0].name)) sig.uses_cls_value = true;
+                for (const AstNode& v : func_def.nodes("body")) {
+                    if (subtree_uses_cls_value(v, sig.params[0].name)) sig.uses_cls_value = true;
                 }
             }
         } else if (decorator_name_is(deco, "overload")) {
@@ -838,8 +674,6 @@ FunctionSig extract_function_sig(const AstNode& func_def, const std::set<std::st
             sig.is_inline = true;
         } else if (decorator_name_is(deco, "__noexcept__")) {
             fold_noexcept_decorator(deco, sig);
-        } else if (decorator_name_is(deco, "__opaque_body__")) {
-            sig.is_opaque_body = true;
         } else {
             fold_lru_cache_decorator(deco, sig);
         }
@@ -885,15 +719,11 @@ ClassDecl extract_class(const AstNode& class_def, const std::set<std::string>& m
     decl.span = class_def.span();
     decl.type_params = extract_type_params(class_def);
 
-    for (const AstValue& base_value : class_def.list("bases")) {
-        if (base_value.is_node()) {
-            decl.bases.push_back(&base_value.as_node());
-        }
+    for (const AstNode& base_value : class_def.nodes("bases")) {
+        decl.bases.push_back(&base_value);
     }
 
-    for (const AstValue& deco_value : class_def.list("decorator_list")) {
-        if (!deco_value.is_node()) continue;
-        const AstNode& deco = deco_value.as_node();
+    for (const AstNode& deco : class_def.nodes("decorator_list")) {
         if (decorator_name_is(deco, "value_type")) {
             decl.is_value_type = true;
         } else if (decorator_name_is(deco, "dataclass")) {
@@ -917,8 +747,8 @@ ClassDecl extract_class(const AstNode& class_def, const std::set<std::string>& m
             if (!is_call || deco.list("args").empty() || !deco.list("keywords").empty()) {
                 decl.instantiate_malformed = true;
             }
-            for (const AstValue& a : deco.list("args")) {  // empty unless a Call
-                const AstValue* val = a.is_node() && a.as_node().kind() == "Constant" ? a.as_node().get("value") : nullptr;
+            for (const AstNode& a : deco.nodes("args")) {  // empty unless a Call
+                const AstValue* val = a.kind() == "Constant" ? a.get("value") : nullptr;
                 if (val != nullptr && val->is_string() && !val->as_string().empty()) {
                     decl.instantiations.push_back(val->as_string());
                 } else {
@@ -929,9 +759,7 @@ ClassDecl extract_class(const AstNode& class_def, const std::set<std::string>& m
     }
 
     std::map<std::string, std::vector<FunctionSig>> pending_overloads;
-    for (const AstValue& item_value : class_def.list("body")) {
-        if (!item_value.is_node()) continue;
-        const AstNode& item = item_value.as_node();
+    for (const AstNode& item : class_def.nodes("body")) {
         if (item.kind() == "FunctionDef" || item.kind() == "AsyncFunctionDef") {
             std::optional<FunctionSig> sig =
                 fold_overload_stub(extract_function_sig(item, module_fn_names, module_bindings), pending_overloads);
@@ -1123,17 +951,11 @@ bool is_natpy_glue_symbol(const std::string& name) {
            name == "likely" || name == "unlikely";
 }
 
-void extract_import(const AstNode& import_node, ModuleOutline& outline, std::vector<ImportDecl>& out) {
+void extract_import(const AstNode& import_node, std::vector<ImportDecl>& out) {
     for (const AstValue& alias_value : import_node.list("names")) {
         if (!alias_value.is_node()) continue;
         const AstNode& alias = alias_value.as_node();
         std::string module = alias.string_field("name").value_or("");
-        if (module == "natpy") {
-            // `import natpy` / `import natpy as X` -- records the local
-            // module-bound name so `natpy.__emit_cpp__(...)` module-
-            // qualified usage can be recognized (cpp-glue.md).
-            outline.natpy_module_import = alias.string_field("asname").value_or(std::string("natpy"));
-        }
         if (is_recognized_external_module(module)) continue;  // see is_recognized_external_module
         ImportDecl decl;
         decl.kind = ImportKind::Import;
@@ -1283,8 +1105,8 @@ void validate_import_condition(const AstNode& node, DiagnosticSink& diagnostics)
         while (base != nullptr && base->kind() == "Attribute") base = base->child("value");
         ok = base != nullptr && base->kind() == "Name";
     } else if (kind == "BoolOp") {
-        for (const AstValue& v : node.list("values")) {
-            if (v.is_node()) validate_import_condition(v.as_node(), diagnostics);
+        for (const AstNode& v : node.nodes("values")) {
+            validate_import_condition(v, diagnostics);
         }
         return;
     } else if (kind == "Compare") {
@@ -1298,8 +1120,8 @@ void validate_import_condition(const AstNode& node, DiagnosticSink& diagnostics)
         }
         if (ok) {
             if (const AstNode* left = node.child("left")) validate_import_condition(*left, diagnostics);
-            for (const AstValue& v : node.list("comparators")) {
-                if (v.is_node()) validate_import_condition(v.as_node(), diagnostics);
+            for (const AstNode& v : node.nodes("comparators")) {
+                validate_import_condition(v, diagnostics);
             }
             return;
         }
@@ -1318,9 +1140,7 @@ void validate_import_condition(const AstNode& node, DiagnosticSink& diagnostics)
 void validate_conditional_import_block(const AstNode& if_node, DiagnosticSink& diagnostics) {
     if (const AstNode* test = if_node.child("test")) validate_import_condition(*test, diagnostics);
     for (const char* field : {"body", "orelse"}) {
-        for (const AstValue& v : if_node.list(field)) {
-            if (!v.is_node()) continue;
-            const AstNode& stmt = v.as_node();
+        for (const AstNode& stmt : if_node.nodes(field)) {
             if (stmt.kind() == "If") {
                 validate_conditional_import_block(stmt, diagnostics);
             } else if (stmt.kind() == "Import" || stmt.kind() == "ImportFrom") {
@@ -1354,11 +1174,10 @@ struct ConditionalArms {
 
 void scan_conditional_arms(const AstNode& if_node, ConditionalArms& arms) {
     for (const char* field : {"body", "orelse"}) {
-        for (const AstValue& v : if_node.list(field)) {
-            if (!v.is_node()) continue;
-            const std::string& kind = v.as_node().kind();
+        for (const AstNode& v : if_node.nodes(field)) {
+            const std::string& kind = v.kind();
             if (kind == "If") {
-                scan_conditional_arms(v.as_node(), arms);
+                scan_conditional_arms(v, arms);
             } else {
                 (kind == "Import" || kind == "ImportFrom" ? arms.any_import : arms.any_other) = true;
             }
@@ -1403,9 +1222,7 @@ void walk_module_body(const AstNode& module_node, ModuleOutline& outline, Diagno
     bool seen_non_import = false;
     bool seen_first_stmt = false;
     std::map<std::string, std::vector<FunctionSig>> pending_overloads;
-    for (const AstValue& stmt_value : module_node.list("body")) {
-        if (!stmt_value.is_node()) continue;
-        const AstNode& stmt = stmt_value.as_node();
+    for (const AstNode& stmt : module_node.nodes("body")) {
         const std::string& kind = stmt.kind();
         bool is_first = !seen_first_stmt;
         seen_first_stmt = true;
@@ -1427,7 +1244,7 @@ void walk_module_body(const AstNode& module_node, ModuleOutline& outline, Diagno
                 continue;
             }
             if (kind == "Import") {
-                extract_import(stmt, outline, outline.imports);
+                extract_import(stmt, outline.imports);
             } else {
                 extract_import_from(stmt, outline, outline.imports, diagnostics);
             }
@@ -1560,311 +1377,10 @@ void validate_natpy_glue_imports(const ModuleOutline& outline, DiagnosticSink& d
     }
 }
 
-// ---- FP_out: canonical serialization + hash -----------------------------
-
-// Every field of `node`'s subtree, spans excluded. An expression whose *type* S4 infers (a bare
-// `Final` initializer, modules.md §8) feeds FP_out through this exact dump, so any edit that could
-// change the inferred type changes the fingerprint.
-std::string canonical_ast_dump(const AstNode* node);
-std::string canonical_ast_value_dump(const AstValue& v) {
-    if (v.is_null()) return "~";
-    if (v.is_bool()) return v.as_bool() ? "T" : "F";
-    if (v.is_int()) return "i" + std::to_string(v.as_int());
-    if (v.is_double()) return "f" + std::to_string(v.as_double());
-    if (v.is_string()) return "s" + std::to_string(v.as_string().size()) + ":" + v.as_string();
-    if (v.is_bytes()) return "b" + std::to_string(v.as_bytes().size()) + ":" + v.as_bytes();
-    if (v.is_node()) return canonical_ast_dump(&v.as_node());
-    std::string out = "[";
-    for (const AstValue& e : v.as_list()) out += canonical_ast_value_dump(e) + ",";
-    return out + "]";
-}
-std::string canonical_ast_dump(const AstNode* node) {
-    if (node == nullptr) return "-";
-    std::string out = node->kind() + "(";
-    for (const auto& [name, value] : node->fields()) out += name + "=" + canonical_ast_value_dump(value) + ";";
-    return out + ")";
-}
-
-std::string canonical_expr_shape(const AstNode* node) {
-    if (node == nullptr) return "-";
-    const std::string& kind = node->kind();
-    if (kind == "Name") {
-        return "N:" + get_id(*node);
-    }
-    if (kind == "Attribute") {
-        return "A:" + canonical_expr_shape(node->child("value")) + "." + node->string_field("attr").value_or("");
-    }
-    if (kind == "Subscript") {
-        return "S:" + canonical_expr_shape(node->child("value")) + "[" +
-               canonical_expr_shape(node->child("slice")) + "]";
-    }
-    if (kind == "Tuple" || kind == "List") {
-        std::string out = (kind == "Tuple") ? "T(" : "L(";
-        bool first = true;
-        for (const AstValue& elt : node->list("elts")) {
-            if (!first) out += ",";
-            first = false;
-            out += elt.is_node() ? canonical_expr_shape(&elt.as_node()) : "-";
-        }
-        out += ")";
-        return out;
-    }
-    if (kind == "BinOp") {
-        const AstNode* op = node->child("op");
-        return "B:" + canonical_expr_shape(node->child("left")) + (op != nullptr ? op->kind() : "?") +
-               canonical_expr_shape(node->child("right"));
-    }
-    if (kind == "UnaryOp") {
-        const AstNode* op = node->child("op");
-        return "U:" + std::string(op != nullptr ? op->kind() : "?") + canonical_expr_shape(node->child("operand"));
-    }
-    if (kind == "Constant") {
-        const AstValue* value = node->get("value");
-        if (value == nullptr || value->is_null()) return "C:None";
-        if (value->is_bool()) return value->as_bool() ? "C:True" : "C:False";
-        if (value->is_int()) return "C:i" + std::to_string(value->as_int());
-        if (value->is_double()) return "C:f" + std::to_string(value->as_double());
-        if (value->is_string()) return "C:s" + value->as_string();
-        return "C:?";
-    }
-    if (kind == "Call") {
-        std::string out = "Call(" + canonical_expr_shape(node->child("func"));
-        for (const AstValue& a : node->list("args")) {
-            out += ",";
-            out += a.is_node() ? canonical_expr_shape(&a.as_node()) : "-";
-        }
-        out += ")";
-        return out;
-    }
-    // Fallback: at least the node kind, so the fingerprint still changes
-    // when an unrecognized expression shape is swapped for a different one.
-    // Not a perfect canonicalization -- pipeline.md only requires FP_out to
-    // be deterministic, not exhaustively precise.
-    return "?" + kind;
-}
-
-// Canonical shape of a statement subtree -- statement kinds recursively,
-// with names/params/returns for nested `def`s. Used only for the decorator-
-// template fingerprint (below): the wrapper template is *generated from the
-// decorator definition's body*, so that body must feed FP_out or a wrapper
-// edit would not invalidate the outline (same-module-only today, but this is
-// exactly the property cross-module decorators will depend on). This is a
-// bounded second exception to "S2 never enters a function body" (the other
-// being generator detection), justified the same way: a decorator's body is
-// not an ordinary callable body, it *is* the codegen input for §5.
-std::string canonical_stmt_shape(const AstNode* node) {
-    if (node == nullptr) return "-";
-    const std::string& kind = node->kind();
-    if (kind == "FunctionDef" || kind == "AsyncFunctionDef") {
-        std::string out = (kind == "FunctionDef" ? "def:" : "async def:") + node->string_field("name").value_or("") + "(";
-        const AstNode* args = node->child("args");
-        if (args != nullptr) {
-            auto append_params = [&](const char* field) {
-                for (const AstValue& pv : args->list(field)) {
-                    if (!pv.is_node()) continue;
-                    const AstNode& p = pv.as_node();
-                    out += p.string_field("arg").value_or("") + ":";
-                    out += canonical_expr_shape(p.child("annotation")) + ",";
-                }
-            };
-            append_params("posonlyargs");
-            append_params("args");
-            append_params("kwonlyargs");
-            if (const AstNode* vararg = args->child("vararg")) {
-                out += "*" + vararg->string_field("arg").value_or("") + ":";
-                out += canonical_expr_shape(vararg->child("annotation")) + ",";
-            }
-            if (const AstNode* kwarg = args->child("kwarg")) {
-                out += "**" + kwarg->string_field("arg").value_or("") + ":";
-                out += canonical_expr_shape(kwarg->child("annotation")) + ",";
-            }
-        }
-        out += ")->" + canonical_expr_shape(node->child("returns")) + "{";
-        for (const AstValue& s : node->list("body")) {
-            out += s.is_node() ? canonical_stmt_shape(&s.as_node()) : "-";
-        }
-        out += "}";
-        return out;
-    }
-    std::string out = kind + "(";
-    // Read a bounded set of statement-bearing fields so nested bodies and
-    // call/value shapes participate, without serializing the entire AST.
-    if (const AstNode* value = node->child("value")) out += canonical_expr_shape(value);
-    if (const AstNode* call = node->child("func")) out += canonical_expr_shape(call);
-    if (const AstNode* test = node->child("test")) out += canonical_expr_shape(test);
-    for (const char* body_field : {"body", "orelse", "handlers"}) {
-        for (const AstValue& s : node->list(body_field)) {
-            if (s.is_node()) out += canonical_stmt_shape(&s.as_node());
-        }
-    }
-    out += ")";
-    return out;
-}
-
-// Canonical shape of a custom-decorator template definition: its signature
-// plus the *whole* definition body (via canonical_stmt_shape) -- the input
-// the wrapper-template codegen consumes.
-std::string canonical_decorator_template_shape(const DecoratorTemplate& tpl) {
-    std::string out = "decorator:" + tpl.name + ":";
-    if (tpl.def != nullptr) out += canonical_stmt_shape(tpl.def);
-    return out;
-}
-
-void append_param(std::ostringstream& out, const Param& p) {
-    out << static_cast<int>(p.kind) << ":" << p.name << ":" << canonical_expr_shape(p.type) << ":"
-        << (p.has_default ? canonical_expr_shape(p.default_expr) : std::string("-")) << ",";
-}
-
-std::string join_type_params(const std::vector<TypeParamInfo>& type_params) {
-    std::string out;
-    for (size_t i = 0; i < type_params.size(); ++i) {
-        if (i != 0) out += ",";
-        out += type_params[i].name + ":bound=" + canonical_expr_shape(type_params[i].bound) + ":constraints=(";
-        for (const TypeExpr& c : type_params[i].constraints) out += canonical_expr_shape(c) + ",";
-        out += "):default=" + canonical_expr_shape(type_params[i].default_value);
-    }
-    return out;
-}
-
-void append_function(std::ostringstream& out, const FunctionSig& fn) {
-    out << "fn:" << fn.name << "(";
-    for (const Param& p : fn.params) append_param(out, p);
-    out << ")->" << canonical_expr_shape(fn.return_type) << ":static=" << fn.is_static
-        << ":cls=" << fn.is_classmethod << ":ovl=" << fn.is_overload << ":own=" << fn.has_own_body
-        << ":abs=" << fn.is_abstract
-        << ":inline=" << fn.is_inline << ":noexcept=" << static_cast<int>(fn.noexcept_spec)
-        << ":tparams=" << join_type_params(fn.type_params) << ":decorators(";
-    for (const DecoratorApplication& app : fn.decorator_apps) {
-        out << app.name << "(";
-        if (app.module.has_value()) out << "module=" << *app.module << ";";
-        for (const DecoratorArg& a : app.args) {
-            out << a.name.value_or("-") << "=" << canonical_expr_shape(a.value) << ",";
-        }
-        out << ");";
-    }
-    out << "):overloads(";
-    for (const FunctionSig& stub : fn.overloads) append_function(out, stub);
-    out << ");";
-}
-
-std::string canonical_outline_string(const ModuleOutline& outline) {
-    std::ostringstream out;
-    out << "module:" << outline.dotted_name << "\n";
-
-    out << "imports[\n";
-    for (const ImportDecl& imp : outline.imports) {
-        out << (imp.kind == ImportKind::Import ? "import:" : "from:") << imp.module << ":level=" << imp.level
-            << ":alias=" << imp.module_alias.value_or("-") << ":syms(";
-        for (const ImportedSymbol& sym : imp.symbols) {
-            out << sym.name << "=" << sym.alias.value_or("-") << ",";
-        }
-        out << ")\n";
-    }
-    for (const AstValue& v : outline.ast.list("body")) {
-        if (v.is_node() && v.as_node().kind() == "If") out << "conditional:" << canonical_ast_dump(&v.as_node()) << "\n";
-    }
-    out << "]\n";
-
-    out << "classes[\n";
-    out << "cpp_includes:";
-    for (const CppIncludeSpec& spec : outline.cpp_includes) {
-        out << "[" << spec.header << ":cpp_only=" << spec.cpp_only << ":";
-        for (const CppIncludeCapture& cap : spec.undef_capture) {
-            out << cap.symbol << "=" << cap.cpp_type.value_or("-") << ",";
-        }
-        out << "]";
-    }
-    out << "\n";
-    for (const ClassDecl& cls : outline.classes) {
-        out << "class:" << cls.name << ":bases(";
-        for (TypeExpr base : cls.bases) out << canonical_expr_shape(base) << ",";
-        out << "):value_type=" << cls.is_value_type << ":dataclass=" << cls.dataclass.present << ","
-            << cls.dataclass.frozen << "," << cls.dataclass.eq << "," << cls.dataclass.order << ","
-            << cls.dataclass.unsafe_hash << "," << cls.dataclass.init << "," << cls.dataclass.repr << ":iface=" << cls.is_interface_shape
-            << ":cpp_includes=";
-        for (const CppIncludeSpec& spec : cls.cpp_includes) {
-            out << "[" << spec.header << ":cpp_only=" << spec.cpp_only << ":";
-            for (const CppIncludeCapture& cap : spec.undef_capture) {
-                out << cap.symbol << "=" << cap.cpp_type.value_or("-") << ",";
-            }
-            out << "]";
-        }
-        out << ":tparams=" << join_type_params(cls.type_params) << "\n";
-        for (const Field& f : cls.fields) {
-            out << "  field:" << f.name << ":" << canonical_expr_shape(f.type) << ":compare=" << f.compare << ":repr=" << f.repr
-                << ":init=" << f.init
-                << ":hash=" << (f.hash.has_value() ? (*f.hash ? "1" : "0") : "-")
-                << ":factory=" << canonical_expr_shape(f.default_factory);
-            if (final_annotation_kind(f.type) == FinalAnnotation::Bare) out << ":init=" << canonical_ast_dump(f.default_expr);
-            out << ";\n";
-        }
-        for (const std::string& raw : cls.emit_cpp) {
-            out << "  emit_cpp:" << raw << ";\n";
-        }
-        for (const ClassDecl::EnumMember& em : cls.enum_members) {
-            out << "  enum_member:" << em.name << ":" << canonical_expr_shape(em.value) << ";\n";
-        }
-        for (const FunctionSig& m : cls.methods) {
-            out << "  ";
-            append_function(out, m);
-            out << "\n";
-        }
-    }
-    out << "]\n";
-
-    out << "functions[\n";
-    for (const FunctionSig& fn : outline.functions) {
-        append_function(out, fn);
-        out << "\n";
-    }
-    out << "]\n";
-
-    out << "decorators[\n";
-    for (const DecoratorTemplate& d : outline.decorators) {
-        out << canonical_decorator_template_shape(d) << "\n";
-    }
-    out << "]\n";
-
-    out << "type_aliases[\n";
-    for (const TypeAliasInfo& alias : outline.type_aliases) {
-        out << "alias:" << alias.name << ":" << canonical_expr_shape(alias.value)
-            << ":tparams=" << join_type_params(alias.type_params) << "\n";
-    }
-    out << "]\n";
-
-    out << "variables[\n";
-    for (const ModuleVar& v : outline.variables) {
-        out << "var:" << v.name << ":" << canonical_expr_shape(v.type);
-        if (final_annotation_kind(v.type) == FinalAnnotation::Bare) out << ":init=" << canonical_ast_dump(v.value);
-        if (v.literal_final_value.has_value()) out << ":const=" << v.literal_final_value->value;
-        out << "\n";
-    }
-    out << "]\n";
-
-    return out.str();
-}
-
-// Deterministic 64-bit FNV-1a hash. Mirrors discovery/module_map.h's
-// fnv1a_hash (see pipeline.md §3's SrcHash) but kept local: outline
-// extraction has no other reason to depend on the discovery module, and this
-// is a handful of lines.
-uint64_t fnv1a_hash_local(const std::string& bytes) {
-    constexpr uint64_t offset_basis = 14695981039346656037ULL;
-    constexpr uint64_t prime = 1099511628211ULL;
-    uint64_t hash = offset_basis;
-    for (unsigned char byte : bytes) {
-        hash ^= byte;
-        hash *= prime;
-    }
-    return hash;
-}
-
 }  // namespace
 
 bool overload_stub_has_own_body(const AstNode& func_def) {
-    for (const AstValue& v : func_def.list("body")) {
-        if (!v.is_node()) continue;
-        const AstNode& stmt = v.as_node();
+    for (const AstNode& stmt : func_def.nodes("body")) {
         if (stmt.kind() == "Pass") continue;
         if (stmt.kind() == "Expr") {
             const AstNode* value = stmt.child("value");
@@ -1995,17 +1511,12 @@ ModuleOutline extract_outline(AstNode module_ast, const std::string& dotted_name
 
     walk_module_body(outline.ast, outline, diagnostics, module_fn_names, module_bindings);
     validate_natpy_glue_imports(outline, diagnostics);
-    outline.fp_out = fnv1a_hash_local(canonical_outline_string(outline));
     return outline;
-}
-
-uint64_t compute_outline_fingerprint(const ModuleOutline& outline) {
-    return fnv1a_hash_local(canonical_outline_string(outline));
 }
 
 void extract_import_statement(const AstNode& stmt, ModuleOutline& outline, DiagnosticSink& diagnostics) {
     if (stmt.kind() == "Import") {
-        extract_import(stmt, outline, outline.imports);
+        extract_import(stmt, outline.imports);
     } else if (stmt.kind() == "ImportFrom") {
         extract_import_from(stmt, outline, outline.imports, diagnostics);
     }

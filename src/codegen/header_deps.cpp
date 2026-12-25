@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <iterator>
 
 #include "emit_header.h"
 #include "type_mapping.h"
@@ -469,7 +470,6 @@ public:
             for (const ResolvedType& t : *a.explicit_call_type_args) resolved(t);
         }
         if (a.callee.has_value()) function_by_key(a.callee->key);
-        if (a.callee_qualified_name.has_value()) function_by_key(*a.callee_qualified_name);
         for (const TypedNode& c : n.children) node(c);
     }
 
@@ -507,7 +507,7 @@ class Planner {
 public:
     Planner(const ResolvedInterface& iface, const natpy::frontend::ModuleOutline& outline,
             const natpy::ir::TypedModule& typed, const AllInterfaces& all)
-        : iface_(iface), outline_(outline), typed_(typed), all_(all),
+        : iface_(iface), typed_(typed),
           ctx_{&outline, &iface, &all, {}, nullptr, nullptr, true},
           closure_(ctx_, iface.dotted_name, all) {}
 
@@ -666,9 +666,7 @@ private:
     }
 
     const ResolvedInterface& iface_;
-    const natpy::frontend::ModuleOutline& outline_;
     const natpy::ir::TypedModule& typed_;
-    const AllInterfaces& all_;
     AnnotationContext ctx_;
     TypeClosure closure_;
     HeaderDepsPlan plan_;

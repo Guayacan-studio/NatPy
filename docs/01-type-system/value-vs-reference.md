@@ -129,7 +129,15 @@ CPython too:
   members** (frozen-ness is enforced by the absence of setters, not by
   `const`), so body assignment in the constructor is well-formed. The body
   must assign every field that has no in-struct default on every path, as a
-  reference class's does (classes-inheritance.md §4a).
+  reference class's does (classes-inheritance.md §4a);
+- calls the base's constructor where `super().__init__(...)` stands: as the
+  first statement it is the base's own initializer, `Base(args)`; anywhere else
+  (after a local, in a branch) the base starts empty and the call is a store,
+  `static_cast<Base&>(*this) = Base(args)`. The base is always a dataclass, since
+  a value type cannot override an `__init__` its base declares.
+
+An `__init__` with a union parameter or overloads is one constructor per
+signature, and a generic value type's is defined in the header.
 
 ```python
 from dataclasses import dataclass
@@ -559,7 +567,7 @@ Calling the class with a member's value (`Color("my_red")`, or `Priority(2)` for
 `Enum`) looks the member up and raises `ValueError` for a value no member carries. Members are
 singletons, so `is` between two members compares the members. A member that repeats an earlier
 member's value -- an alias in CPython -- is not supported on a plain `Enum` and is rejected;
-`@enum.unique` rejects it on an `IntEnum` or `StrEnum` too.
+on an `IntEnum` or `StrEnum` it is one, which iterating the class skips, and `@enum.unique` rejects it there too.
 
 Lowering an enum type happens like this:
 
@@ -638,9 +646,7 @@ public:
     }
     
     // Enum's nested `type_npy7` descriptor derives from the RT marker base
-    // `NatPy::rt::EnumType` instead of the bare `NatPy::rt::type` -- see
-    // "IntEnum/StrEnum and isinstance" below for why IntEnum/StrEnum use their
-    // own IntEnumType/StrEnumType marker instead.
+    // `NatPy::rt::EnumType` instead of the bare `NatPy::rt::type`.
     //
     // RED/GREEN/BLUE and __members__ are ordinary, non-static fields of this
     // singleton -- constructed once, in declaration order, the first time
@@ -871,9 +877,8 @@ namespace NatPy::rt {
 }
 ```
 
-`IntEnumType` / `StrEnumType` remain declared beside it but are no longer
-reachable from generated code: nothing emits a descriptor for an erased enum,
-and a boxed `IntEnum`/`StrEnum` is a genuine `Boxed<int64_t>` / `Ref<str>` that
+Nothing emits a descriptor for an erased enum:
+a boxed `IntEnum`/`StrEnum` is a genuine `Boxed<int64_t>` / `Ref<str>` that
 the ordinary downcast already answers for.
 
 The compile-time `EnumTag` tag and the `IsAnyEnum`

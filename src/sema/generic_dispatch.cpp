@@ -11,18 +11,6 @@ using natpy::diagnostics::Severity;
 using natpy::diagnostics::Stage;
 using natpy::frontend::ParamKind;
 
-using Substitution = std::map<std::string, TypeId>;
-
-TypeId substitute(const TypeId& id, const Substitution& subst) {
-    if (id.is_type_param) {
-        auto it = subst.find(id.name);
-        return it != subst.end() ? bound_type_param(id, it->second) : id;
-    }
-    TypeId out = id;
-    for (TypeId& a : out.args) a = substitute(a, subst);
-    return out;
-}
-
 bool mentions(const TypeId& id, const std::string& param) {
     return (id.is_type_param && id.name == param) ||
            std::any_of(id.args.begin(), id.args.end(), [&](const TypeId& a) { return mentions(a, param); });
@@ -37,15 +25,15 @@ const ResolvedFunction* own_method(const ClassInterface& ci, const std::string& 
 struct Root {
     const ClassInterface* owner = nullptr;
     const ResolvedFunction* method = nullptr;
-    Substitution subst;
+    TypeArgs subst;
 };
-Root root_above(const ClassInterface& ci, const std::string& name, const ClassLookup& lookup, const Substitution& subst = {}) {
+Root root_above(const ClassInterface& ci, const std::string& name, const ClassLookup& lookup, const TypeArgs& subst = {}) {
     for (const ResolvedBase& b : ci.bases) {
         const ClassInterface* base = lookup(b.id);
         if (base == nullptr) continue;
-        Substitution through;
+        TypeArgs through;
         for (size_t i = 0; i < base->type_params.size() && i < b.id.args.size(); ++i) {
-            through[base->type_params[i].name] = substitute(b.id.args[i], subst);
+            through[base->type_params[i].name] = substitute_type_params(b.id.args[i], subst);
         }
         Root above = root_above(*base, name, lookup, through);
         if (above.method != nullptr) return above;
@@ -115,18 +103,18 @@ bool same_signature(const ResolvedFunction& m, const Root& root) {
         m.returns_none != base.returns_none) {
         return false;
     }
-    Substitution renamed;
+    TypeArgs renamed;
     for (size_t i = 0; i < m.type_params.size(); ++i) {
         if (erased_type_argument(m.type_params[i]) != erased_type_argument(base.type_params[i])) return false;
         renamed[m.type_params[i].name] = TypeId{"", base.type_params[i].name, {}, /*is_type_param=*/true};
     }
     for (size_t i = 0; i < m.params.size(); ++i) {
         if (m.params[i].kind != base.params[i].kind ||
-            substitute(m.params[i].type.id, renamed) != substitute(base.params[i].type.id, root.subst)) {
+            substitute_type_params(m.params[i].type.id, renamed) != substitute_type_params(base.params[i].type.id, root.subst)) {
             return false;
         }
     }
-    return m.returns_none || substitute(m.return_type.id, renamed) == substitute(base.return_type.id, root.subst);
+    return m.returns_none || substitute_type_params(m.return_type.id, renamed) == substitute_type_params(base.return_type.id, root.subst);
 }
 
 }  // namespace
@@ -139,10 +127,10 @@ TypeId erased_type_argument(const ResolvedTypeParam& tp) {
 }
 
 ResolvedFunction erased_signature(const ResolvedFunction& m) {
-    Substitution subst;
+    TypeArgs subst;
     for (const ResolvedTypeParam& tp : m.type_params) subst[tp.name] = erased_type_argument(tp);
     const auto erase = [&](ResolvedType& t) {
-        t.id = substitute(t.id, subst);
+        t.id = substitute_type_params(t.id, subst);
         if (!t.is_type_param || t.id.is_type_param) return;
         t.is_type_param = false;
         t.category = TypeCategory::Reference;

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import Enum
+from enum import Enum, IntEnum
 
 LIMIT: int = 7
 
@@ -30,6 +30,18 @@ class Base:
     @classmethod
     def build(cls, n: int) -> int:
         return n + 200
+
+
+class Level(IntEnum):
+    LOW = 1
+    HIGH = 2
+
+
+class Twin:
+    a: int
+
+    def __init__(self) -> None:
+        self.a = 1
 
 
 class Err(Exception):

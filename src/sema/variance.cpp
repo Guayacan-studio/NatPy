@@ -206,18 +206,6 @@ bool class_derives_from(const ClassLookup& lookup, const TypeId& derived, const 
     return class_derives_from(lookup, derived, base, visited);
 }
 
-// Substitutes every bare type-parameter leaf in `id` via `subst`, leaving
-// anything not found untouched.
-TypeId subst_type_id(const TypeId& id, const std::map<std::string, TypeId>& subst) {
-    TypeId out = id;
-    for (TypeId& a : out.args) a = subst_type_id(a, subst);
-    if (id.is_type_param) {
-        auto it = subst.find(id.name);
-        if (it != subst.end()) return bound_type_param(id, it->second);
-    }
-    return out;
-}
-
 std::optional<TypeId> find_base_instantiation_impl(const ClassLookup& lookup, const TypeId& derived,
                                                     const std::string& base_module, const std::string& base_name,
                                                     std::set<std::string>& visited) {
@@ -232,7 +220,7 @@ std::optional<TypeId> find_base_instantiation_impl(const ClassLookup& lookup, co
         subst[ci->type_params[i].name] = derived.args[i];
     }
     for (const ResolvedBase& b : ci->bases) {
-        TypeId substituted_base = subst.empty() ? b.id : subst_type_id(b.id, subst);
+        TypeId substituted_base = subst.empty() ? b.id : substitute_type_params(b.id, subst);
         if (std::optional<TypeId> found =
                 find_base_instantiation_impl(lookup, substituted_base, base_module, base_name, visited)) {
             return found;
@@ -469,7 +457,7 @@ std::vector<TypeId> ancestor_chain(const ClassLookup& lookup, const TypeId& id) 
         for (size_t i = 0; i < ci->type_params.size() && i < cur.args.size(); ++i) {
             subst[ci->type_params[i].name] = cur.args[i];
         }
-        cur = subst.empty() ? primary->id : subst_type_id(primary->id, subst);
+        cur = subst.empty() ? primary->id : substitute_type_params(primary->id, subst);
         cur.nullable = false;
     }
     return chain;
@@ -492,7 +480,7 @@ std::vector<TypeId> all_ancestors(const ClassLookup& lookup, const TypeId& id) {
             subst[ci->type_params[i].name] = cur.args[i];
         }
         for (const ResolvedBase& b : ci->bases) {
-            TypeId next = subst.empty() ? b.id : subst_type_id(b.id, subst);
+            TypeId next = subst.empty() ? b.id : substitute_type_params(b.id, subst);
             next.nullable = false;
             queue.push_back(next);
         }

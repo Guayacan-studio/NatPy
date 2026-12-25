@@ -49,6 +49,13 @@ public:
         : interfaces_(interfaces), sink_(sink) {}
 
     void visit(const TypedNode& n) {
+        if (n.ast == nullptr && n.kind != TypedNodeKind::Block && n.kind != TypedNodeKind::Unpack) {
+            sink_.emplace_back(natpy::diagnostics::Severity::Error, natpy::diagnostics::Stage::Check,
+                               "internal error: a node of kind " + std::to_string(static_cast<int>(n.kind)) +
+                                   " has no syntax; please report it to the NatPy project",
+                               n.span);
+            ok_ = false;
+        }
         if (n.annotations.slot.has_value() && n.type.has_value()) {
             check(n, *n.type, n.annotations.conversions, *n.annotations.slot);
         }
@@ -126,7 +133,7 @@ private:
         const natpy::ir::Flow& join = *branch.annotations.join;
         const ResolvedType have = natpy::sema::type_after(branch.annotations.conversions, *branch.type);
         const natpy::frontend::AstNode* op =
-            whole.kind == TypedNodeKind::BoolOp && whole.ast != nullptr ? whole.ast->child("op") : nullptr;
+            whole.kind == TypedNodeKind::BoolOp ? whole.ast->child("op") : nullptr;
         const bool chosen_by_truth = op != nullptr && op->kind() == "Or" && i + 1 < whole.children.size();
         if (join.conversions.has(ConversionKind::Unwrap) && !chosen_by_truth) {
             report(branch, have, join.conversions, *join.slot);

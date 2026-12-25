@@ -131,7 +131,7 @@ itself keeps raw pointers into: the source of a cursor, a hoisted storage, a bor
 These are spelling, not ownership: they never decide who owns a value or whether there is a local.
 
 - Parentheses, literal suffixes and redundant casts (`strip_one_paren_if_full`, `plain_int_literal`, `spells_type`,
-  `drop_redundant_parens`, `without_optional`, `maybe_upcast_arg`'s test for a value already upcast).
+  `drop_redundant_parens`, `maybe_upcast_arg`'s test for a value already upcast).
 - `this`: a bare receiver is rendered as the raw pointer, and a consumer that needs a handle or a value asks whether it
   got one. In a closure that owns its receiver, `retarget_this` writes the captured handle in its place;
   `closure_reads_self` decided the capture.

@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <functional>
+#include <initializer_list>
 #include <iostream>
 #include <optional>
 #include <set>
@@ -17,6 +18,7 @@ namespace natpy::analysis {
 namespace {
 
 using natpy::frontend::AstNode;
+using natpy::frontend::NameBinding;
 using natpy::ir::CalleeRef;
 using natpy::ir::TypedFunctionBody;
 using natpy::ir::TypedModule;
@@ -421,10 +423,6 @@ private:
     // callbacks_of for the value `n`: the method's own receiver is whatever class the call site binds, which the
     // caller resolves (receiver_callbacks), so a stdlib base's `key in self` is not a virtual dead end.
     void callbacks_of_node(const TypedNode& n, Eff& e) {
-        if (n.kind == TypedNodeKind::Keyword && n.children.size() == 1) {
-            callbacks_of_node(n.children[0], e);
-            return;
-        }
         if (open_self(n)) {
             e.receiver_callbacks = true;
             return;
@@ -479,15 +477,14 @@ private:
     // ---- classification ----
 
     static std::string name_of(const TypedNode& n) {
-        return n.ast != nullptr ? n.ast->string_field("id").value_or("") : "";
+        return n.ast->string_field("id").value_or("");
     }
     static std::string ctx_of(const TypedNode& n) {
-        if (n.ast == nullptr) return "Load";
         const AstNode* ctx = n.ast->child("ctx");
         return ctx != nullptr ? ctx->kind() : "Load";
     }
     static std::string func_name(const TypedNode& call) {
-        const AstNode* f = call.ast != nullptr ? call.ast->child("func") : nullptr;
+        const AstNode* f = call.ast->child("func");
         if (f != nullptr && f->kind() == "Name") return f->string_field("id").value_or("");
         return "";
     }
@@ -569,9 +566,6 @@ private:
             }
             return;
         }
-        case CalleeRef::Kind::LocalClosure:
-            e.mark_top("L449");
-            return;
         case CalleeRef::Kind::Function:
             break;
         }
@@ -608,8 +602,7 @@ private:
             const TypedNode* recv = receiver_of(*site);
             for (const TypedNode& ch : site->children) {
                 if (&ch == recv) continue;
-                const TypedNode& arg = ch.kind == TypedNodeKind::Keyword && ch.children.size() == 1 ? ch.children[0] : ch;
-                if (!lent(*site, arg, *rf)) release_of(arg.type, e);
+                if (!lent(*site, ch, *rf)) release_of(ch.type, e);
             }
         }
         if (site != nullptr && !e.top) {
@@ -641,7 +634,7 @@ private:
 
     // Whether `arg` goes into a borrowed parameter of `rf` (S5.5, Phase 4), which holds no reference to release.
     static bool lent(const TypedNode& call, const TypedNode& arg, const ResolvedFunction& rf) {
-        if (!call.annotations.call_binding.has_value() || !rf.overloads.empty() || arg.ast == nullptr) return false;
+        if (!call.annotations.call_binding.has_value() || !rf.overloads.empty()) return false;
         const auto& slots = call.annotations.call_binding->args_in_param_order;
         for (size_t i = 0; i < slots.size() && i < rf.params.size(); ++i) {
             if (slots[i] == arg.ast) return rf.params[i].ownership == natpy::sema::ParamOwnership::Borrowed;
@@ -735,11 +728,6 @@ private:
             callee_into(*a.callee, a.selected_overload, call_mode(n), e, &n);
             return e;
         }
-        if (a.callee_qualified_name.has_value()) {
-            callee_into(CalleeRef{CalleeRef::Kind::Function, *a.callee_qualified_name, true}, a.selected_overload,
-                        Mode::Full, e, &n);
-            return e;
-        }
         e.mark_top("L587");  // a Callable value, `__call__` through a value, or anything unresolved
         return e;
     }
@@ -815,7 +803,7 @@ private:
                 return;
             }
             if (target.annotations.field_access) {
-                std::string attr = target.ast != nullptr ? target.ast->string_field("attr").value_or("") : "";
+                std::string attr = target.ast->string_field("attr").value_or("");
                 if (!target.children.empty() && is_self(target.children[0])) {
                     e.self_fields.insert(attr);
                 } else {
@@ -873,11 +861,7 @@ private:
     }
     static bool int_key(const TypedNode& k) {
         if (!k.type.has_value() || k.type->nullable) return false;
-        if (k.type->is_native_cpp) {
-            const natpy::sema::NativeTypeInfo* info = natpy::sema::find_native_type(k.type->id.module, k.type->id.name);
-            return info != nullptr && !info->is_pointer && !info->is_libcpp_container && !info->is_libcpp_iterator &&
-                   !info->is_function && info->cpp_type != "void";
-        }
+        if (k.type->is_native_cpp) return natpy::sema::find_native_scalar(k.type->id) != nullptr;
         return is_builtin_named(k.type->id, "int") || is_builtin_named(k.type->id, "bool");
     }
     // `x[k]` (a load) of a list, tuple, str, bytes, bytearray or the stdlib's array at an int index or a slice.
@@ -954,7 +938,6 @@ private:
     // the node to pin (the outermost handle-typed read), the field names it was read through, its global root.
     bool candidate(TypedNode& held, PinCandidate& out) {
         TypedNode* n = &held;
-        if (n->kind == TypedNodeKind::Keyword && n->children.size() == 1) n = &n->children[0];
         if (n->annotations.conversions.has(natpy::ir::ConversionKind::Unbox)) return false;
         // A value struct read out of a handle: the handle below it is what must stay alive.
         while (plain_field_read(*n) && value_struct(n->type)) n = &n->children[0];
@@ -1005,7 +988,7 @@ private:
     // std::function lives in that storage, and the closure it holds dies with it if the call replaces it.
     void callable_callee(TypedNode& call, const Eff& effect) {
         const natpy::ir::TypedAnnotations& a = call.annotations;
-        if (a.callee.has_value() || a.callee_qualified_name.has_value() || call.ast == nullptr) return;
+        if (a.callee.has_value()) return;
         const AstNode* func = call.ast->child("func");
         if (func == nullptr) return;
         PinCandidate c;
@@ -1138,9 +1121,7 @@ private:
         case TypedNodeKind::NamedExpr: {
             e = walk_children(n);
             std::string target;
-            if (n.ast != nullptr) {
-                if (const AstNode* t = n.ast->child("target")) target = t->string_field("id").value_or("");
-            }
+            if (const AstNode* t = n.ast->child("target")) target = t->string_field("id").value_or("");
             if (global_names_.count(target) != 0) e.globals.insert(module_ + "::" + target);
             release_of(n.type, e);
             return e;
@@ -1186,8 +1167,6 @@ private:
             if (!n.children.empty()) nested_body(n.children[0], nullptr);
             return e;
         }
-        case TypedNodeKind::ClassDef:
-            return e;
         case TypedNodeKind::Assign:
         case TypedNodeKind::AnnAssign:
             return walk_assign(n);
@@ -1255,7 +1234,7 @@ private:
                 } else {
                     for (const TypedNode& c : n.children) callbacks_of_node(c, own);
                 }
-            } else if (n.kind == TypedNodeKind::UnaryOp && n.ast != nullptr && n.ast->child("op") != nullptr &&
+            } else if (n.kind == TypedNodeKind::UnaryOp && n.ast->child("op") != nullptr &&
                        n.ast->child("op")->kind() == "Not" && !n.children.empty()) {
                 truth_into(n.children[0].type, own);
             }
@@ -1268,7 +1247,7 @@ private:
                 callee_into(*a.callee, a.selected_overload, Mode::Full, own, &n);
             } else {
                 // `==`, `in`, ordering of anything but numbers and strings may dispatch to a dunder.
-                const std::vector<natpy::frontend::AstValue>* ops = n.ast != nullptr ? &n.ast->list("ops") : nullptr;
+                const std::vector<natpy::frontend::AstValue>* ops = &n.ast->list("ops");
                 // `is` compares two pointers.
                 if (ops != nullptr && !ops->empty() && std::all_of(ops->begin(), ops->end(), [](const natpy::frontend::AstValue& op) {
                         return op.is_node() && (op.as_node().kind() == "Is" || op.as_node().kind() == "IsNot");
@@ -1334,19 +1313,15 @@ private:
             e = walk_children(n);
             if (!n.children.empty()) iteration_into(n.children[0], e);
             return e;
-        case TypedNodeKind::Keyword:
-            return walk_children(n);
         case TypedNodeKind::ListComp:
         case TypedNodeKind::SetComp:
         case TypedNodeKind::DictComp: {
             // The targets name the comprehension's own variables, except in its first iterable.
             if (!n.children.empty()) e = walk(n.children[0]);
             const std::set<std::string> outer = frame_names_;
-            if (n.ast != nullptr) {
-                for (const natpy::frontend::AstValue& gen : n.ast->list("generators")) {
-                    const AstNode* target = gen.is_node() ? gen.as_node().child("target") : nullptr;
-                    if (target != nullptr) collect_ast_bindings(*target, frame_names_);
-                }
+            for (const natpy::frontend::AstValue& gen : n.ast->list("generators")) {
+                const AstNode* target = gen.is_node() ? gen.as_node().child("target") : nullptr;
+                if (target != nullptr) collect_ast_bindings(*target, frame_names_);
             }
             e.merge(walk_children(n, 1));
             frame_names_ = outer;
@@ -1364,9 +1339,9 @@ private:
         default:
             e = walk_children(n);
             // Declarations that evaluate nothing; anything else unmodeled may do anything.
-            if (n.kind == TypedNodeKind::Other && n.ast != nullptr) {
+            if (n.kind == TypedNodeKind::Other) {
                 const std::string& k = n.ast->kind();
-                if (k == "Global" || k == "Nonlocal" || k == "Import" || k == "ImportFrom" || k == "Pass" ||
+                if (k == "Global" || k == "Nonlocal" || k == "Pass" ||
                     k == "TypeAlias") {
                     return e;
                 }
@@ -1467,7 +1442,7 @@ private:
         Eff e;
         if (n.children.empty()) return e;
         size_t value_index = n.children.size() - 1;
-        if (n.kind == TypedNodeKind::AnnAssign && n.ast != nullptr && n.ast->child("value") == nullptr) {
+        if (n.kind == TypedNodeKind::AnnAssign && n.ast->child("value") == nullptr) {
             value_index = n.children.size();
         }
         Eff value;
@@ -1548,7 +1523,7 @@ private:
     void store_store_only(TypedNode& target, Eff& e) {
         if (target.kind == TypedNodeKind::Attribute) {
             if (target.annotations.field_access) {
-                std::string attr = target.ast != nullptr ? target.ast->string_field("attr").value_or("") : "";
+                std::string attr = target.ast->string_field("attr").value_or("");
                 if (!target.children.empty() && is_self(target.children[0])) {
                     e.self_fields.insert(attr);
                 } else {
@@ -1571,13 +1546,13 @@ private:
 
     static void collect_frame_names(const TypedNode& n, std::set<std::string>& names) {
         if (n.kind == TypedNodeKind::FunctionDef || n.kind == TypedNodeKind::Lambda) {
-            if (n.kind == TypedNodeKind::FunctionDef && n.ast != nullptr) {
+            if (n.kind == TypedNodeKind::FunctionDef) {
                 names.insert(n.ast->string_field("name").value_or(""));
             }
             return;
         }
         auto bind = [&](const TypedNode& t, auto& self) -> void {
-            if (t.kind == TypedNodeKind::Name && t.ast != nullptr) {
+            if (t.kind == TypedNodeKind::Name) {
                 names.insert(t.ast->string_field("id").value_or(""));
             } else if (t.kind == TypedNodeKind::TupleExpr || t.kind == TypedNodeKind::ListExpr) {
                 for (const TypedNode& c : t.children) self(c, self);
@@ -1593,53 +1568,24 @@ private:
             if (n.children.size() > 1) bind(n.children[1], bind);
             break;
         case TypedNodeKind::NamedExpr:
-            if (n.ast != nullptr) {
-                if (const AstNode* t = n.ast->child("target")) names.insert(t->string_field("id").value_or(""));
-            }
+            if (const AstNode* t = n.ast->child("target")) names.insert(t->string_field("id").value_or(""));
             break;
         default:
             break;
         }
-        // Every name the source binds in this scope (except/with targets, imports), from the AST.
-        if (n.ast != nullptr && n.kind == TypedNodeKind::Block) {
-            // Blocks carry no AST of their own; statements below do.
-        }
         for (const TypedNode& c : n.children) collect_frame_names(c, names);
     }
     static void collect_ast_bindings(const AstNode& n, std::set<std::string>& names) {
-        const std::string& k = n.kind();
-        if (k == "FunctionDef" || k == "AsyncFunctionDef" || k == "ClassDef") {
-            names.insert(n.string_field("name").value_or(""));
-            return;
-        }
-        if (k == "Lambda") return;
-        if (k == "Name") {
-            const AstNode* ctx = n.child("ctx");
-            if (ctx != nullptr && ctx->kind() != "Load") names.insert(n.string_field("id").value_or(""));
-            return;
-        }
-        if (k == "ExceptHandler") {
-            if (std::optional<std::string> name = n.string_field("name")) names.insert(*name);
-        }
-        if (k == "alias") {
-            std::string bound = n.string_field("asname").value_or(n.string_field("name").value_or(""));
-            names.insert(bound.substr(0, bound.find('.')));
-        }
-        for (const auto& [field, value] : n.fields()) {
-            if (k == "comprehension" && field == "target") continue;  // the comprehension's own name
-            if (value.is_node()) {
-                collect_ast_bindings(value.as_node(), names);
-            } else if (value.is_list()) {
-                for (const natpy::frontend::AstValue& item : value.as_list()) {
-                    if (item.is_node()) collect_ast_bindings(item.as_node(), names);
-                }
+        natpy::frontend::visit_name_bindings(n, /*nested=*/false, [&](NameBinding kind, const std::string& name) {
+            if (kind != NameBinding::ComprehensionTarget && kind != NameBinding::Global && kind != NameBinding::Nonlocal) {
+                names.insert(name);
             }
-        }
+        });
     }
 
     static void collect_closures(TypedNode& n, std::map<std::string, TypedNode*>& bodies, std::map<std::string, int>& counts) {
         if (n.kind == TypedNodeKind::FunctionDef) {
-            if (n.ast != nullptr && n.ast->list("decorator_list").empty() && !n.children.empty()) {
+            if (n.ast->list("decorator_list").empty() && !n.children.empty()) {
                 bodies[n.ast->string_field("name").value_or("")] = &n.children[0];
             }
             return;
@@ -1673,7 +1619,7 @@ private:
         if (!receiver_.empty()) frame_names_.insert(receiver_);
         collect_frame_names(body.body, frame_names_);
         for (const TypedNode& stmt : body.body.children) {
-            if (stmt.ast != nullptr) collect_ast_bindings(*stmt.ast, frame_names_);
+            collect_ast_bindings(*stmt.ast, frame_names_);
         }
         global_names_ = body.global_names;
         // A local closure bound once and called by name runs its body exactly.
@@ -1684,7 +1630,7 @@ private:
         collect_closures(body.body, bodies, counts);
         std::map<std::string, int> bindings;
         for (const TypedNode& stmt : body.body.children) {
-            if (stmt.ast != nullptr) count_bindings(*stmt.ast, bindings);
+            count_bindings(*stmt.ast, bindings);
         }
         for (const natpy::sema::ResolvedParam& p : rf.params) ++bindings[p.name];
         for (auto& [name, node] : bodies) {
@@ -1693,50 +1639,16 @@ private:
     }
 
     static void count_bindings(const AstNode& n, std::map<std::string, int>& counts) {
-        const std::string& k = n.kind();
-        if (k == "FunctionDef" || k == "AsyncFunctionDef" || k == "ClassDef") {
-            ++counts[n.string_field("name").value_or("")];
-            return;
-        }
-        if (k == "Lambda") return;
-        if (k == "Name") {
-            const AstNode* ctx = n.child("ctx");
-            if (ctx != nullptr && ctx->kind() != "Load") ++counts[n.string_field("id").value_or("")];
-            return;
-        }
-        if (k == "ExceptHandler") {
-            if (std::optional<std::string> name = n.string_field("name")) ++counts[*name];
-        }
-        if (k == "Global" || k == "Nonlocal") {
-            for (const natpy::frontend::AstValue& v : n.list("names")) {
-                if (v.is_string()) counts[v.as_string()] += 2;
-            }
-        }
-        for (const auto& [field, value] : n.fields()) {
-            (void)field;
-            if (value.is_node()) {
-                count_bindings(value.as_node(), counts);
-            } else if (value.is_list()) {
-                for (const natpy::frontend::AstValue& item : value.as_list()) {
-                    if (item.is_node()) count_bindings(item.as_node(), counts);
-                }
-            }
-        }
+        natpy::frontend::visit_name_bindings(n, /*nested=*/false, [&](NameBinding kind, const std::string& name) {
+            counts[name] += kind == NameBinding::Global || kind == NameBinding::Nonlocal ? 2 : 1;
+        });
     }
 
     // ---- field cursors (refcount-elision.md Phase 3i) ----
 
     static bool mentions(const AstNode& n, const std::string& name) {
         if (n.kind() == "Name" && n.string_field("id").value_or("") == name) return true;
-        for (const auto& [field, value] : n.fields()) {
-            (void)field;
-            if (value.is_node() && mentions(value.as_node(), name)) return true;
-            if (!value.is_list()) continue;
-            for (const natpy::frontend::AstValue& v : value.as_list()) {
-                if (v.is_node() && mentions(v.as_node(), name)) return true;
-            }
-        }
-        return false;
+        return any_child(n, [&](const AstNode& c) { return mentions(c, name); });
     }
 
     static bool cursor_binding(const TypedNode& s) {
@@ -1775,7 +1687,7 @@ private:
             chains[name] = c.chain;
             size_t last = i;
             for (size_t j = i + 1; j < block.children.size(); ++j) {
-                if (block.children[j].ast != nullptr && mentions(*block.children[j].ast, name)) last = j;
+                if (mentions(*block.children[j].ast, name)) last = j;
             }
             for (size_t j = i + 1; j <= last; ++j) c.effect.merge(walk_value(block.children[j]));
             cursors_.push_back(std::move(c));

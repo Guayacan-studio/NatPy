@@ -18,6 +18,7 @@ namespace {
 
 using natpy::frontend::AstNode;
 using natpy::frontend::AstValue;
+using natpy::frontend::NameBinding;
 using natpy::frontend::NoexceptSpec;
 using natpy::ir::CalleeRef;
 using natpy::ir::TypedFunctionBody;
@@ -378,9 +379,6 @@ private:
         case CalleeRef::Kind::SynthesizedDataclassCtor:
             e.deps.insert({DepKind::Fields, c.key});
             return;
-        case CalleeRef::Kind::LocalClosure:
-            e.deps.insert({DepKind::Body, c.key});
-            return;
         case CalleeRef::Kind::Function:
             break;
         }
@@ -404,7 +402,7 @@ private:
     }
 
     static std::string func_name(const TypedNode& call) {
-        const AstNode* f = call.ast != nullptr ? call.ast->child("func") : nullptr;
+        const AstNode* f = call.ast->child("func");
         if (f != nullptr && f->kind() == "Name") return f->string_field("id").value_or("");
         return "";
     }
@@ -549,8 +547,6 @@ private:
         if (hashed_container_method_nothrow(n)) return e;
         if (a.callee.has_value()) {
             callee_into(n, e);
-        } else if (a.callee_qualified_name.has_value()) {
-            e.deps.insert({DepKind::Body, *a.callee_qualified_name});
         } else if (auto c = closures_.find(fname); !fname.empty() && c != closures_.end() &&
                                                    !a.callee_narrowed_from.has_value() &&
                                                    !a.call_binding.has_value()) {
@@ -607,7 +603,7 @@ private:
     Effect classify_compare(TypedNode& n) {
         Effect e;
         children_into(n, e);
-        if (n.ast == nullptr || n.children.empty()) {
+        if (n.children.empty()) {
             e.raise("compare@" + span_text(n));
             return e;
         }
@@ -686,8 +682,7 @@ private:
     // Whether `n` is a call of the builtin one-argument `iter`.
     bool is_builtin_iter_call(const TypedNode& n) const {
         return n.kind == TypedNodeKind::Call && func_name(n) == "iter" && n.children.size() == 1 &&
-               (n.annotations.callee.has_value() ? n.annotations.callee->key
-                                                 : n.annotations.callee_qualified_name.value_or("")) == "builtins::iter" &&
+               n.annotations.callee.has_value() && n.annotations.callee->key == "builtins::iter" &&
                !n.annotations.callee_narrowed_from.has_value() && !n.children[0].annotations.is_spread_arg;
     }
 
@@ -699,7 +694,7 @@ private:
             iteration_into(src.children[0], e);
             return;
         }
-        if (!via_local && src.kind == TypedNodeKind::Name && src.ast != nullptr) {
+        if (!via_local && src.kind == TypedNodeKind::Name) {
             auto it = iter_locals_.find(src.ast->string_field("id").value_or(""));
             if (it != iter_locals_.end()) {
                 iteration_source_into(*it->second, e, true);
@@ -828,7 +823,7 @@ private:
     // Comprehension children: per generator [iter, target, ifs...], then the element(s).
     Effect classify_comprehension(TypedNode& n) {
         Effect e;
-        const AstValue* gens = n.ast != nullptr ? n.ast->get("generators") : nullptr;
+        const AstValue* gens = n.ast->get("generators");
         if (gens == nullptr || !gens->is_list()) {
             children_into(n, e);
             e.raise("comprehension@" + span_text(n));
@@ -863,7 +858,7 @@ private:
     Effect classify_joined_str(TypedNode& n) {
         Effect e;
         children_into(n, e);
-        const AstValue* values = n.ast != nullptr ? n.ast->get("values") : nullptr;
+        const AstValue* values = n.ast->get("values");
         if (values == nullptr || !values->is_list()) {
             e.raise("fstring@" + span_text(n));
             return e;
@@ -894,7 +889,6 @@ private:
         case TypedNodeKind::ExprStmt:
         case TypedNodeKind::Return:
         case TypedNodeKind::NamedExpr:
-        case TypedNodeKind::Keyword:
         case TypedNodeKind::SliceExpr:
         case TypedNodeKind::ListExpr:
         case TypedNodeKind::TupleExpr:
@@ -907,7 +901,7 @@ private:
             return e;
         case TypedNodeKind::Name:
             if (a.narrowed_from.has_value()) {
-                std::string id = n.ast != nullptr ? n.ast->string_field("id").value_or("") : "";
+                std::string id = n.ast->string_field("id").value_or("");
                 if (frame_names_.count(id) == 0 || global_names_.count(id) != 0) {
                     if (!a.narrow_read_clean) e.raise("narrowed-global@" + span_text(n));
                 }
@@ -920,7 +914,7 @@ private:
             // Creating a closure evaluates its defaults (the children after the body); the body runs when it is
             // called.
             children_into(n, e, 1);
-            if (n.ast == nullptr || !n.ast->list("decorator_list").empty()) e.raise("nested-def@" + span_text(n));
+            if (!n.ast->list("decorator_list").empty()) e.raise("nested-def@" + span_text(n));
             return e;
         case TypedNodeKind::Lambda:
             children_into(n, e, 1);
@@ -929,7 +923,7 @@ private:
         case TypedNodeKind::AnnAssign: {
             if (n.children.empty()) return e;
             size_t value_index = n.children.size() - 1;
-            if (n.kind == TypedNodeKind::AnnAssign && n.ast != nullptr && n.ast->child("value") == nullptr) {
+            if (n.kind == TypedNodeKind::AnnAssign && n.ast->child("value") == nullptr) {
                 value_index = n.children.size();
             }
             if (value_index < n.children.size()) e.merge(classify(n.children[value_index]));
@@ -952,7 +946,7 @@ private:
                 }
             } else {
                 binop_into(op_kind(n.ast), target.type, n.children[1].type,
-                           n.ast != nullptr ? n.ast->child("value") : nullptr, n, e);
+                           n.ast->child("value"), n, e);
             }
             // The target is read and written back; a property's write runs its setter, though the checker
             // recorded the getter on the target.
@@ -991,7 +985,7 @@ private:
             return e;
         case TypedNodeKind::Assert:
             children_into(n, e);
-            if (n.ast == nullptr || !is_constant_true(n.ast->child("test"))) e.raise("assert@" + span_text(n));
+            if (!is_constant_true(n.ast->child("test"))) e.raise("assert@" + span_text(n));
             return e;
         case TypedNodeKind::Try:
             return classify_try(n);
@@ -1044,7 +1038,7 @@ private:
                 }
             } else if (n.children.size() == 2) {
                 binop_into(op_kind(n.ast), n.children[0].type, n.children[1].type,
-                           n.ast != nullptr ? n.ast->child("right") : nullptr, n, e);
+                           n.ast->child("right"), n, e);
             } else {
                 e.raise("binop@" + span_text(n));
             }
@@ -1084,7 +1078,7 @@ private:
             children_into(n, e);
             const std::optional<ResolvedType> base = n.children.empty() ? std::nullopt : n.children[0].type;
             if (a.fixed_tuple_slice.has_value()) return e;
-            const AstNode* slice = n.ast != nullptr ? n.ast->child("slice") : nullptr;
+            const AstNode* slice = n.ast->child("slice");
             bool tuple_get = base.has_value() && is_builtin_named(*base, "tuple") && slice != nullptr &&
                              slice->kind() == "Constant";
             if (tuple_get && !a.resolved_dunder.has_value()) return e;
@@ -1134,7 +1128,7 @@ private:
     void collect_frame_names(const TypedNode& n) {
         if (n.kind == TypedNodeKind::FunctionDef || n.kind == TypedNodeKind::Lambda) return;
         auto bind = [&](const TypedNode& t, auto& self) -> void {
-            if (t.kind == TypedNodeKind::Name && t.ast != nullptr) {
+            if (t.kind == TypedNodeKind::Name) {
                 frame_names_.insert(t.ast->string_field("id").value_or(""));
             } else if (t.kind == TypedNodeKind::TupleExpr || t.kind == TypedNodeKind::ListExpr) {
                 for (const TypedNode& c : t.children) self(c, self);
@@ -1150,9 +1144,7 @@ private:
             if (n.children.size() > 1) bind(n.children[1], bind);
             break;
         case TypedNodeKind::NamedExpr:
-            if (n.ast != nullptr) {
-                if (const AstNode* t = n.ast->child("target")) frame_names_.insert(t->string_field("id").value_or(""));
-            }
+            if (const AstNode* t = n.ast->child("target")) frame_names_.insert(t->string_field("id").value_or(""));
             break;
         default:
             break;
@@ -1200,43 +1192,12 @@ private:
         return e;
     }
 
-    // Every binding of a name in a function's own scope, from the source: assignment/`for`/`with`/comprehension
-    // targets, `del`, `except ... as`, imports, nested defs and classes. Names declared global or nonlocal
-    // count twice, which disqualifies them. Nested def/lambda/class bodies are not descended into.
+    // Every binding of a name in a function's own scope, from the source. Names declared global or nonlocal
+    // count twice, which disqualifies them.
     static void count_bindings(const AstNode& n, std::map<std::string, int>& counts) {
-        const std::string& k = n.kind();
-        if (k == "FunctionDef" || k == "AsyncFunctionDef" || k == "ClassDef") {
-            ++counts[n.string_field("name").value_or("")];
-            return;
-        }
-        if (k == "Lambda") return;
-        if (k == "Name") {
-            const AstNode* ctx = n.child("ctx");
-            if (ctx != nullptr && ctx->kind() != "Load") ++counts[n.string_field("id").value_or("")];
-            return;
-        }
-        if (k == "ExceptHandler") {
-            if (std::optional<std::string> name = n.string_field("name")) ++counts[*name];
-        }
-        if (k == "alias") {
-            std::string bound = n.string_field("asname").value_or(n.string_field("name").value_or(""));
-            ++counts[bound.substr(0, bound.find('.'))];
-        }
-        if (k == "Global" || k == "Nonlocal") {
-            for (const AstValue& v : n.list("names")) {
-                if (v.is_string()) counts[v.as_string()] += 2;
-            }
-        }
-        for (const auto& [field, value] : n.fields()) {
-            (void)field;
-            if (value.is_node()) {
-                count_bindings(value.as_node(), counts);
-            } else if (value.is_list()) {
-                for (const AstValue& item : value.as_list()) {
-                    if (item.is_node()) count_bindings(item.as_node(), counts);
-                }
-            }
-        }
+        natpy::frontend::visit_name_bindings(n, /*nested=*/false, [&](NameBinding kind, const std::string& name) {
+            counts[name] += kind == NameBinding::Global || kind == NameBinding::Nonlocal ? 2 : 1;
+        });
     }
 
     // The function's undecorated nested defs and name-bound lambdas, from the typed tree (nested bodies
@@ -1245,7 +1206,7 @@ private:
     static void collect_simple_assigns(const TypedNode& n, std::map<std::string, const TypedNode*>& values) {
         if (n.kind == TypedNodeKind::FunctionDef || n.kind == TypedNodeKind::Lambda) return;
         if ((n.kind == TypedNodeKind::Assign || n.kind == TypedNodeKind::AnnAssign) && n.children.size() == 2 &&
-            n.children[0].kind == TypedNodeKind::Name && n.children[0].ast != nullptr) {
+            n.children[0].kind == TypedNodeKind::Name) {
             values[n.children[0].ast->string_field("id").value_or("")] = &n.children[1];
         }
         for (const TypedNode& c : n.children) collect_simple_assigns(c, values);
@@ -1253,26 +1214,14 @@ private:
 
     // Names a nested def declares `nonlocal`: it may rebind them, which count_bindings (own scope) cannot see.
     static void collect_nonlocals(const AstNode& n, std::set<std::string>& names) {
-        if (n.kind() == "Nonlocal") {
-            for (const AstValue& v : n.list("names")) {
-                if (v.is_string()) names.insert(v.as_string());
-            }
-        }
-        for (const auto& [field, value] : n.fields()) {
-            (void)field;
-            if (value.is_node()) {
-                collect_nonlocals(value.as_node(), names);
-            } else if (value.is_list()) {
-                for (const AstValue& item : value.as_list()) {
-                    if (item.is_node()) collect_nonlocals(item.as_node(), names);
-                }
-            }
-        }
+        natpy::frontend::visit_name_bindings(n, /*nested=*/true, [&](NameBinding kind, const std::string& name) {
+            if (kind == NameBinding::Nonlocal) names.insert(name);
+        });
     }
 
     static void collect_closure_bodies(TypedNode& n, std::map<std::string, TypedNode*>& bodies) {
         if (n.kind == TypedNodeKind::FunctionDef) {
-            if (n.ast != nullptr && n.ast->list("decorator_list").empty() && !n.children.empty()) {
+            if (n.ast->list("decorator_list").empty() && !n.children.empty()) {
                 bodies[n.ast->string_field("name").value_or("")] = &n.children[0];
             }
             return;
@@ -1280,8 +1229,7 @@ private:
         if (n.kind == TypedNodeKind::Lambda) return;
         if ((n.kind == TypedNodeKind::Assign || n.kind == TypedNodeKind::AnnAssign) && n.children.size() == 2 &&
             n.children[0].kind == TypedNodeKind::Name && n.children[1].kind == TypedNodeKind::Lambda &&
-            !n.children[1].children.empty() && n.children[1].annotations.lambda_init_captures.empty() &&
-            n.children[0].ast != nullptr) {
+            !n.children[1].children.empty() && n.children[1].annotations.lambda_init_captures.empty()) {
             bodies[n.children[0].ast->string_field("id").value_or("")] = &n.children[1].children[0];
         }
         for (TypedNode& c : n.children) collect_closure_bodies(c, bodies);
@@ -1296,7 +1244,7 @@ private:
         for (const natpy::sema::ResolvedParam& p : rf.params) ++counts[p.name];
         if (!receiver.empty()) ++counts[receiver];
         for (const TypedNode& stmt : body.children) {
-            if (stmt.ast != nullptr) count_bindings(*stmt.ast, counts);
+            count_bindings(*stmt.ast, counts);
         }
         std::map<std::string, TypedNode*> bodies;
         collect_closure_bodies(body, bodies);
@@ -1306,7 +1254,7 @@ private:
         collect_simple_assigns(body, assigned);
         std::set<std::string> rebound;
         for (const TypedNode& stmt : body.children) {
-            if (stmt.ast != nullptr) collect_nonlocals(*stmt.ast, rebound);
+            collect_nonlocals(*stmt.ast, rebound);
         }
         for (const auto& [name, value] : assigned) {
             if (!name.empty() && counts[name] == 1 && global_names_.count(name) == 0 && rebound.count(name) == 0) {

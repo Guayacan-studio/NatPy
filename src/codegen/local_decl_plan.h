@@ -33,11 +33,8 @@ namespace natpy::codegen {
 // A local S6b must declare, with no initializer, right before a statement.
 struct PlannedLocalDecl {
     std::string name;
-    // The local's static type, read off one of its bindings.
+    // The type of the function's own `x: T` for the local, else the one read off one of its bindings.
     std::optional<natpy::sema::ResolvedType> type;
-    // The function's own `x: T` annotation for the local, when it has one --
-    // preferred over `type` (it keeps nested nullability, type_mapping.h).
-    const natpy::frontend::AstNode* annotation = nullptr;
 };
 
 struct LocalDeclPlan {

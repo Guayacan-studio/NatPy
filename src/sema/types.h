@@ -69,8 +69,10 @@ struct TypeId {
         return module == other.module && name == other.name && args == other.args && nullable == other.nullable;
     }
     bool operator!=(const TypeId& other) const { return !(*this == other); }
-    bool operator<(const TypeId& other) const;  // defined in types.cpp; canonical-string order
 };
+
+// Whether `id` is a type parameter or has one among its arguments, at any depth.
+bool mentions_type_param(const TypeId& id);
 
 // What a type parameter occurrence (`T` or `T | None`) becomes when `T` is bound to `arg`: the occurrence's own
 // nullability unions with the argument's (generics.md §7).
@@ -183,7 +185,7 @@ struct ResolvedType {
 //     is a simple `Name` (e.g. "SomeBase" in `T: SomeBase`) -- kept
 //     regardless of whether the name resolves to a real class, purely for
 //     diagnostics/fingerprinting purposes (interface.cpp's
-//     join_type_params folds it into FP_out/FP_iface so a bound edit
+//     join_type_params folds it into FP_iface so a bound edit
 //     invalidates caching correctly); codegen does not key any behavior off
 //     this raw string.
 //   - `bound` is the resolved ResolvedType of the bound expression, resolved
@@ -277,11 +279,6 @@ std::optional<std::string> constrained_type_arg_violation(const std::string& own
 // non-empty module, so this is an identity test, not a spelling one.
 bool is_enum_base_marker(const TypeId& id);
 
-// True iff `id` is the marker above or carries it anywhere in its type
-// arguments (`list[StrEnum]`) -- the marker is legal only as a whole
-// parameter annotation, so every other annotation position screens with this.
-bool type_mentions_enum_base_marker(const TypeId& id);
-
 // The enum kind a type parameter is bounded by, when its bound is the marker
 // above (`def f(v: StrEnum)`'s implicit parameter, value-vs-reference.md §7).
 std::optional<EnumKind> enum_bound_of(const ResolvedTypeParam& tp);
@@ -344,19 +341,15 @@ bool is_rejected_enum_base_name(const std::string& name);
 // (tuple.md §7); empty for any other name.
 std::string unsupported_tuple_class_hint(const std::string& name);
 
-// Metadata for a known native C++ type from the `cython.*` family.
-// All fields reflect the spec matrix at docs/01-type-system/primitives.md.
+// A known native C++ type of the `cython.*` family (docs/01-type-system/primitives.md). Its category is always Value.
+enum class NativeKind { Scalar, Void, Pointer, Container, Iterator };
 struct NativeTypeInfo {
-    std::string cpp_type;       // C++ spelling ("int", "unsigned long long", "uint8_t", ...)
-    TypeCategory category;      // always Value for primitives
-    bool auto_to_int;           // Auto -> int column
-    bool from_int;              // From int column
-    bool from_float;            // From float column
-    bool from_bool;             // From bool column
-    bool is_pointer = false;    // cython.pointer[T]
-    bool is_libcpp_container = false;  // vector, unordered_map, unordered_set
-    bool is_libcpp_iterator = false;   // vector_iterator, etc.
-    bool is_function = false;   // cast, sizeof, offsetof, likely, unlikely, address
+    std::string cpp_type;  // C++ spelling ("int", "unsigned long long", "uint8_t", ...)
+    NativeKind kind = NativeKind::Scalar;
+    // Written with type arguments: a pointer, or a `cython.libcpp` container or iterator.
+    bool is_template() const {
+        return kind == NativeKind::Pointer || kind == NativeKind::Container || kind == NativeKind::Iterator;
+    }
 };
 
 // True for "cython" / "cython.libcpp" / "cython.libc.stdint" etc.
@@ -366,8 +359,9 @@ bool is_virtual_module(const std::string& module);
 // Look up NativeTypeInfo by (module, name). Returns nullptr if unknown.
 const NativeTypeInfo* find_native_type(const std::string& module, const std::string& name);
 
-// Shortcut: (module + "." + name) form.
-const NativeTypeInfo* find_native_type_by_dotted(const std::string& dotted);
+// The `cython.*` numeric scalar `id` names (`cython.double`, `cython.libc.stdint.uint32_t`, `cython.bint`, ...); nullptr
+// for anything else.
+const NativeTypeInfo* find_native_scalar(const TypeId& id);
 
 // True for a TypeId whose module identifies it as a native C++ primitive/
 // pointer/libcpp type from the `cython.*` family.
@@ -380,27 +374,12 @@ std::string type_id_display(const TypeId& id, bool with_nullable);
 // cython.libcpp.vector[T], etc.) -- checks resolved type flag or module name.
 bool is_native_cpp(const ResolvedType& type);
 
-// True iff `id` names a cython primitive (not pointer, not libcpp).
-bool is_cython_primitive_name(const std::string& name);
-
-// C++ type string for a cython primitive type name.
-std::string cython_primitive_cpp_type(const std::string& name);
-
-// True iff `id` is a cython libcpp container type (vector/unordered_map/
-// unordered_set, not iterator) -- table-driven.
-bool is_cython_libcpp_container_name(const std::string& name);
-
 // True iff `id` is a cython libcpp iterator type -- table-driven.
 bool is_cython_libcpp_iterator_name(const std::string& name);
 
 // True iff `name` is one of the cython native functions (cast/sizeof/offsetof/likely/
 // unlikely/address).
 bool is_cython_native_function_name(const std::string& name);
-
-// The ResolvedType category for a native C++ type.
-// All cython.* and cython.libcpp.* types are treated as Value category
-// (they're not Ref<T>-managed reference types).
-TypeCategory native_cpp_category();
 
 // Returns the C++ expression for a cython.libcpp.* method call given the
 // receiver type name, method name, and the bound receiver expression text.
@@ -412,10 +391,18 @@ std::optional<std::string> cpp_libcpp_method_expression(const std::string& libcp
                                                           const std::string& receiver_text,
                                                           const std::vector<std::string>& arg_texts);
 
-// Returns the C++ expression for a cython pointer arithmetic operation
-// (pointer + int, pointer - int, pointer - pointer).
-std::string cpp_pointer_arithmetic(const std::string& ptr_text, const std::string& op_symbol,
-                                    const std::string& other_text, bool is_pointer_diff);
+// The type arguments given to type parameters, by name.
+using TypeArgs = std::map<std::string, TypeId>;
+TypeArgs bind_type_args(const std::vector<ResolvedTypeParam>& params, const std::vector<TypeId>& args);
+
+// `id` with every type parameter that `args` binds replaced, at any depth; any other stays as it is.
+TypeId substitute_type_params(const TypeId& id, const TypeArgs& args);
+TypeId substitute_type_params(const TypeId& id, const std::vector<ResolvedTypeParam>& params, const std::vector<TypeId>& args);
+// The same for a type: a bare parameter becomes `type_of` its argument, nullable when either is.
+using TypeOfId = std::function<ResolvedType(const TypeId&)>;
+ResolvedType substitute_type_params(const ResolvedType& t, const TypeArgs& args, const TypeOfId& type_of);
+ResolvedType substitute_type_params(const ResolvedType& t, const std::vector<ResolvedTypeParam>& params,
+                                    const std::vector<TypeId>& args, const TypeOfId& type_of);
 
 // A minimal read-only view of one already-resolved imported module's class
 // declarations -- just enough for this module's type-expression resolver to
@@ -660,7 +647,6 @@ private:
     // value expression, and substituting the concrete args into the result.
     // Returns nullopt when `base_name` does not name a generic alias.
     std::optional<ResolvedType> resolve_generic_alias_subscript(const std::string& base_name,
-                                                                  const natpy::frontend::AstNode& node,
                                                                   std::vector<TypeId> concrete_args,
                                                                   natpy::diagnostics::DiagnosticSink& diagnostics,
                                                                   const std::string& base_prefix = std::string());

@@ -116,8 +116,6 @@ void object::__natpy_key_function__() {}
 void type::__natpy_key_function__() {}
 void generic_type::__natpy_key_function__() {}
 void EnumType::__natpy_key_function__() {}
-void IntEnumType::__natpy_key_function__() {}
-void StrEnumType::__natpy_key_function__() {}
 void StringStorage::__natpy_key_function__() {}
 void Exception::__natpy_key_function__() {}
 void LookupError::__natpy_key_function__() {}

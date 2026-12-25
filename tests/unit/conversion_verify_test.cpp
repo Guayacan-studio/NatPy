@@ -43,7 +43,15 @@ TypedNode value(const ResolvedType& have, const ResolvedType& slot) {
     return n;
 }
 
-std::string verify(TypedNode n) {
+// Gives every node a syntax node to point at.
+void with_syntax(TypedNode& n) {
+    static const natpy::frontend::AstNode syntax("Name", {});
+    if (n.kind != TypedNodeKind::Block) n.ast = &syntax;
+    for (TypedNode& c : n.children) with_syntax(c);
+}
+
+std::string verify(TypedNode n, bool syntax = true) {
+    if (syntax) with_syntax(n);
     std::map<std::string, ResolvedInterface> interfaces;
     ClassInterface base;
     base.id = kBase;
@@ -69,6 +77,10 @@ void test_implicit_flows() {
     NATPY_CHECK(verify(value(type(kFloat), type(kInt))).find("reaches a 'int' slot as 'float'") != std::string::npos);
     NATPY_CHECK(!verify(value(type(kBase), type(kSub))).empty());
     NATPY_CHECK(!verify(value(type(kSub, true), type(kSub))).empty());
+}
+
+void test_syntax() {
+    NATPY_CHECK(verify(value(type(kInt), type(kInt)), /*syntax=*/false).find("has no syntax") != std::string::npos);
 }
 
 void test_steps() {
@@ -151,6 +163,7 @@ void test_reads() {
 
 int main() {
     test_implicit_flows();
+    test_syntax();
     test_steps();
     test_branches();
     test_comparison_operands();

@@ -19,6 +19,13 @@ class Color:
     a: float = 1.0
 
 
+@value_type
+@dataclass(frozen=True)
+class Fade:
+    start: Color
+    end: Color
+
+
 class Colors:
     gray: Final[Color] = Color(0.5, 0.5, 0.5, 1.0)
     white: Final[Color] = Color(1.0, 1.0, 1.0, 1.0)

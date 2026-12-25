@@ -1,43 +1,14 @@
 #include "module_map.h"
 
+#include <cstddef>
 #include <filesystem>
-#include <fstream>
 #include <sstream>
-#include <stdexcept>
 #include <tuple>
+#include <utility>
 
 namespace natpy::discovery {
 
 namespace fs = std::filesystem;
-
-// FNV-1a constants
-static constexpr uint64_t FNV_OFFSET_BASIS = 14695981039346656037ULL;
-static constexpr uint64_t FNV_PRIME = 1099511628211ULL;
-
-uint64_t fnv1a_hash(const std::string& bytes) {
-    uint64_t hash = FNV_OFFSET_BASIS;
-    for (unsigned char byte : bytes) {
-        hash ^= byte;
-        hash *= FNV_PRIME;
-    }
-    return hash;
-}
-
-uint64_t hash_file_contents(const std::string& path) {
-    std::ifstream file(path, std::ios::binary);
-    if (!file.is_open()) {
-        throw std::runtime_error("Cannot open file: " + path);
-    }
-
-    std::string contents;
-    file.seekg(0, std::ios::end);
-    contents.reserve(file.tellg());
-    file.seekg(0, std::ios::beg);
-    contents.assign((std::istreambuf_iterator<char>(file)),
-                    std::istreambuf_iterator<char>());
-
-    return fnv1a_hash(contents);
-}
 
 std::string dotted_name_to_path(const std::string& dotted_name, const std::string& source_root) {
     fs::path result(source_root);
@@ -176,7 +147,6 @@ std::map<std::string, ModuleEntry> discover_modules(
         entry.dotted_name = dotted_name;
         entry.file_path = candidate.file_path;
         entry.display_path = relative_display_path(candidate.file_path, candidate.display_root);
-        entry.src_hash = hash_file_contents(candidate.file_path);
         result.emplace(dotted_name, std::move(entry));
     }
     return result;

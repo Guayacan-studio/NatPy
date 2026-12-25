@@ -175,6 +175,17 @@ def test_branches_of_different_shapes_join() -> None:
         assert u[0] == (1 if wide else 2) and (u[1] is None) == wide
 
 
+def merged(values: dict[str, tuple[int, int]], keys: dict[tuple[int, int], str]) -> int:
+    by_name: dict[str, tuple[int, ...]] = {**values, "b": (1, 2, 3)}
+    by_shape: dict[tuple[int, ...], str] = {**keys, (1,): "z"}
+    assert by_shape[(3, 4)] == "q" and by_shape[(1,)] == "z"
+    return total(by_name["a"]) + total(by_name["b"])
+
+
+def test_unpacked_mappings_convert_their_entries() -> None:
+    assert merged({"a": (1, 2)}, {(3, 4): "q"}) == 9
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_basics, test_basics.__name__)
     registry.add_test_method(test_operators, test_operators.__name__)
@@ -186,3 +197,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_numbers_and_none_convert_on_the_way,
                              test_numbers_and_none_convert_on_the_way.__name__)
     registry.add_test_method(test_branches_of_different_shapes_join, test_branches_of_different_shapes_join.__name__)
+    registry.add_test_method(test_unpacked_mappings_convert_their_entries, test_unpacked_mappings_convert_their_entries.__name__)

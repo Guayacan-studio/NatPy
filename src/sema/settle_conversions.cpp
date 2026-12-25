@@ -22,9 +22,7 @@ bool is_python_number(const ResolvedType& t) {
     return t.category == TypeCategory::Value && (is_bare(t.id, "int") || is_bare(t.id, "float") || is_bare(t.id, "bool"));
 }
 bool is_native_number(const ResolvedType& t) {
-    const NativeTypeInfo* info = t.id.args.empty() ? find_native_type(t.id.module, t.id.name) : nullptr;
-    return info != nullptr && !info->is_pointer && !info->is_libcpp_container && !info->is_libcpp_iterator &&
-           !info->is_function && info->cpp_type != "void";
+    return find_native_scalar(t.id) != nullptr;
 }
 bool is_handle(const ResolvedType& t) {
     return !t.is_generator && !t.is_native_cpp && !t.is_type_param &&
@@ -73,7 +71,7 @@ void settle_branch(TypedNode& branch, const ResolvedType& whole) {
 
 // `a, b` on the left of an assignment: its elements receive values, each converted from `unpacked_from`.
 bool is_store_target(const TypedNode& node) {
-    const natpy::frontend::AstNode* ctx = node.ast != nullptr ? node.ast->child("ctx") : nullptr;
+    const natpy::frontend::AstNode* ctx = node.ast->child("ctx");
     return ctx != nullptr && ctx->kind() == "Store";
 }
 

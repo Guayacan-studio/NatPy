@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "cfg.h"
@@ -186,7 +187,6 @@ private:
                 const bool is_param_entry_def = e.site == nullptr && b == cfg_.entry;
                 SsaValueId id = new_value(is_param_entry_def ? SsaValue::Kind::Param : SsaValue::Kind::Def,
                                           e.var, b);
-                values()[id].def_site = e.site;
                 values()[id].def_value = e.def_value;
                 write_var(e.var, b, id);
                 result_.def_value_id[&e] = id;

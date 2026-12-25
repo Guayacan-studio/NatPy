@@ -216,7 +216,45 @@ def test_objects_with_call() -> None:
     assert e.seen == [1]
 
 
+class Animal:
+    def name(self) -> str:
+        return "a"
+
+
+class Dog(Animal):
+    def name(self) -> str:
+        return "d"
+
+
+def make_dog() -> Dog:
+    return Dog()
+
+
+def weigh(a: Animal) -> int:
+    return 1
+
+
+def optional_slots(f: Callable[[], Animal] | None = None, *, g: Callable[[Dog], int] | None = None) -> str:
+    return (f().name() if f is not None else "-") + (str(g(Dog())) if g is not None else "-")
+
+
+def test_wider_optional_slots() -> None:
+    make: Callable[[], Dog] = make_dog
+    maybe: Callable[[], Dog] | None = make_dog
+    scale: Callable[[Animal], int] = weigh
+    assert optional_slots(make, g=scale) == "d1" and optional_slots(make_dog, g=weigh) == "d1"
+    assert optional_slots(maybe) == "d-" and optional_slots(None, g=scale) == "-1"
+    assert optional_slots(lambda: Dog(), g=lambda d: 2) == "d2"
+    held: Callable[[], Animal] | None = make
+    held = make_dog
+    held = maybe
+    assert held is not None and held().name() == "d"
+    makers: list[Callable[[], Animal] | None] = [make, make_dog, None, maybe]
+    assert len(makers) == 4
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_builtins_and_generic_functions, test_builtins_and_generic_functions.__name__)
     registry.add_test_method(test_lambdas_without_parameters, test_lambdas_without_parameters.__name__)
     registry.add_test_method(test_objects_with_call, test_objects_with_call.__name__)
+    registry.add_test_method(test_wider_optional_slots, test_wider_optional_slots.__name__)

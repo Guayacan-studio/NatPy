@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "two modules that declare the same class, enum, exception, function, constant and alias names: constructors, static and class methods, enum loops, bare raise, except, isinstance, issubclass, type(), cast, class values, function values in generic bodies"
+exercises = ["modules.md"]

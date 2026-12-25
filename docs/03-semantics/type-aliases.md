@@ -93,13 +93,10 @@ module's `type_aliases` / `generic_type_aliases` (and a re-export's origin), and
 
 ## 4. Where this is implemented
 
-Type resolution in this compiler has two independent paths that both needed
-the alias lookup wired in separately, since one never routes through the
-other:
+An alias is looked up in one place, `sema/types.cpp`'s `TypeResolver`, which interface resolution
+and body type-checking share:
 
-- The `ResolvedType`-based path (`sema/types.cpp`'s `TypeResolver`, used for
-  interface resolution and body type-checking): `resolve_name` falls through
-  to `resolve_type_alias` before erroring on an unresolved name. That tries
+- `resolve_name` falls through to `resolve_type_alias` before erroring on an unresolved name. That tries
   `resolve_own_type_alias` first (finds the matching `TypeAlias` statement in
   the module's own outline AST and resolves straight through its `value`
   expression, recursively, so unions like `int | None` resolve exactly as if
@@ -110,26 +107,12 @@ other:
   eagerly resolving each of its own aliases with that same
   `resolve_own_type_alias` logic during that module's own S4 pass (mirroring
   how `ClassInterface` already crosses module boundaries).
-- The AST-walking codegen path (`codegen/type_mapping.cpp`, used to render a
-  C++ type straight from annotation syntax without going through
-  `ResolvedType`): `full_cpp_type` and `unwrap_none_union` both substitute an
-  aliased `Name` node for its underlying value node (via a shared
-  `resolve_alias_ast` helper) before doing their own structural dispatch —
-  needed separately because a `BinOp` union's top-level "is this `X | None`"
-  check has to see the *substituted* node, not the original alias name. A
-  cross-module alias has no AST node of its own reachable from this path (the
-  defining module's raw annotation AST isn't threaded through), so a bare
-  `Name` that is *still* unsubstituted after `resolve_alias_ast`'s own-module
-  walk is checked against `ResolvedInterface::type_aliases` instead (via the
-  same `symbol_table`-based cross-module lookup `resolve_class_name` already
-  uses for an imported class), rendering directly from the already-resolved
-  `ResolvedType` rather than substituting an AST node. That holds for the
-  whole annotation and for an alias that is only one member of it
-  (`Triangle | None`, `list[Triangle]`, `bare_type_of`). The resolved type's
-  nested arguments carry no category (`TypeId::args`), so rendering it always
-  passes the annotation context, which looks each one up: `Vec` in an imported
-  `type Triangle = tuple[Vec, Vec, Vec]` is the bare `@value_type` struct, not
-  a `Ref<Vec>` (`tests/multi/aggregate_param_cross_module/`).
+- Codegen never sees an alias: every type it spells is a `ResolvedType` the checker recorded (a local's
+  annotation in `TypedAnnotations::declared_type`, a nested `def`'s in `nested_def_params` and
+  `nested_def_return`). A resolved type's nested arguments carry no category (`TypeId::args`), so rendering
+  one passes the annotation context, which looks each one up: `Vec` in an imported
+  `type Triangle = tuple[Vec, Vec, Vec]` is the bare `@value_type` struct, not a `Ref<Vec>`
+  (`tests/multi/aggregate_param_cross_module/`).
 
 ### Generic aliases
 
@@ -140,8 +123,7 @@ A generic alias stores its `type_params` on the `TypeAliasInfo` outline; sema
 resolves a subscript like `Pair[int, str]` by activating the alias's type
 params, resolving the value expression (`tuple[T, T]`), then substituting the
 concrete args for the type-param references in the resolved `TypeId` tree.
-Codegen walks the alias's value AST with an active param→concrete-C++-type
-substitution map. Cross-module generic aliases are carried in
+Cross-module generic aliases are carried in
 `ResolvedInterface::generic_type_aliases` and accessed through
 `ExternalModuleView`.
 

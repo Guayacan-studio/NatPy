@@ -445,6 +445,31 @@ def test_private_methods() -> None:
     assert h.reveal() == "ownero" and o.reveal() == "ownero" and h.own() == "4h"
 
 
+class Area:
+    def area(self, *xs: int, scale: int = 1) -> int:
+        return sum(xs) * scale
+
+
+class Margin(Area):
+    def area(self, *xs: int, scale: int = 1, extra: int = 5) -> int:
+        return sum(xs) * scale + extra
+
+
+class Counting(Area):
+    def area(self, *ys: int, scale: int = 2) -> int:
+        return len(ys) * scale
+
+
+def areas(a: Area) -> int:
+    return a.area(1, 2, scale=3) * 100 + a.area() * 10 + a.area(4)
+
+
+def test_variadic_overrides_with_their_own_shapes() -> None:
+    assert areas(Area()) == 904
+    assert areas(Margin()) == 1459
+    assert areas(Counting()) == 602
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_through_base, test_through_base.__name__)
     registry.add_test_method(test_through_own_class, test_through_own_class.__name__)
@@ -455,3 +480,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_generators_and_setters, test_generators_and_setters.__name__)
     registry.add_test_method(test_dunders, test_dunders.__name__)
     registry.add_test_method(test_private_methods, test_private_methods.__name__)
+    registry.add_test_method(test_variadic_overrides_with_their_own_shapes, test_variadic_overrides_with_their_own_shapes.__name__)

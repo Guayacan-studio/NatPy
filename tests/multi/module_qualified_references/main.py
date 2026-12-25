@@ -42,7 +42,25 @@ def apply_str(fn: Callable[[], str]) -> str:
     return fn()
 
 
+# The class of the same name in `shapes` is another one.
+class Twin:
+    b: str
+
+    def __init__(self) -> None:
+        self.b = "b"
+
+
+def which(o: object) -> str:
+    if isinstance(o, shapes.Twin):
+        return "theirs" + str(o.a)
+    if isinstance(o, Twin):
+        return "ours" + o.b
+    return "both" if isinstance(o, (shapes.Base, str)) else "neither"
+
+
 def __main__() -> int:
+    assert [which(o) for o in (Twin(), shapes.Twin(), "s", 3)] == ["oursb", "theirs1", "both", "neither"]
+    assert shapes.Level(2) == shapes.Level.HIGH
     assert total(shapes.Box[int](1), facade.Box[int](2), [1, 2], {"a": 1}, [3]) == 9
     assert spell("p/q") == "p/q"
 

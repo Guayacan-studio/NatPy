@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from test_registry import ITestRegistry
 
 
@@ -65,6 +67,20 @@ def test_container_typed_operands() -> None:
     assert set_siblings({1}, frozenset([2])) == "TrueTrueFalse"
 
 
+def is_tuple(xs: Sequence[int]) -> bool:
+    return isinstance(xs, tuple)
+
+
+def kind_of_object(o: object) -> str:
+    return "tuple" if isinstance(o, (int, tuple)) and not isinstance(o, int) else "other"
+
+
+def test_tuple_behind_an_abstract_type() -> None:
+    assert is_tuple((1, 2)) and not is_tuple([1])
+    assert kind_of_object((1, "a")) == "tuple" and kind_of_object("a") == "other" and kind_of_object(1) == "other"
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_union_expansions, test_union_expansions.__name__)
     registry.add_test_method(test_container_typed_operands, test_container_typed_operands.__name__)
+    registry.add_test_method(test_tuple_behind_an_abstract_type, test_tuple_behind_an_abstract_type.__name__)

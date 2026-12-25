@@ -34,14 +34,14 @@ void lower_class_body(std::vector<AstValue>& body) {
         std::vector<AstValue> copies;
         if (value != nullptr && value->kind() == "Name") {
             const std::string name = value->string_field("id").value_or("");
-            for (const AstValue& target : stmt->list("targets")) {
-                if (!target.is_node() || target.as_node().kind() != "Name") continue;
+            for (const AstNode& target : stmt->nodes("targets")) {
+                if (target.kind() != "Name") continue;
                 for (const AstValue& above : out) {
                     const AstNode* def = above.is_node() ? &above.as_node() : nullptr;
                     if (def == nullptr || (def->kind() != "FunctionDef" && def->kind() != "AsyncFunctionDef")) continue;
                     if (def->string_field("name").value_or("") != name) continue;
                     copies.push_back(AstValue(std::make_unique<AstNode>(
-                        renamed_def(*def, name, target.as_node().string_field("id").value_or("")))));
+                        renamed_def(*def, name, target.string_field("id").value_or("")))));
                 }
             }
         }

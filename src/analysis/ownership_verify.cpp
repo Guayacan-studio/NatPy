@@ -17,11 +17,11 @@ using natpy::sema::TypeCategory;
 using Use = TypedAnnotations::Use;
 
 std::string name_of(const TypedNode& n) {
-    return n.kind == TypedNodeKind::Name && n.ast != nullptr ? n.ast->string_field("id").value_or("") : "";
+    return n.kind == TypedNodeKind::Name ? n.ast->string_field("id").value_or("") : "";
 }
 
 bool is_load(const TypedNode& n) {
-    const natpy::frontend::AstNode* ctx = n.ast != nullptr ? n.ast->child("ctx") : nullptr;
+    const natpy::frontend::AstNode* ctx = n.ast->child("ctx");
     return ctx == nullptr || ctx->kind() == "Load";
 }
 

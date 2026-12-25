@@ -211,11 +211,6 @@ std::optional<std::string> FileHashes::get(const std::string& path) {
     return hashes_.emplace(path, std::move(hash)).first->second;
 }
 
-void FileHashes::forget(const std::string& path) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    hashes_.erase(path);
-}
-
 std::vector<std::string> parse_make_depfile(std::string_view text) {
     std::vector<std::string> deps;
     // The prerequisites follow the first unescaped `:` that ends the target (a drive letter's `C:` is followed by a

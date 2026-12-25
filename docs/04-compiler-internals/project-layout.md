@@ -157,7 +157,7 @@ NatPy/
 │   │   │                        #   AST-level lowerings of t-strings, `with` and `yield from`
 │   │   ├── canonical_markers.{h,cpp} # compiler decorators and dataclasses.field resolved through the imports
 │   │   ├── glue_call.{h,cpp}    #   the shape of an `__emit_cpp__` call
-│   │   └── outline.{h,cpp}      #   ModuleOutline extraction + FP_out
+│   │   └── outline.{h,cpp}      #   ModuleOutline extraction
 │   ├── graph/                   # S2.6 + S3
 │   │   ├── conditional_imports.{h,cpp} # S2.6 conditional-import selection (modules.md §9)
 │   │   ├── module_refs.{h,cpp}  #   module-qualified references to submodules (modules.md §2a)

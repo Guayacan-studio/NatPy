@@ -525,9 +525,7 @@ std::optional<ResolvedInterface>`, covering every field of
 `ResolvedEnumMember`, …, all in `src/sema/interface.h`).
 
 This reuses, rather than duplicates, the canonical-serialization logic
-`interface.cpp` already has for computing `fp_iface` (mirroring
-`outline.cpp:638`'s `canonical_outline_string()`/`canonical_expr_shape()`
-pattern for `fp_out`): the canonical text that today only ever gets hashed
+`interface.cpp` already has for computing `fp_iface`: the canonical text that today only ever gets hashed
 becomes the actual `.ntpi` payload. This has a useful side effect —
 `fp_iface` becomes computable by hashing the `.ntpi` bytes directly, so
 "the fingerprint" and "the shipped format" can never drift apart the way

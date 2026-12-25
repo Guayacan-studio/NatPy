@@ -97,7 +97,8 @@ Conventions used throughout:
 - `FP_out(m)` — fingerprint of the **canonical serialization** of the
   ModuleOutline. Canonical means independent of formatting, comments, and
   body content; two sources with the same declaration surface produce the
-  same `FP_out`.
+  same `FP_out`. natpy does not compute it today: the incremental build keys on
+  the source's content and on the saved interfaces (§7).
 - `FP_iface(m)` — fingerprint of the canonical serialization of the
   ResolvedInterface. Because S4's key contains the imports' `FP_iface`
   values, interface fingerprints **chain through the import DAG** — and an
@@ -288,7 +289,7 @@ makes `FP_out` a correct firewall: dependents are re-processed **iff**
 - **Outputs:** each module's outline with every module-level conditional
   import block ([modules.md §9](../03-semantics/modules.md)) replaced by its
   selected arm: the arm's import statements are spliced into the AST in
-  place of the `if` and appended to `imports`, and `FP_out` is recomputed.
+  place of the `if` and appended to `imports`.
 - **Work:** evaluate each block's condition (int/bool literals, imported
   constants, comparisons, `and`/`or`/`not`), following `from … import`
   re-exports to the defining module and selecting that module's own blocks

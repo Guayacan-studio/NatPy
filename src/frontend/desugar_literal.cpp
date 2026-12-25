@@ -33,9 +33,7 @@ struct LiteralNames {
 LiteralNames literal_names(const AstNode& module_ast) {
     LiteralNames out;
     auto is_typing = [](const std::string& m) { return m == "typing" || m == "typing_extensions"; };
-    for (const AstValue& v : module_ast.list("body")) {
-        if (!v.is_node()) continue;
-        const AstNode& stmt = v.as_node();
+    for (const AstNode& stmt : module_ast.nodes("body")) {
         const bool from = stmt.kind() == "ImportFrom" && is_typing(stmt.string_field("module").value_or(""));
         if (!from && stmt.kind() != "Import") continue;
         for (const AstValue& a : stmt.list("names")) {
@@ -79,8 +77,8 @@ std::optional<AstNode> type_of_literal(const AstNode& form, DiagnosticSink& diag
     if (slice == nullptr) return std::nullopt;
     std::vector<const AstNode*> values;
     if (slice->kind() == "Tuple") {
-        for (const AstValue& v : slice->list("elts")) {
-            if (v.is_node()) values.push_back(&v.as_node());
+        for (const AstNode& v : slice->nodes("elts")) {
+            values.push_back(&v);
         }
     } else {
         values.push_back(slice);

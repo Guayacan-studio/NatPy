@@ -17,8 +17,6 @@ namespace {
 //   6: ResolvedField::has_default/should_hoist_default (dataclass field
 //      defaults in the synthesized constructor)
 //   7: serialized user-defined decorator contracts
-//   8: ResolvedFunction::super_init_call (SuperInitCallShape ground truth for
-//      cross-module deep-inheritance super().__init__() forwarding)
 //  10: ResolvedTypeParam::constraints (constrained type parameters,
 //      generics.md §6)
 //  11: ClassInterface::is_protocol (structural bounds, generics.md §3)
@@ -90,7 +88,8 @@ namespace {
 //  40: dropped ResolvedParam::override_vtable_type (S6 reads the inherited slots themselves, classes-inheritance.md §5d);
 //      added ResolvedFunction::has_static_slot and has_reflected_slot (§5e).
 //  41: StoreSummary::synchronizes (store-effects.md §2).
-constexpr uint64_t kNtpiFormatVersion = 41;
+//  42: dropped ResolvedFunction::super_init_call and ResolvedField::should_hoist_default.
+constexpr uint64_t kNtpiFormatVersion = 42;
 
 // A netstring-token writer: every atomic value is emitted as
 // "<byte-length>:<bytes>", so no delimiter character anywhere in a name,
@@ -436,7 +435,7 @@ void write_param(Writer& w, const ResolvedParam& p) {
     w.boolean(p.default_expr != nullptr);  // format 24+
     if (p.default_expr != nullptr) write_ast_node(w, *p.default_expr);
     w.str(p.default_cell);  // format 30+
-    w.str(p.default_cell_module);
+    w.str(p.default_module);
 }
 
 ResolvedParam read_param(Reader& r) {
@@ -454,40 +453,9 @@ ResolvedParam read_param(Reader& r) {
         p.default_expr = read_ast_node(r, p.span).release();
     }
     p.default_cell = r.str();  // format 30+
-    p.default_cell_module = r.str();
+    p.default_module = r.str();
     p.default_elided = p.has_default && p.default_expr == nullptr;
     return p;
-}
-
-void write_super_init_call_shape(Writer& w, const natpy::frontend::SuperInitCallShape& s) {
-    w.boolean(s.is_bare);
-    w.vec(s.args, [](Writer& w2, const natpy::frontend::SuperInitCallShape::Arg& a) {
-        w2.str(a.keyword);
-        w2.str(a.name_ref);
-    });
-}
-
-std::optional<natpy::frontend::SuperInitCallShape> read_super_init_call_shape(Reader& r) {
-    natpy::frontend::SuperInitCallShape s;
-    s.is_bare = r.boolean();
-    s.args = r.vec<natpy::frontend::SuperInitCallShape::Arg>([](Reader& r2) {
-        natpy::frontend::SuperInitCallShape::Arg a;
-        a.keyword = r2.str();
-        a.name_ref = r2.str();
-        return a;
-    });
-    return s;
-}
-
-void write_opt_super_init_call_shape(Writer& w, const std::optional<natpy::frontend::SuperInitCallShape>& s) {
-    w.boolean(s.has_value());
-    if (s) write_super_init_call_shape(w, *s);
-}
-
-std::optional<natpy::frontend::SuperInitCallShape> read_opt_super_init_call_shape(Reader& r) {
-    bool present = r.boolean();
-    if (!present) return std::nullopt;
-    return read_super_init_call_shape(r);
 }
 
 void write_store_summary(Writer& w, const StoreSummary& s) {
@@ -539,7 +507,6 @@ void write_function(Writer& w, const ResolvedFunction& f) {
     write_opt_resolved_type(w, f.element_type);
     w.vec(f.type_params, [](Writer& w2, const ResolvedTypeParam& p) { write_type_param(w2, p); });
     write_span(w, f.span);
-    write_opt_super_init_call_shape(w, f.super_init_call);  // format 8+
     w.vec(f.overloads, [](Writer& w2, const ResolvedFunction& ov) { write_function(w2, ov); });  // format 15+
     w.u64(f.overload_index);                                                                    // format 15+
     w.boolean(f.is_lru_cached);                                                                 // format 20+
@@ -576,7 +543,6 @@ ResolvedFunction read_function(Reader& r) {
     f.element_type = read_opt_resolved_type(r);
     f.type_params = r.vec<ResolvedTypeParam>([](Reader& r2) { return read_type_param(r2); });
     f.span = read_span(r);
-    f.super_init_call = read_opt_super_init_call_shape(r);  // format 8+
     f.overloads = r.vec<ResolvedFunction>([](Reader& r2) { return read_function(r2); });  // format 15+
     f.overload_index = static_cast<size_t>(r.u64());                                      // format 15+
     f.is_lru_cached = r.boolean();                                                        // format 20+
@@ -593,7 +559,6 @@ void write_field(Writer& w, const ResolvedField& f) {
     write_resolved_type(w, f.type);
     write_span(w, f.span);
     w.boolean(f.has_default);
-    w.boolean(f.should_hoist_default);
     w.boolean(f.is_final);
     w.boolean(f.has_default_factory);
     w.boolean(f.compare);
@@ -612,7 +577,6 @@ ResolvedField read_field(Reader& r) {
     f.type = read_resolved_type(r);
     f.span = read_span(r);
     f.has_default = r.boolean();
-    f.should_hoist_default = r.boolean();
     f.is_final = r.boolean();
     f.has_default_factory = r.boolean();
     f.compare = r.boolean();

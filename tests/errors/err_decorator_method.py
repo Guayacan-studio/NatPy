@@ -1,7 +1,8 @@
 # natpy-test: kind=error expect=error
-# summary: decorating an instance method with a user-defined decorator is
-#   rejected (v1 supports free functions only)
+# summary: decorating an instance method or a generic function with a user-defined decorator is
+#   rejected (v1 supports non-generic free functions only)
 # expect-error: decorate free functions only
+# expect-error: generic function 'identity' cannot take a user-defined decorator
 from __future__ import annotations
 from functools import wraps
 from typing import Callable
@@ -18,3 +19,8 @@ class C:
     @mi_decorador
     def m(self, a: int) -> int:
         return a
+
+
+@mi_decorador
+def identity[T](x: T) -> T:
+    return x
