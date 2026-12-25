@@ -1163,6 +1163,8 @@ std::optional<ResolvedType> TypeResolver::resolve_subscript(const AstNode& node,
         std::optional<std::pair<std::string, std::string>> prefix_leaf = dotted_prefix_and_leaf(base);
         if (prefix_leaf.has_value()) {
             base_module = prefix_leaf->first;
+            const auto alias = ctx_.module_bindings.find(base_module);  // `import cython as cy`
+            if (alias != ctx_.module_bindings.end() && is_virtual_module_name(alias->second)) base_module = alias->second;
         }
     } else {
         base_name = "?";
