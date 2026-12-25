@@ -257,7 +257,7 @@ EvalFacts EvaluationOrder::facts(const TypedNode& n, const std::set<std::string>
     if (evaluated_(n)) return kInert;
     if (n.annotations.conversions.has(ConversionKind::Unbox)) return kEffectful;
     // A type parameter's value may be a None no `object` slot takes.
-    if (n.annotations.conversions.has(ConversionKind::Box) && n.type.has_value() && n.type->is_type_param) {
+    if (n.annotations.conversions.has(ConversionKind::Box) && is_type_param(n.type)) {
         return kEffectful;
     }
     switch (n.kind) {
@@ -360,7 +360,7 @@ EvalFacts EvaluationOrder::facts(const TypedNode& n, const std::set<std::string>
                 const AstNode* func = c.kind == TypedNodeKind::Call ? c.ast->child("func") : nullptr;
                 const std::string view = func != nullptr ? func->string_field("attr").value_or("") : "";
                 const bool dict_view = (view == "items" || view == "keys" || view == "values") && !c.children.empty() &&
-                                       c.children[0].type.has_value() && c.children[0].type->id.name == "dict" &&
+                                       is_named(c.children[0].type, "dict") &&
                                        is_builtins_module(c.children[0].type->id.module);
                 if (dict_view || c.annotations.is_range_ctor_call) {
                     for (const TypedNode& part : c.children) own.merge(facts(part, rebound));

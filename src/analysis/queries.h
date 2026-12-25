@@ -44,6 +44,16 @@ inline bool is_value(const std::optional<sema::ResolvedType>& t) {
 inline bool is_none(const std::optional<sema::ResolvedType>& t) {
     return t.has_value() && t->is_none_marker;
 }
+inline bool is_nullable(const std::optional<sema::ResolvedType>& t) {
+    return t.has_value() && t->nullable;
+}
+inline bool is_type_param(const std::optional<sema::ResolvedType>& t) {
+    return t.has_value() && t->is_type_param;
+}
+// `t` is named `name`, whichever module declares it.
+inline bool is_named(const std::optional<sema::ResolvedType>& t, std::string_view name) {
+    return t.has_value() && t->id.name == name;
+}
 inline bool is_generator(const std::optional<sema::ResolvedType>& t) {
     return t.has_value() && t->is_generator;
 }

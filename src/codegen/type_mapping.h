@@ -291,6 +291,9 @@ natpy::sema::ResolvedType substitute_type_params(const natpy::sema::ResolvedType
 // a redundant `.__iter__()` call when the iterated expression is already an
 // `Iterator[T]`.
 bool is_builtin_iterator_type(const natpy::sema::TypeId& id, const AnnotationContext& ctx);
+inline bool is_builtin_iterator_type(const std::optional<natpy::sema::ResolvedType>& t, const AnnotationContext& ctx) {
+    return t.has_value() && is_builtin_iterator_type(t->id, ctx);
+}
 
 // True when `module` names the builtins module, which a type may also leave empty.
 inline bool is_builtins_module(const std::string& module) { return module.empty() || module == "builtins"; }
@@ -300,6 +303,9 @@ inline bool is_builtin_type(const std::optional<natpy::sema::ResolvedType>& t, s
 
 // True iff `id` names natpy_stdlib/builtins.py's own `list[T]` class (final, so no subclass exists).
 bool is_builtin_list_type(const natpy::sema::TypeId& id);
+inline bool is_builtin_list_type(const std::optional<natpy::sema::ResolvedType>& t) {
+    return t.has_value() && is_builtin_list_type(t->id);
+}
 
 // True iff `ci` transitively derives from one of the runtime's exception classes (exceptions.md §5): walks `ci.bases`
 // up through `find_class_interface` until it hits a builtin exception TypeId (module empty) or runs out of resolvable

@@ -3,6 +3,8 @@
 #include <stdexcept>
 #include <string>
 
+#include "queries.h"
+
 namespace natpy::analysis {
 namespace {
 
@@ -33,9 +35,10 @@ bool well_formed(const TypedNode& n) {
     const AstNode& ast = *n.ast;
     const bool decided = n.annotations.dead_branch.has_value();
     switch (n.kind) {
+        case TypedNodeKind::FunctionDef: return have == 1 + n.annotations.nested_def_defaults.size();
         case TypedNodeKind::Assign: return have == count(ast, "targets") + 1;
         case TypedNodeKind::AnnAssign: return have == 1 + has(ast, "value");
-        case TypedNodeKind::AugAssign: return have == 2 || have == 3;
+        case TypedNodeKind::AugAssign: return have == 2 + is_kind(ast.child("target"), "Subscript");  // read apart
         case TypedNodeKind::Return: return have == has(ast, "value");
         case TypedNodeKind::Raise: return have == has(ast, "exc") + has(ast, "cause");
         case TypedNodeKind::If: return have == 2 || have == 2 + block(ast, "orelse");  // a dead `else` is left out
@@ -53,7 +56,8 @@ bool well_formed(const TypedNode& n) {
         case TypedNodeKind::Subscript: return have == 2;
         case TypedNodeKind::BoolOp: return have >= 1 && have <= count(ast, "values");
         case TypedNodeKind::Compare: return have == 1 + count(ast, "comparators");
-        case TypedNodeKind::Attribute: return have <= 1;
+        // A module's variable has no object; it cannot be assigned through the module.
+        case TypedNodeKind::Attribute: return have == 1 || (have == 0 && !is_kind(ast.child("ctx"), "Store"));
         case TypedNodeKind::IfExp: return have == (decided ? 2 : 3);
         case TypedNodeKind::Lambda: return have >= 1 + n.annotations.lambda_init_captures.size();
         case TypedNodeKind::DictExpr: return have % 2 == 0;

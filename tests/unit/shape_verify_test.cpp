@@ -82,10 +82,11 @@ void test_statements() {
     takes(TypedNodeKind::Try, syntax("Try", {}, {{"handlers", 2}, {"orelse", 1}, {"finalbody", 3}}), 5);
     takes(TypedNodeKind::Delete, syntax("Delete", {}, {{"targets", 2}}), 2);
     takes(TypedNodeKind::ExprStmt, syntax("Expr"), 1);
-    const AstNode augmented = syntax("AugAssign");
-    NATPY_CHECK(failure(node(TypedNodeKind::AugAssign, &augmented, 2)).empty());
-    NATPY_CHECK(failure(node(TypedNodeKind::AugAssign, &augmented, 3)).empty());
-    NATPY_CHECK(!failure(node(TypedNodeKind::AugAssign, &augmented, 1)).empty());
+    takes(TypedNodeKind::AugAssign, syntax("AugAssign", {"target", "value"}), 2);
+    AstNode item = syntax("AugAssign", {"value"});  // `x[k] += v` reads `x[k]` through a node of its own
+    item.set_field("target", AstValue(std::make_unique<AstNode>("Subscript", natpy::diagnostics::SourceSpan{})));
+    takes(TypedNodeKind::AugAssign, item, 3);
+    takes(TypedNodeKind::FunctionDef, syntax("FunctionDef"), 1);
     // A dead `else` is left out.
     const AstNode branch = syntax("If", {"test"}, {{"orelse", 1}});
     NATPY_CHECK(failure(node(TypedNodeKind::If, &branch, 2)).empty());
@@ -104,12 +105,15 @@ void test_expressions() {
     const AstNode dict = syntax("Dict");
     NATPY_CHECK(failure(node(TypedNodeKind::DictExpr, &dict, 4)).empty());
     NATPY_CHECK(!failure(node(TypedNodeKind::DictExpr, &dict, 3)).empty());
-    const AstNode name = syntax("Attribute");
+    AstNode name = syntax("Attribute");
+    NATPY_CHECK(failure(node(TypedNodeKind::Attribute, &name, 0)).empty());
     NATPY_CHECK(!failure(node(TypedNodeKind::Attribute, &name, 2)).empty());
     const AstNode both = syntax("BoolOp", {}, {{"values", 3}});
     NATPY_CHECK(failure(node(TypedNodeKind::BoolOp, &both, 1)).empty());
     NATPY_CHECK(!failure(node(TypedNodeKind::BoolOp, &both, 0)).empty());
     NATPY_CHECK(!failure(node(TypedNodeKind::BoolOp, &both, 4)).empty());
+    name.set_field("ctx", AstValue(std::make_unique<AstNode>("Store", natpy::diagnostics::SourceSpan{})));
+    takes(TypedNodeKind::Attribute, name, 1);
     // The values `functools.partial` binds follow the body.
     TypedNode partial = node(TypedNodeKind::Lambda, &name, 2);
     partial.annotations.lambda_init_captures = {"a"};
