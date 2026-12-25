@@ -6796,9 +6796,7 @@ private:
         const size_t emitted = plan.emitted_count();
         for (size_t i = 0; i < fn.params.size() && i < plan.args_in_param_order.size(); ++i) {
             const ResolvedParam& p = fn.params[i];
-            // A keyword-only default lives in the callee's own bundle struct, so an elided one needs no fill.
-            if ((p.default_expr == nullptr && (!p.default_elided || p.kind == natpy::frontend::ParamKind::KeywordOnly)) ||
-                p.dataclass_default_owner.has_value() ||
+            if (p.default_expr == nullptr || p.dataclass_default_owner.has_value() ||
                 p.kind == natpy::frontend::ParamKind::VarArg || p.kind == natpy::frontend::ParamKind::KwArg ||
                 plan.args_in_param_order[i] != nullptr) {
                 continue;
@@ -6822,15 +6820,6 @@ private:
         for (const ExplicitDefaultFill& fill : explicit_default_fills_) {
             const ExplicitDefaultFill& p = fill;
             if (p.spelled_by_name) continue;
-            if (p.expr == nullptr) {
-                diagnostics_.emplace_back(
-                    Severity::Error, Stage::Check,
-                    "unsupported default value expression: the default of parameter '" + p.name +
-                        "' is defined in a precompiled library (.natpylib), which does not carry default "
-                        "expressions, so it cannot be filled in at this call -- pass the argument explicitly",
-                    fill.span);
-                continue;
-            }
             if (unspellable_defaults_.count(p.expr) != 0 || is_unspellable_default(*p.expr, p.type)) {
                 diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                           "unsupported default value expression: parameter '" + p.name +
