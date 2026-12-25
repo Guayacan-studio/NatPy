@@ -155,7 +155,7 @@ private:
             users_[same].push_back(u);
         }
         for (SsaValueId u : phi_users) {
-            if (u != phi && values()[u].kind == SsaValue::Kind::Phi && alias_.find(u) == alias_.end()) {
+            if (u != phi && alias_.find(u) == alias_.end()) {
                 try_remove_trivial_phi(u);
             }
         }
@@ -163,9 +163,6 @@ private:
     }
 
     void seal_block(uint32_t block) {
-        if (sealed_[block]) {
-            return;
-        }
         auto it = incomplete_phis_.find(block);
         if (it != incomplete_phis_.end()) {
             // Copy: add_phi_operands can recurse and mutate the map.
@@ -184,7 +181,7 @@ private:
                 SsaValueId id = read_var(e.var, b);
                 result_.read_value[&e] = id;
             } else {
-                const bool is_param_entry_def = e.site == nullptr && b == cfg_.entry;
+                const bool is_param_entry_def = e.site == nullptr;
                 SsaValueId id = new_value(is_param_entry_def ? SsaValue::Kind::Param : SsaValue::Kind::Def,
                                           e.var, b);
                 values()[id].def_value = e.def_value;
@@ -234,9 +231,7 @@ private:
             v.uses.clear();
         }
         for (const auto& [ev, id] : result_.read_value) {
-            if (id < result_.values.size()) {
-                result_.values[id].uses.push_back(ev);
-            }
+            result_.values[id].uses.push_back(ev);
         }
     }
 

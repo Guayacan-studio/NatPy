@@ -54,6 +54,7 @@ NATPY_SOURCES = [
     "src/frontend/desugar_literal.cpp",
     "src/frontend/desugar_with.cpp",
     "src/frontend/desugar_yield_from.cpp",
+    "src/frontend/desugar_del.cpp",
     "src/frontend/desugar_method_alias.cpp",
     "src/frontend/desugar_tstring.cpp",
     "src/frontend/unsupported_syntax.cpp",
@@ -102,6 +103,17 @@ NATPY_SOURCES = [
     "src/codegen/emit_runtime_owner.cpp",
     "src/codegen/emit_library_entry.cpp",
     "src/driver/driver.cpp",
+    "src/driver/backend_build.cpp",
+    "src/driver/backend_settings.cpp",
+    "src/driver/bundle_manifest.cpp",
+    "src/driver/bundle_merge.cpp",
+    "src/driver/bundle_writer.cpp",
+    "src/driver/deployment.cpp",
+    "src/driver/host_flags.cpp",
+    "src/driver/install_layout.cpp",
+    "src/driver/library_bundle.cpp",
+    "src/driver/request_checks.cpp",
+    "src/driver/vs_project.cpp",
     "src/driver/flavor.cpp",
     "src/driver/bundle_search.cpp",
     "src/driver/incremental.cpp",
@@ -116,6 +128,9 @@ NATPY_SOURCES = [
     "src/project/git_version.cpp",
     "src/project/lock_check.cpp",
     "src/project/installed_docs.cpp",
+    "src/project/umbrella_marker.cpp",
+    "src/project/build_environment.cpp",
+    "src/project/project_wheels.cpp",
     "src/project/project_mode.cpp",
 ]
 
@@ -652,9 +667,10 @@ def main() -> None:
                 f"(got mode={request.mode.value} toolchain={request.toolchain.value})"
             )
 
-    if request.coverage and (request.toolchain != ToolchainKind.CLANG or request.mode != BuildMode.TESTING):
+    if request.coverage and (request.toolchain == ToolchainKind.MSVC or request.backend == BackendKind.CLANG_CL
+                             or request.mode != BuildMode.TESTING):
         raise SystemExit(
-            "coverage=1 is only supported for mode=testing toolchain=clang "
+            "coverage=1 is only supported for mode=testing with toolchain=clang or mingw "
             f"(got mode={request.mode.value} toolchain={request.toolchain.value})"
         )
 
@@ -867,8 +883,8 @@ def main() -> None:
     ])
 
     if request.coverage:
-        # natpy's environment and not the base one: the miniz archive that goes into users' programs, the runtime tests
-        # and CPython's sources stay as they are in the plain build.
+        # natpy's environment and not the base one: the miniz archive that goes into users' programs and CPython's sources
+        # stay as they are in the plain build.
         natpy_env.Append(CCFLAGS=coverage_support.compile_flags(directories.profile_dir))
         natpy_env.Append(LINKFLAGS=coverage_support.link_flags(directories.profile_dir))
 
@@ -1130,6 +1146,41 @@ def main() -> None:
 
     env.Alias("stdlib", stdlib_bundles)
 
+    # The instrumented stdlib of a coverage=1 build. The fixtures link it instead of the static one, which stays as it is
+    # for the scripts. It lives apart, in a tree that nothing is packaged from.
+    coverage_stdlib_dir = directories.build_root / "stdlib" / "coverage"
+    coverage_stdlib = []
+    if request.coverage:
+        def _run_coverage_stdlib(target, source, env):  # noqa: ANN001, ARG001
+            shutil.rmtree(coverage_stdlib_dir, ignore_errors=True)
+            # These two natpy runs repeat the ones above, which are the measured ones.
+            run_env = {**env["ENV"], "LLVM_PROFILE_FILE": os.devnull}
+            bundle_dirname = stdlib_support.stdlib_bundle_dirname(natpy_version, stdlib_flavor)
+            for backend in stdlib_support.STDLIB_BACKENDS:
+                work = coverage_stdlib_dir / backend
+                code = run_cmd([
+                    str(directories.executable_file), "--emit", "library", "--no-stdlib",
+                    "--lib-name", stdlib_support.STDLIB_BUNDLE_NAME, "--lib-version", natpy_version,
+                    *coverage_support.stdlib_flags(), *(["--no-gc"] if backend == "no_gc" else []),
+                    "--native-archive", str(miniz_archive_path), "-I", str(stdlib_py_root),
+                    "--out-dir", str(work / "out"), "--cache-dir", str(work / "cache"), "-o", str(work),
+                    *bundle_toolchain_flags, str(stdlib_py_root),
+                ], cwd=repo_root, env=run_env).returncode
+                if code != 0:
+                    return code
+            return run_cmd([
+                str(directories.executable_file), "--bundle-merge",
+                *(str(coverage_stdlib_dir / backend / bundle_dirname) for backend in stdlib_support.STDLIB_BACKENDS),
+                "-o", str(coverage_stdlib_dir / "bundles"),
+            ], cwd=repo_root, env=run_env).returncode
+
+        coverage_stdlib = env.Command(
+            target=str(coverage_stdlib_dir / "bundles" / stdlib_support.stdlib_bundle_dirname(
+                natpy_version, stdlib_flavor) / "natpylib-manifest.json"),
+            source=stdlib_py_sources + runtime_headers, action=_run_coverage_stdlib)
+        env.Depends(coverage_stdlib, [executable, miniz_library])
+        env.Alias("coverage_stdlib", coverage_stdlib)
+
     # =========================================================================
     # Tests (opt-in aliases only -- never part of env.Default()).
     # =========================================================================
@@ -1171,7 +1222,9 @@ def main() -> None:
     coverage_compile_cache = directories.build_root / "compile-cache"
     if request.coverage:
         # A compile cache or a build state left by an earlier run would skip work of natpy that the profile has to see.
-        harness_argv += ["--compile-cache", str(coverage_compile_cache)]
+        harness_argv += ["--compile-cache", str(coverage_compile_cache),
+                         "--coverage-stdlib", str(coverage_stdlib_dir / "bundles"),
+                         "--coverage-out", str(directories.profile_dir / "programs.json")]
     if request.toolchain == ToolchainKind.MSVC:
         harness_argv += ["--windows-toolchain", "msvc"]
     if clang_cl_backend:
@@ -1204,7 +1257,7 @@ def main() -> None:
 
     test_harness_cmd = env.Alias(
         "test_harness",
-        [executable, *stdlib_bundles] + fixture_files,
+        [executable, *stdlib_bundles, *coverage_stdlib] + fixture_files,
         _run_test_harness,
     )
     env.AlwaysBuild(test_harness_cmd)
@@ -1271,6 +1324,7 @@ def main() -> None:
 
     interface_io_test = _compile_and_link_cpp_test("interface_io_roundtrip_test", [_src("sema", "interface_io.cpp")])
     cxx_invoke_test = _compile_and_link_cpp_test("cxx_invoke_msvc_test", cxx_invoke_sources + process_sources)
+    driver_toolchain_test = _compile_and_link_cpp_test("driver_toolchain_test", cxx_invoke_sources + process_sources)
     json_test = _compile_and_link_cpp_test("json_test", json_sources)
     vcxproj_test = _compile_and_link_cpp_test(
         "vcxproj_test",
@@ -1287,7 +1341,8 @@ def main() -> None:
         + package_sources
         + json_sources
         + cli_sources
-        + flavor_sources,
+        + flavor_sources
+        + [_src("backend", "process.cpp")],
         extra_objects=miniz_natpy_objects,
     )
     lock_check_test = _compile_and_link_cpp_test(
@@ -1296,9 +1351,29 @@ def main() -> None:
     )
     bundle_search_test = _compile_and_link_cpp_test(
         "bundle_search_test",
-        [_src("driver", "bundle_search.cpp"), _src("package", "pep.cpp")] + json_sources + flavor_sources,
+        [_src("driver", "bundle_search.cpp"), _src("driver", "bundle_manifest.cpp"), _src("package", "pep.cpp")]
+        + json_sources
+        + flavor_sources
+        + process_sources,
     )
-    terminal_test = _compile_and_link_cpp_test("terminal_test", terminal_sources + [_src("diagnostics", "render.cpp")])
+    # The driver's and project mode's own tests link natpy's objects, all but main's: what they test calls into most of
+    # the compiler.
+    def _link_against_natpy(name: str):
+        objects = unit_test_env.Object(
+            target=str(unit_test_obj_dir / (name + unit_test_env["OBJSUFFIX"])),
+            source=str(repo_root / "tests" / "unit" / f"{name}.cpp"),
+        )
+        return link_env.Program(
+            target=str(directories.output_dir / name),
+            source=objects + natpy_objects[1:] + windows_resources + cpython_ast_lib,
+            LIBS=link_libs,
+        )
+
+    driver_bundles_test = _link_against_natpy("driver_bundles_test")
+    driver_layout_test = _link_against_natpy("driver_layout_test")
+    driver_requests_test = _link_against_natpy("driver_requests_test")
+    project_run_test = _link_against_natpy("project_run_test")
+    terminal_test = _compile_and_link_cpp_test("terminal_test", terminal_sources + [_src("diagnostics", "render.cpp")] + json_sources)
     incremental_test = _compile_and_link_cpp_test("incremental_test", [_src("driver", "incremental.cpp")] + json_sources)
     compile_cache_test = _compile_and_link_cpp_test(
         "compile_cache_test", [_src("driver", "compile_cache.cpp"), _src("driver", "incremental.cpp")] + json_sources
@@ -1334,6 +1409,9 @@ def main() -> None:
             rt_env["CXXFLAGS"] = [f for f in rt_env["CXXFLAGS"] if f != "/GR"] + ["/GR-"]
         elif request.target_platform != request.target_platform.MACOS_DESKTOP:
             rt_env.Append(CXXFLAGS=["-fno-rtti"])
+
+        if request.coverage:
+            rt_env.Append(CCFLAGS=coverage_support.program_flags(), LINKFLAGS=["-fprofile-instr-generate"])
 
     # Every runtime test executable links tests/unit/rt_state_tu.cpp, the owner of the runtime's process-wide state
     # where no `builtins` is linked (shared-libraries.md I1), compiled once per backend.
@@ -1380,6 +1458,7 @@ def main() -> None:
     for test_name, test_exe in (
         ("natpy_interface_io_roundtrip_test", interface_io_test),
         ("natpy_cxx_invoke_msvc_test", cxx_invoke_test),
+        ("natpy_driver_toolchain_test", driver_toolchain_test),
         ("natpy_json_test", json_test),
         ("natpy_vcxproj_test", vcxproj_test),
         ("natpy_cli_args_test", cli_args_test),
@@ -1387,6 +1466,10 @@ def main() -> None:
         ("natpy_package_test", package_test),
         ("natpy_pyproject_test", pyproject_test),
         ("natpy_bundle_search_test", bundle_search_test),
+        ("natpy_driver_bundles_test", driver_bundles_test),
+        ("natpy_driver_layout_test", driver_layout_test),
+        ("natpy_driver_requests_test", driver_requests_test),
+        ("natpy_project_run_test", project_run_test),
         ("natpy_incremental_test", incremental_test),
         ("natpy_compile_cache_test", compile_cache_test),
         ("natpy_noexcept_check_test", noexcept_check_test),
@@ -1423,20 +1506,27 @@ def main() -> None:
     env.Alias("test_cpp", cpp_test_runs)
     test_cmd = env.Alias("test", [test_harness_cmd] + cpp_test_runs)
 
-    # --- 3c: the coverage of natpy's own sources (coverage=1) ----------------
+    # --- 3c: coverage (coverage=1) -------------------------------------------
     if request.coverage:
-        def _coverage_gate_action(command: str):
+        coverage_gate = [sys.executable, str(repo_root / "tools" / "coverage_gate.py")]
+        coverage_out = directories.build_root / "coverage"
+        measurement = str(coverage_out / "measurement.json")
+
+        def _measure_coverage(target, source, env):  # noqa: ANN001, ARG001
+            return run_cmd([*coverage_gate, "measure", "--build", str(directories.build_root), "--cxx", cxx,
+                            "--out", measurement], cwd=repo_root, check=False, env=dict(env["ENV"])).returncode
+
+        def _coverage_gate_action(arguments: list[str]):
             def _run_coverage_gate(target, source, env):  # noqa: ANN001, ARG001
-                return run_cmd(
-                    [sys.executable, str(repo_root / "tools" / "coverage_gate.py"), command,
-                     "--build", str(directories.build_root)],
-                    cwd=repo_root, check=False,
-                ).returncode
+                return run_cmd([*coverage_gate, *arguments], cwd=repo_root, check=False).returncode
 
             return _run_coverage_gate
 
-        for alias, command in (("coverage", "check"), ("coverage_baseline", "update")):
-            env.AlwaysBuild(env.Alias(alias, test_cmd, _coverage_gate_action(command)))
+        # A passing `test` leaves what this platform saw; CI judges the union of the platforms' files.
+        env.AddPostAction(test_cmd, _measure_coverage)
+        for alias, arguments in (("coverage", ["check", measurement, "--out", str(coverage_out)]),
+                                 ("coverage_baseline", ["update", measurement])):
+            env.AlwaysBuild(env.Alias(alias, test_cmd, _coverage_gate_action(arguments)))
 
     # =========================================================================
     # Packaging (opt-in alias only -- never part of env.Default()). See

@@ -102,7 +102,7 @@ int main() {
         // A user-supplied cl.exe is never wrapped in ccache either (see
         // resolve_toolchain()'s user-supplied branch), whether or not a
         // ccache happens to be on PATH.
-        NATPY_CHECK(rt.cache_wrapper.empty());
+        NATPY_CHECK(rt.cache.exe.empty());
     }
 
     // "cl" (bare, no .exe suffix) -> MSVC too, same exact-basename rule.
@@ -181,7 +181,6 @@ int main() {
         req.optimize = "2";
         req.debug = true;
         req.include_dirs = {"/runtime/include"};
-        req.quote_include_dirs = {"/out"};
         req.source_files = {"mod.cpp"};
         req.output = "mod.o";
         std::vector<std::string> argv = build_cxx_argv(req, msvc_rt);
@@ -195,15 +194,6 @@ int main() {
         NATPY_CHECK(contains(argv, "mod.cpp"));
         NATPY_CHECK(!contains(argv, "-c"));          // never the GNU spelling
         NATPY_CHECK(!contains(argv, "-o"));
-        NATPY_CHECK(!contains(argv, "-iquote/out")); // no -iquote for MSVC
-
-        // quote_include_dirs ("/out") must NEVER become an /I entry for
-        // MSVC: real-hardware verification found MSVC's /I searches both
-        // quote- and angle-form includes for every file in the TU,
-        // regardless of argv order, so adding it lets a generated
-        // `string.h` module shadow the *system* <string.h> and breaks
-        // MSVC's own STL headers -- see build_msvc_argv's own top comment.
-        NATPY_CHECK(!contains(argv, "/I/out"));
     }
 
     // Binary link: /Fe<output>, /link /DEBUG /LTCG when debug+flto requested.
@@ -359,25 +349,14 @@ int main() {
         NATPY_CHECK(contains(build_cxx_argv(object, msvc_rt), "/GR") && !contains(build_cxx_argv(object, msvc_rt), "/GR-"));
     }
 
-    // No cache wrapper is ever prepended for MSVC (resolve_toolchain()
-    // never populates one for cl.exe -- neither of ccache's modes works
-    // with natpy's `#line` output, see the user-supplied branch there).
+    // cl.exe is never wrapped in ccache: neither of its modes works with natpy's `#line` output (resolve_toolchain).
     {
         CxxInvokeRequest req;
         req.emit_kind = EmitKind::Object;
         req.source_files = {"mod.cpp"};
         ResolvedToolchain rt = make_msvc_rt();
-        rt.cache_wrapper = "ccache";  // simulate what resolve_toolchain() would
-                                      // have set if it hadn't been cleared for MSVC
-        std::vector<std::string> argv = build_cxx_argv(req, rt);
-        // build_cxx_argv() only *honors* rt.cache_wrapper if non-empty --
-        // the actual "never populate it for MSVC" guarantee lives in
-        // resolve_toolchain(), already asserted indirectly by this file's
-        // resolve_toolchain() tests above never observing a wrapper. This
-        // assertion instead documents build_cxx_argv()'s own contract: IF
-        // given a wrapper, it still prepends it (the MSVC branch does not
-        // special-case cache_wrapper away a second time).
-        NATPY_CHECK(contains(argv, "ccache"));
+        rt.cache = {"ccache", 4, 9};
+        NATPY_CHECK(!contains(build_cxx_argv(req, rt), "ccache"));
     }
 
     // C++ translation units keep every option they always had, in the same order.

@@ -15,58 +15,16 @@
 
 namespace natpy::sema {
 
-// The inference *accumulator*'s lattice -- the same four values as
-// types.h's Variance (Bivariant included, generic-variance.md §4), used
-// during the fixed point in interface.cpp's infer_module_type_param_variance
-// before a parameter's answer has settled. Bivariant is the fixed point's
-// seed and the identity element of variance_meet: "no evidence yet, could
-// still turn out either way". Unlike the pre-Bivariant-storage design, this
-// is now a perfectly ordinary resting state too -- a class whose type
-// parameter has no real occurrence anywhere (a "phantom") converges here and
-// stays here, and collapse_lattice below maps it straight through to
-// Variance::Bivariant, not folded into Invariant or Covariant.
-enum class VarianceLattice { Bivariant, Covariant, Contravariant, Invariant };
+// The meet (greatest lower bound) of two claims about the same type parameter. Bivariant (top) is the identity and the seed
+// of the fixed point in interface.cpp's infer_module_type_param_variance: no occurrence seen, which is also the answer for a
+// phantom parameter. Invariant (bottom) absorbs everything, and Covariant against Contravariant is Invariant. An
+// accumulator only ever moves down, so the fixed point is monotone and ends.
+Variance variance_meet(Variance a, Variance b);
 
-Variance collapse_lattice(VarianceLattice v);
-VarianceLattice lattice_of(Variance v);
-
-// The meet (greatest lower bound) of two accumulated claims about the same
-// type parameter: Bivariant (top) is the identity, Invariant (bottom)
-// absorbs everything, and two disagreeing non-top claims (Covariant vs.
-// Contravariant) collapse to Invariant. Every occurrence folds into the
-// running answer via this meet, so the accumulator only ever moves *down*
-// the four-element lattice as more evidence arrives -- a fixed-point loop
-// seeded at Bivariant is therefore genuinely monotone (never oscillates,
-// terminates with no iteration cap needed for correctness).
-VarianceLattice variance_meet(VarianceLattice a, VarianceLattice b);
-
-// The position one specific occurrence of a type parameter sits at --
-// distinct from VarianceLattice, which is the *combined* answer across every
-// occurrence. Unlike VarianceLattice this has no top element: a concrete
-// occurrence is always in exactly one of these three positions.
-enum class VariancePosition { Covariant, Contravariant, Invariant };
-
-VariancePosition flip_position(VariancePosition p);
-
+// A position is where one occurrence of a type parameter sits: Covariant, Contravariant or Invariant.
 // Multiplies an accumulated position by one more nesting level's own
 // declared/inferred variance -- sign multiplication, Invariant absorbing.
-VariancePosition multiply_position(VariancePosition pos, Variance slot_variance);
-
-// The lattice-level counterpart of multiply_position above, used only by
-// walk_type's own recursion (below): multiplies `pos` by one more nesting
-// level's own slot variance, which -- mid-fixed-point, via
-// VarianceWorkingLookup -- may still be the unresolved top element. Returns
-// nullopt exactly when `slot_variance` is Bivariant: with no evidence yet
-// for which direction that slot even runs, an occurrence nested inside it
-// carries no evidence either, and must contribute nothing to the
-// accumulator (VarianceLattice::Bivariant is variance_meet's own identity,
-// so "contribute nothing" and "skip this subtree's occurrences entirely"
-// are the same thing) -- multiplying a definite sign by "unknown" cannot
-// itself become a definite sign, in either direction, so the caller must
-// not recurse into that subtree at all this pass (once the slot itself
-// resolves, a later pass sees a real Covariant/Contravariant/Invariant
-// value here and correctly recurses then).
-std::optional<VariancePosition> multiply_position_lattice(VariancePosition pos, VarianceLattice slot_variance);
+Variance multiply_position(Variance pos, Variance slot_variance);
 
 // Whether `m`'s own occurrences of a type parameter can ever constrain that parameter's
 // inferred variance, or ever need forwarding through a synthesized variance view -- the single
@@ -87,12 +45,7 @@ std::optional<VariancePosition> multiply_position_lattice(VariancePosition pos, 
 //   - a method declaring its own bracketed type parameters (`ResolvedFunction::type_params`) --
 //     generics.md §2's own table: a member function template can never reach a C++ vtable slot
 //     in the first place, so it is unconditionally non-virtual regardless of which name (if any)
-//     it shares with the class's own type parameters (a strict generalization of the older,
-//     same-name-only `method_shadows`/`method_shadows_type_param` checks each of those two
-//     passes also runs for an unrelated reason -- keeping the method's *own* type parameter's
-//     occurrences from being misattributed to a same-named class type parameter -- which stays
-//     necessary independently of this predicate whenever this predicate alone doesn't already
-//     skip the whole method).
+//     it shares with the class's own type parameters.
 // Every other member (`__init__`/`__del__`, `@staticmethod`/`@classmethod`, a `**kwargs`
 // parameter, a non-adapter generator, ...) has its own, separately-motivated exclusion at each
 // call site (a constructor/destructor is exempt from variance inference for a different reason,
@@ -107,34 +60,9 @@ bool is_virtual_for_variance(const ResolvedFunction& m);
 // ResolvedInterface + imports) since the two phases hold their class tables
 // in different shapes.
 
-// `lookup`, with the fallback every caller needs: a handful of
-// container/primitive builtins (`list`, `dict`, `frozenset`, a fixed
-// `tuple`, `object`, ...) are spelled with an empty TypeId::module
-// everywhere outside their own ClassInterface, which is recorded under the
-// real `builtins` module (natpy_stdlib/builtins.py) -- types.h's "not owned
-// by any NatPy module" convention. A plain `lookup(id)` on such an id always
-// misses; this tries the `builtins`-qualified id first (audit #4: without
-// this, `frozenset`/a fixed `tuple`'s own base-chain variance is invisible
-// to the walker, so any type parameter reaching them through a base clause
-// or a nested generic argument comes out invariant no matter what those
-// classes' own bodies actually license).
-const ClassInterface* lookup_class_or_builtin(const ClassLookup& lookup, const TypeId& id);
-
-// Supplies the fixed point's own in-progress, still-lattice-valued answer
-// for a same-module class it is currently inferring -- consulted by
-// walk_type's own recursion (below) in place of that class's stored,
-// already-three-valued ResolvedTypeParam::variance, so an occurrence
-// reached through a not-yet-resolved sibling's slot sees the true
-// Bivariant-or-not state instead of whatever stand-in a stored, collapsed
-// Variance would otherwise force it to read as. Returns nullptr for any
-// class this particular fixed point isn't tracking -- a cross-module class,
-// or a same-module one outside the current fixed point's own scope -- and
-// walk_type then falls back to that class's stored (already-final)
-// ResolvedTypeParam::variance exactly as if no lookup had been supplied at
-// all. Keyed by the referenced class's own TypeId (module + name), not by
-// ClassInterface identity, since the fixed point's `working` map is itself
-// keyed by name.
-using VarianceWorkingLookup = std::function<const std::vector<VarianceLattice>*(const TypeId&)>;
+// The fixed point's answer so far for a class it is inferring, which walk_type reads in place of that class's stored
+// ResolvedTypeParam::variance; null for any other class. By the class's TypeId, as the fixed point's own map is.
+using VarianceWorkingLookup = std::function<const std::vector<Variance>*(const TypeId&)>;
 
 // The `int`/`str` a member of an IntEnum/StrEnum is, and is stored as (value-vs-reference.md §7); nullopt for any
 // other type.
@@ -154,7 +82,7 @@ std::optional<TypeId> find_base_instantiation(const ClassLookup& lookup, const T
 // Walks every occurrence of the bracketed type parameter named `param_name`
 // inside `t` (a field's, parameter's or return annotation's fully resolved
 // type), starting at `root_pos`, folding each occurrence's contributed
-// VarianceLattice value into `acc` via variance_meet. Handles, at any
+// variance into `acc` via variance_meet. Handles, at any
 // nesting depth:
 //   - a nullable leaf -- no special-casing needed, since nullability never
 //     changes which position an occurrence sits at.
@@ -163,7 +91,7 @@ std::optional<TypeId> find_base_instantiation(const ClassLookup& lookup, const T
 //   - `_VarTuple[T]` and a fixed `tuple[T0, ...]` -- every element is
 //     covariant (tuple.md: read-only through indexing/iteration).
 //   - a referenced class `G[...]`'s own per-slot declared variance
-//     (`lookup_class_or_builtin(G)->type_params[i].variance`), multiplying
+//     (`lookup(G)->type_params[i].variance`), multiplying
 //     the enclosing position by that slot's sign -- this is what lets a
 //     base class's or an unrelated referenced class's own variance
 //     propagate through a nested reference to it.
@@ -172,10 +100,8 @@ std::optional<TypeId> find_base_instantiation(const ClassLookup& lookup, const T
 // own comment above has the full rationale) -- only interface.cpp's fixed
 // point itself supplies this; every other caller runs after every class's
 // variance has settled and omits it.
-// `depth` guards against a pathologically self-referential shape; nothing
-// realistic nests anywhere near the cap.
-void walk_type(const ResolvedType& t, const std::string& param_name, VariancePosition root_pos, VarianceLattice& acc,
-               const ClassLookup& lookup, const VarianceWorkingLookup& working_lookup = nullptr, int depth = 0);
+void walk_type(const ResolvedType& t, const std::string& param_name, Variance root_pos, Variance& acc,
+               const ClassLookup& lookup, const VarianceWorkingLookup& working_lookup = nullptr);
 
 // A per-type-parameter-name bound lookup, threaded through plan_conversion so
 // a source spelled as a bare (unsubstituted) type parameter can consult its
@@ -260,7 +186,7 @@ std::optional<ConversionPlan> plan_conversion(const TypeId& from, const TypeId& 
 // above.
 std::optional<ConversionPlan> plan_conversion(const ResolvedType& from, const ResolvedType& to,
                                               const ClassLookup& lookup,
-                                              const TypeParamBoundLookup& bound_lookup = nullptr, int depth = 0);
+                                              const TypeParamBoundLookup& bound_lookup = nullptr);
 
 // ---- join_types / meet_types: the lattice's binary operators ----
 //

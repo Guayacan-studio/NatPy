@@ -1,16 +1,18 @@
-# A class or module that has two members or variables of one name, and decorators called without arguments (testing.md §4).
+# A module or class that defines a name twice, and decorators called without arguments (testing.md §4).
 from __future__ import annotations
 
 from typing import overload
 
 
+def twice() -> int:
+    return 1
+
+
+def twice() -> str:
+    return "a"
+
+
 class Twice:
-    def m(self) -> int:
-        return 1
-
-    def m(self) -> int:  # ERR 'm' is already defined at line 8: this definition would replace it, so remove one of them
-        return 2
-
     @property
     def n(self) -> int:
         return 1
@@ -29,8 +31,16 @@ class Twice:
         return a
 
 
+class Twice:
+    pass
+
+
 count: int = 1
-count: int = 2  # ERR 'count' is already defined at line 32: this definition would replace it, so remove one of them
+count: int = 2  # ERR 'count' is already defined at line 38: this definition would replace it, so remove one of them
+
+
+def count() -> int:  # ERR 'count' is already defined at line 38: this definition would replace it, so remove one of them
+    return 1
 
 
 class Called:

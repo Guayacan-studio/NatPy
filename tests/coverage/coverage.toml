@@ -1,0 +1,28 @@
+# What tools/coverage_gate.py measures (docs/04-compiler-internals/testing.md section 11).
+name = "NatPy"
+check-command = "scons coverage mode=testing coverage=1"
+update-command = "scons coverage_baseline mode=testing coverage=1"
+
+# The platforms whose union is the figure: one job of .github/workflows/ci.yml each.
+[platforms]
+macos-arm64 = "macOS arm64"
+windows-x64 = "Windows x64"
+linux-x64 = "Linux x64"
+
+[[component]]
+name = "compiler"
+include = ["src/"]
+exclude = ["src/frontend/cpython_glue/"]
+
+[[component]]
+name = "runtime"
+include = ["runtime/include/natpy_rt/"]
+
+[[component]]
+name = "stdlib"
+include = ["runtime/python/natpy_stdlib/"]
+
+# Measured by its own repository, which commits its numbers.
+[[component]]
+name = "sgcl"
+baseline = "third_party/sgcl/tests/coverage/baseline.txt"

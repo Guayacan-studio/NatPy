@@ -16,9 +16,9 @@
 Enabled by default. `-fno-refcount-opt` disables it and emits literal handle
 traffic (a `retain` per copy, a `release` per drop, a by-value +1/−1 per
 reference parameter) — useful when diffing generated code or stepping in a
-debugger. The flag is folded into the global configuration hash
-([pipeline.md §3](pipeline.md)) alongside a `NATPY_REFCOUNT_OPT_VER` constant
-bumped whenever the pass changes shape.
+debugger. The flag is one of the build options an incremental build's state is
+keyed by, next to the content of the natpy executable, so a change to the flag
+or to the pass rebuilds everything ([pipeline.md §7](pipeline.md)).
 
 ## Where it runs
 

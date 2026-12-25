@@ -4,11 +4,6 @@
 
 #include <algorithm>
 #include <cstring>
-#include <fstream>
-#include <system_error>
-#include <vector>
-
-#include "../driver/long_path.h"
 
 namespace natpy::package {
 
@@ -74,18 +69,11 @@ void compress(std::uint32_t state[8], const std::uint8_t* block) {
     state[7] += h;
 }
 
-// A path as UTF-8 for messages; never throws, unlike path::string() on Windows.
-std::string display_path(const std::filesystem::path& path) {
-    const std::u8string text = path.generic_u8string();
-    return std::string(reinterpret_cast<const char*>(text.data()), text.size());
-}
-
 }  // namespace
 
 Sha256::Sha256() : state_{}, block_{} { std::copy(std::begin(kInitialState), std::end(kInitialState), state_); }
 
 void Sha256::update(const void* data, std::size_t size) {
-    if (size == 0) return;
     const auto* bytes = static_cast<const std::uint8_t*>(data);
     total_bytes_ += size;
 
@@ -182,43 +170,6 @@ std::string base64url_nopad(const std::uint8_t* data, std::size_t size) {
         out += alphabet[(group >> 6) & 0x3F];
     }
     return out;
-}
-
-std::optional<FileDigest> sha256_file(const std::filesystem::path& path, std::string* error) {
-    const auto fail = [&](const std::string& why) -> std::optional<FileDigest> {
-        if (error != nullptr) *error = why;
-        return std::nullopt;
-    };
-
-    const std::filesystem::path real_path = driver::extended_path(path);
-    std::error_code ec;
-    if (!std::filesystem::is_regular_file(real_path, ec)) {
-        return fail("cannot hash '" + display_path(path) + "': " +
-                    (ec ? ec.message() : std::string("it is not a regular file")));
-    }
-    std::ifstream in(real_path, std::ios::binary);
-    if (!in) return fail("cannot open '" + display_path(path) + "' for reading");
-
-    // 1 MiB chunks: large enough to keep the per-read overhead negligible, small enough that hashing a bundle
-    // archive of hundreds of megabytes never holds more than this buffer.
-    constexpr std::size_t kChunkSize = std::size_t{1} << 20;
-    std::vector<char> chunk(kChunkSize);
-    Sha256 hasher;
-    std::uint64_t total = 0;
-    while (in) {
-        in.read(chunk.data(), static_cast<std::streamsize>(chunk.size()));
-        const std::streamsize got = in.gcount();
-        if (got > 0) {
-            hasher.update(chunk.data(), static_cast<std::size_t>(got));
-            total += static_cast<std::uint64_t>(got);
-        }
-    }
-    if (in.bad()) return fail("reading '" + display_path(path) + "' failed");
-
-    FileDigest result;
-    result.sha256 = hasher.finish();
-    result.size = total;
-    return result;
 }
 
 }  // namespace natpy::package

@@ -66,9 +66,9 @@ def wrong_calls_in_tests(x: C | None, z: object) -> None:
         pass
     if isinstance(z, list[missing]):  # ERR unresolved type name 'missing'
         pass
-    if isinstance(z, missing[int]):
+    if isinstance(z, missing[int]):  # ERR unresolved type name 'missing'
         pass
-    if isinstance(x, missing[int]):
+    if isinstance(x, missing[int]):  # ERR unresolved type name 'missing'  # ERR unresolved type name 'missing'
         pass
     if isinstance(missing, C):  # ERR name 'missing' is not defined
         pass

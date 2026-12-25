@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -462,6 +463,49 @@ def check_compile_cache(args, workdir: Path) -> None:
     build("damaged-objects", "none")
 
 
+# Answers for a ccache of the version in its first line, records each compile, and runs it.
+CCACHE = """#!/bin/sh
+version='@VERSION@'
+if [ "$1" = --version ]; then echo "$version"; exit 0; fi
+echo "$1" >> "$0.log"
+while case "$1" in *=*) true ;; *) false ;; esac; do shift; done
+exec "$@"
+"""
+
+
+def check_ccache(args, workdir: Path) -> None:
+    """Without a compile cache natpy runs its compiles through the ccache on PATH, if it is 4.8 or newer. The one of
+    this machine, or its absence, must not decide which of that the battery tries, so each case has its own."""
+    if os.name == "nt":
+        return
+    root = workdir / "ccache"
+    root.mkdir()
+    project = Project(args, root)
+    path = os.environ["PATH"]
+    kept = [d for d in path.split(os.pathsep) if d and not (Path(d) / "ccache").exists()]
+    if shutil.which(args.cxx or "clang++", path=os.pathsep.join(kept)) is None:
+        kept = path.split(os.pathsep)      # the compiler's own directory has a ccache: only the fakes are tried
+    cases = [("ccache version 4.9.1", True), ("ccache version 5.0", True), ("ccache version 4.8", True),
+             ("ccache version 4.7.4", False), ("ccache version 3.7", False), ("something else", False)]
+    try:
+        for number, (version, used) in enumerate(cases):
+            tool = root / f"bin{number}" / "ccache"
+            tool.parent.mkdir()
+            tool.write_text(CCACHE.replace("@VERSION@", version), encoding="utf-8")
+            tool.chmod(0o755)
+            os.environ["PATH"] = os.pathsep.join([str(tool.parent), *kept])
+            project.natpy(out=root / f"out{number}", binary=project.binary)
+            project.run("22")
+            log = tool.with_name("ccache.log")
+            if log.exists() != used or (used and "compiler_check=content" not in log.read_text(encoding="utf-8")):
+                raise Failure(f"ccache: `{version}` was {'not ' if used else ''}used")
+        os.environ["PATH"] = os.pathsep.join(kept)
+        project.natpy(out=root / "out-none", binary=project.binary)
+        project.run("22")
+    finally:
+        os.environ["PATH"] = path
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     add_common_args(parser, DEFAULT_WORKDIR)
@@ -472,6 +516,7 @@ def main(argv: list[str]) -> int:
         check_forward_declared(args, workdir)
         check_redefined_below(args, workdir)
         check_compile_cache(args, workdir)
+        check_ccache(args, workdir)
     except Failure as failure:
         print(f"FAIL: {failure}")
         return 1

@@ -84,6 +84,19 @@ def unpacked_into_a_none(t: tuple[int, int]) -> None:
     c.n, b = t  # ERR incompatible type: 'int' is not assignable to 'None'
 
 
+class TakesStart:
+    def __iter__(self, start: int) -> Iterator[int]:
+        yield start
+
+
+def iterates_with_argument(x: TakesStart) -> Iterator[int]:
+    for a in x:  # ERR 'TakesStart' object is not iterable: its '__iter__' must take nothing but 'self' and return an 'Iterator[T]'
+        pass
+    b = [c for c in x]  # ERR 'TakesStart' object is not iterable: its '__iter__' must take nothing but 'self' and return an 'Iterator[T]'
+    d = [*x]  # ERR cannot unpack a value of type 'TakesStart' with '*' in a display: it has no known element type
+    yield from x  # ERR 'TakesStart' object is not iterable: its '__iter__' must take nothing but 'self' and return an 'Iterator[T]'
+
+
 def no_iterables(t: type, g: GivesList, i: OnlyItems, r: range | None, o: object) -> None:
     for e in i:  # ERR 'OnlyItems' object is not iterable: '__getitem__' alone does not make it one here, declare '__iter__'
         pass
@@ -102,7 +115,7 @@ def no_iterables(t: type, g: GivesList, i: OnlyItems, r: range | None, o: object
         pass
     for c in C:  # ERR 'type[C]' object is not iterable
         pass
-    for d in g:  # ERR 'GivesList' object is not iterable: its '__iter__' does not return an 'Iterator[T]'
+    for d in g:  # ERR 'GivesList' object is not iterable: its '__iter__' must take nothing but 'self' and return an 'Iterator[T]'
         print(d)
 
 
@@ -171,16 +184,6 @@ def loops_into_narrower_slots[T](a: Iterable[C], b: T, c: C, n: None, u: T | Non
         pass
 
 
-class BareIterator:
-    def __iter__(self) -> Iterator:
-        return self  # ERR incompatible type: 'BareIterator' is not assignable to '_Iterator'
-
-
-def bare_iterators(b: BareIterator) -> None:
-    for a in b:  # ERR 'BareIterator' object is not iterable: its '__iter__' does not return an 'Iterator[T]'
-        pass
-
-
 def tuples_of_none[T](t: tuple[None, None], x: T, xs: list[T], n: int, m: None, o: object | None, i: object) -> None:
     for x in xs:
         pass
@@ -192,10 +195,6 @@ def tuples_of_none[T](t: tuple[None, None], x: T, xs: list[T], n: int, m: None, 
         pass
     for n in t:  # ERR the loop stores '_NoneType' into 'n', which already holds 'int' -- use another name
         pass
-
-
-def yields_from_nothing() -> int:
-    yield from ()
 
 
 def displays_that_say_nothing() -> None:

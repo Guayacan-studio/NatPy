@@ -107,9 +107,9 @@ LinkSettings classify_link(const CxxInvokeRequest& req, const std::vector<std::s
 /// templates and the clang-cl desktop GDK twin included), x64 otherwise.
 std::string platform_for_target(const std::string& target);
 
-/// PlatformToolset for `--vs-version` (2022 -> v143, 2026 -> v145); `auto` asks vswhere on Windows and falls
+/// PlatformToolset for `--vs-version` (2022 -> v143, 2026 -> v145); `auto` asks vswhere, where there is one, and falls
 /// back to v143. `note` receives a sentence when the fallback was taken.
-std::string toolset_for_version(const std::string& version, std::string* note);
+std::string toolset_for_version(const std::string& version, std::string& note, const ToolchainHost& host = this_host());
 
 /// Whether the configuration compiles with Edit and Continue (/ZI) rather than a plain program database (/Zi).
 bool edit_and_continue(const Configuration& config);
@@ -119,7 +119,7 @@ std::optional<Configuration> from_json(const std::string& text);
 
 /// The project files for `configs` (sorted by name). `stamp` is filled with the content stamp the project
 /// carries and that the regeneration step compares (visual-studio.md §6).
-std::string render_vcxproj(const std::string& name, const std::vector<Configuration>& configs, std::string* stamp);
+std::string render_vcxproj(const std::string& name, const std::vector<Configuration>& configs, std::string& stamp);
 std::string render_filters(const std::vector<Configuration>& configs);
 std::string render_solution(const std::string& name, const std::vector<Configuration>& configs);
 

@@ -334,9 +334,9 @@ def containers_compared(
 
 
 def native_numbers_or_none(u: uint64_t, v: uint64_t | None, b: cython.bint) -> None:
-    a = u - v  # ERR a 'cython.libc.stdint.uint64_t' value cannot be None: convert it to a Python type first, e.g. with int(...)
-    c = v - u  # ERR a 'cython.libc.stdint.uint64_t' value cannot be None: convert it to a Python type first, e.g. with int(...)  # ERR cannot apply operator '-' to a possibly-None value of type 'cython.libc.stdint.uint64_t | None': narrow it first ('if x is not  # ERR a 'cython.libc.stdint.uint64_t' value cannot be None: convert it to a Python type first, e.g. with int(...)
-    d = b % v  # ERR a 'cython.libc.stdint.uint64_t' value cannot be None: convert it to a Python type first, e.g. with int(...)  # ERR a 'cython.libc.stdint.uint64_t' value cannot be None: convert it to a Python type first, e.g. with int(...)
+    a = u - v  # ERR cannot apply operator '-' to a possibly-None value of type 'cython.libc.stdint.uint64_t
+    c = v - u  # ERR cannot apply operator '-' to a possibly-None value of type 'cython.libc.stdint.uint64_t
+    d = b % v  # ERR cannot apply operator '%' to a possibly-None value of type 'cython.libc.stdint.uint64_t
 
 
 def containers_ordered[T](
@@ -475,9 +475,12 @@ def memberships(n: NoParameter, h: HoldsNone, c: HoldsC, s: set[object], f: froz
 
 
 def identities(u: uint8_t, v: V, t: tuple[int, int], g: Callable[[], int], b: cython.bint) -> None:
+    a = u is u  # ERR 'is' compares object identity, which a native or numeric value does not have -- use '==' instead
     c = v is v  # ERR 'is' compares object identity, which a @value_type does not have -- use '==' instead
     d = t is not t  # ERR 'is not' compares object identity, which a fixed tuple does not have -- use '!=' instead
-    h = 1 is 1.5  # ERR 'is' compares object identity, which a flat numeric value does not have -- use '==' instead
+    e = g is g
+    f = b is True  # ERR 'is' compares object identity, which a native or numeric value does not have -- use '==' instead
+    h = 1 is 1.5  # ERR 'is' compares object identity, which a native or numeric value does not have -- use '==' instead
 
 
 def orderings(a: list[Sub], b: list[Rich], c: list[C], d: list[D], e: dict[str, int], f: OrderedDict[str, int], g: type[C]) -> None:

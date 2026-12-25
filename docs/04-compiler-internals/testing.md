@@ -478,6 +478,8 @@ scenario (further same-shaped scripts are noted after the table):
 | `test_library_bundle_defaults_e2e.py` | Default arguments across a bundle: a trailing omitted argument (bytes, str, int and method defaults) takes the C++ default argument of the bundle's header, and a call that skips a defaulted parameter while passing a later one fills the default expression from the serialized AST the bundle's `.ntpi` carries. |
 | `test_library_bundle_flavors_e2e.py` | Bundle flavors (library-bundles.md §4a): producer naming `<name>-<version>+<flavor>.natpylib` and manifest `flavor`/`compat`/`traits`/`link` for plain, `-O3 -flto` and `-fsanitize=address` builds; the consumer compat rules (an LTO bundle needs `-flto`, sanitizer sets must be equal, a non-LTO bundle links into an LTO build); `--bundle-merge` of backends vs different flavors; flag validation; an ASan round trip. The plain builds link the tree's `o0` stdlib when the harness passes it (`--stdlib-bundle`), the ASan ones a stdlib the script builds at `-O0` (compat holds only LTO and the sanitizer set). |
 | `test_stdlib_bundle_e2e.py` | The stdlib itself as a bundle: `runtime/python/natpy_stdlib` built with `--emit library --no-stdlib` (or, with `--stdlib-bundle`, the `o0` bundle the SCons build already made that way, which the harness passes on), then `tests/multi/stdlib_bundle_consumer/` (implicit builtins, exceptions, generics, `math`, `collections`) and `tests/multi/stdlib_bundle_shadow/` (a project `math` shadowing the bundled one) built with `--no-stdlib --lib <that bundle>`. |
+| `test_driver_toolchains_e2e.py` | Whole builds through stand-in compilers (`fake_toolchain.py`) that write the files their command lines ask for: the MSVC, GCC and iOS shapes this host lacks, incremental and cached; what a failing compiler, archiver or linker reports; places that cannot be written. Skipped on Windows |
+| `test_driver_front_end_e2e.py` | What the driver does before any C++ compiler runs, with `-c` and `--check` only: each fallback of an incremental front end (a new module, an edited emitted file, a damaged saved interface, an error after an edit) against a cold build, names shared by a package and its submodules, both AST bridges, and the modes that build nothing (`--check-lock`, `--lib-version git`, `--require-tag`) |
 | `test_project_mode_e2e.py` | Project mode and wheel distribution ([project-config.md](project-config.md), [wheel-distribution.md](wheel-distribution.md)), one aggregated script over `tests/multi/project_{app,lib_a,lib_b,consumer}/` — see the list below the table. |
 
 `test_project_mode_e2e.py` runs these checks in order, each reporting one
@@ -655,7 +657,8 @@ reports one `PASS <n>` or `FAIL <n>: reason` line:
 3. source text the native AST bridge reports instead of crashing on: a lone
    surrogate in a `str` literal checks clean, a truncated `\x` escape and an
    encoding declaration naming a codec the bridge cannot decode are parse
-   errors with CPython's message (the latter without a position);
+   errors with CPython's message (the latter without a position); an unreadable
+   source and a host `python3` that is missing or prints no AST are internal errors;
 4. project mode: `tests/multi/project_app` (a native C and a C++ source, an
    include directory) copied under the directory, its variant `alpha` built
    through `--project` and run.
@@ -758,6 +761,11 @@ wiring):
 | `natpy_backend_process_test` | `run_process` (environment, working directory, quoting, non-ASCII arguments, the response file of a long command line: UTF-8 for a GNU-style tool, UTF-16LE after a byte order mark for an MSVC-style one named bare, `cl`'s `/link` tail on one line), the cut of a failed tool's output for a diagnostic, `current_executable_path`, the compiler argv per source language (C, C++, Objective-C, Objective-C++), the section-GC compile and link flags per linker and optimization level (`src/backend/section_gc.h`), and on Windows the UTF-8 active code page `src/natpy.manifest` gives natpy's executables |
 | `natpy_package_test` | PEP 440/503/508 names, versions and requirements, the `git describe` vectors, the `--require-tag` release gate, SHA-256, the zip writer, METADATA/WHEEL/RECORD and byte-identical wheels |
 | `natpy_pyproject_test` | loading `pyproject.toml` (typo keys at the right line and column, types, scopes, `[project]` metadata and its errors, the `[build-system]` and own-extra warnings), `inherits`, the layer matrix, interpolation (forms, errors, empty expansions, the lazy resolution `--list-variants` relies on), globs, file groups (`file-groups`: the reader, its errors at the line and column, the `inherits` chain, interpolation, the command line's groups, the LTO rule) and `section-gc`, defaults and backends, versions, the duplicate `(target, flavor)` and extra-collision checks, `"host"`, Objective-C sources, `uv_sync_args` (the flavor extra preferred), the flavor extras and their collisions with target extras and project groups, the virtual-environment-inside-inputs check, `entry-name`, target recipes (`[tool.natpy.recipes]`: the key allowlist and its errors at the key, the `recipe` references and their grammar errors, parents and cycles, the rules for a published recipe, the layer order recipe chain < `inherits` chain < variant < command line, `recipe` inherited down `inherits` and cleared by `""`, interpolation in the consumer's environment) and the flattened recipe file text (golden output, string quoting), the recipe file read back by `attach_recipes` through a fake locator (every setting and tricky string round-trips, every locator status and its exit class, schema and natpy-version rules, a cycle across distributions, errors at the file's own line and column with a note at the reference, relative paths after expansion, the own-extras warning once the target is known), the `venv` key's expansion, and the exported compile settings (`export-ccflags`, `export-defines`, `export-include-dirs`, `strict-exports`: scopes, merging, no interpolation), the version from git (`version-source = "git"`, `--lib-version git` through a fake hook, `--require-tag`) |
+| `natpy_project_run_test` | project mode with the test program as its own child natpy: how an invocation selects a project, the children's environment (`cmd.exe` and `vcvarsall.bat` included, through stand-ins), the check of the installed libraries and recipes, failing children and unwritable places, wheel groups, `--list-variants`, the umbrella, `--emit-vcxproj`, git versions and `--list-docs` |
+| `natpy_driver_bundles_test` | a bundle's manifest, flavors and link compatibility, loading and merging bundles, deploying their run-time files |
+| `natpy_driver_layout_test` | where natpy finds its runtime, stdlib and caches in an install prefix, a macOS app, a virtual environment and a build tree, for every platform |
+| `natpy_driver_requests_test` | module discovery, the refusals of a command line and of the entry function, the settings a build shares, `--host-flags`, and the Visual Studio configuration of a build |
+| `natpy_driver_toolchain_test` | how each platform's toolchain, archiver, linker and compile-cache wrapper are found and what their command lines are, for every host platform |
 | `natpy_lock_check_test` | `natpy --check-lock` ([wheel-distribution.md §7](wheel-distribution.md#7-consumer-setup-with-uv)): `check_lock` over `uv.lock` texts — the `natpy-compiler`, `natpy-stdlib` and `natpy-stdlib-*` entries against the compiler (1.10 equals 1.10.0), every resolution fork, the development-compiler fallback to the locked `natpy-compiler`, an umbrella's payloads, TOML errors and the shapes it ignores |
 | `natpy_incremental_test` | `src/driver/incremental.cpp`: the build state's round trip (translation units, outputs, modules, written files) and when it is discarded, the depfile and MSVC `/sourceDependencies` parsers, and the content keys incremental builds decide by (`test_incremental_e2e.py` covers whole builds) |
 | `natpy_compile_cache_test` | `src/driver/compile_cache.cpp` ([pipeline.md §7b](pipeline.md#7b-the-compile-cache---compile-cache)): the portable form of paths (the output directory, the runtime and each library bundle named, a bundle's version dropped) and their way back in another build, and the store's variants, objects and atomic writes |
@@ -765,7 +773,7 @@ wiring):
 | `natpy_cpp_text_test` | `src/codegen/cpp_text.cpp`: blanking comments and literals in rendered C++, and which lambdas of a value rendered where no block scope encloses it (a default argument) lose their capture-default: the outermost ones, not those nested in another lambda's body |
 | `natpy_conversion_verify_test` | `src/analysis/conversion_verify.cpp`: which conversion chains reach their slot and which are reported ([conversion-ir.md §4](conversion-ir.md)) |
 | `natpy_ownership_verify_test` | `src/analysis/operand_use.cpp` and `ownership_verify.cpp`: what an expression does with its operands, and which moves, borrows and uses are reported as contradictory ([ownership-ir.md](ownership-ir.md)) |
-| `natpy_terminal_test` | `src/cli/terminal.cpp` and the styled diagnostic rendering (`src/diagnostics/render.cpp`): when `--color` styles output, the plain and styled text, and a `-v` log line's icon |
+| `natpy_terminal_test` | `src/cli/terminal.cpp` and the diagnostic renderers (`src/diagnostics/render.cpp`: human, JSON, MSBuild): when `--color` styles output, the plain and styled text, and a `-v` log line's icon |
 | `natpy_runtime_process_test_gc` / `_no_gc` | `natpy_rt/process.h` ([shared-libraries.md §3](shared-libraries.md)): `natpy_rt_intern` makes once per 64-bit key, `natpy_process_static` is one object per tag and is reached through the registry by the tag's `natpy_registry_key()`, the import lock is recursive and excludes other threads, and only the last of several `natpy_rt_process_shutdown`s runs the `atexit` callbacks, while the first `argv` given stays `sys.argv`. Every runtime test executable links `tests/unit/rt_state_tu.cpp`, the state's owner where no `builtins` is linked |
 | `natpy_type_info_test_gc` / `_no_gc` | NTI (`natpy_rt/type_info.h`, [runtime-type-info.md](../01-type-system/runtime-type-info.md)): primary-chain and secondary-table lookups return the subobject C++'s own `static_cast` gives, through diamonds, stateless mixins, colliding secondary slots, a stateless type over a primary base, a primary chain deeper than the inline display, variance views (which answer only for their target) and run-time targets; eight threads binding one type at once all see it bound; the type-argument ids (`Ref`, `NullableRef`/`optional`, tuples, scalars) are distinct |
 | `natpy_bundle_search_test` | bundle directory names, scanning, flavor choice, stdlib precedence, dependency order and cycles; and the header-only `src/driver/native_build.h` (compile flags per source language, export-flag expansion, a bundle's share of the link line, the compile settings bundles export — ordering, de-duplication, overrides, the undefined-variable error, the absolute-path scanner — library link inputs) `src/driver/file_groups.h` (the files each group selects, and what a selected file is compiled with), and `src/driver/pch_freshness.h` (the precompiled header's content fingerprint: it changes with the content of any runtime or SGCL header the prelude includes, never with timestamps) |
@@ -886,47 +894,150 @@ It is no part of the battery: its numbers depend on the machine. A change to
 code generation or to the runtime is measured with it before and after, on both
 backends (`--no-gc`), and a program slower than CPython is a finding.
 
-## 11. Coverage of natpy's own sources
+## 11. Coverage
 
-`tests/coverage/baseline.txt` holds, for each file of `src/` (without `cpython_glue/`), how many lines no test
-executes and how many conditions no test sees both true and false. A condition is a leaf of a boolean expression:
-`a && b` has two. CI's macOS job measures both over its one run of `scons test` and fails when a file has more of
-either than its baseline.
+What the tests leave untested is measured, limited per file by a committed baseline, and summed up in one figure, the
+badge of the README. Four components count:
 
-```bash
-scons coverage mode=testing coverage=1            # run the whole battery and compare with the baseline
-scons coverage_baseline mode=testing coverage=1   # run the whole battery and write the baseline
-python3 tools/coverage_gate.py self-test
-```
+| Component | Files | Exercised by |
+|---|---|---|
+| `compiler` | `src/` without `frontend/cpython_glue/` | the whole battery, the stdlib builds and the C++ unit tests |
+| `runtime` | `runtime/include/natpy_rt/` | the fixtures' programs and the runtime's C++ tests, on both backends |
+| `stdlib` | `runtime/python/natpy_stdlib/**/*.py` | the fixtures' programs, on both backends |
+| `sgcl` | the headers of `third_party/sgcl` | SGCL's own tests, in its own repository |
+
+### 11.1 What is counted
+
+An **item** is a line that has code, or a condition: a leaf of a boolean expression (`a && b` has two).
+
+- A line is covered once any test on any platform executes it.
+- A condition is covered once it was seen true and seen false, whichever tests and platforms saw each side.
+- An item is in the total as soon as one platform of CI compiles it. The platforms are macOS arm64, Windows x64
+  (LLVM-mingw) and Linux x64, so `#ifdef _WIN32` code counts once, and what covers it is the Windows job. No platform
+  can reach 100 % alone; their union can.
+- Instantiations of a template, the overloads natpy expands a union into and the two memory backends are one item
+  each, covered when any of them is.
+- **What no test instantiates is uncovered, never absent.** Clang keeps no counters for a template that no program
+  instantiates, nor for an `if constexpr` arm that none selects; the gate finds their lines and conditions in the
+  source.
+
+**The figure** is `covered items / all items` over lines and conditions of the four components together: a sum of
+items, never a mean of percentages, so a file weighs what its code weighs. It is rounded down to one decimal, and
+100 % means every line and both sides of every condition. The table beside it (`tests/coverage/README.md`) gives lines and
+conditions of each component. SGCL's numbers are the ones its repository committed at the pinned submodule commit; while
+that commit has none, the table says so and the figure leaves SGCL out.
+
+### 11.2 What is left out, and shown
+
+Two things are not in the total. Both are counted next to the figure, never silently dropped.
+
+1. **Code that no platform of CI compiles**: lines under a preprocessor condition that is false on all three (MSVC and
+   clang-cl, consoles, mobile, the browser). It is found, not declared, and listed by file. C++ that CI compiles stays in
+   the total even when it serves such a target: natpy writes a command line for `cl.exe` on any machine, so a unit
+   test can check it.
+2. **Code that cannot run by design**, declared in `tests/coverage/unreachable.txt`. Only two reasons are accepted:
+   - `invariant`: it runs only if natpy or the runtime has a bug. It must end in the failure (abort, throw of an internal
+     error); code that recovers is not one, it is a path to test or to delete.
+   - `system`: it runs only if the system refuses what it never refuses in a healthy process (an allocation, a lock, a
+     thread, the clock), and nothing a test can set up makes it refuse. A missing file, a full pipe, a killed child or a
+     bad argument can be set up, so they are not reasons.
+
+An entry names one file, the reason, a sentence that argues it, and the exact source lines (at most eight). It excuses
+only the uncovered items on those lines. The gate rejects an entry whose text is no longer in the file, or whose items a
+test covers, so the list cannot outlive its cause. It excuses the missing side of a condition only if the other side was
+seen: a check that no test even reaches is untested, not unreachable. There are no ignore comments in the sources, no
+excluded files or directories, and no reason "hard to test".
+
+First ask whether the code should exist: a check that cannot fail because the line above decides it is deleted, not
+listed.
+
+### 11.3 The gate
+
+`tests/coverage/baseline.txt` holds each file's uncovered lines and conditions, over the union. A pull request that
+raises a number fails, and the gate names the new items.
 
 - **Counts, not percentages**: deleting tested code is no regression, and untested new code is one however large its
   file.
-- **A rise fails** and names the lines and conditions that are not in the baseline. Add a fixture that reaches them, or
-  commit the higher baseline, which the pull request then shows.
+- **A rise fails**: add a test that reaches the items, or commit the higher baseline, which the pull request then shows.
 - **A fall passes** and asks for a new baseline.
-- **Moved code is not new**: `tests/coverage/uncovered.txt` holds a hash of the text of each uncovered item, and an
-  item one file gained and another lost counts for neither. It also tells which items are new; the counts alone decide.
-- **After a merge conflict** in `tests/coverage/`, take either side and write the baseline again, or commit the
-  `coverage-baseline` artifact of the CI run.
+- **Moved code is not new**: an item one file gained and another lost, with the same text, counts for neither.
+- **A platform without a measurement is no regression.** `tests/coverage/uncovered.txt` holds what each platform saw of
+  every item that some platform leaves uncovered. When a job gave no measurement, the baseline is recomputed for the
+  platforms that did, and those are compared; the gate says which one is missing. This is also how one machine alone
+  checks a change.
+- **An item that depends on a race** gets a test that decides it. One that no test can decide is listed with the reason
+  `race` in `unreachable.txt`: it stays in the total as uncovered, and the gate does not judge it.
 
-`coverage=1` instruments natpy and the C++ unit tests, in a tree of its own (`builder/coverage_support.py`). Nothing
-natpy links into a program is instrumented, nor CPython's sources. The profiles come from the build of the stdlib
-bundles, the harness with its scripts, and the unit tests; `tools/coverage_gate.py` refuses a tree in which one of them
-failed.
+### 11.4 Measuring
+
+```bash
+scons coverage mode=testing coverage=1            # the whole battery here, compared with the baseline
+scons coverage_baseline mode=testing coverage=1   # the whole battery here, recorded in tests/coverage/
+python3 tools/coverage_gate.py self-test
+```
+
+One machine is one platform. `coverage_baseline` replaces what the baseline holds of it, keeps what the others last saw,
+and leaves the figure as it was, since a figure needs all of them. The exact files of a pull request are the
+`coverage-baseline` artifact of its CI run:
+
+```bash
+gh run download <run id> -n coverage-baseline -D tests/coverage
+```
+
+Take either side of a merge conflict in `tests/coverage/` and do the same. `report.txt`, beside the artifact's files and
+in the build tree's `coverage/`, lists everything uncovered; it is not committed.
+
+To raise the coverage of the stdlib or the runtime without a battery for each try, put the new cases and
+`test_registry.py` in `<dir>/cases/`, and ask what they still leave on top of a whole battery's measurement:
+
+```bash
+B=build/scons/testing-macos-desktop-clang-coverage
+scons coverage_stdlib mode=testing coverage=1
+python3 tests/harness/run_tests.py --natpy $B/bin/natpy --cxx clang++ --mode testing --tests-dir <dir> \
+    --workdir <dir>/work --no-fuzz --no-library-bundle-e2e \
+    --coverage-stdlib $B/stdlib/coverage/bundles --coverage-out <dir>/programs.json
+python3 tools/coverage_gate.py left <measurement.json> --build $B --programs <dir>/programs.json \
+    --file '*natpy_stdlib/statistics.py'
+```
+
+`coverage=1` has a tree of its own (`builder/coverage_support.py`), for `toolchain=clang` and `mingw`, `mode=testing`:
+
+- **natpy** and its unit tests are instrumented. Nothing natpy links into a program is, nor CPython's sources. A digest
+  ties each run's profile to the natpy it ran, and a failed run is refused.
+- **An instrumented stdlib** is built next to the ordinary ones, in `stdlib/coverage/`, from which nothing is packaged.
+  Its bundle exports the compiler flags, so each fixture of the static battery that links it, on both backends, is an
+  instrumented program. The end-to-end scripts and the shared-library runs use the ordinary stdlib, and what only they
+  run of the runtime counts as uncovered. The harness turns each program's profiles into counts when its runs end.
+- **The runtime's C++ tests** are instrumented too.
+
+`tools/coverage_measure.py` turns the counts into `coverage/measurement.json`, what this platform saw of each item.
+Clang places its counters in the C++ natpy emitted and ignores `#line`; `tools/coverage_source.py` applies the
+directives, so an item of the stdlib is a line of a `.py`, or of the C++ inside its `__emit_cpp__`. What natpy adds of
+its own (the loop over an iterator, the sorting of a caught exception) is no item. The same file finds the code that
+Clang has no counters for. Where Clang did measure a line, its word is the one that counts, with one known error: it
+reports the `else` arm of an `if constexpr` as executed although another arm was chosen. A `consteval` function never
+runs in a program and is no item.
 
 What would make two runs differ is kept out:
 
 - the fuzzer runs but is not measured: its seed is the time, and a fixed seed would still give other mutants whenever a
   fixture is added;
 - the harness starts without the build states and the compile cache of earlier runs, which skip work of natpy;
-- a condition that only two builds racing on the compile cache would reach has a test of its own
-  (`check_compile_cache` in `test_incremental_e2e.py`); give the next one that comes and goes the same;
+- a path that is taken only when two threads or builds meet has a test that makes them meet (`check_compile_cache` in
+  `test_incremental_e2e.py`, `stdlib_cov_condition_blocked.py`); give the next one that comes and goes the same;
 - the counters are atomic, because the count of one side of a condition is a difference of two counters.
 
-A baseline belongs to one platform, which it names: the sources have code for each, and the scripts skip what a
-machine lacks. macOS arm64 is measured because its job is required to merge and a developer's Mac can write the
-baseline. There, code under another platform's `#if` is not measured at all, and a condition on the target that only a
-Windows or console build makes true counts as uncovered.
+### 11.5 In CI, and in SGCL
+
+Each `Test` job runs its one battery with `coverage=1` and uploads its measurement; the `Coverage` job joins them and
+judges. The macOS job, which is required to merge, also compares its own platform with the baseline restricted to it. It
+can fail where the union does not, when only another platform covers new code: the union's `coverage-baseline` artifact,
+committed, says so to the next run. The gate needs no secret, no service and no write access: the badge is an SVG that the tool writes with the baseline,
+and the gate rejects one that does not show the baseline's figure.
+
+SGCL's repository has the same gate over its own tests: its `tests/coverage/coverage.toml` describes the project, and
+its CI runs this `tools/coverage_gate.py` from a pinned commit of NatPy, so there is one copy of the tool. After moving
+the submodule, write the baseline again: the figure includes the numbers of the pinned commit.
 
 ## Open design questions
 

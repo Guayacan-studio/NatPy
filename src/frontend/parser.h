@@ -10,7 +10,6 @@
 
 #include "../diagnostics/diagnostic.h"
 #include "ast.h"
-#include "parser_subprocess.h"
 
 namespace natpy::frontend {
 
@@ -30,28 +29,16 @@ enum class AstBridge { Native, Python };
 //   - Stage::Parse   -- the source failed to parse (either bridge reported a
 //                        SyntaxError); the diagnostic's message/span come from
 //                        that report.
-//   - Stage::Internal -- the parser backend could not run or produced output
-//                        that isn't the JSON shape this module expects
-//                        (AstBuildError from ast.h). Both indicate a bug in
-//                        the compiler/bridge, not a problem with the user's
-//                        NatPy source.
+//   - Stage::Internal -- the source file cannot be read, or the bridge could
+//                        not run or wrote no document this module can read.
 //
-// `bridge` selects the backend (default Native). For the Python bridge,
-// `dump_ast_json_path` / `python_executable` are forwarded unchanged to
-// dump_ast_json() (parser_subprocess.h); they are ignored by the native
-// bridge. `verbose` is forwarded to both, logging the backend invocation
-// (cli.md §2 `-v/--verbose`).
-//
-// `source_path` opens/reads the actual file. `display_path`, if non-empty,
-// is stamped into every AstNode's span (and thus #line) instead -- pass a
-// path relative to the project root so output doesn't embed this checkout's
-// absolute location. Defaults to `source_path` when empty.
+// `verbose` logs the backend invocation (cli.md §2 `-v/--verbose`).
+// `dump_ast_json_path` is the script the Python bridge runs. `display_path` is
+// the file name of every span (and thus of #line), so that output need not
+// embed this checkout's absolute location.
 std::optional<AstNode> parse_module(const std::string& source_path,
-                                     std::vector<natpy::diagnostics::Diagnostic>& diagnostics,
-                                     AstBridge bridge = AstBridge::Native,
-                                     bool verbose = false,
-                                     const std::string& dump_ast_json_path = "tools/natpy_ast_dump.py",
-                                     const std::string& python_executable = kHostPython,
-                                     const std::string& display_path = "");
+                                     std::vector<natpy::diagnostics::Diagnostic>& diagnostics, AstBridge bridge,
+                                     bool verbose, const std::string& dump_ast_json_path,
+                                     const std::string& display_path);
 
 }  // namespace natpy::frontend

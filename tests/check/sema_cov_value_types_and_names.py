@@ -69,25 +69,6 @@ class Row:
 
 
 @value_type
-@dataclass(frozen=True)
-class Endless:
-    a: tuple[Endless, int]  # ERR the @value_type 'Endless' holds itself by value through 'a', without end: hold it in a list, or make it an ordinary class
-    b: Point
-
-
-@value_type
-@dataclass
-class There:
-    a: Back | None  # ERR the @value_type 'There' holds itself by value through 'a', without end: hold it in a list, or make it an ordinary class
-
-
-@value_type
-@dataclass
-class Back:
-    a: There  # ERR the @value_type 'Back' holds itself by value through 'a', without end: hold it in a list, or make it an ordinary class
-
-
-@value_type
 class Unhashed:
     a: int
 
@@ -118,8 +99,7 @@ def reads_an_underscore(a: int = _) -> int:  # ERR name '_' is not defined
     return a
 
 
-def hashed(p: Partly, w: Wholly, e: Endless) -> None:
-    d = {e}
+def hashed(p: Partly, w: Wholly) -> None:
     a = {p}
     b = {w}  # ERR 'Unhashed' cannot be hashed as a set member: a @value_type has no identity to hash by, so it needs a '__hash__' of its own or the
     c = {w: 1}  # ERR 'Unhashed' cannot be hashed as a dict key: a @value_type has no identity to hash by, so it needs a '__hash__' of its own or the

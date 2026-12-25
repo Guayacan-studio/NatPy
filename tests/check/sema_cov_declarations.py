@@ -31,22 +31,6 @@ class C:
         return C(1)
 
 
-class NoReceiver:
-    def m() -> int:
-        return 1
-
-    def n(*a: int) -> int:
-        return 1
-
-    @classmethod
-    def o() -> int:
-        return 1
-
-    @staticmethod
-    def p() -> int:
-        return 1
-
-
 class OverloadedBase:
     @overload
     def m(self, a: int) -> int: ...

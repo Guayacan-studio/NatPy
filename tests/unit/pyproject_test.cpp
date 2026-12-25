@@ -252,11 +252,12 @@ void test_discovery() {
     write_file(without, "[project]\nname = \"x\"\n\n[tool.other]\nkey = 1\n");
     write_file(broken, "[project\nname = \"x\"\n");
 
-    NATPY_CHECK(declares_tool_natpy(with.string()));
-    NATPY_CHECK(!declares_tool_natpy(without.string()));
-
     std::string error;
-    NATPY_CHECK(!declares_tool_natpy(broken.string(), &error));
+    NATPY_CHECK(declares_tool_natpy(with.string(), error));
+    NATPY_CHECK(!declares_tool_natpy(without.string(), error));
+    NATPY_CHECK_EQ(error, "");
+
+    NATPY_CHECK(!declares_tool_natpy(broken.string(), error));
     NATPY_CHECK(error.find("line 1") != std::string::npos);
 
     // Configuration diagnostics carry the config stage and their position.
@@ -4867,6 +4868,393 @@ void test_shared_linkage_keys() {
     NATPY_CHECK(describe_all(bad.diagnostics).find("'linkage' must be 'static' or 'shared'") != std::string::npos);
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// What the topic tests above leave: every key with a value of the wrong type, and the rarer spellings of each value
+// ---------------------------------------------------------------------------------------------------------------
+
+// The project must be refused, with every one of `needles` among its errors.
+void expect_refused(const char* file, int line, const fs::path& dir, const std::string& toml,
+                    std::initializer_list<const char*> needles) {
+    const Loaded loaded = load(dir, toml);
+    const std::string errors = errors_of(loaded.diagnostics);
+    if (loaded.project.has_value()) natpy::test::report_failure(file, line, "the project was accepted:\n" + toml);
+    for (const char* needle : needles) {
+        if (errors.find(needle) == std::string::npos) {
+            natpy::test::report_failure(file, line, "expected \"" + std::string(needle) + "\" among:\n" + errors);
+        }
+    }
+}
+#define EXPECT_REFUSED(dir, toml, ...) expect_refused(__FILE__, __LINE__, (dir), (toml), {__VA_ARGS__})
+
+void test_wrong_types_everywhere() {
+    const fs::path dir = new_project("wrong_types");
+    const auto lines = [](std::initializer_list<const char*> keys, const std::string& value) {
+        std::string out;
+        for (const char* key : keys) out += std::string(key) + " = " + value + "\n";
+        return out;
+    };
+    const auto expect_each = [&](const std::string& toml, std::initializer_list<const char*> keys, const std::string& what) {
+        const Loaded loaded = load(dir, toml);
+        NATPY_CHECK(!loaded.project.has_value());
+        const std::string errors = errors_of(loaded.diagnostics);
+        for (const char* key : keys) {
+            if (errors.find("'" + std::string(key) + "' " + what) == std::string::npos) {
+                NATPY_CHECK_EQ(errors, "'" + std::string(key) + "' " + what);
+            }
+        }
+    };
+    const auto tool_strings = {"emit", "main", "entry-name", "output", "target", "windows-toolchain", "linkage",
+                               "bundle-id", "cxx", "cc", "ar", "stdlib-flavor", "vcvars", "lib-name", "version-source",
+                               "out-dir", "wheel-dir", "venv", "default-variant"};
+    expect_each(kProjectTable + "[tool.natpy]\n" + lines(tool_strings, "1.5"), tool_strings, "must be a string, found a float");
+    const auto tool_lists = {"source-paths", "inputs", "libs", "include-dirs", "sources", "sanitize", "backends",
+                             "env-script", "cxxflags", "plain-dependencies"};
+    expect_each(kProjectTable + "[tool.natpy]\n" + lines(tool_lists, "2024-01-02"), tool_lists,
+                "must be an array of strings, found a date or time");
+    const auto variant_strings = {"inherits", "recipe", "ci-label", "wheel-group"};
+    expect_each(kProjectTable + "[tool.natpy.variants.v]\n" + lines(variant_strings, "07:32:00"), variant_strings,
+                "must be a string, found a date or time");
+    const auto project_strings = {"name", "version", "description", "requires-python"};
+    expect_each("[project]\n" + lines(project_strings, "1979-05-27T07:32:00Z") + "[tool.natpy]\n", project_strings,
+                "must be a string, found a date or time");
+    const auto project_lists = {"license-files", "keywords", "classifiers", "dependencies", "dynamic"};
+    expect_each("[project]\n" + lines(project_lists, "true") + "[tool.natpy]\n", project_lists,
+                "must be an array of strings, found a boolean");
+
+    // The entries of nested tables.
+    EXPECT_REFUSED(dir,
+                   "[project]\nname = \"demo\"\nlicense = { text = 1 }\nauthors = [{ name = 1, email = \"nobody\" }]\n"
+                   "urls = { Home = 1, \"\" = \"https://x.example\", Docs = \"\" }\n[tool.natpy]\n",
+                   "'text' must be a string", "'name' must be a string", "'nobody' is not a valid email address",
+                   "'Home' must be a string", "url '' needs a label", "url 'Docs' needs a label");
+    EXPECT_REFUSED(dir,
+                   kProjectTable + "[tool.natpy]\nenv = { \"\" = \"x\" }\ndocs = [{ from = 1, include = 2 }]\n"
+                                   "visual-studio = { version = true, args = 1 }\n",
+                   "'' is not a valid environment variable name", "'from' must be a string",
+                   "'include' must be an array of strings", "'version' must be a string", "'args' must be a string");
+    EXPECT_REFUSED(dir, kProjectTable + "[tool.natpy.variants.v]\nfile-groups = [{ globs = 1 }, { globs = [\"*.py\"] }]\n",
+                   "'globs' must be an array of strings", "must set at least one of 'optimize'");
+    EXPECT_REFUSED(dir, kProjectTable + "[tool.natpy]\nvisual-studio = { version = \"2019\" }\n",
+                   "'visual-studio.version' must be 2022, 2026 or \"auto\", found '2019'");
+    for (const char* version : {"\"auto\"", "\"2022\"", "2022", "2026"}) {
+        const ProjectFile project = load_clean(dir, kProjectTable + "[tool.natpy]\nvisual-studio = { version = " + version + " }\n");
+        NATPY_CHECK_EQ(project.base.vs_version.value.value_or(""), replace_all(version, "\"", ""));
+    }
+
+    // Names: a label takes no character above 'z', a variant's name may hold '_' and is never empty.
+    EXPECT_REFUSED(dir, kProjectTable + "[tool.natpy]\ntarget = \"a{\"\n[tool.natpy.variants.\"\"]\n",
+                   "'target' must be \"host\" or a label", "variant name '' must consist of");
+    EXPECT_REFUSED(dir, kProjectTable + "[tool.natpy]\ntarget = \"\"\n[tool.natpy.variants.a_b]\nrecipe = \"provider-lib:\"\n"
+                                   "[tool.natpy.variants.c]\nrecipe = \"provider-lib[x]:\"\n",
+                   "'target' must be \"host\" or a label", "the recipe name after ':' is empty",
+                   "extras do not select recipes; write '<distribution>:<recipe>'");
+    // A group whose only setting is `override-flags` is complete; [dependency-groups] is uv's, whatever it holds.
+    load_clean(dir, "dependency-groups = 3\n" + kProjectTable +
+                        "[tool.natpy.variants.v]\nfile-groups = [{ globs = [\"*.py\"], override-flags = [\"-O1\"] }]\n");
+}
+
+void test_project_metadata_forms() {
+    const fs::path dir = new_project("metadata_forms");
+    for (const char* name : {"notes.txt", "notes.markdown", "LICENSE"}) write_file(dir / name, "text\n");
+    const auto with = [](const std::string& lines) { return "[project]\nname = \"demo\"\n" + lines + "\n[tool.natpy]\n"; };
+
+    for (const char* license : {"GPL-2.0+", "DocumentRef-a:LicenseRef-b", "(MIT)", "MIT WITH Some-exception"}) {
+        NATPY_CHECK_EQ(load_clean(dir, with("license = \"" + std::string(license) + "\"")).project.license_expression, license);
+    }
+    for (const char* license : {"(MIT", "(MIT}", "AND", "OR MIT", "WITH", "MIT WITH"}) {
+        EXPECT_REFUSED(dir, with("license = \"" + std::string(license) + "\""), "must be an SPDX license expression");
+    }
+    for (const char* range : {"\\t>=3.12 ,\\t<4\\t", "==3.*", "~=3.1_2", "!=1!3.0+a-b "}) load_clean(dir, with("requires-python = \"" + std::string(range) + "\""));
+    for (const char* range : {">=", ">=3,", ">=3/4"}) {
+        EXPECT_REFUSED(dir, with("requires-python = \"" + std::string(range) + "\""), "is not a version specifier");
+    }
+    EXPECT_REFUSED(dir, with("description = \"a\\rb\""), "'description' must be a single line");
+
+    NATPY_CHECK_EQ(load_clean(dir, with("readme = \"notes.txt\"")).project.readme_content_type, "text/plain");
+    load_clean(dir, with("readme = { file = \"LICENSE\", content-type = \" \\ttext/plain\\t ; charset=UTF-8\" }"));
+    EXPECT_REFUSED(dir, with("readme = { file = \"LICENSE\", content-type = \" ;x\" }"), "the readme content type must be");
+    NATPY_CHECK_EQ(load_clean(dir, with("readme = \"notes.markdown\"")).project.readme_content_type, "text/markdown");
+    const std::string outside = (g_root / "outside.md").generic_string();
+    for (const std::string& readme : {std::string(), outside}) {
+        EXPECT_REFUSED(dir, with("readme = \"" + readme + "\""), "must be a file inside the project directory");
+    }
+    NATPY_CHECK_EQ(join(load_clean(dir, with("license-files = [\"LICENSE\", \"LIC*\"]")).project.license_files), "LICENSE");
+    EXPECT_REFUSED(dir, with("license-files = [\"\", \"" + outside + "\"]"), "entry '' must be relative to",
+                   "outside.md' must be relative to");
+}
+
+void test_recipe_declarations() {
+    const fs::path dir = new_project("recipe_declarations");
+    EXPECT_REFUSED(dir, kProjectTable + "[tool.natpy.recipes.r]\nassets = [\"a\"]\nlto-cache = 3\ninherits = 4\n",
+                   "'assets' is not a recipe key", "'lto-cache' must be a path or false", "'inherits' must be a string");
+    EXPECT_REFUSED(dir, kProjectTable + "[tool.natpy.variants.v]\nrecipe = \"none\"\n",
+                   "names unknown recipe 'none' (the project defines no recipes)");
+    // A cycle is reported once, also when the checks that follow walk the same chains.
+    EXPECT_REFUSED(dir,
+                   "[project]\nname = \"demo\"\nversion = \"1.0+local\"\n[tool.natpy.variants.v]\ninherits = \"w\"\nrecipe = \"r\"\n"
+                   "[tool.natpy.variants.w]\ninherits = \"v\"\n[tool.natpy.recipes.r]\ninherits = \"r\"\n",
+                   "variants inherit each other in a cycle: v -> w -> v", "recipe 'r' inherits itself");
+    // One mistake in a helper that two published recipes share is one error.
+    const Loaded shared = load(dir, kProjectTable +
+                                        "[tool.natpy]\nemit = \"library\"\ntarget = \"t\"\n"
+                                        "[tool.natpy.recipes.base]\npublish = false\ninclude-dirs = [\"inc\"]\n"
+                                        "[tool.natpy.recipes.a]\npublish = true\ninherits = \"base\"\n"
+                                        "[tool.natpy.recipes.b]\ninherits = \"base\"\n");
+    NATPY_CHECK_EQ(shared.diagnostics.size(), std::size_t{1});
+    EXPECT_ERROR(shared.diagnostics, "the 'include-dirs' entry 'inc' must start with '${'");
+    // A define a published recipe overrides stands once, and one it removes stays removed for the external parent.
+    const ProjectFile project = load_clean(
+        dir, "[project]\nname = \"demo\"\nversion = \"1.0\"\ndependencies = [\"provider-lib\"]\n[tool.natpy]\nemit = \"library\"\n"
+             "target = \"t\"\n[tool.natpy.recipes.base]\npublish = false\ninherits = \"provider-lib:desktop\"\n"
+             "defines = { A = 1, B = 1 }\n[tool.natpy.recipes.r]\ninherits = \"base\"\ndefines = { A = false, C = 2, D = true }\n"
+             "section-gc = true\nenv = { A-1 = \"x\", \"A{B\" = \"y\", \"A:B\" = \"z\" }\n");
+    const std::vector<PublishedRecipe> published = published_recipes(project);
+    NATPY_REQUIRE(published.size() == 1);
+    NATPY_CHECK_EQ(published[0].inherits, "provider-lib:desktop");
+    const std::string text = render_recipe_file({"demo", "1.0", "1.12.0"}, published);
+    NATPY_CHECK(text.find("[recipes.r.defines]\nA = false\nB = \"1\"\nC = \"2\"\nD = true\n") != std::string::npos);
+    NATPY_CHECK(text.find("A-1 = \"x\"\n\"A{B\" = \"y\"\n\"A:B\" = \"z\"\n") != std::string::npos);
+    NATPY_CHECK(text.find("section-gc = true\n") != std::string::npos);
+    // The recipes of the base recipe (no variant): none.
+    NATPY_CHECK(variant_recipes(project, "").empty());
+}
+
+void test_asset_rules() {
+    const fs::path dir = new_project("asset_rules");
+    for (const char* file : {"docs/a.md", "docs/deep/er/b.md", "docs/c\tz.md", "gen/x.bin"}) {
+#if defined(_WIN32)
+        if (std::string_view(file).find('\t') != std::string_view::npos) continue;
+#endif
+        write_file(dir / file, "x\n");
+    }
+    const std::string head = kProjectTable + "[tool.natpy]\nemit = \"library\"\ntarget = \"t\"\n";
+    const auto files = [&](const std::string& docs) { return dests(load_clean(dir, head + "docs = " + docs + "\n").files.docs); };
+    NATPY_CHECK_EQ(files("[\"./docs/a.md\"]"), "a.md");
+    NATPY_CHECK_EQ(files("[{ from = \"\", to = \"\", include = [\"docs/**/*.md\"], exclude = [\"docs/deep/*/z.md\", \"docs/c*\"] }]"),
+                   "docs/a.md|docs/deep/er/b.md");
+    EXPECT_REFUSED(dir, head + "docs = [\"./\"]\n", "pattern './' names no file");
+#if !defined(_WIN32)
+    EXPECT_REFUSED(dir, head + "docs = [\"docs/c*.md\"]\n", "cannot be stored in a wheel: it contains a control character");
+#endif
+    // The build tree may lie elsewhere, named by an absolute path.
+    EXPECT_REFUSED(dir, head + "out-dir = \"" + (dir / "gen").generic_string() + "\"\nassets = [\"gen/*.bin\"]\n",
+                   "which is build output");
+
+    // What ships nowhere is ignored with a warning: `docs`/`assets` of a program, of the project and of a variant.
+    const std::string program = kProjectTable + "[tool.natpy]\nmain = \"app.main\"\ntarget = \"t\"\n";
+    EXPECT_WARNING_AT(load(dir, program + "assets = [\"docs/a.md\"]\n").diagnostics, 0, 0, "they are ignored");
+    for (const char* key : {"docs", "assets"}) {
+        EXPECT_WARNING_AT(load(dir, program + "[tool.natpy.variants.v]\n" + key + " = [\"docs/a.md\"]\n").diagnostics, 0, 0,
+                          "variant 'v' builds no library");
+    }
+    // An inherited list is not the variant's own to warn about, and an unpublished variant of a wheel group has a
+    // payload wheel of its own.
+    NATPY_CHECK_EQ(warnings_of(load(dir, head + "[tool.natpy.variants.lib]\ndocs = [\"docs/a.md\"]\n[tool.natpy.variants.app]\n"
+                                               "inherits = \"lib\"\nemit = \"binary\"\nmain = \"app.main\"\n")
+                                   .diagnostics),
+                   "");
+    const ProjectFile grouped = load_clean(dir, head + "[tool.natpy.variants.v]\nwheel-group = \"g\"\npublish = false\n"
+                                                       "docs = [\"docs/a.md\"]\n");
+    NATPY_CHECK_EQ(dests(grouped.variants.front().files.docs), "a.md");
+}
+
+void test_resolution_corners() {
+    const fs::path dir = new_project("corners");
+    const ResolveOptions listing{false, "", {}, ""};
+    const std::string head = kProjectTable + "[tool.natpy]\ntarget = \"t\"\n";
+
+    // A listing leaves what holds a variable as written and makes every other path absolute.
+    ProjectFile project = load_clean(dir, head + "main = \"${NATPY_TEST_MAIN}\"\nemit = \"binary\"\nvenv = \"env\"\n"
+                                                 "cxx = \"${NATPY_TEST_IN}/c++\"\ncc = \"tools/cc\"\ninputs = [\"ui\", \"..\", \"${NATPY_TEST_IN}/x\"]\nlibs = [\"/\"]\n");
+    const ResolvedVariant listed = resolve_ok(project, "", {}, listing);
+    NATPY_CHECK_EQ(join(listed.child.inputs), "ui|" + norm(dir.parent_path()) + "|${NATPY_TEST_IN}/x");
+    NATPY_CHECK_EQ(listed.venv, norm(dir / "env"));
+    NATPY_CHECK_EQ(listed.child.cxx, "${NATPY_TEST_IN}/c++");
+    NATPY_CHECK_EQ(listed.child.cc, norm(dir / "tools" / "cc"));
+    NATPY_CHECK_EQ(join(listed.child.lib_paths), norm(dir.root_path()));
+
+    // Every switch in both positions, and a bundle identifier.
+    project = load_clean(dir, head + "main = \"m\"\nembed-source = false\nno-stdlib = true\nnative-numbers = true\n"
+                                     "noexcept-inference = false\nforward-decl-imports = false\nrtti = true\n"
+                                     "line-directives = true\npch = true\ndeploy = true\nsection-gc = true\n"
+                                     "bundle-id = \"org.example.lib\"\n");
+    const cli::ParsedArgs child = resolve_ok(project, "").child;
+    EXPECT_ROUND_TRIP(child);
+    NATPY_CHECK(child.native_numbers && !child.noexcept_inference && !child.forward_decl_imports && child.rtti && child.no_stdlib);
+    NATPY_CHECK_EQ(child.lib_bundle_id, "org.example.lib");
+    for (const char* name : {"embed_source", "no_line_directives", "no_pch", "no_deploy", "no_section_gc"}) NATPY_CHECK(!given(child, name));
+    project = load_clean(dir, head + "main = \"m\"\nbundle-id = \"not an id\"\n");
+    EXPECT_ERROR(resolve(project, "").diagnostics, "'bundle-id' must be a bundle identifier");
+
+    // -c of a program needs no entry module; --entry-name of a shared library needs a --main.
+    cli::ParsedArgs args;
+    args.emit = "cpp";
+    args.compile_only = true;
+    give(args, {"emit", "compile_only"});
+    NATPY_CHECK_EQ(resolve_ok(load_clean(dir, head + "emit = \"binary\"\n"), "", args).child.emit, "cpp");
+    NATPY_CHECK_EQ(resolve_ok(load_clean(dir, "[project]\nname = \"demo\"\ndynamic = [\"version\"]\n[tool.natpy]\ntarget = \"t\"\n"),
+                              "", args)
+                       .version,
+                   "");
+    project = load_clean(dir, head + "emit = \"shared\"\n");
+    args = {};
+    args.entry_name = "start";
+    give(args, {"entry_name"});
+    const Resolved ignored = resolve(project, "", args);
+    EXPECT_WARNING_AT(ignored.diagnostics, 0, 0, "--entry-name is ignored by the project");
+    NATPY_CHECK_EQ(warnings_of(resolve(project, "", args, listing).diagnostics), "");
+    args.main_module = "app";
+    give(args, {"main_module", "check"});   // a switch that was named but is off changes nothing
+    NATPY_CHECK_EQ(resolve_ok(project, "", args).child.entry_name, "start");
+    args = {};
+    give(args, {"check"});
+    NATPY_CHECK_EQ(resolve_ok(load_clean(dir, head), "", args).version, "1.0");
+
+    // A shared library is named the way its target and toolchain name one.
+    const auto shared_name = [&](const char* target, const char* toolchain) {
+        cli::ParsedArgs cli;
+        cli.target = target;
+        cli.windows_toolchain = toolchain;
+        give(cli, {"target", "windows_toolchain"});
+        return fs::path(resolve_ok(project, "", cli).output).filename().string();
+    };
+    NATPY_CHECK_EQ(shared_name("x86_64-pc-windows-msvc", "msvc"), "demo.dll");
+    NATPY_CHECK_EQ(shared_name("x86_64-pc-windows-msvc", "clang-cl"), "demo.dll");
+    NATPY_CHECK_EQ(shared_name("x86_64-w64-windows-gnu", "mingw"), "libdemo.dll");
+    NATPY_CHECK_EQ(shared_name("arm64-apple-macosx", "msvc"), "libdemo.dylib");
+
+    // An environment inside the inputs is reported once, however many ways name it.
+    fs::create_directories(dir / ".venv");
+    project = load_clean(dir, head + "main = \"m\"\ninputs = [\".\"]\nvenv = \".venv\"\n");
+    NATPY_CHECK_EQ(resolve(project, "").diagnostics.size(), std::size_t{1});
+    fs::remove_all(dir / ".venv");
+
+    // Payload wheels of two targets that meet in one name, and a base recipe published without any variant.
+    const auto all = [&](const std::string& toml) {
+        diag::DiagnosticSink sink;
+        const auto variants = resolve_all_variants(load_clean(dir, toml), {}, listing, sink);
+        return std::make_pair(variants.has_value(), errors_of(sink));
+    };
+    NATPY_CHECK(all(head).first);
+    const auto clash = all(kProjectTable + "[tool.natpy.variants.a]\ntarget = \"x\"\nwheel-group = \"y-z\"\n"
+                                           "[tool.natpy.variants.b]\ntarget = \"x-y\"\nwheel-group = \"z\"\n");
+    NATPY_CHECK(!clash.first);
+    NATPY_CHECK(clash.second.find("variants 'a' and 'b' would both be packed as 'demo-x-y-z'") != std::string::npos);
+    load_clean(dir, "[project]\nname = \"demo\"\nversion = \"1.0\"\n[tool.natpy]\nversion-source = \"project\"\n");
+}
+
+void test_recipe_file_damage() {
+    const fs::path dir = new_project("recipe_damage");
+    const fs::path env_root = g_root / "recipe_damage_env";
+    const std::string header = "[natpy-recipes]\nschema-version = 1\ndist = \"provider-lib\"\nversion = \"2.0\"\nnatpy-version = \"1.12.0\"\n";
+    const auto consumer = [](const std::string& recipe) {
+        return kConsumerHead + "[tool.natpy.variants.desk]\nrecipe = \"" + recipe + "\"\n";
+    };
+    const auto install = [](std::initializer_list<std::pair<const char*, std::string>> texts, const char* version = "2.0") {
+        std::map<std::string, Installed> installed;
+        for (const auto& [dist, text] : texts) {
+            Installed item;
+            item.text = text;
+            item.version = version;
+            installed[dist] = item;
+        }
+        return installed;
+    };
+    const auto expect = [&](const std::string& text, std::initializer_list<const char*> needles) {
+        const Attached a = attach(dir, consumer("provider-lib:desktop"), serve(env_root, install({{"provider-lib", text}})));
+        NATPY_CHECK_EQ(a.code, 1);
+        for (const char* needle : needles) NATPY_CHECK(errors_of(a.sink).find(needle) != std::string::npos);
+    };
+    expect("natpy-recipes = 1\n", {"'natpy-recipes' must be a table"});
+    expect("recipes = 1\nstray = 2\n", {"'recipes' must be a table of recipes", "unknown key 'stray' in a recipe file",
+                                        "the file has no [natpy-recipes] table"});
+    expect("[natpy-recipes]\nschema-version = \"1\"\ndist = 3\nother = 1\n",
+           {"'schema-version' must be an integer, found a string", "'dist' must be a string", "unknown key 'other'",
+            "has no 'version'"});
+    expect(header + "[recipes]\n\"bad name\" = {}\nplain = 1\n[recipes.r]\nexport-ldflags = [\"-lm\"]\npublish = true\n",
+           {"recipe name 'bad name' must consist of", "recipe 'plain' must be a table",
+            "'export-ldflags' cannot be set in a recipe file", "'publish' is only valid in a [tool.natpy.variants.<name>]"});
+    expect(header + "[recipes.r]\ncflag = [\"-g\"]\n", {"unknown key 'cflag' in recipe 'r' (did you mean 'cflags'?)"});
+
+    // A recipe file that vanished, and one from a marker that names no version.
+    const RecipeLocator vanished = [&](const std::string&) {
+        RecipeLocation location;
+        location.file = (env_root / "gone.toml").string();
+        return location;
+    };
+    NATPY_CHECK(errors_of(attach(dir, consumer("provider-lib:desktop"), vanished).sink).find("cannot read the recipe file") !=
+                std::string::npos);
+    const std::string script = header + "[recipes.desktop]\nenv-script = [\"setup.sh\", \"arg\"]\ninclude-dirs = [\"${NATPY_TEST_IN}/inc\"]\n"
+                               "target = \"t\"\n";
+    Attached a = attach(dir, consumer("provider-lib:desktop"), serve(env_root, install({{"provider-lib", script}}, "")));
+    NATPY_CHECK_EQ(describe_all(a.sink), "");
+    NATPY_REQUIRE(a.project.external_recipes.size() == 1);
+    for (const Text& text : *a.project.external_recipes[0].settings.env_script.value) NATPY_CHECK_EQ(text.pos.source, 1);
+    NATPY_CHECK_EQ(variant_recipes(a.project, "desk").size(), std::size_t{1});
+    NATPY_CHECK_EQ(join(resolve_ok(a.project, "desk", {}, ResolveOptions{false, "", {}, ""}).child.include_dirs),
+                   "${NATPY_TEST_IN}/inc");
+
+    // Names nobody publishes: one of an empty file, and a parent missing from the recipe's own file.
+    a = attach(dir, consumer("provider-lib:desktop"), serve(env_root, install({{"provider-lib", header}})));
+    NATPY_CHECK_EQ(a.code, 2);
+    NATPY_CHECK(errors_of(a.sink).find("publishes no recipe 'desktop'; available: none") != std::string::npos);
+    a = attach(dir, consumer("provider-lib:desktop"),
+               serve(env_root, install({{"provider-lib", header + "[recipes.desktop]\ninherits = \"lost\"\n"}})));
+    NATPY_CHECK_EQ(a.code, 1);
+    NATPY_CHECK(errors_of(a.sink).find("inherits 'provider-lib:lost', which 'provider-lib' does not publish") != std::string::npos);
+    // A recipe of one distribution that inherits itself through another of the same file.
+    a = attach(dir, consumer("provider-lib:desktop"),
+               serve(env_root, install({{"provider-lib", header + "[recipes.desktop]\ninherits = \"other\"\n"
+                                                                  "[recipes.other]\ninherits = \"desktop\"\n"}})));
+    NATPY_CHECK(errors_of(a.sink).find("recipes inherit each other in a cycle: provider-lib:desktop, provider-lib:other") !=
+                std::string::npos);
+    // Two distributions that build on each other's recipes without a cycle: the first is used again once it is read.
+    const std::string second = replace_all(header, "provider-lib", "second-lib");
+    a = attach(dir, consumer("provider-lib:desktop"),
+               serve(env_root, install({{"provider-lib", header + "[recipes.desktop]\ninherits = \"second-lib:mid\"\n"
+                                                                  "[recipes.root]\ntarget = \"deep\"\n"},
+                                        {"second-lib", second + "[recipes.mid]\ninherits = \"provider-lib:root\"\n"}})));
+    NATPY_CHECK_EQ(describe_all(a.sink), "");
+    NATPY_CHECK_EQ(resolve_ok(a.project, "desk", [] {
+                       cli::ParsedArgs check;
+                       check.check = true;
+                       check.main_module = "app";
+                       give(check, {"check", "main_module"});
+                       return check;
+                   }()).target,
+                   "deep");
+    // Asked for a name that only another distribution's file could suggest.
+    const std::string two = "[project]\nname = \"consumer\"\nversion = \"1.0\"\ndependencies = [\"provider-lib\", \"second-lib\"]\n"
+                            "[tool.natpy]\nmain = \"app\"\n[tool.natpy.variants.a]\nrecipe = \"provider-lib:nope\"\n"
+                            "[tool.natpy.variants.b]\nrecipe = \"second-lib:mid\"\n";
+    a = attach(dir, two, serve(env_root, install({{"provider-lib", header + "[recipes.root]\ntarget = \"t\"\n"},
+                                                  {"second-lib", second + "[recipes.mid]\ntarget = \"t\"\n"}})));
+    NATPY_CHECK(errors_of(a.sink).find("publishes no recipe 'nope'; available: root\n") != std::string::npos);
+}
+
+// Files that cannot be read and directories that are gone.
+void test_unreadable_places() {
+    std::string error;
+    NATPY_CHECK(!declares_tool_natpy((g_root / "missing.toml").string(), error));
+    NATPY_CHECK(error.find("cannot read") != std::string::npos);
+    // Nothing above the system's temporary directory is a project.
+    NATPY_CHECK_EQ(find_project_file((g_root / "nowhere" / "").string()), "");
+#if !defined(_WIN32)
+    const ProjectFile project = load_clean(new_project("gone_cwd"), kProjectTable + "[tool.natpy]\ntarget = \"t\"\n");
+    const fs::path before = fs::current_path();
+    const fs::path gone = g_root / "gone";
+    fs::create_directories(gone);
+    fs::current_path(gone);
+    fs::remove(gone);
+    cli::ParsedArgs args;
+    args.out_dir = "out";
+    give(args, {"out_dir"});
+    EXPECT_ERROR(resolve(project, "", args).diagnostics, "unexpected failure: ");
+    NATPY_CHECK_EQ(find_project_file("."), "");
+    fs::current_path(before);
+#endif
+}
+
 int main() {
     // A directory of its own per run: the mingw and MSVC test legs can run at the same time on one machine.
     g_root = fs::temp_directory_path() / ("natpy_pyproject_test_" + std::to_string(std::random_device{}()));
@@ -4922,6 +5310,13 @@ int main() {
     test_recipe_selection();
     test_venv_setting();
     test_docs_and_assets();
+    test_wrong_types_everywhere();
+    test_project_metadata_forms();
+    test_recipe_declarations();
+    test_asset_rules();
+    test_resolution_corners();
+    test_recipe_file_damage();
+    test_unreadable_places();
 
     fs::remove_all(g_root, ec);
     return natpy::test::finish("pyproject_test");

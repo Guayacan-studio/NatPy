@@ -171,16 +171,9 @@ as covariant (read-only through indexing/iteration, `tuple.md`), and
 its own, so `walk_type` special-cases it directly rather than going through
 the generic per-slot lookup.
 
-A method that declares its own bracketed type parameter of the same name
-(`def get[T](self) -> T:` inside a class that also has its own class-level
-`T`) shadows the class's `T` entirely -- inference skips that method
-altogether when computing the *class's* `T` (`interface.cpp`'s
-`method_shadows`, checked by identity against the method's own
-`ResolvedTypeParam` list, not by a name-string comparison alone that could
-conflate two same-named-but-distinct parameters), since every occurrence
-inside it refers to the method's own, distinct type parameter, never the
-class's. `_Sequence[T]`'s own `index`/`count` are the stdlib's real instance
-of this: both declare their own method-level `[U]` (`index[U](self, value: U,
+A method cannot declare a type parameter named like one of its class (`def get[T](self) -> T:` inside a class that has
+its own `T`): C++ has no such shadowing, and it is a compile error. A method's own, differently named parameter never
+contributes to the class's inference (§3.1). `_Sequence[T]`'s own `index`/`count` are the stdlib's instance: both declare their own method-level `[U]` (`index[U](self, value: U,
 ...)`, `count[U](self, value: U)`), so their `value: U` parameter never
 contributes to `_Sequence`'s own class-level `T` at all -- see §7 for why
 this is what makes `_Sequence` infer covariant.
@@ -201,11 +194,7 @@ drift out of sync on this question. It excludes:
   (generics.md §2a).
 - **A method declaring its own bracketed type parameters** -- generics.md
   §2's own table: a member function template can never reach a C++ vtable
-  slot in the first place, so it is unconditionally non-virtual regardless
-  of which name (if any) it shares with a class type parameter. This
-  generalizes the same-name-only `method_shadows` check above to *every*
-  own-type-param method, not only one that happens to reuse a class type
-  parameter's exact name.
+  slot in the first place, so it is unconditionally non-virtual.
 
 **Why this is sound: the C#-contrast argument.** A C#-style variance
 conversion is a plain reference conversion -- the object's own members still
@@ -754,7 +743,7 @@ hops unobservable from Python.
   mutable generic class infers exactly its historical (invariant) behavior.
   `_Sequence[T]` infers covariant because its own `index`/`count` take their
   search value through a method-level type parameter `U`, not the class's
-  own `T` (§3's shadowing rule) -- `T` is therefore output-only across
+  own `T` (§3.1) -- `T` is therefore output-only across
   `_Sequence`'s entire surface.
 - **The view is synthesized automatically for every eligible class** (§6),
   with no hand-written adapter and no naming convention -- `_Mapping`,
@@ -875,20 +864,6 @@ hops unobservable from Python.
 
 **Deliberately deferred, not implemented:**
 
-- **A nested-interface return shape genuinely mixing more than one
-  independently-differing slot per single override-return-widening
-  decision.** `resolve_override_covariant_returns` (§8) still stops at the
-  first differing slot it finds and requires it to be the *only* one --
-  unlike `maybe_mark_variance_conversion`'s own general
-  `plan_conversion`-based licensing (§4), which has no such restriction for
-  an ordinary expression flowing into a typed slot. A two-slot override
-  return (e.g. `Pair[Node, Node]` overriding a base's `Pair[Base, Base]`,
-  differing in both `K` and `V` at once) still needs the whole return
-  narrowed manually or falls back to the raw C++ compile error this feature
-  otherwise eliminates. This is `interface.cpp`'s own choice to keep naming
-  the exact offending type parameter in its diagnostic and to keep parity
-  with its own established single-slot capability, not a limitation of
-  `plan_conversion` itself.
 - **Use-site variance** (a call-site `Iterable[+T]`-shaped spelling, as
   opposed to this feature's whole-class declaration-site inference). Not
   part of PEP 695 and not needed by any known consumer.
@@ -922,17 +897,14 @@ error: virtual function 'items' has a different return type ('Ref<_Iterable<Ref<
 than the function it overrides (which has return type 'Ref<_Iterable<Ref<Base>>>')
 ```
 
-`interface.cpp`'s `resolve_override_covariant_returns`
-(`interface.cpp:616`) runs once per module, immediately after variance
+`interface.cpp`'s `resolve_override_covariant_returns` runs once per module, immediately after variance
 inference (§3), for exactly this shape: for every method that genuinely
 overrides a base method (same name, byte-identical parameter types once the
 base's own type parameters are substituted -- see that function's own
 comment on why parameter types can never vary across an override) with a
-*different* return type, it walks the differing type-argument slots between
-the override's return and the base's (substituted) return and re-applies
-§4's own `plan_conversion` to each: covariant recurses
-`plan_conversion(matching_arg, want_arg)`, contravariant the reverse. When
-exactly one slot differs and that recursion succeeds, the override's own
+*different* return type, it asks §4's own `plan_conversion` whether the
+override's return converts to the base's (substituted) one. When it does and
+both are instantiations of one class, the override's own
 `ResolvedFunction::return_type` is overwritten in place with the base's
 (substituted) return type -- for every purpose this compiler has for it:
 virtual signature emission (S6a), call-site typing, and the override's own
@@ -948,20 +920,9 @@ body's return-statement checking (S5). This one change is enough on its own:
   expression's real value (still `Iterable[Node]`, from `self.__items()`)
   into the matching synthesized view on the way out.
 
-When the difference is *not* variance-licensed (an invariant slot, or the
-wrong direction for a contravariant one), or when *more than one* slot
-differs, this pass reports a diagnostic naming the offending type parameter
-and its class -- the same "reject at check time with a clear diagnostic"
-policy §4.2 already applies to a single expression, now applied at the
-whole-signature granularity (`tests/errors/
-err_override_covariant_return_invariant_mismatch.py`). The "only one
-differing slot" restriction here is `interface.cpp`'s own choice (§7's
-deferred-scope note), not something `plan_conversion` itself imposes --
-`plan_conversion`'s own generic-`G` case licenses any number of differing
-slots independently; this pass simply still finds and licenses slots one at
-a time, rather than delegating the whole return-type comparison to a single
-top-level `plan_conversion` call, so it can keep naming the exact offending
-type parameter in its diagnostic.
+When it does not convert, the override is a compile error, whose message names the first type parameter that is
+invariant (`tests/errors/err_override_covariant_return_invariant_mismatch.py`) -- the same "reject at check time with a
+clear diagnostic" policy §4.2 applies to a single expression.
 
 This must run in S4 (`interface.cpp`), not S5 (`checker.cpp`, where §4's own
 expression-level licensing lives): S6a's header emission reads S4's
@@ -1332,16 +1293,6 @@ provide one.
 
 ## Open design questions
 
-- **A two-or-more-differing-slot covariant method-override return** (§7,
-  §8) -- `resolve_override_covariant_returns` still licenses only one
-  differing, variance-licensed slot per override, unlike §4's general
-  expression-level licensing (any number of slots, `plan_conversion`
-  itself). Extending the override pass to the same generality would mean
-  either delegating its whole return-type comparison to one top-level
-  `plan_conversion` call (losing the ability to name the exact offending
-  slot in a rejection diagnostic) or walking multiple slots itself the way
-  it already walks one. No known consumer needs more than one differing
-  slot in an override's own return type yet.
 - **A three-or-more-level override-parameter-widening chain's own name
   hiding** (§8a) -- a `Grandchild` further widening a parameter `Child`
   already widened hides `Child`'s own C++ declarations of that name from

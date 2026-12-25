@@ -447,7 +447,8 @@ in CSV), and ends with the line `RECORD,,` for itself.
   the Python writer of the compiler wheel formats the UTC time directly;
 - each entry's local header already carries its final CRC and sizes, so no data
   descriptors are written (some streaming extractors cannot read them);
-- the digest is computed in a separate streaming pass, and large payloads are
+- the digest is that of the bytes as they are stored, taken while they are
+  compressed, so RECORD cannot disagree with the wheel; large payloads are
   streamed, never loaded whole; a file that changes between the two passes fails
   the write;
 - ZIP64 is used only when the entries hold 2 GiB or more, or number more than

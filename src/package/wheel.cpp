@@ -3,13 +3,10 @@
 #include "wheel.h"
 
 #include <algorithm>
-#include <atomic>
-#include <chrono>
 #include <set>
 #include <system_error>
-#include <thread>
 
-#include "../driver/long_path.h"
+#include "../driver/atomic_file.h"
 #include "sha256.h"
 #include "zip_writer.h"
 
@@ -21,14 +18,6 @@ namespace {
 std::string display_path(const std::filesystem::path& path) {
     const std::u8string text = path.generic_u8string();
     return std::string(reinterpret_cast<const char*>(text.data()), text.size());
-}
-
-bool starts_with(std::string_view text, std::string_view prefix) {
-    return text.size() >= prefix.size() && text.compare(0, prefix.size(), prefix) == 0;
-}
-
-bool ends_with(std::string_view text, std::string_view suffix) {
-    return text.size() >= suffix.size() && text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
 std::string join(const std::vector<std::string>& parts, std::string_view separator) {
@@ -43,7 +32,7 @@ std::string join(const std::vector<std::string>& parts, std::string_view separat
 std::vector<std::string> split(std::string_view text, char separator) {
     std::vector<std::string> parts;
     std::size_t start = 0;
-    while (true) {
+    for (;;) {
         const std::size_t end = text.find(separator, start);
         if (end == std::string_view::npos) {
             parts.emplace_back(text.substr(start));
@@ -74,7 +63,7 @@ std::string normalize_newlines(std::string_view text) {
     for (std::size_t i = 0; i < text.size(); ++i) {
         if (text[i] == '\r') {
             out += '\n';
-            if (i + 1 < text.size() && text[i + 1] == '\n') ++i;
+            if (text.substr(i + 1).starts_with('\n')) ++i;
         } else {
             out += text[i];
         }
@@ -113,8 +102,7 @@ std::string csv_field(const std::string& text) {
 
 // `py2.py3-none-any` is a set of tags; WHEEL lists them one per line (PEP 425 compressed tag sets).
 std::vector<std::string> expand_tag(const std::string& tag) {
-    const std::vector<std::string> parts = split(tag, '-');
-    if (parts.size() != 3) return {tag};
+    const std::vector<std::string> parts = split(tag, '-');   // spec_problem checked that there are three
     std::vector<std::string> tags;
     for (const std::string& python : split(parts[0], '.')) {
         for (const std::string& abi : split(parts[1], '.')) {
@@ -129,18 +117,6 @@ std::vector<std::string> expand_tag(const std::string& tag) {
 // ---------------------------------------------------------------------------------------------------------------
 // write_wheel helpers
 // ---------------------------------------------------------------------------------------------------------------
-
-// One archive entry in its final position. The bytes come from `borrowed` (the caller's WheelFile::contents),
-// `owned` (generated text) or, when neither is set, the file at `source`.
-struct Member {
-    std::string path;
-    std::filesystem::path source;
-    const std::string* borrowed = nullptr;
-    std::optional<std::string> owned;
-    RecordEntry record;
-
-    const std::string* bytes() const { return owned.has_value() ? &*owned : borrowed; }
-};
 
 // Why the metadata cannot name a wheel, or empty when it can.
 std::string spec_problem(const WheelSpec& spec) {
@@ -160,41 +136,6 @@ std::string spec_problem(const WheelSpec& spec) {
     }
     if (spec.tag.find_first_of("/\\ \t\r\n") != std::string::npos) return "the tag '" + spec.tag + "' is malformed";
     return {};
-}
-
-// A name unique enough that two writers of the same wheel never share a partial file.
-std::string partial_suffix() {
-    static std::atomic<std::uint64_t> counter{0};
-    const auto ticks = static_cast<std::uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
-    static const char hex_digits[] = "0123456789abcdef";
-    std::uint64_t value = ticks * 0x9E3779B97F4A7C15ull + counter.fetch_add(1);
-    std::string out;
-    for (int i = 0; i < 16; ++i) {
-        out += hex_digits[value & 0xF];
-        value >>= 4;
-    }
-    return out + ".partial";
-}
-
-// Moves `from` over `to`, replacing a wheel that is already there. Not every platform's rename replaces an existing
-// file, and on Windows a virus scanner or indexer can hold a freshly written file open for a moment, so a failed
-// move is retried a few times with a growing pause.
-std::error_code replace_file(const std::filesystem::path& from, const std::filesystem::path& to) {
-    namespace fs = std::filesystem;
-    std::error_code ec;
-    for (int attempt = 0; attempt < 6; ++attempt) {
-        if (attempt > 0) std::this_thread::sleep_for(std::chrono::milliseconds(50 * attempt));
-        fs::rename(from, to, ec);
-        if (!ec) return ec;
-        std::error_code probe;
-        if (fs::exists(to, probe)) {
-            fs::remove(to, probe);
-            ec.clear();
-            fs::rename(from, to, ec);
-            if (!ec) return ec;
-        }
-    }
-    return ec;
 }
 
 }  // namespace
@@ -347,131 +288,63 @@ WheelResult write_wheel(const std::filesystem::path& out_dir, const WheelSpec& s
     const std::string dist_info_prefix = dist_info + "/";
     const std::string wheel_label = "wheel '" + filename + "'";
 
-    // ---- classify the caller's entries ---------------------------------------------------------------------
-    std::vector<Member> payload;
-    std::vector<Member> dist_info_extras;
-    std::set<std::string> seen;
-    for (const WheelFile& file : spec.files) {
-        if (const std::string problem = archive_path_problem(file.archive_path); !problem.empty()) {
-            return failed(wheel_label + ": the entry path '" + file.archive_path + "' is invalid: " + problem);
-        }
-        if (!seen.insert(file.archive_path).second) {
-            return failed(wheel_label + ": the entry '" + file.archive_path + "' appears twice");
-        }
-        if (!file.contents.has_value() && file.source.empty()) {
-            return failed(wheel_label + ": the entry '" + file.archive_path +
-                          "' has neither contents nor a source file");
-        }
-        Member member;
-        member.path = file.archive_path;
-        member.source = file.source;
-        if (file.contents.has_value()) member.borrowed = &*file.contents;
-
-        if (starts_with(file.archive_path, dist_info_prefix)) {
-            const std::string_view rest = std::string_view(file.archive_path).substr(dist_info_prefix.size());
-            if (rest == "METADATA" || rest == "WHEEL" || rest == "RECORD") {
-                return failed(wheel_label + ": '" + file.archive_path + "' is generated and must not be supplied");
-            }
-            dist_info_extras.push_back(std::move(member));
-        } else {
-            const std::string first_component = file.archive_path.substr(0, file.archive_path.find('/'));
-            if (ends_with(first_component, ".dist-info")) {
-                return failed(wheel_label + ": the entry '" + file.archive_path +
-                              "' is in a second .dist-info directory");
-            }
-            payload.push_back(std::move(member));
-        }
-    }
-    const auto by_path = [](const Member& a, const Member& b) { return a.path < b.path; };
-    std::sort(payload.begin(), payload.end(), by_path);
-    std::sort(dist_info_extras.begin(), dist_info_extras.end(), by_path);
-
-    // ---- the final order: payload, METADATA, WHEEL, the other .dist-info files, RECORD ----------------------
-    std::vector<Member> members = std::move(payload);
-    {
-        Member metadata;
-        metadata.path = dist_info_prefix + "METADATA";
-        metadata.owned = render_metadata(spec.metadata);
-        members.push_back(std::move(metadata));
-        Member wheel_file;
-        wheel_file.path = dist_info_prefix + "WHEEL";
-        wheel_file.owned = render_wheel_file(spec);
-        members.push_back(std::move(wheel_file));
-        for (Member& extra : dist_info_extras) members.push_back(std::move(extra));
-    }
-
-    // ---- digests, in their own streaming pass --------------------------------------------------------------
-    std::uint64_t total_bytes = 0;
-    std::vector<RecordEntry> record_entries;
-    record_entries.reserve(members.size());
-    for (Member& member : members) {
-        Sha256Digest digest{};
-        std::uint64_t size = 0;
-        if (const std::string* bytes = member.bytes()) {
-            digest = sha256(*bytes);
-            size = bytes->size();
-        } else {
-            std::string error;
-            const std::optional<FileDigest> file_digest = sha256_file(member.source, &error);
-            if (!file_digest.has_value()) return failed(wheel_label + ": " + error);
-            digest = file_digest->sha256;
-            size = file_digest->size;
-        }
-        member.record.path = member.path;
-        member.record.sha256_b64 = base64url_nopad(digest);
-        member.record.size = size;
-        record_entries.push_back(member.record);
-        total_bytes += size;
-    }
+    // ---- the order: the payload by path, METADATA, WHEEL, the other .dist-info files by path, RECORD ---------
+    WheelFile metadata{dist_info_prefix + "METADATA", {}, render_metadata(spec.metadata)};
+    WheelFile wheel_file{dist_info_prefix + "WHEEL", {}, render_wheel_file(spec)};
     const std::string record_path = dist_info_prefix + "RECORD";
-    const std::string record_text = render_record(record_entries, record_path);
-    total_bytes += record_text.size();
+    std::vector<const WheelFile*> payload;
+    std::vector<const WheelFile*> dist_info_files;
+    std::set<std::string> seen;
+    std::uint64_t total_bytes = 0;
+    for (const WheelFile& file : spec.files) {
+        const std::string& path = file.archive_path;
+        if (const std::string problem = archive_path_problem(path); !problem.empty()) {
+            return failed(wheel_label + ": the entry path '" + path + "' is invalid: " + problem);
+        }
+        if (!seen.insert(path).second) return failed(wheel_label + ": the entry '" + path + "' appears twice");
+        if (path == metadata.archive_path || path == wheel_file.archive_path || path == record_path) {
+            return failed(wheel_label + ": '" + path + "' is generated and must not be supplied");
+        }
+        const bool in_dist_info = path.starts_with(dist_info_prefix);
+        if (!in_dist_info && path.substr(0, path.find('/')).ends_with(".dist-info")) {
+            return failed(wheel_label + ": the entry '" + path + "' is in a second .dist-info directory");
+        }
+        (in_dist_info ? dist_info_files : payload).push_back(&file);
+        std::error_code ec;   // a source that is missing is reported when it is added
+        total_bytes += file.contents.has_value() ? file.contents->size()
+                                                 : fs::file_size(driver::extended_path(file.source), ec);
+    }
+    const auto by_path = [](const WheelFile* a, const WheelFile* b) { return a->archive_path < b->archive_path; };
+    std::sort(payload.begin(), payload.end(), by_path);
+    std::sort(dist_info_files.begin(), dist_info_files.end(), by_path);
+    std::vector<const WheelFile*> members = std::move(payload);
+    members.insert(members.end(), {&metadata, &wheel_file});
+    members.insert(members.end(), dist_info_files.begin(), dist_info_files.end());
 
-    // ---- write to a partial file, then move it into place ---------------------------------------------------
-    std::error_code ec;
-    fs::create_directories(driver::extended_path(out_dir.empty() ? fs::path(".") : out_dir), ec);
-    if (ec) return failed(wheel_label + ": cannot create '" + display_path(out_dir) + "': " + ec.message());
-
-    const fs::path final_path = out_dir / filename;
-    const fs::path partial_path = out_dir / (filename + "." + partial_suffix());
-
+    // ---- each entry is digested as it is stored, so RECORD describes exactly what the wheel holds ------------
+    ZipWriter zip;
     ZipOptions options;
     options.force_zip64 = zip64_required(total_bytes, members.size() + 1);
-    ZipWriter zip;
-    if (!zip.open(partial_path, options)) return failed(wheel_label + ": " + zip.error());
-    for (const Member& member : members) {
-        bool added = false;
-        if (const std::string* bytes = member.bytes()) {
-            added = zip.add_bytes(member.path, *bytes);
-        } else {
-            // The digest and the size in RECORD describe the file as it was hashed; a file that changed since then
-            // would make the wheel disagree with its own RECORD.
-            std::error_code size_ec;
-            const std::uintmax_t size_now = fs::file_size(driver::extended_path(member.source), size_ec);
-            if (size_ec || size_now != member.record.size) {
-                return failed(wheel_label + ": '" + display_path(member.source) +
-                              "' changed while the wheel was being written");
+    const auto fill = [&](const fs::path& temporary) {
+        std::vector<RecordEntry> records;
+        zip.open(temporary, options);
+        for (const WheelFile* member : members) {
+            EntryDigest digest;
+            if (member->contents.has_value()) {
+                zip.add_bytes(member->archive_path, *member->contents, &digest);
+            } else {
+                zip.add_file(member->archive_path, member->source, &digest);
             }
-            added = zip.add_file(member.path, member.source);
+            records.push_back({member->archive_path, base64url_nopad(digest.sha256), digest.size});
         }
-        if (!added) return failed(wheel_label + ": " + zip.error());
+        return zip.add_bytes(record_path, render_record(records, record_path)) && zip.finish();   // the first error sticks
+    };
+    const fs::path final_path = out_dir / filename;
+    if (!driver::place_atomically(final_path, fill)) {
+        return failed(wheel_label + ": " + (zip.error().empty() ? "cannot write '" + display_path(final_path) + "'" : zip.error()));
     }
-    if (!zip.add_bytes(record_path, record_text)) return failed(wheel_label + ": " + zip.error());
-    if (!zip.finish()) return failed(wheel_label + ": " + zip.error());
-
-    const fs::path real_partial = driver::extended_path(partial_path);
-    const fs::path real_final = driver::extended_path(final_path);
-    ec = replace_file(real_partial, real_final);
-    if (ec) {
-        const std::string why = ec.message();
-        std::error_code ignored;
-        fs::remove(real_partial, ignored);
-        return failed(wheel_label + ": cannot move the finished wheel to '" + display_path(final_path) + "': " + why);
-    }
-
     result.ok = true;
     result.path = final_path;
-    result.error.clear();
     return result;
 }
 

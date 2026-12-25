@@ -473,7 +473,7 @@ whole-program escape fixpoint then sets `ParamOwnership::Borrowed` on
 `ResolvedInterface` in place. A no-op under `-fno-refcount-opt`; never fails
 (any function it cannot analyze is left exactly as S5 produced it). The
 interprocedural borrowed-parameter summary is a genuine cross-module input:
-it is folded into the global configuration hash via `NATPY_REFCOUNT_OPT_VER`,
+it is
 serialized into `.ntpi` (exact-match format version, `kNtpiFormatVersion` in
 `sema/interface_io.cpp`), and folded into
 `fp_iface` — the driver recomputes `fp_iface` in import-wave order right

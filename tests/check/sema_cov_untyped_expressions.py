@@ -106,8 +106,9 @@ def lambda_for_an_int(a: int = lambda x: 1, b: int = 2, *c: int) -> int:  # ERR 
     return b
 
 
-def leaves_out_the_lambda() -> int:
-    return lambda_for_an_int(b=3)
+def leaves_out_the_lambda() -> None:
+    lambda_for_an_int(b=3)
+    a = C().m.x  # ERR 'Callable[[int], int]' object has no attribute 'x'
 
 
 def __main__() -> int:

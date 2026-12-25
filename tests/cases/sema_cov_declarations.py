@@ -77,9 +77,6 @@ def test_a_second_annotation() -> None:
 
 
 class Unusual:
-    def never() -> int:
-        return 1
-
     def b(*rest: int) -> int:
         return 2
 
