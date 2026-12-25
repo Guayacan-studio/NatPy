@@ -6693,7 +6693,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                     }
                     break;
                 case ConversionKind::Variance:
-                    text = generator_into_slot(text, *value, std::nullopt);
+                    if (value != nullptr) text = generator_into_slot(text, *value, std::nullopt);  // none for a narrowed name
                     text = wrap_variance_view(text, step);
                     break;
                 case ConversionKind::Number:
