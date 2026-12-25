@@ -102,5 +102,13 @@ def attributes_of_what_is_wrapped[**P, R](func: Callable[P, R]) -> Callable[P, R
     return wrapper
 
 
+def lambda_for_an_int(a: int = lambda x: 1, b: int = 2, *c: int) -> int:  # ERR incompatible type: a function is not assignable to 'int'
+    return b
+
+
+def leaves_out_the_lambda() -> int:
+    return lambda_for_an_int(b=3)
+
+
 def __main__() -> int:
     return 0

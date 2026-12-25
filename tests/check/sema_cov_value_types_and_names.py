@@ -76,6 +76,18 @@ class Endless:
 
 
 @value_type
+@dataclass
+class There:
+    a: Back | None  # ERR the @value_type 'There' holds itself by value through 'a', without end: hold it in a list, or make it an ordinary class
+
+
+@value_type
+@dataclass
+class Back:
+    a: There  # ERR the @value_type 'Back' holds itself by value through 'a', without end: hold it in a list, or make it an ordinary class
+
+
+@value_type
 class Unhashed:
     a: int
 

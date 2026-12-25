@@ -1,6 +1,19 @@
 from __future__ import annotations
 
+import decorators
 import lib
+import pkg
+import pkg.inner.deep
+
+
+class Square:
+    side: int
+
+    def __init__(self, side: int) -> None:
+        self.side = side
+
+    def __lt__(self, o: Square) -> bool:
+        return self.side < o.side
 
 
 def __main__() -> int:
@@ -8,5 +21,10 @@ def __main__() -> int:
     b = lib.Row
     c = lib.Pairs
     d = lib.logged
-    e = lib.__nope
+    e = decorators.logged
+    f = lib.uint8_t
+    g = pkg.inner
+    h = pkg.inner.deep
+    i = lib.__nope
+    print([lib.Square(1)] < [Square(1)])
     return 0

@@ -1,15 +1,22 @@
 from __future__ import annotations
 
-from collections.abc import Callable
-from functools import wraps
+from cython.libc.stdint import uint8_t
+from decorators import logged
 
 type Row = list[int]
 type Pairs[T] = list[tuple[T, T]]
 
 
-def logged[**P, R](func: Callable[P, R]) -> Callable[P, R]:
-    @wraps(func)
-    def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
-        return func(*args, **kwargs)
+class Square:
+    side: int
 
-    return wrapper
+    def __init__(self, side: int) -> None:
+        self.side = side
+
+    def __lt__(self, o: Square) -> bool:
+        return self.side < o.side
+
+
+@logged
+def narrow(n: uint8_t) -> int:
+    return n

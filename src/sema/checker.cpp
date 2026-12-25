@@ -8550,8 +8550,7 @@ private:
         }
         ClassLookup lookup = variance_lookup();
         const TypeParamBoundLookup bounds = variance_bound_lookup();
-        if (to_id.module.empty() && to_id.name == "Callable" && from_id.module.empty() && from_id.name == "Callable" &&
-            !to_id.args.empty() && !from_id.args.empty()) {  // a bare `Callable` names no signature
+        if (to_id.module.empty() && to_id.name == "Callable" && from_id.module.empty() && from_id.name == "Callable") {
             if (from_id.args.size() != to_id.args.size()) {
                 size_t have = from_id.args.size() - 1;
                 size_t want = to_id.args.size() - 1;
@@ -10601,7 +10600,7 @@ private:
         // `type_npy7` descriptor. The element type is the enum class itself
         // (a value type, like any other enum member expression), matching
         // emit_for's/emit_comprehension_loops's matching codegen branch.
-        if (n == "type" && iter_type->id.args.size() == 1) {
+        if (n == "type") {
             const ClassInterface* eci = find_class_interface(iter_type->id.args[0]);
             if (eci != nullptr && eci->enum_kind != EnumKind::None) {
                 ResolvedType rt;
@@ -11722,7 +11721,7 @@ private:
             }
             if (!is_store) {
                 if (std::optional<ResolvedType> tv = class_name_as_type_value(get_id(expr))) {
-                    if (tv->id.args.size() == 1 && enum_class_positions_.count(&expr) == 0) {
+                    if (enum_class_positions_.count(&expr) == 0) {
                         ResolvedType cls;
                         cls.id = tv->id.args[0];
                         reject_erased_enum_type_descriptor(cls, "a class value", expr.span());
@@ -12441,9 +12440,7 @@ private:
             }
         }
         if (module_import_names_->count(id) != 0) return true;
-        if (lookup_local(id).has_value() || own_.variables.count(id) != 0 || own_.functions.count(id) != 0) return true;
-        if (resolver_.find_own_class(id) != nullptr || own_.symbol_table.count(id) != 0) return true;
-        return type_param_info(id) != nullptr;
+        return lookup_local(id).has_value() || own_.symbol_table.count(id) != 0 || type_param_info(id) != nullptr;
     }
 
     // Returns the enum class's own TypeId if `arg_ast` is a bare `Name` referring to a real
@@ -12542,16 +12539,13 @@ private:
             return false;
         }
         if (auto sit = iface.symbol_table.find(attr);
-            sit != iface.symbol_table.end() && !sit->second.module.empty() && sit->second.module != "builtins") {
+            sit != iface.symbol_table.end() && sit->second.module != "builtins") {
             return false;
         }
         const std::string prefix = module + "." + attr;
         auto is_submodule = [&](const std::string& m) { return m == prefix || m.starts_with(prefix + "."); };
         for (const auto& [name, _] : imports_) {
             if (is_submodule(name)) return false;
-        }
-        for (const natpy::frontend::ImportDecl& imp : outline_.imports) {
-            if (is_submodule(imp.module)) return false;
         }
         diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                   "module '" + module + "' has no attribute '" + attr + "'", span);
@@ -12596,7 +12590,7 @@ private:
         const std::string attr = expr.string_field("attr").value_or("");
         if (attr.rfind("__", 0) == 0) return false;
         const ResolvedFunction* fn = referenced_function(&base);
-        if (fn == nullptr || own_.variables.count(fn->name) != 0) return false;
+        if (fn == nullptr) return false;
         diagnostics_.emplace_back(
             Severity::Error, Stage::Check,
             "'function' object has no attribute '" + attr + "'" +
@@ -12895,19 +12889,15 @@ private:
         // module's interface (`ResolvedInterface::variables`).
         if (!base_type.has_value() && base.kind() == "Name") {
             std::string base_id = base.string_field("id").value_or("");
-            if (!lookup_local(base_id).has_value()) {
-                for (const natpy::frontend::ImportDecl& imp : outline_.imports) {
-                    if (imp.kind != natpy::frontend::ImportKind::Import) continue;
-                    if (imp.module_alias.value_or(imp.module) != base_id) continue;
-                    auto imp_it = imports_.find(imp.module);
-                    if (imp_it == imports_.end()) break;
-                    auto var_it = imp_it->second.variables.find(attr);
-                    if (var_it != imp_it->second.variables.end()) return var_it->second;
-                    if (reject_missing_module_member(imp.module, imp_it->second, attr, expr.span())) {
-                        node.kind = TypedNodeKind::Other;
-                    }
-                    break;
+            for (const natpy::frontend::ImportDecl& imp : outline_.imports) {
+                if (imp.kind != natpy::frontend::ImportKind::Import) continue;
+                if (imp.module_alias.value_or(imp.module) != base_id) continue;
+                const ResolvedInterface& module = imports_.at(imp.module);
+                if (auto var_it = module.variables.find(attr); var_it != module.variables.end()) return var_it->second;
+                if (reject_missing_module_member(imp.module, module, attr, expr.span())) {
+                    node.kind = TypedNodeKind::Other;
                 }
+                break;
             }
         }
 
@@ -14868,8 +14858,8 @@ private:
     // `arg` (a `Callable` type) with a `None` result rewritten to `_NoneType` when `declared`'s result
     // is a bare type parameter -- the only place a `-> None` callable binds one.
     static TypeId with_none_result_value(const TypeId& declared, const TypeId& arg) {
-        if (!declared.module.empty() || declared.name != "Callable" || declared.args.empty()) return arg;
-        if (!arg.module.empty() || arg.name != "Callable" || arg.args.empty()) return arg;
+        if (!declared.module.empty() || declared.name != "Callable") return arg;
+        if (!arg.module.empty() || arg.name != "Callable") return arg;
         // A `T | None` result takes the None itself and binds nothing (adapt_none_callable).
         if (!declared.args.back().is_type_param || declared.args.back().nullable || !is_none_type_id(arg.args.back())) {
             return arg;
@@ -14925,7 +14915,7 @@ private:
     // the signature of the function actually passed for it.
     void collect_callable_bindings(const TypeId& declared, const ResolvedFunction& ref,
                                     std::map<std::string, TypeId>& out) {
-        if (!declared.module.empty() || declared.name != "Callable" || declared.args.empty()) return;
+        if (!declared.module.empty() || declared.name != "Callable") return;
         size_t n_params = declared.args.size() - 1;
         for (size_t i = 0; i < n_params && i < ref.params.size(); ++i) {
             collect_type_param_bindings(declared.args[i], ref.params[i].type.id, out);
@@ -15105,7 +15095,7 @@ private:
         // return slot is treated as pinned": with no explicit branch, `dci == nullptr` made
         // every slot -- including the covariant return -- collapse to Invariant).
         if (declared.module.empty() && declared.name == "Callable" && concrete.module.empty() &&
-            concrete.name == "Callable" && declared.args.size() == concrete.args.size() && !declared.args.empty()) {
+            concrete.name == "Callable" && declared.args.size() == concrete.args.size()) {
             VariancePosition param_pos = multiply_position(pos, Variance::Contravariant);
             for (size_t i = 0; i + 1 < declared.args.size(); ++i) {
                 collect_type_param_bindings_joined(declared.args[i], concrete.args[i], param_pos, out, conflicts);
@@ -15299,7 +15289,7 @@ private:
             if (bit == out.end() || bit->second.is_type_param) continue;
             // `up([])` for a `[T: Animal]`: nothing says which subclass, so the bound itself.
             if (tp.bound.has_value() && from_awaiting.count(tp.name) != 0 && is_object_id(bit->second) &&
-                !enum_bound_of(tp).has_value() && !mentions_type_param(tp.bound->id)) {
+                !enum_bound_of(tp).has_value()) {
                 const ClassInterface* bound = find_class_interface(tp.bound->id);
                 if (bound == nullptr || !bound->is_protocol) bit->second = tp.bound->id;  // a runtime exception has no interface
                 continue;

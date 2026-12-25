@@ -145,6 +145,10 @@ class Sealed[T]:
         raise Err()
 
 
+def gen(n: int) -> Iterator[int]:
+    yield n
+
+
 def fail() -> NoReturn:
     raise Err()
 
@@ -239,11 +243,17 @@ def joined_operands(
     b: int = q and f and f  # ERR value may be None: 'object | None' assigned to a non-nullable target of type 'int' (narrow it with 'is not None' first, or  # ERR incompatible type: 'tuple[int, int]' is not assignable to 'int'
     e: int = (1, 2) or ["a"] or n  # ERR incompatible type: 'str' is not assignable to 'int'  # ERR incompatible type: 'tuple[int, int]' is not assignable to 'int'
     g: int = ([[]] or (None,)) if c else 1.5  # ERR incompatible type: 'list[list]' is not assignable to 'int'
-    h: Iterable[C] = s if c else ([2.5] if d else [1])  # ERR incompatible type: 'float' is not assignable to 'C'  # ERR incompatible type: 'int' is not assignable to 'C'  # ERR cannot convert 'set[int]' to '_Iterable[C]': type parameter 'T' of '_Iterable': value type 'int' cannot be narrowed to 'C' --  # ERR incompatible type: 'float' is not assignable to 'C'  # ERR incompatible type: 'int' is not assignable to 'C'  # ERR incompatible type: 'float' is not assignable to 'C'  # ERR incompatible type: 'int' is not assignable to 'C'
+    h: Iterable[C] = s if c else ([2.5] if d else gen(1))  # ERR incompatible type: 'float' is not assignable to 'C'  # ERR cannot convert 'set[int]' to '_Iterable[C]': type parameter 'T' of '_Iterable': value type 'int' cannot be narrowed to 'C' --  # ERR incompatible type: 'float' is not assignable to 'C'  # ERR cannot convert 'Generator[int]' to '_Iterable[C]': type parameter 'T' of '_Iterable': value type 'int' cannot be narrowed to 'C'  # ERR incompatible type: 'float' is not assignable to 'C'
     i: Iterable[object] = 1 if c else (m if d else C())  # ERR incompatible type: 'int' is not assignable to '_Iterable[object]'
     j: Sequence[float] = ([] if d else (1, None)) if c else (1, None)  # ERR incompatible type: 'tuple[int | None, int | None]' is not assignable to '_Sequence[float]'
     k: int = f or (1, 2)  # ERR incompatible type: '_VarTuple[float]' is not assignable to 'int'
     o: int = f or (1, None)  # ERR incompatible type: '_VarTuple[float]' is not assignable to 'int'
+
+
+def joined_with_a_parameter[T](t: T, p: tuple[C, D], xs: list[int], c: C | None) -> None:
+    a: int = t and p and xs  # ERR incompatible type: 'T' is not assignable to 'int'
+    b: int = (missing, 1) or (missing, 2)  # ERR name 'missing' is not defined  # ERR name 'missing' is not defined  # ERR incompatible type: 'tuple' is not assignable to 'int'
+    d: int = c or generated()  # ERR incompatible type: 'C' is not assignable to 'int'
 
 
 def what_a_conditional_leaves_untyped(n: int) -> None:

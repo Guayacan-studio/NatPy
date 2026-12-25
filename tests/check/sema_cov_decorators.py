@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from functools import wraps
-from typing import Callable, ClassVar
+from typing import Callable, ClassVar, Final
 
 
 class C:
@@ -42,6 +42,8 @@ def loops[**P, R](func: Callable[P, R]) -> Callable[P, R]:
             return a + b
 
         inner(1)
+        limit: Final = 2
+        print(limit)
         print(func.__name__, func.__doc__, func.__qualname__, func.__module__)
         print(C().x)
         return func(*args, **kwargs)

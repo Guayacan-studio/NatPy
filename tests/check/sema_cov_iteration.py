@@ -106,6 +106,11 @@ def no_iterables(t: type, g: GivesList, i: OnlyItems, r: range | None, o: object
         print(d)
 
 
+def maybe_none_into_a_none(n: None, u: int | None) -> None:
+    for n in [u]:  # ERR the loop stores 'int | None' into 'n', which already holds 'None' -- use another name
+        pass
+
+
 def starred_alone(xs: list[int]) -> None:
     *a = xs  # ERR unsupported assignment target: expected a name, an attribute, a subscript or a tuple/list of targets (control-flow.md §1b)
     for *b in xs:  # ERR unsupported 'for' loop target: expected a name, an attribute, a subscript or a tuple/list of targets (control-flow.md §1b)

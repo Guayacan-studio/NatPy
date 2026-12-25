@@ -354,6 +354,11 @@ def containers_ordered[T](
     p = e < ((1, 2), 3)
 
 
+def tuples_ordered(a: tuple[tuple[int, int], int]) -> None:
+    b = a < a
+    c = [1] == list()
+
+
 def displays_of_other_shapes(
     a: list[type[C]], b: tuple[int, int, int], c: tuple[C, ...], d: unordered_set[int], e: tuple[uint8_t, uint64_t], f: list[uint64_t],
     g: tuple[uint64_t, int] | None

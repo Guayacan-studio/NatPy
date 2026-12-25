@@ -68,6 +68,8 @@ def wrong_calls_in_tests(x: C | None, z: object) -> None:
         pass
     if isinstance(z, missing[int]):
         pass
+    if isinstance(x, missing[int]):
+        pass
     if isinstance(missing, C):  # ERR name 'missing' is not defined
         pass
 

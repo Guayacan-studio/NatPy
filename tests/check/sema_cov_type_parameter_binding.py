@@ -86,6 +86,10 @@ class _Iterable[T]:
         self.v = v
 
 
+class OfOwn(_Iterable[int]):
+    pass
+
+
 class Deep1(Box[int]):
     pass
 
@@ -163,6 +167,26 @@ def quiet(a: uint8_t) -> uint8_t: ...
 
 
 def quiet(a: object) -> object:
+    raise Err()
+
+
+def takes_own(a: _Iterable[int]) -> int:
+    return a.v
+
+
+def items_through[T, U](f: Callable[[Iterable[T]], U], a: T) -> U:
+    raise Err()
+
+
+@overload
+def narrowed(a: int) -> uint8_t: ...
+
+
+@overload
+def narrowed(a: str) -> str: ...
+
+
+def narrowed(a: object) -> object:
     raise Err()
 
 
@@ -255,9 +279,12 @@ def functions_as_arguments(xs: list[int]) -> None:
     j: int = mapped(math.sqrt, [1.5])  # ERR incompatible type: 'list[float]' is not assignable to 'int'
 
 
-def containers_as_arguments(own: _Iterable[int], deep: Deep10, r: range, t: tuple[int, str]) -> None:
+def containers_as_arguments(own: _Iterable[int], sub: OfOwn, deep: Deep10, r: range, t: tuple[int, str]) -> None:
     a: str = items(own)  # ERR incompatible type: '_Iterable[int]' is not assignable to '_Iterable[T]'
     b: str = boxed(deep)  # ERR incompatible type: 'int' is not assignable to 'str'
+    i: str = items(sub)  # ERR incompatible type: 'OfOwn' is not assignable to '_Iterable[T]'
+    j: str = items_through(takes_own, 1)  # ERR cannot convert 'Callable[[_Iterable[int]], int]' to 'Callable[[_Iterable[int]], int]': parameter 1: '_Iterable[int]' has no  # ERR incompatible type: 'int' is not assignable to 'str'
+    k: str = mapped(narrowed, [1])  # ERR type parameter 'T' has conflicting inferred types 'int' and 'str'  # ERR type parameter 'T' has conflicting inferred types 'int' and 'str'  # ERR incompatible type: 'list[str]' is not assignable to 'str'
     c: str = items(r)  # ERR incompatible type: 'int' is not assignable to 'str'
     d: int = items(t)  # ERR incompatible type: 'object' is not assignable to 'int'
     e: str = items(gen(1))  # ERR incompatible type: 'int' is not assignable to 'str'
