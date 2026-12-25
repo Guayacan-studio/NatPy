@@ -334,14 +334,10 @@ void check_noexcept_definition(const std::string& module, const std::string& key
 class SourceEmitter {
 public:
     SourceEmitter(const TypedModule& typed, const ResolvedInterface& own, const ModuleOutline& outline,
-                  const std::map<std::string, ResolvedInterface>& all,
-                  bool emit_line_directives = true, std::string type_descriptor_definitions = "",
-                  bool forward_decl_imports = false)
-        : typed_(typed),
-          own_(own),
-          outline_(outline),
-          all_(all),
-          ctx_{&outline, &own, &all, {}, nullptr, nullptr, emit_line_directives},
+                  const std::map<std::string, ResolvedInterface>& all, bool emit_line_directives = true,
+                  std::string type_descriptor_definitions = "", bool forward_decl_imports = false)
+        : typed_(typed), own_(own), outline_(outline), all_(all),
+          ctx_{outline, own, all, {}, nullptr, nullptr, emit_line_directives},
           type_descriptor_definitions_(std::move(type_descriptor_definitions)),
           forward_decl_imports_(forward_decl_imports) {
         ctx_.typed = &typed;
@@ -7765,31 +7761,32 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return text;
     }
 
-    // Resolves `id` to a real free function's ResolvedFunction, either
-    // declared in this module (`own_.functions`) or reached through a
-    // cross-module import (mirrors emit_call's identical own_.functions-then-
-    // symbol_table+all_interfaces fallback for calling a free function).
-    // `call_prefix` is set to the qualified name the function must be called
-    // through (empty for same-module).
-    const ResolvedFunction* find_free_function_for_value(const std::string& id, std::string& call_prefix) {
-        auto fit = own_.functions.find(id);
-        if (fit != own_.functions.end()) {
-            call_prefix = cpp_safe_identifier(id);
-            return &fit->second;
-        }
-        auto sym_it = own_.symbol_table.find(id);
-        if (sym_it != own_.symbol_table.end() && sym_it->second.module != own_.dotted_name &&
-            ctx_.all_interfaces != nullptr) {
-            auto imp_it = ctx_.all_interfaces->find(sym_it->second.module);
-            if (imp_it != ctx_.all_interfaces->end()) {
-                auto ffit = imp_it->second.functions.find(sym_it->second.name);
-                if (ffit != imp_it->second.functions.end()) {
-                    call_prefix = module_namespace(sym_it->second.module) + "::" + cpp_safe_identifier(sym_it->second.name);
-                    return &ffit->second;
-                }
-            }
-        }
-        return nullptr;
+    // A free function as this module reaches it: `prefix` is the namespace of an imported one, "" for the module's own.
+    struct FreeFunction {
+        const ResolvedFunction* fn;
+        std::string prefix;
+        std::string name;
+        std::string qualified() const { return prefix + cpp_safe_identifier(name); }
+    };
+
+    // The free function `id` names, this module's or an imported one (`own_.symbol_table` says from where).
+    std::optional<FreeFunction> find_free_function(const std::string& id) const {
+        auto own = own_.functions.find(id);
+        if (own != own_.functions.end()) return FreeFunction{&own->second, "", id};
+        const auto symbol = own_.symbol_table.find(id);
+        if (symbol == own_.symbol_table.end()) return std::nullopt;
+        const auto module = ctx_.all_interfaces.find(symbol->second.module);
+        if (module == ctx_.all_interfaces.end()) return std::nullopt;
+        const auto found = module->second.functions.find(symbol->second.name);
+        if (found == module->second.functions.end()) return std::nullopt;
+        return FreeFunction{&found->second, module_namespace(symbol->second.module) + "::", symbol->second.name};
+    }
+    // The same for a function named as a value; `call_prefix` is what it is called by.
+    const ResolvedFunction* find_free_function_for_value(const std::string& id, std::string& call_prefix) const {
+        const std::optional<FreeFunction> found = find_free_function(id);
+        if (!found.has_value()) return nullptr;
+        call_prefix = found->qualified();
+        return found->fn;
     }
 
     // True when a bare free-function reference passed as this Callable value
@@ -10335,12 +10332,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // builtins names through its own look-up path that may not populate
         // own_.symbol_table for names that originate from the implicit
         // builtins import.
-        if (ctx_.all_interfaces != nullptr) {
-            for (const auto& [mod, iface] : *ctx_.all_interfaces) {
-                if (is_builtins_module(mod) && iface.classes.count(name) != 0) {
-                    return TypeId{mod, name, {}};
-                }
-            }
+        for (const auto& [mod, iface] : ctx_.all_interfaces) {
+            if (is_builtins_module(mod) && iface.classes.count(name) != 0) return TypeId{mod, name, {}};
         }
         return TypeId{"", "", {}};
     }
@@ -12248,37 +12241,14 @@ private:
                 if (is_kind(sub_base, "Name")) {
                     std::string fname = sub_base->string_field("id").value_or("");
                     if (node.annotations.builtin_variant.has_value()) fname = *node.annotations.builtin_variant;
-                    auto fit = own_.functions.find(fname);
-                    if (fit != own_.functions.end()) {
-                        std::vector<ResolvedParam> subst_params = substitute_params(
-                            fit->second.params, fit->second.type_params, concrete_ids, ctx_);
-                        KwBundle kw_struct_type = kwonly_call_struct_type(&fit->second, nullptr, "", nullptr, spelled(fit->second));
-                        std::string tmpl_args = render_tmpl_args(&fit->second.params, fit->second.type_params);
-                        return cpp_safe_identifier(fname) + "<" + tmpl_args + ">(" +
+                    if (const std::optional<FreeFunction> callee = find_free_function(fname)) {
+                        const ResolvedFunction& fn = *callee->fn;
+                        std::vector<ResolvedParam> subst_params =
+                            substitute_params(fn.params, fn.type_params, concrete_ids, ctx_);
+                        KwBundle kw_struct_type =
+                            kwonly_call_struct_type(&fn, nullptr, callee->prefix, nullptr, spelled(fn));
+                        return callee->qualified() + "<" + render_tmpl_args(&fn.params, fn.type_params) + ">(" +
                                render_bound_args(node, by_ast, &subst_params, kw_struct_type) + ")";
-                    }
-                    auto sym_it = own_.symbol_table.find(fname);
-                    if (sym_it != own_.symbol_table.end() && sym_it->second.module != own_.dotted_name &&
-                        ctx_.all_interfaces != nullptr) {
-                        auto imp_it = ctx_.all_interfaces->find(sym_it->second.module);
-                        if (imp_it != ctx_.all_interfaces->end()) {
-                            auto ffit = imp_it->second.functions.find(sym_it->second.name);
-                            if (ffit != imp_it->second.functions.end()) {
-                                std::vector<ResolvedParam> subst_params = substitute_params(
-                                    ffit->second.params, ffit->second.type_params, concrete_ids, ctx_);
-                                KwBundle kw_struct_type = kwonly_call_struct_type(
-                                    &ffit->second, nullptr, module_namespace(sym_it->second.module) + "::", nullptr,
-                                    spelled(ffit->second));
-                                std::string tmpl_args =
-                                    render_tmpl_args(&ffit->second.params, ffit->second.type_params);
-                                // Namespace-qualified for the same reason as the non-generic
-                                // branch above -- see its comment.
-                                return module_namespace(sym_it->second.module) + "::" +
-                                       cpp_safe_identifier(sym_it->second.name) + "<" + tmpl_args + ">(" +
-                                       render_bound_args(node, by_ast, &subst_params, kw_struct_type) +
-                                       ")";
-                            }
-                        }
                     }
                 }
             }
@@ -13452,65 +13422,19 @@ private:
             }
 
             // A local of the same name (a nested def, a Callable parameter) shadows a module or imported function.
-            const bool shadowed_by_local = is_declared(fname);
-            auto fit = shadowed_by_local ? own_.functions.end() : own_.functions.find(fname);
-            if (fit != own_.functions.end()) {
-                const ResolvedFunction* callee = bound_signature(&fit->second, node);
-                // Qualified when a member of the enclosing class hides it (`Struct.pack` calling the
-                // module's `pack`); otherwise left unqualified so a function declared later in the
-                // header still resolves inside a class template body.
-                return (own_function_call_needs_qualification(fname) ? module_namespace(own_.dotted_name) + "::"
-                                                                       : std::string()) +
-                       cpp_safe_identifier(fname) + callee->cpp_suffix + "(" +
-                       render_bound_args(node, by_ast, &callee->params, kwonly_call_struct_type(callee, nullptr)) +
+            if (const std::optional<FreeFunction> found =
+                    is_declared(fname) ? std::nullopt : find_free_function(fname)) {
+                const ResolvedFunction* callee = bound_signature(found->fn, node);
+                // An imported function is always qualified, and the module's own when a member of the enclosing class
+                // hides it (`Struct.pack` calling the module's `pack`): C++ finds the member first and the call would
+                // become `self.pack()`. An unqualified one still resolves inside a class template body when it is
+                // declared later in the header.
+                const bool hidden = found->prefix.empty() && own_function_call_needs_qualification(fname);
+                return (hidden ? module_namespace(own_.dotted_name) + "::" : std::string()) + found->qualified() +
+                       callee->cpp_suffix + "(" +
+                       render_bound_args(node, by_ast, &callee->params,
+                                         kwonly_call_struct_type(callee, nullptr, found->prefix)) +
                        ")";
-            }
-
-            // A bare call to a free function imported from another module
-            // (explicitly, or via the S2.5 implicit `from builtins import
-            // ...` synthesis) -- mirrors checker.cpp's matching
-            // `own_.symbol_table` + cross-module-interface fallback (added
-            // alongside this one): `own_.functions` only ever holds a
-            // module's *own* declarations, so a call to e.g. `sorted(...)`
-            // (declared in `builtins`) falls through to here. Without this,
-            // it fell all the way to the raw-source-order fallback below,
-            // which -- unlike `render_bound_args` -- has no BindingPlan to
-            // consult and so silently drops any keyword argument
-            // (`sorted(seq, reverse=True)` would emit bare `sorted(seq)`).
-            // `ctx_.all_interfaces` (unlike S4/S5's own_/imports_) is S6's
-            // whole-build map of every module's ResolvedInterface, keyed by
-            // dotted module name -- exactly what's needed to look the real
-            // callee params back up given only the (module, name) pair
-            // `own_.symbol_table` carries.
-            if (!shadowed_by_local) {
-                auto sym_it = own_.symbol_table.find(fname);
-                if (sym_it != own_.symbol_table.end() && sym_it->second.module != own_.dotted_name &&
-                    ctx_.all_interfaces != nullptr) {
-                    auto imp_it = ctx_.all_interfaces->find(sym_it->second.module);
-                    if (imp_it != ctx_.all_interfaces->end()) {
-                        auto ffit = imp_it->second.functions.find(sym_it->second.name);
-                        if (ffit != imp_it->second.functions.end()) {
-                            const ResolvedFunction* callee = bound_signature(&ffit->second, node);
-                            // Must be namespace-qualified, not left to the file-scope `using`
-                            // declaration that brings this name into scope -- an unqualified call
-                            // inside a method body of a class that happens to declare its own
-                            // method of the same name gets hidden by C++'s member-hides-namespace
-                            // unqualified lookup rule, silently rebinding this call to `self.<name>()`
-                            // instead of the free function (confirmed via a real crash: infinite
-                            // mutual recursion between PresentationHostNode::stop_text_input() and
-                            // PresentationHostNode::__natpy_set_focused_element() in a real game,
-                            // where sdl3_controller.stop_text_input() shares a name with a
-                            // PresentationHostNode method).
-                            return module_namespace(sym_it->second.module) + "::" +
-                                   cpp_safe_identifier(sym_it->second.name) + callee->cpp_suffix + "(" +
-                                   render_bound_args(node, by_ast, &callee->params,
-                                                      kwonly_call_struct_type(
-                                                          callee, nullptr,
-                                                          module_namespace(sym_it->second.module) + "::")) +
-                                   ")";
-                        }
-                    }
-                }
             }
 
             // A nested `def` call bound by parameter, an omitted one passing the default the `def` evaluated.

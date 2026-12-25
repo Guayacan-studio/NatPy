@@ -387,8 +387,8 @@ bool EvaluationOrder::computes_numbers(const TypedNode& call) const {
                      [](const TypedNode& c) { return is_python_float_or_int(c.type); })) {
         return false;
     }
-    auto math = ctx_.all_interfaces->find("math");
-    return math != ctx_.all_interfaces->end() && math->second.from_stdlib;
+    auto math = ctx_.all_interfaces.find("math");
+    return math != ctx_.all_interfaces.end() && math->second.from_stdlib;
 }
 
 // A method's receiver that is a new handle, called on a class of the program: C++ evaluates `recv` before the

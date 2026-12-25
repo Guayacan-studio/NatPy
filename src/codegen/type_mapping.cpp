@@ -270,9 +270,8 @@ std::string qualified_class_name(const TypeId& id, const std::string& current_mo
     if (id.module == "builtins" && id.name == "bytes") return "NatPy::builtins::bytes";
     // A builtin class (`list`, `dict`, ...) whose bare name this module rebinds with a variable or function of its
     // own (`list: int = 3`): the bare spelling would name that declaration.
-    if (id.module.empty() && ctx != nullptr && ctx->own_interface != nullptr &&
-        ctx->own_interface->classes.count(id.name) == 0 &&
-        (ctx->own_interface->variables.count(id.name) != 0 || ctx->own_interface->functions.count(id.name) != 0)) {
+    if (id.module.empty() && ctx != nullptr && ctx->own_interface.classes.count(id.name) == 0 &&
+        (ctx->own_interface.variables.count(id.name) != 0 || ctx->own_interface.functions.count(id.name) != 0)) {
         return "NatPy::builtins::" + id.name;
     }
     if (id.module.empty() || id.module == current_module) {
@@ -690,13 +689,12 @@ namespace {
 
 const natpy::sema::ClassInterface* find_class_interface_anywhere(const std::string& module, const std::string& name,
                                                                    const AnnotationContext& ctx) {
-    if (ctx.own_interface != nullptr && module == ctx.own_interface->dotted_name) {
-        auto it = ctx.own_interface->classes.find(name);
-        if (it != ctx.own_interface->classes.end()) return &it->second;
+    if (module == ctx.own_interface.dotted_name) {
+        auto it = ctx.own_interface.classes.find(name);
+        if (it != ctx.own_interface.classes.end()) return &it->second;
     }
-    if (ctx.all_interfaces == nullptr) return nullptr;
-    auto mit = ctx.all_interfaces->find(module);
-    if (mit != ctx.all_interfaces->end()) {
+    auto mit = ctx.all_interfaces.find(module);
+    if (mit != ctx.all_interfaces.end()) {
         auto cit = mit->second.classes.find(name);
         if (cit != mit->second.classes.end()) return &cit->second;
     }
@@ -705,7 +703,7 @@ const natpy::sema::ClassInterface* find_class_interface_anywhere(const std::stri
 
 // The module that declares the class named `name` here, and its name there; nullopt when this module names none.
 std::optional<natpy::sema::SymbolEntry> resolve_class_name(const std::string& name, const AnnotationContext& ctx) {
-    const ResolvedInterface& own = *ctx.own_interface;
+    const ResolvedInterface& own = ctx.own_interface;
     const auto found = own.symbol_table.find(name);
     if (found == own.symbol_table.end()) {
         if (find_class_interface_anywhere("builtins", name, ctx) == nullptr) return std::nullopt;
@@ -722,11 +720,10 @@ std::optional<natpy::sema::SymbolEntry> resolve_class_name(const std::string& na
 }  // namespace
 
 std::string qualified_generic_class_name(const std::string& name, const AnnotationContext& ctx) {
-    if (ctx.own_interface == nullptr) return name;
     const std::optional<natpy::sema::SymbolEntry> found = resolve_class_name(name, ctx);
     if (!found.has_value()) return name;
     const natpy::sema::SymbolEntry& origin = *found;
-    if (origin.module == ctx.own_interface->dotted_name) return origin.name;
+    if (origin.module == ctx.own_interface.dotted_name) return origin.name;
     if (std::optional<std::string> alias = local_import_alias(origin.module, origin.name, &ctx)) {
         return *alias;
     }
@@ -1360,8 +1357,8 @@ std::set<std::string> constexpr_eligible_final_module_vars(
 
 std::optional<std::string> render_foreign_name(const std::string& name, const std::string& module,
                                                const AnnotationContext& ctx) {
-    const auto declared = ctx.all_interfaces->find(module);
-    if (declared == ctx.all_interfaces->end()) return std::nullopt;
+    const auto declared = ctx.all_interfaces.find(module);
+    if (declared == ctx.all_interfaces.end()) return std::nullopt;
     const ResolvedInterface& iface = declared->second;
     if (auto text = iface.constexpr_final_var_text.find(name); text != iface.constexpr_final_var_text.end())
         return text->second;

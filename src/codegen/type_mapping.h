@@ -185,9 +185,9 @@ std::string cpp_param_type_by_rule(const natpy::sema::ResolvedType& type, const 
 // S5, S6 has the *entire* build's resolved interfaces available (driver.cpp
 // threads the whole map through), not just this module's own imports.
 struct AnnotationContext {
-    const natpy::frontend::ModuleOutline* outline = nullptr;
-    const natpy::sema::ResolvedInterface* own_interface = nullptr;
-    const std::map<std::string, natpy::sema::ResolvedInterface>* all_interfaces = nullptr;
+    const natpy::frontend::ModuleOutline& outline;
+    const natpy::sema::ResolvedInterface& own_interface;
+    const std::map<std::string, natpy::sema::ResolvedInterface>& all_interfaces;
     // The type parameters (generics.md §4) in scope of the body being emitted, its class's included; empty outside
     // a generic one.
     std::set<std::string> active_type_params;
