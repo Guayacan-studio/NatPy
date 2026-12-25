@@ -171,8 +171,20 @@ def lambda_default[T](a: T, b: Callable[[T], T] = lambda x: x, c: int = 1, *d: i
     return c
 
 
+def lambda_for_an_int(a: int = lambda: missing, b: int = 2, *c: int) -> int:  # ERR name 'missing' is not defined
+    return b
+
+
+depth: Final = 3
+
+
+def a_final_of_its_own() -> int:
+    depth: Final = "a"
+    return depth  # ERR incompatible type: 'str' is not assignable to 'int'
+
+
 def fills_defaults() -> int:
-    return untyped_default(b=3) + lambda_default(1, c=2)  # ERR unsupported default value expression: the default of parameter 'b' depends on a type parameter and is too complex to be filled in
+    return lambda_for_an_int(b=3) + untyped_default(b=3) + lambda_default(1, c=2)  # ERR unsupported default value expression: the default of parameter 'b' depends on a type parameter and is too complex to be filled in
 
 
 only_none: None = None

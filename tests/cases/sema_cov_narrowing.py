@@ -382,6 +382,16 @@ def left_of[T](o: object, t: type[T]) -> str:
     return "one"
 
 
+def right_of[T](o: object, t: type[T]) -> str:
+    if isinstance(o, C):
+        pass
+    elif isinstance(o, t):
+        pass
+    else:
+        return "other"
+    return "one"
+
+
 def number_or_text(o: object) -> str:
     if isinstance(o, (int, float)):
         o = 3
@@ -394,6 +404,8 @@ def test_joined_branches() -> None:
     assert left_of(D(), D) == "one"
     assert left_of(C(), D) == "one"
     assert left_of(3, D) == "other"
+    assert right_of(C(), D) == "one"
+    assert right_of(3, D) == "other"
     assert number_or_text(1) == "a"
 
 

@@ -109,6 +109,7 @@ def exception_args[E: Err](e: E, k: KeyError, own: OwnArgs) -> None:
     own.args = 4
     missing.args = 3  # ERR name 'missing' is not defined
     missing.args: int = 3  # ERR name 'missing' is not defined
+    missing.args: Final = 3  # ERR name 'missing' is not defined
 
 
 def targets_of_a_bounded_parameter[T: C](t: T) -> None:
@@ -134,7 +135,6 @@ def targets_without_type(a: list[int]) -> None:
     a[missing + missing] += 3  # ERR name 'missing' is not defined  # ERR name 'missing' is not defined
     a[0], b = missing, 1  # ERR name 'missing' is not defined
     *c, *d = 1, 2  # ERR multiple starred expressions in one unpacking target
-    *e = a
     a[0], missing.x = 1, 2  # ERR name 'missing' is not defined
     a[0], missing[0] = 1, 2  # ERR name 'missing' is not defined
 

@@ -95,7 +95,7 @@ def no_iterables(t: type, g: GivesList, i: OnlyItems, r: range | None, o: object
         pass
     for k in list:
         pass
-    *m = r
+    *m = r  # ERR unsupported assignment target: expected a name, an attribute, a subscript or a tuple/list of targets (control-flow.md §1b)
     for a in t:  # ERR 'type' object is not iterable
         pass
     for b in int:  # ERR 'type' object is not iterable
@@ -104,6 +104,16 @@ def no_iterables(t: type, g: GivesList, i: OnlyItems, r: range | None, o: object
         pass
     for d in g:  # ERR 'GivesList' object is not iterable: its '__iter__' does not return an 'Iterator[T]'
         print(d)
+
+
+def starred_alone(xs: list[int]) -> None:
+    *a = xs  # ERR unsupported assignment target: expected a name, an attribute, a subscript or a tuple/list of targets (control-flow.md §1b)
+    for *b in xs:  # ERR unsupported 'for' loop target: expected a name, an attribute, a subscript or a tuple/list of targets (control-flow.md §1b)
+        pass
+
+
+def items_without_type(xs: list[int]) -> None:
+    a = {x: missing for x in xs}  # ERR name 'missing' is not defined
 
 
 def targets_of_unknown_items() -> None:
@@ -142,6 +152,8 @@ def loops_into_narrower_slots[T](a: Iterable[C], b: T, c: C, n: None, u: T | Non
     for c in missing:  # ERR name 'missing' is not defined
         pass
     for n in [1]:  # ERR the loop stores 'int' into 'n', which already holds 'None' -- use another name
+        pass
+    for n in [u]:  # ERR the loop stores 'T | None' into 'n', which already holds 'int' -- use another name
         pass
     for u in [b]:  # ERR the loop stores 'int' into 'u', which already holds 'T | None' -- use another name
         pass

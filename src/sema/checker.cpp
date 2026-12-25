@@ -6851,6 +6851,16 @@ private:
         pop_scope();
     }
 
+    // Whether a value of type `id` has one of the value type `self` inside: itself, an element or a field of it.
+    bool holds_by_value(const TypeId& id, const TypeId& self, std::set<std::string>& seen) {
+        if (id.module == self.module && id.name == self.name) return true;
+        const auto holds = [&](const TypeId& part) { return holds_by_value(part, self, seen); };
+        if (is_fixed_tuple_id(id)) return std::any_of(id.args.begin(), id.args.end(), holds);
+        const ClassInterface* ci = find_class_interface(id);
+        return ci != nullptr && ci->is_value_type && seen.insert(canonical_type_id(id)).second &&
+               std::any_of(ci->fields.begin(), ci->fields.end(), [&](const ResolvedField& f) { return holds(f.type.id); });
+    }
+
     void walk_class(const AstNode& class_def, TypedModule& mod) {
         std::string cls_name = class_def.string_field("name").value_or("");
         const ClassInterface& ci = own_.classes.at(cls_name);
@@ -6866,7 +6876,15 @@ private:
 
         check_overloads_not_overriding(ci);
         for (const ResolvedBase& b : ci.bases) check_type_argument_bounds(b.id, class_def.span());
-        for (const ResolvedField& f : ci.fields) check_type_argument_bounds(f.type.id, f.span);
+        for (const ResolvedField& f : ci.fields) {
+            check_type_argument_bounds(f.type.id, f.span);
+            std::set<std::string> seen;
+            if (!ci.is_value_type || !holds_by_value(f.type.id, ci.id, seen)) continue;
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "the @value_type '" + cls_name + "' holds itself by value through '" + f.name +
+                                          "', without end: hold it in a list, or make it an ordinary class",
+                                      f.span);
+        }
         if (is_erased_enum_kind(ci.enum_kind)) {
             for (const AstNode& v : class_def.nodes("body")) {
                 if (v.kind() != "FunctionDef") continue;
@@ -7917,7 +7935,7 @@ private:
             stored_value_ = nullptr;
             natpy::ir::ConversionChain shared;
             if (chained) shared = value_node.annotations.conversions;
-            if (target.kind() == "Tuple" || target.kind() == "List") {
+            if (target.kind() == "Tuple" || target.kind() == "List" || target.kind() == "Starred") {
                 if (targets.size() == 1) place_unpacked_display(target, target_node, value_node);
                 bind_target(target, target_node, value_node.type, &value_node, TargetKind::Assign, false);
             } else if (target.kind() == "Name") {
@@ -8166,7 +8184,7 @@ private:
     std::optional<ResolvedType> bare_final_declared_type(const std::string& name,
                                                          const std::optional<ResolvedType>& vtype,
                                                          const SourceSpan& span) {
-        if (scopes_.size() == 1) {
+        if (function_stack_.empty()) {
             auto it = own_.variables.find(name);
             if (it != own_.variables.end()) return it->second;
         }
@@ -10646,8 +10664,8 @@ private:
     bool holds_each_slot(const ResolvedType& target, const std::vector<TypeId>& slots) {
         return std::all_of(slots.begin(), slots.end(), [&](const TypeId& id) {
             const ResolvedType slot = type_from_id(id);
-            if ((slot.nullable || slot.is_none_marker) && !target.nullable) return false;
-            return slot.is_none_marker || is_object_id(target.id) || held_unchanged(without_none(slot), without_none(target));
+            if (slot.nullable && !target.nullable) return false;
+            return is_object_id(target.id) || held_unchanged(without_none(slot), without_none(target));
         });
     }
 
@@ -10905,16 +10923,16 @@ private:
             return;
         }
         if (!item.has_value() || complete_partial_none(name, item).has_value()) return;
-        const bool none = (item->nullable || item->is_none_marker) && !held->nullable && !held->is_none_marker;
-        const bool other = held->is_none_marker ? !item->is_none_marker && item->id != none_value_type_id()
-                                                : held->is_type_param && !item->is_none_marker && item->id.name != held->id.name;
+        const bool none = item->nullable && !held->nullable && !held->is_none_marker;
+        const bool other = held->is_none_marker ? item->id != none_value_type_id()
+                                                : held->is_type_param && item->id.name != held->id.name;
         // The item is stored as it is: a value would have to be boxed into the `object`.
         const bool unboxed = is_object_id(held->id) && item->category == TypeCategory::Value;
         // So is a `list[D]`, which no view turns into the `Iterable[C]` it converts to elsewhere.
         const bool viewed = is_class_like_type(*item) && !held_unchanged(without_none(*item), without_none(*held));
         if (!none && !other && !unboxed && !viewed && !assignability_mismatch(*item, *held).has_value()) return;
         diagnostics_.emplace_back(Severity::Error, Stage::Check,
-                                  "the loop stores '" + (item->is_none_marker ? "None" : shown_type(*item)) + "' into '" + name +
+                                  "the loop stores '" + shown_type(*item) + "' into '" + name +
                                       "', which already holds '" + (held->is_none_marker ? "None" : shown_type(*held)) + "' -- use another name",
                                   target.span());
     }
@@ -12120,6 +12138,7 @@ private:
     // here rather than left to C++ (value-vs-reference.md §2); build a new value instead.
     void reject_value_type_self_store(const AstNode& target) {
         const AstNode& base = target.node("value");
+        if (receiver_name_stack_.empty()) return;  // a comprehension of a module variable's value
         // Empty in a function that has none, a nested one included.
         const std::string& receiver = receiver_name_stack_.back();
         if (base.kind() != "Name" || receiver.empty() || get_id(base) != receiver) return;
@@ -13240,7 +13259,7 @@ private:
         }
         // Same rule as an unknown method call: a fully-known class with no such member is
         // CPython's AttributeError, caught statically. Erased enums are their int/str.
-        if (!base_type->is_type_param && !is_type_value_type(base_type->id)) {
+        if (!base_type->is_type_param) {
             // Assigning an attribute never declares it: every field is declared in the class body
             // (classes-inheritance.md §4b).
             const AstNode& ctx = expr.node("ctx");
@@ -13422,13 +13441,12 @@ private:
         if (opkind == "Div") return make_primitive("float");
         // A shift has its promoted left operand's type.
         if (is_shift_opkind(opkind)) return promoted_native_int(lt);
-        std::optional<NativeIntShape> a = native_int_shape(lt);
-        std::optional<NativeIntShape> b = native_int_shape(rt);
-        if (!a.has_value() || !b.has_value()) return lt;  // a `cython.bint`
+        const NativeIntShape a = *native_int_shape(lt);  // a `cython.bint` is computed with as a `bool`
+        const NativeIntShape b = *native_int_shape(rt);
         // Integer promotion to `int`, then the wider type, an unsigned one winning a tie.
         auto promote = [](NativeIntShape s) { return s.bits < 32 ? NativeIntShape{32, true} : s; };
-        NativeIntShape pa = promote(*a);
-        NativeIntShape pb = promote(*b);
+        NativeIntShape pa = promote(a);
+        NativeIntShape pb = promote(b);
         NativeIntShape r;
         if (pa.is_signed == pb.is_signed) {
             r = pa.bits >= pb.bits ? pa : pb;
@@ -13437,8 +13455,8 @@ private:
             const NativeIntShape& sg = pa.is_signed ? pa : pb;
             r = u.bits >= sg.bits ? u : sg;
         }
-        if (*a == r) return lt;
-        if (*b == r) return rt;
+        if (a == r) return lt;
+        if (b == r) return rt;
         return promoted_native_int(lt);  // both were promoted
     }
 
@@ -13753,7 +13771,7 @@ private:
             retarget_value_to_target(n, number);
             return;
         }
-        if (!n.annotations.narrowed_from.has_value()) n.annotations.narrowed_from = n.type;
+        n.annotations.narrowed_from = n.type;  // the `object` its variable is, which a number is read as
         n.annotations.narrowing = narrowing_steps(*n.annotations.narrowed_from, number,
                                                   [this](const TypeId& id) { return find_class_interface(id); });
         n.type = number;
@@ -14078,7 +14096,7 @@ private:
             if (!lt.has_value() || !rt.has_value()) return;
             if (lt->is_none_marker || rt->is_none_marker) return;
             auto numeric_identity_operand = [](const ResolvedType& t) {
-                return t.category == TypeCategory::Value && t.id.module.empty() && (t.id.name == "int" || t.id.name == "float");
+                return is_native_scalar(t) || (t.category == TypeCategory::Value && t.id.module.empty() && (t.id.name == "int" || t.id.name == "float"));
             };
             const bool tuples = is_fixed_tuple_type(*lt) || is_fixed_tuple_type(*rt);
             auto value_class = [&](const ResolvedType& t) {
@@ -14333,37 +14351,35 @@ private:
         // the nullable common ancestor, where None equals only None; ordering such an operand is not
         // an identity comparison at all.
         const bool is_equality = opkind == "Eq" || opkind == "NotEq";
-        if (is_equality || opkind == "Lt" || opkind == "LtE" || opkind == "Gt" || opkind == "GtE") {
-            const bool nullable = lt->nullable || rt->nullable;
-            const ResolvedType l0 = without_none(*lt);
-            const ResolvedType r0 = without_none(*rt);
-            if ((is_equality || !nullable) && !lt->is_none_marker && !rt->is_none_marker &&
-                is_identity_comparable_ref(l0) && is_identity_comparable_ref(r0)) {
-                std::optional<ResolvedType> common = common_comparable_type(l0, r0);
-                if (!common.has_value() && is_equality &&
-                    (l0.category == TypeCategory::Interface || r0.category == TypeCategory::Interface)) {
-                    // One object may implement both.
-                    common = make_reference("object");
-                }
-                if (!common.has_value()) {
-                    diagnostics_.emplace_back(
-                        Severity::Error, Stage::Check,
-                        "cannot compare incompatible types '" + type_identity_display(*lt) + "' and '" +
-                            type_identity_display(*rt) + "' with '" + python_symbol_for_compare(opkind) +
-                            "': neither is a subtype of the other",
-                        expr.span());
-                    return;
-                }
-                common->set_nullable(nullable);
-                pair.rule = ComparePair::Rule::CommonClass;
-                pair.left = common_class_flow(*lt, *common);
-                pair.right = common_class_flow(*rt, *common);
+        const bool nullable = lt->nullable || rt->nullable;
+        const ResolvedType l0 = without_none(*lt);
+        const ResolvedType r0 = without_none(*rt);
+        if ((is_equality || !nullable) && !lt->is_none_marker && !rt->is_none_marker &&
+            is_identity_comparable_ref(l0) && is_identity_comparable_ref(r0)) {
+            std::optional<ResolvedType> common = common_comparable_type(l0, r0);
+            if (!common.has_value() && is_equality &&
+                (l0.category == TypeCategory::Interface || r0.category == TypeCategory::Interface)) {
+                // One object may implement both.
+                common = make_reference("object");
             }
-            if (std::optional<ComparePair::Container> container = by_value_container(*lt, *rt, !is_equality)) {
-                pair = ComparePair{};
-                pair.rule = ComparePair::Rule::ByValue;
-                pair.container = *container;
+            if (!common.has_value()) {
+                diagnostics_.emplace_back(
+                    Severity::Error, Stage::Check,
+                    "cannot compare incompatible types '" + type_identity_display(*lt) + "' and '" +
+                        type_identity_display(*rt) + "' with '" + python_symbol_for_compare(opkind) +
+                        "': neither is a subtype of the other",
+                    expr.span());
+                return;
             }
+            common->set_nullable(nullable);
+            pair.rule = ComparePair::Rule::CommonClass;
+            pair.left = common_class_flow(*lt, *common);
+            pair.right = common_class_flow(*rt, *common);
+        }
+        if (std::optional<ComparePair::Container> container = by_value_container(*lt, *rt, !is_equality)) {
+            pair = ComparePair{};
+            pair.rule = ComparePair::Rule::ByValue;
+            pair.container = *container;
         }
     }
 

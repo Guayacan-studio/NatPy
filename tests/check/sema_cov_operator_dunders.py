@@ -4,7 +4,7 @@ from __future__ import annotations
 import cython
 from collections import OrderedDict
 from collections.abc import Iterable, Iterator
-from cython.libc.stdint import int32_t, uint64_t, uint8_t
+from cython.libc.stdint import int32_t, int64_t, uint32_t, uint64_t, uint8_t
 from cython.libcpp import vector
 from dataclasses import dataclass
 from enum import Enum
@@ -181,6 +181,14 @@ class TakesItems:
         return 1
 
 
+class TakesNarrow:
+    def __floordiv__(self, k: bool) -> int:
+        return 1
+
+    def __truediv__(self, k: cython.double) -> int:
+        return 1
+
+
 class SubOps(Ops):
     pass
 
@@ -207,6 +215,14 @@ def ident[T](a: T) -> T:
     return a
 
 
+class TwoOperands:
+    def __add__(self, a: int, b: int) -> int:  # ERR 'TwoOperands.__add__' must take the operand, and nothing else without a default
+        return a
+
+    def __radd__(self, a: int = 1, b: int = 2) -> int:
+        return a
+
+
 class NoParameter:
     def __contains__(self) -> bool:
         return True
@@ -224,6 +240,8 @@ def takes_a_callable(o: Ops, g: Callable[[int], int], h: Callable[[str], int], i
     f = o + ident
     j = o + len  # ERR len() argument must be a builtin container or a class defining '__len__'
     k = o + 1  # ERR no matching operator overload for 'Ops + int': neither operand defines a compatible '__add__'/'__radd__'
+    l = o + missing  # ERR name 'missing' is not defined
+    m = o + C.m  # ERR 'C.m' is an instance method and has no bound receiver here -- read it from an instance ('obj.m') or wrap the call in a lambda
 
 
 def dunder_operands(o: Ops, u: uint8_t, d: cython.double, s: list[str], n: list[int], f: float) -> None:
@@ -285,6 +303,41 @@ def items_as_operands(i: TakesItems, a: list[int], b: list[str], c: tuple[int, i
     g: str = i - a  # ERR cannot convert 'list[int]' to 'list[object]': type parameter 'T' of 'list' is invariant: 'int' does not exactly match 'object'  # ERR incompatible type: 'int' is not assignable to 'str'
     h: str = i * o  # ERR incompatible type: 'int' is not assignable to 'str'
     j: str = v + 1  # ERR incompatible type: 'int' is not assignable to 'str'
+
+
+def narrow_operands(t: TakesNarrow, c: type[C], u: uint32_t, i: int64_t) -> None:
+    a = t // 1  # ERR no matching operator overload for 'TakesNarrow // int': neither operand defines a compatible '__floordiv__'/'__rfloordiv__'
+    b = t / c  # ERR no matching operator overload for 'TakesNarrow / type': neither operand defines a compatible '__truediv__'/'__rtruediv__'
+    d: str = u + i  # ERR incompatible type: 'cython.libc.stdint.int64_t' is not assignable to 'str'
+
+
+def generated_tuples() -> Iterator[tuple[int, int]]:
+    yield 1, 2
+
+
+def generated_operands() -> None:
+    a = generated_tuples() + (1, 2)  # ERR unsupported operand types for '+': 'Generator[tuple[int, int]]' and 'tuple[int, int]'
+
+
+def containers_compared(
+    e: tuple[()], f: frozenset[int], l: list[int | None], t: tuple[int, int], o: OrderedDict[str, int], x: list[object], y: list[uint8_t],
+    n: int32_t, c: bool
+) -> None:
+    a = {"a": [1]} != [(1, 2)]
+    b = (1, 2) > e
+    d = f < [[1]]
+    g = [(1, 2)] == l
+    h = t != (1, None)
+    i = n > (1 if c else "a")
+    j = x > y  # ERR '>' not supported between 'list[object]' and 'list[cython.libc.stdint.uint8_t]'
+    k = o <= t
+
+
+def members_of_a_parameter[T](x: T, t: type[T]) -> None:
+    a = x in t  # ERR 'in' requires a builtin container or a class defining '__contains__'
+    for b in t:  # ERR 'type[T]' object is not iterable
+        pass
+    c = list(t)  # ERR 'type[T]' object is not iterable
 
 
 def powers(x: int, y: float) -> None:
@@ -357,6 +410,8 @@ def parsed_choices(c: bool, x: int | None, o: object) -> None:
     j = int(x or "a")
     l = int({} if c else ident)  # ERR int() argument must be a numeric primitive, a non-nullable str, or a class defining '__int__'
     m = int(missing if c else o)  # ERR name 'missing' is not defined  # ERR int() argument must be a numeric primitive, a non-nullable str, or a class defining '__int__', not 'object'
+    if isinstance(o, (int, float)):
+        n = int(o if c else "a")
     k = int(x and "a")  # ERR int() argument must be a numeric primitive, a non-nullable str, or a class defining '__int__', not 'object'
 
 

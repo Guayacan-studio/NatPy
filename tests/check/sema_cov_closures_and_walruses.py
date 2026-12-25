@@ -143,6 +143,11 @@ def calls_of_values(f: Callable[[int, str], int], g: Callable[[int], int], h: Ca
     g(a=1)  # ERR a 'Callable[[int], int]' value takes positional arguments only
 
 
+def nested_empty_generator() -> None:
+    def g() -> int:  # ERR a nested 'def' (function-in-function) cannot itself be a generator -- 'g' contains a 'yield', but only top-level
+        yield from ()
+
+
 def yields_without_a_type():
     yield from ()
 

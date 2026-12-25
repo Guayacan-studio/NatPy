@@ -69,9 +69,10 @@ class Row:
 
 
 @value_type
-@dataclass
+@dataclass(frozen=True)
 class Endless:
-    a: tuple[Endless, int]
+    a: tuple[Endless, int]  # ERR the @value_type 'Endless' holds itself by value through 'a', without end: hold it in a list, or make it an ordinary class
+    b: Point
 
 
 @value_type
@@ -96,14 +97,17 @@ class Wholly:
     b: int = 0
 
 
-module_level: list[int] = [1 for Frozen(1).a in [1]]  # ERR cannot assign to field 'a': 'Frozen' is a frozen dataclass; build a changed copy with dataclasses.replace(...)  # ERR unsupported comprehension target: expected a name or a tuple/list of targets (control-flow.md §1b)
+kept: Frozen = Frozen(1)
+module_level: list[int] = [1 for kept.a in [1]]  # ERR cannot assign to field 'a': 'Frozen' is a frozen dataclass; build a changed copy with dataclasses.replace(...)  # ERR unsupported comprehension target: expected a name or a tuple/list of targets (control-flow.md §1b)
+in_a_comprehension: list[int] = [BaseException for BaseException in [1]]
 
 
 def reads_an_underscore(a: int = _) -> int:  # ERR name '_' is not defined
     return a
 
 
-def hashed(p: Partly, w: Wholly) -> None:
+def hashed(p: Partly, w: Wholly, e: Endless) -> None:
+    d = {e}
     a = {p}
     b = {w}  # ERR 'Unhashed' cannot be hashed as a set member: a @value_type has no identity to hash by, so it needs a '__hash__' of its own or the
     c = {w: 1}  # ERR 'Unhashed' cannot be hashed as a dict key: a @value_type has no identity to hash by, so it needs a '__hash__' of its own or the

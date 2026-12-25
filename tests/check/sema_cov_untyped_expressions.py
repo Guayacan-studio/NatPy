@@ -65,6 +65,11 @@ def attributes_of_an_unbound_result() -> None:
     made().x = 3  # ERR 'T' object has no attribute 'x'
 
 
+def displays_of_an_unbound_result(xs: list[int]) -> None:
+    a = [made() for _ in xs]  # ERR cannot infer the type of this expression: nothing says what its elements are -- annotate the variable it goes into, or give its
+    b = {x: made() for x in xs}  # ERR cannot infer the type of this expression: nothing says what its elements are -- annotate the variable it goes into, or give its
+
+
 def deleted_elements() -> None:
     del fn[0]  # ERR a function is no operand of '[]': call it, or compare it with '=='
 
