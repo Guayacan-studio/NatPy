@@ -15243,6 +15243,10 @@ private:
             iterable.id.args = {type.id};
             return iterable;
         }
+        if (arg.annotations.builtin_class_value) {  // the `int` of a `type[T]` parameter, whose own type is `type`
+            const std::string name = arg.ast->string_field("id").value_or("");
+            if (natpy::sema::is_builtin_primitive_name(name)) type.id.args = {TypeId{"", name, {}}};
+        }
         return type;
     }
 
@@ -15455,7 +15459,8 @@ private:
         // A `type[T]` descriptor parameter deduces the *descriptor* class in
         // C++ (`Derived::type_npy7`) and recovers T from it, so it is left to
         // deduction -- except when T binds a generic class whose descriptor is
-        // the shared `generic_type`, which names no instance type, or the
+        // the shared `generic_type`, which names no instance type (nor does
+        // the plain `type` of a primitive), or the
         // enclosing function's own `type[U]` parameter's U, which may be one:
         // codegen then spells both template arguments.
         bool binds_type_descriptor = false;
@@ -15473,7 +15478,8 @@ private:
                     const bool elsewhere = std::any_of(fn.params.begin(), fn.params.end(), [&](const ResolvedParam& q) {
                         return &q != &p && type_id_mentions(q.type.id, p.type.id.args[0].name);
                     });
-                    if (bound == nullptr || !(elsewhere || class_descriptor_is_erased(*bound, lookup))) {
+                    const bool primitive = bit->second.module.empty() && natpy::sema::is_builtin_primitive_name(bit->second.name);
+                    if (!primitive && (bound == nullptr || !(elsewhere || class_descriptor_is_erased(*bound, lookup)))) {
                         binds_type_descriptor = true;
                     }
                 }

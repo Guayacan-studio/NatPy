@@ -12198,8 +12198,11 @@ private:
                         if (!out.empty()) out += ", ";
                         if (i < tps.size() && type_param_used_as_type_descriptor(tps[i].name, params)) {
                             // The slot is `Ref<T__desc>`; an enclosing `type[U]` parameter's U has its `U__desc`.
-                            out += (types[i].is_type_param || types[i].id.is_type_param)
-                                       ? types[i].id.name + "__desc, "
+                            const bool primitive =
+                                types[i].id.module.empty() && natpy::sema::is_builtin_primitive_name(types[i].id.name);
+                            out += (types[i].is_type_param || types[i].id.is_type_param) ? types[i].id.name + "__desc, "
+                                   : primitive
+                                       ? "NatPy::rt::type, "
                                        : bare_reference_inner_type(types[i], own_.dotted_name, &ctx_) + "::type_npy7, ";
                         }
                         out += cpp_storage_type(types[i], own_.dotted_name, &ctx_);
