@@ -392,5 +392,23 @@ def variadic_arguments(xs: list[int], t: tuple[int, str]) -> None:
     g: int = all_of()  # ERR incompatible type: 'list[T]' is not assignable to 'int'
 
 
+def made(f: Callable[[int], int]) -> Iterator[int]:
+    yield f(1)
+
+
+def first_of[T](xs: Iterable[T]) -> T:
+    return next(iter(xs))
+
+
+def named_class[T](t: type[T]) -> int:
+    return 1
+
+
+def generators_and_builtin_classes(c: bool) -> None:
+    a: str = first_of(made(lambda x: x) if c else gen(1))  # ERR incompatible type: 'int' is not assignable to 'str'
+    named_class(object)
+    named_class(KeyError)
+
+
 def __main__() -> int:
     return 0

@@ -29,6 +29,7 @@ def __main__() -> int:
     i = lib.__nope
     j = lib.deepcopy
     k = lib.asdict
+    n = lib.narrow
     m = pkg.other
     print([lib.Square(1)] < [Square(1)])
     return 0

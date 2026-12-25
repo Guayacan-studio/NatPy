@@ -221,5 +221,14 @@ def annotations_without_type(c: C) -> None:
     c.x: int
 
 
+def lambda_of_a_wrong_shape[T](x: T, a: Callable[[T], T] = lambda x, y: x, b: int = 1, *c: int) -> int:  # ERR this lambda takes 2 parameters
+    return b
+
+
+def leaves_out_a_wrong_lambda() -> None:
+    lambda_of_a_wrong_shape(1, b=2)
+    a = missing  # ERR name 'missing' is not defined
+
+
 def __main__() -> int:
     return 0
