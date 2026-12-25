@@ -109,8 +109,23 @@ def test_none_elements() -> None:
     assert nones((None, 3), (None, None)) == 3
 
 
+def declares_without_using() -> int:
+    x = 1
+
+    def g() -> int:
+        nonlocal x
+        return 2
+
+    return x + g()
+
+
+def test_an_unused_nonlocal() -> None:
+    assert declares_without_using() == 3
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_the_last_definition_counts, test_the_last_definition_counts.__name__)
     registry.add_test_method(test_a_second_annotation, test_a_second_annotation.__name__)
     registry.add_test_method(test_unusual_signatures, test_unusual_signatures.__name__)
     registry.add_test_method(test_none_elements, test_none_elements.__name__)
+    registry.add_test_method(test_an_unused_nonlocal, test_an_unused_nonlocal.__name__)

@@ -211,7 +211,7 @@ private:
         } else if (k == "For") {
             const AstNode& t = n.node("target");
             mark_unsafe(t);
-        } else if (k == "Global") {
+        } else if (k == "Global" || k == "Nonlocal") {
             for (const AstValue& nv : n.list("names")) {
                 unsafe_.insert(nv.as_string());
             }
@@ -510,7 +510,7 @@ private:
     }
 
     static void collect_global_nonlocal_names(const AstNode& n, std::unordered_set<std::string>& out) {
-        if (n.kind() == "Global") {
+        if (n.kind() == "Global" || n.kind() == "Nonlocal") {
             for (const AstValue& nv : n.list("names")) {
                 out.insert(nv.as_string());
             }
@@ -949,7 +949,7 @@ private:
             emit_closure_capture_reads(cur, s, closure_escapes(s));
             return cur;
         }
-        if (k == "Pass" || k == "Global") {
+        if (k == "Pass" || k == "Global" || k == "Nonlocal") {
             return cur;
         }
         if (k == "Expr") {

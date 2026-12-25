@@ -1127,7 +1127,7 @@ private:
             // Declarations that evaluate nothing; anything else unmodeled may do anything.
             if (n.kind == TypedNodeKind::Other) {
                 const std::string& k = n.ast->kind();
-                if (k == "Global" || k == "TypeAlias") {
+                if (k == "Global" || k == "Nonlocal" || k == "TypeAlias") {
                     return e;
                 }
             }
