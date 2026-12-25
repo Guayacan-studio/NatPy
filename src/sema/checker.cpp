@@ -7886,13 +7886,15 @@ private:
     // value must be a fixed tuple or a sequence. The swap idiom `a[i], a[j] = a[j], a[i]` is why
     // an element may be an `Attribute`/`Subscript`, not just a `Name`.
     void check_tuple_target_assign(const AstNode& target, TypedNode& target_node, const AstNode* value,
-                                    const TypedNode* value_node) {
+                                    const TypedNode* value_node, bool single) {
         if (value == nullptr || value_node == nullptr) {
             diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                        "tuple/list-unpacking assignment requires a value", target.span());
             return;
         }
-        bind_target(target, target_node, value_node->type, value_node, TargetKind::Assign, false);
+        // The items of a display that several targets share are converted to each target's as any other value's are;
+        // place_unpacked_display did it for a single one.
+        bind_target(target, target_node, value_node->type, single ? value_node : nullptr, TargetKind::Assign, false);
     }
 
     // `xs[a:b] = value` on a `list[T]`: the slot the value
@@ -7992,6 +7994,16 @@ private:
     // The value of the assignment whose target is being typed: an overloaded `__setitem__` is picked by it too.
     const TypedNode* stored_value_ = nullptr;
 
+    // `f = lambda x: ...`, in a statement or as an item of a tuple's: a call through `f` types it (untyped_lambdas_).
+    void track_untyped_lambda(const std::string& name, const TypedNode* value) {
+        if (untyped_lambdas_.empty()) return;
+        if (value != nullptr && value->ast->kind() == "Lambda" && !value->type.has_value()) {
+            untyped_lambdas_.back()[name] = value->ast;
+        } else {
+            untyped_lambdas_.back().erase(name);
+        }
+    }
+
     void check_assign(const AstNode& stmt, TypedNode& node) {
         node.kind = TypedNodeKind::Assign;
         const AstNode& value = stmt.node("value");
@@ -8017,7 +8029,8 @@ private:
                 if (value_node.has_value() && stmt.list("targets").size() == 1) {
                     place_unpacked_display(target, target_node, *value_node);
                 }
-                check_tuple_target_assign(target, target_node, &value, value_node.has_value() ? &*value_node : nullptr);
+                check_tuple_target_assign(target, target_node, &value, value_node.has_value() ? &*value_node : nullptr,
+                                          stmt.list("targets").size() == 1);
             } else if (target.kind() == "Name") {
                 std::string tname = get_id(target);
                 std::optional<ResolvedType> existing = assigned_variable(tname);
@@ -8049,11 +8062,7 @@ private:
                     // `g = (1, None)`: no slot gives the None a type, so the tuple takes one of its own.
                     settle_none_slots(*value_node);
                 }
-                if (!untyped_lambdas_.empty()) {
-                    const bool lambda = value.kind() == "Lambda" && value_node.has_value() && !value_node->type.has_value();
-                    if (lambda) untyped_lambdas_.back()[tname] = &value;
-                    else untyped_lambdas_.back().erase(tname);
-                }
+                track_untyped_lambda(tname, value_node.has_value() ? &*value_node : nullptr);
                 if (!existing.has_value()) {
                     // A fresh (never-annotated) `Name` target being bound for
                     // the first time here: no annotation anywhere gives this
@@ -11155,7 +11164,13 @@ private:
             }
             if (kind == TargetKind::Assign) {
                 if (value_display == nullptr || (value_type.has_value() && value_type->is_none_marker)) convert_unpacked_element(target_node, assigned_variable(get_id(target)), value_type);
-                check_single_assign_target(target, target_node, value_type, value_is_none_literal);
+                std::optional<ResolvedType> given = value_type;
+                // `f, g = inc, dec`: as in `f = inc`, called and passed on as the `Callable` it is.
+                if (!given.has_value() && value_display != nullptr && !assigned_variable(get_id(target)).has_value()) {
+                    if (const ResolvedFunction* fn = referenced_function(value_display->ast)) given = function_value_type(*fn);
+                }
+                check_single_assign_target(target, target_node, given, value_is_none_literal);
+                track_untyped_lambda(get_id(target), value_display);
             } else {
                 if (kind == TargetKind::For) {
                     reject_final_name_store(target);
