@@ -220,6 +220,10 @@ struct PythonHasher {
             "callable hashing is only supported for plain functions and bound methods of class instances, not lambdas, closures or methods of a value type");
         return 0;
     }
+    template <typename R, typename... Args>
+    size_t operator()(R (*fn)(Args...)) const {
+        return (*this)(Function<R(Args...)>(fn));
+    }
 
     // Not noexcept: dispatching to a `Callable` element (Overload H above) can itself throw for a
     // non-plain-function, non-bound-method callable, and that exception must propagate rather
