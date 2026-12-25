@@ -344,11 +344,6 @@ bool is_native_cpp(const ResolvedType& type) {
     return is_native_cpp_module(type.id.module);
 }
 
-bool is_cython_libcpp_iterator_name(const std::string& name) {
-    const NativeTypeInfo* info = find_native_type("cython.libcpp", name);
-    return info != nullptr && info->kind == NativeKind::Iterator;
-}
-
 bool is_cython_native_function_name(const std::string& name) {
     return kNativeFunctions.count(name) != 0;
 }

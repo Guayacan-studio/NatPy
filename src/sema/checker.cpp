@@ -13844,9 +13844,8 @@ private:
                     span);
                 return std::nullopt;
             }
-            // libcpp iterator + int -> same iterator type
-            if (lt_native && lt->id.module == "cython.libcpp" &&
-                is_cython_libcpp_iterator_name(lt->id.name) &&
+            // vector iterator + int -> same iterator type; the iterators of the hash containers only step
+            if (lt_native && lt->id.module == "cython.libcpp" && lt->id.name == "vector_iterator" &&
                 (opkind == "Add" || opkind == "Sub")) {
                 return *lt;
             }

@@ -374,9 +374,6 @@ std::string type_id_display(const TypeId& id, bool with_nullable);
 // cython.libcpp.vector[T], etc.) -- checks resolved type flag or module name.
 bool is_native_cpp(const ResolvedType& type);
 
-// True iff `id` is a cython libcpp iterator type -- table-driven.
-bool is_cython_libcpp_iterator_name(const std::string& name);
-
 // True iff `name` is one of the cython native functions (cast/sizeof/offsetof/likely/
 // unlikely/address).
 bool is_cython_native_function_name(const std::string& name);

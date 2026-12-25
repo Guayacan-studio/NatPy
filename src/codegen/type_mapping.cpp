@@ -52,7 +52,6 @@ using natpy::sema::ResolvedType;
 using natpy::sema::TypeCategory;
 using natpy::sema::TypeId;
 using natpy::sema::is_native_cpp_module;
-using natpy::sema::is_cython_libcpp_iterator_name;
 using natpy::sema::is_virtual_module;
 
 namespace {
