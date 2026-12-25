@@ -1,7 +1,7 @@
 # natpy-test: kind=error expect=error
 # summary: isinstance() of a runtime-checkable protocol is refused where a class has its members in another shape
 # expect-error: isinstance() against 'Measures' would be False for 'Defaulted', 'Fewer', 'Generic', 'KeywordOnly', 'Member', 'Nothing', 'OfClass', 'OtherName', 'OtherParameter', 'OtherResult', 'Overloaded', 'Static', 'Value', which have its members but do not derive from it: write 'class Defaulted(Measures)', or test for the class itself
-# expect-error: isinstance() against 'Defaults' would be False for 'TakesDefault', which has its members but does not derive from it: write 'class TakesDefault(Defaults)', or test for the class itself
+# expect-error: isinstance() against 'Defaults' would be False for 'NoDefault', 'TakesDefault', which have its members but do not derive from it: write 'class NoDefault(Defaults)', or test for the class itself
 # expect-error: isinstance() against 'Yields' would be False for 'ReturnsIterator', which has its members but does not derive from it: write 'class ReturnsIterator(Yields)', or test for the class itself
 # expect-error: isinstance() against 'HasBase' would be False for 'TakesDefault', which has its members but does not derive from it: write 'class TakesDefault(HasBase)', or test for the class itself
 # expect-error: isinstance() against 'Nothing2' would be False for 'ArithmeticError'
@@ -159,6 +159,11 @@ def has_base(o: object) -> bool:
 
 def nothing(o: object) -> bool:
     return isinstance(o, Nothing2)
+
+
+class NoDefault:
+    def d(self, a: int) -> int:
+        return a
 
 
 def __main__() -> int:

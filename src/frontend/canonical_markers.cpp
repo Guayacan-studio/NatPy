@@ -77,26 +77,30 @@ public:
     }
 
 private:
-    // `from typing import Callable as Cb`: `Cb[[int], str]` is spelled `Callable[[int], str]` from here on.
+    // The names later stages recognize by spelling, in whatever way the module spells them (`Cb` after `from typing import
+    // Callable as Cb`, `typing.ClassVar`, `enum.Enum`), are spelled by their own name from here on.
     void name_special_forms(AstNode& node) {
-        static const std::set<std::string> kForms = {
-            "typing.Callable", "collections.abc.Callable", "typing.Optional", "typing.Union", "typing.Final",
-            "typing.ClassVar",
-        };
-        AstValue* base = node.kind() == "Subscript" ? node.get_mutable("value") : nullptr;
-        if (base != nullptr && base->is_node() && base->as_node().kind() == "Name") {
-            const auto symbol = symbols_.find(id_of(base->as_node()));
-            if (symbol != symbols_.end() && kForms.count(symbol->second) != 0) {
-                *base->as_node_mutable().get_mutable("id") = AstValue(symbol->second.substr(symbol->second.rfind('.') + 1));
-            }
-        }
         for (auto& [_, field] : node.fields_mutable()) {
-            if (field.is_node()) name_special_forms(field.as_node_mutable());
+            if (field.is_node()) name_special_form(field);
             if (!field.is_list()) continue;
             for (AstValue& v : field.as_list_mutable()) {
-                if (v.is_node()) name_special_forms(v.as_node_mutable());
+                if (v.is_node()) name_special_form(v);
             }
         }
+    }
+
+    void name_special_form(AstValue& value) {
+        static const std::set<std::string> kForms = {
+            "typing.Callable", "collections.abc.Callable", "typing.Optional", "typing.Union", "typing.Final",
+            "typing.ClassVar", "typing.Protocol", "typing.NoReturn", "typing.Never", "enum.Enum", "enum.IntEnum",
+            "enum.StrEnum", "enum.auto",
+        };
+        AstNode& node = value.as_node_mutable();
+        const std::optional<std::string> qualified = qualified_name(node);
+        if (!qualified.has_value() || kForms.count(*qualified) == 0) return name_special_forms(node);
+        const std::string name = qualified->substr(qualified->rfind('.') + 1);
+        const auto other = symbols_.find(name);  // the module's own `Final` keeps the name
+        if (other == symbols_.end() || other->second == *qualified) value = name_node(name, node.span());
     }
 
     static bool is_def(const AstNode& n) { return n.kind() == "FunctionDef" || n.kind() == "AsyncFunctionDef"; }

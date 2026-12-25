@@ -6,6 +6,8 @@ import kit.shapes
 from again import Reader, Sized2, followed
 from kit import shapes
 from kit.shapes import SIZE, Numbers, Point, default_size
+from own import redeclared
+from pack import sub
 
 
 @followed(text="a")
@@ -60,4 +62,5 @@ def __main__() -> int:
     r: Reader = DoubleReader()
     print(r.read(Point(1)), kit.shapes.Point(1).x)
     print([n + 0 for n in numbers()])
+    print(redeclared([1, 2]), sub.packed())
     return 0

@@ -28,6 +28,7 @@
 # expect-error: decorator '@factory' custom arguments must be passed by keyword (function-decorators.md §7)
 # expect-error: decorator custom argument 'name' on '@factory' must be a compile-time constant
 # expect-error: decorator '@factory' does not take a custom argument 'missing' (function-decorators.md §7)
+# expect-error: parameter 'name' has no type annotation; NatPy requires an explicit annotation on every parameter
 from __future__ import annotations
 
 import cython
@@ -248,6 +249,39 @@ def computed(a: int) -> int:
 @factory(name="a", missing=1)
 def unknown_argument(a: int) -> int:
     return a
+
+
+def undeclared[**P, R](func: Callable[P, R] | None = None, *, name="x") -> Callable[P, R]:
+    def decorate(func: Callable[P, R]) -> Callable[P, R]:
+        @wraps(func)
+        def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+            print(name)
+            return func(*args, **kwargs)
+
+        return wrapper
+
+    if func is not None:
+        return decorate(func)
+    return decorate
+
+
+@undeclared(name="a")
+def undeclared_argument(a: int) -> int:
+    return a
+
+
+class NoConstructor:
+    def f(self) -> int:
+        return 1
+
+
+@dataclass(init=False)
+class NoFields:
+    x: int = 1
+
+
+def constructs_nothing(a: object = NoConstructor(Unknown()), b: object = NoFields(Unknown())) -> int:
+    return 1
 
 
 def __main__() -> int:

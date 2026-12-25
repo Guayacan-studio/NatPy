@@ -3,13 +3,14 @@
 # exercises: 01-type-system/classes-inheritance.md, 03-semantics/generic-variance.md, 03-semantics/control-flow.md
 from __future__ import annotations
 
+import typing
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
-from enum import IntEnum
-from typing import ClassVar, Final, Never, NoReturn, Protocol, runtime_checkable
+from enum import Enum, IntEnum
+from typing import ClassVar, Final, Never, Protocol, runtime_checkable
 
-from natpy import value_type
+from natpy import __noexcept__, value_type
 from test_registry import ITestRegistry
 
 type Never2 = Never
@@ -99,6 +100,9 @@ class Returns:
     def level(self) -> int:
         return 0
 
+    def anything(self) -> object:
+        return 1
+
 
 class Problem(LookupError):
     pass
@@ -138,6 +142,9 @@ class Narrows(Returns):
     def level(self) -> bool:
         return True
 
+    def anything(self) -> type[Cat]:
+        return Cat
+
 
 def test_narrowed_returns_through_the_base() -> None:
     r: Returns = Narrows()
@@ -150,7 +157,7 @@ def test_narrowed_returns_through_the_base() -> None:
     assert r.two().first().name() == "cat" and r.two().second().name() == "cat"
     assert r.sink().put(Cat()) == "cat"
     assert r.handler()(1).name() == "cat"
-    assert r.level() == 1
+    assert r.level() == 1 and r.anything() is Cat
 
 
 class Holder[T: Animal]:
@@ -404,7 +411,14 @@ def seven() -> int:
     return 7
 
 
+class Makes:
+    @staticmethod
+    def point() -> Point:
+        return Point(8)
+
+
 class Constants:
+    made: Final[Point] = Makes.point()
     minus: Final[int] = -1
     plus: Final[int] = +1
     inverted: Final[int] = ~1
@@ -433,7 +447,7 @@ def test_final_fields() -> None:
     assert Constants.point.y == 3 and Constants.negative.x == -1 and Constants.inferred == 5
     c = Constants()
     assert c.inverted == -2 and c.by_name.x == 5 and c.summed == 5 and c.summed_point.x == 2
-    assert c.unpacked.y == 2 and c.called == 7 and c.from_module == 3 and c.inferred_list == [1]
+    assert c.made.x == 8 and c.unpacked.y == 2 and c.called == 7 and c.from_module == 3 and c.inferred_list == [1]
     d = ConstantsData(5)
     assert d.a == 5 and d.b == 4 and d.c == []
 
@@ -538,6 +552,244 @@ def test_aggregate_arguments_through_the_base() -> None:
     assert t.exact(Point(1)) == 2 and t.pair((1, 8)) == 8
 
 
+class Open:
+    def __iter__(self, *args: int, **kwargs: int) -> Iterator[int]:
+        yield len(args) + len(kwargs)
+
+
+class BoolSource(Source[bool]):
+    def get(self) -> bool:
+        return True
+
+
+def flags() -> Iterator[bool]:
+    yield True
+    yield False
+
+
+def pairs() -> Iterator[tuple[int, int]]:
+    yield (1, 2)
+
+
+def products(items: Iterator[tuple[int, int]]) -> int:
+    n = 0
+    for a, b in items:
+        n += a * b
+    return n
+
+
+def test_elements_of_iteration() -> None:
+    assert [n for n in Open()] == [0]
+    s: Source[bool] = BoolSource()
+    assert s.get() and [f for f in flags()] == [True, False]
+    assert products(pairs()) == 2
+
+
+@runtime_checkable
+class Gets[T](Protocol):
+    def get(self) -> T: ...
+
+
+class IntGets(Gets[int]):
+    def get(self) -> int:
+        return 4
+
+
+class Speaks(typing.Protocol):
+    def speak(self) -> None: ...
+
+
+class Speaker(Speaks):
+    def speak(self) -> None:
+        LOG.append("spoke")
+
+
+def test_derived_protocols() -> None:
+    g: Gets[int] = IntGets()
+    assert g.get() == 4
+    LOG.clear()
+    s: Speaks = Speaker()
+    s.speak()
+    assert LOG == ["spoke"]
+
+
+class Numbers(Iterable[int]):
+    def __iter__(self) -> Iterator[int]:
+        yield 5
+
+
+class Collects:
+    def all(self) -> Iterable[int]:
+        return [1]
+
+
+class CollectsNumbers(Collects):
+    def all(self) -> Numbers:
+        return Numbers()
+
+
+class Pen[T]:
+    def animals(self) -> Iterable[Animal]:
+        return [Animal()]
+
+    def anything(self) -> object:
+        return "pen"
+
+
+class CatPen[T](Pen[T]):
+    def animals(self) -> Iterable[Cat]:
+        return [Cat()]
+
+    def anything(self) -> Iterator[int]:
+        yield 2
+
+
+def test_returns_of_another_instantiation() -> None:
+    c: Collects = CollectsNumbers()
+    assert list(c.all()) == [5]
+    p: Pen[int] = CatPen[int]()
+    assert [a.name() for a in p.animals()] == ["cat"]
+    assert not isinstance(p.anything(), str)
+
+
+class OneByPosition(ABC):
+    def e(self, a: int, /) -> int:
+        return 1
+
+
+class OneByName(ABC):
+    def e(self, a: int) -> int:
+        return 2
+
+
+class ByNameFirst(OneByName, OneByPosition):
+    pass
+
+
+class Fault(ValueError, Named, Labelled):
+    pass
+
+
+class OtherStart(Start):
+    count: int = 7
+
+
+class StartedElsewhere(OtherStart, Other):
+    pass
+
+
+def test_bases_in_other_shapes() -> None:
+    p: OneByPosition = ByNameFirst()
+    assert p.e(1) == 2
+    n: Labelled = Fault("x")
+    assert n.label() == "named"
+    assert StartedElsewhere().count == 7
+
+
+class Shows:
+    def show(self, x: int):
+        LOG.append(str(x))
+
+
+class Noted(Enum):
+    X = 1
+    note: int
+
+
+class HidesAbstract:
+    @abstractmethod
+    def __hidden(self) -> int: ...
+
+    @staticmethod
+    def shown() -> int:
+        return 1
+
+
+def of_type[T](kind: type[T], value: T) -> T:
+    return value
+
+
+def class_name[T](kind: type[T]) -> str:
+    return kind.__name__
+
+
+def test_undeclared_and_unassigned() -> None:
+    assert class_name(Point) == "Point" and class_name(Cat) == "Cat"
+    LOG.clear()
+    Shows().show(3)
+    assert LOG == ["3"]
+    assert Noted.X.value == 1
+    assert HidesAbstract.shown() == 1
+    assert of_type(Point, Point(1)).x == 1 and of_type(Cat, Cat()).name() == "cat"
+
+
+class Quiet:
+    @__noexcept__
+    def level(self) -> int:
+        return 1
+
+    @__noexcept__(False)
+    def loud(self) -> int:
+        return 5
+
+
+class Quieter(Quiet):
+    def level(self) -> int:
+        return 2
+
+
+class Quietest(Quieter):
+    def level(self) -> int:
+        return 3
+
+
+def levels(q: Quieter) -> int:
+    return q.level() + q.loud()
+
+
+def test_noexcept_through_two_overrides() -> None:
+    assert levels(Quietest()) == 8
+
+
+class Measured(ABC):
+    @property
+    def width(self) -> int:
+        return 1
+
+    @property
+    def height(self) -> int:
+        return 5
+
+
+class Counted(ABC):
+    def count(self) -> int:
+        return 4
+
+
+class Reaches(Counted, Measured, object):
+    @property
+    def height(self) -> int:
+        return super().height + 1
+
+    def count(self) -> int:
+        return super().count() + 1
+
+
+class Loud(ValueError):
+    def __init__(self, text: str) -> None:
+        super().__init__(text + "!")
+
+
+class LoudNamed(Loud, Named):
+    pass
+
+
+def test_super_past_the_first_base() -> None:
+    assert Reaches().height == 6 and Reaches().count() == 5
+    e = LoudNamed("a")
+    assert str(e) == "a!" and e.label() == "named"
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_narrowed_returns_through_the_base, test_narrowed_returns_through_the_base.__name__)
     registry.add_test_method(test_wider_parameters, test_wider_parameters.__name__)
@@ -549,3 +801,10 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_final_fields, test_final_fields.__name__)
     registry.add_test_method(test_value_shapes, test_value_shapes.__name__)
     registry.add_test_method(test_aggregate_arguments_through_the_base, test_aggregate_arguments_through_the_base.__name__)
+    registry.add_test_method(test_elements_of_iteration, test_elements_of_iteration.__name__)
+    registry.add_test_method(test_derived_protocols, test_derived_protocols.__name__)
+    registry.add_test_method(test_returns_of_another_instantiation, test_returns_of_another_instantiation.__name__)
+    registry.add_test_method(test_bases_in_other_shapes, test_bases_in_other_shapes.__name__)
+    registry.add_test_method(test_undeclared_and_unassigned, test_undeclared_and_unassigned.__name__)
+    registry.add_test_method(test_noexcept_through_two_overrides, test_noexcept_through_two_overrides.__name__)
+    registry.add_test_method(test_super_past_the_first_base, test_super_past_the_first_base.__name__)

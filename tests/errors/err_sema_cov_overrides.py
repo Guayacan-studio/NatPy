@@ -20,13 +20,27 @@
 # expect-error: 'TakesLess.two' overrides 'Takes.two' with an incompatible parameter 'a': 'int' is narrower than 'object'
 # expect-error: 'TakesLess.options' overrides 'Takes.options' and collects '**options' as 'object', not as the base's 'int': a call through 'Takes' could not reach it
 # expect-error: 'TakesLess.__call__' overrides 'Takes.__call__' and changes its keyword-only parameters, which a dunder method cannot: a call through 'Takes' could not reach it
+# expect-error: 'OtherPairs.animals' overrides a method that returns 'dict[str, Animal]' and cannot return 'dict[str, Cat]'
+# expect-error: 'OtherPairs.problem' overrides a method that returns 'Exception' and cannot return 'Animal'
+# expect-error: 'OtherPairs.sized' overrides a method that returns 'cython.int' and cannot return 'int'
+# expect-error: 'OtherPairs.animal' overrides a method that returns 'Animal' and cannot return 'T'
+# expect-error: 'PointPairs.optional' overrides 'Pairs.optional' with an incompatible parameter 'a': 'Point' is narrower than 'Point | None'
 from __future__ import annotations
 
 import cython
 from abc import abstractmethod
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from dataclasses import dataclass
 from enum import IntEnum
 from typing import NoReturn, Protocol
+
+from natpy import value_type
+
+
+@value_type
+@dataclass
+class Point:
+    x: int
 
 
 class Animal:
@@ -189,6 +203,42 @@ class TakesLess(Takes):
 
     def __call__(self, a: int, *, other: int = 1, key: int = 1) -> int:
         return a
+
+
+class Pairs[T]:
+    def animals(self) -> dict[str, Animal]:
+        return {}
+
+    def problem(self) -> Exception:
+        return ValueError("base")
+
+    def sized(self) -> cython.int:
+        return 1
+
+    def animal(self) -> Animal:
+        return Animal()
+
+    def optional(self, a: T | None) -> int:
+        return 1
+
+
+class OtherPairs[U, T](Pairs[T]):
+    def animals(self) -> dict[str, Cat]:
+        return {}
+
+    def problem(self) -> Animal:
+        return Animal()
+
+    def sized(self) -> int:
+        return 1
+
+    def animal(self) -> T:
+        raise ValueError("sub")
+
+
+class PointPairs(Pairs[Point]):
+    def optional(self, a: Point) -> int:
+        return a.x
 
 
 def __main__() -> int:

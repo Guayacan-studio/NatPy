@@ -38,10 +38,19 @@
 # expect-error: class 'Names2' names 'type[NamesDerived]' in a field or signature, and 'NamesDerived' needs 'Names2' to be defined first
 # expect-error: 'yields_int' is a generator: declare what it returns as 'Iterator[T]', T being the type of the values it yields (control-flow.md §3)
 # expect-error: 'yields_none' is a generator: declare what it returns as 'Iterator[T]', T being the type of the values it yields (control-flow.md §3)
+# expect-error: 'FieldAndMethod.size' is declared twice in the class
+# expect-error: bare 'Final' requires an explicit type argument here -- use 'Final[T]'
+# expect-error: a bare 'Enum' is only allowed as a whole parameter annotation, where it desugars to an implicit enum-kind-bounded type parameter
+# expect-error: 'yields_animal' is a generator: declare what it returns as 'Iterator[T]', T being the type of the values it yields (control-flow.md §3)
+# expect-error: class variable 'extended' must be annotated 'ClassVar[T]' with a type T (not a bare 'ClassVar', nor 'ClassVar[Final[...]]')
+# expect-error: unresolved module reference 'Aliases' in type expression
 from __future__ import annotations
 
+import typing
+import typing_extensions
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import ClassVar, Final
 
 from natpy import value_type
@@ -199,6 +208,33 @@ class Context:
 
     def __exit__(self, kind: Unknown, value: object, trace: object) -> None:
         pass
+
+
+class FieldAndMethod:
+    size: int
+
+    @property
+    def size(self) -> int:
+        return 1
+
+
+later: Final
+kind: Enum = 1
+type Broken[T] = tuple[T, Unknown]
+
+
+def yields_unknown() -> Unknown:
+    yield 1
+
+
+def yields_animal() -> Frozen:
+    yield 1
+
+
+class SpelledTyping:
+    bare: typing.ClassVar = 1
+    extended: typing_extensions.ClassVar = 1
+    other: Aliases.ClassVar = 1
 
 
 def __main__() -> int:

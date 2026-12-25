@@ -23,10 +23,12 @@
 # expect-error: class 'Diamond' has 'f' from both 'Cooperative' and 'Plain', and the first takes no parameter for 'a' (classes-inheritance.md §1b)
 # expect-error: class 'Diamond' puts 'Plain' after 'Cooperative' in its method resolution order, so CPython's 'super().f' in 'Cooperative' would reach it for a 'Diamond' instance; NatPy resolves super() statically from 'Cooperative' alone and reaches 'object'
 # expect-error: class 'InitDiamond' puts 'PlainInit' after 'WithInit' in its method resolution order, so CPython's 'super().__init__' in 'WithInit' would reach it for a 'InitDiamond' instance; NatPy resolves super() statically from 'WithInit' alone and reaches 'object'
+# expect-error: the bases of class 'BadLast' have no consistent method resolution order (CPython raises TypeError): name a class before the classes it derives from
 from __future__ import annotations
 
 from abc import ABC
 from collections.abc import Iterator
+from dataclasses import dataclass
 from typing import ClassVar, overload
 
 
@@ -195,6 +197,23 @@ class PlainInit:
 
 
 class InitDiamond(WithInit, PlainInit):
+    pass
+
+
+class BadLater(BadLast):
+    pass
+
+
+class BadLast(Base, Derived):
+    pass
+
+
+@dataclass(init=False)
+class NoInit:
+    n: int = 1
+
+
+class NoInitDiamond(WithInit, NoInit):
     pass
 
 

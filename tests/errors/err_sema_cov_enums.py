@@ -101,6 +101,11 @@ class Limits(IntEnum):
     SHIFT_OUT = 3 << 62
     RIGHT_NEGATIVE = 1 >> (0 - 1)
     BY_ZERO = 1 // 0
+    HALF_MIN = MIN // 2
+
+
+class Spelled(enum.Enum):
+    A = enum.auto()
 
 
 def __main__() -> int:

@@ -135,6 +135,69 @@ def test_generic_defaults() -> None:
     assert r.x == 1 and r.many == () and r.last is None and r.inner.count() == 0
 
 
+class Based:
+    n: int
+
+    def __init__(self, n: int, m: int = 3) -> None:
+        self.n = n + m
+
+
+class Inherits(Based):
+    pass
+
+
+class NoConstructor:
+    pass
+
+
+@dataclass
+class Fields:
+    a: int
+    b: int = 2
+
+
+class InheritsFields(Fields):
+    pass
+
+
+class Failure(ValueError):
+    pass
+
+
+def constructed(
+    x: Based = Inherits(1),
+    y: Based = Inherits(1, m=4),
+    z: object = NoConstructor(),
+    w: Fields = InheritsFields(5),
+    v: Exception = Failure("q"),
+) -> int:
+    return x.n + y.n + w.a
+
+
+class OfParameter[T]:
+    def takes(self, a: object = Copies[T]()) -> bool:
+        return a is None
+
+
+@dataclass
+class OfParameterField[T]:
+    x: T
+    inner: Copies[T] = Copies[T]()
+
+
+unassigned: int
+
+
+def test_constructed_defaults() -> None:
+    assert constructed() == 14
+    assert not OfParameter[int]().takes()
+    assert OfParameterField[int](1).inner.count() == 0
+
+
+def from_first_that_takes_it(x: str | int | float = True) -> bool:
+    return isinstance(x, int)
+
+
 def from_final(x: str | int = LIMIT) -> str:
     return str(x)
 
@@ -196,6 +259,7 @@ def test_union_defaults_choose_their_own_arm() -> None:
     assert from_pair() == "(1, 2)"
     assert from_bytes() == "b'x'" and from_float() == "-2.5"
     assert from_bool()
+    assert from_first_that_takes_it()
     assert from_none() == "None"
     assert from_empty_dict() == 0 and from_empty_list() == 0
     j = Joins()
@@ -230,7 +294,16 @@ def scaled(a: int | str, b: float = 1 + 1) -> float:
     return b
 
 
+@overload
+def two_types(a: int, b: float = 1 + 1) -> str: ...
+@overload
+def two_types(a: str, b: int = 1 + 1) -> str: ...
+def two_types(a: int | str, b: float = 1 + 1) -> str:
+    return str(b)
+
+
 def test_overloads() -> None:
+    assert two_types("a") == "2" and two_types("a", 3) == "3"
     assert Counts().total() == 2
     assert maybe(3) == 3 and maybe(None) == 0
     assert scaled(1) == 2.0 and scaled("a", 0.5) == 0.5
@@ -311,6 +384,8 @@ class Computed(IntEnum):
     SHIFTED = 1 << 4
     PRODUCT = 3 * 7
     PLUS = +22
+    LESS_NOTHING = 23 - 0
+    LESS_NEGATIVE = 23 - (0 - 1)
 
 
 class Shifts(IntEnum):
@@ -335,7 +410,7 @@ class Lowered(StrEnum):
 
 
 def test_enum_constants() -> None:
-    assert [int(v) for v in Computed] == [1, 2, 3, 0, -4, 8, -5, 10, 7, -1, -6, 11, -3, 16, 21, 22]
+    assert [int(v) for v in Computed] == [1, 2, 3, 0, -4, 8, -5, 10, 7, -1, -6, 11, -3, 16, 21, 22, 23, 24]
     assert int(Shifts.GONE) == 0 and int(Shifts.MOST) == 4611686018427387904
     assert int(Highest.NEXT) == 6 and int(Negative.NEXT) == -6
     assert Lowered.LoUd == "loud" and Lowered.QUIET == "q"
@@ -344,6 +419,7 @@ def test_enum_constants() -> None:
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_defaults, test_defaults.__name__)
     registry.add_test_method(test_generic_defaults, test_generic_defaults.__name__)
+    registry.add_test_method(test_constructed_defaults, test_constructed_defaults.__name__)
     registry.add_test_method(test_union_defaults_choose_their_own_arm, test_union_defaults_choose_their_own_arm.__name__)
     registry.add_test_method(test_overloads, test_overloads.__name__)
     registry.add_test_method(test_collected_arguments, test_collected_arguments.__name__)
