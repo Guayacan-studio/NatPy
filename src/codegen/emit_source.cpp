@@ -8546,6 +8546,24 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                (type_list.empty() ? "" : ", " + type_list) + ">(" + owned_recv + ")";
     }
 
+    // Whether `n` is an `int64_t` that arithmetic reads as a Python `int`: an IntEnum's member is one too.
+    bool computes_as_int(const TypedNode& n) const {
+        if (is_python_int_operand(n.type)) return true;
+        const ClassInterface* ci =
+            n.type.has_value() && !n.type->nullable ? find_class_interface(n.type, ctx_) : nullptr;
+        return ci != nullptr && ci->enum_kind == natpy::sema::EnumKind::IntEnum;
+    }
+
+    // The argument that says a single `%` operand has items, which the format need not read (`"ab" % [1]`). The format must
+    // read a tuple's, and the types named in `whole` are one value.
+    std::string subscriptable_flag(const TypedNode& args, std::initializer_list<std::string_view> whole) {
+        const ClassInterface* ci =
+            args.type.has_value() && !args.type->nullable ? find_class_interface(args.type, ctx_) : nullptr;
+        const bool items = ci != nullptr && find_method_recursive(*ci, "__getitem__", ctx_) != nullptr &&
+                           std::find(whole.begin(), whole.end(), ci->name) == whole.end();
+        return items ? ", /*subscriptable=*/true" : "";
+    }
+
     // `bytes % args`: the format's raw bytes go through the shared engine in bytes mode and the
     // result is built as the left operand's own kind.
     std::string emit_bytes_percent_format(const TypedNode& fmt_node, const TypedNode& args_node) {
@@ -8557,7 +8575,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             for (const TypedNode& e : args_node.children) call += ", " + emit_expr(e);
             call += ")";
         } else {
-            call = "NatPy::rt::natpy_percent_format_bytes(" + fmt + ", " + emit_expr(args_node) + ")";
+            call = "NatPy::rt::natpy_percent_format_bytes(" + fmt + ", " + emit_expr(args_node) +
+                   subscriptable_flag(args_node, {"_VarTuple", "str", "bytes", "bytearray"}) + ")";
         }
         return "NatPy::rt::natpy_bytes_of<" + inner + ">(" + call + ")";
     }
@@ -8582,7 +8601,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         } else if (at.has_value() && !at->nullable && is_builtins_module(at->id.module) && at->id.name == "dict") {
             call = "NatPy::rt::natpy_percent_format_mapping(" + fmt + ", " + emit_expr(args_node) + ")";
         } else {
-            call = "NatPy::rt::natpy_percent_format(" + fmt + ", " + argument(args_node) + ")";
+            call = "NatPy::rt::natpy_percent_format(" + fmt + ", " + argument(args_node) +
+                   subscriptable_flag(args_node, {"_VarTuple", "str"}) + ")";
         }
         return "NatPy::rt::natpy_make_ref<" + str_type + ">(" + call + ")";
     }
@@ -8834,7 +8854,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // A Python `int` is int64_t (primitives.md §4.1): `+`/`-`/`*`/`<<` wrap modulo 2**64 like a native
         // integer instead of C++'s undefined signed overflow -- so `(x << k) & mask` keeps CPython's low bits --
         // a shift by 64 or more gives 0 (or -1 for `>>` of a negative), and a negative count raises ValueError.
-        if (native_cpp.empty() && is_python_int_operand(lhs_node.type) && is_python_int_operand(rhs_node.type) &&
+        if (native_cpp.empty() && computes_as_int(lhs_node) && computes_as_int(rhs_node) &&
             !node.annotations.resolved_dunder.has_value()) {
             static const std::map<std::string, std::string> kWrapOp = {
                 {"Add", "natpy_iadd"}, {"Sub", "natpy_isub"}, {"Mult", "natpy_imul"}};

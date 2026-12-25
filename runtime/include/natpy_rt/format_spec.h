@@ -850,10 +850,9 @@ inline std::string natpy_percent_pad(std::string body, int64_t len, int64_t widt
 template <typename D = void>
 std::string natpy_percent_format_impl(std::string_view fmt, std::vector<NatpyPercentArg>& pos, bool tuple_mode,
                                       const std::function<NatpyPercentArg(const std::string&)>* mapping,
-                                      bool bytes_mode = false) {
+                                      bool bytes_mode = false, bool subscriptable = false) {
     std::string out;
     size_t argidx = 0;
-    bool used_mapping_key = false;
     auto next_arg = [&]() -> NatpyPercentArg& {
         if (argidx >= pos.size()) natpy_percent_type_error("not enough arguments for format string");
         return pos[argidx++];
@@ -887,7 +886,6 @@ std::string natpy_percent_format_impl(std::string_view fmt, std::vector<NatpyPer
             if (depth > 0) natpy_format_value_error("incomplete format key");
             keyed = (*mapping)(std::string(fmt.substr(start, i - start)));
             has_key = true;
-            used_mapping_key = true;
             argidx = pos.size();  // CPython: a keyed field leaves no positional argument behind
             ++i;
         }
@@ -1068,8 +1066,7 @@ std::string natpy_percent_format_impl(std::string_view fmt, std::vector<NatpyPer
             }
         }
     }
-    (void)used_mapping_key;
-    if (mapping == nullptr && argidx < pos.size()) {
+    if (mapping == nullptr && !subscriptable && argidx < pos.size()) {
         natpy_percent_type_error(bytes_mode ? "not all arguments converted during bytes formatting"
                                             : "not all arguments converted during string formatting");
     }
@@ -1092,12 +1089,12 @@ bool natpy_boxed_percent_tuple(const T& v, std::vector<NatpyPercentArg>& out) {
     }
 }
 
-// dict[K, V]'s override: only a str-keyed dict is a `%(key)` mapping.
+// dict[K, V]'s override: a dict whose keys may be `str`s is a `%(key)` mapping.
 template <typename K, typename D>
 bool natpy_dict_percent_mapping(const D* d, const std::string& key, NatpyPercentArg& out) {
     using S = typename natpy_format_dependent_str<D>::type;
-    if constexpr (std::is_same_v<K, Ref<S>>) {
-        out = natpy_percent_arg(d->getitem(natpy_make_ref<S>(key)));
+    if constexpr (std::is_constructible_v<K, Ref<S>>) {
+        out = natpy_percent_arg(d->getitem(K(natpy_make_ref<S>(key))));
         return true;
     } else {
         (void)d;
@@ -1121,9 +1118,9 @@ std::string natpy_percent_format(std::string_view fmt, const std::tuple<Ts...>& 
     return std::apply([&](const Ts&... elems) { return natpy_percent_format_tuple(fmt, elems...); }, t);
 }
 
-// `fmt % x` for a single non-tuple, non-mapping value.
+// `fmt % x` for a single non-tuple, non-mapping value. One that is `subscriptable` may be left unread.
 template <typename T>
-std::string natpy_percent_format(std::string_view fmt, const T& v) {
+std::string natpy_percent_format(std::string_view fmt, const T& v, bool subscriptable = false) {
     std::vector<NatpyPercentArg> pos;
     object* dyn = nullptr;
     if constexpr (is_ref<T>::value) {
@@ -1143,7 +1140,7 @@ std::string natpy_percent_format(std::string_view fmt, const T& v) {
         };
         return natpy_percent_format_impl<void>(fmt, pos, false, &lookup);
     }
-    return natpy_percent_format_impl<void>(fmt, pos, false, nullptr);
+    return natpy_percent_format_impl<void>(fmt, pos, false, nullptr, false, subscriptable);
 }
 
 // `fmt % d` for a `dict[str, V]`: `%(key)` looks keys up; a bare `%s` uses the dict itself.
@@ -1153,7 +1150,9 @@ std::string natpy_percent_format_mapping(std::string_view fmt, const D& d) {
     std::vector<NatpyPercentArg> pos;
     pos.push_back(natpy_percent_arg(d));
     std::function<NatpyPercentArg(const std::string&)> lookup = [&d](const std::string& key) {
-        return natpy_percent_arg(d->getitem(natpy_make_ref<S>(key)));
+        NatpyPercentArg out;
+        if (!d->natpy_dynamic_percent_mapping(key, out)) natpy_throw_key_error(natpy_make_ref<S>(key));
+        return out;
     };
     return natpy_percent_format_impl<void>(fmt, pos, false, &lookup);
 }
@@ -1186,7 +1185,7 @@ std::string natpy_percent_format_bytes(std::string_view fmt, const std::tuple<Ts
 }
 
 template <typename T>
-std::string natpy_percent_format_bytes(std::string_view fmt, const T& v) {
+std::string natpy_percent_format_bytes(std::string_view fmt, const T& v, bool subscriptable = false) {
     std::vector<NatpyPercentArg> pos;
     object* dyn = nullptr;
     if constexpr (is_ref<T>::value) {
@@ -1198,7 +1197,7 @@ std::string natpy_percent_format_bytes(std::string_view fmt, const T& v) {
         return natpy_percent_format_impl<void>(fmt, pos, true, nullptr, true);
     }
     pos.push_back(natpy_percent_arg(v));
-    return natpy_percent_format_impl<void>(fmt, pos, false, nullptr, true);
+    return natpy_percent_format_impl<void>(fmt, pos, false, nullptr, true, subscriptable);
 }
 
 // `format(value, spec)`; a template so `str` need only be complete at instantiation.
