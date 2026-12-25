@@ -97,8 +97,7 @@ def own_eval(eval: Callable[[str], int]) -> int:
 
 
 def constants() -> None:
-    a = 1j
-    b = ...
+    a: int = ...  # ERR incompatible type: 'str' is not assignable to 'int'
     c: int = 99999999999999999999  # ERR integer literal 99999999999999999999 does not fit a 64-bit 'int'; only a 'cython.libc.stdint.uint64_t' (or another unsigned
     d: str = b"a"  # ERR incompatible type: 'bytes' is not assignable to 'str'
 

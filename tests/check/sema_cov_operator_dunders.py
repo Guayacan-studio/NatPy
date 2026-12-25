@@ -1,0 +1,356 @@
+# Operators of classes, type parameters, tuples and native numbers, and comparisons: each line's exact diagnostics (testing.md §4).
+from __future__ import annotations
+
+import cython
+from collections import OrderedDict
+from collections.abc import Iterator
+from cython.libc.stdint import int32_t, uint64_t, uint8_t
+from cython.libcpp import vector
+from dataclasses import dataclass
+from enum import Enum
+from typing import Callable, ClassVar, overload
+
+from natpy import value_type
+
+
+class C:
+    kind: ClassVar[int] = 1
+    x: int
+    items: list[int]
+
+    def __init__(self, x: int = 0) -> None:
+        self.x = x
+        self.items: list[int] = []
+
+    def m(self, a: int = 1) -> int:
+        return self.x + a
+
+    @property
+    def p(self) -> int:
+        return self.x
+
+    @staticmethod
+    def s(a: int) -> int:
+        return a
+
+    @classmethod
+    def make(cls) -> C:
+        return C(1)
+
+
+class D(C):
+    def m(self, a: int = 1) -> int:
+        return a
+
+
+class Rich:
+    def __add__(self, o: Rich) -> Rich:
+        return self
+
+    def __eq__(self, o: object) -> bool:
+        return True
+
+    def __hash__(self) -> int:
+        return 1
+
+    def __lt__(self, o: Rich) -> bool:
+        return True
+
+    def __len__(self) -> int:
+        return 1
+
+    def __getitem__(self, i: int) -> int:
+        return i
+
+    def __setitem__(self, i: int, v: int) -> None:
+        pass
+
+    def __contains__(self, i: int) -> bool:
+        return True
+
+    def __call__(self, i: int) -> int:
+        return i
+
+    def __neg__(self) -> Rich:
+        return self
+
+    def __bool__(self) -> bool:
+        return True
+
+    def __iter__(self) -> Iterator[int]:
+        return iter([1])
+
+    def __enter__(self) -> Rich:
+        return self
+
+    def __exit__(self, a: object, b: object, c: object) -> None:
+        pass
+
+
+@value_type
+@dataclass
+class V:
+    a: int
+    b: float = 0.0
+
+
+class Color(Enum):
+    RED = 1
+    GREEN = 2
+
+
+def fn(a: int, b: str = "x") -> int:
+    return a
+
+
+def ident[T](a: T) -> T:
+    return a
+
+
+class Ops:
+    def __add__(self, f: Callable[[int], int]) -> int:
+        return f(1)
+
+    def __sub__(self, k: uint8_t) -> Ops:
+        return self
+
+    def __mul__(self, k: float) -> Ops:
+        return self
+
+    def __mod__(self, k: list[int]) -> Ops:
+        return self
+
+    def __xor__(self) -> int:  # ERR 'Ops.__xor__' must take the operand, and nothing else without a default
+        return 1
+
+    def __floordiv__(self, k: int) -> None:
+        pass
+
+    def __matmul__(self, k: int) -> str:
+        return "a"
+
+    def __rpow__(self, k: int) -> Ops:
+        return self
+
+    def __pow__(self, k: int) -> Ops:
+        return self
+
+    @overload
+    def __or__(self, k: int) -> int: ...
+
+    @overload
+    def __or__(self, k: str) -> str: ...
+
+    def __or__(self, k: object) -> object:
+        return k
+
+    def __and__(self) -> int:  # ERR 'Ops.__and__' must take the operand, and nothing else without a default
+        return 1
+
+    def __lshift__[T](self, k: list[T]) -> T:
+        return k[0]
+
+    def __rshift__[T: C](self, k: T) -> T:
+        return k
+
+    def __truediv__[T](self, k: int) -> list[T]:
+        return []
+
+
+class SubOps(Ops):
+    pass
+
+
+class NoParameter:
+    def __contains__(self) -> bool:  # ERR 'NoParameter.__contains__' must take the operand, and nothing else without a default
+        return True
+
+    def __eq__(self) -> bool:  # ERR 'NoParameter.__eq__' must take the operand, and nothing else without a default
+        return True
+
+
+class HoldsNone:
+    def __contains__(self, k: None) -> bool:
+        return True
+
+
+class HoldsC:
+    def __contains__(self, k: C) -> bool:
+        return True
+
+
+class Sub(Rich):
+    pass
+
+
+def takes_a_callable(o: Ops, g: Callable[[int], int], h: Callable[[str], int], i: Callable[[], int]) -> None:
+    a = o + g
+    b = o + h  # ERR cannot convert 'Callable[[str], int]' to 'Callable[[int], int]': parameter 1: value type 'int' cannot be narrowed to 'str' --
+    c = o + i  # ERR cannot convert 'Callable[[], int]' to 'Callable[[int], int]': it takes 0 parameters, the slot passes 1
+    d = o + fn  # ERR cannot convert 'Callable[[int, str], int]' to 'Callable[[int], int]': it takes 2 parameters, the slot passes 1 (wrap it in a
+    e = o + (lambda x: x)
+    f = o + ident
+    j = o + len  # ERR len() argument must be a builtin container or a class defining '__len__'
+    k = o + 1  # ERR no matching operator overload for 'Ops + int': neither operand defines a compatible '__add__'/'__radd__'
+
+
+def dunder_operands(o: Ops, u: uint8_t, d: cython.double, s: list[str], n: list[int], f: float) -> None:
+    a = o - u
+    b = o - d  # ERR no matching operator overload for 'Ops - double': neither operand defines a compatible '__sub__'/'__rsub__'
+    c = o - 1
+    e = o - 1.5  # ERR no matching operator overload for 'Ops - float': neither operand defines a compatible '__sub__'/'__rsub__'
+    g = o - f  # ERR no matching operator overload for 'Ops - float': neither operand defines a compatible '__sub__'/'__rsub__'
+    h = o * 1
+    i = o * True
+    j = o * "a"  # ERR no matching operator overload for 'Ops * str': neither operand defines a compatible '__mul__'/'__rmul__'
+    k = o % n
+    l = o % s  # ERR cannot convert 'list[str]' to 'list[int]': type parameter 'T' of 'list' is invariant: 'str' does not exactly match 'int'
+    m = o % [1]
+    p = o ^ 1  # ERR no matching operator overload for 'Ops ^ int': neither operand defines a compatible '__xor__'/'__rxor__'
+    q = o & 1  # ERR no matching operator overload for 'Ops & int': neither operand defines a compatible '__and__'/'__rand__'
+    r = o | 1.5  # ERR no matching operator overload for 'Ops | float': neither operand defines a compatible '__or__'/'__ror__'
+    t = o << s
+    v = o << 1  # ERR no matching operator overload for 'Ops << int': neither operand defines a compatible '__lshift__'/'__rlshift__'
+    w = o >> o  # ERR type argument 'Ops' does not satisfy the bound 'C' of type parameter 'T' of '__rshift__'
+    x = o / 1  # ERR cannot infer type parameter 'T' of '__truediv__' from an operand of type 'int'
+    y: int = o // 1  # ERR cannot assign None to a value of type 'int': its type is not nullable here (write 'int | None' on the target to allow None)
+
+
+def pow_of_classes(o: Ops) -> None:
+    a: int = pow(o, 2)  # ERR pow() takes numbers, not 'Ops'  # ERR incompatible type: 'float' is not assignable to 'int'
+    b: int = pow(2, o)  # ERR pow() takes numbers, not 'Ops'  # ERR incompatible type: 'float' is not assignable to 'int'
+    c = pow(o, "a")  # ERR pow() takes numbers, not 'Ops'  # ERR pow() takes numbers, not 'str'
+
+
+def through_a_bound[T: Ops, S: SubOps, U: (int, str), N](t: T, s: S, u: U, n: N) -> None:
+    a: int = t @ 1  # ERR incompatible type: 'str' is not assignable to 'int'
+    b: int = s @ 1  # ERR incompatible type: 'str' is not assignable to 'int'
+    c = t | 1  # ERR '__or__' of type parameter bound 'Ops' is declared with @overload and cannot be reached through the type parameter
+    d: int = t * 1.5  # ERR incompatible type: 'T' is not assignable to 'int'
+    e: int = 2 ** t  # ERR incompatible type: 'T' is not assignable to 'int'
+    f = t // 1
+    g: int = u + u
+    h = n + n  # ERR '__add__' is not available on type parameter 'N' -- give it a bound, e.g. '[N: SomeBase]'
+    i = 1 + n  # ERR '__add__' is not available on type parameter 'N' -- give it a bound, e.g. '[N: SomeBase]'
+
+
+def powers(x: int, y: float) -> None:
+    a: int = 2 ** -1  # ERR incompatible type: 'float' is not assignable to 'int'
+    b: str = 2 ** -x  # ERR incompatible type: 'int' is not assignable to 'str'
+    c: int = 2 ** -0
+    d: str = 2 ** -True  # ERR incompatible type: 'int' is not assignable to 'str'
+    e: str = 2 ** -1.5  # ERR incompatible type: 'float' is not assignable to 'str'
+    f = 2 ** -"a"  # ERR bad operand type for unary -: 'str' defines no '__neg__'
+
+
+def tuples(t: tuple[int, str], v: tuple[int, ...] | None, n: tuple[int, int] | None) -> None:
+    a: int = t + (missing, 1)  # ERR name 'missing' is not defined
+    b: int = (missing,) + t  # ERR name 'missing' is not defined
+    c: int = (*t, 1) + t  # ERR incompatible type: 'tuple[int, str, int, int, str]' is not assignable to 'int'
+    d = t + v  # ERR cannot apply operator '+' to a possibly-None value of type '_VarTuple[int] | None': narrow it first ('if x is not None:' or  # ERR no matching operator overload for 'tuple + _VarTuple': neither operand defines a compatible '__add__'/'__radd__'
+    e = t + n  # ERR cannot apply operator '+' to a possibly-None value of type 'tuple[int, int] | None': narrow it first ('if x is not None:' or  # ERR no matching operator overload for 'tuple + tuple': neither operand defines a compatible '__add__'/'__radd__'
+    f: int = t * 2  # ERR incompatible type: 'tuple[int, str, int, str]' is not assignable to 'int'
+    g: int = t * 40  # ERR incompatible type: '_VarTuple[object]' is not assignable to 'int'
+    h: int = t * -1  # ERR incompatible type: '_VarTuple[object]' is not assignable to 'int'
+    i = t * "a"  # ERR no matching operator overload for 'tuple * str': neither operand defines a compatible '__mul__'/'__rmul__'
+    j = t * None  # ERR no matching operator overload for 'tuple * None': neither operand defines a compatible '__mul__'/'__rmul__'
+
+
+def native_numbers(u: uint8_t, i: int32_t, l: uint64_t, f: cython.float, d: cython.double, b: cython.bint) -> None:
+    c: str = u + u  # ERR incompatible type: 'cython.libc.stdint.int32_t' is not assignable to 'str'
+    e: str = u + i  # ERR incompatible type: 'cython.libc.stdint.int32_t' is not assignable to 'str'
+    g: str = i + l  # ERR incompatible type: 'cython.libc.stdint.uint64_t' is not assignable to 'str'
+    h: str = u + f  # ERR incompatible type: 'cython.float' is not assignable to 'str'
+    j: str = i + d  # ERR incompatible type: 'cython.double' is not assignable to 'str'
+    k: str = b + i  # ERR incompatible type: 'cython.libc.stdint.int32_t' is not assignable to 'str'
+    m: str = i + b  # ERR incompatible type: 'cython.libc.stdint.int32_t' is not assignable to 'str'
+    n: str = b + b  # ERR incompatible type: 'int' is not assignable to 'str'
+    o: str = -u  # ERR incompatible type: 'cython.libc.stdint.int32_t' is not assignable to 'str'
+    p: str = ~b  # ERR incompatible type: 'int' is not assignable to 'str'
+    q = ~d  # ERR bad operand type for unary ~: 'cython.double' defines no '__invert__'
+    r: str = +f  # ERR incompatible type: 'cython.float' is not assignable to 'str'
+    s: str = u << u  # ERR incompatible type: 'cython.libc.stdint.int32_t' is not assignable to 'str'
+    t: str = b << b  # ERR incompatible type: 'int' is not assignable to 'str'
+    v: str = u + 1.5  # ERR incompatible type: 'float' is not assignable to 'str'
+    w: str = f + 1.5  # ERR incompatible type: 'cython.float' is not assignable to 'str'
+
+
+def pointers(p: cython.pointer[cython.int], q: cython.pointer[uint8_t], b: cython.bint, u: uint8_t) -> None:
+    a = p + b
+    c = p + u
+    d = p - q  # ERR unsupported pointer arithmetic 'cython.pointer[cython.int]' - 'cython.pointer[cython.libc.stdint.uint8_t]': a pointer is only
+    e = p - p
+    f = b + p
+    g = p * 2  # ERR unsupported pointer arithmetic 'cython.pointer[cython.int]' * 'int': a pointer is only added to or subtracted from an integer, or
+    h = p + 1.5  # ERR unsupported pointer arithmetic 'cython.pointer[cython.int]' + 'float': a pointer is only added to or subtracted from an integer,
+
+
+def iterators(v: vector[int]) -> None:
+    a = v.begin() + 1
+    b = v.begin() - 1
+    c = v.begin() * 2  # ERR no matching operator overload for 'vector_iterator * int': neither operand defines a compatible '__mul__'/'__rmul__'
+
+
+def parsed_choices(c: bool, x: int | None, o: object) -> None:
+    a = int(1 if c else "a")
+    b = int(missing if c else 1)  # ERR name 'missing' is not defined
+    d = int(C() if c else D())  # ERR int() argument must be a numeric primitive, a non-nullable str, or a class defining '__int__', not 'C'
+    e = float(1 if c else None)  # ERR cannot convert a possibly-None value of type 'int | None': narrow it first ('if x is not None:' or 'assert x is not None')
+    f = int((1 if c else "a") if c else 2.5)
+    g = int(c and "a")
+    h = int(1 if c else b"a")  # ERR int() argument must be a numeric primitive, a non-nullable str, or a class defining '__int__', not 'object'
+    i = int(1 if c else C())  # ERR int() argument must be a numeric primitive, a non-nullable str, or a class defining '__int__', not 'object'
+    j = int(x or "a")
+    k = int(x and "a")  # ERR int() argument must be a numeric primitive, a non-nullable str, or a class defining '__int__', not 'object'
+
+
+def memberships(n: NoParameter, h: HoldsNone, c: HoldsC, s: set[object], f: frozenset[object], b: bool, k: KeyError, x: C | None) -> None:
+    a = 1 in n
+    d = None in h
+    e = 1 in h  # ERR incompatible type: 'int' is not assignable to 'None'
+    g = None in c  # ERR None cannot be tested for in 'HoldsC': its '__contains__' takes a non-nullable 'C' (declare the parameter 'C | None')
+    i = D() in c
+    j = x in c  # ERR a value that may be None cannot be tested for in 'HoldsC': its '__contains__' takes a non-nullable 'C' (declare the parameter 'C
+    l = 1 in (s if b else f)
+    m = k in KeyError  # ERR 'in' requires a builtin container or a class defining '__contains__'
+    p = Color.RED in Color
+    q = C() in C  # ERR 'in' requires a builtin container or a class defining '__contains__'
+    r = n == None
+    t = None != n
+
+
+def identities(u: uint8_t, v: V, t: tuple[int, int], g: Callable[[], int], b: cython.bint) -> None:
+    a = u is u  # ERR 'is' compares object identity, which a flat numeric value does not have -- use '==' instead
+    c = v is v  # ERR 'is' compares object identity, which a @value_type does not have -- use '==' instead
+    d = t is not t  # ERR 'is not' compares object identity, which a fixed tuple does not have -- use '!=' instead
+    e = g is g  # ERR 'is' compares object identity, which a function value does not have -- use '==' instead
+    f = b is True  # ERR 'is' compares object identity, which a flat numeric value does not have -- use '==' instead
+    h = 1 is 1.5  # ERR 'is' compares object identity, which a flat numeric value does not have -- use '==' instead
+
+
+def orderings(a: list[Sub], b: list[Rich], c: list[C], d: list[D], e: dict[str, int], f: OrderedDict[str, int], g: type[C]) -> None:
+    h = a < b
+    i = b < a
+    j = c < d  # ERR '<' not supported between 'list[C]' and 'list[D]'
+    k = c < a  # ERR '<' not supported between 'list[C]' and 'list[Sub]'
+    l = e < f  # ERR '<' not supported between 'dict[str, int]' and '_OrderedDict[str, int]'
+    m = Color.RED < Color.GREEN
+    n = V(1) < V(2)  # ERR '<' not supported between 'V' and 'V': the @value_type 'V' defines no '__lt__', nor the reflected one
+    o = g < g
+    p = [e] < [f]  # ERR '<' not supported between 'list[dict[str, int]]' and 'list[_OrderedDict[str, int]]'
+
+
+def displays_compared(xs: list[object], ys: list[tuple[int, ...]], c: Rich) -> None:
+    a = [1] == xs
+    b = xs == [1]
+    d = [(1, 2)] == ys
+    e = ys == [(1, 2)]
+    f = [None] == xs  # ERR incompatible type: a possibly-None element in a 'list[object]' whose element type is not nullable
+    g = [missing] == xs  # ERR name 'missing' is not defined
+    h = [1, 2] < missing  # ERR name 'missing' is not defined
+    i = [1] == [missing]  # ERR name 'missing' is not defined
+    j = {1: "a"} == {1: 2}
+
+
+def __main__() -> int:
+    return 0

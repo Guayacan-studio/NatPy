@@ -74,12 +74,12 @@ class Half:
 
 
 class NoOperand:
-    def __iadd__(self) -> NoOperand:
+    def __iadd__(self) -> NoOperand:  # ERR 'NoOperand.__iadd__' must take the operand, and nothing else without a default
         return self
 
 
 class TwoOperands:
-    def __iadd__(self, a: int, b: int) -> TwoOperands:
+    def __iadd__(self, a: int, b: int) -> TwoOperands:  # ERR 'TwoOperands.__iadd__' must take the operand, and nothing else without a default
         return self
 
     def __isub__(self, a: int, b: int = 0) -> TwoOperands:
@@ -140,9 +140,10 @@ def augmented_names(c: C) -> None:
 
 
 def in_place_operands(n: NoOperand, t: TwoOperands) -> None:
-    n += 1  # ERR 'NoOperand.__iadd__' cannot run '+=': it must take the operand, and nothing else without a default
-    t += 1  # ERR 'TwoOperands.__iadd__' cannot run '+=': it must take the operand, and nothing else without a default
+    n += 1
+    t += 1
     t -= 1
+    t -= "a"  # ERR incompatible type: 'str' is not assignable to 'int'
 
 
 def global_none() -> None:  # ERR 'global nowhere' names no variable of the module: declare it at module level ('nowhere: <type> = <value>')
