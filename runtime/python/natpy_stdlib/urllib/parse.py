@@ -168,7 +168,7 @@ def _encode_pair(key: str, value: str, safe: str, encoding: str, errors: str, qu
 
 def parse_qsl(qs: str, keep_blank_values: bool = False, strict_parsing: bool = False, encoding: str = "utf-8", errors: str = "replace", max_num_fields: int | None = None, separator: str = "&") -> list[tuple[str, str]]:
     """Parse a query string into a list of ``(name, value)`` pairs (``+`` and ``%XX`` decoded)."""
-    if not separator or not isinstance(separator, str):
+    if not separator:
         raise ValueError("Separator must be of type string or bytes.")
     result: list[tuple[str, str]] = []
     if qs == "":
@@ -369,19 +369,14 @@ def _split(url_in: str, scheme_in: str | None, allow_fragments: bool) -> tuple[s
     fragment: str | None = None
     i: int = url.find(":")
     if i > 0 and url[0:1].isascii() and url[0:1].isalpha():
-        valid: bool = True
-        for c in url[:i]:
-            if c not in _SCHEME_CHARS:
-                valid = False
-                break
-        if valid:
+        if all([c in _SCHEME_CHARS for c in url[:i]]):
             scheme = url[:i].lower()
             url = url[i + 1:]
     if url[:2] == "//":
         split: tuple[str, str] = _split_netloc(url, 2)
         netloc = split[0]
         url = split[1]
-        if ("[" in netloc and "]" not in netloc) or ("]" in netloc and "[" not in netloc):
+        if ("[" in netloc) != ("]" in netloc):
             raise ValueError("Invalid IPv6 URL")
     if allow_fragments and "#" in url:
         head: tuple[str, str, str] = url.partition("#")
@@ -402,7 +397,7 @@ def _unsplit(scheme: str | None, netloc: str | None, url_in: str, query: str | N
         url = "//" + netloc + url
     elif url[:2] == "//":
         url = "//" + url
-    if scheme is not None and scheme != "":
+    if scheme is not None:
         url = scheme + ":" + url
     if query is not None:
         url = url + "?" + query
@@ -420,20 +415,13 @@ def urlsplit(url: str, scheme: str = "", allow_fragments: bool = True) -> SplitR
 
 
 def _or_empty(value: str | None) -> str:
-    if value is None:
-        return ""
-    return value
+    return "" if value is None else value
 
 
 def _split_params(url: str) -> tuple[str, str]:
     """``path;params`` -> ``(path, params)``, the ``;`` taken from the last segment only."""
-    if ";" in url:
-        slash: int = url.rfind("/")
-        i: int = url.find(";", slash + 1 if slash >= 0 else 0)
-        if i < 0:
-            return (url, "")
-        return (url[:i], url[i + 1:])
-    return (url, "")
+    i: int = url.find(";", url.rfind("/") + 1)
+    return (url, "") if i < 0 else (url[:i], url[i + 1:])
 
 
 def urlparse(url: str, scheme: str = "", allow_fragments: bool = True) -> ParseResult:
@@ -493,10 +481,10 @@ def urljoin(base: str, url: str, allow_fragments: bool = True) -> str:
     path: str = parts[2]
     query: str | None = parts[3]
     fragment: str | None = parts[4]
-    if scheme == "" or scheme in _USES_NETLOC:
-        if netloc is not None and netloc != "":
-            return _unsplit(scheme if scheme != "" else None, netloc, path, query, fragment)
-        netloc = bparts[1]
+    # Every scheme that resolves relative references has a network location too.
+    if netloc is not None and netloc != "":
+        return _unsplit(scheme if scheme != "" else None, netloc, path, query, fragment)
+    netloc = bparts[1]
     if path == "":
         path = bparts[2]
         if query is None:

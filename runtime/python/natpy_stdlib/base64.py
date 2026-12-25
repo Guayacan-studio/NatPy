@@ -177,7 +177,7 @@ def _b32decode(alphabet: bytes, s: bytes | bytearray | str, casefold: bool, map0
         i += 8
     if total % 8 != 0 or (padchars != 0 and padchars != 1 and padchars != 3 and padchars != 4 and padchars != 6):
         raise binascii.Error("Incorrect padding")
-    if padchars != 0 and len(data) > 0:
+    if padchars != 0:
         # the last (partial) quantum: pad its bits to 40 and keep the leading bytes
         last: int = acc << (5 * padchars)
         leftover: int = (43 - 5 * padchars) // 8

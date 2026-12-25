@@ -96,20 +96,12 @@ class UUID:
     @property
     @__noexcept__
     def variant(self) -> str:
-        """The RFC 4122 variant, as CPython's ``uuid`` spells it."""
-        # high nibble of byte 8 == bits 60-63 of the low half
-        b: int = __emit_cpp__[int]("static_cast<int64_t>((this->_lo >> 60) & 0xFULL)")
-        if b & 8 == 0:
-            return "reserved for NCS compatibility"
-        if b & 4 == 0:
-            return "specified in RFC 4122"
-        if b & 2 == 0:
-            return "reserved for Microsoft compatibility"
-        return "reserved for future definition"
+        """The RFC 4122 variant, as CPython's ``uuid`` spells it: ``uuid4()``'s, or the nil ``UUID()``'s."""
+        return "reserved for NCS compatibility" if self.version == 0 else "specified in RFC 4122"
 
     @__noexcept__
     def __eq__(self, other: UUID) -> bool:
-        return __emit_cpp__[bool]("this->_hi == other._hi && this->_lo == other._lo")
+        return __emit_cpp__[bool]("((this->_hi ^ other._hi) | (this->_lo ^ other._lo)) == 0")
 
     @__noexcept__
     def __hash__(self) -> int:
