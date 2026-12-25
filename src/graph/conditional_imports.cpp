@@ -28,16 +28,14 @@ struct Bindings {
 void record_bindings(const AstNode& stmt, Bindings& b) {
     if (stmt.kind() == "ImportFrom") {
         std::string module = stmt.string_field("module").value_or("");
-        for (const AstValue& a : stmt.list("names")) {
-            if (!a.is_node()) continue;
-            std::string name = a.as_node().string_field("name").value_or("");
-            b.symbols[a.as_node().string_field("asname").value_or(name)] = {module, name};
+        for (const AstNode& a : stmt.nodes("names")) {
+            std::string name = a.string_field("name").value_or("");
+            b.symbols[a.string_field("asname").value_or(name)] = {module, name};
         }
-    } else if (stmt.kind() == "Import") {
-        for (const AstValue& a : stmt.list("names")) {
-            if (!a.is_node()) continue;
-            std::string module = a.as_node().string_field("name").value_or("");
-            b.modules[a.as_node().string_field("asname").value_or(module)] = module;
+    } else {
+        for (const AstNode& a : stmt.nodes("names")) {
+            std::string module = a.string_field("name").value_or("");
+            b.modules[a.string_field("asname").value_or(module)] = module;
         }
     }
 }
@@ -57,35 +55,23 @@ public:
         if (state != 0) return;
         state = 1;
         ModuleOutline& outline = outlines_.at(module);
-        AstValue* body_value = outline.ast.get_mutable("body");
-        if (body_value != nullptr && body_value->is_list()) {
-            std::vector<AstValue>& body = body_value->as_list_mutable();
-            bool has_block = false;
-            for (const AstValue& v : body) has_block = has_block || (v.is_node() && v.as_node().kind() == "If");
-            if (has_block) {
-                Bindings bindings;
-                std::vector<AstValue> spliced;
-                for (AstValue& v : body) {
-                    if (!v.is_node()) {
-                        spliced.push_back(std::move(v));
-                        continue;
-                    }
-                    const std::string& kind = v.as_node().kind();
-                    if (kind == "If") {
-                        std::vector<AstValue> chosen;
-                        take_arm(v.as_node_mutable(), bindings, chosen);
-                        for (AstValue& c : chosen) {
-                            natpy::frontend::extract_import_statement(c.as_node(), outline, diagnostics_);
-                            spliced.push_back(std::move(c));
-                        }
-                        continue;
-                    }
-                    if (kind == "Import" || kind == "ImportFrom") record_bindings(v.as_node(), bindings);
-                    spliced.push_back(std::move(v));
+        std::vector<AstValue>& body = outline.ast.field("body").as_list_mutable();
+        Bindings bindings;
+        std::vector<AstValue> spliced;
+        for (AstValue& v : body) {
+            const std::string& kind = v.as_node().kind();
+            if (kind == "If") {
+                const size_t first = spliced.size();
+                take_arm(v.as_node_mutable(), bindings, spliced);
+                for (size_t i = first; i < spliced.size(); ++i) {
+                    natpy::frontend::extract_import_statement(spliced[i].as_node(), outline, diagnostics_);
                 }
-                body = std::move(spliced);
+                continue;
             }
+            if (kind == "Import" || kind == "ImportFrom") record_bindings(v.as_node(), bindings);
+            spliced.push_back(std::move(v));
         }
+        body = std::move(spliced);
         state_[module] = 2;
     }
 
@@ -96,10 +82,7 @@ private:
         const AstNode& test = if_node.node("test");
         std::optional<LiteralConst> cond = eval(test, bindings);
         if (!cond.has_value()) return;
-        AstValue* arm = if_node.get_mutable(truthy(*cond) ? "body" : "orelse");
-        if (arm == nullptr || !arm->is_list()) return;
-        for (AstValue& v : arm->as_list_mutable()) {
-            if (!v.is_node()) continue;
+        for (AstValue& v : if_node.field(truthy(*cond) ? "body" : "orelse").as_list_mutable()) {
             if (v.as_node().kind() == "If") {
                 take_arm(v.as_node_mutable(), bindings, out);
                 continue;
@@ -114,17 +97,12 @@ private:
         const std::string& kind = node.kind();
         if (kind == "Constant") {
             if (std::optional<bool> b = node.bool_field("value")) return make_bool(*b);
-            if (std::optional<int64_t> i = node.int_field("value")) return LiteralConst{*i, false};
-            return std::nullopt;
+            return LiteralConst{node.get("value")->as_int(), false};
         }
         if (kind == "UnaryOp") {
-            const AstNode& op = node.node("op");
-            const AstNode& operand = node.node("operand");
-            std::optional<LiteralConst> v = eval(operand, bindings);
+            std::optional<LiteralConst> v = eval(node.node("operand"), bindings);
             if (!v.has_value()) return std::nullopt;
-            if (op.kind() == "Not") return make_bool(!truthy(*v));
-            if (op.kind() == "USub") return LiteralConst{-v->value, false};
-            return std::nullopt;
+            return node.node("op").kind() == "Not" ? make_bool(!truthy(*v)) : LiteralConst{-v->value, false};
         }
         if (kind == "BoolOp") {
             bool is_and = node.node("op").kind() == "And";
@@ -142,7 +120,7 @@ private:
             if (!left.has_value()) return std::nullopt;
             const std::vector<AstValue>& ops = node.list("ops");
             const std::vector<AstValue>& rhs = node.list("comparators");
-            for (std::size_t i = 0; i < ops.size() && i < rhs.size(); ++i) {
+            for (std::size_t i = 0; i < ops.size(); ++i) {
                 std::optional<LiteralConst> right = eval(rhs[i].as_node(), bindings);
                 if (!right.has_value()) return std::nullopt;
                 const std::string& op = ops[i].as_node().kind();
@@ -166,26 +144,21 @@ private:
             }
             return constant(it->second.first, it->second.second, node.span(), 0);
         }
-        if (kind == "Attribute") {
-            std::string attr = node.string_field("attr").value_or("");
-            std::string dotted;
-            for (const AstNode* base = node.child("value"); base != nullptr; base = &base->node("value")) {
-                if (base->kind() == "Name") {
-                    dotted = base->string_field("id").value_or("") + (dotted.empty() ? "" : "." + dotted);
-                    break;
-                }
-                dotted = base->string_field("attr").value_or("") + (dotted.empty() ? "" : "." + dotted);
-            }
-            auto it = bindings.modules.find(dotted);
-            if (it == bindings.modules.end()) {
-                error("'" + dotted + "' in a conditional import condition must be a module imported earlier with "
-                      "'import'",
-                      node.span());
-                return std::nullopt;
-            }
-            return constant(it->second, attr, node.span(), 0);
+        // `module.name`: a dotted name, as S2 checked.
+        std::string dotted;
+        const AstNode* base = &node.node("value");
+        for (; base->kind() == "Attribute"; base = &base->node("value")) {
+            dotted = "." + base->string_field("attr").value_or("") + dotted;
         }
-        return std::nullopt;
+        dotted = base->string_field("id").value_or("") + dotted;
+        auto it = bindings.modules.find(dotted);
+        if (it == bindings.modules.end()) {
+            error("'" + dotted + "' in a conditional import condition must be a module imported earlier with "
+                  "'import'",
+                  node.span());
+            return std::nullopt;
+        }
+        return constant(it->second, node.string_field("attr").value_or(""), node.span(), 0);
     }
 
     // The value of `module.name`, following re-exports to the defining module.
@@ -214,7 +187,7 @@ private:
             }
             select_module(module);
             for (const natpy::frontend::ImportDecl& imp : outline_it->second.imports) {
-                if (imp.kind != ImportKind::FromImport || imp.implicit) continue;
+                if (imp.kind != ImportKind::FromImport) continue;
                 for (const natpy::frontend::ImportedSymbol& sym : imp.symbols) {
                     if (sym.alias.value_or(sym.name) == name) return constant(imp.module, sym.name, use, depth + 1);
                 }
