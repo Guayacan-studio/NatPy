@@ -18,6 +18,7 @@
 #include "cfg.h"
 #include "definite_assign.h"
 #include "escape.h"
+#include "interface_lookup.h"
 #include "liveness.h"
 #include "ssa.h"
 
@@ -73,9 +74,8 @@ void collect_converted_names(const TypedNode& tn, std::unordered_set<std::string
 // lambdas included (a comprehension's walrus binds the enclosing function's name).
 void collect_walrus_targets(const AstNode& n, std::unordered_set<std::string>& out) {
     if (n.kind() == "NamedExpr") {
-        if (const AstNode* t = n.child("target"); t != nullptr) {
-            out.insert(t->string_field("id").value_or(""));
-        }
+        const AstNode& t = n.node("target");
+        out.insert(t.string_field("id").value_or(""));
     }
     for_each_child(n, [&](const AstNode& c) { collect_walrus_targets(c, out); });
 }
@@ -98,28 +98,6 @@ int mark_deref_borrow_reads(TypedNode& tn, const std::unordered_set<std::string>
         marked += mark_deref_borrow_reads(c, eligible);
     }
     return marked;
-}
-
-// The function/method a TypedModule::functions key names -- the specific
-// overload for an overload_body_key (functions-and-calls.md §11).
-const ResolvedFunction* find_resolved_function(const ResolvedInterface& iface, const std::string& key) {
-    auto [qualified_name, overload_index] = natpy::sema::split_overload_body_key(key);
-    const ResolvedFunction* rf = nullptr;
-    const std::string::size_type dot = qualified_name.rfind('.');
-    if (dot == std::string::npos) {
-        auto it = iface.functions.find(qualified_name);
-        if (it != iface.functions.end()) rf = &it->second;
-    } else if (auto cit = iface.classes.find(qualified_name.substr(0, dot)); cit != iface.classes.end()) {
-        const std::string method = qualified_name.substr(dot + 1);
-        for (const ResolvedFunction& m : cit->second.methods) {
-            if (m.name == method) {
-                rf = &m;
-                break;
-            }
-        }
-    }
-    if (rf == nullptr || !overload_index.has_value()) return rf;
-    return *overload_index < rf->overloads.size() ? &rf->overloads[*overload_index] : nullptr;
 }
 
 bool is_move_sink(ReadRole role) {
@@ -219,7 +197,7 @@ int insert_moves(const FunctionCfg& cfg, const LivenessResult& live, const Typed
                 continue;
             }
             auto tit = types.find(e.site);
-            if (tit == types.end() || tit->second == nullptr || !tit->second->type.has_value()) {
+            if (tit == types.end()) {
                 continue;
             }
             // The checker may have made another expression of the name (`return self` as a `Callable`), and a value type's
@@ -306,14 +284,14 @@ int insert_cursors(const FunctionCfg& cfg, const SsaResult& ssa, const EscapeRes
                 continue;
             }
             std::optional<std::string> src = e.def_value->string_field("id");
-            if (!src || safe_source.count(*src) == 0) {
+            if (safe_source.count(*src) == 0) {
                 continue;
             }
             if (def_count[c] != 1 || narrowed.count(c) != 0) {
                 continue;
             }
             auto dit = ssa.def_value_id.find(cursor_def);
-            if (dit == ssa.def_value_id.end() || esc.escapes(dit->second)) {
+            if (esc.escapes(dit->second)) {
                 continue;
             }
             // Every use of the cursor must be a plain `->` dereference.
@@ -330,13 +308,7 @@ int insert_cursors(const FunctionCfg& cfg, const SsaResult& ssa, const EscapeRes
             // The RHS carries the reliable ResolvedType (a store-position
             // target Name is often left untyped by the checker).
             auto vit = types.find(e.def_value);
-            if (vit == types.end() || vit->second == nullptr || !vit->second->type.has_value()) {
-                continue;
-            }
             auto tit = types.find(e.site);
-            if (tit == types.end() || tit->second == nullptr) {
-                continue;
-            }
             tit->second->annotations.storage = TypedAnnotations::Storage::Borrow;
             sources.insert(*src);
             ++marked;
@@ -391,40 +363,6 @@ struct FnBorrowFacts {
 
 std::string fn_key(const std::string& module, const std::string& name) { return module + "::" + name; }
 
-const ClassInterface* find_class_iface_in(const std::map<std::string, ResolvedInterface>& interfaces,
-                                          const natpy::sema::TypeId& id) {
-    auto mit = interfaces.find(id.module);
-    if (mit == interfaces.end()) {
-        return nullptr;
-    }
-    auto cit = mit->second.classes.find(id.name);
-    return cit == mit->second.classes.end() ? nullptr : &cit->second;
-}
-
-// True if any (transitive) base of `ci` declares a method named `name`, or a
-// base cannot be resolved (conservative: an unknown base might declare it).
-bool base_chain_declares(const std::map<std::string, ResolvedInterface>& interfaces, const ClassInterface& ci,
-                         const std::string& name, std::vector<const ClassInterface*>& visited) {
-    for (const ClassInterface* v : visited) {
-        if (v == &ci) {
-            return false;
-        }
-    }
-    visited.push_back(&ci);
-    for (const ResolvedFunction& m : ci.methods) {
-        if (m.name == name) {
-            return true;
-        }
-    }
-    for (const natpy::sema::ResolvedBase& b : ci.bases) {
-        const ClassInterface* bci = find_class_iface_in(interfaces, b.id);
-        if (bci == nullptr || base_chain_declares(interfaces, *bci, name, visited)) {
-            return true;
-        }
-    }
-    return false;
-}
-
 // Every one of `rf`'s own type parameters is enum-kind-bounded -- i.e. the
 // method is a member template only because of the implicit type parameter a
 // bare `Enum`/`IntEnum`/`StrEnum` parameter annotation desugars to
@@ -434,15 +372,9 @@ bool base_chain_declares(const std::map<std::string, ResolvedInterface>& interfa
 // and the borrow analysis for those is unaffected by which enum class each
 // instantiation picks.
 bool only_enum_kind_type_params(const ResolvedFunction& rf) {
-    if (rf.type_params.empty()) {
-        return false;
-    }
-    for (const natpy::sema::ResolvedTypeParam& tp : rf.type_params) {
-        if (!natpy::sema::enum_bound_of(tp).has_value()) {
-            return false;
-        }
-    }
-    return true;
+    return std::all_of(rf.type_params.begin(), rf.type_params.end(), [](const natpy::sema::ResolvedTypeParam& tp) {
+        return natpy::sema::enum_bound_of(tp).has_value();
+    });
 }
 
 // A `@final` class's own, statically-dispatched instance method: no subclass
@@ -453,44 +385,19 @@ bool only_enum_kind_type_params(const ResolvedFunction& rf) {
 // eligible; any other type parameter keeps the whole method Owned, since an
 // opaque `T` slot has no `T*` spelling for the analysis to reason about.
 bool is_final_static_dispatch_method(const std::string& cls, const std::string& method, const ResolvedFunction& rf,
-                                     const ResolvedInterface* iface,
+                                     const ResolvedInterface& iface,
                                      const std::map<std::string, ResolvedInterface>& interfaces) {
-    if (rf.is_classmethod || rf.is_generator || rf.is_abstract ||
-        (!rf.type_params.empty() && !only_enum_kind_type_params(rf))) {
-        return false;
-    }
+    if (rf.is_classmethod || rf.is_abstract || !only_enum_kind_type_params(rf)) return false;
     if (method.rfind("__", 0) == 0) {
         return false;  // dunders / synthesized accessors keep the standard convention
     }
-    if (iface == nullptr) {
-        return false;
-    }
-    auto cit = iface->classes.find(cls);
-    if (cit == iface->classes.end()) {
-        return false;
-    }
-    const ClassInterface& ci = cit->second;
-    if (!ci.is_final || !ci.type_params.empty()) {
-        return false;
-    }
-    bool declared_here = false;
-    for (const ResolvedFunction& m : ci.methods) {
-        if (m.name == method) {
-            declared_here = true;
-            break;
-        }
-    }
-    if (!declared_here) {
-        return false;  // inherited -- the declaring base owns the convention
-    }
-    for (const natpy::sema::ResolvedBase& b : ci.bases) {
-        const ClassInterface* bci = find_class_iface_in(interfaces, b.id);
-        std::vector<const ClassInterface*> visited;
-        if (bci == nullptr || base_chain_declares(interfaces, *bci, method, visited)) {
-            return false;
-        }
-    }
-    return true;
+    const ClassInterface& ci = iface.classes.at(cls);
+    if (!ci.is_final || !ci.type_params.empty()) return false;
+    const auto chain = class_chain(interfaces, ci);
+    return chain.has_value() && std::none_of(chain->begin() + 1, chain->end(), [&](const ClassInterface* base) {
+               return std::any_of(base->methods.begin(), base->methods.end(),
+                                  [&](const ResolvedFunction& m) { return m.name == method; });
+           });
 }
 
 // A free function (no '.' in the qualified name), a `@staticmethod` (a
@@ -498,7 +405,7 @@ bool is_final_static_dispatch_method(const std::string& cls, const std::string& 
 // dispatched instance method is a borrowed-parameter candidate. Overridable
 // methods, classmethods and constructors carry an override set / receiver
 // convention and stay Owned.
-bool is_eligible_fn(const std::string& qualified_name, const ResolvedFunction& rf, const ResolvedInterface* iface,
+bool is_eligible_fn(const std::string& qualified_name, const ResolvedFunction& rf, const ResolvedInterface& iface,
                     const std::map<std::string, ResolvedInterface>& interfaces) {
     if (rf.is_lru_cached) return false;  // the cache key holds every argument
     const std::string::size_type dot = qualified_name.rfind('.');
@@ -507,26 +414,6 @@ bool is_eligible_fn(const std::string& qualified_name, const ResolvedFunction& r
     }
     return is_final_static_dispatch_method(qualified_name.substr(0, dot), qualified_name.substr(dot + 1), rf, iface,
                                            interfaces);
-}
-
-// A mutable ResolvedFunction* for a "free_fn" / "Class.method" qualified name.
-ResolvedFunction* find_resolved_function_mut(ResolvedInterface& iface, const std::string& qualified_name) {
-    const std::string::size_type dot = qualified_name.rfind('.');
-    if (dot == std::string::npos) {
-        auto it = iface.functions.find(qualified_name);
-        return it == iface.functions.end() ? nullptr : &it->second;
-    }
-    auto cit = iface.classes.find(qualified_name.substr(0, dot));
-    if (cit == iface.classes.end()) {
-        return nullptr;
-    }
-    const std::string method = qualified_name.substr(dot + 1);
-    for (ResolvedFunction& m : cit->second.methods) {
-        if (m.name == method) {
-            return &m;
-        }
-    }
-    return nullptr;
 }
 
 // Collect, per parameter name, the (callee key, slot) pairs a bare-Name
@@ -539,9 +426,7 @@ void collect_callarg_flows(const TypedNode& tn,
     if (tn.kind == natpy::ir::TypedNodeKind::Lambda) {
         return;
     }
-    if (tn.ast != nullptr && tn.ast->kind() == "Call" && tn.annotations.callee_may_borrow &&
-        tn.annotations.callee.has_value() &&
-        tn.annotations.call_binding.has_value()) {
+    if (tn.ast != nullptr && tn.ast->kind() == "Call" && tn.annotations.callee_may_borrow) {
         const std::string& callee = tn.annotations.callee->key;
         const auto& in_order = tn.annotations.call_binding->args_in_param_order;
         for (size_t slot = 0; slot < in_order.size(); ++slot) {
@@ -550,7 +435,7 @@ void collect_callarg_flows(const TypedNode& tn,
                 continue;
             }
             std::optional<std::string> id = a->string_field("id");
-            if (id && param_slot.count(*id) != 0) {
+            if (param_slot.count(*id) != 0) {
                 out[*id].push_back({callee, slot});
             }
         }
@@ -582,9 +467,8 @@ void collect_address_taken_methods(const TypedNode& tn, std::unordered_set<std::
 // subtracted structurally.
 void collect_call_callee_nodes(const TypedNode& tn, std::unordered_set<const AstNode*>& out) {
     if (tn.ast != nullptr && tn.ast->kind() == "Call") {
-        if (const AstNode* f = tn.ast->child("func")) {
-            out.insert(f);
-        }
+        const AstNode& f = tn.ast->node("func");
+        out.insert(&f);
     }
     for (const TypedNode& c : tn.children) {
         collect_call_callee_nodes(c, out);
@@ -600,9 +484,8 @@ void collect_referenced_names(const TypedNode& tn, const std::unordered_set<cons
     const bool is_load = ctx == nullptr || ctx->kind() == "Load";
     if (tn.ast != nullptr && tn.ast->kind() == "Name" && is_load && callees.count(tn.ast) == 0 &&
         (!tn.type.has_value() || tn.annotations.selected_overload_value.has_value())) {
-        if (std::optional<std::string> id = tn.ast->string_field("id")) {
-            out.insert(*id);
-        }
+        std::optional<std::string> id = tn.ast->string_field("id");
+        out.insert(*id);
     }
     for (const TypedNode& c : tn.children) {
         collect_referenced_names(c, callees, out);
@@ -613,9 +496,8 @@ void collect_referenced_names(const TypedNode& tn, const std::unordered_set<cons
 
 const natpy::sema::ResolvedType* typed_type(const AstNode* n,
                                             const std::unordered_map<const AstNode*, TypedNode*>& types) {
-    if (n == nullptr) return nullptr;
     auto it = types.find(n);
-    if (it == types.end() || it->second == nullptr || !it->second->type.has_value()) return nullptr;
+    if (it == types.end() || !it->second->type.has_value()) return nullptr;
     return &*it->second->type;
 }
 
@@ -632,11 +514,10 @@ bool is_builtin_named(const natpy::sema::TypeId& id, std::initializer_list<const
 // Deciding by the spelling alone would take `from helpers import grow as len` for the builtin.
 bool builtin_name_call(const AstNode* call, const char* name,
                        const std::unordered_map<const AstNode*, TypedNode*>& types) {
-    if (call == nullptr || call->kind() != "Call") return false;
-    const AstNode* f = call->child("func");
-    if (f == nullptr || f->kind() != "Name" || f->string_field("id").value_or("") != name) return false;
+    if (call->kind() != "Call") return false;
+    const AstNode& f = call->node("func");
+    if (f.kind() != "Name" || f.string_field("id").value_or("") != name) return false;
     auto it = types.find(call);
-    if (it == types.end() || it->second == nullptr) return false;
     // The arguments of a call with a `*spread` are not the ones its AST lists.
     const natpy::ir::TypedAnnotations& a = it->second->annotations;
     return !a.callee_name_rebound && a.expanded_args == nullptr;
@@ -655,25 +536,20 @@ bool is_inert_value(const natpy::sema::ResolvedType& t) {
     if (t.is_type_param || t.is_generator) return false;
     // A native numeric scalar is as inert as a Python `float` -- `from cython import double as float` makes every
     // `float` of a module one.
-    if (natpy::sema::is_native_cpp(t)) return !t.nullable && is_native_numeric_id(t.id);
+    if (natpy::sema::is_native_cpp(t)) return is_native_numeric_id(t.id);
     return is_builtin_named(t.id, {"int", "float", "bool", "str"});
 }
 
-// Set while the stdlib itself is being built (`--no-stdlib --lib-name natpy_stdlib`): its own modules are the stdlib's.
-bool g_building_stdlib = false;
-
-// The stdlib's own `array.array` (in the stdlib's build, the module being compiled).
+// The stdlib's own `array.array`, and no class of a project's own `array.py`.
 bool is_stdlib_array_id(const natpy::sema::TypeId& id, const std::map<std::string, ResolvedInterface>& interfaces) {
-    if (id.module != "array" || id.name != "array" || id.args.size() != 1) return false;
-    auto mit = interfaces.find("array");
-    return mit != interfaces.end() && (mit->second.from_stdlib || g_building_stdlib);
+    return id.module == "array" && id.name == "array" && interfaces.at("array").from_stdlib;
 }
 
 // The kind of a sequence a frozen region may hoist (Phase 3f): a builtin `list`, `bytes`, `bytearray`, or the
 // stdlib's `array`; none for anything else (a nullable one included).
 std::optional<natpy::ir::HoistKind> hoist_kind(const natpy::sema::ResolvedType* t,
                                                const std::map<std::string, ResolvedInterface>& interfaces) {
-    if (t == nullptr || t->nullable || t->is_generator || t->is_type_param || t->is_native_cpp) return std::nullopt;
+    if (t->is_type_param || t->is_native_cpp) return std::nullopt;
     if (is_builtin_named(t->id, {"list"})) return natpy::ir::HoistKind::List;
     if (is_builtin_named(t->id, {"bytes"})) return natpy::ir::HoistKind::Bytes;
     if (is_builtin_named(t->id, {"bytearray"})) return natpy::ir::HoistKind::ByteArray;
@@ -681,39 +557,20 @@ std::optional<natpy::ir::HoistKind> hoist_kind(const natpy::sema::ResolvedType* 
     return std::nullopt;
 }
 
-// Where `attr` of class `id` is declared: 1 a plain field, 2 a property (a getter call), 0 neither.
-int member_kind(const std::map<std::string, ResolvedInterface>& interfaces, const natpy::sema::TypeId& id,
-                const std::string& attr, int depth = 0) {
-    if (depth > 16) return 0;
-    const ClassInterface* ci = find_class_iface_in(interfaces, id);
-    if (ci == nullptr) return 0;
-    for (const natpy::sema::PropertyInfo& p : ci->properties) {
-        if (p.name == attr) return 2;
-    }
-    for (const natpy::sema::ResolvedField& f : ci->fields) {
-        if (f.name == attr) return 1;
-    }
-    for (const natpy::sema::ResolvedBase& b : ci->bases) {
-        if (int k = member_kind(interfaces, b.id, attr, depth + 1)) return k;
-    }
-    return 0;
-}
-
-// The declared type of the plain field `attr` of class `id` (searching its bases); null for a property, a
-// method or an unknown name.
-const natpy::sema::ResolvedType* field_type(const std::map<std::string, ResolvedInterface>& interfaces,
-                                            const natpy::sema::TypeId& id, const std::string& attr, int depth = 0) {
-    if (depth > 16) return nullptr;
-    const ClassInterface* ci = find_class_iface_in(interfaces, id);
+// The plain field `attr` of class `id`, its own or a base's; null for a property (a getter call), a method or an
+// unknown name.
+const natpy::sema::ResolvedField* plain_field(const std::map<std::string, ResolvedInterface>& interfaces,
+                                              const natpy::sema::TypeId& id, const std::string& attr) {
+    const ClassInterface* ci = find_class(interfaces, id);
     if (ci == nullptr) return nullptr;
     for (const natpy::sema::PropertyInfo& p : ci->properties) {
         if (p.name == attr) return nullptr;
     }
     for (const natpy::sema::ResolvedField& f : ci->fields) {
-        if (f.name == attr) return &f.type;
+        if (f.name == attr) return &f;
     }
     for (const natpy::sema::ResolvedBase& b : ci->bases) {
-        if (const natpy::sema::ResolvedType* t = field_type(interfaces, b.id, attr, depth + 1)) return t;
+        if (const natpy::sema::ResolvedField* f = plain_field(interfaces, b.id, attr)) return f;
     }
     return nullptr;
 }
@@ -736,99 +593,53 @@ bool release_safe(const natpy::sema::TypeId& id, const std::map<std::string, Res
         }
         return true;
     }
-    const ClassInterface* ci = find_class_iface_in(interfaces, id);
-    if (ci == nullptr || !(ci->is_final || ci->is_value_type) || !ci->type_params.empty() || !ci->emit_cpp.empty() ||
-        !ci->cpp_includes.empty()) {
-        return false;
-    }
-    for (const ResolvedFunction& m : ci->methods) {
-        if (m.name == "__del__") return false;
-    }
-    for (const natpy::sema::ResolvedBase& b : ci->bases) {
-        const ClassInterface* bci = find_class_iface_in(interfaces, b.id);
-        if (bci == nullptr || !bci->emit_cpp.empty() || !bci->cpp_includes.empty()) return false;
-        for (const ResolvedFunction& m : bci->methods) {
-            if (m.name == "__del__") return false;
-        }
-        for (const natpy::sema::ResolvedField& f : bci->fields) {
-            if (!f.type.is_native_cpp && !release_safe(f.type.id, interfaces, depth + 1)) return false;
-        }
-    }
-    for (const natpy::sema::ResolvedField& f : ci->fields) {
-        if (f.type.is_native_cpp) continue;  // a native scalar or pointer field holds no handle
-        if (!release_safe(f.type.id, interfaces, depth + 1)) return false;
-    }
-    return true;
-}
-
-bool plain_data_id(const natpy::sema::TypeId& id, const std::map<std::string, ResolvedInterface>& interfaces,
-                   int depth = 0);
-
-// The class `ci` and its bases are plain data: a non-generic, non-enum `@value_type` with no hand-written C++, no
-// user code in its construction or destruction (`__init__`, `__post_init__`, `__new__`, `__del__`) and only plain
-// data fields.
-bool plain_data_class(const ClassInterface& ci, const std::map<std::string, ResolvedInterface>& interfaces,
-                      int depth) {
-    if (depth > 16 || !ci.is_value_type || ci.enum_kind != natpy::sema::EnumKind::None || !ci.type_params.empty() ||
-        !ci.emit_cpp.empty() || !ci.cpp_includes.empty() || ci.is_interface || ci.is_protocol) {
-        return false;
-    }
-    for (const ResolvedFunction& m : ci.methods) {
-        if (m.name == "__init__" || m.name == "__post_init__" || m.name == "__new__" || m.name == "__del__") {
-            return false;
-        }
-    }
-    for (const natpy::sema::ResolvedField& f : ci.fields) {
-        if (f.type.is_generator || (f.type.is_native_cpp && !is_native_numeric_id(f.type.id)) ||
-            !plain_data_id(f.type.id, interfaces, depth + 1)) {
-            return false;
-        }
-    }
-    for (const natpy::sema::ResolvedBase& b : ci.bases) {
-        const ClassInterface* bci = find_class_iface_in(interfaces, b.id);
-        if (bci == nullptr || !plain_data_class(*bci, interfaces, depth + 1)) return false;
-    }
-    return true;
+    const ClassInterface* ci = find_class(interfaces, id);
+    if (ci == nullptr || !(ci->is_final || ci->is_value_type) || !ci->type_params.empty()) return false;
+    const auto chain = class_chain(interfaces, *ci);
+    return chain.has_value() && std::all_of(chain->begin(), chain->end(), [&](const ClassInterface* c) {
+               return c->emit_cpp.empty() &&
+                      std::none_of(c->methods.begin(), c->methods.end(),
+                                   [](const ResolvedFunction& m) { return m.name == "__del__"; }) &&
+                      std::all_of(c->fields.begin(), c->fields.end(), [&](const natpy::sema::ResolvedField& f) {
+                          // A native scalar or pointer field holds no handle.
+                          return f.type.is_native_cpp || release_safe(f.type.id, interfaces, depth + 1);
+                      });
+           });
 }
 
 // Plain data (refcount-elision.md Phase 3c, element stores): a value that holds no handle, nothing with a
-// destructor and nothing a store could release -- `int`/`float`/`bool`, a fixed `tuple` of plain data, or a
-// plain_data_class `@value_type`. A `| None` of one is a `std::optional` of it, plain data too. Overwriting a list
-// slot of such a type copies bytes into the slot: it releases nothing and never reallocates the list's storage.
-bool plain_data_id(const natpy::sema::TypeId& id, const std::map<std::string, ResolvedInterface>& interfaces,
-                   int depth) {
-    if (depth > 16 || id.is_type_param) return false;
+// destructor and nothing a store could release -- a number, a fixed `tuple` of plain data, or a non-generic, non-enum
+// `@value_type` with no hand-written C++, no user code in its construction or destruction and only plain data fields, its
+// bases included. A `| None` of one is a `std::optional` of it, plain data too. Overwriting a list slot of such a type
+// copies bytes into the slot: it releases nothing and never reallocates the list's storage.
+bool plain_data_id(const natpy::sema::TypeId& id, const std::map<std::string, ResolvedInterface>& interfaces) {
+    if (id.is_type_param) return false;
     if (is_native_numeric_id(id)) return true;
     if (id.module.empty() || id.module == "builtins") {
         if (id.name == "int" || id.name == "float" || id.name == "bool") return true;
-        if (id.name != "tuple" || id.args.empty()) return false;
-        for (const natpy::sema::TypeId& a : id.args) {
-            if (!plain_data_id(a, interfaces, depth + 1)) return false;
-        }
-        return true;
+        return id.name == "tuple" && std::all_of(id.args.begin(), id.args.end(), [&](const natpy::sema::TypeId& a) {
+                   return plain_data_id(a, interfaces);
+               });
     }
-    const ClassInterface* ci = find_class_iface_in(interfaces, id);
-    return ci != nullptr && plain_data_class(*ci, interfaces, depth);
+    const ClassInterface* ci = find_class(interfaces, id);
+    if (ci == nullptr || !ci->is_value_type || ci->enum_kind != natpy::sema::EnumKind::None ||
+        !ci->type_params.empty()) {
+        return false;
+    }
+    const auto chain = class_chain(interfaces, *ci).value();
+    return std::all_of(chain.begin(), chain.end(), [&](const ClassInterface* c) {
+        return c->emit_cpp.empty() &&
+               std::none_of(c->methods.begin(), c->methods.end(),
+                            [](const ResolvedFunction& m) {
+                                return m.name == "__init__" || m.name == "__post_init__" || m.name == "__del__";
+                            }) &&
+               std::all_of(c->fields.begin(), c->fields.end(),
+                           [&](const natpy::sema::ResolvedField& f) { return plain_data_id(f.type.id, interfaces); });
+    });
 }
 
 bool plain_data_type(const natpy::sema::ResolvedType* t, const std::map<std::string, ResolvedInterface>& interfaces) {
-    return t != nullptr && !t->is_generator && (!t->is_native_cpp || is_native_numeric_id(t->id)) &&
-           plain_data_id(t->id, interfaces);
-}
-
-// The number of dataclass fields a plain_data_class constructor takes, its bases' first (-1 when unknown).
-int plain_data_field_count(const ClassInterface& ci, const std::map<std::string, ResolvedInterface>& interfaces,
-                           int depth = 0) {
-    if (depth > 16) return -1;
-    int n = 0;
-    for (const natpy::sema::ResolvedBase& b : ci.bases) {
-        const ClassInterface* bci = find_class_iface_in(interfaces, b.id);
-        if (bci == nullptr) return -1;
-        int k = plain_data_field_count(*bci, interfaces, depth + 1);
-        if (k < 0) return -1;
-        n += k;
-    }
-    return n + static_cast<int>(ci.fields.size());
+    return !t->is_generator && plain_data_id(t->id, interfaces);
 }
 
 // Whether a loop body provably never removes an element from any list nor runs user code that
@@ -865,24 +676,25 @@ struct LoopBodyScan {
     // field default is evaluated): it builds a value out of its arguments and runs no user code.
     bool plain_data_ctor(const AstNode* call) {
         auto it = types.find(call);
-        if (it == types.end() || it->second == nullptr || !it->second->type.has_value()) return false;
+        if (it == types.end()) return false;
         const TypedAnnotations& a = it->second->annotations;
         if (!a.callee.has_value() || a.callee->kind != natpy::ir::CalleeRef::Kind::SynthesizedDataclassCtor) {
             return false;
         }
         const natpy::sema::ResolvedType& rt = *it->second->type;
-        if (rt.nullable || !plain_data_type(&rt, interfaces)) return false;
-        const ClassInterface* ci = find_class_iface_in(interfaces, rt.id);
-        if (ci == nullptr) return false;
-        for (const natpy::frontend::AstNode& v : call->nodes("args")) {
-            if (v.kind() == "Starred") return false;
-        }
-        return plain_data_field_count(*ci, interfaces) == static_cast<int>(call->list("args").size());
+        if (!plain_data_type(&rt, interfaces)) return false;
+        size_t fields = 0;
+        const auto chain = class_chain(interfaces, *find_class(interfaces, rt.id)).value();
+        for (const ClassInterface* c : chain) fields += c->fields.size();
+        const std::vector<natpy::frontend::AstValue>& args = call->list("args");
+        return args.size() == fields && std::none_of(args.begin(), args.end(), [](const natpy::frontend::AstValue& a) {
+                   return a.as_node().kind() == "Starred";
+               });
     }
 
     // `cython.pointer[T]` to a native number or a plain data `@value_type` (refcount-elision.md Phase 3f).
     bool plain_pointer(const natpy::sema::ResolvedType* t) const {
-        if (t == nullptr || t->nullable || t->id.module != "cython" || t->id.name != "pointer" || t->id.args.size() != 1) {
+        if (t == nullptr || t->id.module != "cython" || t->id.name != "pointer" || t->id.args.size() != 1) {
             return false;
         }
         return is_native_numeric_id(t->id.args[0]) || plain_data_id(t->id.args[0], interfaces);
@@ -900,14 +712,14 @@ struct LoopBodyScan {
             "log10", "log1p", "fabs", "floor", "ceil", "trunc",   "copysign", "hypot",    "pow",   "fmod",
             "radians", "degrees", "isnan", "isinf", "isfinite", "erf", "erfc", "fma", "remainder", "ldexp"};
         auto it = types.find(call);
-        if (it == types.end() || it->second == nullptr) return false;
+        if (it == types.end()) return false;
         const TypedAnnotations& a = it->second->annotations;
         std::string key = a.callee.has_value() ? a.callee->key : "";
         if (key.rfind("math::", 0) != 0) return false;
         // The stdlib's `math`, by origin: a project's own `math.py` shadows it under the same name, and its `sqrt`
         // may do anything.
         auto mit = interfaces.find("math");
-        if (mit == interfaces.end() || !mit->second.from_stdlib) return false;
+        if (!mit->second.from_stdlib) return false;
         std::string name = natpy::sema::split_overload_body_key(key.substr(6)).first;
         return kMath.count(name) != 0;
     }
@@ -915,34 +727,29 @@ struct LoopBodyScan {
     bool inert_membership(const AstNode* compare) {
         const std::vector<natpy::frontend::AstValue>& ops = compare->list("ops");
         const std::vector<natpy::frontend::AstValue>& rights = compare->list("comparators");
-        if (ops.size() != 1 || rights.size() != 1 || !ops[0].is_node() || !rights[0].is_node()) return false;
+        if (ops.size() != 1) return false;
         if (ops[0].as_node().kind() != "In" && ops[0].as_node().kind() != "NotIn") return false;
         const natpy::sema::ResolvedType* ct = typed_type(&rights[0].as_node(), types);
-        return ct != nullptr && !ct->nullable && !ct->is_generator && !ct->id.args.empty() &&
-               is_builtin_named(ct->id, {"list", "_VarTuple", "set", "frozenset", "dict"}) &&
+        return !ct->id.args.empty() && is_builtin_named(ct->id, {"list", "_VarTuple", "set", "frozenset", "dict"}) &&
                is_builtin_named(ct->id.args[0], {"int", "float", "bool", "str"}) && inert(compare->child("left"));
     }
     // `d.items()`, `d.keys()` or `d.values()` of a builtin `dict`.
     bool dict_view_call(const AstNode* call) {
-        const AstNode* f = call == nullptr || call->kind() != "Call" ? nullptr : call->child("func");
+        const AstNode* f = call->kind() != "Call" ? nullptr : call->child("func");
         if (f == nullptr || f->kind() != "Attribute" || !call->list("args").empty() || !call->list("keywords").empty()) {
             return false;
         }
         const std::string attr = f->string_field("attr").value_or("");
         const natpy::sema::ResolvedType* rt = typed_type(f->child("value"), types);
-        return (attr == "items" || attr == "keys" || attr == "values") && rt != nullptr && !rt->nullable &&
+        return (attr == "items" || attr == "keys" || attr == "values") && rt != nullptr &&
                is_builtin_named(rt->id, {"dict"});
     }
     // What a `for` clause iterates: reading it to the end runs no user code.
     void iterable(const AstNode* it) {
-        if (it == nullptr) {
-            ok = false;
-            return;
-        }
-        if (dict_view_call(it)) return expr(it->child("func")->child("value"));
+        if (dict_view_call(it)) return expr(it->node("func").child("value"));
         const natpy::sema::ResolvedType* t = typed_type(it, types);
         const bool range = builtin_name_call(it, "range", types);
-        if (!range && (t == nullptr || t->nullable || t->is_generator ||
+        if (!range && (t->is_generator ||
                        !is_builtin_named(t->id, {"list", "_VarTuple", "tuple", "str", "set", "frozenset", "dict"}))) {
             ok = false;
         }
@@ -952,7 +759,6 @@ struct LoopBodyScan {
     void comprehension_from(const AstNode* comp, size_t at) {
         const std::vector<natpy::frontend::AstValue>& gens = comp->list("generators");
         for (size_t i = at; i < gens.size() && ok; ++i) {
-            if (!gens[i].is_node()) continue;
             const AstNode& g = gens[i].as_node();
             if (i > at) iterable(g.child("iter"));
             for (const natpy::frontend::AstNode& c : g.nodes("ifs")) {
@@ -974,13 +780,13 @@ struct LoopBodyScan {
     bool inert_fold(const AstNode* call, const std::string& name) {
         static const std::set<std::string> kFolds = {"any", "all", "sum", "min", "max"};
         const std::vector<natpy::frontend::AstValue>& args = call->list("args");
-        if (!comprehensions || kFolds.count(name) == 0 || args.size() != 1 || !args[0].is_node()) return false;
+        if (!comprehensions || kFolds.count(name) == 0 || args.size() != 1) return false;
         const std::string& k = args[0].as_node().kind();
         return (k == "GeneratorExp" || k == "ListComp") && inert(args[0].as_node().child("elt"));
     }
     void exprs(const std::vector<natpy::frontend::AstValue>& l) {
         for (const natpy::frontend::AstValue& v : l) {
-            if (v.is_node()) expr(&v.as_node());
+            expr(&v.as_node());
         }
     }
 
@@ -991,7 +797,7 @@ struct LoopBodyScan {
         if (k == "Attribute") {
             expr(e->child("value"));
             const natpy::sema::ResolvedType* bt = typed_type(e->child("value"), types);
-            if (bt == nullptr || member_kind(interfaces, bt->id, e->string_field("attr").value_or("")) != 1) {
+            if (bt == nullptr || plain_field(interfaces, bt->id, e->string_field("attr").value_or("")) == nullptr) {
                 ok = false;
             }
             return;
@@ -1038,14 +844,14 @@ struct LoopBodyScan {
         }
         if (k == "Subscript") {
             const natpy::sema::ResolvedType* bt = typed_type(e->child("value"), types);
-            const AstNode* key = e->child("slice");
+            const AstNode& key = e->node("slice");
             bool sequence = bt != nullptr && (is_builtin_named(bt->id, {"list", "_VarTuple", "tuple", "str", "bytes",
                                                                          "bytearray"}) ||
                                               is_stdlib_array_id(bt->id, interfaces));
-            bool dict_inert_key = bt != nullptr && is_builtin_named(bt->id, {"dict"}) && key != nullptr && inert(key);
+            bool dict_inert_key = bt != nullptr && is_builtin_named(bt->id, {"dict"}) && inert(&key);
             if (!sequence && !dict_inert_key && !plain_pointer(bt)) ok = false;
             expr(e->child("value"));
-            expr(key);
+            expr(&key);
             return;
         }
         if (k == "Slice") {
@@ -1059,26 +865,25 @@ struct LoopBodyScan {
                 ok = false;
                 return;
             }
-            const AstNode* f = e->child("func");
+            const AstNode& f = e->node("func");
             const std::vector<natpy::frontend::AstValue>& args = e->list("args");
             auto call_it = types.find(e);
-            const bool name_is_builtin =
-                call_it != types.end() && call_it->second != nullptr && !call_it->second->annotations.callee_name_rebound;
-            if (f != nullptr && f->kind() == "Name" && typed_type(f, types) == nullptr && name_is_builtin) {
+            const bool name_is_builtin = call_it != types.end() && !call_it->second->annotations.callee_name_rebound;
+            if (f.kind() == "Name" && name_is_builtin) {
                 static const std::set<std::string> kInertBuiltins = {"abs", "min", "max", "int", "float",
                                                                      "bool", "str", "round", "range", "print"};
-                const std::string name = f->string_field("id").value_or("");
-                if (name == "len" && args.size() == 1 && args[0].is_node()) {
+                const std::string name = f.string_field("id").value_or("");
+                if (name == "len") {
                     const natpy::sema::ResolvedType* at = typed_type(&args[0].as_node(), types);
-                    if (at == nullptr || !(is_builtin_named(at->id, {"list", "_VarTuple", "tuple", "str", "dict", "set",
-                                                                      "bytes", "bytearray"}) ||
-                                           is_stdlib_array_id(at->id, interfaces))) {
+                    if (!(is_builtin_named(
+                              at->id, {"list", "_VarTuple", "tuple", "str", "dict", "set", "bytes", "bytearray"}) ||
+                          is_stdlib_array_id(at->id, interfaces))) {
                         ok = false;
                     }
                     exprs(args);
                     return;
                 }
-                if (name == "isinstance" && args.size() == 2 && args[0].is_node()) {
+                if (name == "isinstance") {
                     expr(&args[0].as_node());
                     return;
                 }
@@ -1088,31 +893,30 @@ struct LoopBodyScan {
                 }
                 if (kInertBuiltins.count(name) != 0) {
                     for (const natpy::frontend::AstValue& a : args) {
-                        if (a.is_node() && !inert(&a.as_node())) ok = false;
+                        if (!inert(&a.as_node())) ok = false;
                     }
                     exprs(args);
                     return;
                 }
             }
-            if (f != nullptr && f->kind() == "Attribute") {
-                const natpy::sema::ResolvedType* rt = typed_type(f->child("value"), types);
-                if (other && rt != nullptr && !rt->nullable && args.size() == 1 && args[0].is_node() &&
-                    args[0].as_node().kind() != "Starred") {
-                    const std::string attr = f->string_field("attr").value_or("");
-                    if ((attr == "append" && is_builtin_named(rt->id, {"list"}) && other(f->child("value"))) ||
+            if (f.kind() == "Attribute") {
+                const natpy::sema::ResolvedType* rt = typed_type(f.child("value"), types);
+                if (other && rt != nullptr && args.size() == 1 && args[0].as_node().kind() != "Starred") {
+                    const std::string attr = f.string_field("attr").value_or("");
+                    if ((attr == "append" && is_builtin_named(rt->id, {"list"}) && other(f.child("value"))) ||
                         (attr == "add" && is_builtin_named(rt->id, {"set"}) && inert(&args[0].as_node()))) {
-                        expr(f->child("value"));
+                        expr(f.child("value"));
                         exprs(args);
                         return;
                     }
                 }
-                const bool dict_get = rt != nullptr && !rt->nullable && is_builtin_named(rt->id, {"dict"}) &&
-                                      f->string_field("attr").value_or("") == "get" && inert(e);
+                const bool dict_get = rt != nullptr && is_builtin_named(rt->id, {"dict"}) &&
+                                      f.string_field("attr").value_or("") == "get" && inert(e);
                 if (dict_get || (rt != nullptr && is_builtin_named(rt->id, {"str"}))) {
                     for (const natpy::frontend::AstValue& a : args) {
-                        if (a.is_node() && !inert(&a.as_node())) ok = false;
+                        if (!inert(&a.as_node())) ok = false;
                     }
-                    expr(f->child("value"));
+                    expr(f.child("value"));
                     exprs(args);
                     return;
                 }
@@ -1121,7 +925,7 @@ struct LoopBodyScan {
             // inert arguments: it reads its numbers and returns one, with no handle, field or list in reach.
             if (is_inert_math_call(e)) {
                 for (const natpy::frontend::AstValue& a : args) {
-                    if (a.is_node() && !inert(&a.as_node())) ok = false;
+                    if (!inert(&a.as_node())) ok = false;
                 }
                 exprs(args);
                 return;
@@ -1130,7 +934,7 @@ struct LoopBodyScan {
             // plain data values (a nested value, a tuple of numbers).
             if (elem_store && plain_data_ctor(e)) {
                 for (const natpy::frontend::AstValue& a : args) {
-                    if (a.is_node() && !inert(&a.as_node()) && !plain_data_type(typed_type(&a.as_node(), types), interfaces)) {
+                    if (!inert(&a.as_node()) && !plain_data_type(typed_type(&a.as_node(), types), interfaces)) {
                         ok = false;
                     }
                 }
@@ -1141,13 +945,12 @@ struct LoopBodyScan {
             // read.
             if (safe_call && safe_call(e)) {
                 for (const natpy::frontend::AstValue& a : args) {
-                    if (a.is_node() && (a.as_node().kind() == "Starred" ||
-                                        (!inert(&a.as_node()) &&
-                                         !plain_data_type(typed_type(&a.as_node(), types), interfaces)))) {
+                    if (a.as_node().kind() == "Starred" ||
+                        (!inert(&a.as_node()) && !plain_data_type(typed_type(&a.as_node(), types), interfaces))) {
                         ok = false;
                     }
                 }
-                if (f != nullptr && f->kind() == "Attribute") expr(f->child("value"));
+                if (f.kind() == "Attribute") expr(f.child("value"));
                 exprs(args);
                 return;
             }
@@ -1156,7 +959,7 @@ struct LoopBodyScan {
         }
         if (comprehensions && (k == "ListComp" || k == "SetComp" || k == "DictComp" || k == "GeneratorExp")) {
             const std::vector<natpy::frontend::AstValue>& gens = e->list("generators");
-            if (!gens.empty() && gens[0].is_node()) iterable(gens[0].as_node().child("iter"));
+            iterable(gens[0].as_node().child("iter"));
             comprehension_from(e, 0);
             return;
         }
@@ -1183,8 +986,7 @@ struct LoopBodyScan {
     // `d[k]` of another builtin `dict`, hashed by an inert key, whose values release nothing observable.
     bool dict_slot(const AstNode* subscript) {
         const natpy::sema::ResolvedType* dt = typed_type(subscript->child("value"), types);
-        return other && dt != nullptr && !dt->nullable && is_builtin_named(dt->id, {"dict"}) && dt->id.args.size() == 2 &&
-               other(subscript->child("value")) &&
+        return other && is_builtin_named(dt->id, {"dict"}) && other(subscript->child("value")) &&
                release_safe(dt->id.args[1], interfaces) && inert(subscript->child("slice"));
     }
 
@@ -1193,7 +995,7 @@ struct LoopBodyScan {
     }
 
     void target(const AstNode* t, const AstNode* value) {
-        if (!ok || t == nullptr) return;
+        if (!ok) return;
         const natpy::sema::ResolvedType* vt = typed_type(value, types);
         if (t->kind() == "Name") {
             if (t->string_field("id").value_or("") == source) ok = false;
@@ -1209,8 +1011,9 @@ struct LoopBodyScan {
             expr(t->child("value"));
             const natpy::sema::ResolvedType* bt = typed_type(t->child("value"), types);
             // The value released is the field's old one, whose dynamic class is any subclass of the declared type.
-            if (bt == nullptr || member_kind(interfaces, bt->id, t->string_field("attr").value_or("")) != 1 ||
-                !strict_droppable(field_type(interfaces, bt->id, t->string_field("attr").value_or("")))) {
+            const natpy::sema::ResolvedField* field =
+                plain_field(interfaces, bt->id, t->string_field("attr").value_or(""));
+            if (field == nullptr || !strict_droppable(&field->type)) {
                 ok = false;
             }
             return;
@@ -1238,7 +1041,7 @@ struct LoopBodyScan {
 
     void stmts(const std::vector<natpy::frontend::AstValue>& l) {
         for (const natpy::frontend::AstValue& v : l) {
-            if (v.is_node()) stmt(v.as_node());
+            stmt(v.as_node());
         }
     }
 
@@ -1257,28 +1060,28 @@ struct LoopBodyScan {
             expr(s.child("value"));
             target(s.child("target"), s.child("value"));
         } else if (k == "AugAssign") {
-            const AstNode* t = s.child("target");
-            if (t != nullptr && t->kind() == "Attribute" && inert(s.child("value"))) {
+            const AstNode& t = s.node("target");
+            if (t.kind() == "Attribute" && inert(s.child("value"))) {
                 // `b.vx += dx * m` on a plain field whose own type is inert: the operator is a builtin one
                 // and the value it replaces has nothing to release.
-                stored_attrs.insert(t->string_field("attr").value_or(""));
-                expr(t->child("value"));
-                const natpy::sema::ResolvedType* bt = typed_type(t->child("value"), types);
-                const natpy::sema::ResolvedType* ft =
-                    bt == nullptr ? nullptr : field_type(interfaces, bt->id, t->string_field("attr").value_or(""));
-                if (ft == nullptr || !is_inert_value(*ft)) ok = false;
+                stored_attrs.insert(t.string_field("attr").value_or(""));
+                expr(t.child("value"));
+                const natpy::sema::ResolvedType* bt = typed_type(t.child("value"), types);
+                const natpy::sema::ResolvedField* field =
+                    plain_field(interfaces, bt->id, t.string_field("attr").value_or(""));
+                if (field == nullptr || !is_inert_value(field->type)) ok = false;
                 expr(s.child("value"));
                 return;
             }
-            if (t != nullptr && t->kind() == "Subscript" && dict_slot(t) && inert(t) && inert(s.child("value"))) {
-                expr(t->child("value"));
-                expr(t->child("slice"));
+            if (t.kind() == "Subscript" && dict_slot(&t) && inert(&t) && inert(s.child("value"))) {
+                expr(t.child("value"));
+                expr(t.child("slice"));
                 expr(s.child("value"));
                 return;
             }
             // A target of any other type may have an in-place dunder, which changes the object itself: `ys *= 2` and
             // `ys += "ab"` grow the list `ys` names, a user's `__iadd__` runs whatever it likes.
-            if (t == nullptr || t->kind() != "Name" || t->string_field("id").value_or("") == source || !inert(t) ||
+            if (t.kind() != "Name" || t.string_field("id").value_or("") == source || !inert(&t) ||
                 !inert(s.child("value"))) {
                 ok = false;
                 return;
@@ -1290,32 +1093,32 @@ struct LoopBodyScan {
             stmts(s.list("body"));
             stmts(s.list("orelse"));
         } else if (k == "For") {
-            const AstNode* it = s.child("iter");
-            const natpy::sema::ResolvedType* itt = typed_type(it, types);
-            bool builtin_iter = it != nullptr && it->kind() == "Name" && itt != nullptr && !itt->is_generator &&
+            const AstNode& it = s.node("iter");
+            const natpy::sema::ResolvedType* itt = typed_type(&it, types);
+            bool builtin_iter = it.kind() == "Name" && itt != nullptr && !itt->is_generator &&
                                 is_builtin_named(itt->id, {"list", "_VarTuple", "tuple", "str"});
-            bool range_call = builtin_name_call(it, "range", types);
-            if (!builtin_iter && !range_call && other && it != nullptr && itt != nullptr && !itt->is_generator &&
-                !itt->nullable && is_builtin_named(itt->id, {"list", "_VarTuple", "tuple", "str"}) && strict_droppable(itt)) {
+            bool range_call = builtin_name_call(&it, "range", types);
+            if (!builtin_iter && !range_call && other && !itt->is_generator &&
+                is_builtin_named(itt->id, {"list", "_VarTuple", "tuple", "str"}) && strict_droppable(itt)) {
                 // The loop drops the iterated value when it ends.
                 builtin_iter = true;
-                expr(it);
+                expr(&it);
             }
-            const AstNode* tgt = s.child("target");
-            if ((!builtin_iter && !range_call) || tgt == nullptr || tgt->kind() != "Name" ||
-                tgt->string_field("id").value_or("") == source) {
+            const AstNode& tgt = s.node("target");
+            if ((!builtin_iter && !range_call) || tgt.kind() != "Name" ||
+                tgt.string_field("id").value_or("") == source) {
                 ok = false;
                 return;
             }
             // Each iteration rebinds the target, releasing its previous value.
             if (!range_call) {
-                const natpy::sema::ResolvedType* tt = typed_type(tgt, types);
-                if (!strict_droppable(tt) && !(fresh && fresh(tgt, it))) {
+                const natpy::sema::ResolvedType* tt = typed_type(&tgt, types);
+                if (!strict_droppable(tt) && !(fresh && fresh(&tgt, &it))) {
                     ok = false;
                     return;
                 }
             }
-            if (range_call) expr(it);
+            if (range_call) expr(&it);
             stmts(s.list("body"));
             stmts(s.list("orelse"));
         } else if (k == "Break" || k == "Continue" || k == "Pass") {
@@ -1349,10 +1152,10 @@ void collect_cursor_copies(TypedNode& n, const std::string& var,
                            std::unordered_map<const AstNode*, CursorCopy>& out) {
     if (n.kind == natpy::ir::TypedNodeKind::Assign) {
         const std::vector<natpy::frontend::AstValue>& targets = n.ast->list("targets");
-        const AstNode* value = n.ast->child("value");
-        if (targets.size() == 1 && targets[0].is_node() && targets[0].as_node().kind() == "Name" && value != nullptr &&
-            value->kind() == "Name" && value->string_field("id").value_or("") == var) {
-            out[value] = CursorCopy{targets[0].as_node().string_field("id").value_or(""), &n};
+        const AstNode& value = n.ast->node("value");
+        if (targets.size() == 1 && targets[0].as_node().kind() == "Name" && value.kind() == "Name" &&
+            value.string_field("id").value_or("") == var) {
+            out[&value] = CursorCopy{targets[0].as_node().string_field("id").value_or(""), &n};
         }
     }
     for (TypedNode& c : n.children) collect_cursor_copies(c, var, out);
@@ -1378,18 +1181,18 @@ bool deferrable_local(const std::string& x, const std::string& var, const Functi
     for (const BasicBlock& b : cfg.blocks) {
         for (const Event& e : b.events) {
             if (e.var != x) continue;
-            const bool in_body = e.site != nullptr && body_nodes.count(e.site) != 0;
+            const bool in_body = body_nodes.count(e.site) != 0;
             if (e.kind == Event::Kind::Read) {
                 if (in_body) return false;
                 if (x_type == nullptr) x_type = typed_type(e.site, types);
             } else if (in_body) {
                 if (copy_targets.count(e.site) == 0) return false;
-            } else if (e.site != nullptr && e.site->span().line.value_or(loop_line) < loop_line) {
+            } else if (e.site->span().line.value_or(loop_line) < loop_line) {
                 bound_before = true;  // declared before the loop in the emitted C++
             }
         }
     }
-    return bound_before && x_type != nullptr && is_borrowable_ref_type(*x_type);
+    return bound_before && is_borrowable_ref_type(*x_type);
 }
 
 // The target of the list loop `tn` may read the element in place (a cursor), the body scan aside: bound
@@ -1401,12 +1204,11 @@ bool loop_cursor_shape(TypedNode& tn, const FunctionCfg& cfg, const SsaResult& s
                        std::set<std::string>& deferred) {
     TypedNode& target = tn.children[1];
     const AstNode* tgt_ast = tn.ast->child("target");
-    if (tgt_ast == nullptr || tgt_ast->kind() != "Name" || !target.type.has_value() || target.type->nullable ||
-        !is_borrowable_ref_type(*target.type)) {
+    if (tgt_ast->kind() != "Name" || target.type->nullable || !is_borrowable_ref_type(*target.type)) {
         return false;
     }
     const std::string var = tgt_ast->string_field("id").value_or("");
-    if (var.empty() || narrowed.count(var) != 0) return false;
+    if (narrowed.count(var) != 0) return false;
 
     std::unordered_set<const AstNode*> body_nodes;
     for (const natpy::frontend::AstNode& v : tn.ast->nodes("body")) {
@@ -1432,7 +1234,6 @@ bool loop_cursor_shape(TypedNode& tn, const FunctionCfg& cfg, const SsaResult& s
             }
         }
     }
-    if (loop_def == nullptr) return false;
     for (const std::string& x : deferred) {
         if (!deferrable_local(x, var, cfg, types, body_nodes, copies, tn.ast->span().line.value_or(0)) ||
             !tn.ast->list("orelse").empty()) {
@@ -1441,7 +1242,7 @@ bool loop_cursor_shape(TypedNode& tn, const FunctionCfg& cfg, const SsaResult& s
     }
     auto dit = ssa.def_value_id.find(loop_def);
     // Escaping only into deferred locals is fine: those are re-owned right after the loop.
-    if (dit == ssa.def_value_id.end() || (esc.escapes(dit->second) && deferred.empty())) return false;
+    if (esc.escapes(dit->second) && deferred.empty()) return false;
     return true;
 }
 
@@ -1463,7 +1264,7 @@ bool distinct_containers(const natpy::sema::TypeId& a, const natpy::sema::TypeId
     auto plain = [](const natpy::sema::TypeId& t) {
         return !t.is_type_param && is_builtin_named(t, {"int", "float", "bool", "str", "list", "dict", "set", "tuple"});
     };
-    for (size_t i = 0; i < a.args.size() && i < b.args.size(); ++i) {
+    for (size_t i = 0; i < a.args.size(); ++i) {
         if (plain(a.args[i]) && plain(b.args[i]) && a.args[i].name != b.args[i].name) return true;
     }
     return false;
@@ -1482,10 +1283,9 @@ struct FreshBindings {
     bool other_container(const AstNode* c, const std::string& source, const natpy::sema::TypeId& read,
                          const std::unordered_map<const AstNode*, TypedNode*>& types) const {
         const natpy::sema::ResolvedType* t = typed_type(c, types);
-        if (t == nullptr) return false;
         if (distinct_containers(t->id, read)) return true;
         const std::string name = c->kind() == "Name" ? c->string_field("id").value_or("") : "";
-        return !name.empty() && name != source && unaliased && unaliased(name);
+        return !name.empty() && name != source && unaliased(name);
     }
 };
 
@@ -1500,18 +1300,17 @@ bool only_unaliasing_uses(const AstNode& n, const AstNode* parent, const std::st
                           const std::unordered_map<const AstNode*, TypedNode*>& types) {
     const std::string& k = n.kind();
     if (k == "Name" && n.string_field("id").value_or("") == name) {
-        const AstNode* ctx = n.child("ctx");
-        if (ctx != nullptr && ctx->kind() != "Load") return true;
-        if (parent == nullptr) return false;
+        const AstNode& ctx = n.node("ctx");
+        if (ctx.kind() != "Load") return true;
         const std::string& p = parent->kind();
         if (p == "Return" || p == "Compare") return true;
         if (p == "Subscript") return parent->child("value") == &n;
         if (p == "For" || p == "comprehension") return parent->child("iter") == &n;
         if (p != "Call") return false;
-        const AstNode* f = parent->child("func");
-        if (f != nullptr && f->kind() == "Attribute" && f->string_field("attr").value_or("") == "join") {
-            const natpy::sema::ResolvedType* rt = typed_type(f->child("value"), types);
-            return rt != nullptr && is_builtin_named(rt->id, {"str"});
+        const AstNode& f = parent->node("func");
+        if (f.kind() == "Attribute" && f.string_field("attr").value_or("") == "join") {
+            const natpy::sema::ResolvedType* rt = typed_type(f.child("value"), types);
+            return is_builtin_named(rt->id, {"str"});
         }
         for (const char* reader : {"len", "sum", "sorted", "min", "max", "any", "all", "str", "repr", "print"}) {
             if (builtin_name_call(parent, reader, types)) return true;
@@ -1521,8 +1320,7 @@ bool only_unaliasing_uses(const AstNode& n, const AstNode* parent, const std::st
     const AstNode* receiver = k == "Attribute" ? n.child("value") : nullptr;
     if (receiver != nullptr && receiver->kind() == "Name" && receiver->string_field("id").value_or("") == name) {
         // A method called at once; an in-place dunder returns the container itself.
-        return parent != nullptr && parent->kind() == "Call" && parent->child("func") == &n &&
-               !n.string_field("attr").value_or("__").starts_with("__");
+        return parent->kind() == "Call" && !n.string_field("attr").value_or("__").starts_with("__");
     }
     if (k == "Global" || k == "Nonlocal") {
         for (const natpy::frontend::AstValue& v : n.list("names")) {
@@ -1530,7 +1328,7 @@ bool only_unaliasing_uses(const AstNode& n, const AstNode* parent, const std::st
         }
     }
     const bool scope = k == "FunctionDef" || k == "Lambda";
-    const bool returned = k == "Tuple" && parent != nullptr && parent->kind() == "Return";
+    const bool returned = k == "Tuple" && parent->kind() == "Return";
     auto child = [&](const AstNode& c) {
         if (returned && c.kind() == "Name") return true;
         return scope ? !mentions_name(c, name) : only_unaliasing_uses(c, &n, name, types);
@@ -1552,11 +1350,11 @@ int insert_loop_cursors(TypedNode& tn, const FunctionCfg& cfg, const SsaResult& 
     for (TypedNode& c : tn.children) {
         marked += insert_loop_cursors(c, cfg, ssa, esc, types, narrowed, interfaces, fb);
     }
-    if (tn.kind != natpy::ir::TypedNodeKind::For || tn.children.size() < 3) return marked;
+    if (tn.kind != natpy::ir::TypedNodeKind::For) return marked;
     const TypedNode& iter = tn.children[0];
     TypedNode& target = tn.children[1];
-    if (!iter.type.has_value() || iter.type->is_generator || !is_builtin_named(iter.type->id, {"list"})) return marked;
-    const AstNode* tgt_ast = tn.ast->child("target");
+    if (iter.type->is_generator || !is_builtin_named(iter.type->id, {"list"})) return marked;
+    const AstNode& tgt_ast = tn.ast->node("target");
     std::set<std::string> deferred;
     const bool cursor = loop_cursor_candidate(tn, cfg, ssa, esc, types, narrowed, deferred);
 
@@ -1568,19 +1366,18 @@ int insert_loop_cursors(TypedNode& tn, const FunctionCfg& cfg, const SsaResult& 
     LoopBodyScan scan{types, interfaces,
                       iter.ast->kind() == "Name" ? iter.ast->string_field("id").value_or("")
                                                                          : std::string()};
-    const std::string var = tgt_ast != nullptr && tgt_ast->kind() == "Name" ? tgt_ast->string_field("id").value_or("")
-                                                                            : std::string();
+    const std::string var = tgt_ast.kind() == "Name" ? tgt_ast.string_field("id").value_or("") : std::string();
     scan.fresh = [&](const AstNode* t, const AstNode* value) {
-        if (cursor && value != nullptr && value->kind() == "Name" && value->string_field("id").value_or("") == var &&
-            t != nullptr && deferred.count(t->string_field("id").value_or("")) != 0) {
+        if (cursor && value->kind() == "Name" && value->string_field("id").value_or("") == var &&
+            deferred.count(t->string_field("id").value_or("")) != 0) {
             return true;
         }
-        return fb.fresh && fb.fresh(t, value, tn);
+        return fb.fresh(t, value, tn);
     };
     scan.other = [&](const AstNode* c) { return fb.other_container(c, scan.source, iter.type->id, types); };
-    if (!cursor && !all_target_names(tgt_ast, [&](const AstNode* name) {
+    if (!cursor && !all_target_names(&tgt_ast, [&](const AstNode* name) {
             return name->string_field("id").value_or("") != scan.source &&
-                   (scan.strict_droppable(typed_type(name, types)) || (fb.fresh_target && fb.fresh_target(name)));
+                   (scan.strict_droppable(typed_type(name, types)) || fb.fresh_target(name));
         })) {
         scan.ok = false;
     }
@@ -1623,12 +1420,13 @@ void freeze_comprehensions(TypedNode& n, const std::unordered_map<const AstNode*
         if (!scan.ok) continue;
         n.annotations.frozen_clauses |= uint32_t{1} << i;
         const natpy::frontend::AstValue& gen = n.ast->list("generators")[i];
-        const AstNode* source = gen.is_node() ? gen.as_node().child("iter") : nullptr;
-        if (scan.dict_view_call(source)) source = source->child("func")->child("value");
+        const AstNode* source = gen.as_node().child("iter");
+        if (scan.dict_view_call(source)) source = source->node("func").child("value");
         // A property's value may be a temporary, gone before the loop starts.
         while (source != nullptr && source->kind() == "Attribute") {
             const natpy::sema::ResolvedType* bt = typed_type(source->child("value"), types);
-            const bool field = bt != nullptr && member_kind(interfaces, bt->id, source->string_field("attr").value_or("")) == 1;
+            const bool field =
+                bt != nullptr && plain_field(interfaces, bt->id, source->string_field("attr").value_or("")) != nullptr;
             source = field ? source->child("value") : nullptr;
         }
         if (source != nullptr && source->kind() == "Name") n.annotations.unpinned_clauses |= uint32_t{1} << i;
@@ -1637,7 +1435,6 @@ void freeze_comprehensions(TypedNode& n, const std::unordered_map<const AstNode*
 
 // Every name `target` binds satisfies `pred`; false for anything but names and tuples of them.
 bool all_target_names(const AstNode* target, const std::function<bool(const AstNode*)>& pred) {
-    if (target == nullptr) return false;
     if (target->kind() == "Name") return pred(target);
     if (target->kind() != "Tuple") return false;
     for (const natpy::frontend::AstNode& v : target->nodes("elts")) {
@@ -1651,23 +1448,22 @@ void freeze_dict_loops(TypedNode& tn, const std::unordered_map<const AstNode*, T
                        const std::map<std::string, ResolvedInterface>& interfaces, const FreshBindings& fb,
                        const std::function<bool(const AstNode* call)>& safe_call) {
     for (TypedNode& c : tn.children) freeze_dict_loops(c, types, interfaces, fb, safe_call);
-    if (tn.kind != natpy::ir::TypedNodeKind::For || tn.children.size() < 3) return;
+    if (tn.kind != natpy::ir::TypedNodeKind::For) return;
     LoopBodyScan scan{types, interfaces, std::string()};
     const AstNode* iter = tn.ast->child("iter");
     const natpy::sema::ResolvedType* it = typed_type(iter, types);
     const bool view = scan.dict_view_call(iter);
-    if (!view && (it == nullptr || it->nullable || it->is_generator || !is_builtin_named(it->id, {"dict"}))) return;
-    const AstNode* source = view ? iter->child("func")->child("value") : iter;
+    if (!view && (it->is_generator || !is_builtin_named(it->id, {"dict"}))) return;
+    const AstNode* source = view ? iter->node("func").child("value") : iter;
     if (source->kind() == "Name") scan.source = source->string_field("id").value_or("");
     scan.safe_call = safe_call;
-    scan.fresh = [&](const AstNode* t, const AstNode* value) { return fb.fresh && fb.fresh(t, value, tn); };
+    scan.fresh = [&](const AstNode* t, const AstNode* value) { return fb.fresh(t, value, tn); };
     const natpy::sema::ResolvedType* read = typed_type(source, types);
-    if (read == nullptr) return;
     scan.other = [&](const AstNode* c) { return fb.other_container(c, scan.source, read->id, types); };
     // Rebinding a target drops its previous value: one the dict still holds, unless the name predates the loop.
     if (!all_target_names(tn.ast->child("target"), [&](const AstNode* name) {
             return name->string_field("id").value_or("") != scan.source &&
-                   (scan.strict_droppable(typed_type(name, types)) || (fb.fresh_target && fb.fresh_target(name)));
+                   (scan.strict_droppable(typed_type(name, types)) || fb.fresh_target(name));
         })) {
         return;
     }
@@ -1686,7 +1482,7 @@ void freeze_dict_loops(TypedNode& tn, const std::unordered_map<const AstNode*, T
 void count_name_bindings(const AstNode& n, std::unordered_map<std::string, int>& out) {
     natpy::frontend::visit_name_bindings(n, /*nested=*/true, [&](NameBinding kind, const std::string& name) {
         if (kind == NameBinding::Parameter) return;
-        out[name] += kind == NameBinding::Global || kind == NameBinding::Nonlocal ? 1000 : 1;
+        out[name] += kind == NameBinding::Global ? 1000 : 1;
     });
 }
 
@@ -1695,28 +1491,28 @@ bool binds_name(const AstNode& n, const std::string& name) {
     std::unordered_map<std::string, int> b;
     count_name_bindings(n, b);
     auto it = b.find(name);
-    return it != b.end() && it->second > 0;
+    return it != b.end();
 }
 
 bool is_range_call(const AstNode* it, const std::unordered_map<const AstNode*, TypedNode*>& types) {
-    return builtin_name_call(it, "range", types) && it->list("keywords").empty();
+    return builtin_name_call(it, "range", types);
 }
 
-const AstNode* list_node(const natpy::frontend::AstValue& v) { return v.is_node() ? &v.as_node() : nullptr; }
+const AstNode* list_node(const natpy::frontend::AstValue& v) {
+    return &v.as_node();
+}
 
 bool is_nonneg_int_constant(const AstNode* n) {
-    if (n == nullptr || n->kind() != "Constant") return false;
+    if (n->kind() != "Constant") return false;
     std::optional<int64_t> v = n->int_field("value");
-    return v.has_value() && *v >= 0;
+    return true;
 }
 
 bool is_len_of(const AstNode* n, const std::string& list_name,
                const std::unordered_map<const AstNode*, TypedNode*>& types) {
-    if (!builtin_name_call(n, "len", types) || !n->list("keywords").empty()) return false;
+    if (!builtin_name_call(n, "len", types)) return false;
     const std::vector<natpy::frontend::AstValue>& args = n->list("args");
-    return args.size() == 1 &&
-           args[0].is_node() && args[0].as_node().kind() == "Name" &&
-           args[0].as_node().string_field("id").value_or("") == list_name;
+    return args[0].as_node().kind() == "Name" && args[0].as_node().string_field("id").value_or("") == list_name;
 }
 
 // One `for` statement enclosing the node being visited, outermost first.
@@ -1783,8 +1579,6 @@ struct FrozenRegions {
         auto it = region_ok.find(&f);
         if (it != region_ok.end()) return it->second;
         bool ok = false;
-        const AstNode* iter = f.ast->child("iter");
-        const AstNode* tgt = f.ast->child("target");
         if (f.kind == natpy::ir::TypedNodeKind::While) {
             // Phase 3f: a `while` whose test and body pass the same strict scan.
             LoopBodyScan scan{types, interfaces, std::string()};
@@ -1794,9 +1588,9 @@ struct FrozenRegions {
             };
             scan.elem_store = [this](const AstNode* sub) { return plain_elem_store(sub); };
             scan.safe_call = safe_call;
-            const AstNode* test = f.ast->child("test");
-            if (test == nullptr || !scan.inert(test)) scan.ok = false;
-            scan.expr(test);
+            const AstNode& test = f.ast->node("test");
+            if (!scan.inert(&test)) scan.ok = false;
+            scan.expr(&test);
             for (const char* field : {"body", "orelse"}) {
                 for (const natpy::frontend::AstNode& v : f.ast->nodes(field)) {
                     scan.stmt(v);
@@ -1806,22 +1600,24 @@ struct FrozenRegions {
             region_ok[&f] = scan.ok;
             return scan.ok;
         }
-        if (iter != nullptr && tgt != nullptr && tgt->kind() == "Name") {
-            const natpy::sema::ResolvedType* itt = typed_type(iter, types);
-            const bool seq = iter->kind() == "Name" && itt != nullptr && !itt->is_generator && !itt->nullable &&
+        const AstNode& iter = f.ast->node("iter");
+        const AstNode& tgt = f.ast->node("target");
+        if (tgt.kind() == "Name") {
+            const natpy::sema::ResolvedType* itt = typed_type(&iter, types);
+            const bool seq = iter.kind() == "Name" && !itt->is_generator &&
                              is_builtin_named(itt->id, {"list", "_VarTuple", "tuple", "str"});
-            if (seq || is_range_call(iter, types)) {
-                LoopBodyScan scan{types, interfaces, seq ? iter->string_field("id").value_or("") : std::string()};
+            if (seq || is_range_call(&iter, types)) {
+                LoopBodyScan scan{types, interfaces, seq ? iter.string_field("id").value_or("") : std::string()};
                 TypedNode& region = const_cast<TypedNode&>(f);
                 scan.fresh = [this, &region](const AstNode* t, const AstNode* value) {
                     return fresh_binding(t, value, region);
                 };
                 scan.elem_store = [this](const AstNode* sub) { return plain_elem_store(sub); };
                 scan.safe_call = safe_call;
-                if (!seq) scan.expr(iter);
-                if (tgt->string_field("id").value_or("") == scan.source) scan.ok = false;
+                if (!seq) scan.expr(&iter);
+                if (tgt.string_field("id").value_or("") == scan.source) scan.ok = false;
                 // A list loop rebinds its own target on every iteration, releasing the previous element.
-                if (seq && !scan.strict_droppable(typed_type(tgt, types)) && !fresh_binding(tgt, iter, region)) {
+                if (seq && !scan.strict_droppable(typed_type(&tgt, types)) && !fresh_binding(&tgt, &iter, region)) {
                     scan.ok = false;
                 }
                 for (const char* field : {"body", "orelse"}) {
@@ -1842,20 +1638,18 @@ struct FrozenRegions {
     // Phase 3c, element stores). The list may be any expression the scan accepts; only a bare-name list local or
     // parameter is ever hoisted.
     bool plain_elem_store(const AstNode* sub) {
-        if (sub == nullptr || sub->kind() != "Subscript") return false;
-        const AstNode* key = sub->child("slice");
-        if (key == nullptr || key->kind() == "Slice" || key->kind() == "Tuple") return false;
+        const AstNode& key = sub->node("slice");
+        if (key.kind() == "Slice" || key.kind() == "Tuple") return false;
         const natpy::sema::ResolvedType* lt = typed_type(sub->child("value"), types);
         // A number stored into a bytearray or an array: its storage keeps its size (Phase 3f).
         const std::optional<natpy::ir::HoistKind> hk = hoist_kind(lt, interfaces);
         const bool numbers = hk == natpy::ir::HoistKind::ByteArray || hk == natpy::ir::HoistKind::Array;
-        if (!numbers && (lt == nullptr || lt->is_generator || lt->nullable || lt->is_native_cpp ||
-                         !is_builtin_named(lt->id, {"list"}) || lt->id.args.size() != 1 ||
-                         !plain_data_id(lt->id.args[0], interfaces))) {
+        if (!numbers &&
+            (lt->is_native_cpp || !is_builtin_named(lt->id, {"list"}) || !plain_data_id(lt->id.args[0], interfaces))) {
             return false;
         }
-        const natpy::sema::ResolvedType* kt = typed_type(key, types);
-        return kt != nullptr && !kt->nullable && is_builtin_named(kt->id, {"int"});
+        const natpy::sema::ResolvedType* kt = typed_type(&key, types);
+        return is_builtin_named(kt->id, {"int"});
     }
 
     // `t` (a bare name) is bound by exactly this one statement in the whole function and declared afresh there
@@ -1866,14 +1660,13 @@ struct FrozenRegions {
     // inside the region: there is no previous value, and the handle dropped when its block ends holds an
     // element the list still holds.
     bool fresh_binding(const AstNode* t, const AstNode* value, TypedNode& region) {
-        if (t == nullptr || t->kind() != "Name" || value == nullptr) return false;
+        if (t->kind() != "Name") return false;
         const std::string x = t->string_field("id").value_or("");
         // A parameter has a previous value -- the argument, possibly the only handle to it.
-        if (!params_known || params.count(x) != 0 || bindings[x] != 1 || predeclared().count(x) != 0) return false;
+        if (params.count(x) != 0 || bindings[x] != 1 || predeclared().count(x) != 0) return false;
         const AstNode* list = value->kind() == "Subscript" ? value->child("value") : value;
-        if (list == nullptr || list->kind() != "Name") return false;
-        if (value->kind() == "Subscript" &&
-            (value->child("slice") == nullptr || value->child("slice")->kind() == "Slice")) {
+        if (list->kind() != "Name") return false;
+        if (value->kind() == "Subscript" && value->node("slice").kind() == "Slice") {
             return false;
         }
         const natpy::sema::ResolvedType* lt = typed_type(list, types);
@@ -1883,16 +1676,15 @@ struct FrozenRegions {
             const std::string tn = list->string_field("id").value_or("");
             return (params.count(tn) != 0 || bindings[tn] != 0) && !rebound_in(region, tn);
         }
-        if (lt == nullptr || lt->is_generator || lt->nullable || !is_builtin_named(lt->id, {"list"})) return false;
+        if (lt->is_generator || !is_builtin_named(lt->id, {"list"})) return false;
         return hoistable_list(list->string_field("id").value_or(""), region);
     }
 
     // `t` (a bare name, not a parameter) is bound by this one statement in the whole function and declared there
     // in the emitted C++, so it holds no value from before that statement.
     bool declared_fresh(const AstNode* t) {
-        if (t == nullptr || t->kind() != "Name") return false;
         const std::string x = t->string_field("id").value_or("");
-        return params_known && params.count(x) == 0 && bindings[x] == 1 && predeclared().count(x) == 0;
+        return params.count(x) == 0 && bindings[x] == 1 && predeclared().count(x) == 0;
     }
 
     // The names local_decl_plan.h declares ahead of their first binding (computed once, the same plan S6b uses).
@@ -1953,16 +1745,15 @@ struct FrozenRegions {
     // plain data element store `L[k] = v` (plain_elem_store).
     void collect_indexed_lists(const AstNode& n, std::vector<std::string>& out) {
         if (n.kind() == "Subscript") {
-            const AstNode* base = n.child("value");
-            const AstNode* key = n.child("slice");
-            const AstNode* ctx = n.child("ctx");
-            const natpy::sema::ResolvedType* bt = typed_type(base, types);
-            const bool load = ctx == nullptr || ctx->kind() == "Load";
-            const bool store = ctx != nullptr && ctx->kind() == "Store" && plain_elem_store(&n);
-            if (base != nullptr && base->kind() == "Name" && key != nullptr && key->kind() != "Slice" &&
-                (load || store) && bt != nullptr && !bt->is_generator && !bt->nullable &&
+            const AstNode& base = n.node("value");
+            const AstNode& key = n.node("slice");
+            const AstNode& ctx = n.node("ctx");
+            const natpy::sema::ResolvedType* bt = typed_type(&base, types);
+            const bool load = ctx.kind() == "Load";
+            const bool store = ctx.kind() == "Store" && plain_elem_store(&n);
+            if (base.kind() == "Name" && key.kind() != "Slice" && (load || store) &&
                 is_builtin_named(bt->id, {"list"})) {
-                std::string l = base->string_field("id").value_or("");
+                std::string l = base.string_field("id").value_or("");
                 if (std::find(out.begin(), out.end(), l) == out.end()) out.push_back(l);
             }
         }
@@ -1979,9 +1770,9 @@ struct FrozenRegions {
 
     // The value of `e`, evaluated as the start of the range loop `loops[at]`, is provably >= 0.
     bool nonneg_at(const AstNode* e, int at, int depth = 0) {
-        if (e == nullptr || depth > 8) return false;
+        if (depth > 8) return false;
         if (is_nonneg_int_constant(e)) return true;
-        if (e->kind() == "BinOp" && e->child("op") != nullptr && e->child("op")->kind() == "Add") {
+        if (e->kind() == "BinOp" && e->node("op").kind() == "Add") {
             const AstNode* l = e->child("left");
             const AstNode* r = e->child("right");
             return (is_nonneg_int_constant(r) && nonneg_at(l, at, depth + 1)) ||
@@ -1993,7 +1784,7 @@ struct FrozenRegions {
             if (i < 0) return false;
             const EnclosingLoop& lp = loops[static_cast<size_t>(i)];
             if (!lp.range || lp.in_orelse || variable_rebound_in_body(lp)) return false;
-            const std::vector<natpy::frontend::AstValue>& args = lp.node->ast->child("iter")->list("args");
+            const std::vector<natpy::frontend::AstValue>& args = lp.node->ast->node("iter").list("args");
             if (args.size() == 1) return true;
             if (args.size() == 2) return nonneg_at(list_node(args[0]), i, depth + 1);
             return false;
@@ -2016,15 +1807,13 @@ struct FrozenRegions {
     // with nothing in between that could change a list or rebind `l`.
     bool at_most_len(const AstNode* stop, const std::string& l, int region_at) {
         if (is_len_of(stop, l, types)) return true;
-        if (stop == nullptr || stop->kind() != "Name") return false;
+        if (stop->kind() != "Name") return false;
         const std::string n = stop->string_field("id").value_or("");
         if (bindings[n] != 1) return false;
         const EnclosingLoop& r = loops[static_cast<size_t>(region_at)];
-        if (r.block == nullptr) return false;
         for (size_t i = r.stmt_index; i-- > 0;) {
             const AstNode* s = r.block->children[i].ast;
-            if (s == nullptr) return false;
-            if (s->kind() == "Assign" && s->list("targets").size() == 1 && list_node(s->list("targets")[0]) != nullptr &&
+            if (s->kind() == "Assign" && s->list("targets").size() == 1 &&
                 list_node(s->list("targets")[0])->kind() == "Name" &&
                 list_node(s->list("targets")[0])->string_field("id").value_or("") == n) {
                 return is_len_of(s->child("value"), l, types);
@@ -2040,9 +1829,9 @@ struct FrozenRegions {
     // The arity of `e` when it is a name of a fixed tuple (`tuple[A, B, C]`; not `tuple[T, ...]`): a NatPy tuple's
     // length is part of its type, so every value that name can hold has it.
     std::optional<int64_t> fixed_tuple_arity(const AstNode* e) const {
-        if (e == nullptr || e->kind() != "Name") return std::nullopt;
+        if (e->kind() != "Name") return std::nullopt;
         const natpy::sema::ResolvedType* t = typed_type(e, types);
-        if (t == nullptr || t->nullable || t->is_generator || !t->id.module.empty() || t->id.name != "tuple") {
+        if (t == nullptr || !t->id.module.empty() || t->id.name != "tuple") {
             return std::nullopt;
         }
         return static_cast<int64_t>(t->id.args.size());
@@ -2050,7 +1839,6 @@ struct FrozenRegions {
 
     bool homogeneous_tuple(const AstNode* e) const {
         const natpy::sema::ResolvedType* t = typed_type(e, types);
-        if (t == nullptr || t->id.args.empty()) return false;
         for (const natpy::sema::TypeId& a : t->id.args) {
             if (!(a == t->id.args.front())) return false;
         }
@@ -2069,16 +1857,15 @@ struct FrozenRegions {
 
     // `len(X)` of a fixed tuple, with `len` the builtin (the function never binds it).
     std::optional<int64_t> tuple_len(const AstNode* e) {
-        if (!builtin_name_call(e, "len", types) || !e->list("keywords").empty()) return std::nullopt;
+        if (!builtin_name_call(e, "len", types)) return std::nullopt;
         const std::vector<natpy::frontend::AstValue>& args = e->list("args");
-        if (args.size() != 1) return std::nullopt;
         return fixed_tuple_arity(list_node(args[0]));
     }
 
     // The value of the one `n = <value>` statement that binds `n` in the function (nullptr when there is none).
     static const AstNode* single_binding_value(const AstNode& n, const std::string& name) {
         if (n.kind() == "FunctionDef" || n.kind() == "Lambda") return nullptr;
-        if (n.kind() == "Assign" && n.list("targets").size() == 1 && list_node(n.list("targets")[0]) != nullptr &&
+        if (n.kind() == "Assign" && n.list("targets").size() == 1 &&
             list_node(n.list("targets")[0])->kind() == "Name" &&
             list_node(n.list("targets")[0])->string_field("id").value_or("") == name) {
             return n.child("value");
@@ -2089,7 +1876,6 @@ struct FrozenRegions {
                 if (const AstNode* r = single_binding_value(v.as_node(), name)) return r;
             } else if (v.is_list()) {
                 for (const natpy::frontend::AstValue& e : v.as_list()) {
-                    if (!e.is_node()) continue;
                     if (const AstNode* r = single_binding_value(e.as_node(), name)) return r;
                 }
             }
@@ -2101,19 +1887,18 @@ struct FrozenRegions {
     // parameter) that is one of its own module's `Final` int constants with a literal initializer
     // (`N_BODIES: Final = 5`); or a local bound exactly once, to `len(t)` of a fixed tuple (`n = len(bodies)`).
     std::optional<int64_t> const_int(const AstNode* e) {
-        if (e == nullptr) return std::nullopt;
         if (e->kind() == "Constant") return e->int_field("value");
         if (std::optional<int64_t> a = tuple_len(e)) return a;
         if (e->kind() != "Name") return std::nullopt;
         const std::string n = e->string_field("id").value_or("");
         if (params.count(n) != 0) return std::nullopt;
-        if (bindings[n] == 1 && body != nullptr) {
+        if (bindings[n] == 1) {
             for (const TypedNode& stmt : body->children) {
                 if (const AstNode* v = single_binding_value(*stmt.ast, n)) return tuple_len(v);
             }
             return std::nullopt;
         }
-        if (bindings[n] != 0 || module == nullptr) return std::nullopt;
+        if (bindings[n] != 0) return std::nullopt;
         auto it = module->literal_final_values.find(n);
         if (it == module->literal_final_values.end() || it->second.is_bool) return std::nullopt;
         return it->second.value;
@@ -2122,12 +1907,12 @@ struct FrozenRegions {
     // `k`, the index of a read of fixed tuple `t` of `arity` slots, is the target of a range loop never rebound in its
     // body, starting at a provable `>= 0` and stopping at a compile-time constant of at most `arity`: in range.
     bool tuple_index_in_range(const AstNode* key, int64_t arity) {
-        if (key == nullptr || key->kind() != "Name") return false;
+        if (key->kind() != "Name") return false;
         int j = loop_of(key->string_field("id").value_or(""), static_cast<int>(loops.size()));
         if (j < 0) return false;
         const EnclosingLoop& lp = loops[static_cast<size_t>(j)];
         if (!lp.range || lp.in_orelse || variable_rebound_in_body(lp)) return false;
-        const std::vector<natpy::frontend::AstValue>& args = lp.node->ast->child("iter")->list("args");
+        const std::vector<natpy::frontend::AstValue>& args = lp.node->ast->node("iter").list("args");
         if (args.size() != 1 && args.size() != 2) return false;
         if (args.size() == 2 && !nonneg_at(list_node(args[0]), j)) return false;
         std::optional<int64_t> c = const_int(list_node(args.back()));
@@ -2142,26 +1927,23 @@ struct FrozenRegions {
     // runs `x.__rmul__` when `x`'s class has one, which may return a list someone else holds, and `list(...)` may
     // name an imported function.
     bool fresh_list_value(const AstNode* v) {
-        if (v == nullptr) return false;
         const std::string k = v->kind();
         if (k == "List" || k == "ListComp") return true;
         auto tn = types.find(v);
-        if (tn == types.end() || tn->second == nullptr) return false;
         const TypedAnnotations& a = tn->second->annotations;
         const natpy::sema::ResolvedType* rt = typed_type(v, types);
-        if (rt == nullptr || rt->nullable || rt->is_generator || !is_builtin_named(rt->id, {"list"})) return false;
-        if (k == "BinOp" && v->child("op") != nullptr && v->child("op")->kind() == "Mult") {
-            if (!a.callee.has_value() || a.callee->kind != natpy::ir::CalleeRef::Kind::Function) return false;
+        if (!is_builtin_named(rt->id, {"list"})) return false;
+        if (k == "BinOp" && v->node("op").kind() == "Mult") {
             auto builtin_list_dunder = [&](const char* dunder) {
                 return a.callee->key == std::string("builtins::list.") + dunder;
             };
-            const AstNode* l = v->child("left");
-            const AstNode* r = v->child("right");
-            const AstNode* other = !a.dunder_reflected ? r : l;
+            const AstNode& l = v->node("left");
+            const AstNode& r = v->node("right");
+            const AstNode* other = !a.dunder_reflected ? &r : &l;
             const natpy::sema::ResolvedType* ot = typed_type(other, types);
-            if (ot == nullptr || ot->nullable || !is_builtin_named(ot->id, {"int", "bool"})) return false;
-            if (!a.dunder_reflected) return l != nullptr && l->kind() == "List" && builtin_list_dunder("__mul__");
-            return r != nullptr && r->kind() == "List" && builtin_list_dunder("__rmul__");
+            if (!is_builtin_named(ot->id, {"int", "bool"})) return false;
+            if (!a.dunder_reflected) return l.kind() == "List";
+            return r.kind() == "List";
         }
         if (k == "Call" && v->list("keywords").empty()) return builtin_name_call(v, "list", types);
         return false;
@@ -2169,18 +1951,16 @@ struct FrozenRegions {
 
     // `sub` is `L[k]` with a non-nullable int `k` (no slice).
     bool int_indexed(const AstNode& sub) {
-        const AstNode* key = sub.child("slice");
-        if (key == nullptr || key->kind() == "Slice" || key->kind() == "Tuple") return false;
-        const natpy::sema::ResolvedType* kt = typed_type(key, types);
-        return kt != nullptr && !kt->nullable && is_builtin_named(kt->id, {"int"});
+        const AstNode& key = sub.node("slice");
+        if (key.kind() == "Slice" || key.kind() == "Tuple") return false;
+        const natpy::sema::ResolvedType* kt = typed_type(&key, types);
+        return is_builtin_named(kt->id, {"int"});
     }
 
     // `L[k] = v` / `L[k] op= v` overwrites one plain data element (LoopBodyScan::plain_elem_store's rule).
     bool plain_element_of(const AstNode& sub) {
         const natpy::sema::ResolvedType* lt = typed_type(sub.child("value"), types);
-        return lt != nullptr && !lt->is_generator && !lt->nullable && !lt->is_native_cpp &&
-               is_builtin_named(lt->id, {"list"}) && lt->id.args.size() == 1 &&
-               plain_data_id(lt->id.args[0], interfaces) && int_indexed(sub);
+        return is_builtin_named(lt->id, {"list"}) && plain_data_id(lt->id.args[0], interfaces) && int_indexed(sub);
     }
 
     // Every use of `l` in `n` (other than `binding`) leaves its storage and length as they are and lets no one else
@@ -2189,12 +1969,10 @@ struct FrozenRegions {
     // a slice, `del` -- fails.
     bool frozen_uses(const AstNode& n, const std::string& l, const AstNode* binding, bool& stores) {
         const std::string k = n.kind();
-        auto is_l = [&](const AstNode* e) {
-            return e != nullptr && e->kind() == "Name" && e->string_field("id").value_or("") == l;
-        };
+        auto is_l = [&](const AstNode* e) { return e->kind() == "Name" && e->string_field("id").value_or("") == l; };
         if (&n == binding) {
-            const AstNode* v = n.child("value");
-            return v == nullptr || frozen_uses(*v, l, binding, stores);
+            const AstNode& v = n.node("value");
+            return frozen_uses(v, l, binding, stores);
         }
         if (k == "FunctionDef" || k == "Lambda") {
             std::unordered_set<const AstNode*> inner;
@@ -2206,15 +1984,15 @@ struct FrozenRegions {
         }
         if (k == "Name") return !is_l(&n);
         if (k == "Subscript" && is_l(n.child("value"))) {
-            const AstNode* ctx = n.child("ctx");
-            const bool load = ctx == nullptr || ctx->kind() == "Load";
-            const bool store = ctx != nullptr && ctx->kind() == "Store";
+            const AstNode& ctx = n.node("ctx");
+            const bool load = ctx.kind() == "Load";
+            const bool store = ctx.kind() == "Store";
             if (!(load ? int_indexed(n) : store && plain_element_of(n))) return false;
             if (store) stores = true;
             return frozen_uses(*n.child("slice"), l, binding, stores);
         }
         if (k == "Call" && n.list("keywords").empty() && builtin_name_call(&n, "len", types) &&
-            n.list("args").size() == 1 && is_l(list_node(n.list("args")[0]))) {
+            is_l(list_node(n.list("args")[0]))) {
             return true;
         }
         if (k == "For" && is_l(n.child("iter"))) {
@@ -2237,10 +2015,10 @@ struct FrozenRegions {
     static bool only_subscript_uses(const AstNode& n, const std::string& l) {
         if (n.kind() == "Name") return n.string_field("id").value_or("") != l;
         if (n.kind() == "Subscript") {
-            const AstNode* base = n.child("value");
-            if (base != nullptr && base->kind() == "Name" && base->string_field("id").value_or("") == l) {
-                const AstNode* key = n.child("slice");
-                return key == nullptr || only_subscript_uses(*key, l);
+            const AstNode& base = n.node("value");
+            if (base.kind() == "Name" && base.string_field("id").value_or("") == l) {
+                const AstNode& key = n.node("slice");
+                return only_subscript_uses(key, l);
             }
         }
         return !any_child(n, [&](const AstNode& c) { return !only_subscript_uses(c, l); });
@@ -2250,13 +2028,12 @@ struct FrozenRegions {
     // index in `[0, length)` needs no check (Phase 3e, constant indexes).
     static void mark_frozen_accesses(TypedNode& tn, const std::string& l, std::optional<int64_t> length) {
         if (tn.kind == natpy::ir::TypedNodeKind::Subscript) {
-            const AstNode* base = tn.ast->child("value");
-            if (base != nullptr && base->kind() == "Name" && base->string_field("id").value_or("") == l) {
+            const AstNode& base = tn.ast->node("value");
+            if (base.kind() == "Name" && base.string_field("id").value_or("") == l) {
                 tn.annotations.list_index_hoisted = true;
-                const AstNode* key = tn.ast->child("slice");
-                std::optional<int64_t> k = key != nullptr && key->kind() == "Constant" ? key->int_field("value")
-                                                                                        : std::nullopt;
-                if (length.has_value() && k.has_value() && *k >= 0 && *k < *length) {
+                const AstNode& key = tn.ast->node("slice");
+                std::optional<int64_t> k = key.kind() == "Constant" ? key.int_field("value") : std::nullopt;
+                if (length.has_value() && k.has_value() && *k < *length) {
                     tn.annotations.list_index_in_range = true;
                 }
             }
@@ -2269,7 +2046,7 @@ struct FrozenRegions {
         for (TypedNode& stmt : fbody.children) {
             if (stmt.kind != natpy::ir::TypedNodeKind::Assign) continue;
             const std::vector<natpy::frontend::AstValue>& targets = stmt.ast->list("targets");
-            if (targets.size() != 1 || list_node(targets[0]) == nullptr || list_node(targets[0])->kind() != "Name") continue;
+            if (targets.size() != 1 || list_node(targets[0])->kind() != "Name") continue;
             const AstNode* tgt = list_node(targets[0]);
             const std::string l = tgt->string_field("id").value_or("");
             const natpy::sema::ResolvedType* lt = typed_type(tgt, types);
@@ -2287,10 +2064,10 @@ struct FrozenRegions {
             stmt.annotations.function_frozen_list = l;
             stmt.annotations.function_frozen_list_mutable = stores;
             std::optional<int64_t> length;
-            const AstNode* value = stmt.ast->child("value");
-            if (value != nullptr && value->kind() == "List") {
+            const AstNode& value = stmt.ast->node("value");
+            if (value.kind() == "List") {
                 length = 0;
-                for (const natpy::frontend::AstNode& e : value->nodes("elts")) {
+                for (const natpy::frontend::AstNode& e : value.nodes("elts")) {
                     if (e.kind() == "Starred") {
                         length.reset();
                         break;
@@ -2299,14 +2076,14 @@ struct FrozenRegions {
                 }
             }
             for (TypedNode& s : fbody.children) mark_frozen_accesses(s, l, length);
-            if (length.has_value() && *length > 0 && lt->id.args.size() == 1 && !lt->id.args[0].nullable &&
+            if (length.has_value() && *length > 0 && !lt->id.args[0].nullable &&
                 is_builtin_named(lt->id.args[0], {"int", "float", "bool"})) {
                 bool only_subscripts = true;
                 for (const TypedNode& s : fbody.children) {
                     if (&s != &stmt && !only_subscript_uses(*s.ast, l)) only_subscripts = false;
                 }
-                const AstNode* v = stmt.ast->child("value");
-                if (only_subscripts && v != nullptr && only_subscript_uses(*v, l)) {
+                const AstNode& v = stmt.ast->node("value");
+                if (only_subscripts && only_subscript_uses(v, l)) {
                     stmt.annotations.function_frozen_list_stack = true;
                 }
             }
@@ -2321,12 +2098,12 @@ struct FrozenRegions {
     // len(L); Guarded (Phase 3d) when its stop is a compile-time constant `guard` instead: in range iff
     // `guard <= len(L)`, which the region tests once on entry.
     IndexRange index_in_range(const AstNode* key, const std::string& l, int region_at, int64_t& guard) {
-        if (key == nullptr || key->kind() != "Name") return IndexRange::Unknown;
+        if (key->kind() != "Name") return IndexRange::Unknown;
         int j = loop_of(key->string_field("id").value_or(""), static_cast<int>(loops.size()));
         if (j < region_at) return IndexRange::Unknown;
         const EnclosingLoop& lp = loops[static_cast<size_t>(j)];
         if (!lp.range || lp.in_orelse || variable_rebound_in_body(lp)) return IndexRange::Unknown;
-        const std::vector<natpy::frontend::AstValue>& args = lp.node->ast->child("iter")->list("args");
+        const std::vector<natpy::frontend::AstValue>& args = lp.node->ast->node("iter").list("args");
         if (args.size() == 2 && !nonneg_at(list_node(args[0]), j)) return IndexRange::Unknown;
         if (args.size() != 1 && args.size() != 2) return IndexRange::Unknown;
         const AstNode* stop = list_node(args.back());
@@ -2344,19 +2121,18 @@ struct FrozenRegions {
         const AstNode* iter = f.ast->child("iter");
         if (!is_range_call(iter, types) || !is_region(f)) return false;
         const std::vector<natpy::frontend::AstValue>& args = iter->list("args");
-        if (args.empty() || args.size() > 2) return false;
+        if (args.size() > 2) return false;
         std::optional<int64_t> stop = const_int(list_node(args.back()));
         if (!stop.has_value() || *stop < 1 || *stop > 8) return false;
         if (args.size() == 1) return true;
         const AstNode* start = list_node(args[0]);
         auto unrolled_target = [&](const AstNode* n) {
-            if (n == nullptr || n->kind() != "Name") return false;
+            if (n->kind() != "Name") return false;
             int i = loop_of(n->string_field("id").value_or(""), static_cast<int>(loops.size()));
             return i >= 0 && loops[static_cast<size_t>(i)].unrolled && !variable_rebound_in_body(loops[static_cast<size_t>(i)]);
         };
         if (is_nonneg_int_constant(start) || unrolled_target(start)) return true;
-        if (start != nullptr && start->kind() == "BinOp" && start->child("op") != nullptr &&
-            start->child("op")->kind() == "Add") {
+        if (start->kind() == "BinOp" && start->node("op").kind() == "Add") {
             const AstNode* a = start->child("left");
             const AstNode* b = start->child("right");
             return (unrolled_target(a) && is_nonneg_int_constant(b)) || (unrolled_target(b) && is_nonneg_int_constant(a));
@@ -2375,14 +2151,12 @@ struct FrozenRegions {
     // reference local bound only here and read only through `->`, only inside the region -- the list holds
     // the element for the whole region, and nothing there can remove or replace it.
     void maybe_borrow(TypedNode& assign, TypedNode* region) {
-        if (assign.children.size() != 2) return;
         const std::vector<natpy::frontend::AstValue>& targets = assign.ast->list("targets");
         const AstNode* value = assign.ast->child("value");
-        if (targets.size() != 1 || list_node(targets[0]) == nullptr || list_node(targets[0])->kind() != "Name") return;
+        if (targets.size() != 1 || list_node(targets[0])->kind() != "Name") return;
         const TypedNode& sub = assign.children[1];
-        if (sub.kind != natpy::ir::TypedNodeKind::Subscript || sub.ast != value ||
-            !(sub.annotations.list_index_hoisted || sub.annotations.tuple_index_in_range) ||
-            !sub.type.has_value() || sub.type->nullable || !is_borrowable_ref_type(*sub.type)) {
+        if (!(sub.annotations.list_index_hoisted || sub.annotations.tuple_index_in_range) || sub.type->nullable ||
+            !is_borrowable_ref_type(*sub.type)) {
             return;
         }
         const AstNode* tgt = list_node(targets[0]);
@@ -2400,14 +2174,13 @@ struct FrozenRegions {
                 if (e.kind == Event::Kind::Def) {
                     if (e.site != tgt) return;
                     ++defs;
-                } else if (e.site == nullptr || in.count(e.site) == 0 || !is_deref_only_role(e.role)) {
+                } else if (in.count(e.site) == 0 || !is_deref_only_role(e.role)) {
                     return;  // read outside the region, or not through `->`
                 }
             }
         }
         if (defs != 1) return;
         auto tit = types.find(tgt);
-        if (tit == types.end() || tit->second == nullptr) return;
         tit->second->annotations.storage = TypedAnnotations::Storage::Borrow;
         ++borrowed;
     }
@@ -2417,21 +2190,21 @@ struct FrozenRegions {
     // `e` as a hoist key: a bare name, or a chain of plain fields (`self.items`, `a.b.c`) whose links are
     // non-nullable and whose root is a name. "" for anything else.
     std::string chain_key(const AstNode* e, int depth = 0) const {
-        if (e == nullptr || depth > 8) return "";
+        if (depth > 8) return "";
         if (e->kind() == "Name") return e->string_field("id").value_or("");
         if (e->kind() != "Attribute") return "";
         const AstNode* base = e->child("value");
         const natpy::sema::ResolvedType* bt = typed_type(base, types);
         const natpy::sema::ResolvedType* t = typed_type(e, types);
         const std::string attr = e->string_field("attr").value_or("");
-        if (bt == nullptr || t == nullptr || bt->nullable || t->nullable || bt->is_type_param ||
-            member_kind(interfaces, bt->id, attr) != 1) {
+        if (bt == nullptr || bt->nullable || t->nullable || bt->is_type_param ||
+            plain_field(interfaces, bt->id, attr) == nullptr) {
             return "";
         }
         // A narrowed read converts the field at the read (an unwrap, a downcast): it must stay where it is.
         for (const AstNode* x : {e, base}) {
             auto it = types.find(x);
-            if (it == types.end() || it->second == nullptr || it->second->annotations.narrowed_from.has_value()) {
+            if (it->second->annotations.narrowed_from.has_value()) {
                 return "";
             }
         }
@@ -2473,17 +2246,16 @@ struct FrozenRegions {
     void collect_region_hoists(const AstNode& n, TypedNode& r, std::vector<natpy::ir::RegionHoist>& out) {
         if (n.kind() == "FunctionDef" || n.kind() == "Lambda") return;
         if (n.kind() == "Subscript") {
-            const AstNode* base = n.child("value");
-            const AstNode* key = n.child("slice");
-            const AstNode* ctx = n.child("ctx");
-            const bool load = ctx == nullptr || ctx->kind() == "Load";
-            const bool store = ctx != nullptr && ctx->kind() == "Store" && plain_elem_store(&n);
-            const natpy::sema::ResolvedType* kt = typed_type(key, types);
-            const std::optional<natpy::ir::HoistKind> kind = hoist_kind(typed_type(base, types), interfaces);
-            if (base != nullptr && key != nullptr && key->kind() != "Slice" && (load || store) && kind.has_value() &&
-                kt != nullptr && !kt->nullable && is_builtin_named(kt->id, {"int"})) {
-                const std::string k = chain_key(base);
-                const bool name = base->kind() == "Name";
+            const AstNode& base = n.node("value");
+            const AstNode& key = n.node("slice");
+            const AstNode& ctx = n.node("ctx");
+            const bool load = ctx.kind() == "Load";
+            const bool store = ctx.kind() == "Store" && plain_elem_store(&n);
+            const natpy::sema::ResolvedType* kt = typed_type(&key, types);
+            const std::optional<natpy::ir::HoistKind> kind = hoist_kind(typed_type(&base, types), interfaces);
+            if (key.kind() != "Slice" && kind.has_value() && is_builtin_named(kt->id, {"int"})) {
+                const std::string k = chain_key(&base);
+                const bool name = base.kind() == "Name";
                 bool ok = !k.empty() && !(name && *kind == natpy::ir::HoistKind::List) && active_hoist(k) == nullptr &&
                           (name ? hoistable_list(k, r) : hoistable_chain(k, r));
                 if (ok) {
@@ -2492,8 +2264,8 @@ struct FrozenRegions {
                         natpy::ir::RegionHoist h;
                         h.key = k;
                         h.kind = *kind;
-                        auto tit = types.find(base);
-                        h.base = tit == types.end() ? nullptr : tit->second;
+                        auto tit = types.find(&base);
+                        h.base = tit->second;
                         if (h.base != nullptr) out.push_back(std::move(h));
                         it = out.end() - (h.base != nullptr ? 1 : 0);
                     }
@@ -2529,13 +2301,12 @@ struct FrozenRegions {
     }
     bool int_typed(const AstNode* e) const {
         const natpy::sema::ResolvedType* t = typed_type(e, types);
-        return t != nullptr && !t->nullable && !t->is_native_cpp && is_builtin_named(t->id, {"int"});
+        return t != nullptr && !t->is_native_cpp && is_builtin_named(t->id, {"int"});
     }
     // A value region `c.region` never changes, read once at its entry: an int name it never binds, an int field
     // chain it never stores, `len()` of a sequence it never rebinds (its size cannot change inside a region).
     AffinePtr invariant_leaf(const AstNode* e, AffineCtx& c, std::string& text) {
         auto tit = types.find(e);
-        if (tit == types.end() || tit->second == nullptr) return nullptr;
         if (e->kind() == "Name") {
             const std::string n = e->string_field("id").value_or("");
             if (narrowed.count(n) != 0 || shared(n) || rebound_in(*c.region, n)) return nullptr;
@@ -2544,11 +2315,11 @@ struct FrozenRegions {
             const std::string k = chain_key(e);
             if (k.empty() || !hoistable_chain(k, *c.region)) return nullptr;
             text = k;
-        } else if (builtin_name_call(e, "len", types) && e->list("keywords").empty() && e->list("args").size() == 1) {
+        } else if (builtin_name_call(e, "len", types)) {
             const AstNode* a = list_node(e->list("args")[0]);
             const std::string k = chain_key(a);
             const natpy::sema::ResolvedType* at = typed_type(a, types);
-            if (k.empty() || at == nullptr || at->nullable ||
+            if (k.empty() ||
                 !(hoist_kind(at, interfaces).has_value() || is_builtin_named(at->id, {"tuple", "_VarTuple", "str"}))) {
                 return nullptr;
             }
@@ -2570,11 +2341,11 @@ struct FrozenRegions {
     const AstNode* preceding_binding(const std::string& x, size_t from_path, size_t& loops_depth) const {
         for (size_t p = path.size(); p-- > from_path;) {
             const StmtPos& pos = path[p];
-            for (size_t i = 0; i < pos.index && i < pos.block->children.size(); ++i) {
+            for (size_t i = 0; i < pos.index; ++i) {
                 const AstNode* st = pos.block->children[i].ast;
-                if (st == nullptr || st->kind() != "Assign" || st->list("targets").size() != 1) continue;
+                if (st->kind() != "Assign" || st->list("targets").size() != 1) continue;
                 const AstNode* t = list_node(st->list("targets")[0]);
-                if (t != nullptr && t->kind() == "Name" && t->string_field("id").value_or("") == x) {
+                if (t->kind() == "Name" && t->string_field("id").value_or("") == x) {
                     loops_depth = pos.loops_depth;
                     return st->child("value");
                 }
@@ -2584,11 +2355,10 @@ struct FrozenRegions {
     }
     AffinePtr affine(const AstNode* e, AffineCtx& c, std::string& text) {
         using Op = natpy::ir::AffineIndex::Op;
-        if (e == nullptr || c.depth > 6 || !int_typed(e)) return nullptr;
+        if (c.depth > 6 || !int_typed(e)) return nullptr;
         const std::string k = e->kind();
         if (k == "Constant") {
             std::optional<int64_t> v = e->int_field("value");
-            if (!v.has_value()) return nullptr;
             auto n = std::make_shared<natpy::ir::AffineIndex>();
             n->op = Op::Const;
             n->value = *v;
@@ -2596,28 +2366,27 @@ struct FrozenRegions {
             return n;
         }
         if (k == "UnaryOp") {
-            const AstNode* op = e->child("op");
+            const AstNode& op = e->node("op");
             std::string t;
             ++c.depth;
             AffinePtr inner = affine(e->child("operand"), c, t);
             --c.depth;
-            if (inner == nullptr || op == nullptr) return nullptr;
-            if (op->kind() == "UAdd") {
+            if (inner == nullptr) return nullptr;
+            if (op.kind() == "UAdd") {
                 text = t;
                 return inner;
             }
-            if (op->kind() != "USub") return nullptr;
+            if (op.kind() != "USub") return nullptr;
             text = "(-" + t + ")";
             return affine_node(Op::Neg, inner);
         }
         if (k == "BinOp") {
-            const AstNode* op = e->child("op");
-            if (op == nullptr) return nullptr;
-            const std::string ok = op->kind();
+            const AstNode& op = e->node("op");
+            const std::string ok = op.kind();
             Op o = ok == "Add" ? Op::Add : ok == "Sub" ? Op::Sub : ok == "Mult" ? Op::Mul : Op::Const;
             if (o == Op::Const) return nullptr;
             auto it = types.find(e);
-            if (it == types.end() || it->second == nullptr || it->second->annotations.resolved_dunder.has_value()) {
+            if (it->second->annotations.resolved_dunder.has_value()) {
                 return nullptr;
             }
             std::string lt, rt;
@@ -2637,8 +2406,8 @@ struct FrozenRegions {
                 // A range loop inside the region, its bounds fixed for the region.
                 const EnclosingLoop& lp = loops[static_cast<size_t>(j)];
                 if (!lp.range || lp.in_orelse || variable_rebound_in_body(lp)) return nullptr;
-                const std::vector<natpy::frontend::AstValue>& args = lp.node->ast->child("iter")->list("args");
-                if (args.empty() || args.size() > 2) return nullptr;
+                const std::vector<natpy::frontend::AstValue>& args = lp.node->ast->node("iter").list("args");
+                if (args.size() > 2) return nullptr;
                 // The bounds are emitted as written, at the region's entry: values the region never changes only,
                 // no local standing for its right-hand side.
                 for (const natpy::frontend::AstValue& a : args) {
@@ -2687,7 +2456,6 @@ struct FrozenRegions {
     // in loop variables with bounds fixed for the region, a guard tested once at the region's entry covers it.
     bool box_guard(const AstNode* key, const std::string& hoist, TypedNode* r) {
         const int at = region_index(r);
-        if (at < 0) return false;
         AffineCtx c{r, at, loops.size(), {}, 0};
         std::string text;
         AffinePtr idx = affine(key, c, text);
@@ -2697,14 +2465,13 @@ struct FrozenRegions {
         g.index = idx;
         g.text = hoist + "|" + text;
         for (int j : c.var_loops) {
-            const std::vector<natpy::frontend::AstValue>& args = loops[static_cast<size_t>(j)].node->ast->child("iter")->list("args");
+            const std::vector<natpy::frontend::AstValue>& args =
+                loops[static_cast<size_t>(j)].node->ast->node("iter").list("args");
             natpy::ir::BoxVar bv;
             auto stop = types.find(list_node(args.back()));
-            if (stop == types.end() || stop->second == nullptr) return false;
             bv.stop = stop->second;
             if (args.size() == 2) {
                 auto start = types.find(list_node(args[0]));
-                if (start == types.end() || start->second == nullptr) return false;
                 bv.start = start->second;
             }
             g.vars.push_back(bv);
@@ -2787,8 +2554,7 @@ struct FrozenRegions {
             }
             return;
         }
-        if (tn.kind == natpy::ir::TypedNodeKind::While && tn.children.size() >= 2 &&
-            !current_generator) {
+        if (tn.kind == natpy::ir::TypedNodeKind::While && !current_generator) {
             // Phase 3f: a `while` region hoists like a `for` one; it has no loop variable of its own.
             visit(tn.children[0], nullptr, 0);
             EnclosingLoop lp;
@@ -2806,12 +2572,12 @@ struct FrozenRegions {
             active_hoists.resize(hoists_before);
             return;
         }
-        if (tn.kind == natpy::ir::TypedNodeKind::For && tn.children.size() >= 3) {
+        if (tn.kind == natpy::ir::TypedNodeKind::For) {
             visit(tn.children[0], nullptr, 0);  // the iterable is evaluated outside the loop
-            const AstNode* tgt = tn.ast->child("target");
+            const AstNode& tgt = tn.ast->node("target");
             EnclosingLoop lp;
             lp.node = &tn;
-            lp.target = tgt != nullptr && tgt->kind() == "Name" ? tgt->string_field("id").value_or("") : std::string();
+            lp.target = tgt.kind() == "Name" ? tgt.string_field("id").value_or("") : std::string();
             lp.range = is_range_call(tn.ast->child("iter"), types);
             lp.block = parent_block;
             lp.stmt_index = index;
@@ -2848,24 +2614,22 @@ struct FrozenRegions {
             active_hoists.resize(hoists_before);
             return;
         }
-        if (tn.kind == natpy::ir::TypedNodeKind::Subscript && tn.children.size() >= 2) {
-            const AstNode* base = tn.ast->child("value");
-            const AstNode* key = tn.ast->child("slice");
-            const AstNode* ctx = tn.ast->child("ctx");
-            const bool load = ctx == nullptr || ctx->kind() == "Load";
-            const bool store = ctx != nullptr && ctx->kind() == "Store";
-            if (base != nullptr && base->kind() == "Name" && key != nullptr && key->kind() != "Slice" &&
-                (load || store) && tn.children[0].type.has_value() &&
-                is_builtin_named(tn.children[0].type->id, {"list"}) && !tn.children[0].type->is_generator) {
-                const std::string l = base->string_field("id").value_or("");
+        if (tn.kind == natpy::ir::TypedNodeKind::Subscript) {
+            const AstNode& base = tn.ast->node("value");
+            const AstNode& key = tn.ast->node("slice");
+            const AstNode& ctx = tn.ast->node("ctx");
+            const bool load = ctx.kind() == "Load";
+            const bool store = ctx.kind() == "Store";
+            if (base.kind() == "Name" && key.kind() != "Slice" && (load || store) && tn.children[0].type.has_value() &&
+                is_builtin_named(tn.children[0].type->id, {"list"})) {
+                const std::string l = base.string_field("id").value_or("");
                 if (TypedNode* r = active_region(l)) {
-                    const natpy::sema::ResolvedType* kt = typed_type(key, types);
+                    const natpy::sema::ResolvedType* kt = typed_type(&key, types);
                     // A store inside a region is one LoopBodyScan accepted: a plain data element (plain_elem_store).
-                    if (kt != nullptr && is_builtin_named(kt->id, {"int"}) && !kt->nullable &&
-                        (load || plain_elem_store(tn.ast))) {
+                    if (is_builtin_named(kt->id, {"int"}) && (load || plain_elem_store(tn.ast))) {
                         tn.annotations.list_index_hoisted = true;
                         int64_t guard = 0;
-                        const IndexRange range = index_in_range(key, l, region_index(r), guard);
+                        const IndexRange range = index_in_range(&key, l, region_index(r), guard);
                         tn.annotations.list_index_in_range = range == IndexRange::InRange;
                         if (range == IndexRange::Guarded) {
                             tn.annotations.list_index_guarded = true;
@@ -2884,27 +2648,26 @@ struct FrozenRegions {
             }
         }
         // Phase 3f: a subscript of a RegionHoist, or a list subscript Phases 3c/3d left checked.
-        if (tn.kind == natpy::ir::TypedNodeKind::Subscript && tn.children.size() >= 2) {
+        if (tn.kind == natpy::ir::TypedNodeKind::Subscript) {
             mark_region_subscript(tn);
         }
         // A read of a fixed tuple at an index proven in range (Phase 3d): no normalization, no check, and -- for a
         // homogeneous tuple -- the slot read in place. The tuple is immutable, so no region is needed.
-        if (tn.kind == natpy::ir::TypedNodeKind::Subscript && tn.children.size() >= 2) {
-            const AstNode* ctx = tn.ast->child("ctx");
-            const AstNode* key = tn.ast->child("slice");
-            if ((ctx == nullptr || ctx->kind() == "Load") && key != nullptr && key->kind() == "Name") {
-                const natpy::sema::ResolvedType* kt = typed_type(key, types);
+        if (tn.kind == natpy::ir::TypedNodeKind::Subscript) {
+            const AstNode& ctx = tn.ast->node("ctx");
+            const AstNode& key = tn.ast->node("slice");
+            if (ctx.kind() == "Load" && key.kind() == "Name") {
+                const natpy::sema::ResolvedType* kt = typed_type(&key, types);
                 std::optional<int64_t> arity = fixed_tuple_arity(tn.ast->child("value"));
-                if (arity.has_value() && kt != nullptr && is_builtin_named(kt->id, {"int"}) && !kt->nullable &&
-                    tuple_index_in_range(key, *arity)) {
+                if (arity.has_value() && is_builtin_named(kt->id, {"int"}) && tuple_index_in_range(&key, *arity)) {
                     tn.annotations.tuple_index_in_range = true;
                 }
             }
         }
         for (TypedNode& c : tn.children) visit(c, nullptr, 0);
         if (tn.kind == natpy::ir::TypedNodeKind::Assign && !loops.empty()) {
-            const AstNode* value = tn.ast->child("value");
-            const AstNode* base = value != nullptr && value->kind() == "Subscript" ? value->child("value") : nullptr;
+            const AstNode& value = tn.ast->node("value");
+            const AstNode* base = value.kind() == "Subscript" ? value.child("value") : nullptr;
             // `x = t[i]` of a homogeneous tuple local or parameter that the loop holding the statement never rebinds:
             // the tuple keeps the element for the whole loop.
             if (base != nullptr && base->kind() == "Name" && fixed_tuple_arity(base).has_value() &&
@@ -2915,10 +2678,9 @@ struct FrozenRegions {
             }
         }
         if (tn.kind == natpy::ir::TypedNodeKind::Assign && !active.empty()) {
-            const AstNode* value = tn.ast->child("value");
-            if (value != nullptr && value->kind() == "Subscript" && value->child("value") != nullptr &&
-                value->child("value")->kind() == "Name") {
-                if (TypedNode* r = active_region(value->child("value")->string_field("id").value_or(""))) {
+            const AstNode& value = tn.ast->node("value");
+            if (value.kind() == "Subscript" && value.node("value").kind() == "Name") {
+                if (TypedNode* r = active_region(value.node("value").string_field("id").value_or(""))) {
                     maybe_borrow(tn, r);
                 }
             }
@@ -2930,31 +2692,17 @@ struct FrozenRegions {
 // replace); nullptr for anything else, an overload set whose arm is not known included.
 const ResolvedFunction* exact_callee(const TypedNode& call, const std::map<std::string, ResolvedInterface>& interfaces) {
     const TypedAnnotations& a = call.annotations;
-    std::string key;
-    if (a.callee.has_value()) {
-        if (a.callee->kind != natpy::ir::CalleeRef::Kind::Function || !a.callee->exact) return nullptr;
-        key = a.callee->key;
-    } else {
+    if (!a.callee.has_value() || a.callee->kind != natpy::ir::CalleeRef::Kind::Function || !a.callee->exact)
         return nullptr;
-    }
-    const std::string::size_type sep = key.find("::");
-    if (sep == std::string::npos) return nullptr;
-    auto mit = interfaces.find(key.substr(0, sep));
-    if (mit == interfaces.end()) return nullptr;
-    const ResolvedFunction* rf = find_resolved_function(mit->second, key.substr(sep + 2));
-    if (rf == nullptr) return nullptr;
-    if (!rf->overloads.empty()) {
-        if (!a.selected_overload.has_value() || *a.selected_overload >= rf->overloads.size()) return nullptr;
-        rf = &rf->overloads[*a.selected_overload];
-    }
-    return rf;
+    const ResolvedFunction& rf = function_of(interfaces, a.callee->key);
+    return rf.overloads.empty() ? &rf : &rf.overloads.at(*a.selected_overload);
 }
 
 // A call whose callee is loop-safe (Phase 3g).
 bool loop_safe_call(const AstNode* call, const std::unordered_map<const AstNode*, TypedNode*>& types,
                     const std::map<std::string, ResolvedInterface>& interfaces) {
     auto it = types.find(call);
-    if (it == types.end() || it->second == nullptr) return false;
+    if (it == types.end()) return false;
     // A construction (`C()` reaches `C.__init__`) makes an object whose release may run anything; the call's own
     // value must hold nothing to release.
     const TypedNode& n = *it->second;
@@ -2988,11 +2736,8 @@ void compute_loop_safe(std::map<std::string, TypedModule>& typed_modules,
         return is_inert_value(t) || plain_data_type(&t, interfaces);
     };
     for (auto& [module_name, tm] : typed_modules) {
-        auto iface_it = interfaces.find(tm.dotted_name);
-        if (iface_it == interfaces.end()) continue;
         for (auto& [qname, tfb] : tm.functions) {
-            ResolvedFunction* rf = const_cast<ResolvedFunction*>(find_resolved_function(iface_it->second, qname));
-            if (rf == nullptr) continue;
+            ResolvedFunction* rf = &function_of(interfaces, fn_key(tm.dotted_name, qname));
             rf->loop_safe = false;
             if (rf->is_generator || rf->is_abstract || rf->is_lru_cached || !rf->type_params.empty() ||
                 rf->name == "__init__" || rf->name == "__del__") {
@@ -3000,8 +2745,7 @@ void compute_loop_safe(std::map<std::string, TypedModule>& typed_modules,
             }
             bool ok = rf->returns_none || value_ok(rf->return_type);
             for (const natpy::sema::ResolvedParam& p : rf->params) {
-                if (!value_ok(p.type) || (p.has_default && p.default_expr != nullptr &&
-                                          p.default_expr->kind() != "Constant")) {
+                if (!value_ok(p.type) || (p.has_default && p.default_expr->kind() != "Constant")) {
                     ok = false;
                 }
             }
@@ -3058,19 +2802,19 @@ struct FieldCursors {
     // The name a chain of plain, non-nullable field reads starts from; "" for anything else.
     std::string root_of(const TypedNode& value) const {
         const AstNode* e = value.ast;
-        if (e == nullptr || e->kind() != "Attribute" || !value.annotations.conversions.empty()) return "";
-        while (e != nullptr && e->kind() == "Attribute") {
+        if (e->kind() != "Attribute" || !value.annotations.conversions.empty()) return "";
+        while (e->kind() == "Attribute") {
             auto it = fr.types.find(e);
             const natpy::sema::ResolvedType* bt = typed_type(e->child("value"), fr.types);
-            if (it == fr.types.end() || it->second == nullptr || it->second->annotations.narrowed_from.has_value() ||
-                bt == nullptr || bt->nullable || bt->is_type_param || bt->is_native_cpp ||
-                member_kind(fr.interfaces, bt->id, e->string_field("attr").value_or("")) != 1) {
+            if (it->second->annotations.narrowed_from.has_value() || bt == nullptr || bt->is_type_param ||
+                bt->is_native_cpp ||
+                plain_field(fr.interfaces, bt->id, e->string_field("attr").value_or("")) == nullptr) {
                 return "";
             }
             e = e->child("value");
         }
         const natpy::sema::ResolvedType* rt = typed_type(e, fr.types);
-        if (e == nullptr || e->kind() != "Name" || rt == nullptr || rt->category != natpy::sema::TypeCategory::Reference) {
+        if (e->kind() != "Name" || rt->category != natpy::sema::TypeCategory::Reference) {
             return "";
         }
         const std::string root = e->string_field("id").value_or("");
@@ -3096,7 +2840,6 @@ struct FieldCursors {
         std::unordered_set<const AstNode*> region;  // the statements from the binding to the last use
         for (size_t last = block.children.size(); --last > at;) {
             const AstNode* st = block.children[last].ast;
-            if (st == nullptr) return;
             if (region.empty() && !mentions_name(*st, c)) continue;
             if (in_closure(*st, c)) return;
             collect_ast_nodes(*st, region);
@@ -3107,8 +2850,8 @@ struct FieldCursors {
         std::vector<TypedNode*> targets{&target};
         std::unordered_set<const AstNode*> bindings{target.ast};
         std::function<void(TypedNode&)> rebinds = [&](TypedNode& n) {
-            if (n.kind == natpy::ir::TypedNodeKind::Assign && n.children.size() == 2 &&
-                n.children[0].ast->kind() == "Name" && n.children[0].ast->string_field("id").value_or("") == c) {
+            if (n.kind == natpy::ir::TypedNodeKind::Assign && n.children[0].ast->kind() == "Name" &&
+                n.children[0].ast->string_field("id").value_or("") == c) {
                 const std::string from = root_of(n.children[1]);
                 if ((from == c || from == root) && n.children[1].type->id == value.type->id) {
                     targets.push_back(&n.children[0]);
@@ -3167,11 +2910,9 @@ std::pair<int, int> insert_frozen_loops(TypedFunctionBody& tfb, const ResolvedFu
     FrozenRegions fr{cfg, types, interfaces, narrowed, {}, {}, {}, {}, {}, 0, 0};
     fr.body = &tfb.body;
     fr.module = iface;
-    if (rf != nullptr) {
-        for (const natpy::sema::ResolvedParam& p : rf->params) fr.params.insert(p.name);
-        if (!tfb.receiver_name.empty()) fr.params.insert(tfb.receiver_name);
-        fr.params_known = true;
-    }
+    for (const natpy::sema::ResolvedParam& p : rf->params) fr.params.insert(p.name);
+    if (!tfb.receiver_name.empty()) fr.params.insert(tfb.receiver_name);
+    fr.params_known = true;
     for (const TypedNode& stmt : tfb.body.children) {
         count_name_bindings(*stmt.ast, fr.bindings);
     }
@@ -3185,21 +2926,20 @@ std::pair<int, int> insert_frozen_loops(TypedFunctionBody& tfb, const ResolvedFu
     fb.unaliased = [&](const std::string& name) {
         auto known = unaliased.find(name);
         if (known != unaliased.end()) return known->second;
-        bool built = fr.params_known && fr.params.count(name) == 0 && fr.bindings[name] == 1;
+        bool built = fr.params.count(name) == 0 && fr.bindings[name] == 1;
         const AstNode* value = nullptr;
         for (const auto& [ast, typed] : types) {
             (void)typed;
-            if (!built || ast == nullptr || (ast->kind() != "Assign" && ast->kind() != "AnnAssign")) continue;
+            if (!built || ast->kind() != "Assign" && ast->kind() != "AnnAssign") continue;
             const std::vector<natpy::frontend::AstValue>* targets = ast->kind() == "Assign" ? &ast->list("targets") : nullptr;
-            const AstNode* t = targets == nullptr ? ast->child("target")
-                               : targets->size() == 1 && (*targets)[0].is_node() ? &(*targets)[0].as_node()
-                                                                                 : nullptr;
-            if (t != nullptr && t->kind() == "Name" && t->string_field("id").value_or("") == name) value = ast->child("value");
+            const AstNode* t = targets == nullptr     ? ast->child("target")
+                               : targets->size() == 1 ? &(*targets)[0].as_node()
+                                                      : nullptr;
+            if (t->kind() == "Name" && t->string_field("id").value_or("") == name) value = ast->child("value");
         }
-        built = built && value != nullptr &&
-                (value->kind() == "List" || value->kind() == "ListComp" || value->kind() == "Dict" ||
-                 value->kind() == "DictComp" || builtin_name_call(value, "list", types) ||
-                 builtin_name_call(value, "dict", types));
+        built = built && (value->kind() == "List" || value->kind() == "ListComp" || value->kind() == "Dict" ||
+                          value->kind() == "DictComp" || builtin_name_call(value, "list", types) ||
+                          builtin_name_call(value, "dict", types));
         for (const TypedNode& stmt : tfb.body.children) {
             built = built && only_unaliasing_uses(*stmt.ast, nullptr, name, types);
         }
@@ -3250,7 +2990,6 @@ void run_refcount_elision(std::map<std::string, TypedModule>& typed_modules,
     if (!config.refcount_opt) {
         return;
     }
-    g_building_stdlib = config.no_stdlib && config.lib_name == "natpy_stdlib";
     const bool dump = dump_enabled();
     std::vector<FnBorrowFacts> borrow_facts;
     std::vector<ParamMove> param_moves;
@@ -3271,8 +3010,7 @@ void run_refcount_elision(std::map<std::string, TypedModule>& typed_modules,
     compute_loop_safe(typed_modules, interfaces);
 
     for (auto& [module_name, tm] : typed_modules) {
-        auto iface_it = interfaces.find(tm.dotted_name);
-        const ResolvedInterface* iface = iface_it == interfaces.end() ? nullptr : &iface_it->second;
+        const ResolvedInterface& iface = interfaces.at(tm.dotted_name);
 
         for (auto& [qname, tfb] : tm.functions) {
             std::unordered_map<const AstNode*, TypedNode*> types;
@@ -3280,7 +3018,7 @@ void run_refcount_elision(std::map<std::string, TypedModule>& typed_modules,
             std::unordered_set<std::string> narrowed;
             collect_narrowed_names(tfb.body, narrowed);
 
-            const ResolvedFunction* rf = iface != nullptr ? find_resolved_function(*iface, qname) : nullptr;
+            const ResolvedFunction* rf = &function_of(interfaces, fn_key(tm.dotted_name, qname));
 
             if (!tfb.receiver_name.empty()) {
                 const std::unordered_set<const AstNode*> within = closures_within_frame(tfb, rf, tfb.receiver_name);
@@ -3296,15 +3034,14 @@ void run_refcount_elision(std::map<std::string, TypedModule>& typed_modules,
             std::vector<std::pair<std::string, TypedNode*>> param_reads;
             int moves = insert_moves(cfg, live, tfb, types, moved_vars, param_reads);
             std::unordered_set<std::string> cursor_sources;
-            int cursors = insert_cursors(cfg, ssa, esc, types, narrowed, moved_vars,
-                                         rf != nullptr && rf->is_generator, cursor_sources);
+            int cursors = insert_cursors(cfg, ssa, esc, types, narrowed, moved_vars, rf->is_generator, cursor_sources);
             for (auto& [param, read] : param_reads) {
                 if (cursor_sources.count(param) == 0) param_moves.push_back({read, tm.dotted_name, qname, param});
             }
-            if (rf == nullptr || !rf->is_generator) {
+            if (!rf->is_generator) {
                 // A borrow into the coroutine frame could dangle across a suspension: generators are out.
-                std::pair<int, int> frozen = insert_frozen_loops(tfb, rf, iface, cfg, ssa, esc, types, narrowed, interfaces,
-                                                                param_reads, field_cursors);
+                std::pair<int, int> frozen = insert_frozen_loops(tfb, rf, &iface, cfg, ssa, esc, types, narrowed,
+                                                                 interfaces, param_reads, field_cursors);
                 cursors += frozen.first + frozen.second;
             }
 
@@ -3315,7 +3052,7 @@ void run_refcount_elision(std::map<std::string, TypedModule>& typed_modules,
             // Phase 5: a read of a frame-bound local through a NullableRef may dereference it without the
             // retaining `unwrap()` (see mark_deref_borrow_reads). A generator keeps its locals in the coroutine
             // frame and a suspension inside the full-expression would outlive the raw pointer, so it is out.
-            if (rf != nullptr && !rf->is_generator && !cfg.ref_names.empty()) {
+            if (!rf->is_generator && !cfg.ref_names.empty()) {
                 std::unordered_set<std::string> walrus;
                 for (const TypedNode& stmt : tfb.body.children) {
                     collect_walrus_targets(*stmt.ast, walrus);
@@ -3344,10 +3081,9 @@ void run_refcount_elision(std::map<std::string, TypedModule>& typed_modules,
             // An overload's parameters are one C++ overload's of several sharing a
             // name; borrowing is keyed by name, so every overload stays Owned.
             // A generator's frame outlives the call that created it: a borrowed `T*` would dangle.
-            if (rf == nullptr || rf->is_overload || rf->is_generator || !is_eligible_fn(qname, *rf, iface, interfaces) ||
+            if (rf->is_overload || rf->is_generator || !is_eligible_fn(qname, *rf, iface, interfaces) ||
                 address_taken_methods.count(tm.dotted_name + "::" + qname) != 0 ||
-                (qname.find('.') == std::string::npos &&
-                 address_taken_free_functions.count(qname) != 0)) {
+                (qname.find('.') == std::string::npos && address_taken_free_functions.count(qname) != 0)) {
                 continue;
             }
             FnBorrowFacts f;
@@ -3421,7 +3157,7 @@ void run_refcount_elision(std::map<std::string, TypedModule>& typed_modules,
                 bool bad = !role_ok[pn] || callarg_uses[pn] != known_flows || converted.count(pn) != 0 ||
                            moved_vars.count(pn) != 0 || declared_shared || rebound_names.count(pn) != 0;
                 auto pv = ssa.param_value.find(pn);
-                if (pv != ssa.param_value.end() && esc.escapes(pv->second)) {
+                if (esc.escapes(pv->second)) {
                     bad = true;  // stored / returned / containerised / captured
                 }
                 f.disqualified.push_back(bad);
@@ -3451,18 +3187,13 @@ void run_refcount_elision(std::map<std::string, TypedModule>& typed_modules,
         }
     }
     auto callee_slot_owned = [&](const std::string& callee_key, size_t slot) -> bool {
-        const std::size_t separator = callee_key.find("::");
-        if (settled_modules != nullptr && separator != std::string::npos &&
-            settled_modules->count(callee_key.substr(0, separator)) != 0) {
-            auto iit = interfaces.find(callee_key.substr(0, separator));
-            const ResolvedFunction* rf =
-                iit == interfaces.end() ? nullptr : find_resolved_function(iit->second, callee_key.substr(separator + 2));
-            return rf == nullptr || slot >= rf->params.size() ||
-                   rf->params[slot].ownership != natpy::sema::ParamOwnership::Borrowed;
+        if (settled_modules != nullptr && settled_modules->count(callee_key.substr(0, callee_key.find("::"))) != 0) {
+            return function_of(interfaces, callee_key).params.at(slot).ownership !=
+                   natpy::sema::ParamOwnership::Borrowed;
         }
         auto oit = owned.find(callee_key);
         auto sit = slot_to_pos.find(callee_key);
-        if (oit == owned.end() || sit == slot_to_pos.end()) {
+        if (oit == owned.end()) {
             return true;  // opaque / ineligible callee -- assume it retains
         }
         auto pit = sit->second.find(slot);
@@ -3499,40 +3230,27 @@ void run_refcount_elision(std::map<std::string, TypedModule>& typed_modules,
     // borrowed `T*` signature and the pointer-passing call sites.
     int borrowed_total = 0;
     for (const FnBorrowFacts& f : borrow_facts) {
-        auto mit = interfaces.find(f.module);
-        if (mit == interfaces.end()) {
-            continue;
-        }
-        ResolvedFunction* fn = find_resolved_function_mut(mit->second, f.name);
-        if (fn == nullptr) {
-            continue;
-        }
+        ResolvedFunction& fn = function_of(interfaces, fn_key(f.module, f.name));
         const std::vector<bool>& row = owned[fn_key(f.module, f.name)];
         for (size_t p = 0; p < f.ref_param_idx.size(); ++p) {
             if (!row[p]) {
-                fn->params[f.ref_param_idx[p]].ownership = natpy::sema::ParamOwnership::Borrowed;
+                fn.params[f.ref_param_idx[p]].ownership = natpy::sema::ParamOwnership::Borrowed;
                 ++borrowed_total;
             }
         }
     }
     for (const FieldCursor& c : field_cursors) {
         const bool lent = std::none_of(c.flows.begin(), c.flows.end(), [&](const auto& flow) {
-            const std::string::size_type sep = flow.first.find("::");
-            auto mit = interfaces.find(flow.first.substr(0, sep));
-            const ResolvedFunction* fn =
-                mit == interfaces.end() ? nullptr : find_resolved_function(mit->second, flow.first.substr(sep + 2));
-            return fn == nullptr || flow.second >= fn->params.size() ||
-                   fn->params[flow.second].ownership != natpy::sema::ParamOwnership::Borrowed;
+            const natpy::sema::ResolvedParam& param = function_of(interfaces, flow.first).params.at(flow.second);
+            return param.ownership != natpy::sema::ParamOwnership::Borrowed;
         });
         for (TypedNode* t : c.targets) t->annotations.field_cursor = lent;
     }
 
     // An owning parameter forwarded at its last use gives its reference up, like a local.
     for (const ParamMove& m : param_moves) {
-        auto mit = interfaces.find(m.module);
-        const ResolvedFunction* fn = mit == interfaces.end() ? nullptr : find_resolved_function(mit->second, m.function);
-        if (fn == nullptr) continue;
-        const bool owning = std::none_of(fn->params.begin(), fn->params.end(), [&](const natpy::sema::ResolvedParam& p) {
+        const ResolvedFunction& fn = function_of(interfaces, fn_key(m.module, m.function));
+        const bool owning = std::none_of(fn.params.begin(), fn.params.end(), [&](const natpy::sema::ResolvedParam& p) {
             return p.name == m.param && p.ownership == natpy::sema::ParamOwnership::Borrowed;
         });
         if (owning) m.read->annotations.consume = TypedAnnotations::Consume::Move;
