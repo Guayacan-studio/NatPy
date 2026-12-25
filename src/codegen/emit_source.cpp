@@ -6875,7 +6875,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                     }
                     break;
                 case ConversionKind::Variance:
-                    if (value != nullptr) text = generator_into_slot(text, *value, std::nullopt);
+                    if (value != nullptr) text = generator_into_slot(text, *value, std::nullopt);  // none for a narrowed name
                     text = wrap_variance_view(text, step);
                     break;
                 case ConversionKind::Number:
@@ -10051,6 +10051,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // name decays to `&f`: deducing from a function name tries libstdc++'s
     // `tuple(const Elements&...)` guide with a function type, a hard error there.
     std::string tuple_slice_arg(const TypedNode& tuple_node) {
+        if (converts(tuple_node)) return emit_expr(tuple_node);  // a key parameter of another type, e.g. a `Sequence[int]`
         return with_prelude(tuple_node, [&] { return tuple_display(tuple_node); });
     }
 
@@ -12197,13 +12198,11 @@ private:
                     for (size_t i = 0; i < types.size(); ++i) {
                         if (!out.empty()) out += ", ";
                         if (i < tps.size() && type_param_used_as_type_descriptor(tps[i].name, params)) {
-                            // The slot is `Ref<T__desc>`; an enclosing `type[U]` parameter's U has its `U__desc`. The
-                            // slot of a T nothing binds is empty, so any descriptor serves.
-                            const bool unbound = types[i].id.module.empty() && types[i].id.name == "object";
-                            const bool primitive =
-                                types[i].id.module.empty() && natpy::sema::is_builtin_primitive_name(types[i].id.name);
+                            // The slot is `Ref<T__desc>`; an enclosing `type[U]` parameter's U has its `U__desc`. What is
+                            // no class has only the flat `type`, and the slot of a T nothing binds is empty.
+                            const bool flat = types[i].id.module.empty() && !sema::is_builtin_exception_name(types[i].id.name);
                             out += (types[i].is_type_param || types[i].id.is_type_param) ? types[i].id.name + "__desc, "
-                                   : primitive || unbound
+                                   : flat
                                        ? "NatPy::rt::type, "
                                        : bare_reference_inner_type(types[i], own_.dotted_name, &ctx_) + "::type_npy7, ";
                         }
@@ -13682,10 +13681,7 @@ private:
 
             // The type the checker gave the call is what it constructs: a native container (`vector[cython.int]()`), or
             // the instantiated class of `Box[int](...)` and `mod.Box[int](...)`.
-            if (node.type->is_native_cpp) {
-                const std::string native = cpp_storage_type(*node.type, own_.dotted_name, &ctx_);
-                return native.back() == '*' ? "static_cast<" + native + ">(nullptr)" : native + "()";
-            }
+            if (node.type->is_native_cpp) return cpp_storage_type(*node.type, own_.dotted_name, &ctx_) + "()";
             return emit_constructor_call(*find_class_interface(node.type->id, ctx_), node, by_ast, node.type->id);
         }
 
@@ -15248,8 +15244,9 @@ private:
                     walrus_assignment_names_.insert(name);
                     declare_unassigned_local(locals, 1, name, cpp_storage_type(*part.type, own_.dotted_name, &ctx_));
                 }
-                const Led body = led(result, Lifetime::Block,
-                                     [&] { return upcast_into_marked_slot(emit_stored_value_expr(result), result); });
+                const Led body = led(result, Lifetime::Block, [&] {
+                    return generator_into_slot(upcast_into_marked_slot(emit_stored_value_expr(result), result), result, std::nullopt);
+                });
                 std::ostringstream statements;
                 statements << locals.str();
                 write_prelude(statements, body.prelude, 1);
@@ -15325,6 +15322,7 @@ private:
         // C++ gives `x = a ? b : c` to the assignment, and `a ? b : c ? d : e` to the last arm.
         if (node.children[0].kind == TypedNodeKind::NamedExpr || node.children[0].kind == TypedNodeKind::IfExp) test = "(" + test + ")";
         auto arm_text = [&](const TypedNode& arm) {
+            if (node.type->id.name == "object") return emit_stored_value_expr(arm);  // joined() boxes the generator itself
             return generator_into_slot(emit_stored_value_expr(arm), arm, node.type);
         };
         std::string true_expr = arm_text(node.children[1]);

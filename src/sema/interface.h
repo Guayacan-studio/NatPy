@@ -53,9 +53,6 @@ struct ResolvedParam {
     // S6 renders it; S4 only needs it to validate (Ref<T> defaults to None)
     // and to know a default is present for signature emission.
     const natpy::frontend::AstNode* default_expr = nullptr;
-    // Set by deserialize_interface on a parameter that has a default whose expression could not cross the
-    // `.ntpi` boundary; a call that would have to fill it in is a diagnostic. Not part of the wire format.
-    bool default_elided = false;
     // The parameter's own annotation AST: the target `default_expr` is typed against and emitted for.
     const natpy::frontend::AstNode* annotation = nullptr;
     natpy::diagnostics::SourceSpan span;

@@ -7,6 +7,7 @@ import functools
 import cython
 from collections import OrderedDict
 from collections.abc import Iterable, Iterator, Mapping
+from copy import deepcopy
 from dataclasses import asdict, dataclass
 from enum import Enum, IntEnum, StrEnum
 from math import sqrt
@@ -192,9 +193,9 @@ def spreads_and_keywords_rejected(xs: list[int], tv: tuple[int, ...], tn: tuple[
     print(1, file=1)  # ERR print() keyword 'file' is not supported (only sep=, end= and flush=)
     fn(*tn)  # ERR cannot spread '*' argument into 'fn': only a trailing '*args' parameter collects a '*expr' whose length is not known at compile time -- a fixed tuple can be spread once it has a name
     fn(*gent(1))  # ERR cannot spread '*' argument into 'fn': only a trailing '*args' parameter collects a '*expr' whose length is not known at compile time -- a fixed tuple can be spread once it has a name
-    sorted(Color, foo=1)  # ERR sorted() takes one iterable and the keywords 'key' and 'reverse'
-    sorted(Color, fn, True)  # ERR sorted() takes one iterable and the keywords 'key' and 'reverse'
-    sorted(Color, **{"key": 1})  # ERR sorted() takes one iterable and the keywords 'key' and 'reverse'
+    sorted(Color, foo=1)  # ERR sorted() takes an iterable, a 'key' and 'reverse'
+    sorted(Color, fn, True)  # ERR cannot convert 'Callable[[int, str], int]' to 'Callable[[Color], int]': it takes 2 parameters, the slot passes 1 (wrap it in a lambda to pass fewer)
+    sorted(Color, **{"key": 1})  # ERR sorted() takes an iterable, a 'key' and 'reverse'
     next(gen(1), missing)  # ERR name 'missing' is not defined
     next(gen(1), fn)  # ERR a function or lambda has no type of its own to be an 'object': give it to a 'Callable'-annotated variable first
 

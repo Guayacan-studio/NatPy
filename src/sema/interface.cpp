@@ -490,10 +490,6 @@ const ResolvedFunction* override_find_base_method(const ClassInterface& ci, cons
 // still catches that remaining case with a clear diagnostic instead of a
 // silent fallthrough.
 namespace {
-bool needs_argument(const ResolvedParam& p) {
-    return !p.has_default && p.kind != natpy::frontend::ParamKind::VarArg && p.kind != natpy::frontend::ParamKind::KwArg;
-}
-
 void synthesize_structural_iterable_bases(const std::string& module_dotted_name,
                                           std::map<std::string, ClassInterface>& classes,
                                           const std::map<std::string, ResolvedInterface>& already_resolved_imports,

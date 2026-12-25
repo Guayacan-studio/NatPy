@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Sequence
 from cython.libcpp import vector
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable
 
 from natpy import value_type
@@ -58,6 +58,56 @@ class Owner:
 
     def get(self) -> Point:
         return self.p
+
+
+class Row:
+    def __getitem__(self, i: int) -> Point:
+        return Point(i)
+
+    def segment(self) -> Segment:
+        return Segment(Point(1), Point(2))
+
+
+@value_type
+class Unhashed:
+    a: int
+
+    def __init__(self, a: int) -> None:
+        self.a = a
+
+
+@value_type
+@dataclass(frozen=True)
+class Partly:
+    a: Unhashed = field(hash=False)
+    b: int = 0
+
+
+@value_type
+@dataclass(frozen=True)
+class Wholly:
+    a: Unhashed
+    b: int = 0
+
+
+kept: Frozen = Frozen(1)
+module_level: list[int] = [1 for kept.a in [1]]  # ERR cannot assign to field 'a': 'Frozen' is a frozen dataclass; build a changed copy with dataclasses.replace(...)  # ERR unsupported comprehension target: expected a name or a tuple/list of targets (control-flow.md §1b)
+in_a_comprehension: list[int] = [BaseException for BaseException in [1]]
+
+
+def reads_an_underscore(a: int = _) -> int:  # ERR name '_' is not defined
+    return a
+
+
+def hashed(p: Partly, w: Wholly) -> None:
+    a = {p}
+    b = {w}  # ERR 'Unhashed' cannot be hashed as a set member: a @value_type has no identity to hash by, so it needs a '__hash__' of its own or the
+    c = {w: 1}  # ERR 'Unhashed' cannot be hashed as a dict key: a @value_type has no identity to hash by, so it needs a '__hash__' of its own or the
+
+
+def places_of_rows(r: Row, s: Segment) -> None:
+    r[0].x = 1  # ERR cannot assign to field 'x' of a copy: 'Point' is a @value_type, and this expression hands one out by value; assign it to a
+    r.segment().a.x = 1  # ERR cannot assign to field 'x' of a copy: 'Point' is a @value_type, and this expression hands one out by value; assign it to a
 
 
 def places(

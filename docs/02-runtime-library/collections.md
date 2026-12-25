@@ -987,8 +987,8 @@ fixed-shape when every unpacked source is a fixed-shape tuple
 Rejected at compile time, never emitted with a guessed type: `*src`/`**src`
 over a possibly-`None` value (narrow it first — CPython raises `TypeError`),
 `*src` over a value with no known element type, `**src` over a non-mapping,
-and a `*` entry in `isinstance()`'s class tuple (each class must be named
-statically).
+and a `*` entry or a variable in `isinstance()`'s class tuple (each class must
+be named statically).
 
 ## Open design questions
 

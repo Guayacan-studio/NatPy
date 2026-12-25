@@ -5,8 +5,8 @@ import math
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Iterator
 from cython.libc.stdint import uint8_t
-from enum import Enum
-from typing import Callable, ClassVar, overload
+from enum import Enum, IntEnum
+from typing import Callable, ClassVar, Protocol, cast, overload
 
 
 class C:
@@ -54,20 +54,12 @@ class Shape(ABC):
     def area(self) -> float: ...
 
 
+class HasM(Protocol):
+    def m(self, a: int = 1) -> int: ...
+
+
 class Err(Exception):
     pass
-
-
-def fn(a: int, b: str = "x") -> int:
-    return a
-
-
-def ident[T](a: T) -> T:
-    return a
-
-
-def gen(n: int) -> Iterator[int]:
-    yield n
 
 
 class Tagged[T, U]:
@@ -92,6 +84,10 @@ class _Iterable[T]:
 
     def __init__(self, v: T) -> None:
         self.v = v
+
+
+class OfOwn(_Iterable[int]):
+    pass
 
 
 class Deep1(Box[int]):
@@ -134,6 +130,22 @@ class Deep10(Deep9):
     pass
 
 
+def fn(a: int, b: str = "x") -> int:
+    return a
+
+
+def none_fn(a: int) -> None:
+    pass
+
+
+def ident[T](a: T) -> T:
+    return a
+
+
+def gen(n: int) -> Iterator[int]:
+    yield n
+
+
 @overload
 def several(a: int) -> int: ...
 
@@ -155,6 +167,26 @@ def quiet(a: uint8_t) -> uint8_t: ...
 
 
 def quiet(a: object) -> object:
+    raise Err()
+
+
+def takes_own(a: _Iterable[int]) -> int:
+    return a.v
+
+
+def items_through[T, U](f: Callable[[Iterable[T]], U], a: T) -> U:
+    raise Err()
+
+
+@overload
+def narrowed(a: int) -> uint8_t: ...
+
+
+@overload
+def narrowed(a: str) -> str: ...
+
+
+def narrowed(a: object) -> object:
     raise Err()
 
 
@@ -206,6 +238,14 @@ def of_boxes[U, T: Box[U]](a: list[T], b: U) -> T:
     return missing  # ERR name 'missing' is not defined
 
 
+def of_exceptions[T: Err](a: list[T]) -> T:
+    return a[0]
+
+
+def of_protocols[T: HasM](a: list[T]) -> T:
+    return a[0]
+
+
 def of_shapes[T: Shape](a: list[T]) -> T:
     return a[0]
 
@@ -239,15 +279,79 @@ def functions_as_arguments(xs: list[int]) -> None:
     j: int = mapped(math.sqrt, [1.5])  # ERR incompatible type: 'list[float]' is not assignable to 'int'
 
 
-def containers_as_arguments(own: _Iterable[int], deep: Deep10, r: range, t: tuple[int, str]) -> None:
+def containers_as_arguments(own: _Iterable[int], sub: OfOwn, deep: Deep10, r: range, t: tuple[int, str]) -> None:
     a: str = items(own)  # ERR incompatible type: '_Iterable[int]' is not assignable to '_Iterable[T]'
     b: str = boxed(deep)  # ERR incompatible type: 'int' is not assignable to 'str'
+    i: str = items(sub)  # ERR incompatible type: 'OfOwn' is not assignable to '_Iterable[T]'
+    j: str = items_through(takes_own, 1)  # ERR cannot convert 'Callable[[_Iterable[int]], int]' to 'Callable[[_Iterable[int]], int]': parameter 1: '_Iterable[int]' has no  # ERR incompatible type: 'int' is not assignable to 'str'
+    k: str = mapped(narrowed, [1])  # ERR type parameter 'T' has conflicting inferred types 'int' and 'str'  # ERR type parameter 'T' has conflicting inferred types 'int' and 'str'  # ERR incompatible type: 'list[str]' is not assignable to 'str'
     c: str = items(r)  # ERR incompatible type: 'int' is not assignable to 'str'
     d: int = items(t)  # ERR incompatible type: 'object' is not assignable to 'int'
     e: str = items(gen(1))  # ERR incompatible type: 'int' is not assignable to 'str'
     f: str = items(i for i in [1])  # ERR incompatible type: 'int' is not assignable to 'str'
     g: str = items([])  # ERR incompatible type: 'object' is not assignable to 'str'
     h: str = items(())  # ERR incompatible type: 'object' is not assignable to 'str'
+
+
+def bare(f: Callable, a: list[int]) -> None:
+    b: int = mapped(f, a)  # ERR incompatible type: 'Callable' is not assignable to 'Callable[[int], U]'  # ERR incompatible type: 'list[object]' is not assignable to 'int'
+    c: int = one(f)  # ERR incompatible type: 'Callable' is not assignable to 'int'
+    d: int = quieted(f, 1)
+
+
+def quieted[T](f: Callable, a: T) -> T:
+    return a
+
+
+def noisy[T](f: Callable[[int], T | None], a: T) -> T:
+    return a
+
+
+def either[T: Box[int]](a: T | None, b: T | None) -> None:
+    pass
+
+
+def level_of[T: IntEnum](a: Callable[[T], T | None]) -> T:
+    raise Err()
+
+
+def level_in[T: IntEnum](a: tuple[T, ...]) -> T:
+    return a[0]
+
+
+def level_at[T: IntEnum, U](a: tuple[T, U]) -> list[T]:
+    return [a[0]]
+
+
+def level_from[T: IntEnum](a: Callable[[], T], b: T) -> list[T]:
+    return [b]
+
+
+def text_or_number[T: (int, str)](a: T, b: list[T] = []) -> None:
+    pass
+
+
+def number_after[T: (int, float)](a: list[T], b: T) -> None:
+    pass
+
+
+def arguments_that_do_not_fit(f: Callable[[D], D], g: Callable[[], int | None], m: dict[str, C], k: Sink[D], c: bool) -> None:
+    either(C.s, f)  # ERR type parameter 'T' has conflicting inferred types 'Callable[[int], int]' and 'Callable[[D], D]'  # ERR cannot convert 'Callable[[D], D]' to 'Callable[[int], int] | None': its result: 'D' does not convert to 'int'  # ERR type parameter 'T' has conflicting inferred types 'Callable[[int], int]' and 'Callable[[D], D]'  # ERR type argument 'Callable[[int], int]' does not satisfy the bound 'Box' of type parameter 'T' of 'either'
+    either(C().m, (1, None))  # ERR type argument 'object' does not satisfy the bound 'Box' of type parameter 'T' of 'either'
+    either(None, None)  # ERR type argument '_NoneType' does not satisfy the bound 'Box' of type parameter 'T' of 'either'
+    a = level_of(g)
+    b = level_in(())  # ERR argument of type 'object' cannot bind 'level_in', declared 'IntEnum': only a class declared 'class X(IntEnum)' is accepted here
+    d = level_in(gen(1))  # ERR incompatible type: a generator of 'int' is not assignable to '_VarTuple[T]' (a generator is only an Iterable)
+    e = level_at(())  # ERR incompatible type: 'tuple' is not assignable to 'tuple[T, U]'
+    h = level_from((1, 2), m)  # ERR incompatible type: 'tuple[int, int]' is not assignable to 'Callable[[], object]'  # ERR argument of type 'dict' cannot bind parameter 'b' of 'level_from', declared 'IntEnum': only a class declared 'class X(IntEnum)'
+    text_or_number([lambda x: x])  # ERR type argument 'list' is not a member of the constraint set of type parameter 'T' of 'text_or_number' -- must be one of (int, str)
+    text_or_number(cast(object, 1))  # ERR type argument 'object' is not a member of the constraint set of type parameter 'T' of 'text_or_number' -- must be one of (int,
+    number_after(k, c or 2.5)  # ERR incompatible type: 'Sink[D]' is not assignable to 'list[float]'
+
+
+def results_of_none() -> None:
+    a: int = mapped(none_fn, [1])  # ERR incompatible type: 'list[_NoneType]' is not assignable to 'int'
+    b: int = noisy(none_fn, "a")  # ERR incompatible type: 'str' is not assignable to 'int'
 
 
 def bounds_that_conflict(k: Sink[C], l: Sink[D], s: Source[C], t: Source[D], c: list[C], d: list[D]) -> None:
@@ -268,6 +372,8 @@ def empty_displays_as_arguments() -> None:
     b: int = of_boxes([], 1)  # ERR incompatible type: 'Box[object]' is not assignable to 'int'
     c: int = of_shapes([])  # ERR incompatible type: 'Shape' is not assignable to 'int'
     d: int = of_enums([])  # ERR argument of type 'object' cannot bind 'of_enums', declared 'Enum': only a class declared 'class X(Enum)' is accepted here  # ERR incompatible type: 'object' is not assignable to 'int'
+    k: int = of_exceptions([])  # ERR incompatible type: 'Err' is not assignable to 'int'
+    l: int = of_protocols([])  # ERR type argument 'object' does not satisfy the bound 'HasM' of type parameter 'T' of 'of_protocols': it has no 'm'  # ERR incompatible type: 'object' is not assignable to 'int'
     e: str = of_numbers([])  # ERR incompatible type: 'int' is not assignable to 'str'
     f: str = of_numbers([1, 2.5])  # ERR incompatible type: 'float' is not assignable to 'str'
     g: str = of_numbers([1, "a"])  # ERR type argument 'object' is not a member of the constraint set of type parameter 'T' of 'of_numbers' -- must be one of (int, float)  # ERR incompatible type: 'object' is not assignable to 'str'
@@ -284,6 +390,29 @@ def variadic_arguments(xs: list[int], t: tuple[int, str]) -> None:
     e: int = all_of(missing, 1)  # ERR name 'missing' is not defined  # ERR incompatible type: 'list[int]' is not assignable to 'int'
     f: int = of_texts("a", b"b")  # ERR type argument '_Sequence' is not a member of the constraint set of type parameter 'T' of 'of_texts' -- must be one of (str, bytes)  # ERR incompatible type: '_Sequence[object]' is not assignable to 'int'
     g: int = all_of()  # ERR incompatible type: 'list[T]' is not assignable to 'int'
+
+
+def made(f: Callable[[int], int]) -> Iterator[int]:
+    yield f(1)
+
+
+def first_of[T](xs: Iterable[T]) -> T:
+    return next(iter(xs))
+
+
+def one_value[T](x: T) -> int:
+    return 1
+
+
+def named_class[T](t: type[T]) -> int:
+    return 1
+
+
+def generators_and_builtin_classes(c: bool) -> None:
+    a: str = first_of(made(lambda x: x) if c else gen(1))  # ERR incompatible type: 'int' is not assignable to 'str'
+    named_class(object)
+    one_value(made(lambda x: x) if c else gen(1))
+    named_class(KeyError)
 
 
 def __main__() -> int:

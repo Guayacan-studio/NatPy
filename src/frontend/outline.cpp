@@ -1099,7 +1099,8 @@ void walk_module_body(const AstNode& module_node, ModuleOutline& outline, Diagno
     bool seen_non_import = false;
     bool seen_first_stmt = false;
     std::map<std::string, std::vector<FunctionSig>> pending_overloads;
-    // CPython keeps the last definition of a name; C++ would get them all. An implementation after its `@overload`
+    // CPython keeps the last definition of a name; C++ would get them all (two functions or two classes are one already,
+    // drop_replaced_definitions). An implementation after its `@overload`
     // signatures is one definition with them.
     std::map<std::string, SourceSpan> defined;
     const auto define = [&](const auto& decl) {
@@ -1314,6 +1315,23 @@ void resolve_relative_import(AstNode& stmt, const std::string& dotted_name, Diag
     stmt.field("level") = AstValue(int64_t{0});
 }
 
+// A function or class defined again replaces the earlier one before anything runs: drops that one, which no C++ is for.
+void drop_replaced_definitions(AstNode& module_ast) {
+    std::set<std::string> later;  // kind and name
+    std::set<std::string> replaced;
+    std::vector<AstValue>& stmts = module_ast.field("body").as_list_mutable();
+    for (size_t i = stmts.size(); i-- > 0;) {
+        const AstNode& stmt = stmts[i].as_node();
+        if (stmt.kind() != "FunctionDef" && stmt.kind() != "ClassDef") continue;
+        const std::vector<AstValue>& decorators = stmt.list("decorator_list");
+        const bool signature = std::any_of(decorators.begin(), decorators.end(),
+                                           [](const AstValue& d) { return decorator_name_is(d.as_node(), "overload"); });
+        const std::string key = stmt.kind() + " " + stmt.string_field("name").value_or("");
+        if (!signature && !later.insert(key).second) replaced.insert(key);
+        if (replaced.count(key) != 0) stmts.erase(stmts.begin() + static_cast<std::ptrdiff_t>(i));
+    }
+}
+
 }  // namespace
 
 ModuleOutline extract_outline(AstNode module_ast, const std::string& dotted_name,
@@ -1325,6 +1343,7 @@ ModuleOutline extract_outline(AstNode module_ast, const std::string& dotted_name
         resolve_relative_import(v.as_node_mutable(), dotted_name, diagnostics);
     }
     canonicalize_compiler_markers(outline.ast, dotted_name, diagnostics);
+    drop_replaced_definitions(outline.ast);
     desugar_enum_cls(outline.ast);
     desugar_literal_types(outline.ast, diagnostics);
 

@@ -45,13 +45,22 @@ class Box[T]:
         return self.v
 
 
-def gen(n: int) -> Iterator[int]:
-    yield n
-
-
 class GivesList:
     def __iter__(self) -> list[int]:
         return [1]
+
+
+class HoldsNone:
+    n: None
+
+
+class OnlyItems:
+    def __getitem__(self, i: int) -> int:
+        return i
+
+
+def gen(n: int) -> Iterator[int]:
+    yield n
 
 
 def unpacked_values(u: tuple[()], q: tuple[int, int] | None, n: int) -> None:
@@ -73,15 +82,6 @@ def unpacked_into_a_none(t: tuple[int, int]) -> None:
     a, b = t  # ERR incompatible type: 'int' is not assignable to 'None'
     c = HoldsNone()
     c.n, b = t  # ERR incompatible type: 'int' is not assignable to 'None'
-
-
-class HoldsNone:
-    n: None
-
-
-class OnlyItems:
-    def __getitem__(self, i: int) -> int:
-        return i
 
 
 class TakesStart:
@@ -108,7 +108,7 @@ def no_iterables(t: type, g: GivesList, i: OnlyItems, r: range | None, o: object
         pass
     for k in list:
         pass
-    *m = r
+    *m = r  # ERR unsupported assignment target: expected a name, an attribute, a subscript or a tuple/list of targets (control-flow.md §1b)
     for a in t:  # ERR 'type' object is not iterable
         pass
     for b in int:  # ERR 'type' object is not iterable
@@ -117,6 +117,21 @@ def no_iterables(t: type, g: GivesList, i: OnlyItems, r: range | None, o: object
         pass
     for d in g:  # ERR 'GivesList' object is not iterable: its '__iter__' must take nothing but 'self' and return an 'Iterator[T]'
         print(d)
+
+
+def maybe_none_into_a_none(n: None, u: int | None) -> None:
+    for n in [u]:  # ERR the loop stores 'int | None' into 'n', which already holds 'None' -- use another name
+        pass
+
+
+def starred_alone(xs: list[int]) -> None:
+    *a = xs  # ERR unsupported assignment target: expected a name, an attribute, a subscript or a tuple/list of targets (control-flow.md §1b)
+    for *b in xs:  # ERR unsupported 'for' loop target: expected a name, an attribute, a subscript or a tuple/list of targets (control-flow.md §1b)
+        pass
+
+
+def items_without_type(xs: list[int]) -> None:
+    a = {x: missing for x in xs}  # ERR name 'missing' is not defined
 
 
 def targets_of_unknown_items() -> None:
@@ -156,6 +171,8 @@ def loops_into_narrower_slots[T](a: Iterable[C], b: T, c: C, n: None, u: T | Non
         pass
     for n in [1]:  # ERR the loop stores 'int' into 'n', which already holds 'None' -- use another name
         pass
+    for n in [u]:  # ERR the loop stores 'T | None' into 'n', which already holds 'int' -- use another name
+        pass
     for u in [b]:  # ERR the loop stores 'int' into 'u', which already holds 'T | None' -- use another name
         pass
     for z in ([] for _ in [1]):  # ERR cannot infer element type of empty list literal '[]' -- add an explicit annotation, e.g. 'x: list[int] = []'
@@ -167,11 +184,30 @@ def loops_into_narrower_slots[T](a: Iterable[C], b: T, c: C, n: None, u: T | Non
         pass
 
 
+def tuples_of_none[T](t: tuple[None, None], x: T, xs: list[T], n: int, m: None, o: object | None, i: object) -> None:
+    for x in xs:
+        pass
+    for m in t:
+        pass
+    for o in t:
+        pass
+    for i in t:
+        pass
+    for n in t:  # ERR the loop stores '_NoneType' into 'n', which already holds 'int' -- use another name
+        pass
+
+
 def displays_that_say_nothing() -> None:
     for a in ([], []):
         pass
     for b in (None, None):
         print(b)
+    for c in (tuple(), gen(1)):
+        print(c)
+    for d in ({}, gen(1)):
+        print(d)
+    for e in ({}, tuple()):  # ERR incompatible type: 'tuple[dict, _VarTuple]' is not assignable to 'tuple[_VarTuple[object], _VarTuple[object]]'
+        print(e)
 
 
 def __main__() -> int:

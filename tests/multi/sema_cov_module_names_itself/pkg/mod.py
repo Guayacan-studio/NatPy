@@ -7,4 +7,5 @@ def one() -> int:
 
 
 def two() -> int:
-    return pkg.mod.one() + pkg.other.one()
+    ones = [pkg.mod.one, pkg.other.one]
+    return pkg.mod.one() + ones[1]()

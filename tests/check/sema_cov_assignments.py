@@ -49,18 +49,6 @@ class Err(Exception):
 LIMIT: Final[int] = 3
 
 
-def fn(a: int, b: str = "x") -> int:
-    return a
-
-
-def ident[T](a: T) -> T:
-    return a
-
-
-type Alias = list[int]
-type GenericAlias[T] = list[T]
-
-
 class OwnArgs(Exception):
     args: int
 
@@ -74,16 +62,41 @@ class Half:
 
 
 class NoOperand:
-    def __iadd__(self) -> NoOperand:  # ERR 'NoOperand.__iadd__' must take the operand, and nothing else without a default
+    def __iadd__(self) -> NoOperand:
         return self
 
 
 class TwoOperands:
-    def __iadd__(self, a: int, b: int) -> TwoOperands:  # ERR 'TwoOperands.__iadd__' must take the operand, and nothing else without a default
+    def __iadd__(self, a: int, b: int) -> TwoOperands:
         return self
 
     def __isub__(self, a: int, b: int = 0) -> TwoOperands:
         return self
+
+
+class OneOperandEach:
+    def __xor__(self) -> int:
+        return 1
+
+    def __contains__(self) -> bool:
+        return True
+
+    def __mod__(self, a: int, b: int) -> int:
+        return 1
+
+
+def fn(a: int, b: str = "x") -> int:
+    return a
+
+
+def ident[T](a: T) -> T:
+    return a
+
+
+type Alias = list[int]
+
+
+type GenericAlias[T] = list[T]
 
 
 optional: int | None = None
@@ -95,6 +108,8 @@ def exception_args[E: Err](e: E, k: KeyError, own: OwnArgs) -> None:
     k.args = (1,)  # ERR an exception's 'args' cannot be assigned: they are what 'super().__init__(...)' is given
     own.args = 4
     missing.args = 3  # ERR name 'missing' is not defined
+    missing.args: int = 3  # ERR name 'missing' is not defined
+    missing.args: Final = 3  # ERR name 'missing' is not defined
 
 
 def targets_of_a_bounded_parameter[T: C](t: T) -> None:
@@ -117,6 +132,9 @@ def targets_without_type(a: list[int]) -> None:
     missing[0] = 3  # ERR name 'missing' is not defined
     a[missing] = 3  # ERR name 'missing' is not defined
     a[missing] += 3  # ERR name 'missing' is not defined
+    a[missing + missing] += 3  # ERR name 'missing' is not defined  # ERR name 'missing' is not defined
+    a[0], b = missing, 1  # ERR name 'missing' is not defined
+    *c, *d = 1, 2  # ERR multiple starred expressions in one unpacking target
     a[0], missing.x = 1, 2  # ERR name 'missing' is not defined
     a[0], missing[0] = 1, 2  # ERR name 'missing' is not defined
 
@@ -136,10 +154,22 @@ def augmented_names(c: C) -> None:
 
 
 def in_place_operands(n: NoOperand, t: TwoOperands) -> None:
-    n += 1
-    t += 1
+    n += 1  # ERR 'NoOperand.__iadd__' must take the operand, and nothing else without a default
+    t += 1  # ERR 'TwoOperands.__iadd__' must take the operand, and nothing else without a default
     t -= 1
     t -= "a"  # ERR incompatible type: 'str' is not assignable to 'int'
+
+
+def slices_of_an_open_list() -> None:
+    a = []  # ERR cannot infer element type of empty list literal '[]' -- add an explicit annotation, e.g. 'x: list[int] = []'
+    a[0:1] = [1]
+
+
+def operators_without_an_operand(o: OneOperandEach) -> None:
+    a = o ^ 1  # ERR no matching operator overload for 'OneOperandEach ^ int': neither operand defines a compatible '__xor__'/'__rxor__'
+    b = 1 in o  # ERR 'OneOperandEach.__contains__' must take the operand, and nothing else without a default
+    c = o % 1  # ERR no matching operator overload for 'OneOperandEach % int': neither operand defines a compatible '__mod__'/'__rmod__'
+    d: str = o.__xor__()  # ERR incompatible type: 'int' is not assignable to 'str'
 
 
 def global_none() -> None:  # ERR 'global nowhere' names no variable of the module: declare it at module level ('nowhere: <type> = <value>')

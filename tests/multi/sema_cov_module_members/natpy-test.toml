@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "members of a module read through its name -- classes, functions, variables, re-exports, submodules -- a field of a module's value, and classes of one name in two modules"
+exercises = ["modules.md", "operators-dunders.md"]

@@ -22,7 +22,18 @@ class D:
         return 1
 
 
+class Plain:
+    @lru_cache(maxsize=None)
+    def slow(self, n: int) -> int:
+        return n
+
+
 class Cached:
+    other: Plain
+
+    def __init__(self) -> None:
+        self.other = Plain()
+
     @lru_cache(maxsize=None)
     def slow(self, n: int) -> int:
         return n
@@ -94,6 +105,7 @@ def members_nothing_has(v: vector[cython.int], s: unordered_set[cython.int], cs:
     s.begin().nope()  # ERR 'cython.libcpp.unordered_set_iterator[cython.int]' object has no attribute 'nope'
     bare.push_back(1)  # ERR 'cython.libcpp.vector' object has no attribute 'push_back'
     cs[0].slow.cache_info()  # ERR 'Callable[[int], int]' object has no attribute 'cache_info'
+    cs[0].other.slow.cache_info()  # ERR 'Callable[[int], int]' object has no attribute 'cache_info'
     cython.foo.cache_info()  # ERR the type of this expression is not known: it applies an operation its operands do not have
     f: Callable[[int], int] = (1, 2).index  # ERR 'tuple[int, int]' object has no attribute 'index'
 
@@ -104,7 +116,7 @@ def items_of_nothing_known(p: cython.pointer) -> None:
 
 
 def lambdas_of_unknown_parameters() -> None:
-    same(lambda q: q)  # ERR cannot infer the type of this expression: nothing says what its elements are -- annotate the variable it goes into, or give its empty display a type
+    same(lambda q: q)
     take_bare(lambda q: q)  # ERR incompatible type: a function is not assignable to 'Callable'
     f: Callable = lambda q: q  # ERR incompatible type: a function is not assignable to 'Callable'
 

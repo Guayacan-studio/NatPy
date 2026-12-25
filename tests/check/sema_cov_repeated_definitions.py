@@ -8,7 +8,7 @@ def twice() -> int:
     return 1
 
 
-def twice() -> str:  # ERR 'twice' is already defined at line 7: this definition would replace it, so remove one of them
+def twice() -> str:
     return "a"
 
 
@@ -31,7 +31,7 @@ class Twice:
         return a
 
 
-class Twice:  # ERR 'Twice' is already defined at line 15: this definition would replace it, so remove one of them
+class Twice:
     pass
 
 

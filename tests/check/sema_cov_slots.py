@@ -320,5 +320,9 @@ def lambda_with_other_parameters_than_the_function_beside_it() -> None:
     y = fn or (lambda a: a)  # ERR this lambda takes 1 parameter, but the 'Callable' it is used as is called with 2
 
 
+def function_as_an_iterable_in_a_slot() -> None:
+    x: list[object] = list(fn)  # ERR a function is not iterable
+
+
 def __main__() -> int:
     return 0

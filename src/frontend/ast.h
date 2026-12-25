@@ -73,6 +73,7 @@ public:
     // exactly one original byte value (0-255), not a real text string.
     struct BytesTag {
         std::string data;
+        bool operator==(const BytesTag&) const = default;
     };
     explicit AstValue(BytesTag value) : storage_(std::move(value)) {}
 
@@ -104,6 +105,9 @@ public:
     // parse, rather than only ever replacing
     // whole list elements. Undefined behavior if this value is not a node.
     AstNode& as_node_mutable() { return *std::get<std::unique_ptr<AstNode>>(storage_); }
+
+    // Whether both are the same syntax, wherever it was written.
+    bool operator==(const AstValue& other) const;
 
 private:
     // monostate == null; the remaining alternatives are listed in the order
@@ -244,6 +248,9 @@ AstNode build_ast(const json::JsonValue& document, const std::string& file);
 // is owned by the ModuleOutline and must not be aliased.
 std::unique_ptr<AstNode> clone_ast_node(const AstNode& src);
 
+// Whether `a` and `b` are the same syntax, wherever they were written.
+bool same_syntax(const AstNode& a, const AstNode& b);
+
 // True for a bare `None` literal, which CPython always parses as
 // Constant(value=None) -- never a Name("None") -- confirmed by dumping
 // `ast.parse("x: int | None = None")`. Shared across sema/ and codegen/.
@@ -306,11 +313,6 @@ public:
             ++at_;
             skip();
             return *this;
-        }
-        iterator operator++(int) {
-            iterator before = *this;
-            ++*this;
-            return before;
         }
         bool operator==(const iterator& other) const { return at_ == other.at_; }
 

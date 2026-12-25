@@ -119,6 +119,19 @@ class NonNullResult(OverloadedBase):
         return a
 
 
+class HasNone:
+    a: None
+    b: int
+
+    def __init__(self) -> None:
+        self.a = None
+        self.b = 1
+
+    @property
+    def q(self) -> int:
+        return 1
+
+
 def three() -> int:
     return 3
 
@@ -142,24 +155,19 @@ def lambda_default[T](a: T, b: Callable[[T], T] = lambda x: x, c: int = 1, *d: i
     return c
 
 
+depth: Final = 3
+
+
+def a_final_of_its_own() -> int:
+    depth: Final = "a"
+    return depth  # ERR incompatible type: 'str' is not assignable to 'int'
+
+
 def fills_defaults() -> int:
     return untyped_default(b=3) + lambda_default(1, c=2)  # ERR unsupported default value expression: the default of parameter 'b' depends on a type parameter and is too complex to be filled in
 
 
 only_none: None = None
-
-
-class HasNone:
-    a: None
-    b: int
-
-    def __init__(self) -> None:
-        self.a = None
-        self.b = 1
-
-    @property
-    def q(self) -> int:
-        return 1
 
 
 def takes_none(a: None) -> int:
@@ -179,16 +187,16 @@ def none_holds_nothing_else(h: HasNone, xs: list[None]) -> None:
 
 
 def second_annotation(a: int, b: int, h: HasNone, m: dict[str, int]) -> None:
-    a: int | None = 3  # ERR this is already declared as 'int', which a second annotation cannot change to 'int | None' -- use another name
+    a: int | None = 3
     b: int = 4
     c: int = 3
-    c: str = "a"  # ERR this is already declared as 'int', which a second annotation cannot change to 'str' -- use another name
+    c: str = "a"  # ERR incompatible type: 'str' is not assignable to 'int'
     d = None
-    d: int = 3  # ERR this is already declared as 'None', which a second annotation cannot change to 'int' -- use another name
-    h.b: str = "a"  # ERR this is already declared as 'int', which a second annotation cannot change to 'str'
+    d: int = 3
+    h.b: str = "a"  # ERR incompatible type: 'str' is not assignable to 'int'
     h.b: int = 3
     h.q: int = 3  # ERR property 'q' has no setter (add @<name>.setter)
-    m["a"]: str = "a"  # ERR this is already declared as 'int', which a second annotation cannot change to 'str'
+    m["a"]: str = "a"  # ERR incompatible type: 'str' is not assignable to 'int'
     m["a"]: int = 1
 
 
@@ -211,6 +219,33 @@ def annotations_without_type(c: C) -> None:
     g: Enum  # ERR a bare 'Enum' is only allowed as a whole parameter annotation, where it desugars to an implicit enum-kind-bounded type parameter
     c.items: Final = [3]
     c.x: int
+
+
+def lambda_of_a_wrong_shape[T](x: T, a: Callable[[T], T] = lambda x, y: x, b: int = 1, *c: int) -> int:  # ERR this lambda takes 2 parameters
+    return b
+
+
+def leaves_out_a_wrong_lambda() -> None:
+    lambda_of_a_wrong_shape(1, b=2)
+    a = missing  # ERR name 'missing' is not defined
+
+
+@overload
+def chosen(a: int) -> int: ...
+
+
+@overload
+def chosen(a: str) -> str: ...
+
+
+def chosen(a: object) -> object:
+    return a
+
+
+def untyped_into_declared_names() -> None:
+    f: Callable[[int], int] = lambda x: x
+    f, a = chosen, 1  # ERR 'chosen' is declared with @overload and cannot be used as a value (functions-and-calls.md §11) -- call it,
+    f, b = lambda x: x, 1
 
 
 def __main__() -> int:

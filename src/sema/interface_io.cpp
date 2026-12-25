@@ -449,7 +449,6 @@ ResolvedParam read_param(Reader& r) {
     }
     p.default_cell = r.str();  // format 30+
     p.default_module = r.str();
-    p.default_elided = p.has_default && p.default_expr == nullptr;
     return p;
 }
 
