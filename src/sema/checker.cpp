@@ -4937,7 +4937,8 @@ private:
     // parameter accepts, and for `str % None` (any right operand is valid there).
     bool right_operand_is_dereferenced(const std::optional<ResolvedType>& left, const ResolvedType& right, const std::string& opkind) {
         if (!left.has_value() || left->is_type_param) return false;
-        const bool builtin_left = is_numeric_primitive(*left) || (is_native_scalar(*left) && is_native_scalar(right)) ||
+        const bool builtin_left = is_numeric_primitive(*left) || enum_implicit_primitive(*left).has_value() ||
+                                  (is_native_scalar(*left) && is_native_scalar(right)) ||
                                   ((left->id.module.empty() || left->id.module == "builtins") &&
                                    (left->id.name == "str" || left->id.name == "bytes" ||
                                     left->id.name == "bytearray" || left->id.name == "list" ||
@@ -13315,7 +13316,6 @@ private:
         natpy::ir::Flow flow;
         const ResolvedType& want = m.params[0].type;
         flow.slot = want;
-        if (is_fixed_tuple_type(have) && is_var_tuple_type(want)) flow.conversions.set(ConversionKind::Tuple, want);
         if (is_object_id(want.id) && !is_object_id(have.id) && !have.is_none_marker) {
             flow.conversions.set(ConversionKind::Box);
             return flow;
@@ -13335,6 +13335,10 @@ private:
         }
         if (plan.argument_side >= 0) {
             TypedNode& argument = *sides[plan.argument_side];
+            if (is_fixed_tuple_type(*argument.type) && is_var_tuple_type(*plan.argument.slot)) {
+                maybe_mark_box(argument, *plan.argument.slot);  // as an argument of a call is
+                return;
+            }
             // A display is built with the parameter's element types (`floats + [3]`).
             if (builds_container(argument)) retarget_value_to_target(argument, *plan.argument.slot);
             argument.annotations.conversions = plan.argument.conversions;
@@ -13720,8 +13724,12 @@ private:
             }
             merge_parts({&ln, &rn});  // `[1] + [None]`: two new lists are built as one
         }
-        settle_none_slots(ln);
-        settle_none_slots(rn);
+        // A fixed tuple beside a `tuple[T, ...]` becomes one, whose item is what a None among its slots is.
+        const auto becomes_sequence = [](const TypedNode& operand, const TypedNode& other) {
+            return operand.kind == TypedNodeKind::TupleExpr && other.type.has_value() && is_var_tuple_type(*other.type);
+        };
+        if (!becomes_sequence(ln, rn)) settle_none_slots(ln);
+        if (!becomes_sequence(rn, ln)) settle_none_slots(rn);
         // `(size or 1) * 2`: `float or int` is an `object` as a value, so that a 1 stays a 1, and a `float` in arithmetic.
         for (TypedNode* operand : {&ln, &rn}) compute_as_float(*operand);
         std::optional<ResolvedType> lt = arm_value_type(ln);
@@ -13922,6 +13930,21 @@ private:
         return true;
     }
 
+    // Whether `have`, seen as the base `common`, holds its numbers as `common` does: an int container has no view as one
+    // of floats.
+    bool holds_items_of(const ResolvedType& have, const ResolvedType& common) {
+        const std::optional<TypeId> base = find_base_instantiation(have.id, common.id.module, common.id.name);
+        const auto same_numbers = [&](const auto& self, const TypeId& a, const TypeId& b) -> bool {
+            const bool numbers = is_numeric_primitive(type_from_id(a)) && is_numeric_primitive(type_from_id(b));
+            if (numbers || a.args.size() != b.args.size()) return !numbers || a.name == b.name;
+            for (size_t i = 0; i < a.args.size(); ++i) {
+                if (!self(self, a.args[i], b.args[i])) return false;
+            }
+            return true;
+        };
+        return !base.has_value() || same_numbers(same_numbers, *base, common.id);
+    }
+
     // The way of an operand of type `have` to the common class it is compared at. An operand that names fewer type
     // arguments than its class declares (an empty `[]` next to a typed value) gives no `from`: C++ deduces it.
     static natpy::ir::Flow common_class_flow(const ResolvedType& have, const ResolvedType& common) {
@@ -14022,13 +14045,21 @@ private:
             const bool values = value_class(*lt) || value_class(*rt);
             const bool native = lt->is_native_cpp || rt->is_native_cpp;
             const bool function_and_other = is_callable_type(lt) != is_callable_type(rt);
-            if (tuples || values || native || function_and_other || numeric_identity_operand(*lt) || numeric_identity_operand(*rt)) {
+            // A bool or an enum member is one object of its own type.
+            const auto erased = [](const ResolvedType& t) { return is_object_id(t.id) || t.is_type_param; };
+            const bool singleton_and_other =
+                !native && !numeric_identity_operand(*lt) && !numeric_identity_operand(*rt) &&
+                (lt->category == TypeCategory::Value || rt->category == TypeCategory::Value) &&
+                !same_type_identity(without_none(*lt), without_none(*rt)) && !erased(*lt) && !erased(*rt);
+            if (tuples || values || native || function_and_other || numeric_identity_operand(*lt) || numeric_identity_operand(*rt) ||
+                singleton_and_other) {
                 diagnostics_.emplace_back(
                     Severity::Error, Stage::Check,
                     std::string("'") + (opkind == "Is" ? "is" : "is not") +
                         "' compares object identity, which a " + (tuples                ? "fixed tuple"
                                                                   : function_and_other ? "function next to another value"
                                                                   : values             ? "@value_type"
+                                                                  : singleton_and_other ? "value next to one of another type"
                                                                                        : "native or numeric value") +
                         " does not have -- use '" +
                         (opkind == "Is" ? "==" : "!=") + "' instead",
@@ -14288,6 +14319,22 @@ private:
                         "': neither is a subtype of the other",
                     expr.span());
                 return;
+            }
+            if (!holds_items_of(l0, *common) || !holds_items_of(r0, *common)) {
+                // A container is equal to none of another class; what an interface holds may be of the same one.
+                const ClassInterface* lc = find_class_interface(l0.id);
+                const ClassInterface* rc = find_class_interface(r0.id);
+                if (is_equality && lc->is_final && rc->is_final) {
+                    common = make_reference("object");
+                } else if (!by_value_container(*lt, *rt, !is_equality).has_value()) {
+                    diagnostics_.emplace_back(
+                        Severity::Error, Stage::Check,
+                        "cannot compare '" + type_identity_display(*lt) + "' and '" + type_identity_display(*rt) + "' with '" +
+                            python_symbol_for_compare(opkind) + "': their items are numbers of different types; compare them "
+                            "one by one (operators-dunders.md §8)",
+                        expr.span());
+                    return;
+                }
             }
             common->set_nullable(nullable);
             pair.rule = ComparePair::Rule::CommonClass;

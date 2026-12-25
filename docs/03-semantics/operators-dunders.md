@@ -821,7 +821,14 @@ C++ classes, so they compare by value, element by element, with Python's `==`
 `natpy_value_equal`). A sequence orders the same way when its paired elements
 can be ordered (numbers, or classes sharing an ancestor that defines
 `__lt__`); any other ordering, and any between two dicts of different types,
-is a compile-time error.
+is a compile-time error. Two containers of different kinds are never equal
+(`[1.0] == {1: 2}` is `False`). An `int` container next to an interface over
+`float` (`list[int] == Sequence[float]`) is a compile-time error: the one has no
+view as the other, and what the interface holds may well be equal to it.
+
+`is` between a bool or an enum member and a value of another type is a
+compile-time error, as it is between numbers; next to an `object` or a
+`T | None` of the same type it is the test it reads as.
 
 See `dunder_concepts.h`'s `NatpyHasDunderEq`/`NatpyHasDunderLt`/
 `NatpyHasDunderLe`/`NatpyHasDunderGt`/`NatpyHasDunderGe` concepts and the
