@@ -6835,9 +6835,7 @@ private:
                         check_default_value(*f.default_expr, f.type, f.span, mod);
                     }
                     const AstNode* factory_body =
-                        f.default_factory != nullptr && f.default_factory->kind() == "Lambda"
-                            ? f.default_factory->child("body")
-                            : nullptr;
+                        f.default_factory != nullptr ? f.default_factory->child("body") : nullptr;  // a lambda: S2 wraps a name in one
                     if (factory_body != nullptr) {
                         check_default_value(*factory_body, f.type, f.span, mod);
                     }
@@ -6903,14 +6901,9 @@ private:
             const ResolvedFunction& ob = b.overloads[i];
             if (oa.params.size() != ob.params.size()) return false;
             for (size_t j = 0; j < oa.params.size(); ++j) {
-                const ResolvedType& ta = oa.params[j].type;
-                const ResolvedType& tb = ob.params[j].type;
-                if (ta.id != tb.id || ta.nullable != tb.nullable) return false;
+                if (oa.params[j].type.id != ob.params[j].type.id) return false;
             }
-            if (oa.returns_none != ob.returns_none) return false;
-            if ((oa.return_type.id != ob.return_type.id || oa.return_type.nullable != ob.return_type.nullable)) {
-                return false;
-            }
+            if (oa.returns_none != ob.returns_none || oa.return_type.id != ob.return_type.id) return false;
         }
         return true;
     }
@@ -7635,27 +7628,31 @@ private:
         return true;
     }
 
+    // The class whose attribute an `obj.<attr>` target stores into: a type parameter's is its bound.
+    std::optional<TypeId> attribute_target_owner(const TypedNode& target_node) {
+        if (target_node.children.empty() || !target_node.children[0].type.has_value()) return std::nullopt;
+        const ResolvedType& receiver = *target_node.children[0].type;
+        if (!receiver.is_type_param) return receiver.id;
+        const ResolvedTypeParam* tp = type_param_info(receiver.id.name);
+        return tp != nullptr && tp->bound.has_value() ? std::optional<TypeId>(tp->bound->id) : std::nullopt;
+    }
+
     // The property an `obj.<attr>` target writes through, if its receiver's
     // class (or a base) declares one of that name; nullptr for a plain field.
     const PropertyInfo* property_of_attribute_target(const AstNode& target, const TypedNode& target_node) {
-        if (target.kind() != "Attribute" || target_node.children.empty() ||
-            !target_node.children[0].type.has_value()) {
-            return nullptr;
-        }
-        const ClassInterface* bci = find_class_interface(target_node.children[0].type->id);
-        if (bci == nullptr) return nullptr;
-        return find_property_in_class_or_bases(*bci, target.string_field("attr").value_or(""));
+        const std::optional<TypeId> owner = target.kind() == "Attribute" ? attribute_target_owner(target_node) : std::nullopt;
+        const ClassInterface* bci = owner.has_value() ? find_class_interface(*owner) : nullptr;
+        return bci == nullptr ? nullptr : find_property_in_class_or_bases(*bci, target.string_field("attr").value_or(""));
     }
 
     // A property write (`obj.p = v`, `obj.p += v`) requires a setter: writing
     // to a getter-only property is a compile error, mirroring how `del`
     // requires a deleter (classes-inheritance.md §7).
     void check_property_target_has_setter(const AstNode& target, const TypedNode& target_node) {
-        const std::optional<ResolvedType>& owner =
-            target_node.children.empty() ? std::optional<ResolvedType>() : target_node.children[0].type;
+        const std::optional<TypeId> owner = attribute_target_owner(target_node);
         if (target.string_field("attr") == "args" && owner.has_value() &&
-            class_derives_from(owner->id, TypeId{"", "Exception", {}})) {
-            const ClassInterface* ci = find_class_interface(owner->id);
+            class_derives_from(*owner, TypeId{"", "Exception", {}})) {
+            const ClassInterface* ci = find_class_interface(*owner);
             if (ci == nullptr || find_field_in_class_or_bases(*ci, "args") == nullptr) {
                 diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                           "an exception's 'args' cannot be assigned: they are what "
@@ -8135,14 +8132,11 @@ private:
         const std::optional<ResolvedType> declared = !name                        ? stored
                                                      : in_scope_here(get_id(target)) ? lookup_local(get_id(target))
                                                                                      : std::nullopt;
-        if (!declared.has_value() || same_slot_type(*declared, annotated)) return;
+        if (!declared.has_value() || declared->id == annotated.id) return;
         diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                   "this is already declared as '" + shown_type(*declared) + "', which a second annotation cannot "
                                   "change to '" + shown_type(annotated) + "'" + (name ? " -- use another name" : ""),
                                   target.span());
-    }
-    static bool same_slot_type(const ResolvedType& a, const ResolvedType& b) {
-        return a.id == b.id && a.nullable == b.nullable && a.is_none_marker == b.is_none_marker;
     }
 
     // The declared type of a bare-`Final` binding `name` (modules.md §8): at module top level the
@@ -8191,6 +8185,18 @@ private:
         return node;
     }
 
+    // Drops the diagnostics from `mark` on that say what an earlier one said of the same place.
+    void drop_repeated_diagnostics(size_t mark) {
+        const auto start = diagnostics_.begin() + static_cast<std::ptrdiff_t>(mark);
+        diagnostics_.erase(std::remove_if(start, diagnostics_.end(), [&](const auto& d) {
+                               return std::any_of(diagnostics_.begin(), start, [&](const auto& earlier) {
+                                   return earlier.message == d.message && earlier.span->line == d.span->line &&
+                                          earlier.span->column == d.span->column;
+                               });
+                           }),
+                           diagnostics_.end());
+    }
+
     // A store to the `Final` local, or `global` module variable, that the Name `target` rebinds here (modules.md §8).
     void reject_final_name_store(const AstNode& target) {
         const std::string name = get_id(target);
@@ -8236,7 +8242,9 @@ private:
             // type_subscript_as_read's own comment): the binop's left operand -- and any
             // in-place dunder codegen calls -- must use *this* type/annotations, not
             // `tn`'s own Store-context ones (computed against __setitem__).
+            const size_t mark = diagnostics_.size();
             TypedNode rn = type_subscript_as_read(target);
+            drop_repeated_diagnostics(mark);
             ttype = rn.type;
             read_tn = std::move(rn);
         } else {
@@ -8257,28 +8265,32 @@ private:
         std::optional<ResolvedType> result_type;
         if (ttype.has_value()) {
             if (const ClassInterface* ci = find_class_interface(ttype->id)) {
-                if (std::optional<std::string> idun = inplace_dunder_for(opkind)) {
-                    if (const ResolvedFunction* im = find_method_in_class_or_bases(*ci, *idun)) {
-                        result_type = substitute_via_receiver(im->return_type, *ci, ttype->id);
-                        node.annotations.augmented_has_inplace_dunder = true;
-                        note_callee(node, *ci, im, /*static_dispatch=*/false, ci);
-                        // The operand is the dunder's argument: a display is built in its parameter's
-                        // element type (`xs += [9]` for a `list[float]` or `list[uint8_t]`).
-                        if (!im->params.empty()) {
-                            ResolvedType param = substitute_via_receiver(im->params[0].type, *ci, ttype->id);
-                            retarget_value_to_target(node.children[value_index], param);
-                            // The operand flows into the dunder's parameter like any argument: `xs += ys`
-                            // with a `list[str]` into a `list[int]` was never checked and failed in C++.
-                            maybe_mark_box(node.children[value_index], param);
-                        }
-                        // Carries the actual dunder name (`__iadd__`
-                        // etc.) over to emit_source.cpp's
-                        // emit_aug_assign, the same way resolved_dunder
-                        // already does for int()/float()/abs()/round()
-                        // -- so codegen doesn't need its own copy of
-                        // inplace_dunder_for's opkind table.
-                        node.annotations.resolved_dunder = *idun;
+                const std::string idun = *inplace_dunder_for(opkind);
+                if (const ResolvedFunction* im = find_method_in_class_or_bases(*ci, idun)) {
+                    result_type = substitute_via_receiver(im->return_type, *ci, ttype->id);
+                    node.annotations.augmented_has_inplace_dunder = true;
+                    note_callee(node, *ci, im, /*static_dispatch=*/false, ci);
+                    // The operand is the dunder's argument: a display is built in its parameter's
+                    // element type (`xs += [9]` for a `list[float]` or `list[uint8_t]`).
+                    if (im->params.empty() || (im->params.size() > 1 && !im->params[1].has_default)) {
+                        diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                                  "'" + ci->name + "." + idun + "' cannot run '" + python_symbol_for(opkind) +
+                                                      "=': it must take the operand, and nothing else without a default",
+                                                  stmt.span());
+                    } else {
+                        ResolvedType param = substitute_via_receiver(im->params[0].type, *ci, ttype->id);
+                        retarget_value_to_target(node.children[value_index], param);
+                        // The operand flows into the dunder's parameter like any argument: `xs += ys`
+                        // with a `list[str]` into a `list[int]` was never checked and failed in C++.
+                        maybe_mark_box(node.children[value_index], param);
                     }
+                    // Carries the actual dunder name (`__iadd__`
+                    // etc.) over to emit_source.cpp's
+                    // emit_aug_assign, the same way resolved_dunder
+                    // already does for int()/float()/abs()/round()
+                    // -- so codegen doesn't need its own copy of
+                    // inplace_dunder_for's opkind table.
+                    node.annotations.resolved_dunder = idun;
                 }
             }
         }
@@ -8325,7 +8337,7 @@ private:
         if (const PropertyInfo* prop = property_of_attribute_target(target, written)) {
             check_property_target_has_setter(target, written);
             if (prop->setter.has_value()) {
-                const TypeId& owner = written.children[0].type->id;
+                const TypeId owner = *attribute_target_owner(written);
                 check_nullable_assignment(substitute_via_receiver(prop->setter_value_type, *find_class_interface(owner), owner),
                                           result_type, nullptr, target.span());
             }
@@ -8372,20 +8384,6 @@ private:
     bool class_derives_from(const TypeId& derived, const TypeId& base) {
         std::set<std::string> visited;
         return class_derives_from(derived, base, visited);
-    }
-
-    // `ci`'s methods as C++ declares them: an `@overload`-declared method's
-    // overloads in place of its implementation (functions-and-calls.md §11).
-    static std::vector<ResolvedFunction> method_signatures(const ClassInterface& ci) {
-        std::vector<ResolvedFunction> out;
-        for (const ResolvedFunction& m : ci.methods) {
-            if (m.overloads.empty()) {
-                out.push_back(m);
-            } else {
-                out.insert(out.end(), m.overloads.begin(), m.overloads.end());
-            }
-        }
-        return out;
     }
 
     // A handful of container/primitive builtins (`list`, `dict`, `set`,
