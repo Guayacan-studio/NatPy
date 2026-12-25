@@ -180,7 +180,7 @@ std::vector<TypeId> needs_view_for(const ConversionPlan& plan);
 // non-nullable target, an unbounded/unresolvable type param outside the
 // bare-`object` erasure case, ...).
 std::optional<ConversionPlan> plan_conversion(const TypeId& from, const TypeId& to, const ClassLookup& lookup,
-                                              const TypeParamBoundLookup& bound_lookup = nullptr);
+                                              const TypeParamBoundLookup& bound_lookup = nullptr, int depth = 0);
 
 // The ResolvedType-level entry point: delegates to the TypeId-level planner
 // above.

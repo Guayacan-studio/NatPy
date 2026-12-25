@@ -35,12 +35,12 @@ ResolvedType non_null(ResolvedType t) {
     return t;
 }
 
-using TypeOf = std::function<std::optional<ResolvedType>(const TypeId&)>;
+using TypeOf = std::function<ResolvedType(const TypeId&)>;
 
 void settle_element(TypedNode& element, const TypeId& slot, const TypeOf& type_of) {
     if (element.kind == TypedNodeKind::Unpack) return;  // yields its elements, each converted as it is added
     element.annotations.slot = type_of(slot);
-    if (!element.annotations.slot.has_value() || !element.type.has_value()) return;
+    if (!element.type.has_value()) return;
     const ResolvedType& have = *element.type;
     const ResolvedType& want = *element.annotations.slot;
     if (is_object(slot)) {
@@ -53,9 +53,8 @@ void settle_element(TypedNode& element, const TypeId& slot, const TypeOf& type_o
     // A braced initializer list takes no narrowing conversion: a number is cast to a `float` slot and to or from a
     // native one. A literal is written in its slot's type already.
     const bool number = have.category == TypeCategory::Value;
-    const std::optional<ResolvedType>& literal = element.annotations.literal_native_type;
     const bool casts = is_native_number(want) || (is_python_number(want) && (is_native_number(have) || is_bare(want.id, "float")));
-    if (number && casts && !same_class(have.id, want.id) && !(literal.has_value() && same_class(literal->id, want.id))) {
+    if (number && casts && !same_class(have.id, want.id) && !element.annotations.literal_native_type.has_value()) {
         element.annotations.conversions.set(ConversionKind::Number, want);
     }
 }
@@ -77,9 +76,8 @@ bool is_store_target(const TypedNode& node) {
 
 void settle(TypedNode& node, const TypeOf& type_of) {
     for (TypedNode& c : node.children) settle(c, type_of);
-    if (!node.type.has_value() && !node.annotations.tuple_display_target.has_value()) return;
-    static const std::vector<TypeId> kNone;
-    const std::vector<TypeId>& args = node.type.has_value() ? node.type->id.args : kNone;
+    if (!node.type.has_value()) return;
+    const std::vector<TypeId>& args = node.type->id.args;
     if (node.kind == TypedNodeKind::DictExpr) {
         const size_t keys = node.children.size() / 2;  // all the keys, then all the values
         for (size_t i = 0; i < node.children.size(); ++i) settle_element(node.children[i], args[i < keys ? 0 : 1], type_of);
@@ -125,7 +123,7 @@ ConversionChain conversion_steps(const ResolvedType& from, const ResolvedType& t
     } else if (is_fixed_tuple(have)) {
         if (is_fixed_tuple(to)) {
             chain.set(ConversionKind::Tuple, to);
-        } else if (to.id.args.size() == 1) {
+        } else {  // `Sequence[T]` and the like: every class a `tuple[T, ...]` derives from has the one parameter
             ResolvedType sequence = to;
             sequence.id = TypeId{"builtins", "_VarTuple", {to.id.args[0]}};
             sequence.category = TypeCategory::Reference;
@@ -149,12 +147,12 @@ ConversionChain narrowing_steps(const ResolvedType& from, const ResolvedType& to
         if (from.nullable) chain.set(ConversionKind::Unwrap, held);
     };
     if (same_class(from.id, to.id)) {
-        if (!to.nullable) unwrap();
+        unwrap();
         return chain;
     }
     // Two instantiations of one generic class: no C++ class derives from the other, and the checker licensed the
     // test by variance (generic-variance.md §10.3).
-    if (from.id.module == to.id.module && from.id.name == to.id.name && from.category != TypeCategory::Value) {
+    if (from.id.module == to.id.module && from.id.name == to.id.name) {
         if (std::optional<ConversionPlan> plan = plan_conversion(from.id, to.id, lookup)) {
             unwrap();
             if (plan->needs_runtime_work) chain.set(ConversionKind::Variance, to, held);
@@ -178,7 +176,7 @@ ConversionChain narrowing_steps(const ResolvedType& from, const ResolvedType& to
 ResolvedType type_after(const ConversionChain& chain, ResolvedType have) {
     for (const Conversion& step : chain.steps()) {
         if (step.kind == ConversionKind::Box) {
-            const bool nullable = have.nullable || have.is_none_marker;
+            const bool nullable = have.nullable;
             have = ResolvedType{};
             have.id = TypeId{"", "object", {}};
             have.set_nullable(nullable);

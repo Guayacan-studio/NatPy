@@ -8514,7 +8514,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         }
         for (const ResolvedBase& b : ci.bases) {
             const ClassInterface* bci = find_class_interface(b.id, ctx_);
-            if (bci == nullptr) continue;
+            if (bci == nullptr) continue;  // an exception class of the runtime library
             if (const ClassInterface* found = declaring_class_of_method(*bci, name)) return found;
         }
         return nullptr;
@@ -13213,7 +13213,13 @@ private:
                         std::string inner = at.category == TypeCategory::Value ? "(*__natpy_v)" : "__natpy_v";
                         return "([&](const auto& __natpy_v) -> NatPy::rt::Ref<NatPy::rt::type> { if (!__natpy_v) "
                                "return NatPy::rt::natpy_none_class(); return " +
-                               emit_type_value(inner, at.id) + "; }(" + emit_expr(node.children[0]) + "))";
+                               (at.id.name == "type" ? "NatPy::rt::__type()" : emit_type_value(inner, at.id)) + "; }(" + emit_expr(node.children[0]) + "))";
+                    }
+                    // The class of a class; naming one computes nothing.
+                    if (at.id.name == "type") {
+                        return node.children[0].kind == TypedNodeKind::Name
+                                   ? "NatPy::rt::__type()"
+                                   : "(static_cast<void>(" + emit_expr(node.children[0]) + "), NatPy::rt::__type())";
                     }
                     return emit_type_value(emit_expr(node.children[0]), at.id);
                 }
@@ -13675,7 +13681,10 @@ private:
 
             // The type the checker gave the call is what it constructs: a native container (`vector[cython.int]()`), or
             // the instantiated class of `Box[int](...)` and `mod.Box[int](...)`.
-            if (node.type->is_native_cpp) return cpp_storage_type(*node.type, own_.dotted_name, &ctx_) + "()";
+            if (node.type->is_native_cpp) {
+                const std::string native = cpp_storage_type(*node.type, own_.dotted_name, &ctx_);
+                return native.back() == '*' ? "static_cast<" + native + ">(nullptr)" : native + "()";
+            }
             return emit_constructor_call(*find_class_interface(node.type->id, ctx_), node, by_ast, node.type->id);
         }
 

@@ -12,6 +12,8 @@
 # expect-error: decorator factory 'guard_keyword' must contain exactly the 'if func is not None: return decorate(func)' guard and 'return decorate'
 # expect-error: decorator factory 'guard_no_return' must contain exactly the 'if func is not None: return decorate(func)' guard and 'return decorate'
 # expect-error: decorator factory 'guard_two_statements' must contain exactly the 'if func is not None: return decorate(func)' guard and 'return decorate'
+# expect-error: decorator factory 'guard_else_two' must contain exactly the 'if func is not None: return decorate(func)' guard and 'return decorate'
+# expect-error: decorator factory 'guard_else_other' must contain exactly the 'if func is not None: return decorate(func)' guard and 'return decorate'
 # expect-error: decorator factory 'guard_else' must contain exactly the 'if func is not None: return decorate(func)' guard and 'return decorate'
 # expect-error: decorator factory 'guard_is_while' body must contain only the nested 'def decorate', the 'if func is not None: return decorate(func)' guard, and 'return decorate'
 # expect-error: decorator factory 'factory_no_return' body must contain only the nested 'def decorate', the 'if func is not None: return decorate(func)' guard, and 'return decorate'
@@ -23,10 +25,6 @@
 # expect-error: decorator factory 'inner_two' inner decorator must take exactly one 'Callable[P, R]' parameter as its first parameter
 # expect-error: decorator factory 'inner_positional_only' inner decorator must take exactly one 'Callable[P, R]' parameter as its first parameter
 # expect-error: decorator factory 'inner_args' inner decorator must take exactly one 'Callable[P, R]' parameter as its first parameter
-# expect-error: decorator factory 'inner_keyword_only' inner decorator must take exactly one 'Callable[P, R]' parameter as its first parameter
-# expect-error: decorator factory 'inner_untyped' inner decorator parameter 'actual' must be annotated 'Callable[P, R]'
-# expect-error: decorator factory 'inner_swapped' inner decorator parameter 'actual' must be annotated 'Callable[P, R]'
-# expect-error: decorator factory 'inner_result' inner decorator must declare return type 'Callable[P, R]'
 # expect-error: decorator wrapper 'w_inner_wraps_outer' is missing the mandatory '@wraps(actual)' decorator
 # expect-error: decorator factory 'inner_no_return' inner decorator body must contain only the nested 'def wrapper' and 'return wrapper'
 # expect-error: decorator factory 'inner_no_wrapper' inner decorator body must contain only the nested 'def wrapper' and 'return wrapper'
@@ -258,6 +256,47 @@ def use_guard_two_statements(x: int) -> int:
     return x
 
 
+def guard_else_two[**P, R](func: Callable[P, R] | None = None, *, n: int = 1) -> Callable[P, R]:
+    def decorate(actual: Callable[P, R]) -> Callable[P, R]:
+        @wraps(actual)
+        def w_guard_else_two(*args: P.args, **kwargs: P.kwargs) -> R:
+            return actual(*args, **kwargs)
+
+        return w_guard_else_two
+
+    if func is not None:
+        return decorate(func)
+    else:
+        print(1)
+        return decorate
+    return decorate
+
+
+@guard_else_two
+def use_guard_else_two(x: int) -> int:
+    return x
+
+
+def guard_else_other[**P, R](func: Callable[P, R] | None = None, *, n: int = 1) -> Callable[P, R]:
+    def decorate(actual: Callable[P, R]) -> Callable[P, R]:
+        @wraps(actual)
+        def w_guard_else_other(*args: P.args, **kwargs: P.kwargs) -> R:
+            return actual(*args, **kwargs)
+
+        return w_guard_else_other
+
+    if func is not None:
+        return decorate(func)
+    else:
+        return func
+    return decorate
+
+
+@guard_else_other
+def use_guard_else_other(x: int) -> int:
+    return x
+
+
 def guard_else[**P, R](func: Callable[P, R] | None = None, *, n: int = 1) -> Callable[P, R]:
     def decorate(actual: Callable[P, R]) -> Callable[P, R]:
         @wraps(actual)
@@ -449,78 +488,6 @@ def inner_args[**P, R](func: Callable[P, R] | None = None, *, n: int = 1) -> Cal
 
 @inner_args
 def use_inner_args(x: int) -> int:
-    return x
-
-
-def inner_keyword_only[**P, R](func: Callable[P, R] | None = None, *, n: int = 1) -> Callable[P, R]:
-    def decorate(actual: Callable[P, R], *, k: int = 1) -> Callable[P, R]:
-        @wraps(actual)
-        def w_inner_keyword_only(*args: P.args, **kwargs: P.kwargs) -> R:
-            return actual(*args, **kwargs)
-
-        return w_inner_keyword_only
-
-    if func is not None:
-        return decorate(func)
-    return decorate
-
-
-@inner_keyword_only
-def use_inner_keyword_only(x: int) -> int:
-    return x
-
-
-def inner_untyped[**P, R](func: Callable[P, R] | None = None, *, n: int = 1) -> Callable[P, R]:
-    def decorate(actual) -> Callable[P, R]:
-        @wraps(actual)
-        def w_inner_untyped(*args: P.args, **kwargs: P.kwargs) -> R:
-            return actual(*args, **kwargs)
-
-        return w_inner_untyped
-
-    if func is not None:
-        return decorate(func)
-    return decorate
-
-
-@inner_untyped
-def use_inner_untyped(x: int) -> int:
-    return x
-
-
-def inner_swapped[**P, R](func: Callable[P, R] | None = None, *, n: int = 1) -> Callable[P, R]:
-    def decorate(actual: Callable[R, P]) -> Callable[P, R]:
-        @wraps(actual)
-        def w_inner_swapped(*args: P.args, **kwargs: P.kwargs) -> R:
-            return actual(*args, **kwargs)
-
-        return w_inner_swapped
-
-    if func is not None:
-        return decorate(func)
-    return decorate
-
-
-@inner_swapped
-def use_inner_swapped(x: int) -> int:
-    return x
-
-
-def inner_result[**P, R](func: Callable[P, R] | None = None, *, n: int = 1) -> Callable[P, R]:
-    def decorate(actual: Callable[P, R]) -> int:
-        @wraps(actual)
-        def w_inner_result(*args: P.args, **kwargs: P.kwargs) -> R:
-            return actual(*args, **kwargs)
-
-        return w_inner_result
-
-    if func is not None:
-        return decorate(func)
-    return decorate
-
-
-@inner_result
-def use_inner_result(x: int) -> int:
     return x
 
 

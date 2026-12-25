@@ -190,6 +190,7 @@ def extends(xs: list[int], ys: list[int]) -> str:
 
 
 def ranges(k: int, xs: list[int], t: tuple[int, int, int], neg: int) -> list[str]:
+    drain()  # what another test left
     out: list[str] = []
     out.append(str([i for i in range(0, 10, +3)]) + str([i for i in range(9, 0, -4)]) + str([i for i in range(3, 0, ~0)]))
     s = ""

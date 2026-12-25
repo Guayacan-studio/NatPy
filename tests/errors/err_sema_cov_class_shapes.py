@@ -1,12 +1,8 @@
 # natpy-test: kind=error expect=error
 # summary: what a class body declares wrongly is reported where it is declared
-# expect-error: 'Iterates.__iter__' takes a parameter that 'for' and 'iter()' give no argument for
-# expect-error: 'IteratesNothing.__iter__' must return an iterator: declare '-> Iterator[T]' and 'yield' the elements, or return 'iter(...)' of a container
-# expect-error: 'IteratesIterable.__iter__' must return an iterator: declare '-> Iterator[T]' and 'yield' the elements, or return 'iter(...)' of a container
 # expect-error: 'Twice.a' is declared twice in the class
 # expect-error: 'Twice.f' is declared twice in the class
 # expect-error: 'Twice.p' is declared twice in the class
-# expect-error: variable 'twice' is declared twice in the module
 # expect-error: 'Allocates.__new__' would never be called: CPython calls '__new__' from its dynamic object- and class-creation, attribute-lookup or pickle machinery, which NatPy's statically resolved classes do not have
 # expect-error: type parameter 'T' of method 'f' is already a type parameter of its class: rename one of them
 # expect-error: property 'size' has no getter
@@ -52,21 +48,6 @@ from typing import ClassVar, Final
 from natpy import value_type
 
 
-class Iterates:
-    def __iter__(self, start: int) -> Iterator[int]:
-        yield start
-
-
-class IteratesNothing:
-    def __iter__(self) -> None:
-        pass
-
-
-class IteratesIterable:
-    def __iter__(self) -> Iterable[int]:
-        return [1]
-
-
 class Twice:
     a: int = 1
     a: int = 2
@@ -84,10 +65,6 @@ class Twice:
     @property
     def p(self) -> int:
         return 2
-
-
-twice: int = 1
-twice: str = "a"
 
 
 class Allocates:

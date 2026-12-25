@@ -145,19 +145,20 @@ void check_all_functions(const ModuleOutline& outline, TypeResolver& resolver, D
     resolver.clear_active_type_params();
 }
 
-// Counts the writes to `receiver`'s `final_fields` below `node`: any target, of an assignment, a `for`, a `with` or an
-// unpacking. Every *syntactic* occurrence counts, whatever path reaches it (modules.md §8).
+// Counts the assignments to `receiver`'s `final_fields` below `node`, whatever path reaches them (modules.md §8); a nested
+// function's are its own.
 void collect_final_field_writes(const AstNode& node, const std::string& receiver, const std::set<std::string>& final_fields,
                                 std::map<std::string, int>& counts) {
-    // A nested function with a parameter of the receiver's name writes to another object.
-    if (node.kind() == "FunctionDef" &&
-        any_child(node.node("args"), [&](const AstNode& arg) { return arg.string_field("arg") == receiver; })) {
-        return;
-    }
-    if (node.kind() == "Attribute" && node.node("ctx").kind() == "Store" &&
-        node.node("value").string_field("id") == receiver) {
-        const std::string attr = *node.string_field("attr");
+    if (node.kind() == "FunctionDef") return;
+    const auto count = [&](const AstNode& target) {
+        if (target.kind() != "Attribute" || target.node("value").string_field("id") != receiver) return;
+        const std::string attr = *target.string_field("attr");
         if (final_fields.count(attr) != 0) ++counts[attr];
+    };
+    if (node.kind() == "Assign") {
+        for (const AstNode& target : node.nodes("targets")) count(target);
+    } else if (node.kind() == "AugAssign") {
+        count(node.node("target"));
     }
     for_each_child(node, [&](const AstNode& c) { collect_final_field_writes(c, receiver, final_fields, counts); });
 }
@@ -596,27 +597,30 @@ std::optional<std::pair<const ClassInterface*, const ResolvedFunction*>> nearest
     return std::nullopt;
 }
 
-// Rules A and B of modules.md §5: a value type inherits only from value types, and overrides none of their methods.
+// Rules A and B of modules.md §5: a value type inherits only from value types, and overrides none of its base's methods.
 void check_value_type_bases(const ClassDecl& cls, const ClassInterface& ci, const ClassLookup& lookup,
                             DiagnosticSink& diagnostics) {
     if (!cls.is_value_type) return;  // an enum is a value type too, over a base of its own kind
     for (const ResolvedBase& b : ci.bases) {
-        if (b.category == TypeCategory::Value || b.id.name == "object") continue;
-        diagnostics.emplace_back(Severity::Error, Stage::Resolve,
-                                 "value type '" + cls.name + "' cannot inherit from non-value-type base '" +
-                                     type_id_display(b.id, /*with_nullable=*/false) +
-                                     "'; a @value_type class may only inherit from another @value_type class",
-                                 cls.span);
-    }
-    for (const FunctionSig& method : cls.methods) {
-        std::set<std::string> visited;
-        const auto base = nearest_base_method(ci, method.name, lookup, visited);
-        if (!base.has_value() || !base->first->is_value_type) continue;
-        diagnostics.emplace_back(Severity::Error, Stage::Resolve,
-                                 "value type '" + cls.name + "' overrides method '" + method.name +
-                                     "' defined by its value-type base '" + base->first->name +
-                                     "'; method overrides are not permitted on value types",
-                                 method.span);
+        const ClassInterface* base = lookup(b.id);
+        if (base == nullptr) continue;  // `object`, an enum's or an exception's marker
+        // An instantiated interface has no fields the struct would have to hold.
+        if (b.category == TypeCategory::Reference || (b.category == TypeCategory::Interface && b.id.args.empty())) {
+            diagnostics.emplace_back(Severity::Error, Stage::Resolve,
+                                     "value type '" + cls.name + "' cannot inherit from non-value-type base '" +
+                                         type_id_display(b.id, /*with_nullable=*/false) +
+                                         "'; a @value_type class may only inherit from another @value_type class",
+                                     cls.span);
+        }
+        if (!base->is_value_type || !b.id.args.empty()) continue;
+        for (const FunctionSig& method : cls.methods) {
+            if (!has_method(*base, method.name)) continue;
+            diagnostics.emplace_back(Severity::Error, Stage::Resolve,
+                                     "value type '" + cls.name + "' overrides method '" + method.name +
+                                         "' defined by its value-type base '" + base->name +
+                                         "'; method overrides are not permitted on value types",
+                                     method.span);
+        }
     }
 }
 
@@ -790,18 +794,23 @@ void check_type_arguments(const ResolvedInterface& own, const std::map<std::stri
         }
         for (const TypeId& arg : id.args) check(arg, span);
     };
-    const auto check_function = [&](const ResolvedFunction& fn) {
-        for (const ResolvedParam& p : fn.params) check(p.type.id, p.span);
+    // Inside `class Box[T]`, C++ reads a parameter `other: Box` or `other: Box | None` as the class at hand.
+    const auto check_function = [&](const ResolvedFunction& fn, const ClassInterface* owner) {
+        for (const ResolvedParam& p : fn.params) {
+            TypeId id = p.type.id;
+            id.nullable = false;
+            if (owner == nullptr || id != owner->id) check(id, p.span);
+        }
         check(fn.return_type.id, fn.span);
     };
-    for (const auto& [name, fn] : own.functions) check_function(fn);
+    for (const auto& [name, fn] : own.functions) check_function(fn, nullptr);
     for (const auto& [name, ci] : own.classes) {
         for (const ResolvedTypeParam& tp : ci.type_params) {
             if (tp.default_value.has_value()) check(tp.default_value->id, ci.span);
         }
         for (const ResolvedBase& b : ci.bases) check(b.id, ci.span);
         for (const ResolvedField& f : ci.fields) check(f.type.id, f.span);
-        for (const ResolvedFunction& m : ci.methods) check_function(m);
+        for (const ResolvedFunction& m : ci.methods) check_function(m, &ci);
     }
 }
 

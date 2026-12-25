@@ -416,7 +416,7 @@ def or_a_1() -> None:
 
 
 def fn_or_q_callable_int_int_none(q: Callable[[int], int] | None) -> None:
-    y = fn or q  # ERR cannot convert 'Callable[[int], int] | None' to 'Callable[[int, str], int] | None': it takes 1 parameter, the slot passes 2
+    y = fn or q  # ERR with no common Callable type: wrap one in a lambda
 
 
 def at_x_z_w_set_x_if_cython_bint_z_bool(x: cython.bint, z: bool) -> None:
@@ -638,7 +638,7 @@ def at_x_z_w_set_x_if_tuple_int_z_tuple_int_str_none(x: tuple[int, ...], z: tupl
 def at_x_z_w_set_x_if_callable_int_object_z_callable_int(x: Callable[[int], object], z: Callable[[], int]) -> None:
     y = [x, z]
     w = x if LIMIT > 2 else z  # ERR the branches are callables of different signatures
-    v = x or z  # ERR cannot convert 'Callable[[], int]' to 'Callable[[int], object]': it takes 0 parameters, the slot passes 1
+    v = x or z  # ERR with no common Callable type: wrap one in a lambda
 
 
 def at_x_z_w_set_x_if_callable_int_object_z_callable_object_int(x: Callable[[int], object], z: Callable[[object], int]) -> None:

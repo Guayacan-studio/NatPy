@@ -8,14 +8,19 @@
 # expect-error: class 'NoClass6' cannot inherit from 'type[Plain]', which is not a class
 # expect-error: class 'NoClass7' cannot inherit from 'Plain | None', which is not a class
 # expect-error: class 'NoClass8' cannot inherit from 'None', which is not a class
+# expect-error: value type 'Dot' cannot inherit from non-value-type base 'Drawn'
+# expect-error: value type 'Rooty' cannot inherit from non-value-type base 'ABC'
+# expect-error: class 'Marked' inherits from 'Flag', which NatPy does not support
 # expect-error: value type 'Shaped' cannot inherit from non-value-type base 'Norm'
-# expect-error: value type 'Far' overrides method 'norm' defined by its value-type base 'Point'
+# expect-error: value type 'Closer' overrides method 'norm' defined by its value-type base 'Point'
 # expect-error: value type 'OfBox' cannot inherit from non-value-type base 'Box[int]'
 # expect-error: class 'Tuple2' cannot inherit from 'tuple', which is marked @final
 # expect-error: class 'Ordered' cannot inherit from 'OrderedDict', which is marked @final
 from __future__ import annotations
 
 import cython
+import enum
+from abc import ABC, abstractmethod
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Callable, Protocol
@@ -87,6 +92,12 @@ class Near(Point):
 class Far(Near):
     z: int
 
+
+@value_type
+@dataclass
+class Closer(Point):
+    z: int
+
     def norm(self) -> int:
         return self.z
 
@@ -113,11 +124,35 @@ class Rooted(object):
 
 @value_type
 @dataclass
+class Rooty(ABC):
+    x: int
+
+
+class Drawn(ABC):
+    @abstractmethod
+    def draw(self) -> int: ...
+
+
+@value_type
+@dataclass
+class Dot(Drawn):
+    x: int
+
+    def draw(self) -> int:
+        return self.x
+
+
+@value_type
+@dataclass
 class Shaped(Norm):
     x: int
 
     def norm(self) -> int:
         return self.x
+
+
+class Marked(enum.Flag):
+    A = 1
 
 
 class Reads(Point):

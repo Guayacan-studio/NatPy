@@ -98,6 +98,40 @@ private:
         outline_.imports.push_back(std::move(decl));
     }
 
+    // The node spelling `names[0..last]`, some levels below the root of the chain that spells them all.
+    static AstNode& spelled(AstNode& chain_root, const std::vector<std::string>& names, size_t last) {
+        AstNode* target = &chain_root;
+        for (size_t k = 0; k < names.size() - 1 - last; ++k) target = &target->field("value").as_node_mutable();
+        return *target;
+    }
+
+    // `pkg.mod.f` in `pkg.mod` itself, whose own path is `names[0..own]`, is its `f`. Left alone where the bare name
+    // could be another: one a function of the module binds, or a store, which no module may do from outside.
+    void name_own_symbol(AstNode& chain_root, const std::vector<std::string>& names, size_t own) {
+        AstNode& target = spelled(chain_root, names, own + 1);
+        const std::string& symbol = names[own + 1];
+        if (target.node("ctx").kind() != "Load" || !defines_symbol_(outline_.dotted_name, symbol) || binds_locally(outline_.ast, symbol, false)) return;
+        AstNode name("Name", target.span());
+        name.set_field("id", AstValue(symbol));
+        name.set_field("ctx", AstValue(std::make_unique<AstNode>("Load", target.span())));
+        target = std::move(name);
+    }
+
+    static bool binds_locally(const AstNode& node, const std::string& name, bool in_function) {
+        if (in_function && node.kind() == "Name" && node.string_field("id") == name && node.node("ctx").kind() == "Store") return true;
+        if (node.kind() == "arg" && node.string_field("arg") == name) return true;
+        if (in_function && node.kind() == "FunctionDef" && node.string_field("name") == name) return true;
+        const bool inside = in_function || node.kind() == "FunctionDef";
+        for (const auto& [field, value] : node.fields()) {
+            if (value.is_node() && binds_locally(value.as_node(), name, inside)) return true;
+            if (!value.is_list()) continue;
+            for (const AstValue& e : value.as_list()) {
+                if (e.is_node() && binds_locally(e.as_node(), name, inside)) return true;
+            }
+        }
+        return false;
+    }
+
     void rewrite_chain(AstNode& chain_root) {
         std::vector<std::string> names = flatten(chain_root);
         if (names.size() < 3) return;  // `x.y` alone never names a submodule of an import-bound name
@@ -112,6 +146,10 @@ private:
         for (size_t j = 1; j < names.size() - 1; ++j) {
             if (module_exists_(prefix) && defines_symbol_(prefix, names[j])) break;
             prefix += "." + names[j];
+            if (prefix == outline_.dotted_name) {
+                name_own_symbol(chain_root, names, j);
+                return;
+            }
             if (module_exists_(prefix)) {
                 found = j;
                 module = prefix;
@@ -120,11 +158,7 @@ private:
         if (found == 0) return;
         std::string local = names[0];
         for (size_t k = 1; k <= found; ++k) local += "." + names[k];
-        // The node spelling `names[0..found]` sits (names.size() - 1 - found) levels below the root.
-        AstNode* target = &chain_root;
-        for (size_t k = 0; k < names.size() - 1 - found; ++k) {
-            target = &target->field("value").as_node_mutable();
-        }
+        AstNode* target = &spelled(chain_root, names, found);
         const SourceSpan span = target->span();
         add_import(module, local, span);
         const AstNode& ctx = target->node("ctx");

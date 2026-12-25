@@ -49,15 +49,17 @@ bool returns_name(const AstNode& return_stmt, const std::string& name) {
     return value != nullptr && is_name(*value, name);
 }
 
-// A call's or a decorator's only argument is `name`.
+// A call's or a decorator's only positional argument is `name`.
 bool takes_only(const AstNode& call, const std::string& name) {
     const std::vector<AstValue>& args = call.list("args");
-    return args.size() == 1 && is_name(args[0].as_node(), name) && call.list("keywords").empty();
+    return args.size() == 1 && is_name(args[0].as_node(), name);
 }
 
-// `if <func> is not None: return <decorate>(<func>)`
+// `if <func> is not None: return <decorate>(<func>)`, and in an `else` nothing but the return that follows it.
 bool is_factory_guard(const AstNode& stmt, const std::string& func, const std::string& decorate) {
-    if (stmt.list("body").size() != 1 || !stmt.list("orelse").empty()) return false;
+    const std::vector<AstValue>& orelse = stmt.list("orelse");
+    if (stmt.list("body").size() != 1 || orelse.size() > 1) return false;
+    if (!orelse.empty() && !(orelse[0].as_node().kind() == "Return" && returns_name(orelse[0].as_node(), decorate))) return false;
     const AstNode& test = stmt.node("test");
     if (test.kind() != "Compare" || !is_name(test.node("left"), func) || test.list("ops").size() != 1) return false;
     if (test.list("ops")[0].as_node().kind() != "IsNot") return false;
@@ -65,7 +67,8 @@ bool is_factory_guard(const AstNode& stmt, const std::string& func, const std::s
     const AstNode& applied = stmt.list("body")[0].as_node();
     if (applied.kind() != "Return") return false;
     const AstNode* call = applied.child("value");
-    return call != nullptr && call->kind() == "Call" && is_name(call->node("func"), decorate) && takes_only(*call, func);
+    return call != nullptr && call->kind() == "Call" && is_name(call->node("func"), decorate) && takes_only(*call, func) &&
+           call->list("keywords").empty();
 }
 
 const std::set<std::string> kMetadataAttrs = {"__name__", "__qualname__", "__module__", "__doc__"};
@@ -95,16 +98,11 @@ public:
         const AstNode* factory_annotation = optional_operand(func->child("annotation"));
         schema_.is_factory = factory_annotation != nullptr;
         const std::string owner = (schema_.is_factory ? "decorator factory '" : "decorator '") + schema_.name + "'";
-        if (!check_signature(def_, owner, *func, schema_.is_factory ? factory_annotation : func->child("annotation")) ||
+        if (!check_signature(owner, *func, schema_.is_factory ? factory_annotation : func->child("annotation")) ||
             !check_type_params(*func)) {
             return std::nullopt;
         }
-        if (!schema_.is_factory && !def_.node("args").list("kwonlyargs").empty()) {
-            fail(def_.span(), owner + " can take custom arguments only as a factory, whose first parameter is '" +
-                                  *func->string_field("arg") + ": Callable[" + pspec_ + ", " + schema_.return_var +
-                                  "] | None = None'");
-            return std::nullopt;
-        }
+        collect_custom_args();
         if (!(schema_.is_factory ? check_factory(owner, *func) : check_decorator(def_, owner, *func))) return std::nullopt;
         return schema_;
     }
@@ -116,30 +114,39 @@ private:
         return false;
     }
 
-    // The callable's parameter: the only one besides the custom arguments of the definition itself.
+    // The callable's parameter, the only one a decorated function is passed to.
     const AstNode* sole_parameter(const AstNode& def, const std::string& owner) {
         const AstNode& args = def.node("args");
-        if (args.list("posonlyargs").empty() && args.list("args").size() == 1 && args.child("vararg") == nullptr &&
-            args.child("kwarg") == nullptr && (&def == &def_ || args.list("kwonlyargs").empty())) {
+        if (args.list("posonlyargs").empty() && args.list("args").size() == 1) {
             return &args.list("args")[0].as_node();
         }
         fail(def.span(), owner + " must take exactly one 'Callable[P, R]' parameter as its first parameter");
         return nullptr;
     }
 
-    // `func: Callable[P, R]` and `-> Callable[P, R]`; the definition's own signature names `P` and `R` for the rest.
-    bool check_signature(const AstNode& def, const std::string& owner, const AstNode& func, const AstNode* annotation) {
+    // `func: Callable[P, R]` and `-> Callable[P, R]`, which name `P` and `R` for the rest.
+    bool check_signature(const std::string& owner, const AstNode& func, const AstNode* annotation) {
         const auto signature = callable_signature(annotation);
-        if (!signature.has_value() || (&def != &def_ && *signature != std::make_pair(pspec_, schema_.return_var))) {
-            return fail(func.span(), owner + " parameter '" + *func.string_field("arg") + "' must be annotated 'Callable[" +
-                                         (&def == &def_ ? "P, R" : pspec_ + ", " + schema_.return_var) + "]'");
+        if (!signature.has_value()) {
+            return fail(func.span(), owner + " parameter '" + *func.string_field("arg") + "' must be annotated 'Callable[P, R]'");
         }
         std::tie(pspec_, schema_.return_var) = *signature;
-        if (callable_signature(def.child("returns")) != signature) {
-            return fail(def.span(),
+        if (callable_signature(def_.child("returns")) != signature) {
+            return fail(def_.span(),
                         owner + " must declare return type 'Callable[" + pspec_ + ", " + schema_.return_var + "]'");
         }
         return true;
+    }
+
+    // The keyword-only parameters, which the wrapper's body reads as constants of the application.
+    void collect_custom_args() {
+        const AstNode& args = def_.node("args");
+        const std::vector<AstValue>& defaults = args.list("kw_defaults");  // one per keyword-only parameter
+        for (const AstNode& kw : args.nodes("kwonlyargs")) {
+            const AstValue& value = defaults[schema_.custom_args.size()];
+            schema_.custom_args.push_back(
+                {*kw.string_field("arg"), kw.child("annotation"), value.is_node() ? &value.as_node() : nullptr});
+        }
     }
 
     // `def name[**P, R]` (PEP 695).
@@ -217,12 +224,6 @@ private:
             return fail(func.span(), owner + " parameter '" + func_param + "' must default to None ('func: Callable[" +
                                          pspec_ + ", " + schema_.return_var + "] | None = None')");
         }
-        const std::vector<AstValue>& kw_defaults = args.list("kw_defaults");  // one per keyword-only parameter
-        for (const AstNode& kw : args.nodes("kwonlyargs")) {
-            const AstValue& value = kw_defaults[schema_.custom_args.size()];
-            schema_.custom_args.push_back(
-                {*kw.string_field("arg"), kw.child("annotation"), value.is_node() ? &value.as_node() : nullptr});
-        }
         const std::vector<AstValue>& body = def_.list("body");
         const AstNode& decorate = body[0].as_node();
         const std::string name = decorate.string_field("name").value_or("decorate");
@@ -242,8 +243,7 @@ private:
         schema_.wrapper_param = name;
         const std::string inner = owner + " inner decorator";
         const AstNode* inner_func = sole_parameter(decorate, inner);
-        return inner_func != nullptr && check_signature(decorate, inner, *inner_func, inner_func->child("annotation")) &&
-               check_decorator(decorate, inner, *inner_func);
+        return inner_func != nullptr && check_decorator(decorate, inner, *inner_func);
     }
 
     const AstNode& def_;
@@ -263,7 +263,7 @@ bool decorator_arg_is_constant(const AstNode& value) {
     const AstNode& literal = negated ? value.node("operand") : value;
     if (literal.kind() != "Constant") return false;
     const AstValue& v = *literal.get("value");
-    return v.is_int() || v.is_double() || (!negated && !v.is_bytes());
+    return v.is_int() || v.is_double() || v.is_bool() || (!negated && !v.is_bytes());
 }
 
 const AstNode* effective_custom_arg_value(const DecoratorCustomArg& custom,

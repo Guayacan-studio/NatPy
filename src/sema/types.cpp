@@ -356,7 +356,9 @@ std::string cpp_libcpp_method_expression(const std::string& libcpp_type, const s
     if (method == "first" || method == "second") return receiver + "->" + method;
     // `std::unordered_map::insert` takes one pair.
     if (libcpp_type == "unordered_map" && method == "insert") return receiver + ".insert({" + args[0] + ", " + args[1] + "})";
-    return receiver + "." + method + "(" + (args.empty() ? "" : args[0]) + ")";
+    std::string out = receiver + "." + method + "(";
+    for (size_t i = 0; i < args.size(); ++i) out += (i == 0 ? "" : ", ") + args[i];
+    return out + ")";
 }
 
 ParamPassing ResolvedType::passing() const {
@@ -976,7 +978,7 @@ std::optional<GenericAliasInfo> TypeResolver::find_generic_alias(const std::stri
 ResolvedType TypeResolver::instantiate_alias(const GenericAliasInfo& info, const std::vector<TypeId>& args) {
     ResolvedType out = *info.resolved;
     TypeArgs bound;
-    for (size_t i = 0; i < args.size(); ++i) bound[info.type_param_names[i]] = args[i];
+    for (size_t i = 0; i < info.type_param_names.size(); ++i) bound[info.type_param_names[i]] = args[i];
     out.id = substitute_type_params(out.id, bound);
     out.set_nullable(out.nullable || out.id.nullable);
     if (!out.is_type_param || out.id.is_type_param) return out;
@@ -1047,6 +1049,7 @@ std::optional<ResolvedType> TypeResolver::resolve_subscript(const AstNode& node,
         std::vector<const AstNode*> elts;
         for (const AstNode& elt : slice.nodes("elts")) elts.push_back(&elt);
         if (slice.kind() != "Tuple") elts = {&slice};
+        if (elts.empty()) return std::nullopt;
         return resolve_union_of(elts, node.span(), diagnostics);
     }
 
@@ -1062,16 +1065,15 @@ std::optional<ResolvedType> TypeResolver::resolve_subscript(const AstNode& node,
         return rt;
     }
 
-    // `mod.Box[int]`, `typing.Sequence[int]`: a module-qualified generic resolves like the same name
-    // from-imported, chasing a re-export to its origin. The dotted key can never collide with a
-    // real name in `from_import_aliases`.
+    // `mod.Box[int]`, `mod.Pair[int]`: a module-qualified generic resolves like the same name from-imported; a re-exported
+    // one names its origin by now (graph/module_refs.h). The dotted key can never collide with a real name in
+    // `from_import_aliases`.
     const NativeTypeInfo* native = nullptr;
     std::pair<std::string, std::string> origin{base_module, base_name};
     if (base_module.empty()) {
         auto alias = ctx_.from_import_aliases.find(base_name);
         if (alias != ctx_.from_import_aliases.end()) origin = alias->second;
-    } else if (auto view = ctx_.imported_modules.find(base_module); view != ctx_.imported_modules.end()) {
-        if (auto rx = view->second.reexports.find(base_name); rx != view->second.reexports.end()) origin = rx->second;
+    } else if (ctx_.imported_modules.count(base_module) != 0) {
         base_name = base_module + "." + base_name;
         ctx_.from_import_aliases[base_name] = origin;
     }
@@ -1080,22 +1082,19 @@ std::optional<ResolvedType> TypeResolver::resolve_subscript(const AstNode& node,
     std::vector<TypeId> args;
     // `None` as a class's type argument (`Future[None]`, `list[None]`) is the value type `builtins._NoneType`
     // (generics.md §7a); a `Callable`'s result keeps its own.
-    const auto push_arg = [&](const AstNode& elt) {
+    size_t written = 0;
+    const std::function<void(const AstNode&)> push_arg = [&](const AstNode& elt) {
+        // The parameter list of a `Callable[[A, B], R]`, whose arguments are `A, B, R`.
+        if (elt.kind() == "List") {
+            for (const AstNode& param : elt.nodes("elts")) push_arg(param);
+            return;
+        }
+        ++written;
         std::optional<ResolvedType> r = resolve(&elt, diagnostics);
         if (!r.has_value()) return;
         args.push_back(r->is_none_marker && form != "Callable" ? TypeId{"builtins", "_NoneType", {}} : r->id);
     };
-    size_t written = slice.kind() == "Tuple" ? elts.size() : 1;
-    if (form == "Callable") {
-        if (elts.size() != 2 || elts[0].as_node().kind() != "List") {
-            // A `...` and an unknown name have their own diagnostics.
-            if (elts.size() == 2 && !resolve(&elts[0].as_node(), diagnostics).has_value()) return std::nullopt;
-            return error("a 'Callable' lists its parameter types, then names its result: 'Callable[[A, B], R]'");
-        }
-        written = elts[0].as_node().list("elts").size() + 1;
-        for (const AstNode& param : elts[0].as_node().nodes("elts")) push_arg(param);
-        push_arg(elts[1].as_node());
-    } else if (slice.kind() == "Tuple") {
+    if (slice.kind() == "Tuple") {
         for (const AstNode& elt : slice.nodes("elts")) push_arg(elt);
     } else {
         push_arg(slice);
@@ -1138,7 +1137,7 @@ std::optional<ResolvedType> TypeResolver::resolve_subscript(const AstNode& node,
     // `type Pair[T] = tuple[T, T]`; `Pair[int]` here.
     if (std::optional<GenericAliasInfo> alias = find_generic_alias(base_name, diagnostics, node.span())) {
         if (!alias->resolved.has_value() || args.size() != written) return std::nullopt;
-        if (written != alias->type_param_names.size()) {
+        if (written < alias->type_param_names.size()) {
             wrong_count(alias->type_param_names.size());
             return std::nullopt;
         }
@@ -1149,14 +1148,28 @@ std::optional<ResolvedType> TypeResolver::resolve_subscript(const AstNode& node,
     static const std::set<std::string> kBuiltinContainers = {"list", "dict", "set", "frozenset"};
     const bool container = kBuiltinContainers.count(base_name) != 0;
     if (!container && form != "Callable" && form != "tuple") {
-        std::string shown = base_module.empty() ? base_name : base_module + "." + base_name;
         const auto& functions = ctx_.own_outline->functions;
-        if (std::none_of(functions.begin(), functions.end(), [&](const auto& fn) { return fn.name == base_name; })) {
-            std::optional<ResolvedType> named = resolve(&base, diagnostics);
-            if (!named.has_value()) return std::nullopt;  // an unknown name has its own diagnostic
-            if (shown.empty()) shown = type_id_display(named->id, /*with_nullable=*/false);
+        const bool other = ctx_.module_bindings.count(base_name) != 0 ||  // a module or a function
+                           std::any_of(functions.begin(), functions.end(), [&](const auto& fn) { return fn.name == base_name; });
+        DiagnosticSink unnamed;
+        const std::optional<ResolvedType> named = other ? std::nullopt : resolve(&base, unnamed);
+        if (named.has_value() && (named->id.name == "object" || named->id == TypeId{"builtins", "str", {}} ||
+                                  is_builtin_exception_name(named->id.name)) && find_own_class(base_name) == nullptr) {
+            return named;  // CPython evaluates no annotation, and these are the same type whatever follows them
         }
-        return error("'" + shown + "' takes no type arguments");
+        // A generator's return type is read for its element, whatever it is a subscript of.
+        if (generator_return_ && !named.has_value()) {
+            ResolvedType rt;
+            rt.id = TypeId{"", base_name, std::move(args)};
+            return rt;
+        }
+        if (named.has_value() || other) {
+            const std::string shown = base_module.empty() ? base_name : base_module + "." + base_name;
+            return error("'" + (shown.empty() ? type_id_display(named->id, /*with_nullable=*/false) : shown) +
+                         "' takes no type arguments");
+        }
+        diagnostics.insert(diagnostics.end(), unnamed.begin(), unnamed.end());
+        return std::nullopt;
     }
     if (args.size() != written) return std::nullopt;
     ResolvedType rt;

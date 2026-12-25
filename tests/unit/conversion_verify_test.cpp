@@ -34,6 +34,8 @@ const TypeId kFloat{"", "float", {}};
 const TypeId kObject{"", "object", {}};
 const TypeId kBase{"m", "Base", {}};
 const TypeId kSub{"m", "Sub", {}};
+const TypeId kValue{"m", "Value", {}};
+const TypeId kEnum{"m", "Color", {}};
 
 TypedNode value(const ResolvedType& have, const ResolvedType& slot) {
     TypedNode n;
@@ -60,6 +62,14 @@ std::string verify(TypedNode n, bool syntax = true) {
     sub.bases = {{kBase}};
     interfaces["m"].classes.emplace("Base", base);
     interfaces["m"].classes.emplace("Sub", sub);
+    ClassInterface plain;
+    plain.id = kValue;
+    plain.is_value_type = true;
+    interfaces["m"].classes.emplace("Value", plain);
+    ClassInterface members;
+    members.id = kEnum;
+    members.enum_kind = natpy::sema::EnumKind::Plain;
+    interfaces["m"].classes.emplace("Color", members);
     TypedModule module;
     module.top_level.kind = TypedNodeKind::Block;
     module.top_level.children.push_back(std::move(n));
@@ -77,6 +87,16 @@ void test_implicit_flows() {
     NATPY_CHECK(verify(value(type(kFloat), type(kInt))).find("reaches a 'int' slot as 'float'") != std::string::npos);
     NATPY_CHECK(!verify(value(type(kBase), type(kSub))).empty());
     NATPY_CHECK(!verify(value(type(kSub, true), type(kSub))).empty());
+}
+
+// std::tuple converts a handle to an `object` one, and nothing else.
+void test_tuple_slots() {
+    const auto pair = [](TypeId first) { return type({"", "tuple", {std::move(first), kInt}}); };
+    TypeId nullable_sub = kSub;
+    nullable_sub.nullable = true;
+    NATPY_CHECK_EQ(verify(value(pair(kSub), pair(kObject))), std::string());
+    NATPY_CHECK_EQ(verify(value(pair(kSub), pair(kBase))), std::string());
+    for (const TypeId& first : {kValue, kEnum, kInt, nullable_sub}) NATPY_CHECK(!verify(value(pair(first), pair(kObject))).empty());
 }
 
 void test_syntax() {
@@ -163,6 +183,7 @@ void test_reads() {
 
 int main() {
     test_implicit_flows();
+    test_tuple_slots();
     test_syntax();
     test_steps();
     test_branches();

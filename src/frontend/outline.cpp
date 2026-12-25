@@ -1099,6 +1099,17 @@ void walk_module_body(const AstNode& module_node, ModuleOutline& outline, Diagno
     bool seen_non_import = false;
     bool seen_first_stmt = false;
     std::map<std::string, std::vector<FunctionSig>> pending_overloads;
+    // CPython keeps the last definition of a name; C++ would get them all. An implementation after its `@overload`
+    // signatures is one definition with them.
+    std::map<std::string, SourceSpan> defined;
+    const auto define = [&](const auto& decl) {
+        const auto [earlier, added] = defined.emplace(decl.name, decl.span);
+        if (added) return;
+        diagnostics.emplace_back(Severity::Error, Stage::Outline,
+                                 "'" + decl.name + "' is already defined at line " + std::to_string(*earlier->second.line) +
+                                     ": this definition would replace it, so remove one of them",
+                                 decl.span);
+    };
     for (const AstNode& stmt : module_node.nodes("body")) {
         const std::string& kind = stmt.kind();
         bool is_first = !seen_first_stmt;
@@ -1159,10 +1170,12 @@ void walk_module_body(const AstNode& module_node, ModuleOutline& outline, Diagno
 
         if (kind == "ClassDef") {
             outline.classes.push_back(extract_class(stmt, module_fn_names, module_bindings, diagnostics));
+            define(outline.classes.back());
         } else if (kind == "FunctionDef") {
             std::optional<FunctionSig> sig =
                 fold_overload_stub(extract_function_sig(stmt, module_fn_names, module_bindings), pending_overloads);
             if (sig.has_value()) {
+                define(*sig);
                 std::string fn_name = sig->name;  // capture before the move below
                 outline.functions.push_back(std::move(*sig));
                 // Every module-level function is a *candidate* custom-
@@ -1177,8 +1190,10 @@ void walk_module_body(const AstNode& module_node, ModuleOutline& outline, Diagno
             }
         } else if (kind == "TypeAlias") {
             extract_type_alias(stmt, outline.type_aliases);
+            define(outline.type_aliases.back());
         } else if (kind == "AnnAssign") {
             extract_module_var(stmt, outline.variables, diagnostics);
+            if (stmt.node("target").kind() == "Name") define(outline.variables.back());
         } else if (kind == "Assign") {
             // `__all__` only lists what `import *`, which NatPy has not, would take.
             const std::vector<AstValue>& targets = stmt.list("targets");

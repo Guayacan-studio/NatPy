@@ -494,19 +494,6 @@ bool needs_argument(const ResolvedParam& p) {
     return !p.has_default && p.kind != natpy::frontend::ParamKind::VarArg && p.kind != natpy::frontend::ParamKind::KwArg;
 }
 
-// Whether what an `__iter__` returns can be advanced: an `Iterator[T]`, or a class that has `__next__`.
-bool returns_iterator(const ResolvedFunction& iter_method, const ClassLookup& lookup) {
-    if (iter_method.is_generator) return true;
-    for (const TypeId& id : class_mro(iter_method.return_type.id, lookup)) {
-        const ClassInterface* ci = lookup(id);
-        if (ci == nullptr) continue;
-        for (const ResolvedFunction& m : ci->methods) {
-            if (m.name == "__next__") return true;
-        }
-    }
-    return false;
-}
-
 void synthesize_structural_iterable_bases(const std::string& module_dotted_name,
                                           std::map<std::string, ClassInterface>& classes,
                                           const std::map<std::string, ResolvedInterface>& already_resolved_imports,
@@ -524,17 +511,6 @@ void synthesize_structural_iterable_bases(const std::string& module_dotted_name,
         }
         if (iter_method == nullptr) continue;
         const std::vector<ResolvedParam>& params = iter_method->params;
-        if (std::any_of(params.begin(), params.end(), [](const ResolvedParam& p) { return needs_argument(p); })) {
-            diagnostics.emplace_back(Severity::Error, Stage::Resolve,
-                                     "'" + ci.name + ".__iter__' takes a parameter that 'for' and 'iter()' give no argument for",
-                                     iter_method->span);
-        }
-        if (!returns_iterator(*iter_method, lookup)) {
-            diagnostics.emplace_back(Severity::Error, Stage::Resolve,
-                                     "'" + ci.name + ".__iter__' must return an iterator: declare '-> Iterator[T]' and "
-                                     "'yield' the elements, or return 'iter(...)' of a container",
-                                     iter_method->span);
-        }
         const TypeId& ret = iter_method->return_type.id;
         if (ret.module != "builtins" || ret.name != "_Iterator" || !params.empty() || ret.args.empty()) continue;
         if (find_base_instantiation(lookup, ci.id, "builtins", "_Iterable").has_value()) {
@@ -1118,9 +1094,6 @@ std::optional<ResolvedFunction> resolve_overload(const FunctionSig& impl_sig, co
             return reject("an @overload signature names one type per parameter (unions.md)");
         }
     }
-    if (stub.is_inline) {
-        return reject("@__inline__ goes on the implementation, which makes every overload inline, its own bodies included");
-    }
     if (stub.has_own_body) {
         bool native = false;
         for (const ResolvedParam& p : ov.params) native = native || names_native_type(p.type.id);
@@ -1128,6 +1101,10 @@ std::optional<ResolvedFunction> resolve_overload(const FunctionSig& impl_sig, co
             return reject("only an overload whose parameters name a 'cython.*' type may have a body of its own: CPython "
                           "never runs an @overload's body, so every call it can make must run the implementation's "
                           "(functions-and-calls.md §11a)");
+        }
+        if (stub.is_inline) {
+            return reject("@__inline__ goes on the implementation, which makes every overload inline, its own bodies "
+                          "included");
         }
     }
     if (ov.params.size() != impl.params.size()) {
@@ -1469,7 +1446,9 @@ ResolvedFunction resolve_function(const FunctionSig& fn, bool is_method, TypeRes
         // own concrete return), so its arms are discarded, not expanded.
         bool allow_union_return = !fn.overloads.empty();
         if (allow_union_return) resolver.set_param_union_context(true);
+        resolver.set_generator_return_context(fn.is_generator);
         std::optional<ResolvedType> rt = resolver.resolve(fn.return_type, diagnostics);
+        resolver.set_generator_return_context(false);
         if (allow_union_return) {
             resolver.take_last_alternatives();
             resolver.set_param_union_context(false);
@@ -2673,6 +2652,13 @@ std::vector<std::string> metadata_attrs(schema.read_metadata.begin(), schema.rea
 bool validate_decorator_application(const DecoratorSchema& schema, const std::vector<natpy::frontend::DecoratorArg>& app_args,
                                     const natpy::diagnostics::SourceSpan& app_span, DiagnosticSink& diagnostics) {
     std::set<std::string> seen;
+    if (!schema.is_factory && !app_args.empty()) {
+        diagnostics.emplace_back(Severity::Error, Stage::Resolve,
+                                  "decorator '@" + schema.name + "' takes no arguments: only a factory, whose first parameter "
+                                  "is '" + schema.func_param + ": Callable[P, R] | None = None', does (function-decorators.md §3)",
+                                  app_span);
+        return false;
+    }
     for (const natpy::frontend::DecoratorArg& a : app_args) {
         if (!a.name.has_value()) {
             diagnostics.emplace_back(Severity::Error, Stage::Resolve,
@@ -3401,11 +3387,6 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
             result.variables.emplace(var.name, ResolvedType{});
             bare_final_vars.push_back(&var);
             continue;
-        }
-        // Another declaration of a Final name is an assignment to it, which the checker reports.
-        if (auto it = result.variables.find(var.name); it != result.variables.end() && !it->second.is_final) {
-            diagnostics.emplace_back(Severity::Error, Stage::Resolve,
-                                     "variable '" + var.name + "' is declared twice in the module", var.span);
         }
         std::optional<ResolvedType> resolved = resolver.resolve(var.type, diagnostics);
         if (resolved.has_value()) {

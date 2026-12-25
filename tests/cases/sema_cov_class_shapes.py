@@ -107,8 +107,36 @@ class Pixel(Point):
         return self.doubled() + self.y
 
 
+@value_type
+@dataclass
+class Voxel(Pixel):
+    z: int
+
+    def doubled(self) -> int:
+        return self.x * 20
+
+
+class Drawn[T](ABC):
+    @abstractmethod
+    def draw(self) -> T: ...
+
+
+@value_type
+@dataclass
+class Dot(Drawn[int]):
+    x: int
+
+    def draw(self) -> int:
+        return self.x
+
+
+def test_value_type_over_an_instantiated_interface() -> None:
+    assert Dot(3).draw() == 3
+
+
 def test_value_type_chain() -> None:
     assert Pixel(2, 3).total() == 7
+    assert Voxel(2, 3, 4).doubled() == 40
 
 
 class Limits:
@@ -133,6 +161,26 @@ def test_final_fields_unpacked_once() -> None:
     limits = Limits.default()
     assert limits.see() == 12
     assert (limits.low, limits.high) == (1, 11)
+
+
+class Chain[T]:
+    v: int
+    next: Chain[T] | None
+
+    def __init__(self, v: int) -> None:
+        self.v = v
+        self.next = None
+
+    def same(self, other: Chain) -> bool:
+        return self is other
+
+    def older(self, other: Chain | None) -> bool:
+        return other is None
+
+
+def test_own_generic_class_without_arguments() -> None:
+    a = Chain[int](1)
+    assert a.same(a) and a.older(None) and not a.older(a)
 
 
 def scaled(a: int, b: int = 2, /, c: int = 3) -> int:
@@ -172,3 +220,5 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_value_type_chain, test_value_type_chain.__name__)
     registry.add_test_method(test_final_fields_unpacked_once, test_final_fields_unpacked_once.__name__)
     registry.add_test_method(test_calls_in_defaults, test_calls_in_defaults.__name__)
+    registry.add_test_method(test_own_generic_class_without_arguments, test_own_generic_class_without_arguments.__name__)
+    registry.add_test_method(test_value_type_over_an_instantiated_interface, test_value_type_over_an_instantiated_interface.__name__)
