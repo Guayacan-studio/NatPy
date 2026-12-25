@@ -638,6 +638,9 @@ change the operand's value:
   reflected as CPython's NotImplemented fallback does). A *value* operand can never equal
   a handle that holds no such value, so no scan is done there at all.
 
+An empty `dict` or `set` may answer without hashing the operand (libc++ does), so a user `__hash__` that raises
+may go unnoticed there.
+
 `str` is the one container CPython restricts: `x in "abc"` requires a `str` operand and
 raises `TypeError` otherwise, so NatPy rejects a statically non-`str` operand outright.
 

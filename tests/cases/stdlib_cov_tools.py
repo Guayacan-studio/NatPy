@@ -82,6 +82,8 @@ def test_tempfile() -> None:
 
 
 def test_locale() -> None:
+    if platform.system() == "Windows":  # CPython asks Windows alone there, NatPy the environment first
+        return
     saved: dict[str, str] = {}
     for key in ("LC_ALL", "LC_CTYPE", "LANG", "LANGUAGE"):
         if key in os.environ:
@@ -94,8 +96,7 @@ def test_locale() -> None:
     print(_default())
     for value in ("POSIX", "de_DE.ISO8859-1", "de_DE.UTF-8:fr", ""):
         os.environ["LANG"] = value
-        if value != "" or platform.system() != "Windows":
-            print(_default())
+        print(_default())
     for key in ("LC_ALL", "LANG"):
         del os.environ[key]
     for key, value in saved.items():

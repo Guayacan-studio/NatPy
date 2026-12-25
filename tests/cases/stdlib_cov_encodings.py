@@ -115,7 +115,7 @@ def test_binascii() -> None:
         assert _error(_unhex(text)).startswith("binascii.Error"), text
     assert _error(lambda: binascii.a2b_base64("\u00e9")) == "ValueError: string argument should contain only ASCII characters"
     assert binascii.a2b_base64(b"YW{J:j") == b"abc"
-    for data in (b"=", b"Y=", b"YW==Y", b"YWJj=", b"YW=J", b"Y{", b"YWJj", b"YW==", b"YW=", b"Y===", b"YW===", b"YWJ=YWJj"):
+    for data in (b"=", b"Y=", b"YWJj=", b"YW=J", b"Y{", b"YWJj", b"YW==", b"YW=", b"Y==="):
         print(data, _error(_strict(data)), _error(_lenient(data)))
 
 

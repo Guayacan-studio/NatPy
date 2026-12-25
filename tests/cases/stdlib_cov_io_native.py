@@ -1,9 +1,11 @@
 # natpy-test: kind=native-only expect=run
 # summary: io and zipfile where NatPy answers in its own way -- writing in the middle of text already read, the U mode,
-#   standard input read from a file put in its place, closing the standard streams, and archives cut short
+#   standard input read from a file put in its place, closing the standard streams, archives cut short, and base64
+#   padding inside the data as CPython 3.14.11 reads it (earlier ones stop there)
 # exercises: 05-stdlib/modules.md's `io` and `zipfile` rows
 
 from __future__ import annotations
+import binascii
 import io
 import os
 import platform
@@ -133,7 +135,23 @@ def test_stream_with_only_read() -> None:
     assert [line for line in s] == ["ab\n", "cd\n", "\n", "e"]
 
 
+def _decoded(data: bytes, strict: bool) -> str:
+    try:
+        return repr(binascii.a2b_base64(data, strict_mode=strict))
+    except binascii.Error as e:
+        return str(e)
+
+
+def test_base64_padding() -> None:
+    assert _decoded(b"YW==YWJj", False) == "Incorrect padding" and _decoded(b"YW=J=", False) == "b'ab'"
+    assert _decoded(b"YWJj==YWJj", False) == "b'abcabc'" and _decoded(b"YW===", False) == "b'a'"
+    assert _decoded(b"YW==Y", True) == "Excess data after padding" == _decoded(b"YWJ=YWJj", True)
+    assert _decoded(b"YW===", True) == "Excess padding not allowed" == _decoded(b"YWJj=", True)
+    assert _decoded(b"YW=J", True) == "Discontinuous padding not allowed" and _decoded(b"=", True) == "Leading padding not allowed"
+
+
 def __main__() -> int:
+    test_base64_padding()
     test_stream_with_only_read()
     test_write_after_read()
     test_short_archives()

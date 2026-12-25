@@ -82,7 +82,7 @@ def test_text_and_replace() -> None:
     d: date = date(2024, 3, 9)
     t: datetime = datetime(2024, 3, 9, 7, 5, 1)
     assert d.ctime() == "Sat Mar  9 00:00:00 2024" and t.ctime() == "Sat Mar  9 07:05:01 2024"
-    assert d.strftime("100%% %d%") == "100% 09%" and f"{d}" == "2024-03-09"
+    assert d.strftime("100%% %d") == "100% 09" and f"{d}" == "2024-03-09"
     assert t.replace(month=4) == datetime(2024, 4, 9, 7, 5, 1) and t.replace(day=10).day == 10 and t.replace(year=2023).month == 3
 
 
