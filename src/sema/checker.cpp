@@ -6404,7 +6404,7 @@ private:
         rewrite_arm_block(func_def.list("body"), rewrite, body);
         if (!rewrite.changed) return func_def;
         std::unique_ptr<AstNode> def = clone_ast_node(func_def);
-        *def->get_mutable("body") = AstValue(std::move(body));
+        def->field("body") = AstValue(std::move(body));
         mod.arm_definitions.push_back(std::move(def));
         return *mod.arm_definitions.back();
     }
@@ -6436,12 +6436,12 @@ private:
                                  targets[0].as_node().kind() == "Name";
             const std::string target = to_name ? get_id(targets[0].as_node()) : "";
             if (rewrite.changed && rewrite.params.count(target) != 0) {
-                rename_reads(*copy->get_mutable("value"), rewrite.renamed);
+                rename_reads(copy->field("value"), rewrite.renamed);
                 rewrite.params.erase(target);
                 std::string local = target + "_as_member";
                 while (!rewrite.taken.insert(local).second) local += "_";
                 rewrite.renamed[target] = local;
-                rename_reads(copy->get_mutable("targets")->as_list_mutable()[0], rewrite.renamed);
+                rename_reads(copy->field("targets").as_list_mutable()[0], rewrite.renamed);
             } else {
                 AstValue whole(std::move(copy));
                 rename_reads(whole, rewrite.renamed);
@@ -18479,7 +18479,7 @@ private:
             TypedNode typed_receiver = type_call_arg(receiver);
             declare_local("__np_pr", typed_receiver.type);
             hoisted.emplace_back("__np_pr", std::move(typed_receiver));
-            *callee->get_mutable("value") = AstValue(partial_name_node("__np_pr", span));
+            callee->field("value") = AstValue(partial_name_node("__np_pr", span));
         }
         std::vector<AstValue> call_args;
         for (size_t i = 0; i < bound_positional; ++i) {

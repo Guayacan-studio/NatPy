@@ -152,21 +152,6 @@ public:
         return nullptr;
     }
 
-    // Mutable counterpart of get() -- used by frontend desugaring passes
-    // that need to replace an existing field's value in place (e.g.
-    // replacing a statement-list field's elements) rather than only ever
-    // appending a brand-new field (set_field always appends, even for a
-    // name that already exists -- see its own comment). Undefined behavior
-    // expectations mirror get(): returns nullptr if absent.
-    AstValue* get_mutable(const std::string& field_name) {
-        for (auto& [name, value] : fields_) {
-            if (name == field_name) {
-                return &value;
-            }
-        }
-        return nullptr;
-    }
-
     // The value of a field every node of this kind has, to rewrite it in place (set_field only ever appends). Throws
     // like node().
     AstValue& field(const std::string& field_name) {
