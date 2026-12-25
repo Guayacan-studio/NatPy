@@ -1333,6 +1333,7 @@ def main() -> None:
     driver_bundles_test = _link_against_natpy("driver_bundles_test")
     driver_layout_test = _link_against_natpy("driver_layout_test")
     driver_requests_test = _link_against_natpy("driver_requests_test")
+    project_run_test = _link_against_natpy("project_run_test")
     terminal_test = _compile_and_link_cpp_test("terminal_test", terminal_sources + [_src("diagnostics", "render.cpp")] + json_sources)
     incremental_test = _compile_and_link_cpp_test("incremental_test", [_src("driver", "incremental.cpp")] + json_sources)
     compile_cache_test = _compile_and_link_cpp_test(
@@ -1426,6 +1427,7 @@ def main() -> None:
         ("natpy_driver_bundles_test", driver_bundles_test),
         ("natpy_driver_layout_test", driver_layout_test),
         ("natpy_driver_requests_test", driver_requests_test),
+        ("natpy_project_run_test", project_run_test),
         ("natpy_incremental_test", incremental_test),
         ("natpy_compile_cache_test", compile_cache_test),
         ("natpy_noexcept_check_test", noexcept_check_test),
