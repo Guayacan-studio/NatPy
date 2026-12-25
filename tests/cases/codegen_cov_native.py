@@ -110,6 +110,14 @@ class WithType:
 
 
 @final
+class Commented:
+    __emit_cpp__("public: int _n = 0;  // times * two\n  int _m = 0;")
+
+    def __init__(self) -> None:
+        pass
+
+
+@final
 class OneWord:
     __emit_cpp__("public: int;")
 
@@ -128,6 +136,7 @@ class Numbers:
 
 class Host:
     word: OneWord
+    commented: Commented
     numbers: Numbers
     part: Part
     plain: Plain
@@ -142,10 +151,12 @@ class Host:
         self.method = WithMethod()
         self.typed = WithType()
         self.word = OneWord()
+        self.commented = Commented()
         self.numbers = Numbers()
 
     def new_word(self) -> int:
         self.word = OneWord()
+        self.commented = Commented()
         return 5
 
     def new_numbers(self) -> int:
