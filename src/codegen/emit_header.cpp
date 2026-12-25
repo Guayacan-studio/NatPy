@@ -18,6 +18,8 @@
 
 namespace natpy::codegen {
 
+using natpy::analysis::is_core_type;
+using natpy::analysis::is_kind;
 using natpy::frontend::AstNode;
 using natpy::frontend::AstValue;
 using natpy::frontend::ImportKind;
@@ -25,17 +27,17 @@ using natpy::frontend::ModuleOutline;
 using natpy::ir::TypedModule;
 using natpy::sema::ClassInterface;
 using natpy::sema::ClassLookup;
+using natpy::sema::EnumKind;
+using natpy::sema::PropertyInfo;
 using natpy::sema::ResolvedBase;
 using natpy::sema::ResolvedField;
 using natpy::sema::ResolvedFunction;
-using natpy::sema::PropertyInfo;
 using natpy::sema::ResolvedInterface;
 using natpy::sema::ResolvedParam;
 using natpy::sema::ResolvedType;
 using natpy::sema::ResolvedTypeParam;
 using natpy::sema::TypeCategory;
 using natpy::sema::TypeId;
-using natpy::sema::EnumKind;
 
 namespace {
 
@@ -760,10 +762,10 @@ bool is_bare_literal_default(const AstNode& d) {
     const AstNode* leaf = &d;
     if (d.kind() == "UnaryOp") {
         const AstNode* op = d.child("op");
-        if (op == nullptr || op->kind() != "USub") return false;
+        if (!is_kind(op, "USub")) return false;
         leaf = d.child("operand");
     }
-    if (leaf == nullptr || leaf->kind() != "Constant") return false;
+    if (!is_kind(leaf, "Constant")) return false;
     const AstValue* v = leaf->get("value");
     return v == nullptr || !v->is_bytes();
 }
@@ -914,7 +916,7 @@ std::string render_default_value_expr(const ResolvedParam& p, const std::string&
     if (kind == "Constant" && handle) {
         const AstValue& v = *d->get("value");
         if (v.is_string()) return render_shared_str_literal(v.as_string(), "NatPy::builtins::str");
-        if (p.type.id.module.empty() && p.type.id.name == "object" && !v.is_bytes()) {
+        if (is_core_type(p.type.id, "object") && !v.is_bytes()) {
             const std::string type = v.is_bool() ? "bool" : v.is_int() ? "int64_t" : "double";
             return "NatPy::rt::natpy_box<" + type + ">(" + render_default_literal(*d) + ")";
         }
@@ -1765,7 +1767,7 @@ bool is_literal_default(const AstNode* d) {
     if (d == nullptr) return true;
     if (d->kind() == "Constant" || d->kind() == "Attribute") return true;
     const AstNode* operand = d->kind() == "UnaryOp" ? d->child("operand") : nullptr;
-    return operand != nullptr && operand->kind() == "Constant";
+    return is_kind(operand, "Constant");
 }
 
 // One `static __natpy_default_<field>()` per defaulted own field of a dataclass (see
@@ -2771,7 +2773,7 @@ void emit_value_struct(std::ostringstream& out, const ClassInterface& ci, const 
     }
 
     const auto is_own_type = [&](const TypeId& id) { return id.module == ci.id.module && id.name == ci.id.name; };
-    const auto is_object = [](const TypeId& id) { return id.module.empty() && id.name == "object"; };
+    const auto is_object = [](const TypeId& id) { return is_core_type(id, "object"); };
     // A comparison declared on `other: object` boxes a value of the class itself, wherever two of them are compared: an
     // expression, a container's search, a dict key.
     for (const ResolvedFunction& m : ci.methods) {
@@ -4247,14 +4249,14 @@ std::set<std::string> same_module_value_type_deps(const ClassInterface& ci, cons
     std::function<void(const TypeId&)> tuple_slots = [&](const TypeId& id) {
         for (const TypeId& a : id.args) {
             if (a.module == current_module && a.name != ci.name) deps.insert(a.name);
-            if (a.module.empty() && a.name == "tuple") tuple_slots(a);
+            if (is_core_type(a, "tuple")) tuple_slots(a);
         }
     };
     auto consider = [&](const ResolvedType& t) {
         if (t.category == TypeCategory::Value && t.id.module == current_module && t.id.name != ci.name) {
             deps.insert(t.id.name);
         }
-        if (t.id.module.empty() && t.id.name == "tuple" && !t.is_generator) tuple_slots(t.id);
+        if (is_core_type(t.id, "tuple") && !t.is_generator) tuple_slots(t.id);
     };
     for (const ResolvedField& f : ci.fields) consider(f.type);
     for (const ResolvedFunction& m : with_overloads_expanded(ci).methods) {

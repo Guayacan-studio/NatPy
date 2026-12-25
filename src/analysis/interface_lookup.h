@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "../sema/interface.h"
+#include "queries.h"
 
 namespace natpy::analysis {
 

@@ -19,6 +19,7 @@
 #include "definite_assign.h"
 #include "escape.h"
 #include "liveness.h"
+#include "queries.h"
 #include "ssa.h"
 
 namespace natpy::analysis {
@@ -546,7 +547,7 @@ void collect_callarg_flows(const TypedNode& tn,
         const auto& in_order = tn.annotations.call_binding->args_in_param_order;
         for (size_t slot = 0; slot < in_order.size(); ++slot) {
             const AstNode* a = in_order[slot];
-            if (a == nullptr || a->kind() != "Name") {
+            if (!is_kind(a, "Name")) {
                 continue;
             }
             std::optional<std::string> id = a->string_field("id");
@@ -632,9 +633,9 @@ bool is_builtin_named(const natpy::sema::TypeId& id, std::initializer_list<const
 // Deciding by the spelling alone would take `from helpers import grow as len` for the builtin.
 bool builtin_name_call(const AstNode* call, const char* name,
                        const std::unordered_map<const AstNode*, TypedNode*>& types) {
-    if (call == nullptr || call->kind() != "Call") return false;
+    if (!is_kind(call, "Call")) return false;
     const AstNode* f = call->child("func");
-    if (f == nullptr || f->kind() != "Name" || f->string_field("id").value_or("") != name) return false;
+    if (!is_kind(f, "Name") || f->string_field("id").value_or("") != name) return false;
     auto it = types.find(call);
     if (it == types.end() || it->second == nullptr) return false;
     // The arguments of a call with a `*spread` are not the ones its AST lists.
@@ -924,8 +925,8 @@ struct LoopBodyScan {
     }
     // `d.items()`, `d.keys()` or `d.values()` of a builtin `dict`.
     bool dict_view_call(const AstNode* call) {
-        const AstNode* f = call == nullptr || call->kind() != "Call" ? nullptr : call->child("func");
-        if (f == nullptr || f->kind() != "Attribute" || !call->list("args").empty() || !call->list("keywords").empty()) {
+        const AstNode* f = !is_kind(call, "Call") ? nullptr : call->child("func");
+        if (!is_kind(f, "Attribute") || !call->list("args").empty() || !call->list("keywords").empty()) {
             return false;
         }
         const std::string attr = f->string_field("attr").value_or("");
@@ -1064,7 +1065,7 @@ struct LoopBodyScan {
             auto call_it = types.find(e);
             const bool name_is_builtin =
                 call_it != types.end() && call_it->second != nullptr && !call_it->second->annotations.callee_name_rebound;
-            if (f != nullptr && f->kind() == "Name" && typed_type(f, types) == nullptr && name_is_builtin) {
+            if (is_kind(f, "Name") && typed_type(f, types) == nullptr && name_is_builtin) {
                 static const std::set<std::string> kInertBuiltins = {"abs", "min", "max", "int", "float",
                                                                      "bool", "str", "round", "range", "print"};
                 const std::string name = f->string_field("id").value_or("");
@@ -1094,7 +1095,7 @@ struct LoopBodyScan {
                     return;
                 }
             }
-            if (f != nullptr && f->kind() == "Attribute") {
+            if (is_kind(f, "Attribute")) {
                 const natpy::sema::ResolvedType* rt = typed_type(f->child("value"), types);
                 if (other && rt != nullptr && !rt->nullable && args.size() == 1 && args[0].is_node() &&
                     args[0].as_node().kind() != "Starred") {
@@ -1147,7 +1148,7 @@ struct LoopBodyScan {
                         ok = false;
                     }
                 }
-                if (f != nullptr && f->kind() == "Attribute") expr(f->child("value"));
+                if (is_kind(f, "Attribute")) expr(f->child("value"));
                 exprs(args);
                 return;
             }
@@ -1258,7 +1259,7 @@ struct LoopBodyScan {
             target(s.child("target"), s.child("value"));
         } else if (k == "AugAssign") {
             const AstNode* t = s.child("target");
-            if (t != nullptr && t->kind() == "Attribute" && inert(s.child("value"))) {
+            if (is_kind(t, "Attribute") && inert(s.child("value"))) {
                 // `b.vx += dx * m` on a plain field whose own type is inert: the operator is a builtin one
                 // and the value it replaces has nothing to release.
                 stored_attrs.insert(t->string_field("attr").value_or(""));
@@ -1270,7 +1271,7 @@ struct LoopBodyScan {
                 expr(s.child("value"));
                 return;
             }
-            if (t != nullptr && t->kind() == "Subscript" && dict_slot(t) && inert(t) && inert(s.child("value"))) {
+            if (is_kind(t, "Subscript") && dict_slot(t) && inert(t) && inert(s.child("value"))) {
                 expr(t->child("value"));
                 expr(t->child("slice"));
                 expr(s.child("value"));
@@ -1278,7 +1279,7 @@ struct LoopBodyScan {
             }
             // A target of any other type may have an in-place dunder, which changes the object itself: `ys *= 2` and
             // `ys += "ab"` grow the list `ys` names, a user's `__iadd__` runs whatever it likes.
-            if (t == nullptr || t->kind() != "Name" || t->string_field("id").value_or("") == source || !inert(t) ||
+            if (!is_kind(t, "Name") || t->string_field("id").value_or("") == source || !inert(t) ||
                 !inert(s.child("value"))) {
                 ok = false;
                 return;
@@ -1292,7 +1293,7 @@ struct LoopBodyScan {
         } else if (k == "For") {
             const AstNode* it = s.child("iter");
             const natpy::sema::ResolvedType* itt = typed_type(it, types);
-            bool builtin_iter = it != nullptr && it->kind() == "Name" && itt != nullptr && !itt->is_generator &&
+            bool builtin_iter = is_kind(it, "Name") && itt != nullptr && !itt->is_generator &&
                                 is_builtin_named(itt->id, {"list", "_VarTuple", "tuple", "str"});
             bool range_call = builtin_name_call(it, "range", types);
             if (!builtin_iter && !range_call && other && it != nullptr && itt != nullptr && !itt->is_generator &&
@@ -1302,7 +1303,7 @@ struct LoopBodyScan {
                 expr(it);
             }
             const AstNode* tgt = s.child("target");
-            if ((!builtin_iter && !range_call) || tgt == nullptr || tgt->kind() != "Name" ||
+            if ((!builtin_iter && !range_call) || !is_kind(tgt, "Name") ||
                 tgt->string_field("id").value_or("") == source) {
                 ok = false;
                 return;
@@ -1350,8 +1351,8 @@ void collect_cursor_copies(TypedNode& n, const std::string& var,
     if (n.kind == natpy::ir::TypedNodeKind::Assign) {
         const std::vector<natpy::frontend::AstValue>& targets = n.ast->list("targets");
         const AstNode* value = n.ast->child("value");
-        if (targets.size() == 1 && targets[0].is_node() && targets[0].as_node().kind() == "Name" && value != nullptr &&
-            value->kind() == "Name" && value->string_field("id").value_or("") == var) {
+        if (targets.size() == 1 && targets[0].is_node() && targets[0].as_node().kind() == "Name" &&
+            is_name(value, var)) {
             out[value] = CursorCopy{targets[0].as_node().string_field("id").value_or(""), &n};
         }
     }
@@ -1401,7 +1402,7 @@ bool loop_cursor_shape(TypedNode& tn, const FunctionCfg& cfg, const SsaResult& s
                        std::set<std::string>& deferred) {
     TypedNode& target = tn.children[1];
     const AstNode* tgt_ast = tn.ast->child("target");
-    if (tgt_ast == nullptr || tgt_ast->kind() != "Name" || !target.type.has_value() || target.type->nullable ||
+    if (!is_kind(tgt_ast, "Name") || !target.type.has_value() || target.type->nullable ||
         !is_borrowable_ref_type(*target.type)) {
         return false;
     }
@@ -1509,7 +1510,7 @@ bool only_unaliasing_uses(const AstNode& n, const AstNode* parent, const std::st
         if (p == "For" || p == "comprehension") return parent->child("iter") == &n;
         if (p != "Call") return false;
         const AstNode* f = parent->child("func");
-        if (f != nullptr && f->kind() == "Attribute" && f->string_field("attr").value_or("") == "join") {
+        if (is_kind(f, "Attribute") && f->string_field("attr").value_or("") == "join") {
             const natpy::sema::ResolvedType* rt = typed_type(f->child("value"), types);
             return rt != nullptr && is_builtin_named(rt->id, {"str"});
         }
@@ -1519,9 +1520,9 @@ bool only_unaliasing_uses(const AstNode& n, const AstNode* parent, const std::st
         return false;
     }
     const AstNode* receiver = k == "Attribute" ? n.child("value") : nullptr;
-    if (receiver != nullptr && receiver->kind() == "Name" && receiver->string_field("id").value_or("") == name) {
+    if (is_name(receiver, name)) {
         // A method called at once; an in-place dunder returns the container itself.
-        return parent != nullptr && parent->kind() == "Call" && parent->child("func") == &n &&
+        return is_kind(parent, "Call") && parent->child("func") == &n &&
                !n.string_field("attr").value_or("__").starts_with("__");
     }
     if (k == "Global" || k == "Nonlocal") {
@@ -1530,7 +1531,7 @@ bool only_unaliasing_uses(const AstNode& n, const AstNode* parent, const std::st
         }
     }
     const bool scope = k == "FunctionDef" || k == "Lambda";
-    const bool returned = k == "Tuple" && parent != nullptr && parent->kind() == "Return";
+    const bool returned = k == "Tuple" && is_kind(parent, "Return");
     auto child = [&](const AstNode& c) {
         if (returned && c.kind() == "Name") return true;
         return scope ? !mentions_name(c, name) : only_unaliasing_uses(c, &n, name, types);
@@ -1568,11 +1569,9 @@ int insert_loop_cursors(TypedNode& tn, const FunctionCfg& cfg, const SsaResult& 
     LoopBodyScan scan{types, interfaces,
                       iter.ast->kind() == "Name" ? iter.ast->string_field("id").value_or("")
                                                                          : std::string()};
-    const std::string var = tgt_ast != nullptr && tgt_ast->kind() == "Name" ? tgt_ast->string_field("id").value_or("")
-                                                                            : std::string();
+    const std::string var = name_read(tgt_ast);
     scan.fresh = [&](const AstNode* t, const AstNode* value) {
-        if (cursor && value != nullptr && value->kind() == "Name" && value->string_field("id").value_or("") == var &&
-            t != nullptr && deferred.count(t->string_field("id").value_or("")) != 0) {
+        if (cursor && is_name(value, var) && t != nullptr && deferred.count(t->string_field("id").value_or("")) != 0) {
             return true;
         }
         return fb.fresh && fb.fresh(t, value, tn);
@@ -1626,12 +1625,12 @@ void freeze_comprehensions(TypedNode& n, const std::unordered_map<const AstNode*
         const AstNode* source = gen.is_node() ? gen.as_node().child("iter") : nullptr;
         if (scan.dict_view_call(source)) source = source->child("func")->child("value");
         // A property's value may be a temporary, gone before the loop starts.
-        while (source != nullptr && source->kind() == "Attribute") {
+        while (is_kind(source, "Attribute")) {
             const natpy::sema::ResolvedType* bt = typed_type(source->child("value"), types);
             const bool field = bt != nullptr && member_kind(interfaces, bt->id, source->string_field("attr").value_or("")) == 1;
             source = field ? source->child("value") : nullptr;
         }
-        if (source != nullptr && source->kind() == "Name") n.annotations.unpinned_clauses |= uint32_t{1} << i;
+        if (is_kind(source, "Name")) n.annotations.unpinned_clauses |= uint32_t{1} << i;
     }
 }
 
@@ -1705,7 +1704,7 @@ bool is_range_call(const AstNode* it, const std::unordered_map<const AstNode*, T
 const AstNode* list_node(const natpy::frontend::AstValue& v) { return v.is_node() ? &v.as_node() : nullptr; }
 
 bool is_nonneg_int_constant(const AstNode* n) {
-    if (n == nullptr || n->kind() != "Constant") return false;
+    if (!is_kind(n, "Constant")) return false;
     std::optional<int64_t> v = n->int_field("value");
     return v.has_value() && *v >= 0;
 }
@@ -1806,7 +1805,7 @@ struct FrozenRegions {
             region_ok[&f] = scan.ok;
             return scan.ok;
         }
-        if (iter != nullptr && tgt != nullptr && tgt->kind() == "Name") {
+        if (iter != nullptr && is_kind(tgt, "Name")) {
             const natpy::sema::ResolvedType* itt = typed_type(iter, types);
             const bool seq = iter->kind() == "Name" && itt != nullptr && !itt->is_generator && !itt->nullable &&
                              is_builtin_named(itt->id, {"list", "_VarTuple", "tuple", "str"});
@@ -1842,7 +1841,7 @@ struct FrozenRegions {
     // Phase 3c, element stores). The list may be any expression the scan accepts; only a bare-name list local or
     // parameter is ever hoisted.
     bool plain_elem_store(const AstNode* sub) {
-        if (sub == nullptr || sub->kind() != "Subscript") return false;
+        if (!is_kind(sub, "Subscript")) return false;
         const AstNode* key = sub->child("slice");
         if (key == nullptr || key->kind() == "Slice" || key->kind() == "Tuple") return false;
         const natpy::sema::ResolvedType* lt = typed_type(sub->child("value"), types);
@@ -1866,12 +1865,12 @@ struct FrozenRegions {
     // inside the region: there is no previous value, and the handle dropped when its block ends holds an
     // element the list still holds.
     bool fresh_binding(const AstNode* t, const AstNode* value, TypedNode& region) {
-        if (t == nullptr || t->kind() != "Name" || value == nullptr) return false;
+        if (!is_kind(t, "Name") || value == nullptr) return false;
         const std::string x = t->string_field("id").value_or("");
         // A parameter has a previous value -- the argument, possibly the only handle to it.
         if (!params_known || params.count(x) != 0 || bindings[x] != 1 || predeclared().count(x) != 0) return false;
         const AstNode* list = value->kind() == "Subscript" ? value->child("value") : value;
-        if (list == nullptr || list->kind() != "Name") return false;
+        if (!is_kind(list, "Name")) return false;
         if (value->kind() == "Subscript" &&
             (value->child("slice") == nullptr || value->child("slice")->kind() == "Slice")) {
             return false;
@@ -1890,7 +1889,7 @@ struct FrozenRegions {
     // `t` (a bare name, not a parameter) is bound by this one statement in the whole function and declared there
     // in the emitted C++, so it holds no value from before that statement.
     bool declared_fresh(const AstNode* t) {
-        if (t == nullptr || t->kind() != "Name") return false;
+        if (!is_kind(t, "Name")) return false;
         const std::string x = t->string_field("id").value_or("");
         return params_known && params.count(x) == 0 && bindings[x] == 1 && predeclared().count(x) == 0;
     }
@@ -1958,10 +1957,9 @@ struct FrozenRegions {
             const AstNode* ctx = n.child("ctx");
             const natpy::sema::ResolvedType* bt = typed_type(base, types);
             const bool load = ctx == nullptr || ctx->kind() == "Load";
-            const bool store = ctx != nullptr && ctx->kind() == "Store" && plain_elem_store(&n);
-            if (base != nullptr && base->kind() == "Name" && key != nullptr && key->kind() != "Slice" &&
-                (load || store) && bt != nullptr && !bt->is_generator && !bt->nullable &&
-                is_builtin_named(bt->id, {"list"})) {
+            const bool store = is_kind(ctx, "Store") && plain_elem_store(&n);
+            if (is_kind(base, "Name") && key != nullptr && key->kind() != "Slice" && (load || store) && bt != nullptr &&
+                !bt->is_generator && !bt->nullable && is_builtin_named(bt->id, {"list"})) {
                 std::string l = base->string_field("id").value_or("");
                 if (std::find(out.begin(), out.end(), l) == out.end()) out.push_back(l);
             }
@@ -2016,7 +2014,7 @@ struct FrozenRegions {
     // with nothing in between that could change a list or rebind `l`.
     bool at_most_len(const AstNode* stop, const std::string& l, int region_at) {
         if (is_len_of(stop, l, types)) return true;
-        if (stop == nullptr || stop->kind() != "Name") return false;
+        if (!is_kind(stop, "Name")) return false;
         const std::string n = stop->string_field("id").value_or("");
         if (bindings[n] != 1) return false;
         const EnclosingLoop& r = loops[static_cast<size_t>(region_at)];
@@ -2040,7 +2038,7 @@ struct FrozenRegions {
     // The arity of `e` when it is a name of a fixed tuple (`tuple[A, B, C]`; not `tuple[T, ...]`): a NatPy tuple's
     // length is part of its type, so every value that name can hold has it.
     std::optional<int64_t> fixed_tuple_arity(const AstNode* e) const {
-        if (e == nullptr || e->kind() != "Name") return std::nullopt;
+        if (!is_kind(e, "Name")) return std::nullopt;
         const natpy::sema::ResolvedType* t = typed_type(e, types);
         if (t == nullptr || t->nullable || t->is_generator || !t->id.module.empty() || t->id.name != "tuple") {
             return std::nullopt;
@@ -2122,7 +2120,7 @@ struct FrozenRegions {
     // `k`, the index of a read of fixed tuple `t` of `arity` slots, is the target of a range loop never rebound in its
     // body, starting at a provable `>= 0` and stopping at a compile-time constant of at most `arity`: in range.
     bool tuple_index_in_range(const AstNode* key, int64_t arity) {
-        if (key == nullptr || key->kind() != "Name") return false;
+        if (!is_kind(key, "Name")) return false;
         int j = loop_of(key->string_field("id").value_or(""), static_cast<int>(loops.size()));
         if (j < 0) return false;
         const EnclosingLoop& lp = loops[static_cast<size_t>(j)];
@@ -2160,8 +2158,8 @@ struct FrozenRegions {
             const AstNode* other = !a.dunder_reflected ? r : l;
             const natpy::sema::ResolvedType* ot = typed_type(other, types);
             if (ot == nullptr || ot->nullable || !is_builtin_named(ot->id, {"int", "bool"})) return false;
-            if (!a.dunder_reflected) return l != nullptr && l->kind() == "List" && builtin_list_dunder("__mul__");
-            return r != nullptr && r->kind() == "List" && builtin_list_dunder("__rmul__");
+            if (!a.dunder_reflected) return is_kind(l, "List") && builtin_list_dunder("__mul__");
+            return is_kind(r, "List") && builtin_list_dunder("__rmul__");
         }
         if (k == "Call" && v->list("keywords").empty()) return builtin_name_call(v, "list", types);
         return false;
@@ -2189,9 +2187,7 @@ struct FrozenRegions {
     // a slice, `del` -- fails.
     bool frozen_uses(const AstNode& n, const std::string& l, const AstNode* binding, bool& stores) {
         const std::string k = n.kind();
-        auto is_l = [&](const AstNode* e) {
-            return e != nullptr && e->kind() == "Name" && e->string_field("id").value_or("") == l;
-        };
+        auto is_l = [&](const AstNode* e) { return is_name(e, l); };
         if (&n == binding) {
             const AstNode* v = n.child("value");
             return v == nullptr || frozen_uses(*v, l, binding, stores);
@@ -2208,7 +2204,7 @@ struct FrozenRegions {
         if (k == "Subscript" && is_l(n.child("value"))) {
             const AstNode* ctx = n.child("ctx");
             const bool load = ctx == nullptr || ctx->kind() == "Load";
-            const bool store = ctx != nullptr && ctx->kind() == "Store";
+            const bool store = is_kind(ctx, "Store");
             if (!(load ? int_indexed(n) : store && plain_element_of(n))) return false;
             if (store) stores = true;
             return frozen_uses(*n.child("slice"), l, binding, stores);
@@ -2238,7 +2234,7 @@ struct FrozenRegions {
         if (n.kind() == "Name") return n.string_field("id").value_or("") != l;
         if (n.kind() == "Subscript") {
             const AstNode* base = n.child("value");
-            if (base != nullptr && base->kind() == "Name" && base->string_field("id").value_or("") == l) {
+            if (is_name(base, l)) {
                 const AstNode* key = n.child("slice");
                 return key == nullptr || only_subscript_uses(*key, l);
             }
@@ -2251,11 +2247,10 @@ struct FrozenRegions {
     static void mark_frozen_accesses(TypedNode& tn, const std::string& l, std::optional<int64_t> length) {
         if (tn.kind == natpy::ir::TypedNodeKind::Subscript) {
             const AstNode* base = tn.ast->child("value");
-            if (base != nullptr && base->kind() == "Name" && base->string_field("id").value_or("") == l) {
+            if (is_name(base, l)) {
                 tn.annotations.list_index_hoisted = true;
                 const AstNode* key = tn.ast->child("slice");
-                std::optional<int64_t> k = key != nullptr && key->kind() == "Constant" ? key->int_field("value")
-                                                                                        : std::nullopt;
+                std::optional<int64_t> k = is_kind(key, "Constant") ? key->int_field("value") : std::nullopt;
                 if (length.has_value() && k.has_value() && *k >= 0 && *k < *length) {
                     tn.annotations.list_index_in_range = true;
                 }
@@ -2288,7 +2283,7 @@ struct FrozenRegions {
             stmt.annotations.function_frozen_list_mutable = stores;
             std::optional<int64_t> length;
             const AstNode* value = stmt.ast->child("value");
-            if (value != nullptr && value->kind() == "List") {
+            if (is_kind(value, "List")) {
                 length = 0;
                 for (const natpy::frontend::AstNode& e : value->nodes("elts")) {
                     if (e.kind() == "Starred") {
@@ -2321,7 +2316,7 @@ struct FrozenRegions {
     // len(L); Guarded (Phase 3d) when its stop is a compile-time constant `guard` instead: in range iff
     // `guard <= len(L)`, which the region tests once on entry.
     IndexRange index_in_range(const AstNode* key, const std::string& l, int region_at, int64_t& guard) {
-        if (key == nullptr || key->kind() != "Name") return IndexRange::Unknown;
+        if (!is_kind(key, "Name")) return IndexRange::Unknown;
         int j = loop_of(key->string_field("id").value_or(""), static_cast<int>(loops.size()));
         if (j < region_at) return IndexRange::Unknown;
         const EnclosingLoop& lp = loops[static_cast<size_t>(j)];
@@ -2350,13 +2345,12 @@ struct FrozenRegions {
         if (args.size() == 1) return true;
         const AstNode* start = list_node(args[0]);
         auto unrolled_target = [&](const AstNode* n) {
-            if (n == nullptr || n->kind() != "Name") return false;
+            if (!is_kind(n, "Name")) return false;
             int i = loop_of(n->string_field("id").value_or(""), static_cast<int>(loops.size()));
             return i >= 0 && loops[static_cast<size_t>(i)].unrolled && !variable_rebound_in_body(loops[static_cast<size_t>(i)]);
         };
         if (is_nonneg_int_constant(start) || unrolled_target(start)) return true;
-        if (start != nullptr && start->kind() == "BinOp" && start->child("op") != nullptr &&
-            start->child("op")->kind() == "Add") {
+        if (is_kind(start, "BinOp") && start->child("op") != nullptr && start->child("op")->kind() == "Add") {
             const AstNode* a = start->child("left");
             const AstNode* b = start->child("right");
             return (unrolled_target(a) && is_nonneg_int_constant(b)) || (unrolled_target(b) && is_nonneg_int_constant(a));
@@ -2477,7 +2471,7 @@ struct FrozenRegions {
             const AstNode* key = n.child("slice");
             const AstNode* ctx = n.child("ctx");
             const bool load = ctx == nullptr || ctx->kind() == "Load";
-            const bool store = ctx != nullptr && ctx->kind() == "Store" && plain_elem_store(&n);
+            const bool store = is_kind(ctx, "Store") && plain_elem_store(&n);
             const natpy::sema::ResolvedType* kt = typed_type(key, types);
             const std::optional<natpy::ir::HoistKind> kind = hoist_kind(typed_type(base, types), interfaces);
             if (base != nullptr && key != nullptr && key->kind() != "Slice" && (load || store) && kind.has_value() &&
@@ -2572,9 +2566,9 @@ struct FrozenRegions {
             const StmtPos& pos = path[p];
             for (size_t i = 0; i < pos.index && i < pos.block->children.size(); ++i) {
                 const AstNode* st = pos.block->children[i].ast;
-                if (st == nullptr || st->kind() != "Assign" || st->list("targets").size() != 1) continue;
+                if (!is_kind(st, "Assign") || st->list("targets").size() != 1) continue;
                 const AstNode* t = list_node(st->list("targets")[0]);
-                if (t != nullptr && t->kind() == "Name" && t->string_field("id").value_or("") == x) {
+                if (is_name(t, x)) {
                     loops_depth = pos.loops_depth;
                     return st->child("value");
                 }
@@ -2740,7 +2734,7 @@ struct FrozenRegions {
         const AstNode* ctx = tn.ast->child("ctx");
         if (base == nullptr || key == nullptr || key->kind() == "Slice") return;
         const bool load = ctx == nullptr || ctx->kind() == "Load";
-        const bool store = ctx != nullptr && ctx->kind() == "Store";
+        const bool store = is_kind(ctx, "Store");
         const natpy::sema::ResolvedType* kt = typed_type(key, types);
         if (!(load || store) || kt == nullptr || kt->nullable || !is_builtin_named(kt->id, {"int"})) return;
         if (store && !plain_elem_store(tn.ast)) return;
@@ -2811,7 +2805,7 @@ struct FrozenRegions {
             const AstNode* tgt = tn.ast->child("target");
             EnclosingLoop lp;
             lp.node = &tn;
-            lp.target = tgt != nullptr && tgt->kind() == "Name" ? tgt->string_field("id").value_or("") : std::string();
+            lp.target = name_read(tgt);
             lp.range = is_range_call(tn.ast->child("iter"), types);
             lp.block = parent_block;
             lp.stmt_index = index;
@@ -2853,10 +2847,10 @@ struct FrozenRegions {
             const AstNode* key = tn.ast->child("slice");
             const AstNode* ctx = tn.ast->child("ctx");
             const bool load = ctx == nullptr || ctx->kind() == "Load";
-            const bool store = ctx != nullptr && ctx->kind() == "Store";
-            if (base != nullptr && base->kind() == "Name" && key != nullptr && key->kind() != "Slice" &&
-                (load || store) && tn.children[0].type.has_value() &&
-                is_builtin_named(tn.children[0].type->id, {"list"}) && !tn.children[0].type->is_generator) {
+            const bool store = is_kind(ctx, "Store");
+            if (is_kind(base, "Name") && key != nullptr && key->kind() != "Slice" && (load || store) &&
+                tn.children[0].type.has_value() && is_builtin_named(tn.children[0].type->id, {"list"}) &&
+                !tn.children[0].type->is_generator) {
                 const std::string l = base->string_field("id").value_or("");
                 if (TypedNode* r = active_region(l)) {
                     const natpy::sema::ResolvedType* kt = typed_type(key, types);
@@ -2892,7 +2886,7 @@ struct FrozenRegions {
         if (tn.kind == natpy::ir::TypedNodeKind::Subscript && tn.children.size() >= 2) {
             const AstNode* ctx = tn.ast->child("ctx");
             const AstNode* key = tn.ast->child("slice");
-            if ((ctx == nullptr || ctx->kind() == "Load") && key != nullptr && key->kind() == "Name") {
+            if ((ctx == nullptr || ctx->kind() == "Load") && is_kind(key, "Name")) {
                 const natpy::sema::ResolvedType* kt = typed_type(key, types);
                 std::optional<int64_t> arity = fixed_tuple_arity(tn.ast->child("value"));
                 if (arity.has_value() && kt != nullptr && is_builtin_named(kt->id, {"int"}) && !kt->nullable &&
@@ -2904,11 +2898,10 @@ struct FrozenRegions {
         for (TypedNode& c : tn.children) visit(c, nullptr, 0);
         if (tn.kind == natpy::ir::TypedNodeKind::Assign && !loops.empty()) {
             const AstNode* value = tn.ast->child("value");
-            const AstNode* base = value != nullptr && value->kind() == "Subscript" ? value->child("value") : nullptr;
+            const AstNode* base = is_kind(value, "Subscript") ? value->child("value") : nullptr;
             // `x = t[i]` of a homogeneous tuple local or parameter that the loop holding the statement never rebinds:
             // the tuple keeps the element for the whole loop.
-            if (base != nullptr && base->kind() == "Name" && fixed_tuple_arity(base).has_value() &&
-                homogeneous_tuple(base)) {
+            if (is_kind(base, "Name") && fixed_tuple_arity(base).has_value() && homogeneous_tuple(base)) {
                 const std::string t = base->string_field("id").value_or("");
                 TypedNode* loop = loops.back().node;
                 if ((params.count(t) != 0 || bindings[t] != 0) && !rebound_in(*loop, t)) maybe_borrow(tn, loop);
@@ -2916,7 +2909,7 @@ struct FrozenRegions {
         }
         if (tn.kind == natpy::ir::TypedNodeKind::Assign && !active.empty()) {
             const AstNode* value = tn.ast->child("value");
-            if (value != nullptr && value->kind() == "Subscript" && value->child("value") != nullptr &&
+            if (is_kind(value, "Subscript") && value->child("value") != nullptr &&
                 value->child("value")->kind() == "Name") {
                 if (TypedNode* r = active_region(value->child("value")->string_field("id").value_or(""))) {
                     maybe_borrow(tn, r);
@@ -3058,8 +3051,8 @@ struct FieldCursors {
     // The name a chain of plain, non-nullable field reads starts from; "" for anything else.
     std::string root_of(const TypedNode& value) const {
         const AstNode* e = value.ast;
-        if (e == nullptr || e->kind() != "Attribute" || !value.annotations.conversions.empty()) return "";
-        while (e != nullptr && e->kind() == "Attribute") {
+        if (!is_kind(e, "Attribute") || !value.annotations.conversions.empty()) return "";
+        while (is_kind(e, "Attribute")) {
             auto it = fr.types.find(e);
             const natpy::sema::ResolvedType* bt = typed_type(e->child("value"), fr.types);
             if (it == fr.types.end() || it->second == nullptr || it->second->annotations.narrowed_from.has_value() ||
@@ -3070,7 +3063,7 @@ struct FieldCursors {
             e = e->child("value");
         }
         const natpy::sema::ResolvedType* rt = typed_type(e, fr.types);
-        if (e == nullptr || e->kind() != "Name" || rt == nullptr || rt->category != natpy::sema::TypeCategory::Reference) {
+        if (!is_kind(e, "Name") || rt == nullptr || rt->category != natpy::sema::TypeCategory::Reference) {
             return "";
         }
         const std::string root = e->string_field("id").value_or("");
@@ -3194,7 +3187,7 @@ std::pair<int, int> insert_frozen_loops(TypedFunctionBody& tfb, const ResolvedFu
             const AstNode* t = targets == nullptr ? ast->child("target")
                                : targets->size() == 1 && (*targets)[0].is_node() ? &(*targets)[0].as_node()
                                                                                  : nullptr;
-            if (t != nullptr && t->kind() == "Name" && t->string_field("id").value_or("") == name) value = ast->child("value");
+            if (is_name(t, name)) value = ast->child("value");
         }
         built = built && value != nullptr &&
                 (value->kind() == "List" || value->kind() == "ListComp" || value->kind() == "Dict" ||

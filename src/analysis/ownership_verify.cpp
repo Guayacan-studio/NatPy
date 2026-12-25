@@ -5,6 +5,7 @@
 #include <string>
 
 #include "operand_use.h"
+#include "queries.h"
 
 namespace natpy::analysis {
 namespace {
@@ -81,7 +82,7 @@ private:
         if (n.kind != TypedNodeKind::Name) return report(n, "is moved, and is no variable");
         if (a.pin_read) report(n, "is both moved and pinned");
         const std::optional<ResolvedType>& stored = a.narrowed_from.has_value() ? a.narrowed_from : n.type;
-        if (stored.has_value() && stored->category == TypeCategory::Value && !stored->is_generator) {
+        if (is_value(stored) && !stored->is_generator) {
             report(n, "is moved, and is no handle");
         }
         if (cursors_.count(name_of(n)) != 0) report(n, "is moved out of a variable that owns nothing");

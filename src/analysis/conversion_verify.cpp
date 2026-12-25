@@ -6,6 +6,7 @@
 
 #include "../sema/settle_conversions.h"
 #include "../sema/variance.h"
+#include "queries.h"
 
 namespace natpy::analysis {
 namespace {
@@ -138,7 +139,7 @@ private:
         const ResolvedType have = natpy::sema::type_after(branch.annotations.conversions, *branch.type);
         const natpy::frontend::AstNode* op =
             whole.kind == TypedNodeKind::BoolOp ? whole.ast->child("op") : nullptr;
-        const bool chosen_by_truth = op != nullptr && op->kind() == "Or" && i + 1 < whole.children.size();
+        const bool chosen_by_truth = is_kind(op, "Or") && i + 1 < whole.children.size();
         if (join.conversions.has(ConversionKind::Unwrap) && !chosen_by_truth) {
             report(branch, have, join.conversions, *join.slot);
             return;

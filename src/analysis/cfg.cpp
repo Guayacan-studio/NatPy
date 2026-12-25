@@ -18,6 +18,7 @@
 #include "../sema/interface.h"
 #include "../sema/types.h"
 #include "liveness.h"
+#include "queries.h"
 
 namespace natpy::analysis {
 
@@ -140,12 +141,12 @@ private:
 
     void collect_key_calls(const natpy::ir::TypedNode& n) {
         const AstNode* f = n.ast != nullptr && n.ast->kind() == "Call" ? n.ast->child("func") : nullptr;
-        if (f != nullptr && f->kind() == "Name") {
+        if (is_kind(f, "Name")) {
             if (!n.annotations.callee_name_rebound && takes_synchronous_key(f->string_field("id").value_or(""))) {
                 key_calls_.insert(n.ast);
             }
-        } else if (f != nullptr && f->kind() == "Attribute" && f->string_field("attr").value_or("") == "sort" &&
-                   !n.children.empty() && n.children[0].ast == f->child("value") && n.children[0].type.has_value()) {
+        } else if (is_kind(f, "Attribute") && f->string_field("attr").value_or("") == "sort" && !n.children.empty() &&
+                   n.children[0].ast == f->child("value") && n.children[0].type.has_value()) {
             const natpy::sema::TypeId& recv = n.children[0].type->id;
             if (recv.name == "list" && (recv.module.empty() || recv.module == "builtins")) key_calls_.insert(n.ast);
         }
@@ -154,7 +155,7 @@ private:
 
     static const AstNode* lambda_value(const AstNode& n) {
         const AstNode* v = n.child("value");
-        return v != nullptr && v->kind() == "Lambda" ? v : nullptr;
+        return is_kind(v, "Lambda") ? v : nullptr;
     }
     static std::string sole_name_target(const AstNode& assign) {
         const std::vector<AstValue>& tg = assign.list("targets");
@@ -200,7 +201,7 @@ private:
             }
         } else if (k == "AnnAssign") {
             const AstNode* t = n.child("target");
-            if (t != nullptr && t->kind() == "Name") {
+            if (is_kind(t, "Name")) {
                 const std::string id = t->string_field("id").value_or("");
                 if (lambda_value(n) != nullptr) {
                     bound_[id].push_back(lambda_value(n));
@@ -313,15 +314,15 @@ private:
         };
         if (k == "Call") {
             const AstNode* f = n.child("func");
-            if (f != nullptr && f->kind() == "Lambda") {
+            if (is_kind(f, "Lambda")) {
                 found(f);  // (1) immediately invoked
             }
             if (key_calls_.count(&n) != 0) {  // (3) a synchronous `key=`
                 for (const AstNode& kv : n.nodes("keywords")) {
                     if (kv.string_field("arg").value_or("") != "key") continue;
                     const AstNode* v = kv.child("value");
-                    if (v != nullptr && v->kind() == "Lambda") found(v);
-                    if (v != nullptr && v->kind() == "Attribute") within_frame_.insert(v);  // a bound method
+                    if (is_kind(v, "Lambda")) found(v);
+                    if (is_kind(v, "Attribute")) within_frame_.insert(v);  // a bound method
                 }
             }
         }
@@ -330,7 +331,7 @@ private:
                 std::string id;
                 if (k == "Assign") {
                     id = sole_name_target(n);
-                } else if (const AstNode* t = n.child("target"); t != nullptr && t->kind() == "Name") {
+                } else if (const AstNode* t = n.child("target"); is_kind(t, "Name")) {
                     id = t->string_field("id").value_or("");
                 }
                 if (!id.empty() && call_only(id)) {
@@ -738,7 +739,7 @@ private:
                     emit_call_arg(*kv.child("value"), arg_role);
                 }
             }
-            if (func != nullptr && func->kind() == "Attribute") {
+            if (is_kind(func, "Attribute")) {
                 emit_receiver_member_read(b, *func, ReadRole::MethodReceiver);
             }
             return;
@@ -787,7 +788,7 @@ private:
         }
         if (k == "Compare" && identity_test(*expr)) {
             auto operand = [&](const AstNode* o) {
-                const bool name = o != nullptr && o->kind() == "Name";
+                const bool name = is_kind(o, "Name");
                 emit_reads(b, o, name ? ReadRole::Identity : ReadRole::Plain);
             };
             operand(expr->child("left"));

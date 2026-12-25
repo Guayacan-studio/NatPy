@@ -46,15 +46,16 @@ std::pair<std::string, std::string> class_public_name(const std::string& module,
     return {name, module};
 }
 
+using natpy::analysis::is_core_type;
 using natpy::frontend::AstNode;
 using natpy::frontend::AstValue;
+using natpy::sema::is_native_cpp_module;
+using natpy::sema::is_virtual_module;
 using natpy::sema::ParamPassing;
 using natpy::sema::ResolvedInterface;
 using natpy::sema::ResolvedType;
 using natpy::sema::TypeCategory;
 using natpy::sema::TypeId;
-using natpy::sema::is_native_cpp_module;
-using natpy::sema::is_virtual_module;
 
 namespace {
 
@@ -389,7 +390,7 @@ std::string bare_inner_from_type_id(const TypeId& id, TypeCategory category, con
     // current_module)` -- an empty `render_generic_args` result for the
     // non-generic `bytearray`/`bytes`), exactly like any other user-defined
     // class (generic `Box[T]` or plain `Foo`) -- no special case needed.
-    if (id.module.empty() && id.name == "object") return "NatPy::rt::object";
+    if (is_core_type(id, "object")) return "NatPy::rt::object";
     // The flat/erased `type` value -- provided by the runtime library
     // (`NatPy::rt::type`, object.h), not by natpy_stdlib/builtins.py, so
     // there is no `ClassInterface` to fall through to for it. Checker.cpp
@@ -484,7 +485,7 @@ std::string std_function_type(const TypeId& id, const std::string& current_modul
         // (nested_resolved_type always sets is_none_marker=false), so it must
         // be recognized by identity here, exactly like an ordinary function's
         // `returns_none` is checked separately from its ResolvedType.
-        bool ret_is_none = ret_id.module.empty() && ret_id.name == "None";
+        bool ret_is_none = is_core_type(ret_id, "None");
         // `ctx` threaded through (like std_tuple_type) so guess_category_of
         // can see a `@value_type` arg -- without it a value-type parameter
         // (`Callable[[Vector2I], None]`) is mis-categorized Reference and
@@ -596,22 +597,22 @@ std::string cpp_storage_type(const ResolvedType& type, const std::string& curren
         const std::string native = cpp_native_storage_type(type, current_module, ctx);
         return type.nullable ? "std::optional<" + native + ">" : native;
     }
-    if (type.id.module.empty() && type.id.name == "Callable") {
+    if (is_core_type(type.id, "Callable")) {
         std::string fn = std_function_type(type.id, current_module, ctx);
         return type.nullable ? "std::optional<" + fn + ">" : fn;
     }
-    if (type.id.module.empty() && type.id.name == "tuple") {
+    if (is_core_type(type.id, "tuple")) {
         std::string t = std_tuple_type(type.id, current_module, ctx);
         return type.nullable ? "std::optional<" + t + ">" : t;
     }
     if (type.category == TypeCategory::Value) {
-        if (type.id.module.empty() && type.id.name == "int") {
+        if (is_core_type(type.id, "int")) {
             return type.nullable ? "std::optional<int64_t>" : "int64_t";
         }
-        if (type.id.module.empty() && type.id.name == "float") {
+        if (is_core_type(type.id, "float")) {
             return type.nullable ? "std::optional<double>" : "double";
         }
-        if (type.id.module.empty() && type.id.name == "bool") {
+        if (is_core_type(type.id, "bool")) {
             return type.nullable ? "std::optional<bool>" : "bool";
         }
         // A @value_type dataclass (possibly a generic one, `@value_type
@@ -635,7 +636,7 @@ std::optional<std::string> cpp_aggregate_param_type(const ResolvedType& type, Pa
     if (!natpy::sema::is_aggregate_param_type(type) || erase_enum_resolved_type(type, ctx).has_value()) {
         return std::nullopt;
     }
-    const bool is_tuple = type.id.module.empty() && type.id.name == "tuple";
+    const bool is_tuple = is_core_type(type.id, "tuple");
     if (is_tuple && passing == ParamPassing::ConstRef) {
         return "const " + cpp_storage_type(type, current_module, ctx) + "&";
     }
@@ -993,7 +994,7 @@ std::string render_double_literal(double value) {
 
 std::optional<bool> integer_signedness(const std::optional<ResolvedType>& type) {
     if (!type.has_value() || type->nullable) return std::nullopt;
-    if (type->id.module.empty() && type->id.name == "int") return true;
+    if (is_core_type(type->id, "int")) return true;
     static const std::set<std::string> kSigned = {"char", "short", "int", "long", "long long", "int8_t",
                                                   "int16_t", "int32_t", "int64_t"};
     static const std::set<std::string> kUnsigned = {"unsigned long", "unsigned long long", "size_t", "uint8_t",

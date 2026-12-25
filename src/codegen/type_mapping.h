@@ -11,9 +11,11 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "cpp_text.h"
+#include "../analysis/queries.h"
 #include "../frontend/ast.h"
 #include "../frontend/outline.h"
 #include "../ir/typed_ir.h"
@@ -259,6 +261,13 @@ std::string library_api_prologue(const std::string& library_name);
 // if `id.module` names the emitting module, else `ctx.all_interfaces`.
 // Returns nullptr if not found (best-effort callers degrade gracefully).
 const natpy::sema::ClassInterface* find_class_interface(const natpy::sema::TypeId& id, const AnnotationContext& ctx);
+inline const natpy::sema::ClassInterface* find_class_interface(const std::optional<natpy::sema::ResolvedType>& t,
+                                                               const AnnotationContext& ctx) {
+    return t.has_value() ? find_class_interface(t->id, ctx) : nullptr;
+}
+inline bool is_value_class(const natpy::sema::ClassInterface* ci) {
+    return ci != nullptr && ci->is_value_type;
+}
 
 // Whether a base of `ci` holds the field `name`: `ci` declaring it again gives it a new starting value, never a second
 // storage (classes-inheritance.md §4c).
@@ -285,6 +294,9 @@ bool is_builtin_iterator_type(const natpy::sema::TypeId& id, const AnnotationCon
 
 // True when `module` names the builtins module, which a type may also leave empty.
 inline bool is_builtins_module(const std::string& module) { return module.empty() || module == "builtins"; }
+inline bool is_builtin_type(const std::optional<natpy::sema::ResolvedType>& t, std::string_view name) {
+    return t.has_value() && is_builtins_module(t->id.module) && t->id.name == name;
+}
 
 // True iff `id` names natpy_stdlib/builtins.py's own `list[T]` class (final, so no subclass exists).
 bool is_builtin_list_type(const natpy::sema::TypeId& id);
