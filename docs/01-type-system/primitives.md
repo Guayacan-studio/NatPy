@@ -69,6 +69,8 @@ pointer, a `cython.libcpp` container or an iterator is assignable only to its ow
 type -- `vector[cython.int]` is neither a `vector[cython.double]` nor a `list[int]`, and
 a pointer is not an integer (`cython.cast` converts one, §4.1).
 
+`T | None` of any of these types is a `std::optional` of the C++ one, narrowed like any other nullable.
+
 ## 2. Semantic rules
 
 ### 2.1 Arithmetic with Python numbers

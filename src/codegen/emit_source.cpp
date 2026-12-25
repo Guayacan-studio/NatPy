@@ -8053,6 +8053,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (bid.module.empty() && bid.name == "tuple") {
             return "(static_cast<void>(" + base + "), NatPy::rt::natpy_tuple_class())";
         }
+        // So may a type parameter's value, whose class is not that of its argument (`T` = `Base` given a `Derived`).
+        if (bid.is_type_param) return "NatPy::rt::natpy_dynamic_class(NatPy::rt::natpy_to_object(" + base + "))";
         // An `object` holds any class: ask the value (a boxed value reports its own class).
         if (bid.module.empty() && bid.name == "object") return "NatPy::rt::natpy_dynamic_class(" + base + ")";
         if (bid.module.empty() && (bid.name == "int" || bid.name == "float" || bid.name == "bool")) {
