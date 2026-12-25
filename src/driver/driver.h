@@ -43,9 +43,4 @@ struct RunResult {
 RunResult run(const natpy::cli::Config& config,
               const std::string& executable_path = {});
 
-// --host-flags / --host-flags-json (shared-libraries.md §3d): prints on stdout what a C++ host compiling against the
-// bundles `config` selects needs -- its compile flags, its link arguments and, with shared linkage, the run-time files
-// to place beside it -- without building anything.
-RunResult run_host_flags(const natpy::cli::Config& config, const std::string& executable_path);
-
 }  // namespace natpy::driver

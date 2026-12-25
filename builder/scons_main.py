@@ -102,6 +102,17 @@ NATPY_SOURCES = [
     "src/codegen/emit_runtime_owner.cpp",
     "src/codegen/emit_library_entry.cpp",
     "src/driver/driver.cpp",
+    "src/driver/backend_build.cpp",
+    "src/driver/backend_settings.cpp",
+    "src/driver/bundle_manifest.cpp",
+    "src/driver/bundle_merge.cpp",
+    "src/driver/bundle_writer.cpp",
+    "src/driver/deployment.cpp",
+    "src/driver/host_flags.cpp",
+    "src/driver/install_layout.cpp",
+    "src/driver/library_bundle.cpp",
+    "src/driver/request_checks.cpp",
+    "src/driver/vs_project.cpp",
     "src/driver/flavor.cpp",
     "src/driver/bundle_search.cpp",
     "src/driver/incremental.cpp",
@@ -1287,7 +1298,8 @@ def main() -> None:
         + package_sources
         + json_sources
         + cli_sources
-        + flavor_sources,
+        + flavor_sources
+        + [_src("backend", "process.cpp")],
         extra_objects=miniz_natpy_objects,
     )
     lock_check_test = _compile_and_link_cpp_test(
@@ -1296,7 +1308,10 @@ def main() -> None:
     )
     bundle_search_test = _compile_and_link_cpp_test(
         "bundle_search_test",
-        [_src("driver", "bundle_search.cpp"), _src("package", "pep.cpp")] + json_sources + flavor_sources,
+        [_src("driver", "bundle_search.cpp"), _src("driver", "bundle_manifest.cpp"), _src("package", "pep.cpp")]
+        + json_sources
+        + flavor_sources
+        + process_sources,
     )
     terminal_test = _compile_and_link_cpp_test("terminal_test", terminal_sources + [_src("diagnostics", "render.cpp")])
     incremental_test = _compile_and_link_cpp_test("incremental_test", [_src("driver", "incremental.cpp")] + json_sources)

@@ -28,6 +28,7 @@
 
 #include "../cli/args.h"
 #include "../diagnostics/diagnostic.h"
+#include "bundle_manifest.h"
 
 namespace natpy::driver {
 
@@ -43,16 +44,6 @@ struct BundleDirName {
 /// its own), then the former at its first '-' (a name is an identifier, a version may hold '-'). nullopt when
 /// `dirname` does not end in `.natpylib` or lacks either separator.
 std::optional<BundleDirName> parse_bundle_dirname(std::string_view dirname);
-
-/// The flavor part of a bundle directory name; empty when `dirname` is not a bundle directory name.
-std::string flavor_from_bundle_dirname(std::string_view dirname);
-
-/// One dependency of a bundle: `natpylib-manifest.json` `dependencies[]`.
-struct BundleDependency {
-    std::string name;
-    std::string version;
-    std::string headers;  // a shared bundle's only: the dependency's `headers_fingerprint` it was compiled against
-};
 
 /// A bundle found on disk. The manifest's values win over the directory name's.
 struct BundleCandidate {
@@ -86,6 +77,7 @@ struct SearchRequest {
     std::string compiler_version;             // natpy's PEP 440 version
     std::string venv_stdlib_dir;              // see the stdlib precedence above; empty = none
     std::string fixed_stdlib_dir;             // empty = none
+    std::vector<std::string> stdlib_candidates;  // where a stdlib could have been, for the "not found" message
 };
 
 struct SearchResult {
@@ -99,20 +91,13 @@ struct SearchResult {
     /// Errors and warnings; the search failed iff one of them is an error.
     diagnostics::DiagnosticSink diagnostics;
 
-    bool ok() const {
-        for (const diagnostics::Diagnostic& diagnostic : diagnostics) {
-            if (diagnostic.severity == diagnostics::Severity::Error) return false;
-        }
-        return true;
-    }
+    bool ok() const { return !diagnostics::has_errors(diagnostics); }
 };
 
 SearchResult select_bundles(const SearchRequest& request);
 
 /// Orders `bundles` so each precedes the bundles it depends on (dependents first), ties broken by name; a
-/// dependency outside `bundles` is ignored. nullopt, naming the cycle in `*error` when given, if the dependencies
-/// form one.
-std::optional<std::vector<BundleCandidate>> topo_order(std::vector<BundleCandidate> bundles,
-                                                       std::string* error = nullptr);
+/// dependency outside `bundles` is ignored. nullopt, naming the cycle in `error`, if the dependencies form one.
+std::optional<std::vector<BundleCandidate>> topo_order(std::vector<BundleCandidate> bundles, std::string& error);
 
 }  // namespace natpy::driver

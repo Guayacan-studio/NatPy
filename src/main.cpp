@@ -19,6 +19,7 @@
 #include "cli/terminal.h"
 #include "diagnostics/render.h"
 #include "driver/driver.h"
+#include "driver/host_flags.h"
 #include "package/pep.h"
 #include "project/git_version.h"
 #include "project/installed_docs.h"

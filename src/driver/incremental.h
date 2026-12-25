@@ -103,9 +103,9 @@ std::vector<std::string> parse_msvc_source_dependencies(std::string_view text);
 std::optional<std::string> work_key(const std::vector<std::string>& parts, const std::vector<std::string>& inputs,
                                     FileHashes& hashes);
 
-// The files a link command reads, for its key: every argument that names an existing regular file except `output` and
-// the value of `-o`, and each library a `-l<name>`/`-l:<file>` (or MSVC bare `<name>.lib`) names, found in the command's own `-L`
+// The files a link command reads, for its key: every argument that names an existing regular file except the value of
+// `-o`, and each library a `-l<name>`/`-l:<file>` (or MSVC bare `<name>.lib`) names, found in the command's own `-L`
 // (`/LIBPATH:`) directories. A library found only on the linker's default search path is covered by the tool's identity.
-std::vector<std::string> link_inputs(const std::vector<std::string>& argv, const std::string& output);
+std::vector<std::string> link_inputs(const std::vector<std::string>& argv);
 
 }  // namespace natpy::driver::incremental

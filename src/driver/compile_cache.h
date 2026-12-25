@@ -12,8 +12,8 @@
 // compared, so a bundle of another version whose headers are the same serves the entry, and one whose headers differ
 // does not. A build with debug information keeps its paths as they are: its objects record them.
 //
-// Writers never leave a partial file under a final name (each file is written to a temporary name and renamed), so
-// any number of natpy processes may use one store at once; a lost update only costs a later miss.
+// Writers never leave a partial file under a final name (atomic_file.h), so any number of natpy processes may use one
+// store at once; a lost update only costs a later miss.
 #pragma once
 
 #include <filesystem>
@@ -36,7 +36,8 @@ std::string strip_bundle_versions(std::string_view text);
 class PathMap {
 public:
     // `roots`: (name, directory) pairs; a path under a directory becomes `{name}` and the rest of it, the first
-    // matching root winning. `include_dirs`: the directories the build's compiles search, where its library bundles'
+    // matching root winning (a directory may be given twice under one name, absolute and as the command line spells
+    // it). `include_dirs`: the directories the build's compiles search, where its library bundles'
     // headers live; each bundle among them is a root ahead of `roots`. `portable` false: every path is kept as it is
     // (a build with debug information).
     PathMap(const std::vector<std::pair<std::string, std::string>>& roots, const std::vector<std::string>& include_dirs,
@@ -85,11 +86,5 @@ public:
 private:
     std::filesystem::path root_;
 };
-
-// A name for a temporary file beside `final_path`, unique to this process and call.
-std::filesystem::path temporary_beside(const std::filesystem::path& final_path);
-
-// Writes `bytes` to `path` through a temporary file renamed over it; false when it could not be written.
-bool write_atomically(const std::filesystem::path& path, std::string_view bytes);
 
 }  // namespace natpy::driver::compile_cache

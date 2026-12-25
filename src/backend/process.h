@@ -60,6 +60,10 @@ ProcessResult run_process(const std::vector<std::string>& argv, const ProcessOpt
 /// venv detection depend on. Empty only when nothing resolves.
 std::string current_executable_path(const std::string& argv0);
 
+/// `argv0` as the shell would have resolved it: a path with a directory part is made absolute, a bare name is searched on
+/// PATH, and a name found nowhere is taken relative to the working directory. Empty for an empty one.
+std::string executable_path_from_argv0(const std::string& argv0);
+
 /// `path` without the Windows extended-length prefix when it only gets in the way: `\\?\C:\dir` becomes `C:\dir` and
 /// `\\?\UNC\server\share\dir` becomes `\\server\share\dir`, provided the result is shorter than MAX_PATH (260), where
 /// every API accepts the plain form. The Win32 API takes `..` literally in an extended-length path, so a path to
@@ -74,6 +78,13 @@ std::string format_command_line(const std::vector<std::string>& argv);
 /// A failed tool's captured output cut to about `max_bytes` for a diagnostic: the middle of the tool's own output and of
 /// the command report `run_process` appends after it are elided separately, so neither crowds the other out.
 std::string abbreviate_failure_output(const std::string& output, std::size_t max_bytes);
+
+/// `token` in double quotes, as CommandLineToArgvW and the C runtime read it: a backslash is literal except in front of a
+/// double quote (each is doubled and the quote itself escaped) and in front of the closing quote (doubled).
+std::string quote_windows_argument(const std::string& token);
+
+/// The tokens of the Windows command line that passes `argv`, each quoted where it needs to be. Exposed for tests.
+std::vector<std::string> windows_command_tokens(const std::vector<std::string>& argv);
 
 /// The contents of the response file `run_process` writes for `argv` on Windows (before the UTF-16 conversion an
 /// MSVC-style tool gets); exposed for tests.

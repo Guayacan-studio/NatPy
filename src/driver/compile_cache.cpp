@@ -2,22 +2,13 @@
 #include "compile_cache.h"
 
 #include <algorithm>
-#include <atomic>
 #include <cctype>
 #include <fstream>
-#include <functional>
 #include <sstream>
-#include <system_error>
-#include <thread>
 
+#include "atomic_file.h"
 #include "incremental.h"
 #include "long_path.h"
-
-#if defined(_WIN32)
-#include <process.h>
-#else
-#include <unistd.h>
-#endif
 
 namespace natpy::driver::compile_cache {
 
@@ -75,30 +66,6 @@ fs::path shard(const fs::path& dir, const std::string& name) {
     return dir / (name.size() >= 2 ? name.substr(0, 2) : std::string("__")) / name;
 }
 
-// Creates `to` whole: `fill` writes a temporary file beside it, which is then renamed over `to`. False when `fill` or
-// the rename fails, with nothing left behind.
-template <typename Fill>
-bool place_atomically(const fs::path& to, Fill fill) {
-    std::error_code ec;
-    fs::create_directories(extended_path(to.parent_path()), ec);
-    const fs::path temp = temporary_beside(to);
-    if (fill(temp)) {
-        fs::rename(extended_path(temp), extended_path(to), ec);
-        if (!ec) return true;
-    }
-    fs::remove(extended_path(temp), ec);
-    return false;
-}
-
-bool copy_bytes(const fs::path& from, const fs::path& to) {
-    std::error_code ec;
-    return fs::copy_file(extended_path(from), extended_path(to), fs::copy_options::overwrite_existing, ec);
-}
-
-bool copy_atomically(const fs::path& from, const fs::path& to) {
-    return place_atomically(to, [&](const fs::path& temp) { return copy_bytes(from, temp); });
-}
-
 }  // namespace
 
 std::string strip_bundle_versions(std::string_view text) {
@@ -150,7 +117,8 @@ std::string PathMap::key(std::string_view text) const {
         for (std::size_t at = find_path(out, dir, 0); at != std::string::npos;
              at = find_path(out, dir, at + 1)) {
             const std::size_t end = at + dir.size();
-            if (end != out.size() && out[end] != '/') continue;
+            // Whole path components only; and a relative root (`-Inatpy-out`) names nothing inside a longer path.
+            if ((end != out.size() && out[end] != '/') || (at > 0 && out[at - 1] == '/')) continue;
             out.replace(at, dir.size(), name);
         }
     }
@@ -206,7 +174,7 @@ void Store::put(const std::string& key, const fs::path& object, const Variant& v
     const fs::path stored = shard(root_ / "obj", variant.object_hash);
     // A damaged object (fetch_object) is replaced here, where the compile it failed to serve ends; left in place, its
     // name would stay a miss forever.
-    if (incremental::hash_file(stored) != variant.object_hash && !copy_atomically(object, stored)) return;
+    if (incremental::hash_file(stored) != variant.object_hash && !place_atomically(stored, [&](const fs::path& temp) { return copy_bytes(object, temp); })) return;
 
     std::vector<Variant> all = variants(key);
     all.erase(std::remove_if(all.begin(), all.end(),
@@ -231,28 +199,5 @@ void Store::put(const std::string& key, const fs::path& object, const Variant& v
 }
 
 fs::path Store::pch_dir(const std::string& pch_key) const { return root_ / "pch" / pch_key; }
-
-fs::path temporary_beside(const fs::path& final_path) {
-    static std::atomic<unsigned long long> counter{0};
-#if defined(_WIN32)
-    const long long pid = _getpid();
-#else
-    const long long pid = static_cast<long long>(getpid());
-#endif
-    const std::size_t thread = std::hash<std::thread::id>{}(std::this_thread::get_id());
-    fs::path temp = final_path;
-    temp += "." + std::to_string(pid) + "-" + std::to_string(thread % 1000000) + "-" +
-            std::to_string(counter.fetch_add(1)) + ".tmp";
-    return temp;
-}
-
-bool write_atomically(const fs::path& path, std::string_view bytes) {
-    return place_atomically(path, [&](const fs::path& temp) {
-        std::ofstream out(extended_path(temp), std::ios::binary | std::ios::trunc);
-        out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-        out.close();
-        return out.good();
-    });
-}
 
 }  // namespace natpy::driver::compile_cache

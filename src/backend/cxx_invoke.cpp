@@ -17,8 +17,13 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <iterator>
+#include <map>
+#include <mutex>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -31,468 +36,213 @@ namespace fs = std::filesystem;
 
 namespace {
 
-// --------------------------------------------------------------------------
-// Toolchain autodetect helpers
-// --------------------------------------------------------------------------
-
-// Best-effort existence check via std::filesystem (project-layout.md §4:
-// "all filesystem work goes through std::filesystem"). Used to populate
-// ResolvedToolchain.found; never throws.
 bool path_exists(const std::string& p) {
-    if (p.empty()) return false;
     std::error_code ec;
     return fs::exists(p, ec);
 }
 
-#if defined(_WIN32) || defined(__MINGW32__)
-// `which`-style PATH search for Windows: scan the ';' separator-colon'd
-// `PATH` and return the first directory containing `name` (caller passes
-// "clang++.exe" then "clang++"). Pure existence check (the .exe suffix
-// disambiguates an executable from a same-named directory on Windows).
-std::string which(const std::string& name, const std::string& path_env,
-                   const std::string& sep) {
-    if (name.empty()) return "";
-    std::string::size_type start = 0;
-    while (start <= path_env.size()) {
-        std::string::size_type end = path_env.find(sep, start);
-        std::string dir;
-        if (end == std::string::npos) {
-            dir = path_env.substr(start);
-            start = path_env.size() + 1;  // terminate loop
-        } else {
-            dir = path_env.substr(start, end - start);
-            start = end + sep.size();
-        }
-        if (dir.empty()) continue;
-        // std::filesystem joins with the platform separator; the generic
-        // string form keeps this portable regardless of host separator.
-        fs::path candidate = fs::path(dir) / name;
-        std::error_code ec;
-        if (fs::exists(candidate, ec)) {
-            return candidate.generic_string();
+bool is_program(const fs::path& path, HostPlatform platform) {
+    std::error_code ec;
+    const fs::file_status status = fs::status(path, ec);
+    if (!fs::exists(status)) return false;
+    constexpr fs::perms any_exec = fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec;
+    // Windows has no execute permission; elsewhere a directory or a data file named like the program is none.
+    return platform == HostPlatform::Windows ||
+           (fs::is_regular_file(status) && (status.permissions() & any_exec) != fs::perms::none);
+}
+
+// The first program called `name` in the directories of the host's PATH, or empty. On Windows the name with `.exe` is
+// looked for first, as CreateProcessW does.
+std::string which(const std::string& name, const ToolchainHost& host) {
+    const bool windows = host.platform == HostPlatform::Windows;
+    std::vector<std::string> spellings = {name};
+    if (windows) spellings.insert(spellings.begin(), name + ".exe");
+    const std::string path = host.env("PATH").value_or("");
+    for (const std::string& spelling : spellings) {
+        std::istringstream dirs(path);
+        for (std::string dir; std::getline(dirs, dir, windows ? ';' : ':');) {
+            const fs::path candidate = fs::path(dir) / spelling;
+            if (!dir.empty() && is_program(candidate, host.platform)) return candidate.generic_string();
         }
     }
-    return "";
+    return {};
 }
-#else
-// POSIX `which clang++`: split `PATH` on ':' and return the first directory
-// holding an executable `clang++`. We additionally check the executable bit
-// so a directory named `clang++` on PATH does not masquerade as a compiler
-// (the spec asks for "exists & is executable"). Used by the Linux branch
-// and the unknown-host fallback, AND by the user-supplied bare-name branch
-// (e.g. `--cxx clang++` on macOS / Linux / BSD): a bare name with no path
-// separator must be PATH-searched just like the autodetect branches do, or
-// `clang++` is rejected as "toolchain not found" even though it is on PATH.
-// NB: macOS is a POSIX system, so this helper is compiled for Apple hosts
-// too -- gating it on `!defined(__APPLE__)` would make the macOS
-// user-supplied branch fall through to the literal path_exists() and reject
-// bare `clang++`.
-std::string which_posix(const std::string& name) {
-    const char* path_env_c = std::getenv("PATH");
-    std::string path_env = path_env_c ? path_env_c : "";
-    std::string::size_type start = 0;
-    while (start <= path_env.size()) {
-        std::string::size_type end = path_env.find(':', start);
-        std::string dir;
-        if (end == std::string::npos) {
-            dir = path_env.substr(start);
-            start = path_env.size() + 1;  // terminate loop
-        } else {
-            dir = path_env.substr(start, end - start);
-            start = end + 1;
-        }
-        if (dir.empty()) continue;
-        fs::path candidate = fs::path(dir) / name;
-        std::error_code ec;
-        auto st = fs::status(candidate, ec);
-        if (ec || !fs::exists(st)) continue;
-        using std::filesystem::perms;
-        // Any of the execute bits set (owner / group / other) is good enough
-        // on POSIX -- group/other-exec is what `which` itself checks.
-        auto p = st.permissions();
-        bool exec = (p & perms::owner_exec) != perms::none ||
-                    (p & perms::group_exec) != perms::none ||
-                    (p & perms::others_exec) != perms::none;
-        if (exec) return candidate.generic_string();
-    }
-    return "";
-}
-#endif  // which (Windows) / which_posix (POSIX) platform split
 
-// --------------------------------------------------------------------------
-// Cache-tool detection (ccache)
-// --------------------------------------------------------------------------
-
-/// The ccache natpy wraps compiles with: found on PATH once per process, and used only when it is new enough (4.8) to
-/// take its configuration on its own command line (cache_wrapper_argv), which is how natpy keeps it deciding by
-/// content alone whatever the user's ccache.conf says. An older one is not used at all.
-struct CacheTool {
-    std::string exe;
-    int major = 0;
-    int minor = 0;
-};
-
+// The ccache natpy wraps compiles with, found once per process.
 const CacheTool& cache_tool() {
-    static const CacheTool tool = [] {
-        CacheTool found;
-        std::string exe;
-#if defined(_WIN32) || defined(__MINGW32__)
-        const char* path_env_c = std::getenv("PATH");
-        const std::string path_env = path_env_c ? path_env_c : "";
-        exe = which("ccache.exe", path_env, ";");
-        if (exe.empty()) exe = which("ccache", path_env, ";");
-#else
-        exe = which_posix("ccache");
-#endif
-        if (exe.empty()) return found;
-        ProcessOptions options;
-        options.capture_output = true;
-        const ProcessResult version = run_process({exe, "--version"}, options);
-        // "ccache version 4.9.1"
-        const std::string marker = "ccache version ";
-        const std::size_t at = version.output.find(marker);
-        if (version.exit_code != 0 || at == std::string::npos) return found;
-        int major = 0;
-        int minor = 0;
-        std::size_t i = at + marker.size();
-        for (; i < version.output.size() && std::isdigit(static_cast<unsigned char>(version.output[i])); ++i) {
-            major = major * 10 + (version.output[i] - '0');
-        }
-        if (i < version.output.size() && version.output[i] == '.') {
-            for (++i; i < version.output.size() && std::isdigit(static_cast<unsigned char>(version.output[i])); ++i) {
-                minor = minor * 10 + (version.output[i] - '0');
-            }
-        }
-        if (major < 4 || (major == 4 && minor < 8)) return found;
-        found.exe = "ccache";
-        found.major = major;
-        found.minor = minor;
-        return found;
-    }();
+    static const CacheTool tool = find_cache_tool(this_host());
     return tool;
 }
 
-/// Returns the name of a usable cache compiler wrapper ("ccache"), or empty string when none is available.
-std::string find_cache_tool() { return cache_tool().exe; }
-
-// True iff `path`'s basename is exactly "cl" or "cl.exe" (case-insensitive).
-// cl.exe does not accept `--version` (it prints its banner to stderr for any
-// unrecognized/no-op invocation, in a form the --version-banner substring
-// match below can't reliably parse), so MSVC is detected from the resolved
-// path's filename alone rather than by spawning the compiler. An exact
-// match (not a substring match) is required since "cl" is a short, generic
-// name -- a substring match would misfire on unrelated tools.
+// True iff `path`'s basename is exactly "cl" or "cl.exe" (case-insensitive). cl.exe does not accept `--version`, so MSVC
+// is detected from the resolved path's filename alone rather than by spawning the compiler. Both separators count: a
+// Windows path is classified the same on every host.
 bool is_msvc_cl_basename(const std::string& path) {
-    std::string name = fs::path(path).filename().string();
-    for (char& c : name) {
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    }
+    std::string name = path.substr(path.find_last_of("/\\") + 1);  // npos + 1 is 0
+    std::transform(name.begin(), name.end(), name.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return name == "cl" || name == "cl.exe";
 }
-
-#if defined(_WIN32) || defined(__MINGW32__)
-// The LLVM `bin` directory of the clang-cl toolchain (cli.md `--windows-toolchain`): the Clang tools of the Visual
-// Studio whose environment is active (`VCINSTALLDIR`, set by vcvars), else those of the newest Visual Studio with the
-// "C++ Clang Compiler for Windows" component, found through vswhere. A `clang++` on PATH is never taken: it is
-// LLVM-mingw's far more often than not. Empty when neither has one. Looked up once per process: compiles call
-// resolve_toolchain from several threads, and vswhere takes a noticeable fraction of a second.
-std::string clang_msvc_bin_dir(bool verbose) {
-    static const std::string dir = [verbose]() -> std::string {
-        auto bin_with_clang = [](const fs::path& vc_dir) -> std::string {
-            const fs::path bin = vc_dir / "Tools" / "Llvm" / "x64" / "bin";
-            std::error_code ec;
-            return fs::exists(bin / "clang++.exe", ec) ? bin.generic_string() : std::string{};
-        };
-        if (const char* vc = std::getenv("VCINSTALLDIR"); vc != nullptr && *vc != '\0') {
-            if (std::string found = bin_with_clang(fs::path(vc)); !found.empty()) return found;
-        }
-        const char* program_files = std::getenv("ProgramFiles(x86)");
-        if (program_files == nullptr || *program_files == '\0') return {};
-        const fs::path vswhere = fs::path(program_files) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe";
-        if (!path_exists(vswhere.string())) return {};
-        ProcessOptions options;
-        options.verbose = verbose;
-        const ProcessResult probe =
-            run_process({vswhere.string(), "-latest", "-products", "*", "-requires",
-                         "Microsoft.VisualStudio.Component.VC.Llvm.Clang", "-property", "installationPath"},
-                        options);
-        if (!probe.spawn_error.empty() || probe.exit_code != 0) return {};
-        std::string install = probe.output;
-        while (!install.empty() && (install.back() == '\n' || install.back() == '\r' || install.back() == ' ')) {
-            install.pop_back();
-        }
-        if (const std::size_t newline = install.find_first_of("\r\n"); newline != std::string::npos) {
-            install.resize(newline);  // -latest prints one installation; keep the first line regardless
-        }
-        return install.empty() ? std::string{} : bin_with_clang(fs::path(install) / "VC");
-    }();
-    return dir;
-}
-#endif
 
 // The archiver of the LLVM install `compiler` belongs to (llvm-ar beside it), so a ThinLTO archive is indexed by the
 // same LLVM version that wrote its bitcode; empty when there is none.
 std::string sibling_llvm_ar(const std::string& compiler) {
-    if (compiler.empty()) return {};
-    const fs::path dir = fs::path(compiler).parent_path();
     for (const char* name : {"llvm-ar.exe", "llvm-ar"}) {
-        const fs::path candidate = dir / name;
+        const fs::path candidate = fs::path(compiler).parent_path() / name;
         if (path_exists(candidate.string())) return candidate.generic_string();
     }
     return {};
 }
 
-// Detect compiler type. MSVC (cl.exe) is classified from its resolved
-// path's basename alone (see is_msvc_cl_basename) without a spawn; Clang and
-// GCC are classified by running `<compiler> --version` and substring-
-// matching the output. Returns CompilerType::Unknown when the probe cannot
-// run, fails, or prints nothing recognizable. This is a best-effort spawn; no
-// diagnostics are surfaced to the user (a missing compiler will fail later
-// at actual compile time). Under verbose mode the probe is logged like any
-// other external invocation.
-CompilerType detect_compiler_type(const std::string& compiler_path, bool verbose) {
-    if (compiler_path.empty() || !path_exists(compiler_path)) {
-        return CompilerType::Unknown;
-    }
-
-    if (is_msvc_cl_basename(compiler_path)) {
-        return CompilerType::MSVC;
-    }
-
+// The family of the compiler at `path`: MSVC by its name, Clang and GCC by the banner `--version` prints. Unknown when
+// it does not exist, fails or prints neither: a missing compiler fails later, at the actual compile.
+CompilerType detect_compiler_type(const std::string& path, bool verbose) {
+    if (!path_exists(path)) return CompilerType::Unknown;
+    if (is_msvc_cl_basename(path)) return CompilerType::MSVC;
     ProcessOptions options;
     options.verbose = verbose;
-    const ProcessResult probe = run_process({compiler_path, "--version"}, options);
+    const ProcessResult probe = run_process({path, "--version"}, options);
     // The output of a failed run is not a version banner (run_process may append the failed command line to it).
-    if (!probe.spawn_error.empty() || probe.exit_code != 0) {
-        return CompilerType::Unknown;
-    }
-
-    // Look for "clang", "Apple clang", or "gcc" / "g++".
-    if (probe.output.find("clang") != std::string::npos ||
-        probe.output.find("Clang") != std::string::npos) {
-        return CompilerType::Clang;
-    }
-    if (probe.output.find("gcc") != std::string::npos ||
-        probe.output.find("GCC") != std::string::npos ||
-        probe.output.find("g++") != std::string::npos) {
-        return CompilerType::GCC;
-    }
-
+    if (probe.exit_code != 0) return CompilerType::Unknown;
+    const auto names = [&](const char* word) { return probe.output.find(word) != std::string::npos; };
+    if (names("clang") || names("Clang")) return CompilerType::Clang;
+    if (names("gcc") || names("GCC") || names("g++")) return CompilerType::GCC;
     return CompilerType::Unknown;
 }
 
 }  // namespace
 
-// --------------------------------------------------------------------------
-// resolve_toolchain (spec §1)
-// --------------------------------------------------------------------------
+ToolchainHost this_host() {
+    ToolchainHost host;
+    host.env = [](const char* name) -> std::optional<std::string> {
+        const char* value = std::getenv(name);
+        if (value == nullptr) return std::nullopt;
+        return std::string(value);
+    };
+    return host;
+}
 
-static ResolvedToolchain locate_toolchain(const CxxInvokeRequest& req) {
+CacheTool find_cache_tool(const ToolchainHost& host) {
+    CacheTool found;
+    const std::string exe = which("ccache", host);
+    if (exe.empty()) return found;
+    // "ccache version 4.9.1"
+    const std::string banner = run_process({exe, "--version"}).output;
+    int major = 0;
+    int minor = 0;
+    const std::size_t at = banner.find("ccache version ");
+    if (at == std::string::npos || std::sscanf(banner.c_str() + at, "ccache version %d.%d", &major, &minor) != 2 ||
+        std::pair(major, minor) < std::pair(4, 8)) {
+        return found;
+    }
+    found.exe = "ccache";
+    found.major = major;
+    found.minor = minor;
+    return found;
+}
+
+std::string ask_vswhere(const ToolchainHost& host, const std::string& component, const std::string& property,
+                        bool verbose) {
+    const std::string vswhere = (fs::path(host.env("ProgramFiles(x86)").value_or("C:\\Program Files (x86)")) /
+                                 "Microsoft Visual Studio" / "Installer" / "vswhere.exe")
+                                    .string();
+    if (!path_exists(vswhere)) return {};
+    // Asked once per process: compiles resolve their toolchain from several threads, and vswhere takes a noticeable
+    // fraction of a second.
+    static std::mutex mutex;
+    static std::map<std::vector<std::string>, std::string> answers;
+    std::lock_guard<std::mutex> lock(mutex);
+    const std::vector<std::string> question = {vswhere,     "-latest", "-products", "*",
+                                               "-requires", component, "-property", property};
+    const auto [answer, first] = answers.try_emplace(question);
+    if (first) {
+        ProcessOptions options;
+        options.verbose = verbose;
+        const ProcessResult run = run_process(question, options);
+        if (run.exit_code == 0) answer->second = run.output.substr(0, run.output.find_first_of("\r\n"));
+    }
+    return answer->second;
+}
+
+std::string clang_msvc_bin_dir(const ToolchainHost& host, bool verbose) {
+    const auto bin_with_clang = [](const fs::path& vc_dir) {
+        const fs::path bin = vc_dir / "Tools" / "Llvm" / "x64" / "bin";
+        return path_exists((bin / "clang++.exe").string()) ? bin.generic_string() : std::string();
+    };
+    const std::string active = bin_with_clang(host.env("VCINSTALLDIR").value_or(""));
+    if (!active.empty()) return active;
+    return bin_with_clang(
+        fs::path(ask_vswhere(host, "Microsoft.VisualStudio.Component.VC.Llvm.Clang", "installationPath", verbose)) / "VC");
+}
+
+ResolvedToolchain locate_toolchain(const CxxInvokeRequest& req, const ToolchainHost& host) {
+    const bool windows = host.platform == HostPlatform::Windows;
+    const bool clang_cl = windows && req.windows_toolchain == WindowsToolchain::ClangCl;
     ResolvedToolchain rt;
-
-    // User-supplied path wins verbatim; we only best-effort verify it. A
-    // name containing a path separator ('/' or '\\') is treated as a literal
-    // filesystem path (e.g. "/usr/bin/clang++" or "./toolchains/clang++"). A
-    // BARE name (no separator, e.g. "clang++") is a PATH-searchable program
-    // name: we resolve it via PATH the same way the autodetect branches do,
-    // so a bare `--cxx clang++` becomes `found=true` when clang++ is on PATH
-    // (otherwise it spuriously failed with "toolchain not found" -- T7.6).
+    rt.host = host.platform;
+    const auto settle = [&](const std::string& found, const std::string& name) {
+        rt.found = !found.empty();
+        rt.cxx_path = rt.found ? found : name;  // a missing one is named as it was looked for
+    };
+    const auto existing = [](const std::string& path) { return path_exists(path) ? path : std::string(); };
     if (!req.cxx.empty()) {
-        bool has_sep = req.cxx.find('/') != std::string::npos ||
-                       req.cxx.find('\\') != std::string::npos;
-        if (has_sep) {
-            rt.cxx_path = req.cxx;
-            rt.found = path_exists(req.cxx);
-        } else {
-#if defined(_WIN32) || defined(__MINGW32__)
-            const char* path_env_c = std::getenv("PATH");
-            std::string path_env = path_env_c ? path_env_c : "";
-            // On Windows the user may or may not have typed the .exe; try the
-            // .exe-suffixed name first, then the bare name, mirroring
-            // CreateProcessW's PATH-search.
-            std::string resolved = which(req.cxx + ".exe", path_env, ";");
-            if (resolved.empty()) resolved = which(req.cxx, path_env, ";");
-#else
-            std::string resolved = which_posix(req.cxx);
-#endif
-            if (!resolved.empty()) {
-                rt.cxx_path = resolved;
-                rt.found = true;
-            } else {
-                // Preserve the bare user-supplied name on not-found so the
-                // "toolchain not found" message still names what they typed.
-                rt.cxx_path = req.cxx;
-                rt.found = false;
-            }
-        }
+        // A name with a separator is a path; a bare one is looked up on PATH.
+        const bool is_path = req.cxx.find_first_of("/\\") != std::string::npos;
+        settle(is_path ? existing(req.cxx) : which(req.cxx, host), req.cxx);
         rt.how = "user-supplied";
         rt.compiler_type = detect_compiler_type(rt.cxx_path, req.verbose);
-        // Never wrap cl.exe in ccache (same rule as the autodetected MSVC
-        // branch below): ccache's preprocessor mode hashes every file named
-        // by a `#line` directive in the preprocessed output, and natpy's
-        // directives name the `.py` source relative to its source root and
-        // the generated file relative to out_dir (module_map.h's
-        // display_path), neither resolvable from the compile cwd -- so every
-        // call ends in "bad input file" and falls back to the real compiler
-        // after a wasted full preprocessor pass. Its depend mode avoids the
-        // preprocessor but relies on parsing cl.exe's localized
-        // `/showIncludes` prefix (ccache's msvc_dep_prefix), silently
-        // recording *no* header dependencies under a non-English locale.
-        rt.cache_wrapper = rt.compiler_type == CompilerType::MSVC ? std::string{} : find_cache_tool();
-#if defined(_WIN32) || defined(__MINGW32__)
-        if (req.windows_toolchain == WindowsToolchain::ClangCl && rt.compiler_type == CompilerType::Clang) {
-            rt.msvc_target = true;
-            rt.ar_path = sibling_llvm_ar(rt.cxx_path);
-        }
-#endif
-        return rt;
-    }
-
-#if defined(__APPLE__)
-    // macOS -- Apple Clang at a fixed path (project-layout.md §4 "macOS --
-    // Apple Clang" + cli.md §2 "--cxx").
-    rt.cxx_path = "/usr/bin/clang++";
-    rt.found = path_exists(rt.cxx_path);
-    rt.how = "autodetect:macos";
-    rt.cache_wrapper = find_cache_tool();
-    rt.compiler_type = CompilerType::Clang;  // Apple Clang is always Clang
-    return rt;
-
-#elif defined(__linux__)
-    // Linux -- clang++ somewhere on PATH (project-layout.md §4 "Linux --
-    // clang").
-    {
-        std::string resolved = which_posix("clang++");
-        if (!resolved.empty()) {
-            rt.cxx_path = resolved;
-            rt.found = true;
-            rt.compiler_type = CompilerType::Clang;  // Explicit clang++ lookup
-        } else {
-            rt.cxx_path = "clang++";  // unresolved; left for the driver
-            rt.found = false;
-            rt.compiler_type = CompilerType::Unknown;
-        }
-    }
-    rt.how = "autodetect:linux";
-    rt.cache_wrapper = find_cache_tool();
-    return rt;
-
-#elif defined(_WIN32) || defined(__MINGW32__)
-    // Windows -- toolchain family selected by req.windows_toolchain, default
-    // Mingw so existing users/CI see zero behavior change (MSVC is opt-in
-    // via --windows-toolchain msvc, never autodetected ahead of LLVM-mingw).
-    if (req.windows_toolchain == WindowsToolchain::Msvc) {
-        // MSVC -- cl.exe on PATH. Prefer the .exe suffix, then the bare
-        // name, mirroring the mingw branch's own PATH-search shape.
-        // compiler_type is set directly (not probed) since this branch only
-        // ever runs when the caller explicitly asked for MSVC.
-        const char* path_env_c = std::getenv("PATH");
-        std::string path_env = path_env_c ? path_env_c : "";
-        std::string resolved = which("cl.exe", path_env, ";");
-        if (resolved.empty()) resolved = which("cl", path_env, ";");
-        if (!resolved.empty()) {
-            rt.cxx_path = resolved;
-            rt.found = true;
-        } else {
-            rt.cxx_path = "cl.exe";
-            rt.found = false;
-        }
-        rt.compiler_type = CompilerType::MSVC;
-        rt.how = "autodetect:windows-msvc";
-        // No ccache for cl.exe -- see the user-supplied branch above for
-        // why neither of ccache's modes works with natpy's `#line` output.
-        rt.cache_wrapper.clear();
-        return rt;
-    }
-
-    if (req.windows_toolchain == WindowsToolchain::ClangCl) {
-        // LLVM for the MSVC ABI (project-layout.md §4 "Windows -- clang-cl"): the clang++ of Visual Studio's Clang
-        // tools, which drives lld-link and finds the MSVC STL and the Windows SDK by itself.
-        const std::string bin = clang_msvc_bin_dir(req.verbose);
-        if (!bin.empty()) {
-            rt.cxx_path = bin + "/clang++.exe";
-            rt.found = true;
-            rt.ar_path = sibling_llvm_ar(rt.cxx_path);
-        } else {
-            rt.cxx_path = "clang++.exe";
-            rt.found = false;
-        }
+        rt.msvc_target = clang_cl && rt.compiler_type == CompilerType::Clang;
+    } else if (host.platform == HostPlatform::MacOS) {
+        // Apple Clang at a fixed path (project-layout.md §4).
+        settle(existing("/usr/bin/clang++"), "/usr/bin/clang++");
+        rt.how = "autodetect:macos";
         rt.compiler_type = CompilerType::Clang;
-        rt.msvc_target = true;
+    } else if (windows && req.windows_toolchain == WindowsToolchain::Msvc) {
+        settle(which("cl", host), "cl.exe");
+        rt.how = "autodetect:windows-msvc";
+        rt.compiler_type = CompilerType::MSVC;
+    } else if (clang_cl) {
+        // LLVM for the MSVC ABI (project-layout.md §4 "Windows -- clang-cl"): the clang++ of Visual Studio's Clang tools,
+        // which drives lld-link and finds the MSVC STL and the Windows SDK by itself. A `clang++` on PATH is never taken:
+        // it is LLVM-mingw's far more often than not.
+        const std::string bin = clang_msvc_bin_dir(host, req.verbose);
+        settle(bin.empty() ? "" : bin + "/clang++.exe", "clang++.exe");
         rt.how = rt.found ? "autodetect:windows-clang-cl"
                           : "autodetect:windows-clang-cl; no Visual Studio with the C++ Clang tools "
                             "(Microsoft.VisualStudio.Component.VC.Llvm.Clang) was found, pass --cxx";
-        rt.cache_wrapper = find_cache_tool();
-        return rt;
+        rt.compiler_type = CompilerType::Clang;
+        rt.msvc_target = true;
+    } else {
+        // LLVM-mingw's clang++ on Windows, the distribution's on Linux.
+        settle(which("clang++", host), windows ? "clang++.exe" : "clang++");
+        rt.how = windows ? "autodetect:windows" : "autodetect:linux";
+        rt.compiler_type = rt.found ? CompilerType::Clang : CompilerType::Unknown;
     }
+    if (rt.msvc_target) rt.ar_path = sibling_llvm_ar(rt.cxx_path);
 
-    // LLVM-mingw clang++ on PATH (project-layout.md §4 "Windows --
-    // LLVM-mingw (clang)"). Prefer the .exe suffix, then the bare name.
-    {
-        const char* path_env_c = std::getenv("PATH");
-        std::string path_env = path_env_c ? path_env_c : "";
-        std::string resolved = which("clang++.exe", path_env, ";");
-        if (resolved.empty()) resolved = which("clang++", path_env, ";");
-        if (!resolved.empty()) {
-            rt.cxx_path = resolved;
-            rt.found = true;
-            rt.compiler_type = CompilerType::Clang;  // Explicit clang++ lookup
-        } else {
-            rt.cxx_path = "clang++.exe";
-            rt.found = false;
-            rt.compiler_type = CompilerType::Unknown;
-        }
+    // The linker a Clang driver of this host invokes (section_gc.h). It follows the machine natpy runs on because the
+    // compiler is found there: Apple Clang links with Apple's ld (a `-target ...-ios` build on a Mac included), an
+    // LLVM-mingw Clang with lld, clang-cl with lld-link. GCC and MSVC have no style: GNU ld has no `--icf`, and link.exe
+    // applies /OPT itself.
+    if (rt.compiler_type == CompilerType::Clang && host.platform != HostPlatform::Linux) {
+        rt.linker_style = !windows                                                ? LinkerStyle::AppleLd
+                          : clang_cl                                              ? LinkerStyle::LldLink
+                          : req.windows_toolchain == WindowsToolchain::Mingw ? LinkerStyle::LldGnu
+                                                                                  : LinkerStyle::None;
     }
-    rt.how = "autodetect:windows";
-    rt.cache_wrapper = find_cache_tool();
     return rt;
-
-#else
-    // Unknown host -- fall back to bare `clang++` and let the spawn fail
-    // loudly (run_process PATH-searches a bare name; on a non-POSIX host
-    // this is a best-effort guess).
-    rt.cxx_path = "clang++";
-    std::string resolved = which_posix("clang++");
-    rt.found = !resolved.empty();
-    rt.how = "autodetect:unknown";
-    rt.cache_wrapper = find_cache_tool();
-    rt.compiler_type = rt.found ? detect_compiler_type(resolved, req.verbose) : CompilerType::Unknown;
-    return rt;
-#endif
-}
-
-// The linker a Clang driver of this host invokes (section_gc.h). It follows the machine natpy runs on because the
-// compiler is found there: Apple Clang links with Apple's ld (a `-target ...-ios` build on a Mac included), an
-// LLVM-mingw Clang with lld, clang-cl with lld-link. GCC and MSVC have no style: GNU ld has no `--icf`, and link.exe
-// applies /OPT itself.
-static LinkerStyle host_linker_style(CompilerType type, const CxxInvokeRequest& req) {
-    if (type != CompilerType::Clang) return LinkerStyle::None;
-#if defined(__APPLE__)
-    (void)req;
-    return LinkerStyle::AppleLd;
-#elif defined(_WIN32) || defined(__MINGW32__)
-    if (req.windows_toolchain == WindowsToolchain::ClangCl) return LinkerStyle::LldLink;
-    return req.windows_toolchain == WindowsToolchain::Mingw ? LinkerStyle::LldGnu : LinkerStyle::None;
-#else
-    (void)req;
-    return LinkerStyle::None;
-#endif
 }
 
 bool compile_rtti(const CxxInvokeRequest& req) { return req.native_source && req.rtti.value_or(false); }
 
 std::string linker_in_driver_listing(const std::string& listing) {
     std::string linker;
-    size_t start = 0;
-    while (start < listing.size()) {
-        size_t end = listing.find('\n', start);
-        if (end == std::string::npos) end = listing.size();
-        const size_t quote = listing.find_first_not_of(' ', start);
-        if (quote < end && listing[quote] == '"') {
-            const size_t close = listing.find('"', quote + 1);
-            if (close < end) linker = listing.substr(quote + 1, close - quote - 1);
-        }
-        start = end + 1;
+    std::istringstream lines(listing);
+    for (std::string line; std::getline(lines, line);) {
+        // A command's line is indented and starts with the quoted program.
+        const std::string text = line.substr(std::min(line.find_first_not_of(' '), line.size()));
+        const std::size_t close = text.find('"', 1);
+        if (text.starts_with('"') && close != std::string::npos) linker = text.substr(1, close - 1);
     }
     return linker;
 }
@@ -501,7 +251,10 @@ std::string elf_lto_cache_flag(bool lld, const std::string& dir) {
     return lld ? "-Wl,--thinlto-cache-dir=" + dir : "-Wl,-plugin-opt,cache-dir=" + dir;
 }
 
-#if !defined(_WIN32) && !defined(__MINGW32__) && !defined(__APPLE__)
+static bool is_link(const CxxInvokeRequest& req) {
+    return req.emit_kind == EmitKind::Binary || req.emit_kind == EmitKind::Shared;
+}
+
 // Whether the link `req` asks for runs ld.lld: `-###` lists the commands the driver would run, with the request's
 // own target and linker flags (`-fuse-ld=`, `--target=`), and runs none of them.
 static bool clang_links_with_lld(const std::string& cxx, const CxxInvokeRequest& req) {
@@ -511,22 +264,23 @@ static bool clang_links_with_lld(const std::string& cxx, const CxxInvokeRequest&
     for (const char* flag : {"-flto=thin", "-###", "-x", "c++", "/dev/null", "-o", "/dev/null"}) argv.push_back(flag);
     ProcessOptions options;
     options.verbose = req.verbose;
-    const ProcessResult probe = run_process(argv, options);
-    if (!probe.spawn_error.empty() || probe.exit_code != 0) return false;
-    return std::filesystem::path(linker_in_driver_listing(probe.output)).filename().string().find("lld") !=
-           std::string::npos;
+    const fs::path linker = linker_in_driver_listing(run_process(argv, options).output);
+    return linker.filename().string().find("lld") != std::string::npos;
 }
-#endif
 
-ResolvedToolchain resolve_toolchain(const CxxInvokeRequest& req) {
-    ResolvedToolchain rt = locate_toolchain(req);
-    rt.linker_style = host_linker_style(rt.compiler_type, req);
-#if !defined(_WIN32) && !defined(__MINGW32__) && !defined(__APPLE__)
-    if (rt.compiler_type == CompilerType::Clang && req.flto && !req.lto_cache.empty() &&
-        (req.emit_kind == EmitKind::Binary || req.emit_kind == EmitKind::Shared)) {
+ResolvedToolchain resolve_toolchain(const CxxInvokeRequest& req, const ToolchainHost& host) {
+    ResolvedToolchain rt = locate_toolchain(req, host);
+    // Never wrap cl.exe in ccache: its preprocessor mode hashes every file named by a `#line` directive in the
+    // preprocessed output, and natpy's directives name the `.py` source relative to its source root and the generated
+    // file relative to out_dir (module_map.h's display_path), neither resolvable from the compile cwd -- so every call
+    // ends in "bad input file" and falls back to the real compiler after a wasted full preprocessor pass. Its depend
+    // mode avoids the preprocessor but relies on parsing cl.exe's localized `/showIncludes` prefix (ccache's
+    // msvc_dep_prefix), silently recording *no* header dependencies under a non-English locale.
+    if (rt.compiler_type != CompilerType::MSVC) rt.cache = cache_tool();
+    if (host.platform == HostPlatform::Linux && rt.compiler_type == CompilerType::Clang && is_link(req) && req.flto &&
+        !req.lto_cache.empty()) {
         rt.links_with_lld = clang_links_with_lld(rt.cxx_path, req);
     }
-#endif
     return rt;
 }
 
@@ -550,37 +304,33 @@ bool is_cxx_family(SourceLanguage language) {
 // The Clang/GCC `-x` argument for a language that needs one; nullptr for C++, whose sources are told apart by their
 // extension (and are left that way so the C++ argv is the same one every build has always produced).
 const char* gnu_language_name(SourceLanguage language) {
-    switch (language) {
-        case SourceLanguage::C:
-            return "c";
-        case SourceLanguage::ObjC:
-            return "objective-c";
-        case SourceLanguage::ObjCxx:
-            return "objective-c++";
-        case SourceLanguage::Cxx:
-            break;
-    }
-    return nullptr;
+    return language == SourceLanguage::C        ? "c"
+           : language == SourceLanguage::ObjC   ? "objective-c"
+           : language == SourceLanguage::ObjCxx ? "objective-c++"
+                                                : nullptr;
+}
+
+bool is_compile(const CxxInvokeRequest& req) {
+    return req.emit_kind == EmitKind::Object || req.emit_kind == EmitKind::Pch;
+}
+
+// Appends the flags a user or a bundle gave; an empty one (`--cxxflag ""`) is no argument.
+void append_flags(std::vector<std::string>& argv, const std::vector<std::string>& flags) {
+    std::copy_if(flags.begin(), flags.end(), std::back_inserter(argv), [](const std::string& f) { return !f.empty(); });
 }
 
 constexpr const char* kObjectiveCNeedsClangOrGcc = "Objective-C sources need a Clang or GCC toolchain";
 
-// Whether the cache wrapper can run a compile with these arguments. On Windows, ccache before 4.12 gets its
+}  // namespace
+
+// On Windows, ccache before 4.12 gets its
 // arguments through the ANSI code page (it declares no UTF-8 one) and fails on a non-ASCII argument -- a path under a
 // directory named outside ASCII -- so such a compile runs the compiler directly.
-bool cache_wrapper_takes(const std::vector<std::string>& argv) {
-#if defined(_WIN32)
-    const CacheTool& tool = cache_tool();
-    if (tool.major > 4 || (tool.major == 4 && tool.minor >= 12)) return true;
-    for (const std::string& token : argv) {
-        for (const char c : token) {
-            if (static_cast<unsigned char>(c) >= 0x80) return false;
-        }
-    }
-#else
-    (void)argv;
-#endif
-    return true;
+bool cache_wrapper_takes(const std::vector<std::string>& argv, HostPlatform host, const CacheTool& tool) {
+    if (host != HostPlatform::Windows || std::pair(tool.major, tool.minor) >= std::pair(4, 12)) return true;
+    return std::all_of(argv.begin(), argv.end(), [](const std::string& token) {
+        return std::all_of(token.begin(), token.end(), [](char c) { return static_cast<unsigned char>(c) < 0x80; });
+    });
 }
 
 // The cache wrapper and the configuration natpy runs it with (`ccache KEY=VALUE... compiler`, which overrides every
@@ -590,19 +340,21 @@ bool cache_wrapper_takes(const std::vector<std::string>& argv) {
 // checks off: the headers are hashed either way). `pch_defines,time_macros` let it cache a TU that loads natpy's PCH,
 // and depend mode, with the depfile natpy asks for, keeps it from running the preprocessor, whose `#line` file names
 // it cannot resolve.
-std::vector<std::string> cache_wrapper_argv(const ResolvedToolchain& rt, const CxxInvokeRequest& req) {
-    std::vector<std::string> argv = {rt.cache_wrapper, "compiler_check=content", "inode_cache=false",
+static std::vector<std::string> cache_wrapper_argv(const ResolvedToolchain& rt, const CxxInvokeRequest& req) {
+    std::vector<std::string> argv = {rt.cache.exe, "compiler_check=content", "inode_cache=false",
                                      "sloppiness=pch_defines,time_macros,include_file_mtime,include_file_ctime"};
     if (!req.dep_file.empty()) argv.push_back("depend_mode=true");
     return argv;
 }
 
-// Drops the cache wrapper's prefix (cache_wrapper_argv) from the front of `argv`.
-void drop_cache_wrapper(std::vector<std::string>& argv, const ResolvedToolchain& rt, const CxxInvokeRequest& req) {
-    argv.erase(argv.begin(), argv.begin() + static_cast<std::ptrdiff_t>(cache_wrapper_argv(rt, req).size()));
+// Puts the cache wrapper in front of `argv`, a compile's command, unless there is none or it cannot take the command.
+static std::vector<std::string> with_cache_wrapper(std::vector<std::string> argv, const ResolvedToolchain& rt,
+                                                   const CxxInvokeRequest& req) {
+    if (rt.cache.exe.empty() || req.no_cache_wrapper || !cache_wrapper_takes(argv, rt.host, rt.cache)) return argv;
+    std::vector<std::string> wrapped = cache_wrapper_argv(rt, req);
+    wrapped.insert(wrapped.end(), argv.begin(), argv.end());
+    return wrapped;
 }
-
-}  // namespace
 
 // Maps -O<level> (0|1|2|3|s|z) to cl.exe's /O switches. MSVC has no split
 // between -Os and -Oz; `s` and `z` both map to /O1 (minimize size) with an
@@ -611,12 +363,11 @@ void drop_cache_wrapper(std::vector<std::string>& argv, const ResolvedToolchain&
 // plan, Phase 2 table). /O1 already implies /Os; spelling it keeps the size
 // intent visible on the command line.
 std::vector<std::string> msvc_optimize_flags(const std::string& level) {
+    if (level.empty()) return {};
     if (level == "0") return {"/Od"};
     if (level == "1") return {"/O1"};
-    if (level == "2") return {"/O2"};
-    if (level == "3") return {"/O2"};  // cl.exe has no distinct -O3; /O2 is its top speed level
-    if (level == "s" || level == "z") return {"/O1", "/Os"};
-    return {};
+    if (level == "2" || level == "3") return {"/O2"};  // cl.exe has no distinct -O3; /O2 is its top speed level
+    return {"/O1", "/Os"};
 }
 
 // The cl.exe flags that change the code generated for a translation unit and that cl.exe checks a /Yu compile's
@@ -625,7 +376,7 @@ std::vector<std::string> msvc_optimize_flags(const std::string& level) {
 // cannot drift; a link takes none of it.
 static std::vector<std::string> msvc_codegen_flags(const CxxInvokeRequest& req) {
     std::vector<std::string> flags = msvc_optimize_flags(req.optimize);
-    if (req.section_gc && (req.emit_kind == EmitKind::Object || req.emit_kind == EmitKind::Pch)) {
+    if (req.section_gc && is_compile(req)) {
         for (std::string& flag : section_gc_msvc_compile_flags(req.optimize)) flags.push_back(std::move(flag));
     }
     return flags;
@@ -644,7 +395,7 @@ static std::vector<std::string> msvc_codegen_flags(const CxxInvokeRequest& req) 
 //     to make adding out_dir as /I unsafe: real-hardware verification once
 //     showed it let a natpy-generated `string.h` stdlib module shadow the
 //     *system* <string.h> for angle-bracket includes, breaking MSVC's own
-//     STL internals. driver.cpp's module_header_relpath() now defuses that
+//     STL internals. module_header_relpath() now defuses that
 //     at the source: every root-level module name -- the only names short
 //     enough to ever collide with a real C standard header (`string`,
 //     `math`, `types`, ...) -- is wrapped in its own `<name>/__init__.h`
@@ -655,9 +406,6 @@ static std::vector<std::string> msvc_codegen_flags(const CxxInvokeRequest& req) 
 //     lets a cross-module import resolve on MSVC at all (a module's *own*
 //     header never needed this: same-directory quote resolution, checked
 //     before any /I on every compiler, covers that case for free).
-//     req.quote_include_dirs is left empty by driver.cpp -- nothing needs
-//     quote-only treatment anymore -- so this backend never has anything to
-//     consume there regardless.
 //   - No ThinLTO linker cache equivalent: req.lto_cache is silently unused
 //     for MSVC (documented parity gap, not a bug -- /LTCG has no per-run
 //     cache-directory concept the way Clang/GCC's thin/incremental LTO do).
@@ -667,9 +415,7 @@ static std::vector<std::string> msvc_codegen_flags(const CxxInvokeRequest& req) 
 //   - PCH creation (EmitKind::Pch) emits /Yc+/Fp assuming req.source_files
 //     is a wrapper .cpp that #includes the PCH header (MSVC's /Yc
 //     cannot precompile a bare header the way Clang/GCC's `-x c++-header`
-//     can) -- driver.cpp does not yet supply that wrapper for the MSVC path;
-//     wiring it up, and the PCH-*consuming* side (/Yu+/Fp+/FI on every
-//     compiling TU), is Phase 3's PCH-restructuring work, not this phase's.
+//     can), which backend_build.cpp writes.
 //   - C sources (SourceLanguage::C) are compiled with /TC and none of the
 //     C++-only options (/EHsc, /permissive-, /std:, /Zc:__cplusplus), and take
 //     no PCH. cl.exe cannot compile Objective-C: the result for ObjC/ObjCxx
@@ -684,11 +430,6 @@ std::vector<std::string> build_msvc_argv(const CxxInvokeRequest& req,
     const bool c_language = language == SourceLanguage::C;
 
     std::vector<std::string> argv;
-    bool have_cache = !rt.cache_wrapper.empty() && !req.no_cache_wrapper;
-    if (have_cache) {
-        const std::vector<std::string> wrapper = cache_wrapper_argv(rt, req);
-        argv.insert(argv.end(), wrapper.begin(), wrapper.end());
-    }
     argv.push_back(rt.cxx_path);
     argv.push_back("/nologo");  // suppress the copyright banner from combined_output
     if (c_language) {
@@ -701,15 +442,13 @@ std::vector<std::string> build_msvc_argv(const CxxInvokeRequest& req,
     // is required for any MSVC compile of NatPy-emitted or -runtime code.
     if (!c_language) {
         argv.push_back("/EHsc");
-        if (req.emit_kind == EmitKind::Object || req.emit_kind == EmitKind::Pch) {
+        if (is_compile(req)) {
             argv.push_back(compile_rtti(req) ? "/GR" : "/GR-");  // runtime-type-info.md §8
         }
-    }
     // Disables MSVC's legacy non-conformant-parser compatibility mode.
     // Without it, /std:c++20 alone is not enough: <compare>'s C++20 concept
     // syntax (std::partial_order and friends, pulled in transitively by
     // NatPy's own string.h) fails to parse under permissive mode.
-    if (!c_language) {
         argv.push_back("/permissive-");
     }
     // Raises the COFF object file's number-of-sections limit. NatPy-emitted
@@ -731,7 +470,7 @@ std::vector<std::string> build_msvc_argv(const CxxInvokeRequest& req,
     // where cases_aggregate previously failed outright with C1128.
     argv.push_back("/bigobj");
 
-    if (!c_language && !req.std_version.empty()) {
+    if (!c_language) {
         argv.push_back("/std:" + req.std_version);
         // cl.exe reports __cplusplus as 199711L (C++98) by default
         // regardless of /std:, for legacy-macro-compatibility reasons;
@@ -766,17 +505,8 @@ std::vector<std::string> build_msvc_argv(const CxxInvokeRequest& req,
     }
 
     // Hardcoded dynamic-CRT linkage for v1 (see comment above the function).
-    if (req.emit_kind == EmitKind::Object || req.emit_kind == EmitKind::Pch ||
-        req.emit_kind == EmitKind::Binary || req.emit_kind == EmitKind::Static ||
-        req.emit_kind == EmitKind::Shared) {
-        argv.push_back("/MD");
-    }
+    argv.push_back("/MD");
 
-    // req.quote_include_dirs is never populated by driver.cpp anymore (see
-    // the function's own top comment) -- everything MSVC needs -- out_dir,
-    // any loaded bundle's include/ dir -- is on req.include_dirs already, now that
-    // module_header_relpath() keeps every root-level module name out of any
-    // bare-filename collision with a real C standard header.
     for (const std::string& dir : req.include_dirs) {
         argv.push_back("/I" + dir);
     }
@@ -791,9 +521,7 @@ std::vector<std::string> build_msvc_argv(const CxxInvokeRequest& req,
     // cannot use a C++ precompiled header and gets none.
     if (req.emit_kind != EmitKind::Pch && !req.msvc_pch_header.empty() && !c_language) {
         argv.push_back("/Yu" + req.msvc_pch_header);
-        if (!req.msvc_pch_path.empty()) {
-            argv.push_back("/Fp" + req.msvc_pch_path);
-        }
+        argv.push_back("/Fp" + req.msvc_pch_path);
         argv.push_back("/FI" + req.msvc_pch_header);
         // A /Yu compile whose codegen options (C4653) differ from the precompiled header's is only warned about, and
         // cl.exe then ignores the option and compiles the unit unoptimized. Make that an error so the mismatch can
@@ -802,9 +530,7 @@ std::vector<std::string> build_msvc_argv(const CxxInvokeRequest& req,
         argv.push_back("/we4605");
     }
 
-    for (const std::string& f : req.cxxflags) {
-        if (!f.empty()) argv.push_back(f);
-    }
+    append_flags(argv, req.cxxflags);
 
     if (req.emit_kind == EmitKind::Pch) {
         // PCH creation: /Yc"<header>" precompiles everything up to and
@@ -813,13 +539,9 @@ std::vector<std::string> build_msvc_argv(const CxxInvokeRequest& req,
         // /Yc cannot precompile a bare header directly the way Clang/GCC's
         // `-x c++-header` can) -- driver.cpp's PCH step is responsible for
         // writing that wrapper .cpp and passing it as source_files[0].
-        // /Fp<msvc_pch_path> (falling back to req.output, kept for
-        // backward-compatible callers) names the .pch artifact explicitly.
-        std::string pch_out = !req.msvc_pch_path.empty() ? req.msvc_pch_path : req.output;
-        if (!req.msvc_pch_header.empty() && !pch_out.empty()) {
-            argv.push_back("/Yc" + req.msvc_pch_header);
-            argv.push_back("/Fp" + pch_out);
-        }
+        // /Fp<msvc_pch_path> names the .pch artifact.
+        argv.push_back("/Yc" + req.msvc_pch_header);
+        argv.push_back("/Fp" + req.msvc_pch_path);
         // Object output for the PCH-owning TU (driver.cpp sets req.output to
         // this path, distinct from pch_out/`/Fp` above): without `/c`, cl.exe
         // defaults to compile-and-link, which fails outright (no `main`) once
@@ -831,25 +553,17 @@ std::vector<std::string> build_msvc_argv(const CxxInvokeRequest& req,
         // the compiled code for everything the wrapper TU contains before
         // its #include boundary), so every real link later failed with
         // "LNK2011: precompiled object not linked in".
-        if (!req.msvc_pch_header.empty() && !req.output.empty()) {
-            argv.push_back("/c");
-            argv.push_back("/Fo" + req.output);
-        }
-        for (const std::string& s : req.source_files) {
-            argv.push_back(s);
-        }
+        argv.push_back("/c");
+        argv.push_back("/Fo" + req.output);
+        argv.insert(argv.end(), req.source_files.begin(), req.source_files.end());
         return argv;
     }
 
-    for (const std::string& s : req.source_files) {
-        argv.push_back(s);
-    }
+    argv.insert(argv.end(), req.source_files.begin(), req.source_files.end());
 
     if (req.emit_kind == EmitKind::Object) {
         argv.push_back("/c");
-        if (!req.output.empty()) {
-            argv.push_back("/Fo" + req.output);
-        }
+        argv.push_back("/Fo" + req.output);
         if (!req.dep_file.empty()) {
             argv.push_back("/sourceDependencies");
             argv.push_back(req.dep_file);
@@ -860,35 +574,24 @@ std::vector<std::string> build_msvc_argv(const CxxInvokeRequest& req,
     if (req.emit_kind == EmitKind::Shared) {
         argv.push_back("/LD");
     }
-    if (!req.output.empty()) {
-        argv.push_back("/Fe" + req.output);
-    }
+    argv.push_back("/Fe" + req.output);
 
     // Linker-only flags go after /link in a combined cl.exe compile+link
     // invocation. /DEBUG and /LTCG have no compile-step spelling (unlike
     // -g/-flto, which apply identically to both steps under Clang/GCC).
-    std::vector<std::string> link_flags;
-    if (req.debug) link_flags.push_back("/DEBUG");
-    if (req.flto) link_flags.push_back("/LTCG");
+    argv.push_back("/link");
+    if (req.debug) argv.push_back("/DEBUG");
+    if (req.flto) argv.push_back("/LTCG");
     // Before the user's flags, so an `/OPT:` in --ldflags still wins. Identical-code folding is withheld from a debug
     // link and from one that carries a sanitizer.
-    if (req.emit_kind == EmitKind::Binary || req.emit_kind == EmitKind::Shared) {
+    if (is_link(req)) {
         const bool icf = !req.debug && !names_sanitizer(req.cxxflags) && !names_sanitizer(req.ldflags);
         for (std::string& flag : section_gc_msvc_link_flags(req.section_gc, req.optimize, icf)) {
-            link_flags.push_back(std::move(flag));
+            argv.push_back(std::move(flag));
         }
     }
-    if (req.emit_kind == EmitKind::Binary) link_flags.push_back("/STACK:" + std::to_string(kWindowsStackReserve));
-    for (const std::string& f : req.ldflags) {
-        if (!f.empty()) link_flags.push_back(f);
-    }
-    if (!link_flags.empty()) {
-        argv.push_back("/link");
-        for (const std::string& f : link_flags) {
-            argv.push_back(f);
-        }
-    }
-
+    if (req.emit_kind == EmitKind::Binary) argv.push_back("/STACK:" + std::to_string(kWindowsStackReserve));
+    append_flags(argv, req.ldflags);
     return argv;
 }
 
@@ -905,34 +608,6 @@ std::vector<std::string> build_cxx_argv(const CxxInvokeRequest& req,
     const SourceLanguage language = effective_language(req);
 
     std::vector<std::string> argv;
-    // ccache is a *compiler* cache: it hashes preprocessed source input to
-    // key its cache, which has no meaning for a link invocation (arbitrarily
-    // many .o files, no source to hash). Restrict wrapping to the two
-    // compile-shaped emit kinds -- wrapping Binary/Shared (the link step)
-    // broke a large aggregate test (cases_aggregate) whose link line is long
-    // enough to need a response file: with the *entire* argv hidden behind
-    // one opaque `@rspfile` token, ccache's own arg parser has nothing to
-    // classify as "not a compile" and pass through, so it fails the spawn
-    // outright with no useful diagnostic (natpy's own "C++ linker failed
-    // with exit code 1" carries no compiler/linker stderr at all -- ccache
-    // never got far enough to invoke one).
-    bool have_cache = !rt.cache_wrapper.empty() && !req.no_cache_wrapper &&
-                       (req.emit_kind == EmitKind::Object || req.emit_kind == EmitKind::Pch);
-    // Reserve a rough upper bound so the ordering comments below read in
-    // append order.  Extra room when a cache wrapper is active
-    // (wrapper + real compiler in argv[0..1]).
-    argv.reserve(8 + req.include_dirs.size() + req.cxxflags.size() +
-                 req.source_files.size() + req.ldflags.size() + (have_cache ? 5 : 0));
-
-    // Cache wrapper (ccache): wraps the real compiler transparently.
-    // argv layout: wrapper, real-compiler, [flags...].
-    if (have_cache) {
-        const std::vector<std::string> wrapper = cache_wrapper_argv(rt, req);
-        argv.insert(argv.end(), wrapper.begin(), wrapper.end());
-    }
-
-    // After the wrapper prefix: the resolved compiler path (empty if !found --
-    // invoke_backend short-circuits before spawn).
     argv.push_back(rt.cxx_path);
 
     // clang-cl: the MSVC target and its dynamic CRT (the `/MD` of cl.exe, which every NatPy library and its host
@@ -940,7 +615,7 @@ std::vector<std::string> build_cxx_argv(const CxxInvokeRequest& req,
     if (rt.msvc_target) {
         argv.push_back(kClangMsvcTarget);
         argv.push_back("-fms-runtime-lib=dll");
-        if (req.emit_kind == EmitKind::Binary || req.emit_kind == EmitKind::Shared) {
+        if (is_link(req)) {
             argv.push_back("-fuse-ld=lld");
             // Clang's driver links ASan's dynamic-CRT thunk only on seeing `/MD` or `-D_DLL`, never for
             // `-fms-runtime-lib=dll`; its static-CRT thunk defines `malloc`/`free` over the UCRT DLL's.
@@ -957,10 +632,10 @@ std::vector<std::string> build_cxx_argv(const CxxInvokeRequest& req,
     // -std=<version>, one glued token (e.g. -std=c++17). A C or Objective-C
     // compile takes the compiler's own default C standard: a C++ standard is
     // not a valid value there.
-    if (!req.std_version.empty() && is_cxx_family(language)) {
+    if (is_cxx_family(language)) {
         argv.push_back("-std=" + req.std_version);
     }
-    const bool compiles = req.emit_kind == EmitKind::Object || req.emit_kind == EmitKind::Pch;
+    const bool compiles = is_compile(req);
     if (compiles && is_cxx_family(language) && !compile_rtti(req)) {
         argv.push_back("-fno-rtti");
     }
@@ -1021,30 +696,19 @@ std::vector<std::string> build_cxx_argv(const CxxInvokeRequest& req,
     for (const std::string& dir : req.include_dirs) {
         argv.push_back("-I" + dir);
     }
-    // req.quote_include_dirs is never populated by driver.cpp anymore (see
-    // build_msvc_argv's top comment) -- kept as a genuine quote-only
-    // mechanism for any future case that needs one; a no-op loop today.
-    for (const std::string& dir : req.quote_include_dirs) {
-        argv.push_back("-iquote" + dir);
-    }
-
     // --cxxflags forwarded verbatim (already whitespace-split by the CLI).
-    for (const std::string& f : req.cxxflags) {
-        if (!f.empty()) argv.push_back(f);
-    }
+    append_flags(argv, req.cxxflags);
 
     // Source files for Object/Pch/other emit kinds.
     // Pch puts them after -x c++-header (see that branch).
     if (req.emit_kind != EmitKind::Pch) {
         // -x names the language of the inputs that follow it, so a C, Objective-C or Objective-C++ source is
         // compiled as such whatever its extension. Nothing follows the sources but -c/-o, so no "-x none" is needed.
-        if (const char* name = gnu_language_name(language); name != nullptr && !req.source_files.empty()) {
+        if (const char* name = gnu_language_name(language); name != nullptr) {
             argv.push_back("-x");
             argv.push_back(name);
         }
-        for (const std::string& s : req.source_files) {
-            argv.push_back(s);
-        }
+        argv.insert(argv.end(), req.source_files.begin(), req.source_files.end());
     }
 
     if (req.emit_kind == EmitKind::Object) {
@@ -1052,10 +716,8 @@ std::vector<std::string> build_cxx_argv(const CxxInvokeRequest& req,
         // only; `-o` lets the driver control the output path so the link
         // step can find the object files.
         argv.push_back("-c");
-        if (!req.output.empty()) {
-            argv.push_back("-o");
-            argv.push_back(req.output);
-        }
+        argv.push_back("-o");
+        argv.push_back(req.output);
         if (!req.dep_file.empty()) {
             argv.push_back("-MD");
             argv.push_back("-MF");
@@ -1069,17 +731,13 @@ std::vector<std::string> build_cxx_argv(const CxxInvokeRequest& req,
         argv.push_back("-x");
         argv.push_back("c++-header");
         // Source files here are the header to precompile.
-        for (const std::string& s : req.source_files) {
-            argv.push_back(s);
-        }
+        argv.insert(argv.end(), req.source_files.begin(), req.source_files.end());
         // Clang needs explicit -o for PCH; GCC auto-names it <header>.gch
         // and ignores -o, so we only emit -o when we detect Clang.
-        if (rt.compiler_type == CompilerType::Clang && !req.output.empty()) {
+        if (rt.compiler_type == CompilerType::Clang) {
             argv.push_back("-o");
             argv.push_back(req.output);
         }
-        if (have_cache && !cache_wrapper_takes(argv)) drop_cache_wrapper(argv, rt, req);
-        return argv;
     } else {
         // -shared for shared libraries.
         if (req.emit_kind == EmitKind::Shared) {
@@ -1087,12 +745,10 @@ std::vector<std::string> build_cxx_argv(const CxxInvokeRequest& req,
         }
         // Output / link. lld-link writes a program exactly where `-o` says, where link.exe and the mingw driver add
         // `.exe` to a name without an extension (driver.cpp linked_output_path); clang-cl adds it here to match.
-        if (!req.output.empty()) {
-            argv.push_back("-o");
-            const bool bare_program = rt.msvc_target && req.emit_kind == EmitKind::Binary &&
-                                      !std::filesystem::path(req.output).has_extension();
-            argv.push_back(bare_program ? req.output + ".exe" : req.output);
-        }
+        const bool bare_program = rt.msvc_target && req.emit_kind == EmitKind::Binary &&
+                                  !std::filesystem::path(req.output).has_extension();
+        argv.push_back("-o");
+        argv.push_back(bare_program ? req.output + ".exe" : req.output);
 
         // ThinLTO linker cache (link step only, Clang). Apple's ld64 (Mach-O),
         // ELF ld.lld and GNU ld / gold's LLVMgold plugin spell the same concept
@@ -1102,28 +758,21 @@ std::vector<std::string> build_cxx_argv(const CxxInvokeRequest& req,
         // handled by -flto-incremental above.
         if (req.flto && !req.lto_cache.empty() &&
             rt.compiler_type != CompilerType::GCC) {
-#if defined(_WIN32) || defined(__MINGW32__)
-            // clang++'s own driver does not recognize a bare `/lldltocache:`
-            // token (it starts with `/`, which the driver otherwise treats
-            // as a positional input path, producing a "no such file or
-            // directory" error) -- -Xlinker forwards the next argv token to
-            // the linker (lld-link, whose own flag spelling this is)
-            // verbatim, as two argv entries, unlike -Wl,'s single
-            // comma-joined token (which would also work here since the path
-            // has no embedded comma, but -Xlinker avoids that assumption
-            // entirely for a path that theoretically could).
-            argv.push_back("-Xlinker");
-            argv.push_back("/lldltocache:" + req.lto_cache);
-#elif defined(__APPLE__)
-            argv.push_back("-Wl,-cache_path_lto," + req.lto_cache);
-#else
-            argv.push_back(elf_lto_cache_flag(rt.links_with_lld, req.lto_cache));
-#endif
+            if (rt.host == HostPlatform::Windows) {
+                // clang++'s own driver takes a token that starts with `/` for an input path; -Xlinker forwards the next
+                // one to lld-link verbatim.
+                argv.push_back("-Xlinker");
+                argv.push_back("/lldltocache:" + req.lto_cache);
+            } else if (rt.host == HostPlatform::MacOS) {
+                argv.push_back("-Wl,-cache_path_lto," + req.lto_cache);
+            } else {
+                argv.push_back(elf_lto_cache_flag(rt.links_with_lld, req.lto_cache));
+            }
         }
 
         // Dead-section removal and identical-code folding, before --ldflags so a user flag can still follow them.
         // A sanitizer anywhere on the command line withholds the folding (names_sanitizer).
-        if (req.emit_kind == EmitKind::Binary || req.emit_kind == EmitKind::Shared) {
+        if (is_link(req)) {
             const bool icf = !names_sanitizer(req.cxxflags) && !names_sanitizer(req.ldflags);
             for (std::string& flag : section_gc_link_flags(linker_style, req.optimize, icf)) {
                 argv.push_back(std::move(flag));
@@ -1145,13 +794,12 @@ std::vector<std::string> build_cxx_argv(const CxxInvokeRequest& req,
         }
 
         // --ldflags forwarded verbatim, after sources.
-        for (const std::string& f : req.ldflags) {
-            if (!f.empty()) argv.push_back(f);
-        }
+        append_flags(argv, req.ldflags);
     }
 
-    if (have_cache && !cache_wrapper_takes(argv)) drop_cache_wrapper(argv, rt, req);
-    return argv;
+    // ccache is a *compiler* cache: a link, which has no source to hash, is never wrapped -- and one long enough to need
+    // a response file would hide its every argument from ccache behind one `@file`.
+    return compiles ? with_cache_wrapper(std::move(argv), rt, req) : argv;
 }
 
 // --------------------------------------------------------------------------
@@ -1175,118 +823,63 @@ CapturedRun run_captured(const std::vector<std::string>& argv, bool verbose) {
     ProcessResult process = run_process(argv, options);
 
     CapturedRun run;
-    run.ok = process.exit_code == 0 && process.spawn_error.empty();
+    run.ok = process.exit_code == 0;
     run.exit_code = process.exit_code;
     run.combined_output = std::move(process.output);
-    if (!process.spawn_error.empty()) {
-        if (!run.combined_output.empty() && run.combined_output.back() != '\n') run.combined_output += '\n';
-        run.combined_output += "natpy backend: " + process.spawn_error;
-    }
+    if (!process.spawn_error.empty()) run.combined_output += "natpy backend: " + process.spawn_error;
     return run;
 }
 
 }  // namespace
 
-ArchiveResult create_static_archive(const std::vector<std::string>& object_files,
-                                     const std::string& output, bool verbose,
-                                     CompilerType compiler_type,
-                                     const std::string& ar_override) {
-    ArchiveResult result;
-    if (object_files.empty()) {
-        result.error_message = "create_static_archive: no object files given for '" + output + "'";
-        return result;
-    }
-
-    // Best-effort: delete a stale archive first, mirroring `ar rcs`'s own
-    // "replace/create" semantics but making a leftover archive from a prior
-    // failed run impossible to mistake for a fresh one if the spawn itself
-    // fails before `ar`/`lib.exe` ever runs.
-    std::error_code ec;
-    std::filesystem::remove(output, ec);
-
-#if defined(_WIN32) || defined(__MINGW32__)
-    if (compiler_type == CompilerType::MSVC) {
-        // lib.exe (MSVC's archiver, also shipped as llvm-lib in an LLVM
-        // install) uses `/OUT:<output>` as one combined token, not a
-        // positional argument, and has no `rcs`-style mode string.
-        std::string tool = ar_override;
-        if (tool.empty()) tool = which("lib.exe", std::getenv("PATH") ? std::getenv("PATH") : "", ";");
-        if (tool.empty()) tool = which("lib", std::getenv("PATH") ? std::getenv("PATH") : "", ";");
-        if (tool.empty()) tool = "lib.exe";
-        std::vector<std::string> argv = {tool, "/NOLOGO", "/OUT:" + output};
-        for (const std::string& obj : object_files) argv.push_back(obj);
-
-        CapturedRun run = run_captured(argv, verbose);
-        result.ok = run.ok;
-        result.exit_code = run.exit_code;
-        result.combined_output = std::move(run.combined_output);
-        return result;
-    }
-    std::string tool = ar_override;
-    if (tool.empty()) tool = which("llvm-ar.exe", std::getenv("PATH") ? std::getenv("PATH") : "", ";");
-    if (tool.empty()) tool = which("llvm-ar", std::getenv("PATH") ? std::getenv("PATH") : "", ";");
-    if (tool.empty()) tool = "llvm-ar.exe";
-    std::vector<std::string> argv = {tool, "rcs", output};
-#else
-    (void)compiler_type;  // MSVC is Windows-only; no-op elsewhere
-    std::string tool = ar_override;
-    if (tool.empty()) tool = which_posix("ar");
-    if (tool.empty()) tool = "ar";
-    std::vector<std::string> argv = {tool, "rcs", output};
-#endif
-    for (const std::string& obj : object_files) argv.push_back(obj);
-
-    CapturedRun run = run_captured(argv, verbose);
-    result.ok = run.ok;
-    result.exit_code = run.exit_code;
-    result.combined_output = std::move(run.combined_output);
-    return result;
+std::vector<std::string> archive_command(const std::vector<std::string>& object_files, const std::string& output,
+                                         CompilerType compiler_type, const std::string& ar_override,
+                                         const ToolchainHost& host) {
+    const bool windows = host.platform == HostPlatform::Windows;
+    // lib.exe (MSVC's archiver) takes `/OUT:<output>` as one token and has no `rcs`-style mode string.
+    const bool lib = windows && compiler_type == CompilerType::MSVC;
+    const std::string name = lib ? "lib" : windows ? "llvm-ar" : "ar";
+    std::string tool = ar_override.empty() ? which(name, host) : ar_override;
+    if (tool.empty()) tool = windows ? name + ".exe" : name;
+    std::vector<std::string> argv = lib ? std::vector<std::string>{tool, "/NOLOGO", "/OUT:" + output}
+                                        : std::vector<std::string>{tool, "rcs", output};
+    argv.insert(argv.end(), object_files.begin(), object_files.end());
+    return argv;
 }
 
-std::string compiler_identity(const ResolvedToolchain& rt) {
+ArchiveResult create_static_archive(const std::vector<std::string>& object_files, const std::string& output, bool verbose,
+                                    CompilerType compiler_type, const std::string& ar_override) {
+    // A leftover archive of an earlier run would be added to, or mistaken for a fresh one when the archiver never runs.
+    std::error_code ec;
+    fs::remove(output, ec);
+    CapturedRun run =
+        run_captured(archive_command(object_files, output, compiler_type, ar_override, this_host()), verbose);
+    return {run.ok, run.exit_code, std::move(run.combined_output)};
+}
+
+std::string compiler_banner(const ResolvedToolchain& rt) {
     // cl.exe prints its version banner when run without arguments; Clang and GCC print it for --version.
     std::vector<std::string> argv = {rt.cxx_path};
     if (rt.compiler_type != CompilerType::MSVC) argv.push_back("--version");
-    CapturedRun run = run_captured(argv, false);
-    return rt.cxx_path + "\n" + run.combined_output;
+    return run_captured(argv, false).combined_output;
 }
 
 CxxInvokeResult invoke_backend(const CxxInvokeRequest& req) {
-    ResolvedToolchain rt = resolve_toolchain(req);
-
-    // cl.exe has no Objective-C front end: a pre-spawn failure like a missing toolchain, whatever the compiler's
-    // presence on disk (build_cxx_argv would yield no argv for it either).
-    if (rt.compiler_type == CompilerType::MSVC && is_objective_c(effective_language(req))) {
-        CxxInvokeResult result;
-        result.ok = false;
-        result.exit_code = 0;
-        result.cxx_path = rt.cxx_path;
-        result.error_message = kObjectiveCNeedsClangOrGcc;
-        return result;
-    }
-
-    if (!rt.found) {
-        CxxInvokeResult result;
-        result.ok = false;
-        result.exit_code = 0;
-        result.combined_output = "";
-        result.cxx_path = rt.cxx_path;
-        // Pre-spawn failure: populate error_message and leave
-        // combined_output empty so the driver knows this is a toolchain
-        // problem, distinct from a post-spawn compile failure.
-        result.error_message = "toolchain not found: " + rt.cxx_path + " (" + rt.how + ")";
-        return result;
-    }
-
-    std::vector<std::string> argv = build_cxx_argv(req, rt);
-    CapturedRun run = run_captured(argv, req.verbose);
-
+    const ResolvedToolchain rt = resolve_toolchain(req);
     CxxInvokeResult result;
-    result.ok = run.ok;
-    result.exit_code = run.exit_code;
-    result.combined_output = std::move(run.combined_output);
     result.cxx_path = rt.cxx_path;
-    result.error_message = "";
+    if (rt.compiler_type == CompilerType::MSVC && is_objective_c(effective_language(req))) {
+        // cl.exe has no Objective-C front end: a pre-spawn failure like a missing toolchain, whatever the compiler's
+        // presence on disk.
+        result.error_message = kObjectiveCNeedsClangOrGcc;
+    } else if (!rt.found) {
+        result.error_message = "toolchain not found: " + rt.cxx_path + " (" + rt.how + ")";
+    } else {
+        CapturedRun run = run_captured(build_cxx_argv(req, rt), req.verbose);
+        result.ok = run.ok;
+        result.exit_code = run.exit_code;
+        result.combined_output = std::move(run.combined_output);
+    }
     return result;
 }
 

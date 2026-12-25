@@ -5,13 +5,14 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
-#include <functional>
 #include <map>
+#include <regex>
 #include <set>
 #include <sstream>
 #include <tuple>
 
-#include "../codegen/writer.h"
+#include "../driver/atomic_file.h"
+#include "../driver/json_member.h"
 #include "../frontend/json.h"
 #include "process.h"
 #include "section_gc.h"
@@ -53,37 +54,22 @@ std::string stable_guid(const std::string& key) {
            b.substr(4, 12) + "}";
 }
 
-bool starts_with_ci(const std::string& text, const std::string& prefix) {
-    if (text.size() < prefix.size()) return false;
-    for (std::size_t i = 0; i < prefix.size(); ++i) {
-        if (std::tolower(static_cast<unsigned char>(text[i])) != std::tolower(static_cast<unsigned char>(prefix[i]))) {
-            return false;
-        }
-    }
-    return true;
-}
-
-bool ends_with_ci(const std::string& text, const std::string& suffix) {
-    if (text.size() < suffix.size()) return false;
-    return starts_with_ci(text.substr(text.size() - suffix.size()), suffix);
-}
-
 std::string upper(std::string text) {
     for (char& c : text) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
     return text;
 }
 
-// A compile flag is spelled with `/` or `-` alike by cl.exe.
-bool is_switch(const std::string& token, const std::string& name) {
-    return token.size() > name.size() && (token[0] == '/' || token[0] == '-') && token.compare(1, name.size(), name) == 0;
+// `token` as an option of cl.exe or link.exe, which read `/NAME` and `-NAME` alike: the text after the first character;
+// empty for a token that is none.
+std::string option_text(const std::string& token) {
+    return token.starts_with('/') || token.starts_with('-') ? token.substr(1) : std::string();
 }
 
-// `/NAME`, `/NAME:value` or `-NAME...`, as opposed to a file (which an absolute POSIX path also starts with `/`).
-bool is_option(const std::string& token) {
-    if (token.empty() || (token[0] != '/' && token[0] != '-')) return false;
-    std::size_t i = 1;
-    while (i < token.size() && (std::isalnum(static_cast<unsigned char>(token[i])) || token[i] == '_')) ++i;
-    return i > 1 && (i == token.size() || token[i] == ':' || token[0] == '-');
+// Whether link.exe reads `token` as an option (`/NAME`, `/NAME:value`, `-NAME...`) and not as a file, which an absolute
+// POSIX path also starts with `/`.
+bool is_link_option(const std::string& token) {
+    static const std::regex option("/[A-Za-z0-9_]+(:.*)?|-[A-Za-z0-9_].*");
+    return std::regex_match(token, option);
 }
 
 std::string windows_path(std::string path) {
@@ -91,35 +77,24 @@ std::string windows_path(std::string path) {
     return path;
 }
 
-// MSBuild's own escaping, so a value reaches the tool as written: these characters are otherwise property and
-// item syntax, and `;` separates the elements of a list.
-std::string msbuild_escape(const std::string& text) {
+// `text` with each character that has an entry in `spellings` replaced by it.
+std::string escaped(const std::string& text, const std::map<char, std::string>& spellings) {
     std::string out;
-    for (char c : text) {
-        switch (c) {
-            case '%': out += "%25"; break;
-            case '$': out += "%24"; break;
-            case '@': out += "%40"; break;
-            case ';': out += "%3B"; break;
-            case '\'': out += "%27"; break;
-            default: out += c;
-        }
+    for (const char c : text) {
+        const auto spelling = spellings.find(c);
+        out += spelling != spellings.end() ? spelling->second : std::string(1, c);
     }
     return out;
 }
 
+// MSBuild's own escaping, so a value reaches the tool as written: these characters are otherwise property and
+// item syntax, and `;` separates the elements of a list.
+std::string msbuild_escape(const std::string& text) {
+    return escaped(text, {{'%', "%25"}, {'$', "%24"}, {'@', "%40"}, {';', "%3B"}, {'\'', "%27"}});
+}
+
 std::string xml_escape(const std::string& text) {
-    std::string out;
-    for (char c : text) {
-        switch (c) {
-            case '&': out += "&amp;"; break;
-            case '<': out += "&lt;"; break;
-            case '>': out += "&gt;"; break;
-            case '"': out += "&quot;"; break;
-            default: out += c;
-        }
-    }
-    return out;
+    return escaped(text, {{'&', "&amp;"}, {'<', "&lt;"}, {'>', "&gt;"}, {'"', "&quot;"}});
 }
 
 // The text of an element: MSBuild-escaped, then XML-escaped.
@@ -137,25 +112,7 @@ std::string list_value(const std::vector<std::string>& items) {
 // One command-line token for AdditionalOptions, quoted as cl.exe and link.exe read it.
 std::string command_token(const std::string& token) {
     if (!token.empty() && token.find_first_of(" \t\"") == std::string::npos) return token;
-    std::string out = "\"";
-    std::size_t backslashes = 0;
-    for (char c : token) {
-        if (c == '\\') {
-            ++backslashes;
-            continue;
-        }
-        if (c == '"') {
-            out.append(backslashes * 2 + 1, '\\');
-            out += '"';
-        } else {
-            out.append(backslashes, '\\');
-            out += c;
-        }
-        backslashes = 0;
-    }
-    out.append(backslashes * 2, '\\');
-    out += '"';
-    return out;
+    return quote_windows_argument(token);
 }
 
 std::string options_value(const std::vector<std::string>& tokens) {
@@ -167,32 +124,32 @@ std::string options_value(const std::vector<std::string>& tokens) {
     return value(out);
 }
 
+// The entry of `key` in upper case, or empty.
+std::string looked_up(const std::map<std::string, std::string>& values, const std::string& key) {
+    const auto it = values.find(upper(key));
+    return it != values.end() ? it->second : std::string();
+}
+
 std::string enhanced_instruction_set(const std::string& arch) {
-    const std::string a = upper(arch);
-    if (a == "SSE") return "StreamingSIMDExtensions";
-    if (a == "SSE2") return "StreamingSIMDExtensions2";
-    if (a == "AVX") return "AdvancedVectorExtensions";
-    if (a == "AVX2") return "AdvancedVectorExtensions2";
-    if (a == "AVX512") return "AdvancedVectorExtensions512";
-    if (a == "IA32") return "NoExtensions";
-    return {};
+    return looked_up({{"SSE", "StreamingSIMDExtensions"},
+                      {"SSE2", "StreamingSIMDExtensions2"},
+                      {"AVX", "AdvancedVectorExtensions"},
+                      {"AVX2", "AdvancedVectorExtensions2"},
+                      {"AVX512", "AdvancedVectorExtensions512"},
+                      {"IA32", "NoExtensions"}},
+                     arch);
 }
 
 std::string subsystem_value(const std::string& name) {
-    const std::string n = upper(name);
-    if (n == "CONSOLE") return "Console";
-    if (n == "WINDOWS") return "Windows";
-    if (n == "NATIVE") return "Native";
-    return {};
-}
-
-std::string optimization_value(const std::string& level) {
-    if (level == "0") return "Disabled";
-    if (level == "1" || level == "s" || level == "z") return "MinSpace";
-    return "MaxSpeed";
+    return looked_up({{"CONSOLE", "Console"}, {"WINDOWS", "Windows"}, {"NATIVE", "Native"}}, name);
 }
 
 bool favor_size(const std::string& level) { return level == "s" || level == "z"; }
+
+std::string optimization_value(const std::string& level) {
+    if (level == "0") return "Disabled";
+    return level == "1" || favor_size(level) ? "MinSpace" : "MaxSpeed";
+}
 
 std::string debug_format(const Configuration& config, const ClSettings& cl) {
     if (!cl.debug) return "None";
@@ -203,81 +160,110 @@ std::string debug_format(const Configuration& config, const ClSettings& cl) {
 bool local_debugger(const std::string& platform) { return platform == "x64" || platform == "Gaming.Desktop.x64"; }
 
 std::string generated_relative(const Configuration& config, const std::string& path) {
-    std::error_code ec;
     const fs::path rel = fs::path(path).lexically_relative(fs::path(config.generated_root));
-    if (ec || rel.empty() || rel.string().rfind("..", 0) == 0) return fs::path(path).filename().string();
-    return rel.string();
+    return rel.empty() || *rel.begin() == ".." ? fs::path(path).filename().string() : rel.string();
 }
 
 std::string condition(const Configuration& config) {
     return "'$(Configuration)|$(Platform)'=='" + msbuild_escape(config.name) + "|" + config.platform + "'";
 }
 
-// ----- JSON -----------------------------------------------------------------------------------------------------
+// ----- the recorded configuration -------------------------------------------------------------------------------
 
-json::JsonValue str(const std::string& s) { return json::JsonValue(s); }
-
-json::JsonValue strs(const std::vector<std::string>& items) {
-    json::JsonArray array;
-    for (const std::string& item : items) array.emplace_back(item);
-    return json::JsonValue(std::move(array));
+// Each function names the fields of one part of the record once, for the writer and the reader below.
+template <typename Cl, typename Visitor>
+void visit_cl(Cl& cl, Visitor&& visit) {
+    visit("optimize", cl.optimize);
+    visit("debug", cl.debug);
+    visit("flto", cl.flto);
+    visit("section_gc", cl.section_gc);
+    visit("asan", cl.asan);
+    visit("c", cl.c_language);
+    visit("rtti", cl.rtti);
+    visit("pch_header", cl.pch_header);
+    visit("include_dirs", cl.include_dirs);
+    visit("defines", cl.defines);
+    visit("disabled_warnings", cl.disabled_warnings);
+    visit("arch", cl.enhanced_instruction_set);
+    visit("options", cl.options);
 }
 
-json::JsonValue cl_json(const ClSettings& cl) {
-    json::JsonObject o;
-    o.emplace_back("optimize", str(cl.optimize));
-    o.emplace_back("debug", json::JsonValue(cl.debug));
-    o.emplace_back("flto", json::JsonValue(cl.flto));
-    o.emplace_back("section_gc", json::JsonValue(cl.section_gc));
-    o.emplace_back("asan", json::JsonValue(cl.asan));
-    o.emplace_back("c", json::JsonValue(cl.c_language));
-    o.emplace_back("rtti", json::JsonValue(cl.rtti));
-    o.emplace_back("pch_header", str(cl.pch_header));
-    o.emplace_back("include_dirs", strs(cl.include_dirs));
-    o.emplace_back("defines", strs(cl.defines));
-    o.emplace_back("disabled_warnings", strs(cl.disabled_warnings));
-    o.emplace_back("arch", str(cl.enhanced_instruction_set));
-    o.emplace_back("options", strs(cl.options));
-    return json::JsonValue(std::move(o));
+template <typename Link, typename Visitor>
+void visit_link(Link& link, Visitor&& visit) {
+    visit("debug", link.debug);
+    visit("flto", link.flto);
+    visit("opt_ref", link.opt_ref);
+    visit("opt_icf", link.opt_icf);
+    visit("dependencies", link.dependencies);
+    visit("library_dirs", link.library_dirs);
+    visit("ignored_libraries", link.ignored_libraries);
+    visit("ignore_all", link.ignore_all_default_libraries);
+    visit("subsystem", link.subsystem);
+    visit("entry", link.entry);
+    visit("options", link.options);
 }
 
-std::string get_str(const json::JsonValue& o, const char* key) {
-    const json::JsonValue* v = o.find(key);
-    return v != nullptr && v->type() == json::JsonType::String ? v->as_string() : std::string();
+template <typename Config, typename Visitor>
+void visit_plain_fields(Config& c, Visitor&& visit) {
+    visit("name", c.name);
+    visit("platform", c.platform);
+    visit("toolset", c.toolset);
+    visit("configuration_type", c.configuration_type);
+    visit("output", c.output);
+    visit("int_dir", c.int_dir);
+    visit("generated_root", c.generated_root);
+    visit("pch_header", c.pch_header);
+    visit("headers", c.headers);
+    visit("debug_dir", c.debug_dir);
+    visit("debug_args", c.debug_args);
+    visit("debug_env", c.debug_env);
+    visit("include_path", c.include_path);
+    visit("library_path", c.library_path);
+    visit("executable_path", c.executable_path);
+    visit("game_config", c.game_config);
+    visit("gdk_edition", c.gdk_edition);
+    visit("regen_argv", c.regen_argv);
+    visit("regen_dir", c.regen_dir);
 }
 
-bool get_bool(const json::JsonValue& o, const char* key) {
-    const json::JsonValue* v = o.find(key);
-    return v != nullptr && v->type() == json::JsonType::Bool && v->as_bool();
-}
+// Writes the fields it visits as the members of a JSON object, `separator` between them.
+struct Writer {
+    std::string separator = ", ";
+    std::string members;
 
-std::vector<std::string> get_strs(const json::JsonValue& o, const char* key) {
-    std::vector<std::string> out;
-    const json::JsonValue* v = o.find(key);
-    if (v == nullptr || v->type() != json::JsonType::Array) return out;
-    for (const json::JsonValue& item : v->as_array()) {
-        if (item.type() == json::JsonType::String) out.push_back(item.as_string());
+    void raw(const char* key, const std::string& text) {
+        members += (members.empty() ? "" : separator) + json::json_quote(key) + ": " + text;
     }
-    return out;
+    void operator()(const char* key, const std::string& text) { raw(key, json::json_quote(text)); }
+    void operator()(const char* key, bool flag) { raw(key, flag ? "true" : "false"); }
+    void operator()(const char* key, const std::vector<std::string>& items) {
+        std::vector<std::string> quoted;
+        for (const std::string& item : items) quoted.push_back(json::json_quote(item));
+        raw(key, list(quoted));
+    }
+    std::string object() const { return "{" + members + "}"; }
+
+    static std::string list(const std::vector<std::string>& texts) {
+        std::string out;
+        for (const std::string& text : texts) out += (out.empty() ? "" : ", ") + text;
+        return "[" + out + "]";
+    }
+};
+
+std::string cl_text(const ClSettings& cl) {
+    Writer writer;
+    visit_cl(cl, writer);
+    return writer.object();
 }
 
-ClSettings cl_from_json(const json::JsonValue& o) {
-    ClSettings cl;
-    cl.optimize = get_str(o, "optimize");
-    cl.debug = get_bool(o, "debug");
-    cl.flto = get_bool(o, "flto");
-    cl.section_gc = get_bool(o, "section_gc");
-    cl.asan = get_bool(o, "asan");
-    cl.c_language = get_bool(o, "c");
-    cl.rtti = get_bool(o, "rtti");
-    cl.pch_header = get_str(o, "pch_header");
-    cl.include_dirs = get_strs(o, "include_dirs");
-    cl.defines = get_strs(o, "defines");
-    cl.disabled_warnings = get_strs(o, "disabled_warnings");
-    cl.enhanced_instruction_set = get_str(o, "arch");
-    cl.options = get_strs(o, "options");
-    return cl;
-}
+// Reads the fields it visits from a JSON object.
+struct Reader {
+    const json::JsonValue& object;
+
+    void operator()(const char* key, std::string& text) const { text = driver::string_member(object, key); }
+    void operator()(const char* key, bool& flag) const { flag = driver::member(object, key).as_bool(); }
+    void operator()(const char* key, std::vector<std::string>& items) const { items = driver::string_list(object, key); }
+};
 
 // ----- rendering --------------------------------------------------------------------------------------------------
 
@@ -437,31 +423,26 @@ ClSettings classify_compile(const CxxInvokeRequest& req, bool clang_cl) {
     if (clang_cl) cl.options.push_back("/clang:-Wno-all");
     const std::vector<std::string>& flags = req.cxxflags;
     for (std::size_t i = 0; i < flags.size(); ++i) {
-        const std::string& f = flags[i];
-        if (f.empty()) continue;
-        auto take_value = [&](const std::string& name) -> std::optional<std::string> {
-            if (!is_switch(f, name) && !(f.size() == name.size() + 1 && (f[0] == '/' || f[0] == '-') &&
-                                         f.compare(1, name.size(), name) == 0)) {
-                return std::nullopt;
-            }
-            if (f.size() > name.size() + 1) return f.substr(name.size() + 1);
-            if (i + 1 < flags.size()) return flags[++i];
-            return std::string();
-        };
-        if (auto define = take_value("D")) {
-            cl.defines.push_back(*define);
-        } else if (auto dir = take_value("I")) {
-            cl.include_dirs.push_back(*dir);
-        } else if (is_switch(f, "wd")) {
-            cl.disabled_warnings.push_back(f.substr(3));
-        } else if (is_switch(f, "arch:") && !enhanced_instruction_set(f.substr(6)).empty()) {
-            cl.enhanced_instruction_set = enhanced_instruction_set(f.substr(6));
-        } else if (f == "/fsanitize=address" || f == "-fsanitize=address") {
+        const std::string& flag = flags[i];
+        const std::string option = option_text(flag);
+        const std::string arch = option.starts_with("arch:") ? enhanced_instruction_set(option.substr(5)) : "";
+        // The value of a one-letter option: the rest of the token, or the next one.
+        const auto value_of = [&] { return option.size() > 1 || i + 1 == flags.size() ? option.substr(1) : flags[++i]; };
+        if (flag.empty()) continue;
+        if (option.starts_with("D")) {
+            cl.defines.push_back(value_of());
+        } else if (option.starts_with("I")) {
+            cl.include_dirs.push_back(value_of());
+        } else if (option.starts_with("wd")) {
+            cl.disabled_warnings.push_back(option.substr(2));
+        } else if (!arch.empty()) {
+            cl.enhanced_instruction_set = arch;
+        } else if (option == "fsanitize=address") {
             cl.asan = true;
-        } else if (clang_cl && f[0] == '-') {
-            cl.options.push_back("/clang:" + f);
+        } else if (clang_cl && flag.starts_with('-')) {
+            cl.options.push_back("/clang:" + flag);
         } else {
-            cl.options.push_back(f);
+            cl.options.push_back(flag);
         }
     }
     // The ClangCL toolset ignores WholeProgramOptimization: Clang's own option is what makes bitcode objects.
@@ -475,28 +456,25 @@ namespace {
 // `/LIBPATH:`, `-l<name>` as `<name>.lib`. The options only Clang's driver reads (the target, the linker choice, LTO and
 // sanitizers, which lld-link picks up from the objects) have nothing to say to lld-link.
 std::vector<std::string> lld_link_tokens(const std::vector<std::string>& flags) {
+    static const std::regex driver_only(
+        "-fuse-ld=.*|-flto.*|-fsanitize.*|--target=.*|-fms-runtime-lib=.*|-march=.*|-shared|-g");
     std::vector<std::string> out;
     for (std::size_t i = 0; i < flags.size(); ++i) {
-        const std::string& f = flags[i];
-        if (f.rfind("-Wl,", 0) == 0) {
-            for (std::size_t pos = 4; pos <= f.size();) {
-                const std::size_t comma = std::min(f.find(',', pos), f.size());
-                if (comma > pos) out.push_back(f.substr(pos, comma - pos));
-                pos = comma + 1;
-            }
-        } else if (f == "-Xlinker") {
-            if (i + 1 < flags.size()) out.push_back(flags[++i]);
-        } else if (f.rfind("-L", 0) == 0 && f.rfind("-LIBPATH:", 0) != 0) {
-            const std::string dir = f.size() > 2 ? f.substr(2) : (i + 1 < flags.size() ? flags[++i] : std::string());
-            if (!dir.empty()) out.push_back("/LIBPATH:" + dir);
-        } else if (f.rfind("-l", 0) == 0 && f.size() > 2) {
-            out.push_back(f.substr(2) + ".lib");
-        } else if (f.rfind("-fuse-ld=", 0) == 0 || f.rfind("-flto", 0) == 0 || f.rfind("-fsanitize", 0) == 0 ||
-                   f.rfind("--target=", 0) == 0 || f.rfind("-fms-runtime-lib=", 0) == 0 || f.rfind("-march=", 0) == 0 ||
-                   f == "-shared" || f == "-g") {
-            continue;
-        } else {
-            out.push_back(f);
+        const std::string& flag = flags[i];
+        const bool last = i + 1 == flags.size();
+        if (flag.starts_with("-Wl,")) {
+            std::istringstream tokens(flag.substr(4));
+            for (std::string token; std::getline(tokens, token, ',');) out.push_back(token);
+        } else if (flag == "-Xlinker") {
+            if (!last) out.push_back(flags[++i]);
+        } else if (flag == "-L") {
+            if (!last) out.push_back("/LIBPATH:" + flags[++i]);
+        } else if (flag.starts_with("-L") && !flag.starts_with("-LIBPATH:")) {
+            out.push_back("/LIBPATH:" + flag.substr(2));
+        } else if (flag.starts_with("-l")) {
+            out.push_back(flag.substr(2) + ".lib");
+        } else if (!std::regex_match(flag, driver_only)) {
+            out.push_back(flag);
         }
     }
     return out;
@@ -508,10 +486,8 @@ LinkSettings classify_link(const CxxInvokeRequest& req, const std::vector<std::s
     LinkSettings link;
     link.debug = req.debug;
     link.flto = req.flto;
-    if (req.emit_kind == EmitKind::Binary || req.emit_kind == EmitKind::Shared) {
-        const bool sanitizer = std::any_of(req.cxxflags.begin(), req.cxxflags.end(), [](const std::string& f) {
-            return f.find("fsanitize") != std::string::npos;
-        });
+    if (req.emit_kind != EmitKind::Static) {
+        const bool sanitizer = names_sanitizer(req.cxxflags);
         for (const std::string& f : section_gc_msvc_link_flags(req.section_gc, req.optimize, !req.debug && !sanitizer)) {
             if (f == "/OPT:REF") link.opt_ref = true;
             if (f == "/OPT:ICF") link.opt_icf = true;
@@ -522,24 +498,26 @@ LinkSettings classify_link(const CxxInvokeRequest& req, const std::vector<std::s
         if (skipped.count(input) == 0) link.dependencies.push_back(input);
     }
     const std::vector<std::string> ldflags = clang_cl ? lld_link_tokens(req.ldflags) : req.ldflags;
-    for (const std::string& f : ldflags) {
-        if (f.empty()) continue;
-        if (starts_with_ci(f, "/LIBPATH:") || starts_with_ci(f, "-LIBPATH:")) {
-            link.library_dirs.push_back(f.substr(9));
-        } else if (starts_with_ci(f, "/NODEFAULTLIB:") || starts_with_ci(f, "-NODEFAULTLIB:")) {
-            link.ignored_libraries.push_back(f.substr(14));
-        } else if (upper(f) == "/NODEFAULTLIB" || upper(f) == "-NODEFAULTLIB") {
+    for (const std::string& flag : ldflags) {
+        const std::string option = option_text(flag);
+        const std::string name = upper(option);
+        const std::string extension = fs::path(flag).extension().string();
+        const std::string subsystem = name.starts_with("SUBSYSTEM:") ? subsystem_value(option.substr(10)) : "";
+        if (flag.empty()) continue;
+        if (name.starts_with("LIBPATH:")) {
+            link.library_dirs.push_back(option.substr(8));
+        } else if (name.starts_with("NODEFAULTLIB:")) {
+            link.ignored_libraries.push_back(option.substr(13));
+        } else if (name == "NODEFAULTLIB") {
             link.ignore_all_default_libraries = true;
-        } else if ((starts_with_ci(f, "/SUBSYSTEM:") || starts_with_ci(f, "-SUBSYSTEM:")) &&
-                   !subsystem_value(f.substr(11)).empty() && f.find(',') == std::string::npos) {
-            link.subsystem = subsystem_value(f.substr(11));
-        } else if (starts_with_ci(f, "/ENTRY:") || starts_with_ci(f, "-ENTRY:")) {
-            link.entry = f.substr(7);
-        } else if (!is_option(f) && (ends_with_ci(f, ".lib") || ends_with_ci(f, ".obj") || ends_with_ci(f, ".o") ||
-                                     ends_with_ci(f, ".a"))) {
-            link.dependencies.push_back(f);
+        } else if (!subsystem.empty()) {  // one with a version (`/SUBSYSTEM:CONSOLE,6.0`) stays an option
+            link.subsystem = subsystem;
+        } else if (name.starts_with("ENTRY:")) {
+            link.entry = option.substr(6);
+        } else if (!is_link_option(flag) && looked_up({{".LIB", "1"}, {".OBJ", "1"}, {".O", "1"}, {".A", "1"}}, extension) != "") {
+            link.dependencies.push_back(flag);
         } else {
-            link.options.push_back(f);
+            link.options.push_back(flag);
         }
     }
     return link;
@@ -552,29 +530,17 @@ std::string platform_for_target(const std::string& target) {
     return "x64";
 }
 
-std::string toolset_for_version(const std::string& version, std::string* note) {
+std::string toolset_for_version(const std::string& version, std::string& note, const ToolchainHost& host) {
     if (version == "2022") return "v143";
     if (version == "2026") return "v145";
-#ifdef _WIN32
-    std::string program_files;
-    if (const char* pf = std::getenv("ProgramFiles(x86)")) program_files = pf;
-    if (program_files.empty()) program_files = "C:\\Program Files (x86)";
-    const fs::path vswhere = fs::path(program_files) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe";
-    std::error_code ec;
-    if (fs::exists(vswhere, ec)) {
-        const ProcessResult ran = run_process(
-            {vswhere.string(), "-latest", "-products", "*", "-requires",
-             "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "installationVersion"});
-        // The installation version's major names the release (17 = 2022, 18 = 2026); the product-line property
-        // does not (Visual Studio 2026 reports "18" there).
-        const int major = ran.spawn_error.empty() && ran.exit_code == 0 ? std::atoi(ran.output.c_str()) : 0;
-        if (major >= 18) return "v145";
-        if (major == 17) return "v143";
-    }
-#endif
-    if (note != nullptr) {
-        *note = "no Visual Studio 2022 or 2026 with the C++ tools was found; the project uses the Visual Studio 2022 "
-                "toolset (v143), pass --vs-version to choose";
+    // The installation version's major names the release (17 = 2022, 18 = 2026); the product-line property does not
+    // (Visual Studio 2026 reports "18" there).
+    const int major = std::atoi(
+        ask_vswhere(host, "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "installationVersion", false).c_str());
+    if (major >= 18) return "v145";
+    if (major < 17) {
+        note = "no Visual Studio 2022 or 2026 with the C++ tools was found; the project uses the Visual Studio 2022 "
+               "toolset (v143), pass --vs-version to choose";
     }
     return "v143";
 }
@@ -586,161 +552,62 @@ bool edit_and_continue(const Configuration& config) {
 }
 
 std::string to_json(const Configuration& config) {
-    json::JsonObject o;
-    o.emplace_back("version", json::JsonValue(kRecordVersion));
-    o.emplace_back("name", str(config.name));
-    o.emplace_back("platform", str(config.platform));
-    o.emplace_back("toolset", str(config.toolset));
-    o.emplace_back("configuration_type", str(config.configuration_type));
-    o.emplace_back("output", str(config.output));
-    o.emplace_back("int_dir", str(config.int_dir));
-    o.emplace_back("generated_root", str(config.generated_root));
-    o.emplace_back("pch_header", str(config.pch_header));
-    o.emplace_back("base", cl_json(config.base));
-    json::JsonArray units;
-    for (const Unit& unit : config.units) {
-        json::JsonObject u;
-        u.emplace_back("source", str(unit.source));
-        u.emplace_back("object", str(unit.object));
-        u.emplace_back("pch_create", json::JsonValue(unit.pch_create));
-        u.emplace_back("cl", cl_json(unit.cl));
-        units.emplace_back(std::move(u));
-    }
-    o.emplace_back("units", json::JsonValue(std::move(units)));
-    json::JsonObject l;
-    l.emplace_back("debug", json::JsonValue(config.link.debug));
-    l.emplace_back("flto", json::JsonValue(config.link.flto));
-    l.emplace_back("opt_ref", json::JsonValue(config.link.opt_ref));
-    l.emplace_back("opt_icf", json::JsonValue(config.link.opt_icf));
-    l.emplace_back("dependencies", strs(config.link.dependencies));
-    l.emplace_back("library_dirs", strs(config.link.library_dirs));
-    l.emplace_back("ignored_libraries", strs(config.link.ignored_libraries));
-    l.emplace_back("ignore_all", json::JsonValue(config.link.ignore_all_default_libraries));
-    l.emplace_back("subsystem", str(config.link.subsystem));
-    l.emplace_back("entry", str(config.link.entry));
-    l.emplace_back("options", strs(config.link.options));
-    o.emplace_back("link", json::JsonValue(std::move(l)));
-    o.emplace_back("headers", strs(config.headers));
-    json::JsonArray py;
-    for (const auto& [path, rel] : config.python_sources) py.push_back(strs({path, rel}));
-    o.emplace_back("python_sources", json::JsonValue(std::move(py)));
-    o.emplace_back("debug_dir", str(config.debug_dir));
-    o.emplace_back("debug_args", str(config.debug_args));
-    o.emplace_back("debug_env", strs(config.debug_env));
-    o.emplace_back("include_path", strs(config.include_path));
-    o.emplace_back("library_path", strs(config.library_path));
-    o.emplace_back("executable_path", strs(config.executable_path));
-    o.emplace_back("game_config", str(config.game_config));
-    o.emplace_back("gdk_edition", str(config.gdk_edition));
-    o.emplace_back("regen_argv", strs(config.regen_argv));
-    o.emplace_back("regen_dir", str(config.regen_dir));
-
     // One key per line keeps a recorded configuration readable and its diffs small.
-    std::ostringstream out;
-    out << "{\n";
-    for (std::size_t i = 0; i < o.size(); ++i) {
-        out << "  " << json::json_quote(o[i].first) << ": ";
-        std::function<void(const json::JsonValue&)> write = [&](const json::JsonValue& v) {
-            switch (v.type()) {
-                case json::JsonType::Null: out << "null"; break;
-                case json::JsonType::Bool: out << (v.as_bool() ? "true" : "false"); break;
-                case json::JsonType::Int: out << v.as_int(); break;
-                case json::JsonType::Double: out << v.as_double(); break;
-                case json::JsonType::String: out << json::json_quote(v.as_string()); break;
-                case json::JsonType::Array: {
-                    out << "[";
-                    for (std::size_t j = 0; j < v.as_array().size(); ++j) {
-                        if (j > 0) out << ", ";
-                        write(v.as_array()[j]);
-                    }
-                    out << "]";
-                    break;
-                }
-                case json::JsonType::Object: {
-                    out << "{";
-                    for (std::size_t j = 0; j < v.as_object().size(); ++j) {
-                        if (j > 0) out << ", ";
-                        out << json::json_quote(v.as_object()[j].first) << ": ";
-                        write(v.as_object()[j].second);
-                    }
-                    out << "}";
-                    break;
-                }
-            }
-        };
-        write(o[i].second);
-        out << (i + 1 < o.size() ? ",\n" : "\n");
+    Writer writer;
+    writer.separator = ",\n  ";
+    writer.raw("version", std::to_string(kRecordVersion));
+    visit_plain_fields(config, writer);
+    writer.raw("base", cl_text(config.base));
+    std::vector<std::string> units;
+    for (const Unit& unit : config.units) {
+        Writer fields;
+        fields("source", unit.source);
+        fields("object", unit.object);
+        fields("pch_create", unit.pch_create);
+        fields.raw("cl", cl_text(unit.cl));
+        units.push_back(fields.object());
     }
-    out << "}\n";
-    return out.str();
+    writer.raw("units", Writer::list(units));
+    Writer link;
+    visit_link(config.link, link);
+    writer.raw("link", link.object());
+    std::vector<std::string> python;
+    for (const auto& [path, shown] : config.python_sources) {
+        python.push_back(Writer::list({json::json_quote(path), json::json_quote(shown)}));
+    }
+    writer.raw("python_sources", Writer::list(python));
+    return "{\n  " + writer.members + "\n}\n";
 }
 
 std::optional<Configuration> from_json(const std::string& text) {
-    json::JsonValue o;
+    json::JsonValue record;
     try {
-        o = json::parse(text);
-    } catch (const std::exception&) {
+        record = json::parse(text);
+    } catch (const json::JsonParseError&) {
         return std::nullopt;
     }
-    const json::JsonValue* version = o.find("version");
-    if (version == nullptr || version->type() != json::JsonType::Int || version->as_int() != kRecordVersion) {
-        return std::nullopt;
-    }
+    if (driver::member(record, "version").as_int() != kRecordVersion) return std::nullopt;
     Configuration c;
-    c.name = get_str(o, "name");
-    c.platform = get_str(o, "platform");
-    c.toolset = get_str(o, "toolset");
-    c.configuration_type = get_str(o, "configuration_type");
-    c.output = get_str(o, "output");
-    c.int_dir = get_str(o, "int_dir");
-    c.generated_root = get_str(o, "generated_root");
-    c.pch_header = get_str(o, "pch_header");
-    if (const json::JsonValue* base = o.find("base")) c.base = cl_from_json(*base);
-    if (const json::JsonValue* units = o.find("units"); units != nullptr && units->type() == json::JsonType::Array) {
-        for (const json::JsonValue& u : units->as_array()) {
-            Unit unit;
-            unit.source = get_str(u, "source");
-            unit.object = get_str(u, "object");
-            unit.pch_create = get_bool(u, "pch_create");
-            if (const json::JsonValue* cl = u.find("cl")) unit.cl = cl_from_json(*cl);
-            c.units.push_back(std::move(unit));
-        }
+    visit_plain_fields(c, Reader{record});
+    visit_cl(c.base, Reader{driver::member(record, "base")});
+    for (const json::JsonValue& entry : driver::member(record, "units").as_array()) {
+        Unit unit;
+        unit.source = driver::string_member(entry, "source");
+        unit.object = driver::string_member(entry, "object");
+        unit.pch_create = driver::member(entry, "pch_create").as_bool();
+        visit_cl(unit.cl, Reader{driver::member(entry, "cl")});
+        c.units.push_back(std::move(unit));
     }
-    if (const json::JsonValue* l = o.find("link")) {
-        c.link.debug = get_bool(*l, "debug");
-        c.link.flto = get_bool(*l, "flto");
-        c.link.opt_ref = get_bool(*l, "opt_ref");
-        c.link.opt_icf = get_bool(*l, "opt_icf");
-        c.link.dependencies = get_strs(*l, "dependencies");
-        c.link.library_dirs = get_strs(*l, "library_dirs");
-        c.link.ignored_libraries = get_strs(*l, "ignored_libraries");
-        c.link.ignore_all_default_libraries = get_bool(*l, "ignore_all");
-        c.link.subsystem = get_str(*l, "subsystem");
-        c.link.entry = get_str(*l, "entry");
-        c.link.options = get_strs(*l, "options");
+    visit_link(c.link, Reader{driver::member(record, "link")});
+    for (const json::JsonValue& pair : driver::member(record, "python_sources").as_array()) {
+        json::JsonArray both = pair.as_array();
+        both.resize(2);
+        c.python_sources.emplace_back(both[0].as_string(), both[1].as_string());
     }
-    c.headers = get_strs(o, "headers");
-    if (const json::JsonValue* py = o.find("python_sources"); py != nullptr && py->type() == json::JsonType::Array) {
-        for (const json::JsonValue& pair : py->as_array()) {
-            if (pair.type() == json::JsonType::Array && pair.as_array().size() == 2) {
-                c.python_sources.emplace_back(pair.as_array()[0].as_string(), pair.as_array()[1].as_string());
-            }
-        }
-    }
-    c.debug_dir = get_str(o, "debug_dir");
-    c.debug_args = get_str(o, "debug_args");
-    c.debug_env = get_strs(o, "debug_env");
-    c.include_path = get_strs(o, "include_path");
-    c.library_path = get_strs(o, "library_path");
-    c.executable_path = get_strs(o, "executable_path");
-    c.game_config = get_str(o, "game_config");
-    c.gdk_edition = get_str(o, "gdk_edition");
-    c.regen_argv = get_strs(o, "regen_argv");
-    c.regen_dir = get_str(o, "regen_dir");
     return c;
 }
 
-std::string render_vcxproj(const std::string& name, const std::vector<Configuration>& configs, std::string* stamp) {
+std::string render_vcxproj(const std::string& name, const std::vector<Configuration>& configs, std::string& stamp) {
     std::ostringstream out;
     out << "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n";
     // An XML comment may not contain "--".
@@ -800,7 +667,7 @@ std::string render_vcxproj(const std::string& name, const std::vector<Configurat
         }
         if (local_debugger(c.platform)) {
             element(out, 4, "DebuggerFlavor", "WindowsLocalDebugger");
-            if (!c.debug_dir.empty()) element(out, 4, "LocalDebuggerWorkingDirectory", value(windows_path(c.debug_dir)));
+            element(out, 4, "LocalDebuggerWorkingDirectory", value(windows_path(c.debug_dir)));
             if (!c.debug_args.empty()) element(out, 4, "LocalDebuggerCommandArguments", value(c.debug_args));
             if (!c.debug_env.empty()) {
                 std::string env;
@@ -808,10 +675,8 @@ std::string render_vcxproj(const std::string& name, const std::vector<Configurat
                 element(out, 4, "LocalDebuggerEnvironment", value(env));
             }
         }
-        if (!c.regen_argv.empty()) {
-            element(out, 4, "NatPyRegenCommand", value(regen_command(c)));
-            element(out, 4, "NatPyRegenDirectory", value(windows_path(c.regen_dir)));
-        }
+        element(out, 4, "NatPyRegenCommand", value(regen_command(c)));
+        element(out, 4, "NatPyRegenDirectory", value(windows_path(c.regen_dir)));
         out << "  </PropertyGroup>\n";
     }
     for (const Configuration& c : configs) {
@@ -846,11 +711,9 @@ std::string render_vcxproj(const std::string& name, const std::vector<Configurat
     for (const Configuration& c : configs) {
         for (const auto& [path, rel] : c.python_sources) python.insert(windows_path(path));
     }
-    if (!python.empty()) {
-        out << "  <ItemGroup>\n";
-        for (const std::string& path : python) out << "    <None Include=\"" << value(path) << "\" />\n";
-        out << "  </ItemGroup>\n";
-    }
+    out << "  <ItemGroup>\n";
+    for (const std::string& path : python) out << "    <None Include=\"" << value(path) << "\" />\n";
+    out << "  </ItemGroup>\n";
     out << "  <Import Project=\"$(VCTargetsPath)\\Microsoft.Cpp.targets\" />\n";
     // Regeneration (visual-studio.md §6): natpy runs before every build of a configuration and decides by content
     // what changed; a project whose own text changed has to be reloaded before it can build what it now lists.
@@ -866,9 +729,8 @@ std::string render_vcxproj(const std::string& name, const std::vector<Configurat
     out << "</Project>\n";
 
     std::string text = out.str();
-    const std::string computed = hex(fnv1a64(text), 16);
-    text.replace(text.find("@NATPY_STAMP@"), 13, computed);
-    if (stamp != nullptr) *stamp = computed;
+    stamp = hex(fnv1a64(text), 16);
+    text.replace(text.find("@NATPY_STAMP@"), 13, stamp);
     return text;
 }
 
@@ -979,11 +841,8 @@ std::string render_project_dir(const std::string& dir, const std::string& name, 
     std::error_code ec;
     for (const fs::directory_entry& entry : fs::directory_iterator(records, ec)) {
         if (entry.path().extension() != ".json") continue;
-        std::stringstream text;
-        {
-            std::ifstream in(entry.path(), std::ios::binary);
-            text << in.rdbuf();
-        }
+        std::ostringstream text;
+        text << std::ifstream(entry.path(), std::ios::binary).rdbuf();
         std::optional<Configuration> config = from_json(text.str());
         const bool kept = config.has_value() &&
                           (keep.empty() || std::find(keep.begin(), keep.end(), config->name) != keep.end());
@@ -1003,25 +862,20 @@ std::string render_project_dir(const std::string& dir, const std::string& name, 
     if (configs.empty()) return "no configuration is recorded in " + records.string();
     std::sort(configs.begin(), configs.end(),
               [](const Configuration& a, const Configuration& b) { return a.name < b.name; });
-    try {
-        std::string stamp;
-        codegen::write_if_changed((fs::path(dir) / (name + ".vcxproj")).string(), render_vcxproj(name, configs, &stamp));
-        codegen::write_if_changed((fs::path(dir) / (name + ".vcxproj.filters")).string(), render_filters(configs));
-        codegen::write_if_changed((fs::path(dir) / (name + ".sln")).string(), render_solution(name, configs));
-        codegen::write_if_changed((records / "project.stamp").string(), stamp + "\n");
-    } catch (const std::exception& e) {
-        return std::string("cannot write the Visual Studio project: ") + e.what();
+    std::string stamp;
+    const std::string project = render_vcxproj(name, configs, stamp);
+    for (const auto& [path, text] : {std::pair(fs::path(dir) / (name + ".vcxproj"), project),
+                                     std::pair(fs::path(dir) / (name + ".vcxproj.filters"), render_filters(configs)),
+                                     std::pair(fs::path(dir) / (name + ".sln"), render_solution(name, configs)),
+                                     std::pair(records / "project.stamp", stamp + "\n")}) {
+        if (!driver::update_file(path, text)) return "cannot write the Visual Studio project: '" + path.string() + "'";
     }
     return {};
 }
 
 std::string write_project(const std::string& dir, const std::string& name, const Configuration& config) {
-    const fs::path records = fs::path(dir) / "natpy";
-    try {
-        codegen::write_if_changed((records / (config.name + ".json")).string(), to_json(config));
-    } catch (const std::exception& e) {
-        return std::string("cannot record the configuration: ") + e.what();
-    }
+    const fs::path record = fs::path(dir) / "natpy" / (config.name + ".json");
+    if (!driver::update_file(record, to_json(config))) return "cannot record the configuration '" + record.string() + "'";
     return render_project_dir(dir, name, {});
 }
 

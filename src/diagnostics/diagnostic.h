@@ -87,6 +87,13 @@ struct Diagnostic {
 // `parse_module`.
 using DiagnosticSink = std::vector<Diagnostic>;
 
+inline bool has_errors(const DiagnosticSink& diagnostics) {
+    for (const Diagnostic& diagnostic : diagnostics) {
+        if (diagnostic.severity == Severity::Error) return true;
+    }
+    return false;
+}
+
 // Renders `stage` as the lowercase token used in JSON diagnostics
 // (render_json in render.h) and as a natural-language stage name for human
 // output.
@@ -109,7 +116,7 @@ inline const char* stage_name(Stage stage) {
         case Stage::Config:
             return "config";
         case Stage::Internal:
-            return "internal";
+            break;
     }
     return "internal";
 }
@@ -119,7 +126,7 @@ inline const char* stage_name(Stage stage) {
 inline const char* severity_name(Severity severity) {
     switch (severity) {
         case Severity::Error:
-            return "error";
+            break;
         case Severity::Warning:
             return "warning";
         case Severity::Note:
