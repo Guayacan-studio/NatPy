@@ -99,31 +99,32 @@ def a2b_base64(data: bytes | bytearray | str, strict_mode: bool = False) -> byte
     quad_pos: int = 0
     leftchar: int = 0
     pads: int = 0
-    padded: bool = False
     n: int = len(raw)
     i: int = 0
     while i < n:
         ch: int = raw[i]
         if ch == 61:
-            if strict_mode and quad_pos == 0:
-                raise Error("Leading padding not allowed" if i == 0 else "Excess padding not allowed")
-            padded = True
-            i += 1
-            if quad_pos >= 2:
-                pads += 1
-                if quad_pos + pads == 4:
-                    # Complete padding ends the data.
-                    if strict_mode and i < n:
-                        raise Error("Excess data after padding")
-                    return bytes(out)
-            continue
+            pads += 1
+            if quad_pos >= 2 and quad_pos + pads <= 4:
+                i += 1
+                continue
+            if not strict_mode:
+                i += 1
+                continue
+            if quad_pos == 1:
+                break
+            if quad_pos == 0 and i == 0:
+                raise Error("Leading padding not allowed")
+            raise Error("Excess padding not allowed")
         value: int = _base64_value(ch)
         if value >= 64:
             if strict_mode:
                 raise Error("Only base64 data is allowed")
             i += 1
             continue
-        if padded and strict_mode:
+        if pads > 0 and strict_mode:
+            if quad_pos + pads == 4:
+                raise Error("Excess data after padding")
             raise Error("Discontinuous padding not allowed")
         pads = 0
         if quad_pos == 0:
@@ -148,7 +149,7 @@ def a2b_base64(data: bytes | bytearray | str, strict_mode: bool = False) -> byte
             + str(len(out) // 3 * 4 + 1)
             + ") cannot be 1 more than a multiple of 4"
         )
-    if quad_pos != 0:
+    if quad_pos != 0 and quad_pos + pads < 4:
         raise Error("Incorrect padding")
     return bytes(out)
 

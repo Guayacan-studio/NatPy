@@ -19,8 +19,11 @@
 // and taken back in the same convention by `make_tm_`.
 
 #include <cstdint>
+#include <cstring>
 #include <ctime>
 #include <string>
+
+#include "detail/exception_fwd.h"
 
 namespace NatPy {
 namespace rt {
@@ -86,7 +89,17 @@ inline std::string do_strftime(const char* fmt, int64_t year, int64_t mon,
                                int64_t isdst) {
     std::tm bt = make_tm_(year, mon, mday, hour, minute, sec, wday, yday, isdst);
     char buf[1024];
-    size_t n = ::strftime(buf, sizeof(buf), fmt, &bt);
+#if defined(_WIN32)
+    // The CRT ends the process at a directive it does not know; CPython refuses it.
+    for (const char* p = fmt; (p = std::strchr(p, '%')) != nullptr; ++p) {
+        ++p;
+        if (*p == '#' || *p == 'E' || *p == 'O') ++p;
+        if (*p == '\0' || std::strchr("aAbBcCdDeFgGhHIjmMnprRStTuUVwWxXyYzZ%", *p) == nullptr) {
+            natpy_throw_value_error("Invalid format string");
+        }
+    }
+#endif
+    const size_t n = ::strftime(buf, sizeof(buf), fmt, &bt);
     return std::string(buf, n);
 }
 

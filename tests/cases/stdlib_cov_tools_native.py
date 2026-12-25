@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 import abc
+import binascii
 import os
 import re
 import sys
@@ -93,6 +94,23 @@ def test_names_tried_again() -> None:
     os.rmdir(where)
 
 
+def test_base64_after_its_padding() -> None:
+    """CPython reads what follows the padding since 3.14.11 only."""
+    strict: dict[bytes, str] = {b"YW==Y": "Excess data after padding", b"YW===": "Excess padding not allowed",
+                                b"YWJ=YWJj": "Excess data after padding"}
+    for data in strict:
+        assert _padding_error(data, True) == strict[data]
+    assert _padding_error(b"YW==Y", False) == _padding_error(b"YWJ=YWJj", False) == "Incorrect padding"
+    assert _padding_error(b"YW===", False) == "b'a'"
+
+
+def _padding_error(data: bytes, strict: bool) -> str:
+    try:
+        return repr(binascii.a2b_base64(data, strict_mode=strict))
+    except binascii.Error as e:
+        return str(e)
+
+
 def test_static_signatures() -> None:
     pairs: list[tuple[str, str]] = [("a", "1")]
     assert _error(lambda: urlencode({"a": "b"}, doseq=True)) == "ValueError: urlencode(doseq=True) is not supported"
@@ -109,5 +127,6 @@ def __main__() -> int:
     test_markers_as_values()
     test_placeholders()
     test_names_tried_again()
+    test_base64_after_its_padding()
     test_static_signatures()
     return 0

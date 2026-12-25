@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 import math
+import platform
 import time
 from datetime import datetime, timedelta
 from typing import Callable
@@ -53,7 +54,26 @@ def _asctime_refused(month: int, weekday: int) -> bool:
     return False
 
 
+def _utc_refused(t: float) -> bool:
+    try:
+        datetime.utcfromtimestamp(t)
+    except ValueError:
+        return True
+    return False
+
+
+def test_percent_at_the_end() -> None:
+    """Windows's C library refuses the format; CPython has each platform's answer too."""
+    text: str = ""
+    try:
+        text = datetime(2024, 3, 9).strftime("%d%")
+    except ValueError as e:
+        text = str(e)
+    assert text == ("Invalid format string" if platform.system() == "Windows" else "09%")
+
+
 def test_time() -> None:
+    assert _utc_refused(-1e12) and _utc_refused(1e12) and str(datetime.utcfromtimestamp(-62135596800)) == "0001-01-01 00:00:00"
     assert _overflows(lambda: str(timedelta(days=200_000_000)))  # past 64 bits of microseconds
     assert _asctime_refused(0, 0) and _asctime_refused(13, 0) and _asctime_refused(1, -1) and not _asctime_refused(12, 6)
     for t in (-1.5, -0.0000004, -86400.25, 0.9999996):
@@ -66,5 +86,6 @@ def test_time() -> None:
 def __main__() -> int:
     test_float32()
     test_64_bits()
+    test_percent_at_the_end()
     test_time()
     return 0

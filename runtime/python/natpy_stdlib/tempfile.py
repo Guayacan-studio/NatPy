@@ -104,6 +104,11 @@ def _make_file(path: str, flags: int, fd: list[int]) -> bool:
         fd.append(os.open(path, flags, 0o600))
     except FileExistsError:
         return False
+    except PermissionError:
+        # What Windows says when a directory has the name.
+        if not exists(path):
+            raise
+        return False
     return True
 
 

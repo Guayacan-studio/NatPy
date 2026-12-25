@@ -85,6 +85,7 @@ MINYEAR: int = 1
 MAXYEAR: int = 9999
 
 _US_PER_SECOND: int = 1_000_000
+_EPOCH_ORDINAL: int = 719163  # date(1970, 1, 1).toordinal()
 _US_PER_DAY: int = 86_400 * 1_000_000
 _MAXORDINAL: int = 3_652_059  # date.max.toordinal()
 
@@ -641,8 +642,12 @@ class datetime:
 
     @classmethod
     def utcfromtimestamp(cls, t: float) -> datetime:
+        # Computed here, not by the C library: Windows's has no time before 1970.
         whole, us = _whole_and_us(t)
-        return datetime._from_struct(time.gmtime(whole), us)
+        days: int = whole // 86400 + _EPOCH_ORDINAL
+        if days < 1 or days > _MAXORDINAL:
+            raise ValueError("year is out of range")
+        return _dt(((days - 1) * 86400 + whole % 86400) * _US_PER_SECOND + us)
 
     @classmethod
     def fromordinal(cls, n: int) -> datetime:
