@@ -883,6 +883,48 @@ It is no part of the battery: its numbers depend on the machine. A change to
 code generation or to the runtime is measured with it before and after, on both
 backends (`--no-gc`), and a program slower than CPython is a finding.
 
+## 11. Coverage of natpy's own sources
+
+`tests/coverage/baseline.txt` holds, for each file of `src/` (without `cpython_glue/`), how many lines no test
+executes and how many conditions no test sees both true and false. A condition is a leaf of a boolean expression:
+`a && b` has two. CI's macOS job measures both over its one run of `scons test` and fails when a file has more of
+either than its baseline.
+
+```bash
+scons coverage mode=testing coverage=1            # run the whole battery and compare with the baseline
+scons coverage_baseline mode=testing coverage=1   # run the whole battery and write the baseline
+python3 tools/coverage_gate.py self-test
+```
+
+- **Counts, not percentages**: deleting tested code is no regression, and untested new code is one however large its
+  file.
+- **A rise fails** and names the lines and conditions that are not in the baseline. Add a fixture that reaches them, or
+  commit the higher baseline, which the pull request then shows.
+- **A fall passes** and asks for a new baseline.
+- **Moved code is not new**: `tests/coverage/uncovered.txt` holds a hash of the text of each uncovered item, and an
+  item one file gained and another lost counts for neither. It also tells which items are new; the counts alone decide.
+- **After a merge conflict** in `tests/coverage/`, take either side and write the baseline again, or commit the
+  `coverage-baseline` artifact of the CI run.
+
+`coverage=1` instruments natpy and the C++ unit tests, in a tree of its own (`builder/coverage_support.py`). Nothing
+natpy links into a program is instrumented, nor CPython's sources. The profiles come from the build of the stdlib
+bundles, the harness with its scripts, and the unit tests; `tools/coverage_gate.py` refuses a tree in which one of them
+failed.
+
+What would make two runs differ is kept out:
+
+- the fuzzer runs but is not measured: its seed is the time, and a fixed seed would still give other mutants whenever a
+  fixture is added;
+- the harness starts without the build states and the compile cache of earlier runs, which skip work of natpy;
+- a condition that only two builds racing on the compile cache would reach has a test of its own
+  (`check_compile_cache` in `test_incremental_e2e.py`); give the next one that comes and goes the same;
+- the counters are atomic, because the count of one side of a condition is a difference of two counters.
+
+A baseline belongs to one platform, which it names: the sources have code for each, and the scripts skip what a
+machine lacks. macOS arm64 is measured because its job is required to merge and a developer's Mac can write the
+baseline. There, code under another platform's `#if` is not measured at all, and a condition on the target that only a
+Windows or console build makes true counts as uncovered.
+
 ## Open design questions
 
 (none remaining in this document)

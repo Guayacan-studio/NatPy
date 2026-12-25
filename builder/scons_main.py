@@ -14,6 +14,7 @@ from SCons.Script import GetOption
 from SCons.Script import SetOption
 from SCons.Defaults import Copy
 
+from builder import coverage_support
 from builder import cpython_ast_support, submodule_support
 from builder import mingw_support
 from builder import packaging_support
@@ -618,6 +619,7 @@ def main() -> None:
         toolchain=ARGUMENTS.get("toolchain"),
         universal=_get_bool_argument("universal"),
         tsan=_get_bool_argument("tsan"),
+        coverage=_get_bool_argument("coverage"),
         backend=ARGUMENTS.get("backend"),
     )
 
@@ -649,6 +651,12 @@ def main() -> None:
                 "tsan=1 is only supported for mode=local_debug with a non-MSVC toolchain "
                 f"(got mode={request.mode.value} toolchain={request.toolchain.value})"
             )
+
+    if request.coverage and (request.toolchain != ToolchainKind.CLANG or request.mode != BuildMode.TESTING):
+        raise SystemExit(
+            "coverage=1 is only supported for mode=testing toolchain=clang "
+            f"(got mode={request.mode.value} toolchain={request.toolchain.value})"
+        )
 
     repo_root = _repo_root()
     # The header-only submodules the build compiles against are inputs like the CPython tree: resolved here, not by
@@ -858,6 +866,12 @@ def main() -> None:
         "MINIZ_NO_ZLIB_COMPATIBLE_NAMES",
     ])
 
+    if request.coverage:
+        # natpy's environment and not the base one: the miniz archive that goes into users' programs, the runtime tests
+        # and CPython's sources stay as they are in the plain build.
+        natpy_env.Append(CCFLAGS=coverage_support.compile_flags(directories.profile_dir))
+        natpy_env.Append(LINKFLAGS=coverage_support.link_flags(directories.profile_dir))
+
     natpy_obj_dir = directories.obj_dir / "natpy"
     # An explicit `version=` (the one `package` takes) wins: a source tree without git metadata, such as the copy a
     # container build works from, has nothing to describe.
@@ -908,6 +922,8 @@ def main() -> None:
     # --- link ----------------------------------------------------------------
     link_env = env.Clone()
     link_libs: list[str] = []
+    if request.coverage:
+        link_env.Append(LINKFLAGS=coverage_support.link_flags(directories.profile_dir))
     if request.host_platform == HostPlatform.MACOS:
         link_env.Append(LINKFLAGS=["-framework", "CoreFoundation"])
         # dlopen lives in libSystem on macOS -- no explicit -ldl needed.
@@ -973,6 +989,18 @@ def main() -> None:
                 action=Copy("$TARGET", "$SOURCE"),
             )
             link_env.Depends(executable, copy_cmd)
+
+    def _run_profiled(argv: list[str], run_env: dict, profile: str, runs_natpy: bool = True) -> int:
+        """Runs a test or a stdlib build. With coverage=1 its instrumented processes write their profiles to the
+        directory `profile`, emptied first and stamped once the run passed."""
+        if not request.coverage:
+            return run_cmd(argv, cwd=repo_root, env=run_env).returncode
+        run_env = {**run_env, **coverage_support.begin_run(directories.profile_dir, profile)}
+        code = run_cmd(argv, cwd=repo_root, env=run_env).returncode
+        if code == 0:
+            coverage_support.end_run(
+                directories.profile_dir, profile, directories.executable_file if runs_natpy else None)
+        return code
 
     # =========================================================================
     # Stdlib bundle
@@ -1061,7 +1089,7 @@ def main() -> None:
                     str(stdlib_py_root),
                 ]
                 # The stdlib's own typed IR is checked too (conversion-ir.md §4).
-                return run_cmd(argv, cwd=repo_root, env={**env["ENV"], "NATPY_VERIFY_IR": "1"}).returncode
+                return _run_profiled(argv, {**env["ENV"], "NATPY_VERIFY_IR": "1"}, f"stdlib-{linkage}-{backend}")
 
             return _run_stdlib_bundle
 
@@ -1086,7 +1114,7 @@ def main() -> None:
                 *(str(linkage_work / backend / bundle_dirname) for backend in stdlib_support.STDLIB_BACKENDS),
                 "-o", str(directories.stdlib_bundles_dir),
             ]
-            return run_cmd(argv, cwd=repo_root, env=dict(env["ENV"])).returncode
+            return _run_profiled(argv, dict(env["ENV"]), f"stdlib-merge-{flavor}")
 
         stdlib_bundle = env.Command(
             target=str(final_bundle_dir / "natpylib-manifest.json"),
@@ -1140,6 +1168,10 @@ def main() -> None:
         # test_stdlib_bundle_e2e consumes this build's own stdlib bundle rather than building another one.
         harness_argv += ["--stdlib-bundle", str(directories.stdlib_bundles_dir / stdlib_support.stdlib_bundle_dirname(
             natpy_version, stdlib_support.stdlib_flavor_with_linkage(stdlib_flavor, "static")))]
+    coverage_compile_cache = directories.build_root / "compile-cache"
+    if request.coverage:
+        # A compile cache or a build state left by an earlier run would skip work of natpy that the profile has to see.
+        harness_argv += ["--compile-cache", str(coverage_compile_cache)]
     if request.toolchain == ToolchainKind.MSVC:
         harness_argv += ["--windows-toolchain", "msvc"]
     if clang_cl_backend:
@@ -1165,7 +1197,10 @@ def main() -> None:
         run_env = _with_path_prefix(
             dict(env["ENV"]), [plan.directories.executable_file.parent, *harness_runtime_dirs]
         )
-        return run_cmd([_resolve_harness_python(), *harness_argv], cwd=repo_root, env=run_env).returncode
+        if request.coverage:
+            shutil.rmtree(directories.build_root / "test-work", ignore_errors=True)
+            shutil.rmtree(coverage_compile_cache, ignore_errors=True)
+        return _run_profiled([_resolve_harness_python(), *harness_argv], run_env, "harness")
 
     test_harness_cmd = env.Alias(
         "test_harness",
@@ -1337,7 +1372,7 @@ def main() -> None:
         def _run_cpp_test(target, source, env):  # noqa: ANN001, ARG001
             # The test binary finds its runtime DLLs through PATH, so the toolchain's own directories come first.
             run_env = _with_path_prefix(dict(env["ENV"]), toolchain_runtime_dirs)
-            return run_cmd([str(executable_node)], cwd=repo_root, env=run_env).returncode
+            return _run_profiled([str(executable_node)], run_env, Path(str(executable_node)).stem, runs_natpy=False)
 
         return _run_cpp_test
 
@@ -1386,7 +1421,22 @@ def main() -> None:
     cpp_test_runs.append(wheel_support_test_cmd)
 
     env.Alias("test_cpp", cpp_test_runs)
-    env.Alias("test", [test_harness_cmd] + cpp_test_runs)
+    test_cmd = env.Alias("test", [test_harness_cmd] + cpp_test_runs)
+
+    # --- 3c: the coverage of natpy's own sources (coverage=1) ----------------
+    if request.coverage:
+        def _coverage_gate_action(command: str):
+            def _run_coverage_gate(target, source, env):  # noqa: ANN001, ARG001
+                return run_cmd(
+                    [sys.executable, str(repo_root / "tools" / "coverage_gate.py"), command,
+                     "--build", str(directories.build_root)],
+                    cwd=repo_root, check=False,
+                ).returncode
+
+            return _run_coverage_gate
+
+        for alias, command in (("coverage", "check"), ("coverage_baseline", "update")):
+            env.AlwaysBuild(env.Alias(alias, test_cmd, _coverage_gate_action(command)))
 
     # =========================================================================
     # Packaging (opt-in alias only -- never part of env.Default()). See

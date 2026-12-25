@@ -138,6 +138,7 @@ KIND_REDEFINED = KIND_MAIN.replace("    pass\n", '''    @staticmethod
 ''')
 
 OBJECTS_RE = re.compile(r"S7: (\d+)/(\d+) objects up to date")
+CACHED_RE = re.compile(r"(\d+)/(\d+) objects from the compile cache")
 MODULES_RE = re.compile(r"S4-S5\.5: reused (\d+)/(\d+) modules")
 
 
@@ -429,6 +430,38 @@ def check_redefined_below(args, workdir: Path) -> None:
         project.run(expected)
 
 
+def check_compile_cache(args, workdir: Path) -> None:
+    """Builds that share a compile cache (pipeline.md §7b), one after the other in every state that concurrent builds
+    leave it in for each other: which of them the battery's own builds meet depends on their timing."""
+    (workdir / "cache").mkdir()
+    project = Project(args, workdir / "cache")
+    cache = workdir / "cache" / "store"
+
+    def build(what: str, cached: str) -> None:
+        out = workdir / "cache" / f"out-{what}"
+        log = project.natpy("--compile-cache", str(cache), out=out, binary=project.binary)
+        project.run("22")
+        got = counter(CACHED_RE, log, what)
+        hits, total = got if got is not None else (0, 0)
+        right = {"none": hits == 0, "some": 0 < hits < total, "all": got is not None and hits == total}[cached]
+        if not right:
+            raise Failure(f"cache, {what}: {hits}/{total} objects from the compile cache, expected {cached}")
+
+    build("empty", "none")
+    build("same", "all")
+    project.write("a.py", LIB_A + "\n\ndef unused() -> int:\n    return 1\n")
+    build("changed-header", "some")
+    project.write("a.py", LIB_A)
+    build("changed-back", "all")
+    # Another build wrote the shared PCH's wrapper and has not published the PCH yet (Clang only).
+    for pch in cache.glob("v*/pch/*/*.pch"):
+        pch.unlink()
+    build("pch-under-way", "all")
+    for stored in cache.glob("v*/obj/*/*"):
+        stored.write_bytes(b"damaged")
+    build("damaged-objects", "none")
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     add_common_args(parser, DEFAULT_WORKDIR)
@@ -438,6 +471,7 @@ def main(argv: list[str]) -> int:
         check(Project(args, workdir), workdir)
         check_forward_declared(args, workdir)
         check_redefined_below(args, workdir)
+        check_compile_cache(args, workdir)
     except Failure as failure:
         print(f"FAIL: {failure}")
         return 1

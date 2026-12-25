@@ -758,9 +758,13 @@ def _script_result(proc: subprocess.CompletedProcess) -> tuple[str, str, str]:
 def run_fuzz(natpy: str, count: int, cpus: int) -> tuple[str, str, str]:
     """Runs tests/fuzz/fuzz_frontend.py, a separate script so it stays runnable on its own; its exit code is 0 when it
     found no crash, and its output names a crash's saved mutant and how to reproduce it."""
+    env = _script_env(cpus)
+    if "LLVM_PROFILE_FILE" in env:
+        # What random mutants happen to reach is not covered by a test, and changes from run to run (testing.md §11).
+        env["LLVM_PROFILE_FILE"] = os.devnull
     proc = _run_capture(
         [sys.executable, str(FUZZ_SCRIPT), "--natpy", natpy, "-n", str(count), "-j", str(max(1, cpus))],
-        timeout=None, env=_script_env(cpus), cwd=REPO_ROOT,
+        timeout=None, env=env, cwd=REPO_ROOT,
     )
     return _script_result(proc)
 

@@ -235,7 +235,7 @@ The document map:
   differential-tested against CPython (they import `value_type` from the
   `runtime/python/natpy` shim, `cast` from real `typing`, and use `-> None`,
   never `void`); the C++ unit tests check through the always-on
-  `NATPY_CHECK` macros of `tests/unit/test_check.h`, never `assert`.
+  `NATPY_CHECK` macros of `tests/unit/test_check.h`, never `assert`; §11 the coverage gate of natpy's own sources.
 - [`docs/04-compiler-internals/library-bundles.md`](docs/04-compiler-internals/library-bundles.md) —
   the `.natpylib` precompiled library bundle format (a directory named
   `<name>-<version>+<flavor>.natpylib`; manifest v2, derived flavor ids,
@@ -617,6 +617,11 @@ must not pass `--color on` (cli.md `--color`).
 
 See [`docs/04-compiler-internals/testing.md`](docs/04-compiler-internals/testing.md)
 for the full harness specification.
+
+CI's macOS job fails a change that leaves a file of `src/` with more untested lines, or more conditions never seen both
+true and false, than `tests/coverage/baseline.txt`, and names them: add a fixture that reaches them, delete the code if
+nothing can, or commit the higher baseline when the rise is deliberate. `scons coverage mode=testing coverage=1` reproduces
+it and `scons coverage_baseline mode=testing coverage=1` writes the baseline (macOS arm64; testing.md §11).
 
 The hand-written C++ unit tests (`tests/unit/*_test.cpp`, run by `scons
 test_cpp`) check through the always-on `NATPY_CHECK` / `NATPY_CHECK_EQ` /

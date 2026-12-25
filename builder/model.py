@@ -109,6 +109,7 @@ class BuildRequest:
     toolchain: ToolchainKind
     universal: bool = False
     tsan: bool = False
+    coverage: bool = False
     backend: BackendKind | None = None
 
     def cache_key(self) -> str:
@@ -143,6 +144,9 @@ class BuildRequest:
             # share a build_root with a plain dev build of the same
             # mode/platform/toolchain.
             key += "-tsan"
+        if self.coverage:
+            # Instrumented objects, and the profiles their runs leave beside them (builder/coverage_support.py).
+            key += "-coverage"
         return key
 
     @classmethod
@@ -153,6 +157,7 @@ class BuildRequest:
         toolchain: str | None = None,
         universal: bool = False,
         tsan: bool = False,
+        coverage: bool = False,
         backend: str | None = None,
     ) -> "BuildRequest":
         """Convert user-facing inputs (SCons ARGUMENTS) into the fully resolved
@@ -182,6 +187,10 @@ class BuildRequest:
         what TSan needs; RETAIL's `-flto` and TESTING's stripped build serve
         no purpose here), validated in scons_main.py's main() like `universal`.
 
+        `coverage` (SCons ARGUMENTS `coverage=1`) instruments natpy's own sources with Clang source-based coverage, for
+        the gate of testing.md's "Coverage of natpy's own sources". testing-only with a Clang toolchain, validated in
+        scons_main.py's main() too.
+
         `backend` (SCons ARGUMENTS `backend=clang-cl`) builds the tree's stdlib bundles and runs the test harness with
         natpy's `--windows-toolchain clang-cl` instead of the toolchain natpy itself is built with (Windows desktop
         only, validated in scons_main.py's main()).
@@ -201,6 +210,7 @@ class BuildRequest:
             toolchain=resolved_toolchain,
             universal=universal,
             tsan=tsan,
+            coverage=coverage,
             backend=BackendKind(backend) if backend else None,
         )
 
@@ -227,6 +237,8 @@ class NativeBuildDirectories:
     stdlib_obj_dir: Path
     stdlib_bundles_dir: Path
     stdlib_bundle_work_dir: Path
+    # coverage=1 only: the raw profiles of every natpy process and unit test.
+    profile_dir: Path
 
 
 @dataclass
@@ -266,6 +278,7 @@ def build_plan_for_request(request: BuildRequest, repo_root: Path) -> NativeBuil
             stdlib_obj_dir=stdlib_obj_dir,
             stdlib_bundles_dir=stdlib_bundles_dir,
             stdlib_bundle_work_dir=stdlib_bundle_work_dir,
+            profile_dir=build_root / "profile",
         ),
     )
 
