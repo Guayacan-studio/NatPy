@@ -460,6 +460,7 @@ std::vector<const TypedNode*> EvaluationOrder::slots(const TypedNode& node) cons
             for (const TypedNode& c : node.children) slots.push_back(&c);
             return slots;
         case TypedNodeKind::JoinedStr:
+        case TypedNodeKind::EmitCppExpr:
             for (const TypedNode& c : node.children) slots.push_back(&c);
             return slots;
         case TypedNodeKind::Attribute:

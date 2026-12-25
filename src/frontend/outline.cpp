@@ -969,6 +969,11 @@ ClassDecl extract_class(const AstNode& class_def, const std::set<std::string>& m
                     std::optional<std::string> text = args[0].as_node().string_field("value");
                     if (text.has_value()) decl.emit_cpp.push_back(*text);
                 }
+                if (!v->list("keywords").empty()) {
+                    diagnostics.emplace_back(diagnostics::Severity::Error, diagnostics::Stage::Outline,
+                                             "__emit_cpp__() in a class body declares C++ members: it takes the text alone",
+                                             v->span());
+                }
             }
         } else if (item.kind() == "Assign") {
             // `enum.Enum`/`IntEnum`/`StrEnum` member (value-vs-reference.md

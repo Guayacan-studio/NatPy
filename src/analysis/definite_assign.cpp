@@ -14,6 +14,7 @@
 
 #include "../diagnostics/diagnostic.h"
 #include "../frontend/ast.h"
+#include "../frontend/glue_call.h"
 #include "../ir/typed_ir.h"
 #include "../sema/interface.h"
 
@@ -900,17 +901,16 @@ private:
     }
     void stmts(const std::vector<AstValue>& list, State& s) { stmts(node_list(list), s); }
 
-    // `__emit_cpp__("...")`: the identifiers it names may be assigned; a
+    // `__emit_cpp__("...")`: the identifiers it names may be assigned, unless it is given arguments, which it only reads; a
     // leading return/raise/break/continue leaves the block.
     bool emit_cpp_stmt(const AstNode& call, State& s) {
         const AstNode* f = call.child("func");
         if (f == nullptr || f->kind() != "Name" || f->string_field("id").value_or("") != "__emit_cpp__") {
             return false;
         }
-        std::string text;
-        const std::vector<AstValue>& args = call.list("args");
-        if (!args.empty() && args[0].is_node()) {
-            text = args[0].as_node().string_field("value").value_or("");
+        const natpy::frontend::GlueCall glue = natpy::frontend::glue_of(&call);
+        for (const natpy::frontend::GlueCall::Argument& a : glue.args) {
+            if (a.value != nullptr) expr(*a.value, s);
         }
         std::string word;
         std::string first;
@@ -924,10 +924,12 @@ private:
             if (word == "return") {
                 opaque_return_ = true;  // the glue returns from the function itself (cpp-glue.md)
             }
-            assign(word, s);
+            if (glue.args.empty()) {
+                assign(word, s);
+            }
             word.clear();
         };
-        for (char c : text) {
+        for (char c : glue.text) {
             if (std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_') {
                 word.push_back(c);
             } else {

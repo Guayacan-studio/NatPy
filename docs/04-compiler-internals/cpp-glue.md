@@ -289,7 +289,9 @@ text beyond "it's a string literal" -- if it doesn't compile as the C++ this
 call shape expects, the backend compile step (S7) fails, same as any other
 hand-written C++ mistake).
 
-Both shapes require exactly one positional argument (a string literal); the
+Both shapes take exactly one positional argument (a string literal), and
+optionally the values the C++ reads and two promises about it, by keyword
+([below](#arguments-and-options)); the
 call must be a bare `Name` (`__emit_cpp__`, not an attribute or shadowed
 symbol) matching the real, imported primitive (see "Mandatory import"
 above).
@@ -382,6 +384,47 @@ already get there. This keeps the change small and contained to the one
 primitive that needs it; a real general call-site-generics feature (if NatPy
 ever wants `choice[int](seq)` to work) is a separate, larger design exercise
 this document does not attempt.
+
+#### Arguments and options
+
+```python
+__emit_cpp__(
+    "foo_set_name(reinterpret_cast<Foo*>(foo), reinterpret_cast<const char*>(name));",
+    foo=self._foo,
+    name=encode_c_string(name),
+    stores=False,
+    nothrow=True,
+)
+```
+
+Every keyword but `stores` and `nothrow` is a value, of any expression, that the text reads under that name. Prefer
+this over text that names the function's locals: the compiler then sees what the C++ uses, not a word in a string.
+
+- **Order.** Arguments are evaluated once, as written, before the text runs. They are read-only.
+- **What the text reads.** A number is its C++ type (`int` is `int64_t`). An object is a `const Ref<T>&`
+  (`NullableRef<T>` when it may be `None`); `self` may be passed too. A `@value_type` or a tuple is a `const T&`.
+- **Buffers.** A `bytes`, `bytearray`, `list[T]` or `array` argument is the pointer to its first element: `const uint8_t*`,
+  `uint8_t*`, the element type's `T*` and `void*` (an `array`'s element depends on its typecode). It is unspecified for
+  an empty one. It is no C string unless the bytes end in a NUL. A `list[bool]`, and one that may be `None`, are errors.
+- **Lifetime.** What an argument holds, a temporary included, stays alive until the text has run, even if the text
+  replaces the field it was read from. A buffer's address is good only for that long, and only while nothing resizes the
+  buffer: C++ that keeps the pointer needs an owner of its own.
+- **Names.** The text of a call with arguments names no other local variable of the function: that is an error, which
+  a C++ local spelled the same also gets. A member (`p.x`, `Foo::x`), a comment and a string literal are not looked at. A
+  C++ keyword or reserved macro is no argument name.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `stores` | `True` | `False` promises that the C++ assigns no field, module variable or container element that holds an object, releases no object of the program, runs no code that does (a callback included), and takes or releases no lock. The compiler then keeps borrowing fields across it ([store-effects.md](store-effects.md)). Writing numbers into a buffer is no store. |
+| `nothrow` | `False` | `True` promises that no exception leaves the C++, so the function around it may be `noexcept` ([noexcept-inference.md](noexcept-inference.md)). Text that visibly throws is an error. |
+
+Both take a literal `True` or `False`, also in a call without arguments, whose text names locals as before. They are trusted:
+a wrong `stores=False` lets the program use a released object, and a wrong `nothrow=True` ends it (`std::terminate`).
+
+The statement form becomes a C++ block with a local per argument, the expression form a lambda called where it is written,
+which returns `T`. In both, an argument that is the variable of its own name (`n=n`) needs no copy. A `return` in the
+text of a statement leaves the function as it does without arguments. A class body's `__emit_cpp__` takes neither, and a
+parameter's default value cannot pass arguments.
 
 #### Common rules (both forms)
 

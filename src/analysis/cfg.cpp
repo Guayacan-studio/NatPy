@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "../frontend/ast.h"
+#include "../frontend/glue_call.h"
 #include "../ir/typed_ir.h"
 #include "../sema/interface.h"
 #include "../sema/types.h"
@@ -701,24 +702,22 @@ private:
         return fallback;
     }
 
-    // `__emit_cpp__("...")`: its C++ reads the names it mentions, after anything written above it. False for another call.
+    // `__emit_cpp__("...")`: its C++ reads the names it mentions, or the arguments it is given, after anything written above
+    // it. False for another call.
     bool reads_in_glue(uint32_t b, const AstNode& call) {
-        const AstNode* func = call.child("func");
-        if (func != nullptr && func->kind() == "Subscript") func = func->child("value");
-        if (func == nullptr || name_id(*func) != "__emit_cpp__") return false;
+        const std::optional<natpy::frontend::GlueCall> glue = natpy::frontend::glue_call(call);
+        if (!glue.has_value()) return false;
         if (node_may_throw(call)) wire_exception_edges(b);
-        for (const AstValue& a : call.list("args")) {
-            const AstValue* text = a.is_node() ? a.as_node().get("value") : nullptr;
-            if (text == nullptr || !text->is_string()) continue;
-            const std::string& code = text->as_string();
-            auto is_name_char = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_'; };
-            for (size_t i = 0; i < code.size();) {
-                size_t end = i;
-                while (end < code.size() && is_name_char(code[end])) ++end;
-                const std::string name = code.substr(i, end - i);
-                if (!name.empty() && is_ref_name(name)) emit_read(b, &call, name, ReadRole::Plain);
-                i = std::max(end, i + 1);
-            }
+        for (const natpy::frontend::GlueCall::Argument& a : glue->args) emit_reads(b, a.value, ReadRole::Plain);
+        if (!glue->args.empty()) return true;
+        const std::string& code = glue->text;
+        auto is_name_char = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_'; };
+        for (size_t i = 0; i < code.size();) {
+            size_t end = i;
+            while (end < code.size() && is_name_char(code[end])) ++end;
+            const std::string name = code.substr(i, end - i);
+            if (!name.empty() && is_ref_name(name)) emit_read(b, &call, name, ReadRole::Plain);
+            i = std::max(end, i + 1);
         }
         return true;
     }
