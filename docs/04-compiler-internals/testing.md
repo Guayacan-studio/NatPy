@@ -1006,7 +1006,9 @@ What would make two runs differ is kept out:
 ### 11.5 In CI, and in SGCL
 
 Each `Test` job runs its one battery with `coverage=1` and uploads its measurement; the `Coverage` job joins them and
-judges. It needs no secret, no service and no write access: the badge is an SVG that the tool writes with the baseline,
+judges. The macOS job, which is required to merge, also compares its own platform with the baseline restricted to it. It
+can fail where the union does not, when only another platform covers new code: the union's `coverage-baseline` artifact,
+committed, says so to the next run. The gate needs no secret, no service and no write access: the badge is an SVG that the tool writes with the baseline,
 and the gate rejects one that does not show the baseline's figure.
 
 SGCL's repository has the same gate over its own tests: its `tests/coverage/coverage.toml` describes the project, and

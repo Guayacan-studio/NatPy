@@ -57,6 +57,8 @@ jobs:
             runner: macos-15
             scons: target_platform=macos-desktop toolchain=clang coverage=1
             cross: stdlib_wheels stdlib_variants=ios-*-o0
+            # Judges its own platform too: this job is required to merge, whatever becomes of the union's.
+            coverage: true
             informative: false
           # Nothing is released for Linux yet, so a failure is reported without failing the run.
           - name: Linux x64, Clang 19
@@ -101,6 +103,10 @@ jobs:
           name: measurement-${{ matrix.id }}
           path: build/scons/testing-*-coverage/coverage/measurement.json
           retention-days: 7
+      # After the cross targets, so that untested code hides no other failure.
+      - name: Coverage of this platform
+        if: ${{ !cancelled() && matrix.coverage && steps.test.outcome == 'success' }}
+        run: python tools/coverage_gate.py check build/scons/testing-*-coverage/coverage/measurement.json --out coverage
       - name: Disk left
         if: always()
         run: df -h .

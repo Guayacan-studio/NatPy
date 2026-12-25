@@ -608,8 +608,8 @@ For a commit that reached `main` some other way, start the workflow by hand on `
   gh run download <run id> -n coverage-baseline -D tests/coverage
   ```
 
-  It needs no secret and no service, so it works the same for a fork. It blocks a merge only once the ruleset of `main`
-  requires the job `Coverage`.
+  It needs no secret and no service, so it works the same for a fork. The macOS job, required to merge, judges its own
+  platform the same way before that; the union blocks a merge once the ruleset of `main` requires the job `Coverage`.
 - **Cross targets**, after the tests: Windows runs `scons web_smoke` (the browser payload, and a program run under
   Node); macOS compiles the `ios-*-o0` stdlib payloads and runs nothing.
 
