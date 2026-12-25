@@ -42,11 +42,13 @@ ToolchainHost host_of(HostPlatform platform, std::map<std::string, std::string> 
     return host;
 }
 
+#if !defined(_WIN32)
 std::string script(const fs::path& path, const std::string& body) {
     write(path, "#!/bin/sh\n" + body + "\n");
     fs::permissions(path, fs::perms::owner_all);
     return path.generic_string();
 }
+#endif
 
 void test_command_lines() {
     ResolvedToolchain clang;

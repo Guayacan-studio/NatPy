@@ -5071,7 +5071,7 @@ void test_resolution_corners() {
     NATPY_CHECK_EQ(listed.venv, norm(dir / "env"));
     NATPY_CHECK_EQ(listed.child.cxx, "${NATPY_TEST_IN}/c++");
     NATPY_CHECK_EQ(listed.child.cc, norm(dir / "tools" / "cc"));
-    NATPY_CHECK_EQ(join(listed.child.lib_paths), norm(fs::path("/")).empty() ? "" : norm(fs::absolute("/").root_path()));
+    NATPY_CHECK_EQ(join(listed.child.lib_paths), norm(dir.root_path()));
 
     // Every switch in both positions, and a bundle identifier.
     project = load_clean(dir, head + "main = \"m\"\nembed-source = false\nno-stdlib = true\nnative-numbers = true\n"
