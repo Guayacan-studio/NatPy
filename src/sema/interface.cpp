@@ -68,6 +68,21 @@ std::map<std::string, ExternalModuleView> build_external_views(
 
 namespace {
 
+// Finds the classes of module `dotted_name`, still being resolved into `own`, and those of its imports.
+ClassLookup lookup_among(const std::string& dotted_name, const std::map<std::string, ClassInterface>& own,
+                         const std::map<std::string, ResolvedInterface>& imports) {
+    return [&](const TypeId& id) -> const ClassInterface* {
+        const std::map<std::string, ClassInterface>* classes = &own;
+        if (id.module != dotted_name) {
+            auto mod = imports.find(id.module);
+            if (mod == imports.end()) return nullptr;
+            classes = &mod->second.classes;
+        }
+        auto it = classes->find(id.name);
+        return it != classes->end() ? &it->second : nullptr;
+    };
+}
+
 // A type argument as a type of its own, classified by its class.
 TypeOfId classified_by(const ClassLookup& lookup) {
     return [&lookup](const TypeId& id) {
@@ -88,16 +103,14 @@ bool is_noreturn_annotation(const AstNode& ann) {
     std::string name;
     if (ann.kind() == "Name") name = ann.string_field("id").value_or("");
     if (ann.kind() == "Attribute") name = ann.string_field("attr").value_or("");
-    if (ann.kind() == "Constant") name = ann.string_field("value").value_or("");  // a string annotation
     return name == "NoReturn" || name == "Never";
 }
 
 // A default whose evaluation builds a new object (a call, a container display or comprehension, a ternary / `or`
 // chain of those), whose identity a once-per-def hoist preserves (functions-and-calls.md §6).
-bool default_builds_fresh_object(const AstNode* d) {
-    if (d == nullptr) return false;
+bool default_builds_fresh_object(const AstNode& d) {
     for (const char* fresh : {"Call", "List", "Dict", "Set", "ListComp", "SetComp", "DictComp", "IfExp", "BoolOp"}) {
-        if (d->kind() == fresh) return true;
+        if (d.kind() == fresh) return true;
     }
     return false;
 }
@@ -105,44 +118,14 @@ bool default_builds_fresh_object(const AstNode* d) {
 // Whether `p` takes `nullptr` for its default, which the body's prologue replaces (functions-and-calls.md §6). An empty
 // tuple is made anew without anyone noticing, but one of a type parameter's items has no spelling at the call.
 bool hoists_default(const ResolvedParam& p) {
-    if (!p.has_default || p.default_expr == nullptr || p.type.category == TypeCategory::Value) return false;
-    return default_builds_fresh_object(p.default_expr) ||
+    if (p.default_expr == nullptr || p.type.category == TypeCategory::Value) return false;
+    return default_builds_fresh_object(*p.default_expr) ||
            (p.default_expr->kind() == "Tuple" && !p.type.nullable && mentions_type_param(p.type.id));
 }
 
-// Mirrors checker.cpp's own `class_type_id_by_name` (own-module class wins,
-// else a from-import alias's (module, name) pair) -- needed here too since
-// `*args: T` synthesizes a `list[T]` ResolvedType by hand (below) rather
-// than going through `resolver.resolve()` on real annotation AST, so it
-// must look up `list`'s real owning module itself instead of leaving
-// TypeId::module empty (which, now that `list` is a real stdlib class --
-// see natpy_stdlib/builtins.py -- would silently name a DIFFERENT,
-// nonexistent bare-`list` type at the C++ level instead of the real,
-// namespaced `NatPy::builtins::list`).
-TypeId builtin_container_type_id(TypeResolver& resolver, const std::string& name, const std::vector<TypeId>& args) {
-    if (resolver.find_own_class(name) != nullptr) {
-        return TypeId{resolver.context().own_outline != nullptr ? resolver.context().own_outline->dotted_name : "",
-                       name, args};
-    }
-    auto ait = resolver.context().from_import_aliases.find(name);
-    if (ait != resolver.context().from_import_aliases.end()) {
-        return TypeId{ait->second.first, ait->second.second, args};
-    }
-    return TypeId{"", name, args};
-}
-
-TypeId list_class_type_id(TypeResolver& resolver, const std::vector<TypeId>& args) {
-    return builtin_container_type_id(resolver, "list", args);
-}
-
-// `dict[K, V]` counterpart to `list_class_type_id` -- needed for the same
-// reason (`**kwargs: V` synthesizes a `dict[str, V]` ResolvedType by hand
-// below, rather than going through `resolver.resolve()` on real annotation
-// AST), now that `dict` is a real stdlib class too (natpy_stdlib/
-// builtins.py).
-TypeId dict_class_type_id(TypeResolver& resolver, const std::vector<TypeId>& args) {
-    return builtin_container_type_id(resolver, "dict", args);
-}
+// The types of `*args: T` and `**kwargs: V`, whatever the module calls `list` and `dict`.
+TypeId list_class_type_id(const std::vector<TypeId>& args) { return TypeId{"builtins", "list", args}; }
+TypeId dict_class_type_id(const std::vector<TypeId>& args) { return TypeId{"builtins", "dict", args}; }
 
 // Resolves a generator function's element type T from its raw `-> X[...]`
 // return annotation (control-flow.md §3): recognizes `Iterator[T]` (the
@@ -183,20 +166,6 @@ std::optional<ResolvedType> resolve_generator_element_type(natpy::frontend::Type
 // early -- mid-class-resolution -- to see the owning class's own body yet).
 namespace {
 
-// True iff `m` declares a bracketed type parameter of its own named
-// `param_name` -- a method-level `T` shadowing the enclosing class's own
-// `T` (audit #5). Every occurrence of that name inside `m`'s own
-// params/return refers to the *method's* type parameter, never the
-// class's, so `infer_one_type_param` must not walk `m` at all when
-// inferring the class's own `param_name` -- matching by name alone (the
-// pre-existing bug) would silently conflate the two into one answer.
-bool method_shadows(const ResolvedFunction& m, const std::string& param_name) {
-    for (const ResolvedTypeParam& tp : m.type_params) {
-        if (tp.name == param_name) return true;
-    }
-    return false;
-}
-
 // Infers one type parameter's variance from every occurrence across `ci`'s
 // own fields, (non-constructor) method parameter/return types, and its own
 // base clauses (audit #2) -- `__init__`/`__new__` are exempt, matching real
@@ -230,21 +199,19 @@ VarianceLattice infer_one_type_param(const ClassInterface& ci, const std::string
         walk_type(base_type, type_param_name, VariancePosition::Covariant, acc, lookup, working_lookup);
     }
     for (const ResolvedFunction& impl : ci.methods) {
-        if (impl.name == "__init__" || impl.name == "__new__") continue;
+        if (impl.name == "__init__") continue;
         // A @final method, or one with its own bracketed type parameters, is never a real C++
         // vtable slot a variance view could override (is_virtual_for_variance, variance.h) --
         // its own occurrences of `type_param_name` are reachable only through `self` at the
         // object's own instantiation, never through a source-instantiation override, so they
         // place no constraint on the class's inferred variance for that parameter.
         if (!is_virtual_for_variance(impl)) continue;
-        if (method_shadows(impl, type_param_name)) continue;
         // An `@overload`-declared method's signatures are its overloads, not
         // its implementation's annotations (functions-and-calls.md §11).
         std::vector<const ResolvedFunction*> signatures;
         for (const ResolvedFunction& ov : impl.overloads) signatures.push_back(&ov);
         if (signatures.empty()) signatures.push_back(&impl);
         for (const ResolvedFunction* m : signatures) {
-            if (method_shadows(*m, type_param_name)) continue;
             for (const ResolvedParam& p : m->params) {
                 walk_type(p.type, type_param_name, VariancePosition::Contravariant, acc, lookup, working_lookup);
             }
@@ -275,16 +242,7 @@ VarianceLattice infer_one_type_param(const ClassInterface& ci, const std::string
 void infer_module_type_param_variance(const std::string& module_dotted_name,
                                        std::map<std::string, ClassInterface>& classes,
                                        const std::map<std::string, ResolvedInterface>& already_resolved_imports) {
-    ClassLookup lookup = [&](const TypeId& id) -> const ClassInterface* {
-        if (id.module == module_dotted_name) {
-            auto it = classes.find(id.name);
-            return it != classes.end() ? &it->second : nullptr;
-        }
-        auto mod_it = already_resolved_imports.find(id.module);
-        if (mod_it == already_resolved_imports.end()) return nullptr;
-        auto cls_it = mod_it->second.classes.find(id.name);
-        return cls_it != mod_it->second.classes.end() ? &cls_it->second : nullptr;
-    };
+    const ClassLookup lookup = lookup_among(module_dotted_name, classes, already_resolved_imports);
     // The *true* per-(class, type parameter) answer this fixed point is
     // converging towards. Seeded Bivariant for every parameter: "no evidence
     // yet, could still turn out either way" -- the lattice's own top element
@@ -444,30 +402,20 @@ struct OverrideParamMismatch {
 // function template constraint -- see this file's own method_is_generic checks elsewhere), so it
 // is never a genuine override candidate and is skipped here exactly like an overloaded name is.
 const ResolvedFunction* find_declaring_base_method(const ClassInterface& ci, const std::string& name,
-                                                   const ClassLookup& lookup, std::vector<ResolvedTypeParam>& out_tps,
-                                                   std::vector<TypeId>& out_args,
+                                                   const ClassLookup& lookup, TypeArgs& out_subst,
                                                    const ClassInterface** out_declaring_ci = nullptr) {
     for (const ResolvedBase& b : ci.bases) {
         const ClassInterface* bci = lookup(b.id);
         if (bci == nullptr) continue;
         for (const ResolvedFunction& bm : bci->methods) {
             if (bm.name != name || !bm.overloads.empty() || !bm.type_params.empty()) continue;
-            out_tps = bci->type_params;
-            out_args = b.id.args;
+            out_subst = bind_type_args(bci->type_params, b.id.args);
             if (out_declaring_ci != nullptr) *out_declaring_ci = bci;
             return &bm;
         }
-        std::vector<ResolvedTypeParam> tps;
-        std::vector<TypeId> args;
-        if (const ResolvedFunction* found =
-                find_declaring_base_method(*bci, name, lookup, tps, args, out_declaring_ci)) {
-            out_tps = tps;
-            std::map<std::string, TypeId> hop_subst;
-            for (size_t i = 0; i < bci->type_params.size() && i < b.id.args.size(); ++i) {
-                hop_subst[bci->type_params[i].name] = b.id.args[i];
-            }
-            out_args.clear();
-            for (const TypeId& a : args) out_args.push_back(substitute_type_params(a, hop_subst));
+        if (const ResolvedFunction* found = find_declaring_base_method(*bci, name, lookup, out_subst, out_declaring_ci)) {
+            const TypeArgs hop = bind_type_args(bci->type_params, b.id.args);
+            for (auto& [_, arg] : out_subst) arg = substitute_type_params(arg, hop);
             return found;
         }
     }
@@ -487,18 +435,16 @@ std::string python_method_name(const std::string& name) {
 // returns nullptr, says why `m` cannot override the method of that name.
 const ResolvedFunction* override_find_base_method(const ClassInterface& ci, const ResolvedFunction& m,
                                                    const ClassLookup& lookup,
-                                                   std::map<std::string, TypeId>& out_subst,
+                                                   TypeArgs& out_subst,
                                                    std::optional<OverrideParamMismatch>* out_mismatch = nullptr) {
-    std::vector<ResolvedTypeParam> tps;
-    std::vector<TypeId> args;
     const ClassInterface* declaring_ci = nullptr;
     const ResolvedFunction* bm =
-        is_private_method(m) ? nullptr : find_declaring_base_method(ci, m.name, lookup, tps, args, &declaring_ci);
+        is_private_method(m) ? nullptr : find_declaring_base_method(ci, m.name, lookup, out_subst, &declaring_ci);
     if (bm == nullptr) return nullptr;  // no same-named, override-eligible base method at all
     const OverrideBinding binding = bind_override(bm->params, m.params);
     auto mismatch = [&](OverrideParamMismatch why) {
-        why.base_class_name = declaring_ci != nullptr ? declaring_ci->name : "";
-        if (out_mismatch != nullptr && !out_mismatch->has_value()) *out_mismatch = std::move(why);
+        why.base_class_name = declaring_ci->name;
+        if (out_mismatch != nullptr) *out_mismatch = std::move(why);
         return nullptr;
     };
     if (!binding.problem.empty()) return mismatch({{}, {}, {}, {}, binding.problem});
@@ -519,12 +465,10 @@ const ResolvedFunction* override_find_base_method(const ClassInterface& ci, cons
             return mismatch({{}, {}, {}, {}, "changes its keyword-only parameters, which a dunder method cannot"});
         }
     }
-    std::map<std::string, TypeId> hop_subst;
-    for (size_t i = 0; i < tps.size() && i < args.size(); ++i) hop_subst[tps[i].name] = args[i];
     std::optional<OverrideParamMismatch> unsound;
     auto converts = [&](const ResolvedParam& bp, const ResolvedParam& p) {
         const ResolvedType from =
-            substitute_type_params(bp.variadic_element_type.value_or(bp.type), hop_subst, classified_by(lookup));
+            substitute_type_params(bp.variadic_element_type.value_or(bp.type), out_subst, classified_by(lookup));
         const TypeId& to = p.variadic_element_type.has_value() ? p.variadic_element_type->id : p.type.id;
         if (from.id == to || unsound.has_value()) return;
         const bool same_container = bp.kind == natpy::frontend::ParamKind::KwArg;
@@ -542,7 +486,6 @@ const ResolvedFunction* override_find_base_method(const ClassInterface& ci, cons
         }
     }
     if (unsound.has_value()) return mismatch(*unsound);
-    out_subst = hop_subst;
     return bm;
 }
 
@@ -582,22 +525,13 @@ namespace {
 void synthesize_structural_iterable_bases(const std::string& module_dotted_name,
                                           std::map<std::string, ClassInterface>& classes,
                                           const std::map<std::string, ResolvedInterface>& already_resolved_imports) {
-    ClassLookup lookup = [&](const TypeId& id) -> const ClassInterface* {
-        if (id.module == module_dotted_name) {
-            auto it = classes.find(id.name);
-            return it != classes.end() ? &it->second : nullptr;
-        }
-        auto mod_it = already_resolved_imports.find(id.module);
-        if (mod_it == already_resolved_imports.end()) return nullptr;
-        auto cls_it = mod_it->second.classes.find(id.name);
-        return cls_it != mod_it->second.classes.end() ? &cls_it->second : nullptr;
-    };
+    const ClassLookup lookup = lookup_among(module_dotted_name, classes, already_resolved_imports);
     for (auto& [cls_name, ci] : classes) {
         (void)cls_name;
         if (ci.is_protocol || ci.is_value_type) continue;  // neither can carry a real interface base
         const ResolvedFunction* iter_method = nullptr;
         for (const ResolvedFunction& m : ci.methods) {
-            if (m.name == "__iter__" && m.overloads.empty()) {
+            if (m.name == "__iter__") {
                 iter_method = &m;
                 break;
             }
@@ -641,16 +575,7 @@ bool fills_protocol_slot(const ResolvedFunction& m, const ResolvedFunction& slot
 // that would still miss a class.
 void derive_from_runtime_checkable_protocols(const ModuleOutline& outline, std::map<std::string, ClassInterface>& classes,
                                              const std::map<std::string, ResolvedInterface>& imports) {
-    ClassLookup lookup = [&](const TypeId& id) -> const ClassInterface* {
-        if (id.module == outline.dotted_name) {
-            auto it = classes.find(id.name);
-            return it != classes.end() ? &it->second : nullptr;
-        }
-        auto mod_it = imports.find(id.module);
-        if (mod_it == imports.end()) return nullptr;
-        auto cls_it = mod_it->second.classes.find(id.name);
-        return cls_it != mod_it->second.classes.end() ? &cls_it->second : nullptr;
-    };
+    const ClassLookup lookup = lookup_among(outline.dotted_name, classes, imports);
     std::vector<const ClassInterface*> protocols;
     const auto collect = [&](const std::map<std::string, ClassInterface>& from) {
         for (const auto& [_, ci] : from) {
@@ -748,22 +673,13 @@ void resolve_override_covariant_returns(const std::string& module_dotted_name,
                                         std::map<std::string, ClassInterface>& classes,
                                         const std::map<std::string, ResolvedInterface>& already_resolved_imports,
                                         DiagnosticSink& diagnostics) {
-    ClassLookup lookup = [&](const TypeId& id) -> const ClassInterface* {
-        if (id.module == module_dotted_name) {
-            auto it = classes.find(id.name);
-            return it != classes.end() ? &it->second : nullptr;
-        }
-        auto mod_it = already_resolved_imports.find(id.module);
-        if (mod_it == already_resolved_imports.end()) return nullptr;
-        auto cls_it = mod_it->second.classes.find(id.name);
-        return cls_it != mod_it->second.classes.end() ? &cls_it->second : nullptr;
-    };
+    const ClassLookup lookup = lookup_among(module_dotted_name, classes, already_resolved_imports);
     for (auto& [cls_name, ci] : classes) {
         (void)cls_name;
         for (ResolvedFunction& m : ci.methods) {
-            if (m.name == "__init__" || m.name == "__new__" || m.is_static || m.is_classmethod) continue;
+            if (m.name == "__init__" || m.is_static || m.is_classmethod) continue;
             if (!m.overloads.empty()) continue;  // @overload's own signatures are a separate concern
-            std::map<std::string, TypeId> subst;
+            TypeArgs subst;
             const ResolvedFunction* base_m = override_find_base_method(ci, m, lookup, subst);
             if (base_m == nullptr) continue;                     // not an override at all
             // A generator's slot holds the coroutine itself, which no other iterator converts to.
@@ -876,26 +792,17 @@ void check_override_params(const std::string& module_dotted_name,
                                      std::map<std::string, ClassInterface>& classes,
                                      const std::map<std::string, ResolvedInterface>& already_resolved_imports,
                                      DiagnosticSink& diagnostics) {
-    ClassLookup lookup = [&](const TypeId& id) -> const ClassInterface* {
-        if (id.module == module_dotted_name) {
-            auto it = classes.find(id.name);
-            return it != classes.end() ? &it->second : nullptr;
-        }
-        auto mod_it = already_resolved_imports.find(id.module);
-        if (mod_it == already_resolved_imports.end()) return nullptr;
-        auto cls_it = mod_it->second.classes.find(id.name);
-        return cls_it != mod_it->second.classes.end() ? &cls_it->second : nullptr;
-    };
+    const ClassLookup lookup = lookup_among(module_dotted_name, classes, already_resolved_imports);
     for (auto& [cls_name, ci] : classes) {
         (void)cls_name;
         for (ResolvedFunction& m : ci.methods) {
-            if (m.name == "__init__" || m.name == "__new__" || m.is_static || m.is_classmethod) continue;
+            if (m.name == "__init__" || m.is_static || m.is_classmethod) continue;
             if (m.name == "__post_init__" || !m.type_params.empty()) continue;
             if (!m.overloads.empty()) continue;  // @overload's own signatures are a separate concern
             for (const ResolvedBase& b : ci.bases) {
                 ClassInterface through;
                 through.bases = {b};
-                std::map<std::string, TypeId> subst;
+                TypeArgs subst;
                 std::optional<OverrideParamMismatch> mismatch;
                 override_find_base_method(through, m, lookup, subst, &mismatch);
                 if (mismatch.has_value()) {
@@ -925,27 +832,15 @@ void check_override_params(const std::string& module_dotted_name,
 void check_methods_of_two_bases(const std::string& module_dotted_name, std::map<std::string, ClassInterface>& classes,
                                 const std::map<std::string, ResolvedInterface>& already_resolved_imports,
                                 DiagnosticSink& diagnostics) {
-    ClassLookup lookup = [&](const TypeId& id) -> const ClassInterface* {
-        if (id.module == module_dotted_name) {
-            auto it = classes.find(id.name);
-            return it != classes.end() ? &it->second : nullptr;
-        }
-        auto mod_it = already_resolved_imports.find(id.module);
-        if (mod_it == already_resolved_imports.end()) return nullptr;
-        auto cls_it = mod_it->second.classes.find(id.name);
-        return cls_it != mod_it->second.classes.end() ? &cls_it->second : nullptr;
-    };
+    const ClassLookup lookup = lookup_among(module_dotted_name, classes, already_resolved_imports);
     // `name` as each class of the base chain that declares it does, in the terms of the class at its bottom.
     using Declared = std::map<const ClassInterface*, ResolvedFunction>;
-    std::function<void(const ClassInterface&, const std::map<std::string, TypeId>&, const std::string&, Declared&)> collect =
-        [&](const ClassInterface& ci, const std::map<std::string, TypeId>& subst, const std::string& name, Declared& out) {
+    std::function<void(const ClassInterface&, const TypeArgs&, const std::string&, Declared&)> collect =
+        [&](const ClassInterface& ci, const TypeArgs& subst, const std::string& name, Declared& out) {
             for (const ResolvedBase& b : ci.bases) {
                 const ClassInterface* bci = lookup(b.id);
                 if (bci == nullptr) continue;
-                std::map<std::string, TypeId> hop;
-                for (size_t i = 0; i < bci->type_params.size() && i < b.id.args.size(); ++i) {
-                    hop[bci->type_params[i].name] = substitute_type_params(b.id.args[i], subst);
-                }
+                const TypeArgs hop = bind_type_args(bci->type_params, substitute_type_params(b.id, subst).args);
                 for (const ResolvedFunction& m : bci->methods) {
                     if (m.name != name) continue;
                     ResolvedFunction seen = m;
@@ -1072,9 +967,7 @@ void check_type_value_cycles(const std::string& module, const std::map<std::stri
             while (!pending.empty() && reached.count(name) == 0) {
                 const std::string cur = pending.back();
                 pending.pop_back();
-                auto it = before.find(cur);
-                if (it == before.end()) continue;
-                for (const std::string& d : it->second) {
+                for (const std::string& d : before.at(cur)) {
                     if (reached.insert(d).second) pending.push_back(d);
                 }
             }
@@ -1484,7 +1377,7 @@ ResolvedFunction resolve_function(const FunctionSig& fn, bool is_method, TypeRes
                 diagnostics.emplace_back(Severity::Error, Stage::Resolve, *misuse, rp.span);
             }
             rp.variadic_element_type = elem;
-            rp.type = ResolvedType{list_class_type_id(resolver, {elem.id}), TypeCategory::Reference, false, false};
+            rp.type = ResolvedType{list_class_type_id({elem.id}), TypeCategory::Reference, false, false};
             rp.passing = rp.type.passing();
             rp.has_default = false;  // *args is never individually defaulted
         } else if (p.kind == natpy::frontend::ParamKind::KwArg) {
@@ -1495,7 +1388,7 @@ ResolvedFunction resolve_function(const FunctionSig& fn, bool is_method, TypeRes
             }
             rp.variadic_element_type = elem;
             TypeId key_id{"builtins", "str", {}};
-            rp.type = ResolvedType{dict_class_type_id(resolver, {key_id, elem.id}), TypeCategory::Reference, false, false};
+            rp.type = ResolvedType{dict_class_type_id({key_id, elem.id}), TypeCategory::Reference, false, false};
             rp.passing = rp.type.passing();
             rp.has_default = false;  // **kwargs is never individually defaulted
         } else {
@@ -1619,13 +1512,11 @@ ResolvedFunction resolve_function(const FunctionSig& fn, bool is_method, TypeRes
             for (size_t i = 0; i < other.params.size(); ++i) {
                 const ResolvedType& a = other.params[i].type;
                 const ResolvedType& b = ov->params[i].type;
-                if (a.id != b.id || a.nullable != b.nullable) return false;
+                if (a.id != b.id) return false;
             }
             return true;
         };
-        bool duplicate = false;
-        for (const ResolvedFunction& other : rf.overloads) duplicate = duplicate || same_params(other);
-        if (duplicate) {
+        if (std::any_of(rf.overloads.begin(), rf.overloads.end(), same_params)) {
             // Each overload is its own C++ overload, told apart by parameter types alone.
             diagnostics.emplace_back(Severity::Error, Stage::Resolve,
                                      "@overload of '" + fn.name + "' repeats an earlier overload's parameter types",
@@ -1645,15 +1536,10 @@ ResolvedFunction resolve_function(const FunctionSig& fn, bool is_method, TypeRes
 // default, so a call omitting the argument binds the arm the default was written for.
 size_t default_arm_index(const ResolvedParam& p) {
     const AstNode* d = p.default_expr;
-    if (d == nullptr) return 0;
     // A negative number literal is a unary minus over the constant.
-    if (d->kind() == "UnaryOp") {
-        const AstNode& operand = d->node("operand");
-        d = &operand;
-    }
+    if (d->kind() == "UnaryOp") d = &d->node("operand");
     if (d->kind() != "Constant") return 0;
     const AstValue* v = d->get("value");
-    if (v == nullptr || v->is_null()) return 0;
     std::vector<const char*> preference;
     if (v->is_bool()) preference = {"bool", "int", "float"};
     else if (v->is_int()) preference = {"int", "float"};
@@ -1769,7 +1655,7 @@ void expand_union_param_overloads(const FunctionSig& fn, ResolvedFunction& rf, b
     }
 
     std::map<size_t, size_t> default_arm;
-    for (size_t idx : union_param_idx) default_arm[idx] = rf.params[idx].has_default ? default_arm_index(rf.params[idx]) : 0;
+    for (size_t idx : union_param_idx) default_arm[idx] = rf.params[idx].default_expr != nullptr ? default_arm_index(rf.params[idx]) : 0;
 
     for (const std::vector<size_t>& combo : combos) {
         ResolvedFunction ov = rf;  // copies params/return/decorators as-is
@@ -1802,7 +1688,6 @@ void expand_union_param_overloads(const FunctionSig& fn, ResolvedFunction& rf, b
 // `Enum`/`IntEnum`/`StrEnum` base by literal spelling without a full
 // module-resolution round trip).
 std::optional<std::string> simple_type_expr_name(TypeExpr expr) {
-    if (expr == nullptr) return std::nullopt;
     if (expr->kind() == "Name") return expr->string_field("id");
     if (expr->kind() == "Attribute") return expr->string_field("attr");
     return std::nullopt;
@@ -1822,10 +1707,7 @@ std::optional<std::string> simple_type_expr_name(TypeExpr expr) {
 // count, not a same-named user type.
 bool is_immutable_type(const ClassInterface& ci) {
     if (ci.category == TypeCategory::Value) return true;
-    bool is_builtin = ci.id.module.empty() || ci.id.module == "builtins";
-    if (is_builtin && (ci.id.name == "str" || ci.id.name == "tuple")) return true;
-    if (ci.dataclass.frozen) return true;
-    return false;
+    return ci.dataclass.frozen || (ci.id.module == "builtins" && ci.id.name == "str");
 }
 
 // The 12 in-place dunders (operators-dunders.md §4) that a class must not
@@ -1853,7 +1735,6 @@ bool is_inplace_dunder_name(const std::string& name) {
 bool class_constant_initializer_is_pure(const AstNode& expr, TypeResolver& resolver) {
     if (expr.kind() == "Constant") {
         const AstValue* v = expr.get("value");
-        if (v == nullptr) return false;
         return v->is_bool() || v->is_int() || v->is_double();
     }
     if (expr.kind() == "UnaryOp") {
@@ -1870,9 +1751,8 @@ bool class_constant_initializer_is_pure(const AstNode& expr, TypeResolver& resol
             return false;
         }
         if (!expr.list("keywords").empty()) return false;
-        for (const AstValue& a : expr.list("args")) {
-            if (!a.is_node()) return false;
-            if (!class_constant_initializer_is_pure(a.as_node(), resolver)) return false;
+        for (const AstNode& a : expr.nodes("args")) {
+            if (!class_constant_initializer_is_pure(a, resolver)) return false;
         }
         return true;
     }
@@ -1908,7 +1788,7 @@ std::optional<const AstNode*> classvar_inner_impl(const AstNode* ann) {
 }
 
 bool is_class_constant_field(const ClassInterface& ci, const ResolvedField& f, TypeResolver& resolver) {
-    if (!f.is_final || !f.has_default || f.default_expr == nullptr) return false;
+    if (!f.is_final || f.default_expr == nullptr) return false;
     // A dataclass field's class-body default is its synthesized
     // constructor's parameter default, and an enum member's is the member
     // value itself -- both already have their own, different lowering.
@@ -1919,7 +1799,6 @@ bool is_class_constant_field(const ClassInterface& ci, const ResolvedField& f, T
     // machinery exists to avoid (modules.md). Such a field stays an ordinary
     // field, unchanged.
     if (f.type.category != TypeCategory::Value) return false;
-    if (f.type.is_type_param) return false;
     return class_constant_initializer_is_pure(*f.default_expr, resolver);
 }
 
@@ -1931,7 +1810,7 @@ std::optional<int64_t> eval_enum_int_expr(const AstNode& e, const std::vector<Re
     const std::string& k = e.kind();
     if (k == "Constant") {
         const AstValue* v = e.get("value");
-        if (v == nullptr || v->is_null() || v->is_bool() || !v->is_int()) return std::nullopt;
+        if (!v->is_int()) return std::nullopt;
         return v->as_int();
     }
     if (k == "Name") {
@@ -2003,7 +1882,6 @@ std::optional<int64_t> eval_enum_int_expr(const AstNode& e, const std::vector<Re
 // down the pipeline that could tell it apart from an absent base.
 bool class_declares_protocol_base(const ClassDecl& cls) {
     for (const TypeExpr& base : cls.bases) {
-        if (base == nullptr) continue;
         if (base->kind() == "Name" && base->string_field("id").value_or("") == "Protocol") return true;
         if (base->kind() == "Attribute" && base->string_field("attr").value_or("") == "Protocol") return true;
     }
@@ -2049,7 +1927,7 @@ ClassInterface resolve_class(const ClassDecl& cls, const std::string& own_module
             ResolvedEnumMember rem;
             rem.name = em.name;
             rem.span = em.span;
-            bool is_auto_call = em.value != nullptr && em.value->kind() == "Call" &&
+            bool is_auto_call = em.value->kind() == "Call" &&
                                  em.value->node("func").kind() == "Name" &&
                                  em.value->node("func").string_field("id").value_or("") == "auto" &&
                                  em.value->list("args").empty();
@@ -2077,7 +1955,7 @@ ClassInterface resolve_class(const ClassDecl& cls, const std::string& own_module
             // literal check below -- CPython accepts it like any other value.
             const AstNode* value_ast = em.value;
             bool negated = false;
-            if (value_ast != nullptr && value_ast->kind() == "UnaryOp") {
+            if (value_ast->kind() == "UnaryOp") {
                 const AstNode& op = value_ast->node("op");
                 const AstNode& operand = value_ast->node("operand");
                 if (operand.kind() == "Constant" &&
@@ -2086,9 +1964,8 @@ ClassInterface resolve_class(const ClassDecl& cls, const std::string& own_module
                     value_ast = &operand;
                 }
             }
-            const AstValue* value = value_ast != nullptr ? value_ast->get("value") : nullptr;
-            if (value_ast != nullptr && value_ast->kind() == "Constant" && value != nullptr && !value->is_null() &&
-                !value->is_bool() && (value->is_int() || value->is_string())) {
+            const AstValue* value = value_ast->get("value");
+            if (value_ast->kind() == "Constant" && (value->is_int() || value->is_string())) {
                 // An `IntEnum`/`StrEnum` fixes its members' value type by
                 // declaration: CPython coerces every member value through
                 // `int()`/`str()` at class-creation time and raises when that
@@ -2125,7 +2002,7 @@ ClassInterface resolve_class(const ClassDecl& cls, const std::string& own_module
                     any_int = true;
                 }
             } else if (std::optional<int64_t> folded =
-                           (value_ast != nullptr && ci.enum_kind != EnumKind::StrEnum)
+                           ci.enum_kind != EnumKind::StrEnum
                                ? eval_enum_int_expr(*value_ast, ci.enum_members)
                                : std::nullopt;
                        folded.has_value()) {
@@ -2238,7 +2115,7 @@ ClassInterface resolve_class(const ClassDecl& cls, const std::string& own_module
             std::optional<ResolvedType> resolved = resolver.resolve(*inner, diagnostics);
             if (!resolved.has_value()) continue;
             cv.type = *resolved;
-            if (cv.type.is_type_param || mentions_type_param(cv.type.id)) {
+            if (mentions_type_param(cv.type.id)) {
                 diagnostics.emplace_back(Severity::Error, Stage::Resolve,
                                          "class variable '" + f.name + "' cannot mention a type parameter: one value "
                                          "is shared by every parametrization of the class",
@@ -2258,8 +2135,7 @@ ClassInterface resolve_class(const ClassDecl& cls, const std::string& own_module
         // infers it from the initializer (modules.md §8) once every class is resolved.
         const bool bare_final = f.default_expr != nullptr &&
                                 natpy::frontend::final_annotation_kind(f.type) == natpy::frontend::FinalAnnotation::Bare;
-        std::optional<ResolvedType> resolved = f.type != nullptr && !bare_final ? resolver.resolve(f.type, diagnostics)
-                                                                                 : std::nullopt;
+        std::optional<ResolvedType> resolved = bare_final ? std::nullopt : resolver.resolve(f.type, diagnostics);
         rfield.type = resolved.value_or(ResolvedType{});
         if (std::optional<std::string> misuse = enum_base_marker_misuse(rfield.type, "field type")) {
             diagnostics.emplace_back(Severity::Error, Stage::Resolve, *misuse, rfield.span);
@@ -2293,7 +2169,6 @@ ClassInterface resolve_class(const ClassDecl& cls, const std::string& own_module
     // registration since the RHS (`_GridBaseAP` for `type AP =
     // _GridBaseAP`) is just an ordinary already-declared name.
     for (const natpy::frontend::TypeAliasInfo& alias : cls.type_aliases) {
-        if (alias.value == nullptr) continue;
         std::optional<ResolvedType> resolved_alias = resolver.resolve(alias.value, diagnostics);
         if (resolved_alias.has_value()) {
             ci.type_aliases[alias.name] = *resolved_alias;
@@ -2312,7 +2187,6 @@ ClassInterface resolve_class(const ClassDecl& cls, const std::string& own_module
                     "' is decorated with a user-defined decorator, which is not yet implemented "
                     "(function-decorators.md §1); decorate free functions only",
                 method.span);
-            continue;
         }
         ResolvedFunction method_rf = resolve_function(method, /*is_method=*/true, resolver, diagnostics);
         if (method.overloads.empty()) expand_union_param_overloads(method, method_rf, /*is_method=*/true, diagnostics);
@@ -2349,7 +2223,7 @@ ClassInterface resolve_class(const ClassDecl& cls, const std::string& own_module
     for (const ClassDecl::PropertyDecl& pd : cls.properties) {
         PropertyInfo info;
         info.name = pd.name;
-        if (!pd.getter_method.has_value() || *pd.getter_method >= ci.methods.size()) {
+        if (!pd.getter_method.has_value()) {
             diagnostics.emplace_back(
                 Severity::Error, Stage::Check,
                 "property '" + pd.name + "' has no getter -- a property requires a @property getter "
@@ -2362,7 +2236,7 @@ ClassInterface resolve_class(const ClassDecl& cls, const std::string& own_module
         info.value_type = ci.methods[info.getter].return_type;
         info.setter_value_type = info.value_type;
 
-        if (pd.setter_method.has_value() && *pd.setter_method < ci.methods.size()) {
+        if (pd.setter_method.has_value()) {
             info.setter = *pd.setter_method;
             const ResolvedFunction& setter = ci.methods[*info.setter];
             // `self` is stripped from ResolvedFunction::params, so the value
@@ -2376,9 +2250,7 @@ ClassInterface resolve_class(const ClassDecl& cls, const std::string& own_module
                 info.setter_value_type = setter.params[0].type;
             }
         }
-        if (pd.deleter_method.has_value() && *pd.deleter_method < ci.methods.size()) {
-            info.deleter = *pd.deleter_method;
-        }
+        info.deleter = pd.deleter_method;
         ci.properties.push_back(std::move(info));
     }
 
@@ -2414,7 +2286,7 @@ std::string canonical_decorator_default(const AstNode* node) {
     }
     if (node->kind() != "Constant") return "?" + node->kind();
     const AstValue* value = node->get("value");
-    if (value == nullptr || value->is_null()) return "None";
+    if (value->is_null()) return "None";
     if (value->is_bool()) return value->as_bool() ? "True" : "False";
     if (value->is_int()) return "i" + std::to_string(value->as_int());
     if (value->is_double()) return "f" + std::to_string(value->as_double());
@@ -2558,7 +2430,7 @@ std::string canonical_interface_string(const ResolvedInterface& iface, const Mod
             if (i != 0) out << ",";
             out << gai.type_param_names[i];
         }
-        out << "):value=" << (gai.value != nullptr ? gai.value->kind() : "null")
+        out << "):value=" << gai.value->kind()
             << (gai.resolved.has_value() ? ":" + canonical_type_ref(*gai.resolved) : "") << "\n";
     }
     out << "]\n";
@@ -2591,9 +2463,7 @@ std::string canonical_interface_string(const ResolvedInterface& iface, const Mod
     import_modules.erase(std::unique(import_modules.begin(), import_modules.end()), import_modules.end());
     out << "imports[\n";
     for (const std::string& module : import_modules) {
-        auto it = already_resolved_imports.find(module);
-        uint64_t fp = it != already_resolved_imports.end() ? it->second.fp_iface : 0;
-        out << "import:" << module << ":fp=" << fp << "\n";
+        out << "import:" << module << ":fp=" << already_resolved_imports.at(module).fp_iface << "\n";
     }
     out << "]\n";
 
@@ -2734,10 +2604,7 @@ bool value_type_is_standard_layout(const ClassInterface& ci, const std::vector<T
 }
 
 bool is_aggregate_param_type(const ResolvedType& type) {
-    if (type.nullable || type.is_type_param || type.id.is_type_param || type.is_native_cpp || type.is_generator ||
-        is_native_cpp_module(type.id.module)) {
-        return false;
-    }
+    if (type.nullable || type.is_type_param || type.is_generator || is_native_cpp(type)) return false;
     if (type.id.module.empty() && type.id.name == "tuple") return true;
     const std::string& n = type.id.name;
     return type.category == TypeCategory::Value && n != "int" && n != "float" && n != "bool";
@@ -2835,8 +2702,8 @@ const natpy::frontend::AstNode* make_default_empty_list_constant(const natpy::di
 // `Callable[[list[object | None], dict[str, object | None]], R]`, so the
 // wrapper body's `func(*args, **kwargs)` lowers to a plain two-argument
 // `func(__args, __kwargs)` call through `std::function`.
-std::optional<ResolvedFunction> synthesize_wrapper_template(const DecoratorSchema& schema, TypeResolver& resolver,
-                                                            DiagnosticSink& diagnostics) {
+ResolvedFunction synthesize_wrapper_template(const DecoratorSchema& schema, TypeResolver& resolver,
+                                             DiagnosticSink& diagnostics) {
     ResolvedFunction wf;
     wf.name = schema.name + "__natpy_wrapper";
     wf.span = schema.span;
@@ -2853,8 +2720,8 @@ std::optional<ResolvedFunction> synthesize_wrapper_template(const DecoratorSchem
 
     ResolvedType elem = decorator_boxed_element_type();
     TypeId str_id{"builtins", "str", {}};
-    TypeId list_id = list_class_type_id(resolver, {elem.id});
-    TypeId dict_id = dict_class_type_id(resolver, {str_id, elem.id});
+    TypeId list_id = list_class_type_id({elem.id});
+    TypeId dict_id = dict_class_type_id({str_id, elem.id});
     TypeId callable_id{"", "Callable", {list_id, dict_id, r_type.id}};
 
     ResolvedParam func_p;
@@ -3001,27 +2868,13 @@ const std::set<std::string> kRecognizedCompilerDecorators = {
 // (function-decorators.md §3: "v1 never silently ignores an unrecognized
 // decorator"). Property setter/deleter attributes remain compiler-recognized;
 // qualified module attributes are retained for imported decorator resolution.
-void reject_unknown_decorators(const std::vector<AstValue>& decorator_list, const std::set<std::string>& module_fn_names,
-                               const std::set<std::string>& imported_module_bindings,
+void reject_unknown_decorators(const AstNode& function, const std::set<std::string>& module_fn_names,
                                DiagnosticSink& diagnostics) {
-    for (const AstValue& dv : decorator_list) {
-        if (!dv.is_node()) continue;
-        const AstNode& deco = dv.as_node();
-        std::string callee;
+    for (const AstNode& deco : function.nodes("decorator_list")) {
         const AstNode& callee_node = natpy::frontend::decorator_callee(deco);
-        if (callee_node.kind() == "Name") {
-            callee = callee_node.string_field("id").value_or("");
-        } else if (callee_node.kind() == "Attribute") {
-            const AstNode& base = callee_node.node("value");
-            std::string attr = callee_node.string_field("attr").value_or("");
-            if (attr == "setter" || attr == "deleter") continue;
-            if (base.kind() != "Name" ||
-                imported_module_bindings.count(base.string_field("id").value_or("")) == 0) continue;
-            continue;
-        } else {
-            continue;
-        }
-        if (callee.empty() || kRecognizedCompilerDecorators.count(callee) != 0 || module_fn_names.count(callee) != 0) continue;
+        if (callee_node.kind() != "Name") continue;
+        const std::string callee = callee_node.string_field("id").value_or("");
+        if (kRecognizedCompilerDecorators.count(callee) != 0 || module_fn_names.count(callee) != 0) continue;
         diagnostics.emplace_back(Severity::Error, Stage::Resolve,
                               "decorator '@" + callee + "' is not a valid user-defined decorator definition "
                               "(function-decorators.md §3)",
@@ -3036,23 +2889,16 @@ void reject_unknown_decorators(const std::vector<AstValue>& decorator_list, cons
 
 void check_unknown_decorator_applications(const ModuleOutline& outline, const std::set<std::string>& module_fn_names,
                                           DiagnosticSink& diagnostics) {
-    std::set<std::string> imported_module_bindings;
-    for (const auto& imp : outline.imports) {
-        if (imp.kind == natpy::frontend::ImportKind::Import) {
-            imported_module_bindings.insert(imp.module_alias.value_or(imp.module.substr(0, imp.module.find('.'))));
-        }
-    }
     for (const AstNode& node : outline.ast.nodes("body")) {
         if (node.kind() == "ClassDef") {
             for (const AstNode& member : node.nodes("body")) {
                 if (member.kind() != "FunctionDef") continue;
-                reject_unknown_decorators(member.list("decorator_list"), module_fn_names, imported_module_bindings,
-                                          diagnostics);
+                reject_unknown_decorators(member, module_fn_names, diagnostics);
             }
             continue;
         }
         if (node.kind() != "FunctionDef") continue;
-        reject_unknown_decorators(node.list("decorator_list"), module_fn_names, imported_module_bindings, diagnostics);
+        reject_unknown_decorators(node, module_fn_names, diagnostics);
     }
 }
 
@@ -3080,8 +2926,7 @@ bool default_is_evaluated_once(const AstNode& d, const ResolvedInterface& own,
     const std::string& k = d.kind();
     auto any_child = [&](std::initializer_list<const char*> node_fields, std::initializer_list<const char*> list_fields) {
         for (const char* f : node_fields) {
-            const AstNode* c = d.child(f);
-            if (c == nullptr || default_is_evaluated_once(*c, own, imports)) return true;
+            if (default_is_evaluated_once(d.node(f), own, imports)) return true;
         }
         for (const char* f : list_fields) {
             for (const AstNode& v : d.nodes(f)) {
@@ -3195,15 +3040,15 @@ void assign_default_cells(ResolvedInterface& result, const std::map<std::string,
         if (is_protocol) return;
         for (size_t i = 0; i < fn.params.size(); ++i) {
             const ResolvedParam& p = fn.params[i];
-            if (!p.has_default || p.default_expr == nullptr || p.dataclass_default_owner.has_value()) continue;
+            if (p.default_expr == nullptr) continue;
             if (default_is_spelled_inline(*p.default_expr, p.type, result, imports)) continue;
             const bool evaluated_once = default_is_evaluated_once(*p.default_expr, result, imports);
             bool generic = false;
             bool type_differs = false;
             for (ResolvedFunction* v : variants) {
-                if (i >= v->params.size() || v->params[i].default_expr != p.default_expr) continue;
+                if (v->params[i].default_expr != p.default_expr) continue;
                 const ResolvedType& t = v->params[i].type;
-                if (t.is_type_param || mentions_type_param(t.id)) generic = true;
+                if (mentions_type_param(t.id)) generic = true;
                 if (!(t.id == p.type.id) || t.nullable != p.type.nullable) type_differs = true;
             }
             if (generic || (!tps.empty() && ast_mentions_name(*p.default_expr, tps))) {
@@ -3238,7 +3083,7 @@ void assign_default_cells(ResolvedInterface& result, const std::map<std::string,
             const std::pair<int, int> at{p.default_expr->span().line.value_or(0), p.default_expr->span().column.value_or(0)};
             const std::string cell = cells.emplace(at, default_cell_name(path, p.name)).first->second;
             for (ResolvedFunction* v : variants) {
-                if (i >= v->params.size() || v->params[i].default_expr != p.default_expr) continue;
+                if (v->params[i].default_expr != p.default_expr) continue;
                 v->params[i].default_cell = cell;
                 // The cell already shares one object across calls: the parameter keeps its own type and its
                 // C++ default argument reads the cell, with no `nullptr` sentinel to confuse with a `None` argument.
@@ -3255,7 +3100,6 @@ void assign_default_cells(ResolvedInterface& result, const std::map<std::string,
         for (const ResolvedTypeParam& tp : ci.type_params) tps.insert(tp.name);
         // A ClassVar is its cell, whatever its value.
         for (ResolvedField& cv : ci.class_vars) {
-            if (cv.default_expr == nullptr) continue;
             if (!tps.empty() && ast_mentions_name(*cv.default_expr, tps)) {
                 diagnostics.emplace_back(Severity::Error, Stage::Resolve,
                                          "class variable '" + cv.name + "' cannot be computed from a type parameter: "
@@ -3270,7 +3114,7 @@ void assign_default_cells(ResolvedInterface& result, const std::map<std::string,
         for (ResolvedField& f : ci.fields) {
             if (f.default_expr == nullptr || f.default_factory != nullptr) continue;
             const bool shared = default_is_evaluated_once(*f.default_expr, result, imports);
-            bool generic = f.type.is_type_param || mentions_type_param(f.type.id) ||
+            bool generic = mentions_type_param(f.type.id) ||
                            (!tps.empty() && ast_mentions_name(*f.default_expr, tps));
             if (generic) {
                 if (!shared) continue;
@@ -3298,16 +3142,7 @@ void assign_default_cells(ResolvedInterface& result, const std::map<std::string,
 // C++) makes a concrete override (`def m(self, v: Body)`) take its argument by value too.
 void assign_aggregate_param_passing(ResolvedInterface& result,
                                     const std::map<std::string, ResolvedInterface>& already_resolved_imports) {
-    ClassLookup lookup = [&](const TypeId& id) -> const ClassInterface* {
-        if (id.module == result.dotted_name) {
-            auto it = result.classes.find(id.name);
-            return it != result.classes.end() ? &it->second : nullptr;
-        }
-        auto mod_it = already_resolved_imports.find(id.module);
-        if (mod_it == already_resolved_imports.end()) return nullptr;
-        auto cls_it = mod_it->second.classes.find(id.name);
-        return cls_it != mod_it->second.classes.end() ? &cls_it->second : nullptr;
-    };
+    const ClassLookup lookup = lookup_among(result.dotted_name, result.classes, already_resolved_imports);
     std::function<void(ResolvedFunction&)> apply = [&](ResolvedFunction& rf) {
         for (ResolvedParam& p : rf.params) {
             if (p.variadic_element_type.has_value() || p.should_hoist_default) continue;
@@ -3324,18 +3159,14 @@ void assign_aggregate_param_passing(ResolvedInterface& result,
         if (!done.insert(ci.name).second) return;
         for (const ResolvedBase& b : ci.bases) {
             if (b.id.module != result.dotted_name) continue;
-            auto it = result.classes.find(b.id.name);
-            if (it != result.classes.end()) visit(it->second);
+            visit(result.classes.at(b.id.name));
         }
         for (ResolvedFunction& m : ci.methods) {
             apply(m);
             if (m.is_static || m.is_classmethod || !m.overloads.empty() || !m.type_params.empty()) continue;
-            std::vector<ResolvedTypeParam> tps;
-            std::vector<TypeId> args;
-            const ResolvedFunction* bm = find_declaring_base_method(ci, m.name, lookup, tps, args);
+            TypeArgs subst;
+            const ResolvedFunction* bm = find_declaring_base_method(ci, m.name, lookup, subst);
             if (bm == nullptr || bm->params.size() != m.params.size()) continue;
-            std::map<std::string, TypeId> subst;
-            for (size_t i = 0; i < tps.size() && i < args.size(); ++i) subst[tps[i].name] = args[i];
             for (size_t i = 0; i < m.params.size(); ++i) {
                 ResolvedParam& p = m.params[i];
                 const ResolvedParam& bp = bm->params[i];
@@ -3376,20 +3207,15 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
     for (const ClassDecl& cls : outline.classes) {
         std::set<std::string> seen;
         std::vector<std::string> pending{cls.name};
-        bool cyclic = false;
-        while (!pending.empty() && !cyclic) {
+        while (!pending.empty()) {
             std::string current = std::move(pending.back());
             pending.pop_back();
             for (const ResolvedBase& b : result.classes.at(current).bases) {
-                if (b.id.module != outline.dotted_name || result.classes.count(b.id.name) == 0) continue;
-                if (b.id.name == cls.name) {
-                    cyclic = true;
-                    break;
-                }
+                if (b.id.module != outline.dotted_name) continue;
                 if (seen.insert(b.id.name).second) pending.push_back(b.id.name);
             }
         }
-        if (cyclic) {
+        if (seen.count(cls.name) != 0) {
             diagnostics.emplace_back(Severity::Error, Stage::Resolve,
                                      "class '" + cls.name + "' inherits from itself (directly or through its bases)",
                                      cls.span);
@@ -3409,7 +3235,6 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
             }
             auto it = std::find_if(ci.fields.begin(), ci.fields.end(),
                                    [&](const ResolvedField& rf) { return rf.name == f.name; });
-            if (it == ci.fields.end()) continue;
             std::optional<ResolvedType> inferred =
                 infer_final_initializer_type(outline, result, already_resolved_imports, *f.default_expr);
             if (!inferred.has_value()) {
@@ -3428,26 +3253,17 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
     }
     // classes-inheritance.md §1a: instance state comes from at most one base, which is the class's primary base.
     {
-        ClassLookup lookup = [&](const TypeId& id) -> const ClassInterface* {
-            if (id.module == outline.dotted_name) {
-                auto it = result.classes.find(id.name);
-                return it != result.classes.end() ? &it->second : nullptr;
-            }
-            auto mod_it = already_resolved_imports.find(id.module);
-            if (mod_it == already_resolved_imports.end()) return nullptr;
-            auto cls_it = mod_it->second.classes.find(id.name);
-            return cls_it != mod_it->second.classes.end() ? &cls_it->second : nullptr;
-        };
+        const ClassLookup lookup = lookup_among(outline.dotted_name, result.classes, already_resolved_imports);
         // `name = "a"` in the body of a class whose base declares `name`: another starting value for the base's field.
-        std::function<const ResolvedField*(const ClassInterface&, const std::string&, int)> held =
-            [&](const ClassInterface& ci, const std::string& name, int depth) -> const ResolvedField* {
+        std::function<const ResolvedField*(const ClassInterface&, const std::string&)> held =
+            [&](const ClassInterface& ci, const std::string& name) -> const ResolvedField* {
             for (const ResolvedBase& b : ci.bases) {
-                const ClassInterface* bci = depth < 32 ? lookup(b.id) : nullptr;
+                const ClassInterface* bci = lookup(b.id);
                 if (bci == nullptr) continue;
                 for (const ResolvedField& f : bci->fields) {
                     if (f.name == name) return &f;
                 }
-                if (const ResolvedField* f = held(*bci, name, depth + 1)) return f;
+                if (const ResolvedField* f = held(*bci, name)) return f;
             }
             return nullptr;
         };
@@ -3456,11 +3272,8 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
             // A dataclass's own fields are the annotated ones, so there it would change nothing an instance starts from.
             if (ci.enum_kind != EnumKind::None || ci.dataclass.present) continue;
             for (const ClassDecl::EnumMember& assigned : cls.enum_members) {
-                const ResolvedField* field = held(ci, assigned.name, 0);
-                if (field == nullptr || assigned.value == nullptr || field->type.is_type_param ||
-                    mentions_type_param(field->type.id)) {
-                    continue;
-                }
+                const ResolvedField* field = held(ci, assigned.name);
+                if (field == nullptr || mentions_type_param(field->type.id)) continue;
                 ResolvedField f;
                 f.name = assigned.name;
                 f.type = field->type;
@@ -3494,16 +3307,7 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
     // this pass's own header comment) before anything below relies on nominal relationships.
     synthesize_structural_iterable_bases(outline.dotted_name, result.classes, already_resolved_imports);
     derive_from_runtime_checkable_protocols(outline, result.classes, already_resolved_imports);
-    const ClassLookup any_class = [&](const TypeId& id) -> const ClassInterface* {
-        const std::map<std::string, ClassInterface>* classes = &result.classes;
-        if (id.module != outline.dotted_name) {
-            auto mod = already_resolved_imports.find(id.module);
-            if (mod == already_resolved_imports.end()) return nullptr;
-            classes = &mod->second.classes;
-        }
-        auto it = classes->find(id.name);
-        return it != classes->end() ? &it->second : nullptr;
-    };
+    const ClassLookup any_class = lookup_among(outline.dotted_name, result.classes, already_resolved_imports);
     finalize_growing_methods(result.classes, any_class);
     // generic-variance.md: every class's method/field list is fully resolved
     // at this point, which is what the usage-based variance inference needs.
@@ -3541,7 +3345,6 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
         }
     }
     for (const natpy::frontend::DecoratorTemplate& tpl : outline.decorators) {
-        if (tpl.def == nullptr) continue;
         DiagnosticSink probe;
         DiagnosticSink& target = referenced_decorator_names.count(tpl.name) != 0 ? diagnostics : probe;
         std::optional<DecoratorSchema> schema = validate_decorator_definition(*tpl.def, target);
@@ -3556,40 +3359,25 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
     // generated header; this copy only gives S4/S6 the application contract.
     auto import_decorator = [&](const std::string& local_name, const std::string& module_name,
                                 const std::string& origin_name) {
-        auto module_it = already_resolved_imports.find(module_name);
-        if (module_it == already_resolved_imports.end()) return;
-        auto schema_it = module_it->second.decorators.find(origin_name);
-        if (schema_it == module_it->second.decorators.end()) return;
+        const std::map<std::string, DecoratorSchema>& exported = already_resolved_imports.at(module_name).decorators;
+        auto schema_it = exported.find(origin_name);
+        if (schema_it == exported.end()) return;
         DecoratorSchema imported = schema_it->second;
         imported.name = local_name;
         imported.def = nullptr;
         imported.innermost_wrapper = nullptr;
-        imported.defining_module = schema_it->second.defining_module.empty() ? module_name
-                                                                               : schema_it->second.defining_module;
-        imported.origin_name = schema_it->second.origin_name.empty() ? origin_name : schema_it->second.origin_name;
         result.decorators.emplace(local_name, std::move(imported));
     };
     for (const auto& imp : outline.imports) {
         if (imp.kind == natpy::frontend::ImportKind::Import) {
-            auto module_it = already_resolved_imports.find(imp.module);
-            if (module_it == already_resolved_imports.end()) continue;
-            for (const auto& [name, schema] : module_it->second.decorators) {
+            for (const auto& [name, schema] : already_resolved_imports.at(imp.module).decorators) {
                 (void)schema;
                 import_decorator(imp.module + "::" + name, imp.module, name);
             }
             continue;
         }
         for (const auto& sym : imp.symbols) {
-            std::string local = sym.alias.value_or(sym.name);
-            auto module_it = already_resolved_imports.find(imp.module);
-            if (module_it == already_resolved_imports.end()) continue;
-            auto reexport_it = module_it->second.reexports.find(sym.name);
-            if (reexport_it != module_it->second.reexports.end() &&
-                reexport_it->second.kind == ReexportOrigin::Kind::Decorator) {
-                import_decorator(local, reexport_it->second.module, reexport_it->second.name);
-            } else {
-                import_decorator(local, imp.module, sym.name);
-            }
+            import_decorator(sym.alias.value_or(sym.name), imp.module, sym.name);
         }
     }
 
@@ -3630,10 +3418,6 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
             for (const natpy::frontend::DecoratorApplication& app : fn.decorator_apps) {
                 std::string decorator_key = app.module.has_value() ? *app.module + "::" + app.name : app.name;
                 auto schema_it = result.decorators.find(decorator_key);
-                if (schema_it == result.decorators.end() && app.module.has_value()) {
-                    import_decorator(decorator_key, *app.module, app.name);
-                    schema_it = result.decorators.find(decorator_key);
-                }
                 if (schema_it == result.decorators.end()) {
                     diagnostics.emplace_back(
                         Severity::Error, Stage::Resolve,
@@ -3666,11 +3450,9 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
     }
 
     for (const auto& [name, schema] : result.decorators) {
-        if (schema.def == nullptr || schema.defining_module != outline.dotted_name) continue;
-        std::optional<ResolvedFunction> wrapper = synthesize_wrapper_template(schema, resolver, diagnostics);
-        if (wrapper.has_value()) {
-            result.functions.emplace(wrapper->name, *wrapper);
-        }
+        if (schema.def == nullptr) continue;  // imported: its own module has the template
+        ResolvedFunction wrapper = synthesize_wrapper_template(schema, resolver, diagnostics);
+        result.functions.emplace(wrapper.name, wrapper);
     }
 
     // A bare-`Final` variable's type is its initializer's (modules.md §8), inferred once the rest
@@ -3685,8 +3467,7 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
             bare_final_vars.push_back(&var);
             continue;
         }
-        std::optional<ResolvedType> resolved = var.type != nullptr ? resolver.resolve(var.type, diagnostics)
-                                                                     : std::nullopt;
+        std::optional<ResolvedType> resolved = resolver.resolve(var.type, diagnostics);
         if (resolved.has_value()) {
             if (std::optional<std::string> misuse = enum_base_marker_misuse(*resolved, "variable annotation")) {
                 diagnostics.emplace_back(Severity::Error, Stage::Resolve, *misuse, var.span);
@@ -3744,8 +3525,7 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
     // edge is skipped -- those names are in scope everywhere already.
     for (const auto& imp : outline.imports) {
         if (imp.kind != natpy::frontend::ImportKind::FromImport) continue;
-        auto src_it = already_resolved_imports.find(imp.module);
-        const ResolvedInterface* src = src_it != already_resolved_imports.end() ? &src_it->second : nullptr;
+        const ResolvedInterface& src = already_resolved_imports.at(imp.module);
 
         for (const auto& sym : imp.symbols) {
             std::string local = sym.alias.value_or(sym.name);
@@ -3757,28 +3537,24 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
             // fully-chased origin and kind -- reuse it. Otherwise `sym.name`
             // is a real declaration of `imp.module`.
             std::optional<ReexportOrigin> ro;
-            if (src != nullptr) {
-                auto src_rx = src->reexports.find(sym.name);
-                if (src_rx != src->reexports.end()) {
-                    ro = src_rx->second;
-                } else if (src->classes.count(sym.name) != 0) {
-                    ro = ReexportOrigin{imp.module, sym.name, Kind::Class};
-                } else if (src->functions.count(sym.name) != 0) {
-                    ro = ReexportOrigin{imp.module, sym.name, Kind::Function};
-                } else if (src->variables.count(sym.name) != 0) {
-                    ro = ReexportOrigin{imp.module, sym.name, Kind::Variable};
-                } else if (src->type_aliases.count(sym.name) != 0) {
-                    ro = ReexportOrigin{imp.module, sym.name, Kind::TypeAlias};
-                } else if (src->generic_type_aliases.count(sym.name) != 0) {
-                    ro = ReexportOrigin{imp.module, sym.name, Kind::GenericTypeAlias};
-                } else if (src->decorators.count(sym.name) != 0) {
-                    const DecoratorSchema& schema = src->decorators.at(sym.name);
-                    ro = ReexportOrigin{schema.defining_module.empty() ? imp.module : schema.defining_module,
-                                         schema.origin_name.empty() ? sym.name : schema.origin_name, Kind::Decorator};
-                }
+            auto src_rx = src.reexports.find(sym.name);
+            if (src_rx != src.reexports.end()) {
+                ro = src_rx->second;
+            } else if (src.classes.count(sym.name) != 0) {
+                ro = ReexportOrigin{imp.module, sym.name, Kind::Class};
+            } else if (src.functions.count(sym.name) != 0) {
+                ro = ReexportOrigin{imp.module, sym.name, Kind::Function};
+            } else if (src.variables.count(sym.name) != 0) {
+                ro = ReexportOrigin{imp.module, sym.name, Kind::Variable};
+            } else if (src.type_aliases.count(sym.name) != 0) {
+                ro = ReexportOrigin{imp.module, sym.name, Kind::TypeAlias};
+            } else if (src.generic_type_aliases.count(sym.name) != 0) {
+                ro = ReexportOrigin{imp.module, sym.name, Kind::GenericTypeAlias};
+            } else if (src.decorators.count(sym.name) != 0) {
+                const DecoratorSchema& schema = src.decorators.at(sym.name);
+                ro = ReexportOrigin{schema.defining_module, schema.origin_name, Kind::Decorator};
             }
-            // CPython's ImportError: the module exists but binds no such name (nor is it a submodule).
-            if (src != nullptr && !ro.has_value() && !imp.implicit &&
+            if (!ro.has_value() && !imp.implicit &&
                 already_resolved_imports.count(imp.module + "." + sym.name) == 0) {
                 diagnostics.emplace_back(Severity::Error, Stage::Resolve,
                                          "cannot import name '" + sym.name + "' from '" + imp.module + "'" +
@@ -3801,7 +3577,7 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
             result.symbol_table[local] =
                 ro.has_value() ? SymbolEntry{ro->module, ro->name} : SymbolEntry{imp.module, sym.name};
 
-            if (imp.implicit || src == nullptr || !ro.has_value()) continue;
+            if (imp.implicit || !ro.has_value()) continue;
 
             result.reexports[local] = *ro;
         }
@@ -3809,15 +3585,13 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
 
     // `copy` and `dataclasses` have no outline import, so their intrinsic functions reach the re-export surface
     // from the raw AST: `from facade import deepcopy` then resolves to `copy.deepcopy` by identity.
-    for (const natpy::frontend::AstNode& v : outline.ast.nodes("body")) {
-        if (v.kind() != "ImportFrom") continue;
-        const natpy::frontend::AstNode& stmt = v;
+    for (const AstNode& stmt : outline.ast.nodes("body")) {
+        if (stmt.kind() != "ImportFrom") continue;
         std::string module = stmt.string_field("module").value_or("");
-        if (stmt.int_field("level").value_or(0) != 0 || !is_external_intrinsic_module(module)) continue;
-        for (const natpy::frontend::AstValue& a : stmt.list("names")) {
-            if (!a.is_node()) continue;
-            std::string name = a.as_node().string_field("name").value_or("");
-            std::string local = a.as_node().string_field("asname").value_or(name);
+        if (!is_external_intrinsic_module(module)) continue;
+        for (const AstNode& a : stmt.nodes("names")) {
+            std::string name = a.string_field("name").value_or("");
+            std::string local = a.string_field("asname").value_or(name);
             if (!is_stdlib_intrinsic_symbol(module, name) || result.classes.count(local) != 0 ||
                 result.functions.count(local) != 0 || result.variables.count(local) != 0) {
                 continue;
@@ -3851,20 +3625,11 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
     assign_default_cells(result, already_resolved_imports, diagnostics);
     assign_aggregate_param_passing(result, already_resolved_imports);
     {
-        ClassLookup lookup = [&](const TypeId& id) -> const ClassInterface* {
-            if (id.module == result.dotted_name) {
-                auto it = result.classes.find(id.name);
-                return it != result.classes.end() ? &it->second : nullptr;
-            }
-            auto mod_it = already_resolved_imports.find(id.module);
-            if (mod_it == already_resolved_imports.end()) return nullptr;
-            auto cls_it = mod_it->second.classes.find(id.name);
-            return cls_it != mod_it->second.classes.end() ? &cls_it->second : nullptr;
-        };
+        const ClassLookup lookup = lookup_among(result.dotted_name, result.classes, already_resolved_imports);
         for (const ClassDecl& cls : outline.classes) {
-            auto it = result.classes.find(cls.name);
-            if (it == result.classes.end() || it->second.bases.size() < 2) continue;
-            if (std::optional<std::string> why = super_call_mro_divergence(it->second, lookup)) {
+            const ClassInterface& ci = result.classes.at(cls.name);
+            if (ci.bases.size() < 2) continue;
+            if (std::optional<std::string> why = super_call_mro_divergence(ci, lookup)) {
                 diagnostics.emplace_back(Severity::Error, Stage::Resolve, *why, cls.span);
             }
         }
@@ -3990,15 +3755,15 @@ std::string class_key(const TypeId& id) { return id.module + "." + id.name; }
 
 // CPython's C3 linearization of `id`'s class, `object` excluded. A base without an interface here (a hand-written
 // runtime class) is a leaf. Empty when the bases admit no consistent order.
-std::vector<TypeId> c3_mro(const TypeId& id, const ClassLookup& lookup, int depth) {
+std::vector<TypeId> c3_mro(const TypeId& id, const ClassLookup& lookup) {
     std::vector<TypeId> out{id};
     const ClassInterface* ci = lookup(id);
-    if (ci == nullptr || depth > 64) return out;
+    if (ci == nullptr) return out;
     std::vector<std::vector<TypeId>> seqs;
     std::vector<TypeId> direct;
     for (const ResolvedBase& b : ci->bases) {
         if (b.category == TypeCategory::Value || is_object_id(b.id)) continue;
-        std::vector<TypeId> m = c3_mro(b.id, lookup, depth + 1);
+        std::vector<TypeId> m = c3_mro(b.id, lookup);
         if (m.empty()) return {};
         seqs.push_back(std::move(m));
         direct.push_back(b.id);
@@ -4031,14 +3796,14 @@ std::vector<TypeId> c3_mro(const TypeId& id, const ClassLookup& lookup, int dept
 }
 }  // namespace
 
-std::vector<TypeId> class_mro(const TypeId& id, const ClassLookup& lookup) { return c3_mro(id, lookup, 0); }
+std::vector<TypeId> class_mro(const TypeId& id, const ClassLookup& lookup) { return c3_mro(id, lookup); }
 
 std::set<std::string> classes_named_as_type(const ClassInterface& ci, const std::string& module) {
     std::set<std::string> out;
     std::function<void(const TypeId&)> visit = [&](const TypeId& id) {
         if (id.name == "type" && (id.module.empty() || id.module == "builtins")) {
             for (const TypeId& a : id.args) {
-                if (a.module == module && !a.is_type_param) out.insert(a.name);
+                if (a.module == module) out.insert(a.name);
             }
         }
         for (const TypeId& a : id.args) visit(a);
@@ -4058,7 +3823,7 @@ std::vector<InheritedChoice> inherited_choices(const ClassInterface& ci, const C
     if (ci.is_value_type || ci.bases.size() < 2) return out;
     auto mro_of = [&](const TypeId& id) {
         std::vector<const ClassInterface*> classes;
-        for (const TypeId& t : c3_mro(id, lookup, 0)) {
+        for (const TypeId& t : c3_mro(id, lookup)) {
             if (const ClassInterface* c = lookup(t)) classes.push_back(c);
         }
         return classes;
@@ -4102,7 +3867,7 @@ std::optional<std::string> super_call_mro_divergence(const ClassInterface& ci, c
     // CPython's `super().<name>` in a method of X reaches the first class after X in the MRO of the *instance's*
     // class; NatPy's is fixed at compile time from X's own MRO. They differ only for an X whose subclass's MRO
     // puts another class between X and X's own super target -- the cooperative diamond.
-    std::vector<TypeId> mro = c3_mro(ci.id, lookup, 0);
+    std::vector<TypeId> mro = c3_mro(ci.id, lookup);
     auto next_with = [&](const std::vector<TypeId>& order, size_t after, const std::string& name) -> std::string {
         for (size_t k = after + 1; k < order.size(); ++k) {
             const ClassInterface* owner = lookup(order[k]);
@@ -4113,14 +3878,13 @@ std::optional<std::string> super_call_mro_divergence(const ClassInterface& ci, c
     for (size_t x = 1; x < mro.size(); ++x) {
         const ClassInterface* xci = lookup(mro[x]);
         if (xci == nullptr) continue;
-        std::vector<TypeId> own_mro = c3_mro(mro[x], lookup, 0);
+        std::vector<TypeId> own_mro = c3_mro(mro[x], lookup);
         for (const std::string& name : xci->super_call_names) {
             std::string cpython = next_with(mro, x, name);
             std::string natpy = next_with(own_mro, 0, name);
             if (cpython == natpy) continue;
             auto short_name = [](const std::string& key) {
-                size_t dot = key.rfind('.');
-                return dot == std::string::npos ? key : key.substr(dot + 1);
+                return key.substr(key.rfind('.') + 1);
             };
             return "class '" + ci.name + "' puts '" + (cpython.empty() ? std::string("object") : short_name(cpython)) +
                    "' after '" + xci->name + "' in its method resolution order, so CPython's 'super()." + name +
@@ -4138,14 +3902,14 @@ std::optional<std::string> super_call_mro_divergence(const ClassInterface& ci, c
 size_t super_base_index(const ClassInterface& ci, const std::string& name, const ClassLookup& lookup) {
     // The class `super().<name>` reaches is the first one after `ci` in its MRO that has `name`; the call is spelled
     // through the first direct base whose own MRO contains it.
-    std::vector<TypeId> mro = c3_mro(ci.id, lookup, 0);
+    std::vector<TypeId> mro = c3_mro(ci.id, lookup);
     for (size_t k = 1; k < mro.size(); ++k) {
         const ClassInterface* owner = lookup(mro[k]);
         if (owner != nullptr && !class_defines_member(*owner, name)) continue;
         const std::string key = class_key(mro[k]);
         for (size_t i = 0; i < ci.bases.size(); ++i) {
             if (ci.bases[i].category == TypeCategory::Value || is_object_id(ci.bases[i].id)) continue;
-            for (const TypeId& t : c3_mro(ci.bases[i].id, lookup, 0)) {
+            for (const TypeId& t : c3_mro(ci.bases[i].id, lookup)) {
                 if (class_key(t) == key) return i;
             }
         }
