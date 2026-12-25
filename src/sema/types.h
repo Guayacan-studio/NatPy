@@ -515,18 +515,6 @@ public:
     std::optional<TypeCategory> classify_class_by_name(const std::string& name);
     void reclassify_after_substitution(ResolvedType& resolved);
 
-    // True iff `name` resolves to a class (own or imported) whose category
-    // is Value.
-    bool is_value_type_class(const std::string& name);
-
-    // The method names declared directly on class `name` (own module: read
-    // straight from the outline's ClassDecl; imported: not available through
-    // this narrow view -- imported class method names aren't needed by any
-    // current validation rule, so this only serves own-module lookups and
-    // returns nullopt otherwise). Used by validate.cpp's value-type
-    // method-override rule.
-    std::optional<std::vector<std::string>> own_class_method_names(const std::string& name);
-
     // Looks up the ClassDecl for `name` in the module's own outline, or
     // nullptr if `name` isn't an own-module class.
     const natpy::frontend::ClassDecl* find_own_class(const std::string& name) const;

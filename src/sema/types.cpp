@@ -644,11 +644,6 @@ std::optional<TypeCategory> TypeResolver::classify_class_by_name(const std::stri
     return std::nullopt;
 }
 
-bool TypeResolver::is_value_type_class(const std::string& name) {
-    std::optional<TypeCategory> cat = classify_class_by_name(name);
-    return cat.has_value() && *cat == TypeCategory::Value;
-}
-
 void TypeResolver::set_active_type_params(std::vector<std::string> names) {
     active_type_params_ = std::set<std::string>(names.begin(), names.end());
 }
@@ -699,15 +694,6 @@ std::vector<std::vector<TypeId>> TypeResolver::class_type_param_constraints_by_n
         }
     }
     return {};
-}
-
-std::optional<std::vector<std::string>> TypeResolver::own_class_method_names(const std::string& name) {
-    const ClassDecl* decl = find_own_class(name);
-    if (decl == nullptr) return std::nullopt;
-    std::vector<std::string> names;
-    names.reserve(decl->methods.size());
-    for (const auto& m : decl->methods) names.push_back(m.name);
-    return names;
 }
 
 std::vector<std::optional<TypeId>> TypeResolver::class_type_param_defaults_by_name(const std::string& name) {
@@ -1043,6 +1029,11 @@ std::optional<ResolvedType> TypeResolver::resolve_attribute(const AstNode& node,
     // made the bare name mean.
     if (module == "builtins") {
         if (std::optional<ResolvedType> builtin = builtin_primitive_type(leaf)) return builtin;
+    }
+
+    // `enum`'s classes are markers the compiler knows by name (natpy_stdlib/enum.py).
+    if (module == "enum" && (is_enum_base_name(leaf) || is_rejected_enum_base_name(leaf))) {
+        return resolve_name(leaf, diagnostics, node.span());
     }
 
     auto mod_it = ctx_.imported_modules.find(module);

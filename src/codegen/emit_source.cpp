@@ -26,6 +26,7 @@
 #include "type_mapping.h"
 #include "../sema/redefinitions.h"
 #include "../sema/settle_conversions.h"
+#include "../sema/validate.h"
 #include "../sema/variance.h"
 
 namespace natpy::codegen {
@@ -3284,12 +3285,11 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 emit_raise(out, node, indent);
                 break;
             case TypedNodeKind::ExprStmt:
-                // A root class's `super().__init__()` reaches
-                // `object.__init__`, which does nothing: drop the statement
-                // (classes-inheritance.md §4a). validate.cpp already rejects
-                // passing it any argument.
-                if (current_method_owner_class_ != nullptr && current_method_owner_class_->bases.empty() &&
-                    is_super_init_call_stmt(node)) {
+                // `object.__init__` does nothing: drop the statement (classes-inheritance.md §4a). validate.cpp
+                // rejects passing it any argument.
+                if (current_method_owner_class_ != nullptr && is_super_init_call_stmt(node) &&
+                    natpy::sema::super_init_is_object_init(
+                        *current_method_owner_class_, [this](const TypeId& id) { return find_class_interface(id, ctx_); })) {
                     break;
                 }
                 if (!node.children.empty() && !is_pure_literal_expression(node.children[0])) {

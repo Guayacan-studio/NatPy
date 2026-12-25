@@ -3819,7 +3819,7 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
         }
     }
 
-    validate_module(outline, resolver, already_resolved_imports, diagnostics);
+    validate_module(outline, resolver, diagnostics);
     validate_dataclasses(outline, result, already_resolved_imports, diagnostics);
     check_final_inheritance(outline, result, already_resolved_imports, diagnostics);
     check_inline_members(outline, result, diagnostics);

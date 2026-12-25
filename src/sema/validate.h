@@ -14,35 +14,12 @@
 
 namespace natpy::sema {
 
-// Runs every structural validation rule over `outline`'s declarations,
-// appending a Stage::Resolve diagnostic to `diagnostics` for each violation
-// found. `resolver` must already be constructed over `outline`'s own
-// ModuleSymbolContext (own decls + imports) -- see interface.cpp's
-// resolve_interface(), which is the sole intended caller. `already_resolved_
-// imports` is that same caller's map of every already-resolved imported
-// module (S3's import-wave ordering guarantees an import's module is present
-// here); used to look up an imported base class's full ClassInterface
-// (is_final, methods, ...) for the cross-module @final checks below --
-// own-module bases are still checked straight from `outline`/`ClassDecl`,
-// which is available before this module's own ClassInterface exists.
-//
-// Rules implemented (modules.md §5, functions-and-calls.md §1-2):
-//   - value-type inheritance only from value types;
-//   - no method override on value types;
-//   - `Ref<T>` (non-nullable reference/interface) parameters may not
-//     default to `None`;
-//   - every parameter other than the conventional first `self`/`cls`
-//     receiver must carry a type annotation;
-//   - a `@final` class cannot be subclassed, and a `@final` method cannot be
-//     overridden -- own-module and cross-module bases alike.
-// Best-effort / not fully enforced (see interface.cpp's report for why):
-//   - static-method override across class spaces;
-//   - defaulted parameters forming a strict trailing suffix;
-//   - value-type method override against a cross-module value-type base
-//     (own-module only -- see check_value_type_no_override's own comment).
+// Runs the structural rules that need no resolved class over `outline`'s declarations, appending a Stage::Resolve
+// diagnostic for each violation: enum declarations and `Enum` parameters, value-type properties and constructors, `Final`
+// fields, parameter annotations and `None` defaults (functions-and-calls.md §1-2), names C++ reserves. `resolver` is the one
+// interface.cpp's resolve_interface() built over `outline`.
 void validate_module(const natpy::frontend::ModuleOutline& outline, TypeResolver& resolver,
-                      const std::map<std::string, ResolvedInterface>& already_resolved_imports,
-                      natpy::diagnostics::DiagnosticSink& diagnostics);
+                     natpy::diagnostics::DiagnosticSink& diagnostics);
 
 // `@dataclass` declaration rules that CPython enforces when the class is created
 // (classes-inheritance.md §5a, dataclasses.md §6), checked over `own` -- this module's fully
@@ -63,8 +40,14 @@ void validate_dataclasses(const natpy::frontend::ModuleOutline& outline, const R
                           const std::map<std::string, ResolvedInterface>& already_resolved_imports,
                           natpy::diagnostics::DiagnosticSink& diagnostics);
 
-// A @final class has no subclass and a @final method no override below it, checked on the resolved
-// bases of `own`'s classes (any base spelling, implicit builtins and --lib bundles included).
+// Whether `super().__init__(...)` in a method of `ci` runs `object.__init__`, which does nothing. A base `lookup` does not
+// know is an exception class of the runtime, which has a constructor.
+bool super_init_is_object_init(const ClassInterface& ci, const ClassLookup& lookup);
+
+// The rules on a class and its bases (modules.md §5, classes-inheritance.md), checked on the resolved bases of `own`'s
+// classes (any base spelling, implicit builtins and --lib bundles included): a base is a class and not @final, no override
+// of a @final method, value types inherit from value types only and override nothing, `noexcept` slots, static against
+// instance methods, `object.__init__`'s arguments, the iterator protocol.
 void check_final_inheritance(const natpy::frontend::ModuleOutline& outline, const ResolvedInterface& own,
                              const std::map<std::string, ResolvedInterface>& already_resolved_imports,
                              natpy::diagnostics::DiagnosticSink& diagnostics);

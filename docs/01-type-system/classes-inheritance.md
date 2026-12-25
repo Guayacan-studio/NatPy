@@ -323,7 +323,7 @@ class-body `__emit_cpp__`) is left to that class's own constructors.
 **`super().__init__(...)` is an ordinary qualified call**, `Base::__init__(...)`
 (for the base §1a's `super()` rule selects), emitted exactly where the Python source wrote it. Nothing constrains its
 position: it may sit inside a branch or a loop, run more than once, or follow
-any statement at all. A root class's `super().__init__()` reaches
+any statement at all. Where no base has a constructor (a root class, one over `ABC`), `super().__init__()` reaches
 `object.__init__`, which does nothing, and its statement is dropped; passing
 it an argument is the same `TypeError` CPython raises, reported statically
 (`sema/validate.cpp`'s `check_root_super_init_args`).
