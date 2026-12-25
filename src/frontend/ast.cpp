@@ -167,6 +167,13 @@ AstNode build_ast_from_json(const std::string& json_text, const std::string& fil
     return convert_node(document, file);
 }
 
+bool AstValue::operator==(const AstValue& other) const {
+    if (is_node() && other.is_node()) return same_syntax(as_node(), other.as_node());
+    return storage_ == other.storage_ && big_int_digits_ == other.big_int_digits_;
+}
+
+bool same_syntax(const AstNode& a, const AstNode& b) { return a.kind() == b.kind() && a.fields() == b.fields(); }
+
 std::unique_ptr<AstNode> clone_ast_node(const AstNode& src) {
     auto clone = std::make_unique<AstNode>(src.kind(), src.span());
     for (const auto& [field_name, value] : src.fields()) {
