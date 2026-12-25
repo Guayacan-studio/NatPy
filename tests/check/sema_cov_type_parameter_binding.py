@@ -342,7 +342,7 @@ def arguments_that_do_not_fit(f: Callable[[D], D], g: Callable[[], int | None], 
     a = level_of(g)
     b = level_in(())  # ERR argument of type 'object' cannot bind 'level_in', declared 'IntEnum': only a class declared 'class X(IntEnum)' is accepted here
     d = level_in(gen(1))  # ERR incompatible type: a generator of 'int' is not assignable to '_VarTuple[T]' (a generator is only an Iterable)
-    e = level_at(())  # ERR incompatible type: 'tuple' is not assignable to 'tuple[T, U]'
+    e = level_at(())  # ERR incompatible type: 'tuple' is not assignable to 'tuple[object, object]'
     h = level_from((1, 2), m)  # ERR incompatible type: 'tuple[int, int]' is not assignable to 'Callable[[], object]'  # ERR argument of type 'dict' cannot bind parameter 'b' of 'level_from', declared 'IntEnum': only a class declared 'class X(IntEnum)'
     text_or_number([lambda x: x])  # ERR type argument 'list' is not a member of the constraint set of type parameter 'T' of 'text_or_number' -- must be one of (int, str)
     text_or_number(cast(object, 1))  # ERR type argument 'object' is not a member of the constraint set of type parameter 'T' of 'text_or_number' -- must be one of (int,

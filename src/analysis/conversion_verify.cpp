@@ -104,7 +104,7 @@ private:
             return fc == nullptr || fc->enum_kind == EnumKind::IntEnum;
         }
         if (is_number(from)) return false;
-        if (is_builtin(to, "str") && fc != nullptr && fc->enum_kind == EnumKind::StrEnum) return true;
+        if (fc != nullptr && fc->enum_kind == EnumKind::StrEnum) return holds(TypeId{"builtins", "str", {}}, to);
         if (is_builtin(from, "type") && is_builtin(to, "type")) return true;
         const ClassInterface* tc = find_class(to);
         if (fc == nullptr || tc == nullptr) return true;

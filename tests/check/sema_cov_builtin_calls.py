@@ -267,7 +267,7 @@ def int_x_mode(x: Mode) -> None:
 
 
 def dict_x_mode(x: Mode) -> None:
-    y = dict(x)  # ERR cannot infer the type arguments of 'dict()'
+    y = dict(x)  # ERR its items are no tuples  # ERR cannot infer the type arguments of 'dict()'
 
 
 def for_q_in_reversed_ident() -> None:
@@ -308,7 +308,7 @@ def list_filter_fn_at_1() -> None:
 
 
 def dict_at_q_for_q_in_at() -> None:
-    y = dict([q for q in [1, 2]])  # ERR cannot infer the type arguments of 'dict()'
+    y = dict([q for q in [1, 2]])  # ERR its items are no tuples  # ERR cannot infer the type arguments of 'dict()'
 
 
 def sorted_at_1_2_key_set_box() -> None:
@@ -408,7 +408,7 @@ def float_x_mode(x: Mode) -> None:
 
 
 def dict_x_range(x: range) -> None:
-    y = dict(x)  # ERR cannot infer the type arguments of 'dict()'
+    y = dict(x)  # ERR its items are no tuples  # ERR cannot infer the type arguments of 'dict()'
 
 
 def math_floor_list() -> None:
@@ -484,7 +484,7 @@ def min_1_1_5_key_set_lambda() -> None:
 
 
 def chr_1_if_limit_gt_2_else() -> None:
-    y = chr((1 if LIMIT > 2 else None))  # ERR chr() argument must be an int
+    y = chr((1 if LIMIT > 2 else None))  # ERR cannot take the character of a possibly-None value of type 'int | None'
 
 
 def ord_1_if_limit_gt_2_else() -> None:
