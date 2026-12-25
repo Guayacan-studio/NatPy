@@ -13273,7 +13273,10 @@ private:
 
             // The type the checker gave the call is what it constructs: a native container (`vector[cython.int]()`), or
             // the instantiated class of `Box[int](...)` and `mod.Box[int](...)`.
-            if (node.type->is_native_cpp) return cpp_storage_type(*node.type, own_.dotted_name, &ctx_) + "()";
+            if (node.type->is_native_cpp) {
+                const std::string native = cpp_storage_type(*node.type, own_.dotted_name, &ctx_);
+                return native.back() == '*' ? "static_cast<" + native + ">(nullptr)" : native + "()";
+            }
             return emit_constructor_call(*find_class_interface(node.type->id, ctx_), node, by_ast, node.type->id);
         }
 
