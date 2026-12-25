@@ -87,12 +87,7 @@ std::optional<VariancePosition> multiply_position_lattice(VariancePosition pos, 
 //   - a method declaring its own bracketed type parameters (`ResolvedFunction::type_params`) --
 //     generics.md §2's own table: a member function template can never reach a C++ vtable slot
 //     in the first place, so it is unconditionally non-virtual regardless of which name (if any)
-//     it shares with the class's own type parameters (a strict generalization of the older,
-//     same-name-only `method_shadows`/`method_shadows_type_param` checks each of those two
-//     passes also runs for an unrelated reason -- keeping the method's *own* type parameter's
-//     occurrences from being misattributed to a same-named class type parameter -- which stays
-//     necessary independently of this predicate whenever this predicate alone doesn't already
-//     skip the whole method).
+//     it shares with the class's own type parameters.
 // Every other member (`__init__`/`__del__`, `@staticmethod`/`@classmethod`, a `**kwargs`
 // parameter, a non-adapter generator, ...) has its own, separately-motivated exclusion at each
 // call site (a constructor/destructor is exempt from variance inference for a different reason,
