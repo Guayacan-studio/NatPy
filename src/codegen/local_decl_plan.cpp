@@ -247,7 +247,7 @@ private:
             bound_.insert(s.string_field("name").value_or(""));
             return;
         }
-        if (k == "Global") {
+        if (k == "Global" || k == "Nonlocal") {
             for (const AstValue& n : s.list("names")) {
                 excluded_.insert(n.as_string());
             }

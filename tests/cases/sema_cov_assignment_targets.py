@@ -182,6 +182,24 @@ def test_walruses_read_their_target_back() -> None:
     assert {(k := Key(1)): 2}[k] == 2
 
 
+def inc(n: int) -> int:
+    return n + 1
+
+
+def dec(n: int) -> int:
+    return n - 1
+
+
+def test_functions_into_declared_names() -> None:
+    f: Callable[[int], int] = inc
+    f, g = dec, inc
+    assert f(3) == 2 and g(3) == 4
+
+
+def test_displays_of_none_slots() -> None:
+    assert [(1, None)] != [] and [(1, None)] == [(1, None)] and {"a": (1, None)} != {"a": (2, None)}
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_none_before_a_loop, test_none_before_a_loop.__name__)
     registry.add_test_method(test_none_first, test_none_first.__name__)
@@ -194,3 +212,5 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_closures_in_a_loop, test_closures_in_a_loop.__name__)
     registry.add_test_method(test_a_global_of_a_loop, test_a_global_of_a_loop.__name__)
     registry.add_test_method(test_walruses_read_their_target_back, test_walruses_read_their_target_back.__name__)
+    registry.add_test_method(test_functions_into_declared_names, test_functions_into_declared_names.__name__)
+    registry.add_test_method(test_displays_of_none_slots, test_displays_of_none_slots.__name__)

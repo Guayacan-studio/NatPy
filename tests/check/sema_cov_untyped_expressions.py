@@ -4,7 +4,8 @@ from __future__ import annotations
 from collections.abc import Iterable
 from cython.libc.stdint import uint8_t
 from cython.libcpp import vector
-from typing import ClassVar
+from functools import wraps
+from typing import Callable, ClassVar
 
 
 class C:
@@ -36,13 +37,13 @@ class Err(Exception):
     pass
 
 
-def fn(a: int, b: str = "x") -> int:
-    return a
-
-
 class Defaults[T]:
     f: int = 3
     k: ClassVar[int] = 1
+
+
+def fn(a: int, b: str = "x") -> int:
+    return a
 
 
 def made[T]() -> T:
@@ -64,6 +65,11 @@ def attributes_of_an_unbound_result() -> None:
     made().x = 3  # ERR 'T' object has no attribute 'x'
 
 
+def displays_of_an_unbound_result(xs: list[int]) -> None:
+    a = [made() for _ in xs]  # ERR cannot infer the type of this expression: nothing says what its elements are -- annotate the variable it goes into, or give its
+    b = {x: made() for x in xs}  # ERR cannot infer the type of this expression: nothing says what its elements are -- annotate the variable it goes into, or give its
+
+
 def deleted_elements() -> None:
     del fn[0]  # ERR a function is no operand of '[]': call it, or compare it with '=='
 
@@ -77,6 +83,32 @@ def displays_of_none(xs: list[int]) -> None:
     a = [None for _ in xs]
     b = {x: None for x in xs}
     c = {None: 1 for _ in xs}
+
+
+def callable_of[T]() -> Callable[[T], T]:
+    return lambda x: x
+
+
+def calls_of_an_unbound_callable() -> None:
+    callable_of()(1)  # ERR cannot infer the type of this expression: nothing says what its elements are -- annotate the variable it goes into, or give its
+
+
+def attributes_of_what_is_wrapped[**P, R](func: Callable[P, R]) -> Callable[P, R]:
+    @wraps(func)
+    def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+        print(C().m.x, func.nope)  # ERR 'Callable[[int], int]' object has no attribute 'x'  # ERR 'Callable[[list[object | None], dict[str, object | None]], R]' object has no attribute 'nope'
+        return func(*args, **kwargs)
+
+    return wrapper
+
+
+def lambda_for_an_int(a: int = lambda x: 1, b: int = 2, *c: int) -> int:  # ERR incompatible type: a function is not assignable to 'int'
+    return b
+
+
+def leaves_out_the_lambda() -> None:
+    lambda_for_an_int(b=3)
+    a = C().m.x  # ERR 'Callable[[int], int]' object has no attribute 'x'
 
 
 def __main__() -> int:

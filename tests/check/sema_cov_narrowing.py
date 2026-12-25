@@ -1,6 +1,7 @@
 # Tests that prove nothing, on operands and classes of every kind: each line's exact diagnostics (testing.md §4).
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 from typing import Callable, ClassVar
 
 from natpy import __emit_cpp__
@@ -31,6 +32,16 @@ class C:
         return C(1)
 
 
+class D(C):
+    def m(self, a: int = 1) -> int:
+        return a
+
+
+class Sink[T](ABC):
+    @abstractmethod
+    def put(self, v: T) -> int: ...
+
+
 def walruses_of_nothing() -> None:
     if (a := None):
         pass
@@ -55,8 +66,19 @@ def wrong_calls_in_tests(x: C | None, z: object) -> None:
         pass
     if isinstance(z, list[missing]):  # ERR unresolved type name 'missing'
         pass
+    if isinstance(z, missing[int]):  # ERR unresolved type name 'missing'
+        pass
+    if isinstance(x, missing[int]):  # ERR unresolved type name 'missing'  # ERR unresolved type name 'missing'
+        pass
     if isinstance(missing, C):  # ERR name 'missing' is not defined
         pass
+
+
+def licensed_by_variance(s: Sink[C], t: Sink[C] | None) -> int:
+    assert isinstance(s, Sink[D])
+    if t is not None and isinstance(t, Sink[D]):
+        t.put(D(2))
+    return s.put(D(3))
 
 
 def class_values(z: object, n: int, t: type[C], u: type[C] | None, w: type) -> None:
