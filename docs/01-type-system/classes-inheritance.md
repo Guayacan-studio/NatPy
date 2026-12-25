@@ -107,10 +107,15 @@ m.who()           # M1's
 
 C++ would call the name ambiguous and leave `M2`'s slot to `M2`. `X` gets `who() override { return M1::who(); }`, which
 fills both slots where their signatures agree; a slot of another signature gets a forwarder (§5d) to the first one's, which
-a subclass of `X` overrides once for both. A static or class method, an `__init__` and an overload set are chosen by a C++
-`using`. Rejected, because no object could have both: an instance method beside a static one; two methods with the same
-parameters and different return types, even where `X` defines the name itself; a first method that does not take the
-calls or return the type of the second; and an attribute that both bases declare, unless as a property.
+a subclass of `X` overrides once for both. A static or class method and an `__init__` are chosen by a C++ `using`.
+Rejected, because no object could have both: an instance method beside a static one; a generator beside a method that is
+none; two methods with the same parameters and different return types, even where `X` defines the name itself; a first
+method that does not take the calls or return the type of the second; and an attribute that both bases declare, unless as
+a property. So is a method either of whose declarations is overloaded or generic, unless `X` defines it: it has no single
+slot that a call through the other base could reach.
+
+Bases that admit no consistent method resolution order (`class X(A, B)` where `B` derives from `A`) are an error, where
+CPython raises `TypeError`; so is a field or method declared twice in one class body (CPython keeps the last).
 
 ## 2. How the compiler translates user code
 
@@ -731,7 +736,8 @@ base's return type is taken as the subclass instantiates it: over `G[int]`, `def
 instance methods with no `@overload` (generic arguments are covered
 by [generic-variance.md](../03-semantics/generic-variance.md) §8).
 
-A return type the base's cannot hold (`-> str` over `-> int`, `-> A | None` over `-> A`) is a compile error:
+A return type whose values are not, and do not convert to, the base's (`-> str` over `-> int`, `-> A | None` over `-> A`,
+`-> list[int]` over `-> dict[str, int]`, `-> list[Cat]` over `-> list[Animal]`) is a compile error:
 `'C.p' overrides a method that returns 'int' and cannot return 'str'`. So is narrowing one in a generic class. The
 forwarder boxes a value or adapts a callable when the base returns `object`, `Callable[..., object]` or a `Sequence`
 (for a `range`). A generator method is overridden by another generator, never by a method returning an iterator.

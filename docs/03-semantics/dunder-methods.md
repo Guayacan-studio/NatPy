@@ -39,7 +39,7 @@ constructor already built. There is no separate
 allocation-control step and no metaclass machinery to redirect construction
 (to a cached singleton, a different subtype, etc.) — `__new__`'s actual use
 cases in CPython — so there is no slot in NatPy's static object model for it
-to occupy.
+to occupy, and defining it is a compile error.
 
 `__del__(self)` follows CPython's finalizer semantics on both memory-model
 backends:
@@ -324,7 +324,8 @@ CPython-identical protocol for avoiding exception-based control flow on the
 single most common loop shape in the language — a real performance decision,
 not an oversight. See [control-flow.md §1, §3](control-flow.md) for the full
 protocol shape and the generator (`yield`) lowering built on it. A class defining `__next__` with no
-`__value__` is a compile error.
+`__value__` is a compile error, and so is an `__iter__` that returns no iterator (`-> None`, `-> Iterable[T]`,
+`-> list[T]`) or that has a parameter without a default, which no loop could give.
 
 **The one place `StopIteration` is still raised: `next(it)` with no default.** The divergence above is about the
 *protocol*: a `for` loop, a comprehension, `list(it)` and every other consumer advance with `__next__() -> bool` and

@@ -582,11 +582,11 @@ including nested inside `if`/`while`/`for`/`try`, but stopping at (not
 descending into) a further-nested `def`/`AsyncFunctionDef`/`lambda` — a
 nested function's own `yield` makes *that* function a generator, not the
 enclosing one. This threads through S4 (`ResolvedFunction::is_generator` +
-`element_type`, interface.cpp's `resolve_function`: the element type T is
-read from the return annotation's first bracketed argument — `Iterator[T]`
-or the fuller `Generator[T, SendType, ReturnType]` spelling, ignoring
-SendType/ReturnType — falling back to `object` for any other annotation
-shape) to S6 codegen: the shared `render_return_type` helper
+`element_type`, interface.cpp's `set_element_type`: the element type T is
+that of the declared `Iterator[T]` or `Iterable[T]`, which may be written
+through a type alias or as `Iterator[T] | None`, and `object` under a bare
+`Iterator`, `-> object` or no annotation; a generator declared to return
+anything else is a compile error) to S6 codegen: the shared `render_return_type` helper
 (emit_header.cpp, reused by emit_source.cpp) substitutes `GeneratorImpl<T>` for
 the function's ordinary computed return type whenever `is_generator` is
 set, and `emit_source.cpp`'s statement emitter lowers a bare-statement

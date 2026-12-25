@@ -990,7 +990,7 @@ void validate_dataclasses(const ModuleOutline& outline, const ResolvedInterface&
         // (dunder-methods.md §11-12): NatPy has none of that machinery, so a definition would never be called
         // where CPython calls it -- rejected rather than silently ignored.
         static const std::set<std::string> kNeverCalledDunders = {
-            "__init_subclass__", "__set_name__", "__getattr__", "__getattribute__", "__setattr__",
+            "__new__", "__init_subclass__", "__set_name__", "__getattr__", "__getattribute__", "__setattr__",
             "__delattr__", "__dir__", "__class_getitem__", "__mro_entries__", "__reduce__", "__reduce_ex__",
             "__getnewargs__", "__getnewargs_ex__", "__getstate__", "__setstate__"};
         for (const FunctionSig& m : cls.methods) {

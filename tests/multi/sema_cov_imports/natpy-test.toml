@@ -1,0 +1,7 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "decorators, protocols, defaults and value types that reach a module through re-exports, module aliases and submodules"
+exercises = ["modules.md", "function-decorators.md", "runtime-type-info.md"]
+expect-stdout = ["traced a", "traced b", "traced c", "1 2 3", "True False True", "7 4 9", "3 1", "[5, 6]"]

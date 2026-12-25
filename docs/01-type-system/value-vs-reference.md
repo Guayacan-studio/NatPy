@@ -219,6 +219,9 @@ which reaches the element in its container, `natpy_slot`, instead of a copy). An
 property, a class's own `__getitem__` -- hands out a copy, and assigning a field of it is a compile error. A copy is a
 value of its own: `p = ps[0]` followed by `p.x = 1` leaves `ps` alone, where CPython's `p` is the element.
 
+A value type cannot hold a value of its own type, directly, through another value type, as `V | None` or in a fixed-length
+tuple (a compile error): it would have no finite size. A `list[V]` field may.
+
 ## 3. Nullable value types — `std::optional<T>`
 
 Because value types do not inherit from `object`, the syntax
@@ -714,14 +717,14 @@ There are special cases that are optimized on lowering:
 2. `IntEnum` and `StrEnum` do not use this struct at all -- they erase to
    `int64_t`/`Ref<str>`; see point 6.
 3. Won't implement: `enum.Flag`, declaration using functional syntax, `enum.IntFlag`, `enum.EnumCheck`, `@~enum.property`, `@verify`, `@global_enum`, `@enum.member`, `@enum.nonmember`, syntax like this: `class MyIntEnum(int, Enum)` or `class MyIntEnum(str, Enum)` (however error message indicating suggestion to use IntEnum/StrEnum instead).
-4. A negative member value (`A = -5`) is accepted like any other int literal.
+4. A negative member value (`A = -5`) is accepted like any other int literal. A member written with an annotation
+   (`A: int = 5`) is an error: its type is the enum.
 5. **`enum.auto()` is implemented**, resolved entirely at compile time
    (`sema/interface.cpp`'s enum-member resolution recognizes the literal,
    no-arg `auto()` call shape on a member's right-hand side and substitutes
    CPython's own default `_generate_next_value_` result before any codegen
-   ever sees it — a running `previous value + 1` counter starting at 1 for
-   `Enum`/`IntEnum`, continuing correctly after an explicit int literal
-   member too; the lowercased member name for `StrEnum`). `auto` itself has
+   ever sees it — one more than the highest int member so far, or 1, for
+   `Enum`/`IntEnum`; the lowercased member name for `StrEnum`). `auto` itself has
    no real declaration in `natpy_stdlib/enum.py` — it is a reserved C++
    keyword, so unlike `Enum`/`IntEnum`/`StrEnum` it cannot even exist as a
    real (never-instantiated) stub class the way those three do; `enum`'s
