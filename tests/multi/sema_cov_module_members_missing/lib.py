@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from copy import deepcopy
+from dataclasses import asdict
+
 from cython.libc.stdint import uint8_t
 from decorators import logged
 

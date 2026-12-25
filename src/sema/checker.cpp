@@ -9216,24 +9216,18 @@ private:
     // `()` next to an `Iterable[T]` meets it at `Iterable[T]`. The result must be a class a
     // `tuple[T, ...]` of its single element type is, which is what codegen converts each
     // fixed-tuple operand to once it is selected (emit_boolop_value). The result's nullability
-    // is left to the caller. nullopt when no fixed tuple is involved, they all agree, or there
+    // is left to the caller. nullopt when no fixed tuple is involved (ones that agree are merged before, merge_parts), or there
     // is no such class.
     std::optional<ResolvedType> boolop_tuple_join(const std::vector<TypedNode*>& children) {
         auto is_fixed = [](const ResolvedType& t) {
             return !t.is_generator && t.id.module.empty() && t.id.name == "tuple";
         };
         bool any_fixed = false;
-        bool all_same = true;
         bool any_slot = false;
         std::optional<ResolvedType> elem;
         for (const TypedNode* child : children) {
             if (!child->type.has_value() || child->type->is_none_marker) return std::nullopt;
             const ResolvedType& t = *child->type;
-            if (child != children.front() && !(t.id.module == children.front()->type->id.module &&
-                                                 t.id.name == children.front()->type->id.name &&
-                                                 t.id.args == children.front()->type->id.args)) {
-                all_same = false;
-            }
             if (!is_fixed(t)) continue;
             any_fixed = true;
             for (const TypeId& slot : t.id.args) {
@@ -9242,7 +9236,7 @@ private:
                 any_slot = true;
             }
         }
-        if (!any_fixed || all_same) return std::nullopt;
+        if (!any_fixed) return std::nullopt;
         const auto place = [&](const ResolvedType& whole) {
             for (TypedNode* child : children) {
                 if (is_open_type(child->type->id)) place_part(*child, whole);
@@ -12117,9 +12111,7 @@ private:
             // upcast path without touching emit_list_comp/emit_set_comp's
             // own, already-correct, `elt`-driven codegen.
             if (node.children.back().type.has_value() && !node.children.back().type->is_generator) {
-                if (std::optional<TypeId> elem = joined_element_type_id(node.children.end() - 1, node.children.end())) {
-                    node.type->id.args = {*elem};
-                }
+                node.type->id.args = {*joined_element_type_id(node.children.end() - 1, node.children.end())};
             } else if (std::optional<TypeId> held = hold_generator_item(node.children.back())) {
                 node.type->id.args = {*held};
             }

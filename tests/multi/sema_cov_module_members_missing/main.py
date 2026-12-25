@@ -4,6 +4,7 @@ import decorators
 import lib
 import pkg
 import pkg.inner.deep
+import pkg.other
 
 
 class Square:
@@ -26,5 +27,8 @@ def __main__() -> int:
     g = pkg.inner
     h = pkg.inner.deep
     i = lib.__nope
+    j = lib.deepcopy
+    k = lib.asdict
+    m = pkg.other
     print([lib.Square(1)] < [Square(1)])
     return 0
