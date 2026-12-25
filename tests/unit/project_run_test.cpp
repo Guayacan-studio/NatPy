@@ -407,6 +407,14 @@ void test_library_bundles() {
     fs::permissions(tree, fs::perms::owner_read | fs::perms::owner_exec);
     EXPECT(run(lib, {"--no-stdlib"}), 1, "cannot remove the stale bundle ");
     fs::permissions(tree, fs::perms::owner_all);
+    // Neither may one of a backend's survive, nor a directory that cannot tell.
+    write(tree / "gc" / "lib-0.9+o0.natpylib" / "old", "");
+    fs::permissions(tree / "gc" / "lib-0.9+o0.natpylib", fs::perms::owner_read | fs::perms::owner_exec);
+    EXPECT(run(lib, {"--no-stdlib"}), 1, "cannot remove the stale bundle ");
+    fs::permissions(tree / "gc" / "lib-0.9+o0.natpylib", fs::perms::owner_all);
+    fs::permissions(tree / "gc", fs::perms::owner_write | fs::perms::owner_exec);
+    EXPECT(run(lib, {"--no-stdlib"}), 1, "cannot read ");
+    fs::permissions(tree / "gc", fs::perms::owner_all);
 #endif
 
     // The variants of a wheel group are built together, whichever of them is asked for.

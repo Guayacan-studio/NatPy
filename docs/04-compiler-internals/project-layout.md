@@ -472,7 +472,9 @@ neither they nor their MSVC templates (`xbox-one-msvc`, `xbox-series-msvc`,
 scons -j8 target_platform=linux-desktop
 ```
 
-Uses clang from `PATH`. `mode=retail` builds and runs on Debian trixie (clang 19,
+Uses clang from `PATH`. `natpy` needs glibc 2.29 or newer (2019: Debian 11, Ubuntu 20.04, RHEL 9), whose
+`posix_spawn_file_actions_addchdir_np` starts a child in another directory without a `fork`; a program it compiles does
+not. `mode=retail` builds and runs on Debian trixie (clang 19,
 libstdc++, arm64), and that `natpy` builds the `web-*` stdlib variants and
 WebAssembly programs with emsdk; the fixture battery, `test_cpp` and the
 end-to-end scripts pass there. CI runs them on Ubuntu x86_64 with clang 19,
@@ -585,7 +587,7 @@ build/scons/<cache_key>/stdlib/bundles/natpy_stdlib-<natpy version>+<flavor>.nat
 
 The build tree nests the executable two levels deep (`<cache_key>/bin/`) and
 keeps the stdlib bundles in a sibling `stdlib/bundles/` directory, which is
-why `resolve_stdlib_bundle_root()` (`install_layout.cpp`) includes the fixed
+why `stdlib_locations()` (`install_layout.cpp`) includes the fixed
 `<exe>/../stdlib/bundles/` candidate next to the install-prefix one
 (`<prefix>/lib/natpy/stdlib/`, plus executable-relative `lib/natpy/stdlib`
 offsets). A build tree holds the flavor of its own mode (`o0` for
@@ -648,7 +650,7 @@ would be wrong for a natpy launched through `PATH`, through a virtual
 environment's script directory or through a symlink; the real path is right for
 all three.
 
-**No bootstrap copy for a virtual environment.** `bootstrap_home_prefix`
+**No bootstrap copy for a virtual environment.** `home_prefix`
 ([packaging.md §1](packaging.md#first-run-bootstrap-into-home)) copies an
 installed prefix into a per-user cache so a read-only install tree is usable. A
 prefix that holds a `pyvenv.cfg` is a virtual environment and is never copied:

@@ -6,10 +6,12 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include "../../src/driver/host_flags.h"
 #include "../../src/driver/install_layout.h"
+#include "../../src/driver/long_path.h"
 #include "test_check.h"
 #include "test_files.h"
 
@@ -199,6 +201,24 @@ void test_shell_arguments() {
     }
 }
 
+// The empty path is nothing, wherever natpy runs: made absolute for Windows' long paths it would be the working directory.
+void test_empty_path() {
+    TempDir dir;
+    const fs::path deep = dir.path() / std::string(80, 'a') / std::string(80, 'b');
+    fs::create_directories(extended_path(deep));
+    const fs::path before = fs::current_path();
+    std::error_code ec;  // legacy Windows refuses a working directory this long
+    fs::current_path(deep, ec);
+    NATPY_CHECK(extended_path("").empty() && !path_exists("") && path_exists("."));
+    fs::current_path(before);
+    write(dir.path() / "f", "");
+    NATPY_CHECK(path_exists(dir.path() / "f") && !path_exists(dir.path() / "g"));
+
+    NATPY_CHECK_EQ(directory_entries(dir.path(), ec).size(), std::size_t{2});
+    NATPY_CHECK(!ec);
+    NATPY_CHECK(directory_entries(dir.path() / "g", ec).empty() && ec);
+}
+
 }  // namespace
 
 int main() {
@@ -208,5 +228,6 @@ int main() {
     test_resources();
     test_settings();
     test_shell_arguments();
+    test_empty_path();
     return natpy::test::finish("driver_layout_test");
 }

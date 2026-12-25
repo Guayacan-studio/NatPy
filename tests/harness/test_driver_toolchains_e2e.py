@@ -289,6 +289,10 @@ def tool_failures(args) -> None:
     scene.run(*program, code=3, FAKE_TOOL_FAIL="app", expect="C++ linker failed with exit code 9:")
     scene.run(*program, "--rebuild-pch", FAKE_TOOL_FAIL="c++-header", expect="falling back to no PCH")
     scene.run(*program, "--compile-cache", "cache", FAKE_TOOL_FAIL="c++-header", expect="falling back to no PCH")
+    # Another build placed the shared PCH while this one was making its own: that one is used.
+    commands = scene.run(*program, "--compile-cache", "race-cache", "--out-dir", "race", FAKE_TOOL_RACE="c++-header")
+    scene.lacks("falling back to no PCH")
+    check(len(with_arg(commands, "-include-pch")) == 3, "every compile loads the other build's PCH")
 
     # A compiler that leaves out the object or the dependency list: nothing is recorded, so the next build compiles again.
     scene.run(*program, "--out-dir", "quiet", FAKE_TOOL_QUIET="util/__init__.cpp")

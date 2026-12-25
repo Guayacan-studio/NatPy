@@ -265,7 +265,7 @@ def cast_c_1_a() -> None:
 
 
 def isinstance_1_fn() -> None:
-    y = isinstance(1, fn)
+    y = isinstance(1, fn)  # ERR isinstance()'s second argument must be a class name or a 'type'-typed value
 
 
 def isinstance_1_x_err(x: Err) -> None:
@@ -568,6 +568,25 @@ def isinstance_at_1_at_2_key_set() -> None:
 
 def issubclass_at_1_at_2_key_set() -> None:
     y = issubclass([1], [2], key=lambda q: q)  # ERR 'issubclass()' with 2 positional arguments and keyword arguments is not supported by NatPy
+
+
+class HasCall:
+    def __call__(self) -> int:
+        return 1
+
+
+def given_function() -> Callable[[], int]:
+    return lambda: 1
+
+
+def functions_without_a_class(f: Callable[[], int] | None, h: HasCall | None, o: object) -> None:
+    isinstance(given_function(), int)  # ERR isinstance() cannot tell whether a 'Callable[[], int]' is a function: bind it to a name first
+    isinstance(f, Callable)  # ERR isinstance() cannot tell whether a 'Callable[[], int]' is a function: test it with 'is not None'
+    isinstance(f, int)
+    isinstance(HasCall(), Callable)  # ERR isinstance() cannot tell whether a 'HasCall' is a function: bind it to a name first
+    isinstance(h, Callable)  # ERR isinstance() cannot tell whether a 'HasCall' is a function: test it with 'is not None'
+    isinstance(o, Callable)  # ERR isinstance() cannot tell whether a 'object' is a function: no value carries that type at run time
+    isinstance(o, given_function)  # ERR isinstance()'s second argument must be a class name or a 'type'-typed value
 
 
 def __main__() -> int:

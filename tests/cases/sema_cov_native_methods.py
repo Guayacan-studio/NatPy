@@ -80,9 +80,18 @@ def raw(p: cython.pointer) -> bool:
     return p is None
 
 
+def test_pointer_truth() -> None:
+    n: cython.int = 3
+    p = cython.address(n)
+    empty = cython.pointer[cython.int]()
+    assert bool(p) and not bool(empty)
+    assert (empty or p) == p and (empty and p) == empty
+
+
 def __main__() -> int:
     test_vector_methods()
     test_map_methods()
     test_set_methods()
     test_numbers_in_displays()
+    test_pointer_truth()
     return 0

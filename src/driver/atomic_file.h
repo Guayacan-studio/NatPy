@@ -3,6 +3,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -37,6 +38,22 @@ inline std::filesystem::path temporary_beside(const std::filesystem::path& final
     return temp;
 }
 
+// Renames `from` over `to`, which may exist. Windows refuses while anything holds either file open, as a virus scanner or
+// an indexer does for a moment with one just written, so there a refused rename is tried again after a growing pause.
+inline bool rename_over(const std::filesystem::path& from, const std::filesystem::path& to) {
+#if defined(_WIN32)
+    constexpr int kAttempts = 6;
+#else
+    constexpr int kAttempts = 1;
+#endif
+    std::error_code ec;
+    for (int attempt = 1;; ++attempt) {
+        std::filesystem::rename(extended_path(from), extended_path(to), ec);
+        if (!ec || attempt == kAttempts) return !ec;
+        std::this_thread::sleep_for(std::chrono::milliseconds(50 * attempt));
+    }
+}
+
 // Creates `path` whole: `fill` writes the temporary file it is given, which is then renamed over `path`. False when
 // `fill` or the rename fails, with nothing left behind.
 template <typename Fill>
@@ -44,10 +61,7 @@ bool place_atomically(const std::filesystem::path& path, Fill fill) {
     std::error_code ec;
     std::filesystem::create_directories(extended_path(path.parent_path()), ec);
     const std::filesystem::path temp = temporary_beside(path);
-    if (fill(temp)) {
-        std::filesystem::rename(extended_path(temp), extended_path(path), ec);
-        if (!ec) return true;
-    }
+    if (fill(temp) && rename_over(temp, path)) return true;
     std::filesystem::remove(extended_path(temp), ec);
     return false;
 }
@@ -89,11 +103,10 @@ inline bool replace_tree(const std::filesystem::path& from, const std::filesyste
     if (!ec) {
         std::filesystem::rename(extended_path(to), extended_path(retired), ignored);  // there may be none
         std::filesystem::rename(extended_path(staged), extended_path(to), ec);
-        // Puts the old one back if the new one could not take its place, and does nothing (`to` is not empty) if it did.
-        std::filesystem::rename(extended_path(retired), extended_path(to), ignored);
+        if (ec) std::filesystem::rename(extended_path(retired), extended_path(to), ignored);
     }
     std::filesystem::remove_all(extended_path(staged), ignored);
-    std::filesystem::remove_all(extended_path(retired), ignored);
+    if (!ec) std::filesystem::remove_all(extended_path(retired), ignored);  // else it may be the only copy left
     return !ec;
 }
 

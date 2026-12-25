@@ -2328,6 +2328,10 @@ private:
 
     // True iff `id`, or a type argument nested in it, is a generic class still missing its
     // type arguments -- an empty `[]`/`{}` display waiting for its type from context.
+    bool is_empty_operand(const TypedNode& n) {
+        return n.type.has_value() && awaits_type_args(n.type->id) && (is_empty_display(n) || n.kind == TypedNodeKind::Call);
+    }
+
     bool awaits_type_args(const TypeId& id) {
         if (id.args.empty()) {
             const ClassInterface* ci = find_class_interface(id);
@@ -6197,7 +6201,41 @@ private:
     // Holds each class an `isinstance` names to having a runtime type of its own: a generic one has it per instantiation,
     // an erased IntEnum/StrEnum is the int/str it holds (value-vs-reference.md §7). check_bare_container_isinstance judges
     // the builtin containers, which take their type arguments from the operand.
+    // The bare `Callable` of `typing` or `collections.abc`, as an isinstance() target.
+    bool names_callable_class(const AstNode& target) {
+        const std::string name = target.kind() == "Attribute" ? target.string_field("attr").value_or("") : get_id(target);
+        return name == "Callable" && resolver_.find_own_class(name) == nullptr;
+    }
+
+    // isinstance() of what may be a function, which has no class at run time: only a name whose type says that it is one
+    // can be tested, and `Callable` only where the operand's type decides.
+    void check_function_isinstance(const TypedNode& operand, const AstNode& target) {
+        const std::optional<ResolvedType>& type = operand.type;
+        const std::vector<const AstNode*> targets = class_tuple_items(target);
+        const bool callable = std::any_of(targets.begin(), targets.end(), [&](const AstNode* t) { return names_callable_class(*t); });
+        std::string why;
+        if (is_callable_type(type)) {
+            why = type->nullable ? "test it with 'is not None'" : "bind it to a name first";
+            if (type->nullable && !callable) return;
+        } else if (callable && type.has_value() && (type->is_type_param || is_plain_object(*type))) {
+            why = "no value carries that type at run time";
+        } else if (const ClassInterface* ci = callable && type.has_value() ? find_class_interface(type->id) : nullptr;
+                   ci != nullptr && find_method_in_class_or_bases(*ci, "__call__") != nullptr) {
+            why = type->nullable ? "test it with 'is not None'" : "bind it to a name first";
+        } else {
+            return;
+        }
+        diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                  "isinstance() cannot tell whether a '" + type_identity_display(*type) + "' is a function: " + why,
+                                  operand.span);
+    }
+
     void check_isinstance_class(const AstNode& target) {
+        if (referenced_function(&target) != nullptr) {
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "isinstance()'s second argument must be a class name or a 'type'-typed value", target.span());
+            return;
+        }
         if (target.kind() == "Tuple") {
             for (const AstNode& v : target.nodes("elts")) check_isinstance_class(v);
             return;
@@ -6282,9 +6320,14 @@ private:
         // None and a function are instances of nothing a class names but `object`.
         const bool classless = operand.has_value() ? operand->is_none_marker || is_callable_type(operand)
                                                     : referenced_function(&operand_ast) != nullptr;
-        if (classless && (!operand.has_value() || !operand->nullable)) {
-            const std::vector<const AstNode*> targets = class_tuple_items(target_ast);
-            return std::any_of(targets.begin(), targets.end(), [&](const AstNode* t) { return get_id(*t) == "object"; });
+        const std::vector<const AstNode*> targets = class_tuple_items(target_ast);
+        // A call has to run whatever its value is.
+        const bool computes = operand_ast.kind() != "Name" && operand_ast.kind() != "Constant" && operand_ast.kind() != "Lambda";
+        if (classless && !computes && (!operand.has_value() || !operand->nullable)) {
+            const bool function = !operand.has_value() || !operand->is_none_marker;
+            return std::any_of(targets.begin(), targets.end(), [&](const AstNode* t) {
+                return get_id(*t) == "object" || (function && names_callable_class(*t));
+            });
         }
         if (operand_ast.kind() != "Name" || !operand.has_value()) return std::nullopt;
         if (operand->nullable) {
@@ -6293,7 +6336,8 @@ private:
             non_null.nullable = false;
             non_null.id.nullable = false;
             std::optional<bool> r = static_isinstance_outcome(operand_ast, non_null, target_ast);
-            return r.has_value() && !*r ? r : std::nullopt;
+            const bool any = std::any_of(targets.begin(), targets.end(), [](const AstNode* t) { return get_id(*t) == "object"; });
+            return r.has_value() && (!*r || any) ? r : std::nullopt;
         }
         const ResolvedType& t = *operand;
         if (t.is_type_param || t.is_native_cpp || t.is_generator || t.is_none_marker ||
@@ -6321,6 +6365,10 @@ private:
                 std::optional<TypeId> tid = isinstance_class_target(target);
                 if (!tid.has_value()) return std::nullopt;
                 return isinstance_statically_licensed(t, *tid) ? std::optional<bool>(true) : std::nullopt;
+            }
+            if (names_callable_class(target)) {
+                const ClassInterface* ci = find_class_interface(t.id);
+                return ci != nullptr && find_method_in_class_or_bases(*ci, "__call__") != nullptr;
             }
             if (target.kind() != "Name") return std::nullopt;
             name = get_id(target);
@@ -7962,6 +8010,16 @@ private:
     // The value of the assignment whose target is being typed: an overloaded `__setitem__` is picked by it too.
     const TypedNode* stored_value_ = nullptr;
 
+    // `f = lambda x: ...`, in a statement or as an item of a tuple's: a call through `f` types it (untyped_lambdas_).
+    void track_untyped_lambda(const std::string& name, const TypedNode* value) {
+        if (untyped_lambdas_.empty()) return;
+        if (value != nullptr && value->ast->kind() == "Lambda" && !value->type.has_value()) {
+            untyped_lambdas_.back()[name] = value->ast;
+        } else {
+            untyped_lambdas_.back().erase(name);
+        }
+    }
+
     void check_assign(const AstNode& stmt, TypedNode& node) {
         node.kind = TypedNodeKind::Assign;
         const AstNode& value = stmt.node("value");
@@ -7985,7 +8043,8 @@ private:
                 if (value_node.kind == TypedNodeKind::TupleExpr) {
                     for (TypedNode& element : value_node.children) type_as_callable_value(element);
                 }
-                bind_target(target, target_node, value_node.type, &value_node, TargetKind::Assign, false);
+                bind_target(target, target_node, value_node.type, targets.size() == 1 ? &value_node : nullptr, TargetKind::Assign,
+                            false);
             } else if (target.kind() == "Name") {
                 std::string tname = get_id(target);
                 std::optional<ResolvedType> existing = assigned_variable(tname);
@@ -8016,8 +8075,7 @@ private:
                     // `g = (1, None)`: no slot gives the None a type, so the tuple takes one of its own.
                     settle_none_slots(value_node);
                 }
-                if (value.kind() == "Lambda" && !value_node.type.has_value()) untyped_lambdas_.back()[tname] = &value;
-                else untyped_lambdas_.back().erase(tname);
+                track_untyped_lambda(tname, &value_node);
                 if (!existing.has_value()) {
                     // A fresh (never-annotated) `Name` target being bound for
                     // the first time here: no annotation anywhere gives this
@@ -11007,7 +11065,13 @@ private:
             }
             if (kind == TargetKind::Assign) {
                 if (value_display == nullptr || (value_type.has_value() && value_type->is_none_marker)) convert_unpacked_element(target_node, assigned_variable(get_id(target)), value_type);
-                check_single_assign_target(target, target_node, value_type, value_is_none_literal);
+                std::optional<ResolvedType> given = value_type;
+                // `f, g = inc, dec`: as in `f = inc`, called and passed on as the `Callable` it is.
+                if (!given.has_value() && value_display != nullptr && !assigned_variable(get_id(target)).has_value()) {
+                    if (const ResolvedFunction* fn = referenced_function(value_display->ast)) given = function_value_type(*fn);
+                }
+                check_single_assign_target(target, target_node, given, value_is_none_literal);
+                track_untyped_lambda(get_id(target), value_display);
             } else {
                 if (kind == TargetKind::For) {
                     reject_final_name_store(target);
@@ -11677,6 +11741,11 @@ private:
             }
         }
         TypedNode node = type_expr_impl(expr, is_store);
+        // `[] + []`: each side is built as a list of objects when no slot says more, and so is the result.
+        if (node.kind == TypedNodeKind::BinOp && node.type.has_value() && contains_out_of_scope_type_param(node.type->id) &&
+            is_empty_operand(node.children[0]) && is_empty_operand(node.children[1])) {
+            for (TypeId& a : node.type->id.args) a = TypeId{"", "object", {}};
+        }
         if (node.type.has_value() && contains_out_of_scope_type_param(node.type->id)) open_types_.insert(&expr);
         // `Final` belongs to the name, not to the value read from it (modules.md §8).
         if (node.type.has_value() && !is_store) node.type->is_final = false;
@@ -18307,6 +18376,7 @@ private:
                         static_isinstance_outcome(*pos_ast[0], operand_type, *pos_ast[1]);
                     if (!node.annotations.constant_bool.has_value()) {
                         check_bare_container_isinstance(*pos_ast[0], operand_type, *pos_ast[1]);
+                        check_function_isinstance(node.children[0], *pos_ast[1]);
                     }
                 }
                 // A class tuple is lowered class by class from its own
@@ -19297,6 +19367,9 @@ private:
                     // `zip`/`enumerate` yield a tuple of their type arguments.
                     std::optional<ResolvedType> elem = element_type_of_iterable(arg.type);
                     rt.id.args = {elem.has_value() ? elem->id : arg.type->id.args[0]};
+                    inferred = rt;
+                } else if (is_empty_display(arg)) {
+                    rt.id.args = {TypeId{"", "object", {}}};  // `set([])` alone: as `list([])`
                     inferred = rt;
                 }
                 node.children.push_back(std::move(arg));

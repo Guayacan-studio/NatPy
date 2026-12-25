@@ -605,7 +605,8 @@ For a commit that reached `main` some other way, start the workflow by hand on `
   the comparison, and named. The artifact `coverage-baseline` holds the files to commit:
 
   ```sh
-  gh run download <run id> -n coverage-baseline -D tests/coverage
+  gh run download <run id> -n coverage-baseline -D build/coverage-ci    # gh overwrites no file
+  cp build/coverage-ci/* tests/coverage/
   ```
 
   It needs no secret and no service, so it works the same for a fork. The macOS job, required to merge, judges its own
