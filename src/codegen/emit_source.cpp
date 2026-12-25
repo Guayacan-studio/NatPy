@@ -10055,6 +10055,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // name decays to `&f`: deducing from a function name tries libstdc++'s
     // `tuple(const Elements&...)` guide with a function type, a hard error there.
     std::string tuple_slice_arg(const TypedNode& tuple_node) {
+        if (converts(tuple_node)) return emit_expr(tuple_node);  // a key parameter of another type, e.g. a `Sequence[int]`
         return with_prelude(tuple_node, [&] { return tuple_display(tuple_node); });
     }
 
