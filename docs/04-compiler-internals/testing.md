@@ -655,7 +655,8 @@ reports one `PASS <n>` or `FAIL <n>: reason` line:
 3. source text the native AST bridge reports instead of crashing on: a lone
    surrogate in a `str` literal checks clean, a truncated `\x` escape and an
    encoding declaration naming a codec the bridge cannot decode are parse
-   errors with CPython's message (the latter without a position);
+   errors with CPython's message (the latter without a position); an unreadable
+   source and a host `python3` that is missing or prints no AST are internal errors;
 4. project mode: `tests/multi/project_app` (a native C and a C++ source, an
    include directory) copied under the directory, its variant `alpha` built
    through `--project` and run.

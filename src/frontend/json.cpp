@@ -1,6 +1,8 @@
 #include "json.h"
 
+#include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 
 namespace natpy::frontend::json {
@@ -29,52 +31,33 @@ private:
         throw JsonParseError("json: " + what + " at byte offset " + std::to_string(pos_));
     }
 
-    bool at_end() const { return pos_ >= text_.size(); }
+    // The next character, or NUL at the end of the text: a NUL is part of no JSON token, so whoever expects another
+    // character fails on it.
+    char peek() const { return pos_ < text_.size() ? text_[pos_] : '\0'; }
 
-    char peek() {
-        if (at_end()) {
-            fail("unexpected end of input");
-        }
-        return text_[pos_];
-    }
-
-    char advance() {
-        char c = peek();
+    // Skips the next character if it is `expected`.
+    bool accept(char expected) {
+        if (peek() != expected) return false;
         ++pos_;
-        return c;
+        return true;
     }
 
     void expect(char expected) {
-        if (at_end() || text_[pos_] != expected) {
-            fail(std::string("expected '") + expected + "'");
-        }
-        ++pos_;
+        if (!accept(expected)) fail(std::string("expected '") + expected + "'");
     }
 
     void skip_whitespace() {
-        while (!at_end()) {
-            char c = text_[pos_];
-            if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
-                ++pos_;
-            } else {
-                break;
-            }
-        }
+        while (peek() == ' ' || peek() == '\t' || peek() == '\n' || peek() == '\r') ++pos_;
     }
 
-    bool consume_literal(const char* literal) {
-        size_t len = std::char_traits<char>::length(literal);
-        if (text_.compare(pos_, len, literal) == 0) {
-            pos_ += len;
-            return true;
-        }
-        return false;
+    JsonValue parse_literal(const char* literal, JsonValue value) {
+        const size_t length = std::char_traits<char>::length(literal);
+        if (text_.compare(pos_, length, literal) != 0) fail(std::string("invalid literal (expected '") + literal + "')");
+        pos_ += length;
+        return value;
     }
 
     JsonValue parse_value() {
-        if (at_end()) {
-            fail("unexpected end of input while expecting a value");
-        }
         switch (peek()) {
             case '{':
                 return parse_object();
@@ -83,139 +66,71 @@ private:
             case '"':
                 return JsonValue(parse_string());
             case 't':
-                if (consume_literal("true")) {
-                    return JsonValue(true);
-                }
-                fail("invalid literal (expected 'true')");
+                return parse_literal("true", JsonValue(true));
             case 'f':
-                if (consume_literal("false")) {
-                    return JsonValue(false);
-                }
-                fail("invalid literal (expected 'false')");
+                return parse_literal("false", JsonValue(false));
             case 'n':
-                if (consume_literal("null")) {
-                    return JsonValue();
-                }
-                fail("invalid literal (expected 'null')");
+                return parse_literal("null", JsonValue());
             default:
                 return parse_number();
         }
     }
 
-    JsonValue parse_object() {
-        expect('{');
-        JsonObject object;
+    // `parse_item` once per comma-separated item, up to `close`.
+    template <typename ParseItem>
+    void parse_items(char close, ParseItem parse_item) {
+        ++pos_;  // the opening bracket parse_value saw
         skip_whitespace();
-        if (!at_end() && peek() == '}') {
-            ++pos_;
-            return JsonValue(std::move(object));
-        }
-        while (true) {
+        if (accept(close)) return;
+        do {
             skip_whitespace();
-            if (at_end() || peek() != '"') {
-                fail("expected string key in object");
-            }
+            parse_item();
+            skip_whitespace();
+        } while (accept(','));
+        expect(close);
+    }
+
+    JsonValue parse_object() {
+        JsonObject object;
+        parse_items('}', [&] {
             std::string key = parse_string();
             skip_whitespace();
             expect(':');
             skip_whitespace();
-            JsonValue value = parse_value();
-            object.emplace_back(std::move(key), std::move(value));
-            skip_whitespace();
-            if (at_end()) {
-                fail("unterminated object");
-            }
-            char c = advance();
-            if (c == ',') {
-                continue;
-            }
-            if (c == '}') {
-                break;
-            }
-            fail("expected ',' or '}' in object");
-        }
+            object.emplace_back(std::move(key), parse_value());
+        });
         return JsonValue(std::move(object));
     }
 
     JsonValue parse_array() {
-        expect('[');
         JsonArray array;
-        skip_whitespace();
-        if (!at_end() && peek() == ']') {
-            ++pos_;
-            return JsonValue(std::move(array));
-        }
-        while (true) {
-            skip_whitespace();
-            array.push_back(parse_value());
-            skip_whitespace();
-            if (at_end()) {
-                fail("unterminated array");
-            }
-            char c = advance();
-            if (c == ',') {
-                continue;
-            }
-            if (c == ']') {
-                break;
-            }
-            fail("expected ',' or ']' in array");
-        }
+        parse_items(']', [&] { array.push_back(parse_value()); });
         return JsonValue(std::move(array));
     }
 
     std::string parse_string() {
         expect('"');
         std::string result;
-        while (true) {
-            if (at_end()) {
-                fail("unterminated string");
-            }
-            char c = advance();
-            if (c == '"') {
-                break;
-            }
-            if (c == '\\') {
-                if (at_end()) {
-                    fail("unterminated escape sequence");
-                }
-                char esc = advance();
-                switch (esc) {
-                    case '"':
-                        result += '"';
-                        break;
-                    case '\\':
-                        result += '\\';
-                        break;
-                    case '/':
-                        result += '/';
-                        break;
-                    case 'b':
-                        result += '\b';
-                        break;
-                    case 'f':
-                        result += '\f';
-                        break;
-                    case 'n':
-                        result += '\n';
-                        break;
-                    case 'r':
-                        result += '\r';
-                        break;
-                    case 't':
-                        result += '\t';
-                        break;
-                    case 'u':
-                        result += parse_unicode_escape();
-                        break;
-                    default:
-                        fail("invalid escape sequence");
-                }
+        while (!accept('"')) {
+            if (pos_ >= text_.size()) fail("unterminated string");
+            if (accept('\\')) {
+                result += parse_escape();
             } else {
-                result += c;
+                result += text_[pos_++];
             }
         }
         return result;
+    }
+
+    // What follows a backslash.
+    std::string parse_escape() {
+        static const std::string_view kEscapes = "\"\\/bfnrt";
+        static const std::string_view kMeanings = "\"\\/\b\f\n\r\t";
+        if (accept('u')) return parse_unicode_escape();
+        const size_t at = kEscapes.find(peek());
+        if (at == std::string_view::npos) fail("invalid escape sequence");
+        ++pos_;
+        return std::string(1, kMeanings[at]);
     }
 
     // Parses the 4 hex digits after `\u` and encodes the resulting code
@@ -225,39 +140,25 @@ private:
     // default.
     std::string parse_unicode_escape() {
         uint32_t code_point = parse_hex4();
-        if (code_point >= 0xD800 && code_point <= 0xDBFF) {
-            if (pos_ + 1 < text_.size() && text_[pos_] == '\\' && text_[pos_ + 1] == 'u') {
-                size_t save = pos_;
-                pos_ += 2;
-                uint32_t low = parse_hex4();
-                if (low >= 0xDC00 && low <= 0xDFFF) {
-                    code_point = 0x10000 + ((code_point - 0xD800) << 10) + (low - 0xDC00);
-                } else {
-                    pos_ = save;
-                }
+        if (code_point >= 0xD800 && code_point <= 0xDBFF && text_.compare(pos_, 2, "\\u") == 0) {
+            const size_t second = pos_;
+            pos_ += 2;
+            const uint32_t low = parse_hex4();
+            if (low >= 0xDC00 && low <= 0xDFFF) {
+                code_point = 0x10000 + ((code_point - 0xD800) << 10) + (low - 0xDC00);
+            } else {
+                pos_ = second;  // an escape of its own
             }
         }
         return encode_utf8(code_point);
     }
 
     uint32_t parse_hex4() {
-        if (pos_ + 4 > text_.size()) {
-            fail("truncated \\u escape");
-        }
         uint32_t value = 0;
-        for (int i = 0; i < 4; ++i) {
-            char c = text_[pos_++];
-            value <<= 4;
-            if (c >= '0' && c <= '9') {
-                value |= static_cast<uint32_t>(c - '0');
-            } else if (c >= 'a' && c <= 'f') {
-                value |= static_cast<uint32_t>(c - 'a' + 10);
-            } else if (c >= 'A' && c <= 'F') {
-                value |= static_cast<uint32_t>(c - 'A' + 10);
-            } else {
-                fail("invalid hex digit in \\u escape");
-            }
-        }
+        const char* const digits = text_.data() + pos_;
+        const char* const end = digits + std::min<size_t>(4, text_.size() - pos_);
+        if (std::from_chars(digits, end, value, 16).ptr != digits + 4) fail("invalid \\u escape (4 hex digits required)");
+        pos_ += 4;
         return value;
     }
 
@@ -281,40 +182,24 @@ private:
         return out;
     }
 
+    void skip_digits(const char* what) {
+        if (!std::isdigit(static_cast<unsigned char>(peek()))) fail(what);
+        while (std::isdigit(static_cast<unsigned char>(peek()))) ++pos_;
+    }
+
     JsonValue parse_number() {
-        size_t start = pos_;
+        const size_t start = pos_;
         bool is_double = false;
-        if (!at_end() && peek() == '-') {
-            ++pos_;
-        }
-        if (at_end() || !std::isdigit(static_cast<unsigned char>(peek()))) {
-            fail("invalid number");
-        }
-        while (!at_end() && std::isdigit(static_cast<unsigned char>(peek()))) {
-            ++pos_;
-        }
-        if (!at_end() && peek() == '.') {
+        accept('-');
+        skip_digits("invalid number");
+        if (accept('.')) {
             is_double = true;
-            ++pos_;
-            if (at_end() || !std::isdigit(static_cast<unsigned char>(peek()))) {
-                fail("invalid number (digits required after '.')");
-            }
-            while (!at_end() && std::isdigit(static_cast<unsigned char>(peek()))) {
-                ++pos_;
-            }
+            skip_digits("invalid number (digits required after '.')");
         }
-        if (!at_end() && (peek() == 'e' || peek() == 'E')) {
+        if (accept('e') || accept('E')) {
             is_double = true;
-            ++pos_;
-            if (!at_end() && (peek() == '+' || peek() == '-')) {
-                ++pos_;
-            }
-            if (at_end() || !std::isdigit(static_cast<unsigned char>(peek()))) {
-                fail("invalid number (digits required in exponent)");
-            }
-            while (!at_end() && std::isdigit(static_cast<unsigned char>(peek()))) {
-                ++pos_;
-            }
+            if (!accept('+')) accept('-');
+            skip_digits("invalid number (digits required in exponent)");
         }
         std::string literal = text_.substr(start, pos_ - start);
         if (is_double) {

@@ -2919,7 +2919,7 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
             natpy::frontend::parse_module(entry.file_path, r.module_diagnostics,
                                           config.ast_bridge == "python" ? natpy::frontend::AstBridge::Python
                                                                         : natpy::frontend::AstBridge::Native,
-                                          config.verbose, resolve_ast_dump_script(executable_path), natpy::frontend::kHostPython,
+                                          config.verbose, resolve_ast_dump_script(executable_path),
                                           entry.display_path);
         if (!ast.has_value()) {
             r.parse_failed = true;
@@ -2962,7 +2962,7 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
         natpy::frontend::desugar_with_statements(outline.ast);
         // Statement-form `yield from E` -> `for x in E: yield x` (control-flow.md §3).
         natpy::frontend::desugar_yield_from_statements(outline.ast);
-        r.outline = std::move(outline);
+        r.outline.emplace(std::move(outline));
     });
 
     for (std::size_t i = 0; i < module_order.size(); ++i) {
