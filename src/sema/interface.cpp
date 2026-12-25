@@ -3404,6 +3404,40 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
         }
     }
     for (const std::string& name : cyclic_classes) result.classes.at(name).bases.clear();
+    // A value type is stored where it is used, so one that holds itself -- in a field, a tuple, a base or a value type
+    // it holds -- has no finite size. The field is rejected and given another type: later passes walk what a value holds.
+    const ClassLookup any_class = [&](const TypeId& id) -> const ClassInterface* {
+        const bool own = id.module == outline.dotted_name;
+        if (!own && already_resolved_imports.count(id.module) == 0) return nullptr;
+        const auto& classes = own ? result.classes : already_resolved_imports.at(id.module).classes;
+        auto it = classes.find(id.name);
+        return it != classes.end() ? &it->second : nullptr;
+    };
+    for (const ClassDecl& cls : outline.classes) {
+        ClassInterface& ci = result.classes.at(cls.name);
+        if (!ci.is_value_type) continue;
+        std::set<std::string> seen;
+        const std::function<bool(const TypeId&)> holds_ci = [&](const TypeId& id) {
+            if (id.module.empty() && id.name == "tuple") return std::any_of(id.args.begin(), id.args.end(), holds_ci);
+            const ClassInterface* held = any_class(id);
+            if (held == nullptr || !held->is_value_type) return false;
+            if (held == &ci) return true;
+            if (!seen.insert(canonical_type_id(id)).second) return false;
+            const auto of_instance = [&](const TypeId& t) { return substitute_type_params(t, held->type_params, id.args); };
+            return std::any_of(held->bases.begin(), held->bases.end(),
+                               [&](const ResolvedBase& b) { return holds_ci(of_instance(b.id)); }) ||
+                   std::any_of(held->fields.begin(), held->fields.end(),
+                               [&](const ResolvedField& f) { return holds_ci(of_instance(f.type.id)); });
+        };
+        for (ResolvedField& f : ci.fields) {
+            if (!holds_ci(f.type.id)) continue;
+            diagnostics.emplace_back(Severity::Error, Stage::Resolve,
+                                     "field '" + f.name + "' makes the value type '" + cls.name +
+                                         "' hold itself, which has no finite size -- make it a class, or hold it in a list",
+                                     cls.span);
+            f.type = ResolvedType{TypeId{"", "int", {}}, TypeCategory::Value};
+        }
+    }
     // Bare-`Final` class-body fields (resolve_class left their type empty): typed from their
     // initializer against the classes just resolved, then split off into the class constants
     // exactly like a `Final[T]` field (is_class_constant_field).
@@ -3501,16 +3535,6 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
     // this pass's own header comment) before anything below relies on nominal relationships.
     synthesize_structural_iterable_bases(outline.dotted_name, result.classes, already_resolved_imports);
     derive_from_runtime_checkable_protocols(outline, result.classes, already_resolved_imports);
-    const ClassLookup any_class = [&](const TypeId& id) -> const ClassInterface* {
-        const std::map<std::string, ClassInterface>* classes = &result.classes;
-        if (id.module != outline.dotted_name) {
-            auto mod = already_resolved_imports.find(id.module);
-            if (mod == already_resolved_imports.end()) return nullptr;
-            classes = &mod->second.classes;
-        }
-        auto it = classes->find(id.name);
-        return it != classes->end() ? &it->second : nullptr;
-    };
     finalize_growing_methods(result.classes, any_class);
     // generic-variance.md: every class's method/field list is fully resolved
     // at this point, which is what the usage-based variance inference needs.
