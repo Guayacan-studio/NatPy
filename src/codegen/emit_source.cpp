@@ -10870,8 +10870,10 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
 
     // A loop over the iterable `n` that runs `body` for each element, named `__e`. A builtin container or str is walked
     // through its own `begin()`/`end()`, a generator through its ADL pair; any other reference -- `Iterable[T]`, `dict`, a
-    // user class -- through `__iter__()`/`__next__()`/`__value__()`, as emit_for does.
-    void write_iterable_loop(std::ostream& out, int indent, const TypedNode& n, const std::string& body) {
+    // user class -- through `__iter__()`/`__next__()`/`__value__()`, as emit_for does. With `hashes`, `body` hashes the
+    // element, whose `__hash__` or `__eq__` may change the list: it is then read live, by index, as a `for` reads it.
+    void write_iterable_loop(std::ostream& out, int indent, const TypedNode& n, const std::string& body,
+                             bool hashes = false) {
         const std::string text = emit_expr(n);
         if (!needs_iter_protocol_ctor(n)) {
             // A generator's type is its element's: never the container it may look like.
@@ -10881,6 +10883,17 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 const std::string source = fresh_temp_name("__list_src");
                 out << ind(indent) << hoist_decl(n) << source << " = " << text << ";\n";
                 range = "*" + source;
+            }
+            if (hashes && is_builtin(n.type, {"list"}) && compares_with_user_code(n.type->id)) {
+                const std::string at = fresh_temp_name("__at");
+                const std::string list = range.substr(1);
+                out << ind(indent) << "for (size_t " << at << " = 0; " << at << " < " << list << "->len(); ++" << at
+                    << ") {\n"
+                    << ind(indent + 1) << "const auto __e = " << list << "->getitem(static_cast<int64_t>(" << at
+                    << "));\n"
+                    << ind(indent + 1) << body << "\n"
+                    << ind(indent) << "}\n";
+                return;
             }
             out << ind(indent) << "for (const auto& __e : " << range << ") {\n"
                 << ind(indent + 1) << body << "\n" << ind(indent) << "}\n";
@@ -13284,8 +13297,10 @@ private:
                         }
                         const bool converts =
                             elem_t.has_value() && cpp_storage_type(*elem_t, own_.dotted_name, &ctx_) != elem;
-                        write_iterable_loop(out, 0, src, converts ? feed_display_slot("__e", elem_t, std::nullopt, insert, elem)
-                                                                  : insert + "(__e);");
+                        write_iterable_loop(out, 0, src,
+                                            converts ? feed_display_slot("__e", elem_t, std::nullopt, insert, elem)
+                                                     : insert + "(__e);",
+                                            /*hashes=*/true);
                     });
                 }
                 // A bare `set()`/`frozenset()` (no argument, no annotation
@@ -14145,21 +14160,22 @@ private:
     // `range` walks its own indices; every other source iterates through
     // write_iterable_loop, the same lowering `list(iterable)` uses. Braced
     // so sibling entries' loop temporaries never collide.
-    void write_unpack_into(std::ostream& out, const TypedNode& unpack, const std::string& sink, const std::string& slot_cpp) {
+    void write_unpack_into(std::ostream& out, const TypedNode& unpack, const std::string& sink,
+                           const std::string& slot_cpp, bool hashes) {
         if (unpack.children.empty()) return;
-        write_unpack_into(out, unpack.children[0], unpack.type, tuple_step(unpack), sink, slot_cpp);
+        write_unpack_into(out, unpack.children[0], unpack.type, tuple_step(unpack), sink, slot_cpp, hashes);
     }
     // `item`: the type `src` yields.
     void write_unpack_into(std::ostream& out, const TypedNode& src, const std::optional<ResolvedType>& item,
                            const std::optional<ResolvedType>& to_var_tuple, const std::string& sink,
-                           const std::string& slot_cpp) {
+                           const std::string& slot_cpp, bool hashes = false) {
         out << "{\n";
         bool fixed_tuple = is_fixed_tuple(src.type);
         bool is_range = is_builtin_type(src.type, "range");
         if (fixed_tuple || is_range) {
             write_static_length_source(out, 1, src, item, to_var_tuple, sink, slot_cpp, "");
         } else {
-            write_iterable_loop(out, 1, src, feed_display_slot("__e", item, to_var_tuple, sink, slot_cpp));
+            write_iterable_loop(out, 1, src, feed_display_slot("__e", item, to_var_tuple, sink, slot_cpp), hashes);
         }
         out << "}\n";
     }

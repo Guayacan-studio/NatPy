@@ -594,7 +594,8 @@ The same scan (`LoopBodyScan`) judges two more loops:
 - **A comprehension's clauses** (`freeze_comprehensions`, `TypedAnnotations::frozen_clauses`, one bit per `for`
   clause). Clause `i` is frozen when its conditions, the later clauses and the element cannot change any container. A
   nested comprehension over builtin containers, and `any`/`all`/`sum`/`min`/`max` over one of inert elements, are
-  scanned too; a set's items and a dict's keys must be inert, and a dict's values safe to release. A frozen clause reads
+  scanned too; a set's items (those of `set(g)` and `frozenset(g)` of a generator expression included) and a dict's keys
+  must be inert, and a dict's values safe to release. A frozen clause reads
   its items in place (`for (const Ref<Box>& b : *__list_src)`), a `dict` or its `keys()`/`values()`/`items()` straight
   from the entries, and a local or a chain of its plain fields without a pin (`unpinned_clauses`; a property may
 return a temporary, which the loop owns). Any other clause over a list reads it live, by index, as a

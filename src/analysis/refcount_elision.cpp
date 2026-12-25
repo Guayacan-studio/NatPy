@@ -921,7 +921,8 @@ struct LoopBodyScan {
         expr(it);
     }
     // What clause `at` of a comprehension runs for each of its items: its conditions, the later clauses, the element.
-    void comprehension_from(const AstNode* comp, size_t at) {
+    // `hashed`: a generator expression whose items go straight into a set.
+    void comprehension_from(const AstNode* comp, size_t at, bool hashed = false) {
         const std::vector<natpy::frontend::AstValue>& gens = comp->list("generators");
         for (size_t i = at; i < gens.size() && ok; ++i) {
             if (!gens[i].is_node()) continue;
@@ -938,7 +939,7 @@ struct LoopBodyScan {
             expr(comp->child("key"));
             expr(comp->child("value"));
         } else {
-            if (comp->kind() == "SetComp" && !inert(comp->child("elt"))) ok = false;
+            if ((hashed || comp->kind() == "SetComp") && !inert(comp->child("elt"))) ok = false;
             expr(comp->child("elt"));
         }
     }
@@ -1574,11 +1575,21 @@ int insert_loop_cursors(TypedNode& tn, const FunctionCfg& cfg, const SsaResult& 
 
 // ---- Phase 3h: comprehensions and dict loops ------------------------------------------------
 
-// Marks the `for` clauses of every comprehension under `n` whose items the generated loop may read in place.
+// `set(g)` or `frozenset(g)`, which hashes each item of a generator expression `g` as its loops yield it.
+bool hashes_its_items(const TypedNode& call) {
+    if (call.kind != natpy::ir::TypedNodeKind::Call || call.annotations.callee_name_rebound) return false;
+    const AstNode* f = call.ast->child("func");
+    const std::string name = is_kind(f, "Name") ? f->string_field("id").value_or("") : "";
+    return name == "set" || name == "frozenset";
+}
+
+// Marks the `for` clauses of every comprehension under `n` whose items the generated loop may read in place. `hashed`:
+// `n` is the argument of a hashes_its_items call.
 void freeze_comprehensions(TypedNode& n, const std::unordered_map<const AstNode*, TypedNode*>& types,
                            const std::map<std::string, ResolvedInterface>& interfaces,
-                           const std::function<bool(const AstNode* call)>& safe_call) {
-    for (TypedNode& c : n.children) freeze_comprehensions(c, types, interfaces, safe_call);
+                           const std::function<bool(const AstNode* call)>& safe_call, bool hashed = false) {
+    const bool into_set = hashes_its_items(n);
+    for (TypedNode& c : n.children) freeze_comprehensions(c, types, interfaces, safe_call, into_set);
     if (n.ast == nullptr || (n.kind != natpy::ir::TypedNodeKind::ListComp && n.kind != natpy::ir::TypedNodeKind::SetComp &&
                              n.kind != natpy::ir::TypedNodeKind::DictComp)) {
         return;
@@ -1588,7 +1599,7 @@ void freeze_comprehensions(TypedNode& n, const std::unordered_map<const AstNode*
         LoopBodyScan scan{types, interfaces, std::string()};
         scan.comprehensions = true;
         scan.safe_call = safe_call;
-        scan.comprehension_from(n.ast, i);
+        scan.comprehension_from(n.ast, i, hashed);
         if (!scan.ok) continue;
         n.annotations.frozen_clauses |= uint32_t{1} << i;
         const natpy::frontend::AstValue& gen = n.ast->list("generators")[i];
