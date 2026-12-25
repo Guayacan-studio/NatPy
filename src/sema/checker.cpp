@@ -2714,7 +2714,7 @@ private:
             if (want_elem.is_type_param && !(own_param && t.is_none_marker && !want_elem.nullable)) continue;
             if (t.is_none_marker && want_elem.id == none_value_type_id()) continue;  // `None` is that value
             if (is_range_type(t) && !t.nullable && range_conversion_target(want_elem).has_value()) continue;
-            if (t.is_none_marker || (t.nullable && !known_non_null(child))) {
+            if (t.is_none_marker || t.nullable) {
                 if (want_elem.nullable && !t.is_none_marker) {
                     if (std::optional<std::string> why = assignability_mismatch(t, want_elem)) {
                         return DisplayMismatch{"incompatible type: " + *why, child.span};
@@ -2966,7 +2966,7 @@ private:
                 std::vector<ResolvedType> elem_types = display_element_types(*it);
                 if (elem_types.empty()) return std::nullopt;
                 for (const ResolvedType& t : elem_types) {
-                    if (!is_numeric_primitive(t) || t.nullable) return std::nullopt;
+                    if (!is_numeric_primitive(t)) return std::nullopt;
                 }
             }
             return type_from_id(target_elem);
@@ -2981,7 +2981,7 @@ private:
                 std::vector<ResolvedType> elem_types = display_element_types(*it);
                 if (elem_types.empty()) return std::nullopt;
                 for (const ResolvedType& t : elem_types) {
-                    if (t.nullable || (!is_numeric_primitive(t) && native_scalar_cpp(t).empty())) return std::nullopt;
+                    if (!is_numeric_primitive(t) && native_scalar_cpp(t).empty()) return std::nullopt;
                 }
             }
             return native;
@@ -3531,7 +3531,7 @@ private:
     // between two `std::tuple`s covers a promoted number, an upcast handle and an added `None`, not a boxed value,
     // a handle that is both upcast and made nullable, or a nested tuple of another kind.
     bool fixed_tuple_needs_conversion(const TypeId& have, const TypeId& want) {
-        for (size_t i = 0; i < have.args.size() && i < want.args.size(); ++i) {
+        for (size_t i = 0; i < have.args.size(); ++i) {
             const TypeId& h = have.args[i];
             const TypeId& w = want.args[i];
             if (same_slots(h, w)) continue;
@@ -4062,7 +4062,7 @@ private:
         } else if (typed.type->category == TypeCategory::Reference && !typed.type->is_type_param &&
                    inherits_exception(*typed.type)) {
             return typed;
-        } else if (typed.type->is_type_param || typed.type->is_none_marker) {
+        } else if (typed.type->is_type_param || (is_cause && typed.type->is_none_marker)) {
             return typed;
         }
         diagnostics_.emplace_back(Severity::Error, Stage::Check,
@@ -5128,7 +5128,7 @@ private:
                 return call != nullptr && call->type_params.empty() ? std::nullopt : std::optional<std::string>(shown());
             }
             const bool unrelated = want_ci != nullptr || is_fixed_tuple_type(want) || is_runtime_exception_id(want.id) ||
-                                   is_type_value_type(want.id);
+                                   want.id.name == "type";
             return unrelated ? std::optional<std::string>(shown()) : std::nullopt;
         }
         if (is_range_type(have) && range_conversion_target(want).has_value()) return std::nullopt;
@@ -5137,7 +5137,7 @@ private:
         if (have_tuple || want_tuple) {
             if (!(have_tuple && want_tuple)) {
                 // A fixed tuple converts into `tuple[T, ...]` and the classes it derives from (tuple.md §6).
-                if (have_tuple && ((want_ci == nullptr && !is_runtime_exception_id(want.id) && !is_type_value_type(want.id)) ||
+                if (have_tuple && ((want_ci == nullptr && !is_runtime_exception_id(want.id) && want.id.name != "type") ||
                                    fixed_tuple_conversion_target(have, want, SourceSpan{}, /*quiet=*/true).has_value())) {
                     return std::nullopt;
                 }
@@ -5175,7 +5175,7 @@ private:
         // it derives from no user class and satisfies no Protocol (it has no structural view to convert through).
         bool have_rt_exc = have_ci == nullptr && is_runtime_exception_id(have.id);
         bool want_rt_exc = want_ci == nullptr && is_runtime_exception_id(want.id);
-        if (want_rt_exc || (have_rt_exc && want_ci != nullptr)) {
+        if (want_rt_exc || have_rt_exc) {
             return class_derives_from(have.id, want.id) ? std::nullopt : std::optional<std::string>(shown());
         }
         if (want_ci == nullptr || have_ci == nullptr) return std::nullopt;
@@ -5555,7 +5555,8 @@ private:
                 return;
             }
             if (child.kind == TypedNodeKind::Lambda && node.kind == TypedNodeKind::Compare && !child.type.has_value() &&
-                node.ast->list("ops")[0].as_node().kind().starts_with("Is")) {
+                !node.ast->list("ops")[0].as_node().kind().ends_with("In") &&
+                std::none_of(node.children.begin(), node.children.end(), [](const TypedNode& c) { return is_none_literal(*c.ast); })) {
                 diagnostics_.emplace_back(Severity::Error, Stage::Check, "a lambda is a new function each time: it is nothing else",
                                           child.span);
                 return;

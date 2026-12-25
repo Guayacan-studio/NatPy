@@ -479,6 +479,10 @@ def tf_level_low() -> None:
     y = tf(Level.LOW)  # ERR argument of type 'Level' (an IntEnum) cannot bind parameter 'a' of 'tf', declared 'StrEnum'
 
 
+def tn_valueerror_a() -> None:
+    y = tn(ValueError("a"))  # ERR incompatible type: 'ValueError' is not assignable to 'StrEnum'
+
+
 def t2_g[F1: IntEnum](g: F1) -> None:
     y = t2(g)  # ERR type parameter 'F1' does not satisfy the bound 'T2' of type parameter 'X' of 't2' -- give it that bound, '[F1: T2]'
 

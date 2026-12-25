@@ -268,7 +268,7 @@ def bk_call() -> None:
     y = Bk()
 
 @__opaque_body__
-def def_f16000020_a_a_a_minus_gt_int_return_t0_a_plus_a_zz[A](a: A) -> int:
+def def_f19000020_a_a_a_minus_gt_int_return_t0_a_plus_a_zz[A](a: A) -> int:
     return t0(a) + a.zz
 
 def return_t4_a_a_and_t4_xs_and_t4_a_1[T](a: T, xs: list[T]) -> bool:
