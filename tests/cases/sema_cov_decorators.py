@@ -65,5 +65,52 @@ def test_factory_arguments() -> None:
     ]
 
 
+def lenient[**P, R](func: Callable[P, R], *extra: int, note: int = 7, **more: int) -> Callable[P, R]:
+    @wraps(func, updated=())
+    def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+        log.append(f"{func.__name__} {note}")
+        return func(*args, **kwargs)
+
+    return wrapper
+
+
+def loose_factory[**P, R](func: Callable[P, R] | None = None, *, n: int = 1) -> Callable[P, R]:
+    def decorate(actual, *extra: int, k: int = 2):
+        @wraps(actual)
+        def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+            log.append(f"{actual.__name__} {n}")
+            return actual(*args, **kwargs)
+
+        return wrapper
+
+    if func is not None:
+        return decorate(func)
+    else:
+        return decorate
+    return decorate
+
+
+@lenient
+def noted(x: int) -> int:
+    return x * 2
+
+
+@loose_factory(n=-True)
+def negated(x: int) -> int:
+    return x * 3
+
+
+@loose_factory
+def direct(x: int) -> int:
+    return x * 4
+
+
+def test_shapes_beyond_the_two_minimal_ones() -> None:
+    log.clear()
+    assert [noted(1), negated(1), direct(1)] == [2, 3, 4]
+    assert log == ["noted 7", "negated -1", "direct 1"]
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_factory_arguments, test_factory_arguments.__name__)
+    registry.add_test_method(test_shapes_beyond_the_two_minimal_ones, test_shapes_beyond_the_two_minimal_ones.__name__)

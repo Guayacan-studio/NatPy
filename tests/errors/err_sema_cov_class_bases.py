@@ -9,7 +9,7 @@
 # expect-error: class 'NoClass7' cannot inherit from 'Plain | None', which is not a class
 # expect-error: class 'NoClass8' cannot inherit from 'None', which is not a class
 # expect-error: value type 'Shaped' cannot inherit from non-value-type base 'Norm'
-# expect-error: value type 'Far' overrides method 'norm' defined by its value-type base 'Point'
+# expect-error: value type 'Closer' overrides method 'norm' defined by its value-type base 'Point'
 # expect-error: value type 'OfBox' cannot inherit from non-value-type base 'Box[int]'
 # expect-error: class 'Tuple2' cannot inherit from 'tuple', which is marked @final
 # expect-error: class 'Ordered' cannot inherit from 'OrderedDict', which is marked @final
@@ -85,6 +85,12 @@ class Near(Point):
 @value_type
 @dataclass
 class Far(Near):
+    z: int
+
+
+@value_type
+@dataclass
+class Closer(Point):
     z: int
 
     def norm(self) -> int:

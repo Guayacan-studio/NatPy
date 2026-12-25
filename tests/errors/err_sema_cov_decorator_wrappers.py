@@ -12,7 +12,6 @@
 # expect-error: decorator wrapper 'w_wraps_two' is missing the mandatory '@wraps(func)' decorator
 # expect-error: decorator wrapper 'w_wraps_none' is missing the mandatory '@wraps(func)' decorator
 # expect-error: decorator wrapper 'w_wraps_literal' is missing the mandatory '@wraps(func)' decorator
-# expect-error: decorator wrapper 'w_wraps_keyword' is missing the mandatory '@wraps(func)' decorator
 from __future__ import annotations
 
 from functools import wraps
@@ -172,19 +171,6 @@ def wraps_literal[**P, R](func: Callable[P, R]) -> Callable[P, R]:
 
 @wraps_literal
 def use_wraps_literal(x: int) -> int:
-    return x
-
-
-def wraps_keyword[**P, R](func: Callable[P, R]) -> Callable[P, R]:
-    @wraps(func, updated=())
-    def w_wraps_keyword(*args: P.args, **kwargs: P.kwargs) -> R:
-        return func(*args, **kwargs)
-
-    return w_wraps_keyword
-
-
-@wraps_keyword
-def use_wraps_keyword(x: int) -> int:
     return x
 
 

@@ -2,9 +2,6 @@
 # summary: a decorator definition takes one 'Callable[P, R]' and returns one
 # expect-error: decorator 'positional_only' must take exactly one 'Callable[P, R]' parameter as its first parameter
 # expect-error: decorator 'no_parameter' must take exactly one 'Callable[P, R]' parameter as its first parameter
-# expect-error: decorator 'extra_args' must take exactly one 'Callable[P, R]' parameter as its first parameter
-# expect-error: decorator 'extra_kwargs' must take exactly one 'Callable[P, R]' parameter as its first parameter
-# expect-error: decorator 'custom_argument' can take custom arguments only as a factory, whose first parameter is 'func: Callable[P, R] | None = None'
 # expect-error: decorator 'func_untyped' parameter 'func' must be annotated 'Callable[P, R]'
 # expect-error: decorator 'func_three' parameter 'func' must be annotated 'Callable[P, R]'
 # expect-error: decorator 'func_listed' parameter 'func' must be annotated 'Callable[P, R]'
@@ -51,45 +48,6 @@ def no_parameter[**P, R]() -> Callable[P, R]:
 
 @no_parameter
 def use_no_parameter(x: int) -> int:
-    return x
-
-
-def extra_args[**P, R](func: Callable[P, R], *more: int) -> Callable[P, R]:
-    @wraps(func)
-    def w_extra_args(*args: P.args, **kwargs: P.kwargs) -> R:
-        return func(*args, **kwargs)
-
-    return w_extra_args
-
-
-@extra_args
-def use_extra_args(x: int) -> int:
-    return x
-
-
-def extra_kwargs[**P, R](func: Callable[P, R], **more: int) -> Callable[P, R]:
-    @wraps(func)
-    def w_extra_kwargs(*args: P.args, **kwargs: P.kwargs) -> R:
-        return func(*args, **kwargs)
-
-    return w_extra_kwargs
-
-
-@extra_kwargs
-def use_extra_kwargs(x: int) -> int:
-    return x
-
-
-def custom_argument[**P, R](func: Callable[P, R], *, n: int = 1) -> Callable[P, R]:
-    @wraps(func)
-    def w_custom_argument(*args: P.args, **kwargs: P.kwargs) -> R:
-        return func(*args, **kwargs)
-
-    return w_custom_argument
-
-
-@custom_argument
-def use_custom_argument(x: int) -> int:
     return x
 
 

@@ -122,12 +122,12 @@ def test_types_module_names() -> None:
     assert nothing(None)
 
 
-def names(a: type[int], b: type[bool], c: type[float], d: type[KeyError], e: type[object]) -> list[bool]:
-    return [a is int, b is bool, c is float, d is KeyError, e is object]
+def names(a: type[int], b: type[bool], c: type[float], d: type[KeyError], e: type[object], f: type[None] | None) -> list[bool]:
+    return [a is int, b is bool, c is float, d is KeyError, e is object, f is None]
 
 
 def test_type_values_of_builtins() -> None:
-    assert names(int, bool, float, KeyError, object) == [True] * 5
+    assert names(int, bool, float, KeyError, object, None) == [True] * 6
 
 
 def repeated(a: int | int, b: int | None | None, c: (int | None) | int, d: object | int, e: int | None | object) -> str:
@@ -185,6 +185,20 @@ def test_enum_bounds() -> None:
     assert same_mode(Mode.READ) == Mode.READ
 
 
+def unevaluated(a: object[int], b: ValueError[str], c: str[int], d: Id[int, str], e: Id[int | None], f: Id[object], g: Id[Fn[[int], int]], h: Perhaps[int] | None) -> str:
+    return f"{a} {b} {c} {d} {e} {f} {g(1)} {h}"
+
+
+def counting() -> Iterator[int]:
+    yield 1
+    yield 2
+
+
+def test_annotations_cpython_never_reads() -> None:
+    assert unevaluated(1, ValueError("v"), "s", 2, None, "o", lambda x: x + 1, None) == "1 v s 2 None o 2 None"
+    assert list(counting()) == [1, 2]
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_forms_under_other_names, test_forms_under_other_names.__name__)
     registry.add_test_method(test_generic_aliases, test_generic_aliases.__name__)
@@ -194,3 +208,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_repeated_union_members, test_repeated_union_members.__name__)
     registry.add_test_method(test_default_type_arguments, test_default_type_arguments.__name__)
     registry.add_test_method(test_enum_bounds, test_enum_bounds.__name__)
+    registry.add_test_method(test_annotations_cpython_never_reads, test_annotations_cpython_never_reads.__name__)

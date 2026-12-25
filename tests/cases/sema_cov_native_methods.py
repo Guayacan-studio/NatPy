@@ -13,8 +13,6 @@ from cython.libcpp import (
     vector_iterator,
 )
 
-from test_registry import ITestRegistry
-
 
 def test_vector_methods() -> None:
     v: vector[int] = vector[int]()
@@ -82,8 +80,9 @@ def raw(p: cython.pointer) -> bool:
     return p is None
 
 
-def test_discovery(registry: ITestRegistry) -> None:
-    registry.add_test_method(test_vector_methods, test_vector_methods.__name__)
-    registry.add_test_method(test_map_methods, test_map_methods.__name__)
-    registry.add_test_method(test_set_methods, test_set_methods.__name__)
-    registry.add_test_method(test_numbers_in_displays, test_numbers_in_displays.__name__)
+def __main__() -> int:
+    test_vector_methods()
+    test_map_methods()
+    test_set_methods()
+    test_numbers_in_displays()
+    return 0

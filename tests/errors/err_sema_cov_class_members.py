@@ -1,8 +1,6 @@
 # natpy-test: kind=error expect=error
 # summary: members a class body cannot declare, over bases and decorators of every kind
 # expect-error: 'Statics.__new__' would never be called
-# expect-error: @overload of 'h' is not supported: @__inline__ goes on the implementation
-# expect-error: @overload of 'g' is not supported: @__inline__ goes on the implementation
 # expect-error: 'B' in the body of class 'Body' is not supported
 # expect-error: '__slots__' in the body of class 'Body' is not supported
 # expect-error: class 'Failing' defines '__next__' without '__value__'
@@ -21,7 +19,6 @@ class Color(Enum):
     RED = 1
 
 
-@__inline__
 @overload
 def g(x: int) -> int: ...
 @overload
@@ -31,7 +28,6 @@ def g(x: int | str) -> int | str:
 
 
 class Inline:
-    @__inline__
     @overload
     def h(self, x: int) -> int: ...
     @overload
