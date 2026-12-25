@@ -740,6 +740,7 @@ private:
         // The name is bound again in its scope (a store, or another `def`), so it may not denote this def when a
         // call runs -- in a loop, even a call written before the rebinding.
         bool rebound = false;
+        const AstNode* def = nullptr;
         // A call that bound keywords or took defaults through the name, which needs it to denote this def.
         std::optional<natpy::diagnostics::SourceSpan> name_bound_call;
     };
@@ -11423,9 +11424,11 @@ private:
             node.annotations.nested_def_return = ret_type;
             callable_args.push_back(ret_type.has_value() ? ret_type->id : TypeId{"", "None", {}});
 
+            sig.def = &stmt;
             if (LocalDefSig* earlier = own_scope_local_def(fname)) {
-                rebind_local_def(fname, stmt.span());
-                sig.rebound = true;
+                // The same `def` again: the scope is walked twice when a call gives a lambda its parameter types.
+                if (earlier->def != &stmt) rebind_local_def(fname, stmt.span());
+                sig.rebound = earlier->rebound;
                 sig.name_bound_call = earlier->name_bound_call;
             }
             ResolvedType callable_type;
