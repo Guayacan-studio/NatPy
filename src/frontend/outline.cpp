@@ -699,8 +699,9 @@ void report_orphan_overloads(const std::map<std::string, std::vector<FunctionSig
     }
 }
 
-// CPython keeps the last definition of a name; C++ would get both. A property's setter and an implementation after its
-// `@overload` signatures are one definition: the setter has a name of its own by now, the signatures are folded.
+// CPython keeps the last definition of a name; C++ would get both members or variables. A property's setter and an
+// implementation after its `@overload` signatures are one definition: the setter has a name of its own by now, the
+// signatures are folded.
 template <class Decl>
 void report_repeated_definition(const std::vector<Decl>& earlier, const Decl& decl, DiagnosticSink& diagnostics) {
     for (const Decl& e : earlier) {
@@ -1289,14 +1290,11 @@ void walk_module_body(const AstNode& module_node, ModuleOutline& outline, Diagno
         seen_non_import = true;
 
         if (kind == "ClassDef") {
-            ClassDecl decl = extract_class(stmt, module_fn_names, module_bindings, diagnostics);
-            report_repeated_definition(outline.classes, decl, diagnostics);
-            outline.classes.push_back(std::move(decl));
+            outline.classes.push_back(extract_class(stmt, module_fn_names, module_bindings, diagnostics));
         } else if (kind == "FunctionDef" || kind == "AsyncFunctionDef") {
             std::optional<FunctionSig> sig =
                 fold_overload_stub(extract_function_sig(stmt, module_fn_names, module_bindings), pending_overloads);
             if (sig.has_value()) {
-                report_repeated_definition(outline.functions, *sig, diagnostics);
                 std::string fn_name = sig->name;  // capture before the move below
                 outline.functions.push_back(std::move(*sig));
                 // Every module-level function is a *candidate* custom-
@@ -1449,6 +1447,25 @@ void resolve_relative_import(AstNode& stmt, const std::string& dotted_name, Diag
     replace_field("level", AstValue(int64_t{0}));
 }
 
+// A function or class defined again replaces the earlier one before anything runs: drops that one, which no C++ is for.
+void drop_replaced_definitions(AstNode& module_ast) {
+    AstValue* body = module_ast.get_mutable("body");
+    if (body == nullptr || !body->is_list()) return;
+    std::set<std::string> later;  // kind and name
+    std::set<std::string> replaced;
+    std::vector<AstValue>& stmts = body->as_list_mutable();
+    for (size_t i = stmts.size(); i-- > 0;) {
+        const AstNode& stmt = stmts[i].as_node();
+        if (stmt.kind() != "FunctionDef" && stmt.kind() != "ClassDef") continue;
+        const std::vector<AstValue>& decorators = stmt.list("decorator_list");
+        const bool signature = std::any_of(decorators.begin(), decorators.end(),
+                                           [](const AstValue& d) { return decorator_name_is(d.as_node(), "overload"); });
+        const std::string key = stmt.kind() + " " + stmt.string_field("name").value_or("");
+        if (!signature && !later.insert(key).second) replaced.insert(key);
+        if (replaced.count(key) != 0) stmts.erase(stmts.begin() + static_cast<std::ptrdiff_t>(i));
+    }
+}
+
 }  // namespace
 
 ModuleOutline extract_outline(AstNode module_ast, const std::string& dotted_name,
@@ -1469,6 +1486,7 @@ ModuleOutline extract_outline(AstNode module_ast, const std::string& dotted_name
         }
     }
     canonicalize_compiler_markers(outline.ast, dotted_name, diagnostics);
+    drop_replaced_definitions(outline.ast);
     desugar_enum_cls(outline.ast);
     desugar_literal_types(outline.ast, diagnostics);
 
