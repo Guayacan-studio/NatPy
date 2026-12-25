@@ -985,7 +985,10 @@ std::string syntax_error_json(PyObject* exc) {
     if (msg == nullptr) {
         // Not a SyntaxError (a MemoryError past the parser's nesting limit, ...): its type and text.
         PyErr_Clear();
-        msg = PyUnicode_FromFormat("%s: %S", Py_TYPE(exc)->tp_name, exc);
+        // The parser imports `unicodedata` for an identifier outside ASCII, the one module it ever asks for.
+        msg = PyErr_GivenExceptionMatches(exc, PyExc_SystemError)
+                  ? PyUnicode_FromString("an identifier with characters outside ASCII is read only with '--ast-bridge python'")
+                  : PyUnicode_FromFormat("%s: %S", Py_TYPE(exc)->tp_name, exc);
     }
     w.raw("{\"error\":\"SyntaxError\",\"message\":"); write_string_pyobject(w, msg);
     Py_XDECREF(msg);

@@ -73,6 +73,11 @@ std::optional<AstNode> type_of_literal(const AstNode& form, DiagnosticSink& diag
     } else {
         values.push_back(&slice);
     }
+    if (values.empty()) {
+        diagnostics.emplace_back(Severity::Error, Stage::Outline, "an empty 'Literal[()]' names no type: list its values",
+                                  form.span());
+        return std::nullopt;
+    }
     std::string type;
     bool nullable = false;
     for (const AstNode* value : values) {
