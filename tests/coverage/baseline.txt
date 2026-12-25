@@ -19,7 +19,7 @@
      4          6  src/analysis/ssa.cpp
      1          0  src/analysis/ssa.h
     45        226  src/analysis/store_effects.cpp
-    49         78  src/backend/cxx_invoke.cpp
+    69         82  src/backend/cxx_invoke.cpp
      0          0  src/backend/cxx_invoke.h
    101         78  src/backend/process.cpp
      0          0  src/backend/section_gc.h
