@@ -178,7 +178,7 @@ class MapSub(Mapping[str, int]):
 
 def g_set_lambda_q_lambda_r_q_g_a() -> None:
     g = lambda q: lambda r: [q]
-    g("a")  # ERR the type of this expression is not known: it applies an operation its operands do not have
+    g("a")
 
 
 def __main__() -> int:

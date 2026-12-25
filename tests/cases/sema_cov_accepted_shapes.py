@@ -209,6 +209,23 @@ def test_calls() -> None:
     assert nested == [1]
 
 
+def applied(f: Callable[[int], int]) -> int:
+    return f(5)
+
+
+def test_lambdas_that_return_lambdas() -> None:
+    add = lambda q: lambda r: q + r
+    one_more = add(1)
+    join = add("a")
+    add(2)
+    assert one_more(2) + one_more(3) == 7 and join("c").upper() == "AC"
+    three = lambda q: lambda r: lambda s: q + r + s
+    third = three(1)
+    last = third(2)
+    held: Callable[[int], int] = last
+    assert last(3) == 6 and applied(last) == 8 and held(1) == 4
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_empty_containers, test_empty_containers.__name__)
     registry.add_test_method(test_isinstance_of_functions_and_calls, test_isinstance_of_functions_and_calls.__name__)
@@ -216,3 +233,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_loops_over_a_bounded_parameter, test_loops_over_a_bounded_parameter.__name__)
     registry.add_test_method(test_unary_operators_of_a_bounded_parameter, test_unary_operators_of_a_bounded_parameter.__name__)
     registry.add_test_method(test_calls, test_calls.__name__)
+    registry.add_test_method(test_lambdas_that_return_lambdas, test_lambdas_that_return_lambdas.__name__)
