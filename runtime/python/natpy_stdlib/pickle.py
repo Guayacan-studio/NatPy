@@ -195,35 +195,51 @@ _EXT4: int = 0x84
 
 # --- Encoding -----------------------------------------------------------
 
+def _put16(buf: bytearray, v: int) -> None:
+    buf.append(v & 0xFF)
+    buf.append((v >> 8) & 0xFF)
+
+
+def _put32(buf: bytearray, v: int) -> None:
+    _put16(buf, v)
+    _put16(buf, v >> 16)
+
+
+def _encode_long(buf: bytearray, v: int) -> None:
+    # The shortest two's complement: a negative power of two needs one byte less than its bits say.
+    body: bytes = v.to_bytes(v.bit_length() // 8 + 1, "little", signed=True)
+    if body[-1] == 0xFF and body[-2] >= 0x80:
+        body = body[:-1]
+    buf.append(_LONG1)
+    buf.append(len(body))
+    buf += body
+
+
 def _encode_int(buf: bytearray, v: int) -> None:
     if 0 <= v < 256:
         buf.append(_BININT1)
         buf.append(v)
     elif 0 <= v < 65536:
         buf.append(_BININT2)
-        buf += v.to_bytes(2, "little")
+        _put16(buf, v)
     elif -2147483648 <= v < 2147483648:
         buf.append(_BININT)
-        buf += v.to_bytes(4, "little", signed=True)
+        _put32(buf, v)
     else:
-        # The shortest two's complement: a negative power of two needs one byte less than its bits say.
-        body: bytes = v.to_bytes(v.bit_length() // 8 + 1, "little", signed=True)
-        if body[-1] == 0xFF and body[-2] >= 0x80:
-            body = body[:-1]
-        buf.append(_LONG1)
-        buf.append(len(body))
-        buf += body
+        _encode_long(buf, v)
 
 
 def _encode_float(buf: bytearray, v: float) -> None:
     buf.append(_BINFLOAT)
-    buf += _double_to_bits(v).to_bytes(8, "big", signed=True)
+    bits: int = _double_to_bits(v)
+    for shift in (56, 48, 40, 32, 24, 16, 8, 0):
+        buf.append((bits >> shift) & 0xFF)
 
 
 def _encode_str(buf: bytearray, s: str) -> None:
     encoded: bytes = s.encode("utf-8")
     buf.append(_BINUNICODE)
-    buf += len(encoded).to_bytes(4, "little")
+    _put32(buf, len(encoded))
     buf += encoded
 
 
@@ -233,7 +249,7 @@ def _encode_bytes(buf: bytearray, b: bytes) -> None:
         buf.append(len(b))
     else:
         buf.append(_BINBYTES)
-        buf += len(b).to_bytes(4, "little")
+        _put32(buf, len(b))
     buf += b
 
 
@@ -343,23 +359,32 @@ class _Source:
         self.data = data
         self.pos = 0
 
-    def take(self, count: int) -> bytes:
-        if self.pos + count > len(self.data):
+    def skip(self, count: int) -> int:
+        """Moves past the next *count* bytes and returns where they start."""
+        start: int = self.pos
+        if start + count > len(self.data):
             raise UnpicklingError("truncated pickle stream")
-        self.pos += count
-        return self.data[self.pos - count:self.pos]
+        self.pos = start + count
+        return start
+
+    def take(self, count: int) -> bytes:
+        start: int = self.skip(count)
+        return self.data[start:start + count]
 
     def byte(self) -> int:
-        return self.take(1)[0]
+        return self.data[self.skip(1)]
+
+    def u16(self) -> int:
+        at: int = self.skip(2)
+        return self.data[at] | self.data[at + 1] << 8
 
     def u32(self) -> int:
-        return int.from_bytes(self.take(4), "little")
+        at: int = self.skip(4)
+        return self.data[at] | self.data[at + 1] << 8 | self.data[at + 2] << 16 | self.data[at + 3] << 24
 
-    def signed(self, count: int) -> int:
-        try:
-            return int.from_bytes(self.take(count), "little", signed=True)
-        except OverflowError:
-            raise UnpicklingError("pickled int exceeds supported 64-bit range")
+    def big32(self) -> int:
+        at: int = self.skip(4)
+        return self.data[at] << 24 | self.data[at + 1] << 16 | self.data[at + 2] << 8 | self.data[at + 3]
 
 
 class _Mark:
@@ -466,13 +491,18 @@ def loads(data: bytes) -> object | None:
         elif op == _BININT1:
             stack.append(source.byte())
         elif op == _BININT2:
-            stack.append(int.from_bytes(source.take(2), "little"))
+            stack.append(source.u16())
         elif op == _BININT:
-            stack.append(source.signed(4))
+            four: int = source.u32()
+            stack.append(four - (1 << 32) if four >= 1 << 31 else four)
         elif op == _LONG1:
-            stack.append(source.signed(source.byte()))
+            try:
+                stack.append(int.from_bytes(source.take(source.byte()), "little", signed=True))
+            except OverflowError:
+                raise UnpicklingError("pickled int exceeds supported 64-bit range")
         elif op == _BINFLOAT:
-            stack.append(_bits_to_double(int.from_bytes(source.take(8), "big", signed=True)))
+            high: int = source.big32()
+            stack.append(_bits_to_double(high << 32 | source.big32()))
         elif op == _BINUNICODE:
             stack.append(source.take(source.u32()).decode("utf-8"))
         elif op == _SHORT_BINBYTES:
