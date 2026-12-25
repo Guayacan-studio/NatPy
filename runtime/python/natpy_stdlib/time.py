@@ -199,7 +199,6 @@ def mktime(t: struct_time) -> float:
     """)
 
 
-@__noexcept__
 def _c_strftime(fmt: str, t: struct_time) -> str:
     return __emit_cpp__[str]("""
     NatPy::rt::natpy_make_ref<str>(NatPy::rt::time_rt::do_strftime(fmt->c_str(),

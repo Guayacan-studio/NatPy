@@ -11,6 +11,7 @@ from __future__ import annotations
 import io
 import logging
 import os
+import platform
 
 
 def _read_text(path: str) -> str:
@@ -177,7 +178,8 @@ def test_rotation_of_a_file_that_was_removed() -> None:
 
 
 def __main__() -> int:
-    test_rotation_of_a_file_that_was_removed()
+    if platform.system() != "Windows":  # which removes no file that is open
+        test_rotation_of_a_file_that_was_removed()
     test_exception_appends_explicit_exc_text()
     test_exception_without_exc_is_plain_error()
     test_string_level_through_public_api()
