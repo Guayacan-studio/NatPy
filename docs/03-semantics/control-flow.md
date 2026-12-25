@@ -1110,6 +1110,7 @@ control flow with pyright's precision:
   `static_tail_unreachable`) is not walked; `return`/`raise`/`break`/
   `continue`, `assert False` and a leading-`return`/`raise` `__emit_cpp__`
   end a path. Unreachable code reports nothing.
+- An augmented assignment (`x += 1`) and `del x` read `x` first, so both need it bound, and `del x` leaves it unbound.
 - **Loops.** A `for` target is assigned at the top of the body, so the
   header-to-exit edge leaves it possibly unbound after the loop; a
   `while`-body local likewise. `else:` runs only on the no-`break` edge.

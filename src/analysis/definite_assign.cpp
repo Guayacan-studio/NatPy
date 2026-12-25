@@ -17,6 +17,7 @@
 #include "../frontend/glue_call.h"
 #include "../ir/typed_ir.h"
 #include "../sema/interface.h"
+#include "interface_lookup.h"
 #include "noexcept_inference.h"
 
 namespace natpy::analysis {
@@ -50,9 +51,7 @@ void index_typed_nodes(const TypedNode& tn, TypeMap& out) {
 NodeList node_list(const std::vector<AstValue>& list) {
     NodeList out;
     for (const AstValue& v : list) {
-        if (v.is_node()) {
-            out.push_back(&v.as_node());
-        }
+        out.push_back(&v.as_node());
     }
     return out;
 }
@@ -62,14 +61,11 @@ bool is_comprehension_kind(const std::string& k) {
 }
 
 bool is_load_name(const AstNode& n) {
-    const AstNode* ctx = n.child("ctx");
-    return ctx == nullptr || ctx->kind() == "Load";
+    const AstNode& ctx = n.node("ctx");
+    return ctx.kind() == "Load";
 }
 
 void collect_param_names(const AstNode* args, std::unordered_set<std::string>& out) {
-    if (args == nullptr) {
-        return;
-    }
     for (const char* f : {"posonlyargs", "args", "kwonlyargs"}) {
         for (const AstNode& v : args->nodes(f)) {
             out.insert(v.string_field("arg").value_or(""));
@@ -90,10 +86,9 @@ void collect_target_names(const AstNode& t, std::unordered_set<std::string>& out
         for (const AstNode& e : t.nodes("elts")) {
             collect_target_names(e, out);
         }
-    } else if (k == "Starred") {
-        if (const AstNode* v = t.child("value")) {
-            collect_target_names(*v, out);
-        }
+    } else {
+        const AstNode& v = t.node("value");
+        collect_target_names(v, out);
     }
 }
 
@@ -104,7 +99,7 @@ public:
 
     void node(const AstNode& n) {
         natpy::frontend::visit_name_bindings(n, /*nested=*/false, [&](NameBinding kind, const std::string& name) {
-            if (kind == NameBinding::Global || kind == NameBinding::Nonlocal) {
+            if (kind == NameBinding::Global) {
                 declared_outer_.insert(name);
             } else if (kind != NameBinding::ComprehensionTarget && seen_.insert(name).second) {
                 names.push_back(name);
@@ -142,18 +137,16 @@ public:
         }
         if (k == "FunctionDef" || k == "Lambda") {
             // Defaults evaluate in the enclosing scope.
-            if (const AstNode* args = n.child("args")) {
-                for (const char* f : {"defaults", "kw_defaults"}) {
-                    for (const AstNode& d : args->nodes(f)) walk(d);
-                }
+            const AstNode& args = n.node("args");
+            for (const char* f : {"defaults", "kw_defaults"}) {
+                for (const AstNode& d : args.nodes(f)) walk(d);
             }
             std::unordered_set<std::string> locals;
             collect_param_names(n.child("args"), locals);
             if (k == "Lambda") {
                 shadows_.push_back(std::move(locals));
-                if (const AstNode* b = n.child("body")) {
-                    walk(*b);
-                }
+                const AstNode& b = n.node("body");
+                walk(b);
             } else {
                 push_body_scope(n, std::move(locals));
                 for (const AstNode& sv : n.nodes("body")) walk(sv);
@@ -164,9 +157,8 @@ public:
         if (is_comprehension_kind(k)) {
             std::unordered_set<std::string> targets;
             for (const AstNode& gv : n.nodes("generators")) {
-                if (const AstNode* t = gv.child("target")) {
-                    collect_target_names(*t, targets);
-                }
+                const AstNode& t = gv.node("target");
+                collect_target_names(t, targets);
             }
             shadows_.push_back(std::move(targets));
             for_each_child(n, [&](const AstNode& c) { walk(c); });
@@ -261,7 +253,6 @@ struct Shared {
     std::vector<const AstNode*> missing_returns;
 };
 
-const ResolvedFunction* find_resolved_function(const ResolvedInterface& iface, const std::string& key);
 
 // A routed jump is keyed by its kind plus, for break/continue, the index of
 // the loop it targets.
@@ -282,7 +273,7 @@ struct LoopFrame {
 std::optional<bool> static_truth(const AstNode& e) {
     if (e.kind() == "Constant") {
         const AstValue* v = e.get("value");
-        if (v == nullptr || v->is_null()) {
+        if (v->is_null()) {
             return false;
         }
         if (v->is_bool()) {
@@ -294,10 +285,10 @@ std::optional<bool> static_truth(const AstNode& e) {
         return std::nullopt;
     }
     if (e.kind() == "UnaryOp") {
-        const AstNode* op = e.child("op");
-        const AstNode* operand = e.child("operand");
-        if (op != nullptr && op->kind() == "Not" && operand != nullptr) {
-            if (std::optional<bool> t = static_truth(*operand)) {
+        const AstNode& op = e.node("op");
+        const AstNode& operand = e.node("operand");
+        if (op.kind() == "Not") {
+            if (std::optional<bool> t = static_truth(operand)) {
                 return !*t;
             }
         }
@@ -352,29 +343,19 @@ private:
     // A call of a function declared `-> NoReturn` (sema ResolvedFunction::is_noreturn), resolved through the
     // checker's record of the callee: it never completes normally.
     bool is_noreturn_call(const AstNode& call) const {
-        if (call.kind() != "Call" || shared_.interfaces == nullptr) {
+        if (call.kind() != "Call") {
             return false;
         }
         const TypedNode* tn = typed(call);
-        if (tn == nullptr || !tn->annotations.callee.has_value() ||
+        if (!tn->annotations.callee.has_value() ||
             tn->annotations.callee->kind != natpy::ir::CalleeRef::Kind::Function) {
             return false;
         }
-        const std::string& key = tn->annotations.callee->key;
-        const std::string::size_type sep = key.find("::");
-        if (sep == std::string::npos) {
-            return false;
-        }
-        auto it = shared_.interfaces->find(key.substr(0, sep));
-        if (it == shared_.interfaces->end()) {
-            return false;
-        }
-        const ResolvedFunction* rf = find_resolved_function(it->second, key.substr(sep + 2));
-        return rf != nullptr && rf->is_noreturn;
+        return function_of(*shared_.interfaces, tn->annotations.callee->key).is_noreturn;
     }
 
     void add_name(const std::string& n) {
-        if (!n.empty() && names_.find(n) == names_.end()) {
+        if (names_.find(n) == names_.end()) {
             const size_t i = names_.size();
             names_.emplace(n, i);
         }
@@ -389,7 +370,7 @@ private:
 
     const TypedNode* typed(const AstNode& n) const {
         auto it = types_.find(&n);
-        return it == types_.end() ? nullptr : it->second;
+        return it->second;
     }
 
     bool shadowed(const std::string& n) const {
@@ -401,10 +382,9 @@ private:
         return false;
     }
 
+    // `site` reads its name: a load, the target of an augmented assignment or of a `del`.
     void read(const AstNode& site, const State& s) {
-        if (!s.reach || !is_load_name(site)) {
-            return;
-        }
+        if (!s.reach) return;
         const std::string id = site.string_field("id").value_or("");
         if (shadowed(id)) {
             return;
@@ -479,9 +459,7 @@ private:
             return;
         }
         const int idx = loop_of(key);
-        if (idx < static_cast<int>(loops_.size())) {
-            join_into(key >= kKeyContinue ? loops_[idx]->cont : loops_[idx]->brk, s);
-        }
+        join_into(key >= kKeyContinue ? loops_[idx]->cont : loops_[idx]->brk, s);
     }
 
     static int loop_of(int key) { return key >= kKeyContinue ? key - kKeyContinue : key - kKeyBreak; }
@@ -497,9 +475,8 @@ private:
                 assign_target(e, s);
             }
         } else if (k == "Starred") {
-            if (const AstNode* v = t.child("value")) {
-                assign_target(*v, s);
-            }
+            const AstNode& v = t.node("value");
+            assign_target(v, s);
         } else {
             expr(t, s);  // attribute/subscript store: the base is read
         }
@@ -516,8 +493,8 @@ private:
     std::pair<State, State> cond(const AstNode& e, State s) {
         const std::string& k = e.kind();
         if (k == "BoolOp") {
-            const AstNode* op = e.child("op");
-            const bool is_and = op != nullptr && op->kind() == "And";
+            const AstNode& op = e.node("op");
+            const bool is_and = op.kind() == "And";
             State cur = std::move(s);
             State exit = fresh();
             for (const AstNode& v : e.nodes("values")) {
@@ -536,10 +513,10 @@ private:
             return {std::move(exit), std::move(cur)};
         }
         if (k == "UnaryOp") {
-            const AstNode* op = e.child("op");
-            const AstNode* operand = e.child("operand");
-            if (op != nullptr && op->kind() == "Not" && operand != nullptr) {
-                auto [t, f] = cond(*operand, std::move(s));
+            const AstNode& op = e.node("op");
+            const AstNode& operand = e.node("operand");
+            if (op.kind() == "Not") {
+                auto [t, f] = cond(operand, std::move(s));
                 return {std::move(f), std::move(t)};
             }
         }
@@ -554,24 +531,16 @@ private:
 
     void comprehension(const AstNode& n, State& s) {
         const std::vector<AstValue>& gens = n.list("generators");
-        if (!gens.empty() && gens[0].is_node()) {
-            expr_child(gens[0].as_node(), "iter", s);
-        }
+        expr_child(gens[0].as_node(), "iter", s);
         throw_point(s);
         State body = s;
         std::unordered_set<std::string> targets;
         for (const AstValue& gv : gens) {
-            if (gv.is_node()) {
-                if (const AstNode* t = gv.as_node().child("target")) {
-                    collect_target_names(*t, targets);
-                }
-            }
+            const AstNode& t = gv.as_node().node("target");
+            collect_target_names(t, targets);
         }
         shadow_.push_back(std::move(targets));
         for (size_t i = 0; i < gens.size(); ++i) {
-            if (!gens[i].is_node()) {
-                continue;
-            }
             if (i > 0) {
                 expr_child(gens[i].as_node(), "iter", body);
             }
@@ -610,9 +579,8 @@ private:
         }
         if (k == "NamedExpr") {
             expr_child(e, "value", s);
-            if (const AstNode* t = e.child("target")) {
-                assign_target(*t, s);
-            }
+            const AstNode& t = e.node("target");
+            assign_target(t, s);
             return;
         }
         if (k == "BoolOp") {
@@ -622,12 +590,9 @@ private:
             return;
         }
         if (k == "IfExp") {
-            const AstNode* test = e.child("test");
-            if (test == nullptr) {
-                return;
-            }
-            auto [t, f] = cond(*test, s);
-            if (const TypedNode* tn = typed(e); tn != nullptr && tn->annotations.dead_branch.has_value()) {
+            const AstNode& test = e.node("test");
+            auto [t, f] = cond(test, s);
+            if (const TypedNode* tn = typed(e); tn->annotations.dead_branch.has_value()) {
                 (*tn->annotations.dead_branch ? t : f).reach = false;
             }
             expr_child(e, "body", t);
@@ -637,10 +602,9 @@ private:
             return;
         }
         if (k == "Lambda") {
-            if (const AstNode* args = e.child("args")) {
-                for (const char* f : {"defaults", "kw_defaults"}) {
-                    for (const AstNode& d : args->nodes(f)) expr(d, s);
-                }
+            const AstNode& args = e.node("args");
+            for (const char* f : {"defaults", "kw_defaults"}) {
+                for (const AstNode& d : args.nodes(f)) expr(d, s);
             }
             closure_reads(e, s);
             return;
@@ -658,7 +622,7 @@ private:
             throw_point(s);
             return;
         }
-        if (k == "Yield" || k == "YieldFrom") {
+        if (k == "Yield") {
             expr_child(e, "value", s);
             throw_point(s);
             return;
@@ -674,7 +638,7 @@ private:
                 return;
             }
             stmt(*n, s);
-            if (const TypedNode* tn = typed(*n); tn != nullptr && tn->annotations.static_tail_unreachable) {
+            if (const TypedNode* tn = typed(*n); tn->annotations.static_tail_unreachable) {
                 s.reach = false;  // the checker drops the rest of the block
             }
         }
@@ -684,13 +648,13 @@ private:
     // `__emit_cpp__("...")`: the identifiers it names may be assigned, unless it is given arguments, which it only reads; a
     // leading return/raise/break/continue leaves the block.
     bool emit_cpp_stmt(const AstNode& call, State& s) {
-        const AstNode* f = call.child("func");
-        if (f == nullptr || f->kind() != "Name" || f->string_field("id").value_or("") != "__emit_cpp__") {
+        const AstNode& f = call.node("func");
+        if (f.kind() != "Name" || f.string_field("id").value_or("") != "__emit_cpp__") {
             return false;
         }
         const natpy::frontend::GlueCall glue = natpy::frontend::glue_of(&call);
         for (const natpy::frontend::GlueCall::Argument& a : glue.args) {
-            if (a.value != nullptr) expr(*a.value, s);
+            expr(*a.value, s);
         }
         std::string word;
         std::string first;
@@ -738,16 +702,14 @@ private:
     void stmt(const AstNode& n, State& s) {
         const std::string& k = n.kind();
         if (k == "Expr") {
-            const AstNode* v = n.child("value");
-            if (v != nullptr) {
-                if (v->kind() == "Call" && emit_cpp_stmt(*v, s)) {
-                    return;
-                }
-                expr(*v, s);
-                if (is_noreturn_call(*v)) {
-                    throw_point(s);
-                    s.reach = false;
-                }
+            const AstNode& v = n.node("value");
+            if (v.kind() == "Call" && emit_cpp_stmt(v, s)) {
+                return;
+            }
+            expr(v, s);
+            if (is_noreturn_call(v)) {
+                throw_point(s);
+                s.reach = false;
             }
         } else if (k == "Assign") {
             expr_child(n, "value", s);
@@ -755,21 +717,16 @@ private:
                 assign_target(tv, s);
             }
         } else if (k == "AugAssign") {
-            const AstNode* t = n.child("target");
-            if (t != nullptr) {
-                expr(*t, s);  // reads the target's current value
-            }
+            const AstNode& t = n.node("target");
+            expr(t, s);  // reads the target's current value
             expr_child(n, "value", s);
-            if (t != nullptr) {
-                assign_target(*t, s);
-            }
+            assign_target(t, s);
         } else if (k == "AnnAssign") {
             // A bare `x: T` binds nothing.
             if (const AstNode* v = n.child("value")) {
                 expr(*v, s);
-                if (const AstNode* t = n.child("target")) {
-                    assign_target(*t, s);
-                }
+                const AstNode& t = n.node("target");
+                assign_target(t, s);
             }
         } else if (k == "Delete") {
             for (const AstNode& t : n.nodes("targets")) {
@@ -791,12 +748,11 @@ private:
             throw_point(s);
             s.reach = false;
         } else if (k == "Assert") {
-            if (const AstNode* test = n.child("test")) {
-                auto [t, f] = cond(*test, s);
-                expr_child(n, "msg", f);
-                throw_point(f);
-                s = std::move(t);
-            }
+            const AstNode& test = n.node("test");
+            auto [t, f] = cond(test, s);
+            expr_child(n, "msg", f);
+            throw_point(f);
+            s = std::move(t);
         } else if (k == "Break") {
             route_jump(kKeyBreak, s);
             s.reach = false;
@@ -818,10 +774,9 @@ private:
     }
 
     void def_stmt(const AstNode& n, State& s) {
-        if (const AstNode* args = n.child("args")) {
-            for (const char* f : {"defaults", "kw_defaults"}) {
-                for (const AstNode& d : args->nodes(f)) expr(d, s);
-            }
+        const AstNode& args = n.node("args");
+        for (const char* f : {"defaults", "kw_defaults"}) {
+            for (const AstNode& d : args.nodes(f)) expr(d, s);
         }
         closure_reads(n, s);
         assign(n.string_field("name").value_or(""), s);
@@ -832,27 +787,16 @@ private:
             nested.run();
             // A nested def returning a value must not fall off its end either (check_definite_assignment).
             const AstNode* returns = n.child("returns");
-            if (nested.end_reachable() && returns != nullptr && !is_none_annotation(*returns)) {
+            if (nested.end_reachable() && !natpy::frontend::is_none_literal(*returns)) {
                 shared_.missing_returns.push_back(&n);
             }
         }
     }
 
-    static bool is_none_annotation(const AstNode& a) {
-        if (a.kind() == "Constant") {
-            const AstValue* v = a.get("value");
-            return v == nullptr || v->is_null() || (v->is_string() && v->as_string() == "None");
-        }
-        return a.kind() == "Name" && a.string_field("id").value_or("") == "None";
-    }
-
     void if_stmt(const AstNode& n, State& s) {
-        const AstNode* test = n.child("test");
-        if (test == nullptr) {
-            return;
-        }
-        auto [t, f] = cond(*test, s);
-        if (const TypedNode* tn = typed(n); tn != nullptr && tn->annotations.dead_branch.has_value()) {
+        const AstNode& test = n.node("test");
+        auto [t, f] = cond(test, s);
+        if (const TypedNode* tn = typed(n); tn->annotations.dead_branch.has_value()) {
             (*tn->annotations.dead_branch ? t : f).reach = false;
         }
         stmts(n.list("body"), t);
@@ -861,25 +805,20 @@ private:
         join_into(s, f);
     }
 
-    // The loop-header state only shrinks (must) / grows (may) across passes,
-    // so this converges long before the cap; findings from earlier passes are
-    // a subset of the last pass's.
-    static constexpr int kMaxPasses = 64;
+    // The loop-header state only shrinks (must) / grows (may) across passes, so a loop's passes converge; findings from
+    // earlier passes are a subset of the last pass's.
 
     void while_stmt(const AstNode& n, State& s) {
-        const AstNode* test = n.child("test");
-        if (test == nullptr) {
-            return;
-        }
-        const std::optional<bool> st = static_truth(*test);
+        const AstNode& test = n.node("test");
+        const std::optional<bool> st = static_truth(test);
         LoopFrame lf;
         loops_.push_back(&lf);
         State h = s;
         State exit_false = fresh();
-        for (int pass = 0; pass < kMaxPasses; ++pass) {
+        for (;;) {
             lf.brk = fresh();
             lf.cont = fresh();
-            auto [t, f] = cond(*test, h);
+            auto [t, f] = cond(test, h);
             if (st.has_value()) {
                 (*st ? f : t).reach = false;
             }
@@ -902,20 +841,16 @@ private:
 
     void for_stmt(const AstNode& n, State& s) {
         expr_child(n, "iter", s);
-        if (!s.reach) {
-            return;
-        }
         LoopFrame lf;
         loops_.push_back(&lf);
         State h = s;
-        for (int pass = 0; pass < kMaxPasses; ++pass) {
+        for (;;) {
             lf.brk = fresh();
             lf.cont = fresh();
             throw_point(h);  // the iterator's next()
             State body = h;
-            if (const AstNode* t = n.child("target")) {
-                assign_target(*t, body);
-            }
+            const AstNode& t = n.node("target");
+            assign_target(t, body);
             stmts(n.list("body"), body);
             State hn = s;
             join_into(hn, body);
@@ -975,9 +910,6 @@ private:
         State normal = std::move(cur);
 
         for (const AstValue& hv : handlers) {
-            if (!hv.is_node()) {
-                continue;
-            }
             const AstNode& h = hv.as_node();
             State hs = handler_in;
             if (const AstNode* ty = h.child("type")) {
@@ -1020,40 +952,6 @@ private:
 };
 
 // A method of a `Protocol` class: a contract whose members only state signatures (generics.md §3).
-bool in_protocol_class(const ResolvedInterface& iface, const std::string& key) {
-    const std::string qualified_name = natpy::sema::split_overload_body_key(key).first;
-    const std::string::size_type dot = qualified_name.rfind('.');
-    if (dot == std::string::npos) {
-        return false;
-    }
-    auto cit = iface.classes.find(qualified_name.substr(0, dot));
-    return cit != iface.classes.end() && cit->second.is_protocol;
-}
-
-const ResolvedFunction* find_resolved_function(const ResolvedInterface& iface, const std::string& key) {
-    auto [qualified_name, overload_index] = natpy::sema::split_overload_body_key(key);
-    const ResolvedFunction* rf = nullptr;
-    const std::string::size_type dot = qualified_name.rfind('.');
-    if (dot == std::string::npos) {
-        auto it = iface.functions.find(qualified_name);
-        if (it != iface.functions.end()) {
-            rf = &it->second;
-        }
-    } else if (auto cit = iface.classes.find(qualified_name.substr(0, dot)); cit != iface.classes.end()) {
-        const std::string method = qualified_name.substr(dot + 1);
-        for (const ResolvedFunction& m : cit->second.methods) {
-            if (m.name == method) {
-                rf = &m;
-                break;
-            }
-        }
-    }
-    if (rf == nullptr || !overload_index.has_value()) {
-        return rf;
-    }
-    return *overload_index < rf->overloads.size() ? &rf->overloads[*overload_index] : nullptr;
-}
-
 }  // namespace
 
 void collect_scope_bindings(const AstNode& stmt, std::unordered_set<std::string>& out) {
@@ -1064,16 +962,10 @@ void collect_scope_bindings(const AstNode& stmt, std::unordered_set<std::string>
 
 bool check_definite_assignment(TypedModule& typed, const std::map<std::string, ResolvedInterface>& interfaces,
                                DiagnosticSink& diagnostics) {
-    auto iface_it = interfaces.find(typed.dotted_name);
-    if (iface_it == interfaces.end()) {
-        return true;
-    }
     bool ok = true;
     for (const auto& [qname, tfb] : typed.functions) {
-        const ResolvedFunction* rf = find_resolved_function(iface_it->second, qname);
-        if (rf == nullptr) {
-            continue;
-        }
+        natpy::sema::ClassInterface* owner = nullptr;
+        const ResolvedFunction* rf = &function_of(interfaces, typed.dotted_name + "::" + qname, &owner);
         TypeMap types;
         index_typed_nodes(tfb.body, types);
         Shared shared;
@@ -1111,7 +1003,7 @@ bool check_definite_assignment(TypedModule& typed, const std::map<std::string, R
                 ok = false;
             }
         } else if (!rf->returns_none && !rf->is_generator && !rf->is_overload && !tfb.body.children.empty() &&
-                   !((rf->is_abstract || in_protocol_class(iface_it->second, qname)) && is_stub_body(tfb.body)) &&
+                   !((rf->is_abstract || (owner != nullptr && owner->is_protocol)) && is_stub_body(tfb.body)) &&
                    analyzer.end_reachable()) {
             diagnostics.emplace_back(Severity::Error, Stage::Check,
                                      "missing return statement: '" + rf->name +
