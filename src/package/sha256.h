@@ -4,8 +4,6 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
-#include <optional>
 #include <string>
 #include <string_view>
 
@@ -41,15 +39,5 @@ std::string hex_digest(const Sha256Digest& digest);
 /// a wheel's RECORD: a 32-byte digest encodes to 43 characters.
 std::string base64url_nopad(const std::uint8_t* data, std::size_t size);
 inline std::string base64url_nopad(const Sha256Digest& digest) { return base64url_nopad(digest.data(), digest.size()); }
-
-/// What RECORD lists for one file.
-struct FileDigest {
-    Sha256Digest sha256{};
-    std::uint64_t size = 0;
-};
-
-/// Streams the file through SHA-256 in fixed-size chunks (a bundle archive can be hundreds of megabytes, so it is
-/// never read whole). Returns nullopt, and the reason in `*error` when given, if the file cannot be read.
-std::optional<FileDigest> sha256_file(const std::filesystem::path& path, std::string* error = nullptr);
 
 }  // namespace natpy::package

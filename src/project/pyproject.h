@@ -220,6 +220,10 @@ struct OptionalDependencyGroup {
     std::vector<Text> requirements;              // PEP 508 strings, verbatim
 };
 
+/// The requirement an entry of a loaded project's `dependencies` or `optional-dependencies` holds: load_project refused
+/// the ones that do not parse.
+package::Requirement requirement_of(const Text& entry);
+
 /// The accepted `[project]` keys. `scripts`, `gui-scripts` and `entry-points` are errors; `requires-python` is
 /// recorded but never copied into wheels.
 struct ProjectMetadata {
@@ -281,6 +285,16 @@ struct ProjectFile {
     } derived;
 };
 
+/// The variant called `name`; nullptr when there is none.
+const VariantDecl* find_variant(const ProjectFile& project, std::string_view name);
+
+/// The variants `decl` builds on, root first and ending with `decl`; empty for the base recipe (`decl == nullptr`).
+std::vector<const VariantDecl*> inheritance_chain(const ProjectFile& project, const VariantDecl* decl);
+
+/// The `recipe` setting a variant ends up with along its `inherits` chain (the nearest one wins); nullptr when none
+/// is set or the nearest is the empty string that clears it.
+const Setting<std::string>* effective_recipe(const ProjectFile& project, const VariantDecl* decl);
+
 // ---------------------------------------------------------------------------------------------------------------
 // Finding and loading
 // ---------------------------------------------------------------------------------------------------------------
@@ -290,9 +304,9 @@ struct ProjectFile {
 std::string find_project_file(const std::string& start_dir);
 
 /// Whether `file` is valid TOML with a `[tool.natpy]` table -- the test that makes an implicitly discovered
-/// pyproject.toml a NatPy project rather than some other tool's. A file that does not parse reports false and, when
-/// `syntax_error` is given, the parser's message with line and column.
-bool declares_tool_natpy(const std::string& file, std::string* syntax_error = nullptr);
+/// pyproject.toml a NatPy project rather than some other tool's. A file that does not parse reports false and sets
+/// `syntax_error` to the parser's message with line and column.
+bool declares_tool_natpy(const std::string& file, std::string& syntax_error);
 
 /// Reads and validates `file`. Warnings (a `[build-system]` table, a library dependency that names one of its own
 /// target extras) go to `diagnostics` too; the result is nullopt iff an error was reported.

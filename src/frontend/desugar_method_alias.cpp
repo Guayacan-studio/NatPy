@@ -1,6 +1,7 @@
 #include "desugar_method_alias.h"
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -12,16 +13,11 @@ namespace {
 // `def name` renamed to `alias`, its `@name.setter`-like decorators included.
 AstNode renamed_def(const AstNode& def, const std::string& name, const std::string& alias) {
     std::unique_ptr<AstNode> copy = clone_ast_node(def);
-    *copy->get_mutable("name") = AstValue(alias);
-    if (AstValue* decorators = copy->get_mutable("decorator_list"); decorators != nullptr && decorators->is_list()) {
-        for (AstValue& d : decorators->as_list_mutable()) {
-            if (!d.is_node() || d.as_node().kind() != "Attribute") continue;
-            AstValue* base = d.as_node_mutable().get_mutable("value");
-            if (base == nullptr || !base->is_node() || base->as_node().kind() != "Name") continue;
-            if (base->as_node().string_field("id").value_or("") == name) {
-                *base->as_node_mutable().get_mutable("id") = AstValue(alias);
-            }
-        }
+    copy->field("name") = AstValue(alias);
+    for (AstValue& d : copy->field("decorator_list").as_list_mutable()) {
+        if (d.as_node().kind() != "Attribute") continue;
+        AstNode& base = d.as_node_mutable().field("value").as_node_mutable();
+        if (base.string_field("id") == name) base.field("id") = AstValue(alias);
     }
     return std::move(*copy);
 }
@@ -29,19 +25,17 @@ AstNode renamed_def(const AstNode& def, const std::string& name, const std::stri
 void lower_class_body(std::vector<AstValue>& body) {
     std::vector<AstValue> out;
     for (AstValue& item : body) {
-        const AstNode* stmt = item.is_node() ? &item.as_node() : nullptr;
-        const AstNode* value = stmt != nullptr && stmt->kind() == "Assign" ? stmt->child("value") : nullptr;
+        const AstNode& stmt = item.as_node();
         std::vector<AstValue> copies;
-        if (value != nullptr && value->kind() == "Name") {
-            const std::string name = value->string_field("id").value_or("");
-            for (const AstNode& target : stmt->nodes("targets")) {
-                if (target.kind() != "Name") continue;
+        if (stmt.kind() == "Assign" && stmt.node("value").kind() == "Name") {
+            const std::string name = stmt.node("value").string_field("id").value_or("");
+            for (const AstNode& target : stmt.nodes("targets")) {
+                const std::optional<std::string> alias = target.string_field("id");
+                if (!alias.has_value()) continue;
                 for (const AstValue& above : out) {
-                    const AstNode* def = above.is_node() ? &above.as_node() : nullptr;
-                    if (def == nullptr || (def->kind() != "FunctionDef" && def->kind() != "AsyncFunctionDef")) continue;
-                    if (def->string_field("name").value_or("") != name) continue;
-                    copies.push_back(AstValue(std::make_unique<AstNode>(
-                        renamed_def(*def, name, target.string_field("id").value_or("")))));
+                    const AstNode& def = above.as_node();
+                    if (def.kind() != "FunctionDef" || def.string_field("name") != name) continue;
+                    copies.push_back(AstValue(std::make_unique<AstNode>(renamed_def(def, name, *alias))));
                 }
             }
         }
@@ -55,16 +49,8 @@ void lower_class_body(std::vector<AstValue>& body) {
 }
 
 void walk(AstNode& node) {
-    for (auto& [name, value] : node.fields_mutable()) {
-        if (value.is_node()) {
-            walk(value.as_node_mutable());
-        } else if (value.is_list()) {
-            if (name == "body" && node.kind() == "ClassDef") lower_class_body(value.as_list_mutable());
-            for (AstValue& item : value.as_list_mutable()) {
-                if (item.is_node()) walk(item.as_node_mutable());
-            }
-        }
-    }
+    if (node.kind() == "ClassDef") lower_class_body(node.field("body").as_list_mutable());
+    for_each_child_value(node, [](AstValue& child, const std::string&) { walk(child.as_node_mutable()); });
 }
 
 }  // namespace

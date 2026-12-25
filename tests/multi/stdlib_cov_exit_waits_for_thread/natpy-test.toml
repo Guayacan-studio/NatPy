@@ -1,0 +1,7 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "a process that ends while a non-daemon thread runs waits for it"
+exercises = ["concurrency.md"]
+expect-stdout = ["main ends", "thread ends"]

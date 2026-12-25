@@ -1,55 +1,10 @@
 #include "render.h"
 #include <filesystem>
 #include <fstream>
-#include <string_view>
+
+#include "../frontend/json.h"
 
 namespace natpy::diagnostics {
-
-namespace {
-
-// Minimal JSON string escaping sufficient for diagnostic messages and file
-// paths: control characters, quotes, and backslashes. Not a general-purpose
-// RFC 8259 escaper (no attempt at, e.g., lone surrogate handling), matching
-// the "small, self-contained, scoped to what we actually emit" brief given
-// for the JSON parser in ast.h/json.h.
-void write_json_escaped(std::ostream& out, const std::string& value) {
-    out << '"';
-    for (unsigned char c : value) {
-        switch (c) {
-            case '"':
-                out << "\\\"";
-                break;
-            case '\\':
-                out << "\\\\";
-                break;
-            case '\b':
-                out << "\\b";
-                break;
-            case '\f':
-                out << "\\f";
-                break;
-            case '\n':
-                out << "\\n";
-                break;
-            case '\r':
-                out << "\\r";
-                break;
-            case '\t':
-                out << "\\t";
-                break;
-            default:
-                if (c < 0x20) {
-                    static const char* hex_digits = "0123456789abcdef";
-                    out << "\\u00" << hex_digits[(c >> 4) & 0xF] << hex_digits[c & 0xF];
-                } else {
-                    out << static_cast<char>(c);
-                }
-        }
-    }
-    out << '"';
-}
-
-}  // namespace
 
 void render_human(const std::vector<Diagnostic>& diagnostics, std::ostream& out, const natpy::cli::Style& style,
                   bool verbose) {
@@ -115,14 +70,14 @@ void render_json(const std::vector<Diagnostic>& diagnostics, std::ostream& out) 
     for (const Diagnostic& diag : diagnostics) {
         out << "{\"schema_version\":" << kDiagnosticSchemaVersion;
         out << ",\"severity\":";
-        write_json_escaped(out, severity_name(diag.severity));
+        out << frontend::json::json_quote(severity_name(diag.severity));
         out << ",\"stage\":";
-        write_json_escaped(out, stage_name(diag.stage));
+        out << frontend::json::json_quote(stage_name(diag.stage));
         out << ",\"message\":";
-        write_json_escaped(out, diag.message);
+        out << frontend::json::json_quote(diag.message);
         if (diag.span.has_value()) {
             out << ",\"file\":";
-            write_json_escaped(out, diag.span->file);
+            out << frontend::json::json_quote(diag.span->file);
             if (diag.span->line.has_value()) {
                 out << ",\"line\":" << *diag.span->line;
             }
@@ -137,6 +92,17 @@ void render_json(const std::vector<Diagnostic>& diagnostics, std::ostream& out) 
             }
         }
         out << "}\n";
+    }
+}
+
+void render(const std::vector<Diagnostic>& diagnostics, const std::string& error_format, std::ostream& out,
+            const natpy::cli::Style& style, bool verbose) {
+    if (error_format == "json") {
+        render_json(diagnostics, out);
+    } else if (error_format == "msvc") {
+        render_msvc(diagnostics, out);
+    } else {
+        render_human(diagnostics, out, style, verbose);
     }
 }
 

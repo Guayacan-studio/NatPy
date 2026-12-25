@@ -32,6 +32,9 @@ namespace natpy::sema {
 // sorting step).
 std::string serialize_interface(const ResolvedInterface& iface);
 
+// `node` and everything under it, without their places: equal for two trees exactly when they are.
+std::string ast_text(const natpy::frontend::AstNode& node);
+
 // The content of `iface` an importing module depends on: its encoding without source spans (which only place
 // diagnostics) and without `fp_iface` (which folds in the imports' fingerprints). Equal text means an importer's
 // front end and emitted C++ are unaffected (pipeline.md §7, an incremental build's early cutoff).

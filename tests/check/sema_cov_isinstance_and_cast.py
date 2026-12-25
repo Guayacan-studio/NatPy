@@ -418,12 +418,12 @@ def if_type_math_is_print_math() -> None:
 
 
 def if_type_math_is_limit_print_math() -> None:
-    if type(math) is LIMIT:  # ERR 'is' compares object identity, which a flat numeric value does not have
+    if type(math) is LIMIT:  # ERR 'is' compares object identity, which a native or numeric value does not have
         print(math)
 
 
 def if_type_math_is_c_1_m() -> None:
-    if type(math) is C(1).m:  # ERR 'is' compares object identity, which a function value does not have
+    if type(math) is C(1).m:  # ERR 'is' compares object identity, which a function next to another value does not have
         print(math)
 
 
@@ -463,7 +463,7 @@ def cast_iterable_at_c_x_z_set_mode(x: Mode) -> None:
 
 
 def if_type_lambda_a_a_is_q_vector_int(q: vector[int]) -> None:
-    if type((lambda a: a)) is q:  # ERR 'is' compares object identity, which a flat numeric value does not have
+    if type((lambda a: a)) is q:  # ERR 'is' compares object identity, which a native or numeric value does not have
         print((lambda a: a))  # ERR a function or lambda has no type of its own to be an 'object': give it to a 'Callable'-annotated variable first
 
 

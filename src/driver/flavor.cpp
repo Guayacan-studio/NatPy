@@ -1,73 +1,31 @@
 #include "flavor.h"
 
 #include <algorithm>
-#include <array>
-#include <cctype>
-#include <cstdio>
 #include <cstdlib>
+#include <regex>
 #include <sstream>
 
-#if defined(_WIN32)
-#define NATPY_POPEN _popen
-#define NATPY_PCLOSE _pclose
-#else
-#define NATPY_POPEN popen
-#define NATPY_PCLOSE pclose
-#endif
+#include "../backend/process.h"
+#include "json_member.h"
 
 namespace natpy::driver {
 
 namespace {
 
-std::string json_string(const std::string& s) {
-    std::string out = "\"";
-    for (char c : s) {
-        if (c == '"' || c == '\\') out += '\\';
-        out += c;
-    }
-    out += '"';
-    return out;
-}
-
-std::string quote_for_shell(const std::string& s) { return "\"" + s + "\""; }
-
-std::string capture_output(const std::string& command) {
-    std::string out;
-    FILE* pipe = NATPY_POPEN(command.c_str(), "r");
-    if (pipe == nullptr) return out;
-    std::array<char, 256> buf{};
-    while (std::fgets(buf.data(), static_cast<int>(buf.size()), pipe) != nullptr) out += buf.data();
-    NATPY_PCLOSE(pipe);
-    return out;
-}
-
-// First run of digits after `needle`, or 0.
+// The first number after `needle`, or 0.
 int major_after(const std::string& text, const std::string& needle) {
-    const size_t at = text.find(needle);
-    if (at == std::string::npos) return 0;
-    size_t i = at + needle.size();
-    while (i < text.size() && !std::isdigit(static_cast<unsigned char>(text[i]))) ++i;
-    return i < text.size() ? std::atoi(text.c_str() + i) : 0;
+    const size_t at = std::min(text.find(needle), text.size());
+    return std::atoi(text.c_str() + std::min(text.find_first_of("0123456789", at), text.size()));
 }
 
 }  // namespace
 
 int parse_msvc_banner_version(const std::string& banner) {
-    auto is_digit = [&](size_t i) { return i < banner.size() && std::isdigit(static_cast<unsigned char>(banner[i])); };
-    auto digits_end = [&](size_t i) {
-        while (is_digit(i)) ++i;
-        return i;
-    };
-    for (size_t i = 0; i < banner.size(); ++i) {
-        // A version token starts at a digit that does not continue a longer number or dotted name.
-        if (!is_digit(i) || (i > 0 && (is_digit(i - 1) || banner[i - 1] == '.'))) continue;
-        const size_t major_end = digits_end(i);
-        if (major_end >= banner.size() || banner[major_end] != '.' || !is_digit(major_end + 1)) continue;
-        const size_t minor_end = digits_end(major_end + 1);
-        if (minor_end >= banner.size() || banner[minor_end] != '.' || !is_digit(minor_end + 1)) continue;
-        return std::atoi(banner.c_str() + i) * 100 + std::atoi(banner.c_str() + major_end + 1);
-    }
-    return 0;
+    // The token starts at a digit that does not continue a longer number or dotted name.
+    static const std::regex version(R"((?:^|[^0-9.])([0-9]{1,4})\.([0-9]{1,4})\.[0-9])");
+    std::smatch match;
+    if (!std::regex_search(banner, match, version)) return 0;
+    return std::atoi(match[1].str().c_str()) * 100 + std::atoi(match[2].str().c_str());
 }
 
 std::string sanitizer_token(const std::string& sanitizer) {
@@ -119,49 +77,31 @@ std::string host_triple(backend::WindowsToolchain windows_toolchain) {
 #endif
 }
 
+ToolchainIdentity parse_version_banner(const std::string& banner) {
+    auto names = [&](const char* word) { return banner.find(word) != std::string::npos; };
+    if (names("Apple clang")) return {"apple-clang", major_after(banner, "version")};
+    if (names("clang")) return {"clang", major_after(banner, "version")};
+    if (names("g++") || names("gcc")) return {"gcc", major_after(banner, ")")};
+    return {};
+}
+
+int parse_msvc_compatibility_version(const std::string& listing) {
+    const std::string flag = "-fms-compatibility-version=";
+    const size_t at = listing.find(flag);
+    return at == std::string::npos ? 0 : parse_msvc_banner_version(listing.substr(at + flag.size()));
+}
+
 ToolchainIdentity detect_toolchain_identity(const backend::ResolvedToolchain& rt) {
-    const std::string& cxx_path = rt.cxx_path;
-    ToolchainIdentity id;
+    backend::ProcessOptions quiet;
     if (rt.compiler_type == backend::CompilerType::MSVC) {
-        // `cl` prints its banner to stderr in the language of the system; the version is read from it without
-        // relying on that language (parse_msvc_banner_version).
-        id.family = "msvc";
-        if (cxx_path.empty()) return id;
-        std::string command = quote_for_shell(cxx_path) + " 2>&1";
-#if defined(_WIN32)
-        command = "\"" + command + "\"";  // cmd.exe /c strips one outer quote pair
-#endif
-        id.major = parse_msvc_banner_version(capture_output(command));
-        return id;
+        // `cl` prints its banner to stderr in the language of the system.
+        return {"msvc", parse_msvc_banner_version(backend::run_process({rt.cxx_path}, quiet).output)};
     }
-    if (cxx_path.empty()) return id;
-    std::string command = quote_for_shell(cxx_path) + " --version 2>&1";
-#if defined(_WIN32)
-    command = "\"" + command + "\"";  // cmd.exe /c strips one outer quote pair
-#endif
-    const std::string text = capture_output(command);
-    if (text.find("Apple clang") != std::string::npos) {
-        id.family = "apple-clang";
-        id.major = major_after(text, "version");
-    } else if (text.find("clang") != std::string::npos) {
-        id.family = "clang";
-        id.major = major_after(text, "version");
-    } else if (text.find("g++") != std::string::npos || text.find("gcc") != std::string::npos) {
-        id.family = "gcc";
-        id.major = major_after(text, ")");
-    }
+    ToolchainIdentity id = parse_version_banner(backend::run_process({rt.cxx_path, "--version"}, quiet).output);
     if (rt.msvc_target) {
-        // The driver lists (`-###`, running nothing) the cc1 command it would run, which names the MSVC version of
-        // the Visual Studio whose STL it found (`-fms-compatibility-version=19.51.36257`).
-        std::string probe = quote_for_shell(cxx_path) + " " + backend::kClangMsvcTarget + " -### -c -x c++ NUL 2>&1";
-#if defined(_WIN32)
-        probe = "\"" + probe + "\"";  // cmd.exe /c strips one outer quote pair
-#endif
-        const std::string listing = capture_output(probe);
-        const std::string needle = "-fms-compatibility-version=";
-        if (const size_t at = listing.find(needle); at != std::string::npos) {
-            id.msvc_stl = parse_msvc_banner_version(listing.substr(at + needle.size()));
-        }
+        id.msvc_stl = parse_msvc_compatibility_version(
+            backend::run_process({rt.cxx_path, backend::kClangMsvcTarget, "-###", "-c", "-x", "c++", "NUL"}, quiet)
+                .output);
     }
     return id;
 }
@@ -189,15 +129,15 @@ BundleTraits traits_from_config(const cli::Config& config) {
 
 std::string compat_to_json(const BundleCompat& compat) {
     std::ostringstream out;
-    out << "{\"toolchain\": " << json_string(compat.toolchain.family) << ", \"toolchain_major\": "
+    out << "{\"toolchain\": " << frontend::json::json_quote(compat.toolchain.family) << ", \"toolchain_major\": "
         << compat.toolchain.major;
     // Only a clang-cl bundle names its STL, so every other manifest stays as it always was.
     if (compat.toolchain.msvc_stl != 0) out << ", \"msvc_stl\": " << compat.toolchain.msvc_stl;
     out << ", \"lto\": " << (compat.lto ? "true" : "false") << ", \"sanitizers\": [";
     for (size_t i = 0; i < compat.sanitizers.size(); ++i) {
-        out << (i ? ", " : "") << json_string(compat.sanitizers[i]);
+        out << (i ? ", " : "") << frontend::json::json_quote(compat.sanitizers[i]);
     }
-    out << "], \"std\": " << json_string(compat.std_version) << ", \"crt\": " << json_string(compat.crt);
+    out << "], \"std\": " << frontend::json::json_quote(compat.std_version) << ", \"crt\": " << frontend::json::json_quote(compat.crt);
     // Only a shared bundle names its linkage, so a static bundle's manifest stays as it always was.
     if (compat.shared) out << ", \"linkage\": \"shared\"";
     out << "}";
@@ -206,37 +146,29 @@ std::string compat_to_json(const BundleCompat& compat) {
 
 std::string traits_to_json(const BundleTraits& traits) {
     std::ostringstream out;
-    out << "{\"opt\": " << json_string(traits.opt) << ", \"g\": " << (traits.debug ? "true" : "false")
+    out << "{\"opt\": " << frontend::json::json_quote(traits.opt) << ", \"g\": " << (traits.debug ? "true" : "false")
         << ", \"refcount_opt\": " << (traits.refcount_opt ? "true" : "false")
         << ", \"line_directives\": " << (traits.line_directives ? "true" : "false") << "}";
     return out.str();
 }
 
-BundleCompat compat_from_json(const frontend::json::JsonValue* value) {
+BundleCompat compat_from_json(const frontend::json::JsonValue& value) {
     BundleCompat compat;
-    if (value == nullptr) return compat;
-    if (const auto* v = value->find("toolchain")) compat.toolchain.family = v->as_string();
-    if (const auto* v = value->find("toolchain_major")) compat.toolchain.major = static_cast<int>(v->as_int());
-    if (const auto* v = value->find("msvc_stl")) compat.toolchain.msvc_stl = static_cast<int>(v->as_int());
-    if (const auto* v = value->find("lto")) compat.lto = v->as_bool();
-    if (const auto* v = value->find("sanitizers")) {
-        for (const auto& s : v->as_array()) compat.sanitizers.push_back(s.as_string());
-        std::sort(compat.sanitizers.begin(), compat.sanitizers.end());
-    }
-    if (const auto* v = value->find("std")) compat.std_version = v->as_string();
-    if (const auto* v = value->find("crt")) compat.crt = v->as_string();
-    if (const auto* v = value->find("linkage")) compat.shared = v->as_string() == "shared";
+    compat.toolchain.family = string_member(value, "toolchain");
+    compat.toolchain.major = static_cast<int>(member(value, "toolchain_major").as_int());
+    compat.toolchain.msvc_stl = static_cast<int>(member(value, "msvc_stl").as_int());
+    compat.lto = member(value, "lto").as_bool();
+    compat.sanitizers = string_list(value, "sanitizers");
+    std::sort(compat.sanitizers.begin(), compat.sanitizers.end());
+    compat.std_version = string_member(value, "std");
+    compat.crt = string_member(value, "crt");
+    compat.shared = string_member(value, "linkage") == "shared";
     return compat;
 }
 
-BundleTraits traits_from_json(const frontend::json::JsonValue* value) {
-    BundleTraits traits;
-    if (value == nullptr) return traits;
-    if (const auto* v = value->find("opt")) traits.opt = v->as_string();
-    if (const auto* v = value->find("g")) traits.debug = v->as_bool();
-    if (const auto* v = value->find("refcount_opt")) traits.refcount_opt = v->as_bool();
-    if (const auto* v = value->find("line_directives")) traits.line_directives = v->as_bool();
-    return traits;
+BundleTraits traits_from_json(const frontend::json::JsonValue& value) {
+    return {string_member(value, "opt"), member(value, "g").as_bool(), member(value, "refcount_opt").as_bool(),
+            member(value, "line_directives").as_bool()};
 }
 
 std::optional<std::string> compat_mismatch(const BundleCompat& bundle, const BundleCompat& consumer) {

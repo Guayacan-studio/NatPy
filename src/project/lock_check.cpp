@@ -56,10 +56,12 @@ constexpr std::string_view kCompilerDist = "natpy-compiler";
 bool is_natpy_family(const std::string& name) { return name == kCompilerDist || is_stdlib_family(name); }
 
 std::optional<std::string> string_of(const toml::table& table, std::string_view key) {
-    if (const toml::value<std::string>* value = table.get(key) != nullptr ? table.get(key)->as_string() : nullptr) {
-        return value->get();
-    }
-    return std::nullopt;
+    return table[key].value_exact<std::string>();
+}
+
+// The distribution an entry of an extra names; "" for one that is no dependency table.
+std::string dependency_name(const toml::node& member) {
+    return package::normalize_name(toml::node_view(member)["name"].value_exact<std::string>().value_or(""));
 }
 
 // The compiler as a reference: a release has a public version that is not the `0+...` of an unknown build.
@@ -102,11 +104,9 @@ LockReport check_lock(std::string_view toml_text, std::string_view file_label, s
             package.name = package::normalize_name(*name);
             package.table = table;
             package.version_line = line_of(*table);
-            if (const toml::node* version = table->get("version")) {
-                if (const toml::value<std::string>* text = version->as_string()) {
-                    package.version = text->get();
-                    package.version_line = line_of(*version);
-                }
+            if (const std::optional<std::string> version = string_of(*table, "version")) {
+                package.version = *version;
+                package.version_line = line_of(*table->get("version"));
             }
             packages.push_back(std::move(package));
         }
@@ -120,20 +120,10 @@ LockReport check_lock(std::string_view toml_text, std::string_view file_label, s
         reference = std::string(reference_version);
         reference_name = "the compiler";
     } else {
-        const LockedPackage* anchor = nullptr;
+        const LockedPackage* anchor = nullptr;   // the first locked compiler, else the first of the stdlib's
         for (const LockedPackage& package : packages) {
-            if (package.name == kCompilerDist && !package.version.empty()) {
-                anchor = &package;
-                break;
-            }
-        }
-        if (anchor == nullptr) {
-            for (const LockedPackage& package : packages) {
-                if (is_stdlib_family(package.name) && !package.version.empty()) {
-                    anchor = &package;
-                    break;
-                }
-            }
+            if (package.version.empty() || !is_natpy_family(package.name)) continue;
+            if (anchor == nullptr || (package.name == kCompilerDist && anchor->name != kCompilerDist)) anchor = &package;
         }
         report.notes.push_back(
             "the compiler is a development build (" + std::string(reference_version) +
@@ -159,9 +149,7 @@ LockReport check_lock(std::string_view toml_text, std::string_view file_label, s
     for (const LockedPackage& package : packages) by_name.emplace(package.name, &package);
     for (const LockedPackage& umbrella : packages) {
         if (umbrella.version.empty()) continue;
-        const toml::table* extras = umbrella.table->get("optional-dependencies") != nullptr
-                                        ? umbrella.table->get("optional-dependencies")->as_table()
-                                        : nullptr;
+        const toml::table* extras = (*umbrella.table)["optional-dependencies"].as_table();
         if (extras == nullptr) continue;
         for (const auto& [extra, group] : *extras) {
             const toml::array* members = group.as_array();
@@ -169,24 +157,17 @@ LockReport check_lock(std::string_view toml_text, std::string_view file_label, s
             // `<umbrella>-<extra>-<flavor>`, or `<umbrella>-<extra>[-<group>]` for a `wheel-group`. Packages that are no
             // NatPy library use the bare `<name>-<extra>` as well; an umbrella's extra also requires the stdlib.
             const bool umbrella_extra = std::any_of(members->begin(), members->end(), [](const toml::node& member) {
-                const toml::table* dependency = member.as_table();
-                const std::optional<std::string> name =
-                    dependency != nullptr ? string_of(*dependency, "name") : std::nullopt;
-                return name.has_value() && package::normalize_name(*name) == "natpy-stdlib";
+                return dependency_name(member) == "natpy-stdlib";
             });
             const std::string payload_base = umbrella.name + "-" + package::normalize_extra(extra.str());
             for (const toml::node& member : *members) {
-                const toml::table* dependency = member.as_table();
-                if (dependency == nullptr) continue;
-                const std::optional<std::string> raw_name = string_of(*dependency, "name");
-                if (!raw_name.has_value()) continue;
-                const std::string name = package::normalize_name(*raw_name);
+                const std::string name = dependency_name(member);
                 // The NatPy distributions are tier 1's.
                 const bool payload = name.rfind(payload_base + "-", 0) == 0 || (umbrella_extra && name == payload_base);
                 if (!payload || is_natpy_family(name)) continue;
                 // An entry that names its version is that version; otherwise some locked entry of the name must
                 // be the umbrella's (a package locked once per fork has several).
-                if (const std::optional<std::string> pinned = string_of(*dependency, "version")) {
+                if (const std::optional<std::string> pinned = toml::node_view(member)["version"].value_exact<std::string>()) {
                     if (!same_version(*pinned, umbrella.version)) {
                         report.issues.push_back(LockIssue{line_of(member), name + " is " + *pinned + " but its umbrella " +
                                                                                umbrella.name + " is " + umbrella.version});
@@ -195,11 +176,11 @@ LockReport check_lock(std::string_view toml_text, std::string_view file_label, s
                 }
                 const auto range = by_name.equal_range(name);
                 if (range.first == range.second) continue;
-                bool agrees = false;
-                for (auto it = range.first; it != range.second; ++it) {
-                    agrees = agrees || same_version(it->second->version, umbrella.version);
+                if (std::any_of(range.first, range.second, [&](const auto& locked) {
+                        return same_version(locked.second->version, umbrella.version);
+                    })) {
+                    continue;
                 }
-                if (agrees) continue;
                 for (auto it = range.first; it != range.second; ++it) {
                     report.issues.push_back(LockIssue{it->second->version_line,
                                                       name + " is " + it->second->version + " but its umbrella " +

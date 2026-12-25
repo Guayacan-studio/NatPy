@@ -76,7 +76,7 @@ public:
 
     bool as_bool() const { return bool_; }
     int64_t as_int() const { return int_; }
-    double as_double() const { return type_ == JsonType::Int ? static_cast<double>(int_) : double_; }
+    double as_double() const { return double_; }
     // The digits of an integer literal too large for int64_t, which is stored as its nearest double;
     // empty for every other value.
     const std::string& big_int_digits() const { return big_int_digits_; }
@@ -92,18 +92,21 @@ public:
     const JsonArray& as_array() const { return array_; }
     const JsonObject& as_object() const { return object_; }
 
-    // Looks up `key` in an object value; returns nullptr if this is not an
-    // object or the key is absent.
+    // The value of `key`; nullptr if this is not an object (which has no members) or the key is absent.
     const JsonValue* find(const std::string& key) const {
-        if (type_ != JsonType::Object) {
-            return nullptr;
-        }
         for (const auto& [k, v] : object_) {
             if (k == key) {
                 return &v;
             }
         }
         return nullptr;
+    }
+
+    // The value of a key every well-formed document of its kind has.
+    const JsonValue& at(const std::string& key) const {
+        const JsonValue* found = find(key);
+        if (found == nullptr) throw JsonParseError("json: no '" + key + "' member");
+        return *found;
     }
 
 private:

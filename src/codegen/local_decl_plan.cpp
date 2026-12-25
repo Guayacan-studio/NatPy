@@ -97,7 +97,6 @@ bool is_comprehension(const std::string& k) {
 
 // Every Name a target expression binds (`a`, `a, (b, *c)`, ...); attribute/subscript targets bind none.
 void target_names(const AstNode* t, std::set<std::string>& out) {
-    if (t == nullptr) return;
     const std::string& k = t->kind();
     if (k == "Name") {
         out.insert(name_id(*t));
@@ -111,14 +110,10 @@ void target_names(const AstNode* t, std::set<std::string>& out) {
 }
 
 void lambda_param_names(const AstNode* args, std::set<std::string>& out) {
-    if (args == nullptr) return;
     for (const char* field : {"posonlyargs", "args", "kwonlyargs"}) {
         for (const AstNode& a : args->nodes(field)) {
             out.insert(a.string_field("arg").value_or(""));
         }
-    }
-    for (const char* field : {"vararg", "kwarg"}) {
-        if (const AstNode* a = args->child(field)) out.insert(a->string_field("arg").value_or(""));
     }
 }
 
@@ -139,9 +134,9 @@ void stored_names_deep(const AstNode& n, std::set<std::string>& out) {
 void free_loads(const AstNode& n, const std::set<std::string>& bound, std::set<std::string>& out) {
     const std::string& k = n.kind();
     if (k == "Name") {
-        const AstNode* ctx = n.child("ctx");
+        const AstNode& ctx = n.node("ctx");
         std::string id = name_id(n);
-        if ((ctx == nullptr || ctx->kind() != "Store") && bound.count(id) == 0) out.insert(id);
+        if (ctx.kind() != "Store" && bound.count(id) == 0) out.insert(id);
         return;
     }
     if (k == "Lambda" || is_comprehension(k)) {
@@ -231,7 +226,7 @@ private:
     // binding's static type can be read back off the AST site an event records.
     void index_typed(const TypedNode& n) {
         if (n.ast != nullptr) typed_by_ast_.emplace(n.ast, &n);
-        if (n.kind == TypedNodeKind::FunctionDef && &n != &body_) return;
+        if (n.kind == TypedNodeKind::FunctionDef) return;
         for (const TypedNode& c : n.children) index_typed(c);
     }
 
@@ -241,25 +236,20 @@ private:
 
     void collect_stmt_list(const std::vector<AstValue>& stmts) {
         for (const AstValue& s : stmts) {
-            if (s.is_node()) collect_stmt_bindings(s.as_node());
+            collect_stmt_bindings(s.as_node());
         }
     }
 
     void collect_stmt_bindings(const AstNode& s) {
         const std::string& k = s.kind();
         if (k == "FunctionDef") {
-            // An undecorated nested def binds its name to a std::function local like an assignment does (S6b's
-            // emit_nested_functiondef); anything else is not a planned local.
-            bool closure_local = k == "FunctionDef" && s.list("decorator_list").empty();
-            (closure_local ? bound_ : excluded_).insert(s.string_field("name").value_or(""));
-            for (const AstNode& d : s.nodes("decorator_list")) {
-                collect_expr_bindings(&d);
-            }
+            // A nested def binds its name to a local like an assignment does (S6b's emit_nested_functiondef).
+            bound_.insert(s.string_field("name").value_or(""));
             return;
         }
-        if (k == "Global" || k == "Nonlocal") {
+        if (k == "Global") {
             for (const AstValue& n : s.list("names")) {
-                if (n.is_string()) excluded_.insert(n.as_string());
+                excluded_.insert(n.as_string());
             }
             return;
         }
@@ -285,7 +275,7 @@ private:
                 collect_expr_bindings(&value.as_node());
             } else if (value.is_list()) {
                 for (const AstValue& e : value.as_list()) {
-                    if (e.is_node()) collect_expr_bindings(&e.as_node());
+                    collect_expr_bindings(&e.as_node());
                 }
             }
         }
@@ -294,7 +284,7 @@ private:
     // A walrus binds in the enclosing function scope even from inside a comprehension (PEP 572); one inside a
     // lambda binds the lambda's own scope.
     void collect_expr_bindings(const AstNode* n) {
-        if (n == nullptr || n->kind() == "Lambda") return;
+        if (n->kind() == "Lambda") return;
         if (n->kind() == "NamedExpr") target_names(n->child("target"), bound_);
         for_each_child(*n, [&](const AstNode& c) { collect_expr_bindings(&c); });
     }
@@ -356,10 +346,10 @@ private:
         const AstNode* a = s.ast;
         switch (s.kind) {
             case TypedNodeKind::If: {
-                if (a != nullptr) expr(a->child("test"), false, nullptr);
+                expr(a->child("test"), false, nullptr);
                 size_t test_end = cur_;
                 std::vector<size_t> ends;
-                if (s.children.size() > 1) walk_nested_block(s.children[1], pos, false);
+                walk_nested_block(s.children[1], pos, false);
                 ends.push_back(cur_);
                 cur_ = test_end;
                 if (s.children.size() > 2) walk_nested_block(s.children[2], pos, false);
@@ -370,11 +360,11 @@ private:
             }
             case TypedNodeKind::While: {
                 size_t header = step();
-                if (a != nullptr) expr(a->child("test"), false, nullptr);
+                expr(a->child("test"), false, nullptr);
                 size_t test_end = cur_;
                 size_t exit = new_node();
                 loops_.push_back(Loop{header, exit, fin_stack_.size()});
-                if (s.children.size() > 1) walk_nested_block(s.children[1], pos, true);
+                walk_nested_block(s.children[1], pos, true);
                 link(cur_, header);
                 loops_.pop_back();
                 cur_ = test_end;
@@ -390,58 +380,49 @@ private:
                 walk_try(s, pos);
                 return;
             case TypedNodeKind::FunctionDef: {
-                if (a != nullptr) {
-                    nested_scope_reads(*a);
-                    std::string name = a->string_field("name").value_or("");
-                    if (tracked(name)) add_event(EventKind::Def, DefForm::Statement, name, a);
-                }
-                if (!s.children.empty()) nested_bodies_.push_back(&s.children[0]);
+                nested_scope_reads(*a);
+                add_event(EventKind::Def, DefForm::Statement, a->string_field("name").value_or(""), a);
+                nested_bodies_.push_back(&s.children[0]);
                 return;
             }
             case TypedNodeKind::Return:
-                if (a != nullptr) expr(a->child("value"), false, nullptr);
+                expr(a->child("value"), false, nullptr);
                 jump(kFunctionExit, 0);
                 cur_ = new_node();
                 return;
             case TypedNodeKind::Raise:
-                if (a != nullptr) {
-                    expr(a->child("exc"), false, nullptr);
-                    expr(a->child("cause"), false, nullptr);
-                }
+                expr(a->child("exc"), false, nullptr);
+                expr(a->child("cause"), false, nullptr);
                 cur_ = new_node();
                 return;
             case TypedNodeKind::Break:
-                if (!loops_.empty()) jump(loops_.back().exit, loops_.back().fin_depth);
+                jump(loops_.back().exit, loops_.back().fin_depth);
                 cur_ = new_node();
                 return;
             case TypedNodeKind::Continue:
-                if (!loops_.empty()) jump(loops_.back().header, loops_.back().fin_depth);
+                jump(loops_.back().header, loops_.back().fin_depth);
                 cur_ = new_node();
                 return;
-            default:
-                if (a != nullptr) simple_stmt(*a);
-                return;
+            default: simple_stmt(*a); return;
         }
     }
 
     void walk_for(const TypedNode& s, Pos pos) {
         const AstNode* a = s.ast;
-        if (a != nullptr) expr(a->child("iter"), false, nullptr);
+        expr(a->child("iter"), false, nullptr);
         size_t header = step();
         size_t exit = new_node();
-        if (s.children.size() > 2) {
-            const TypedNode& body = s.children[2];
-            cur_ = header;
-            Pos target_pos{&body, -1};
-            chain_.push_back(target_pos);
-            stmt_entry_[target_pos] = step();
-            if (a != nullptr) target(a->child("target"), DefForm::LoopTarget);
-            chain_.pop_back();
-            loops_.push_back(Loop{header, exit, fin_stack_.size()});
-            walk_block(body, BlockInfo{pos.block, pos.index, true});
-            link(cur_, header);
-            loops_.pop_back();
-        }
+        const TypedNode& body = s.children[2];
+        cur_ = header;
+        Pos target_pos{&body, -1};
+        chain_.push_back(target_pos);
+        stmt_entry_[target_pos] = step();
+        target(a->child("target"), DefForm::LoopTarget);
+        chain_.pop_back();
+        loops_.push_back(Loop{header, exit, fin_stack_.size()});
+        walk_block(body, BlockInfo{pos.block, pos.index, true});
+        link(cur_, header);
+        loops_.pop_back();
         cur_ = header;
         if (s.children.size() > 3) walk_nested_block(s.children[3], pos, false);
         link(cur_, exit);
@@ -450,7 +431,6 @@ private:
 
     void walk_try(const TypedNode& s, Pos pos) {
         const AstNode* a = s.ast;
-        if (a == nullptr || s.children.empty()) return;
         size_t n_handlers = a->list("handlers").size();
         bool has_else = !a->list("orelse").empty();
         bool has_finally = !a->list("finalbody").empty();
@@ -477,9 +457,9 @@ private:
         exc_targets_.pop_back();
         exc_targets_.push_back(after_body);
         size_t else_idx = 1 + n_handlers;
-        if (has_else && else_idx < s.children.size()) walk_nested_block(s.children[else_idx], pos, false);
+        if (has_else) walk_nested_block(s.children[else_idx], pos, false);
         ends.push_back(cur_);
-        for (size_t h = 0; h < n_handlers && idx < s.children.size(); ++h, ++idx) {
+        for (size_t h = 0; h < n_handlers; ++h, ++idx) {
             cur_ = handler_entries[h];
             walk_nested_block(s.children[idx], pos, false);
             ends.push_back(cur_);
@@ -490,7 +470,7 @@ private:
         for (size_t e : ends) link(e, join);
         cur_ = join;
         size_t finally_idx = else_idx + (has_else ? 1 : 0);
-        if (finally_entry.has_value() && finally_idx < s.children.size()) {
+        if (finally_entry.has_value()) {
             link(join, *finally_entry);
             cur_ = *finally_entry;
             walk_nested_block(s.children[finally_idx], pos, false);
@@ -499,26 +479,21 @@ private:
         }
     }
 
-    // A nested def/lambda: its decorators and defaults evaluate here, and every enclosing-scope local its body
+    // A nested def/lambda: its defaults evaluate here, and every enclosing-scope local its body
     // reads is captured (by value) at this point.
     void nested_scope_reads(const AstNode& def) {
-        for (const AstNode& d : def.nodes("decorator_list")) {
-            expr(&d, false, nullptr);
-        }
-        const AstNode* args = def.child("args");
-        if (args != nullptr) {
-            for (const char* field : {"defaults", "kw_defaults"}) {
-                for (const AstValue& d : args->list(field)) {
-                    if (d.is_node()) expr(&d.as_node(), false, nullptr);
-                }
+        const AstNode& args = def.node("args");
+        for (const char* field : {"defaults", "kw_defaults"}) {
+            for (const AstValue& d : args.list(field)) {
+                if (d.is_node()) expr(&d.as_node(), false, nullptr);
             }
         }
         std::set<std::string> bound;
-        lambda_param_names(args, bound);
+        lambda_param_names(&args, bound);
         const std::string& k = def.kind();
         std::set<std::string> loads;
         if (k == "Lambda") {
-            if (const AstNode* b = def.child("body")) free_loads(*b, bound, loads);
+            free_loads(def.node("body"), bound, loads);
         } else {
             for (const AstNode& st : def.nodes("body")) {
                 stored_names_deep(st, bound);
@@ -544,14 +519,14 @@ private:
             expr(s.child("value"), false, nullptr);
             target(s.child("target"), DefForm::Statement);
         } else if (k == "AugAssign") {
-            const AstNode* t = s.child("target");
-            if (t != nullptr && t->kind() == "Name" && tracked(name_id(*t))) {
-                add_event(EventKind::Read, DefForm::Expression, name_id(*t), t);
+            const AstNode& t = s.node("target");
+            if (t.kind() == "Name" && tracked(name_id(t))) {
+                add_event(EventKind::Read, DefForm::Expression, name_id(t), &t);
                 expr(s.child("value"), false, nullptr);
-                add_event(EventKind::Def, DefForm::Expression, name_id(*t), t);
+                add_event(EventKind::Def, DefForm::Expression, name_id(t), &t);
                 return;
             }
-            target(t, DefForm::Expression);
+            target(&t, DefForm::Expression);
             expr(s.child("value"), false, nullptr);
         } else if (k == "Assert") {
             expr(s.child("test"), false, nullptr);
@@ -564,14 +539,13 @@ private:
                     expr(&tn, false, nullptr);
                 }
             }
-        } else if (k == "Expr" || k == "Return") {
+        } else if (k == "Expr") {
             expr(s.child("value"), false, nullptr);
         }
     }
 
     // An assignment target: Names bind; an attribute/subscript target only reads its base/index.
     void target(const AstNode* t, DefForm form) {
-        if (t == nullptr) return;
         const std::string& k = t->kind();
         if (k == "Name") {
             if (tracked(name_id(*t))) add_event(EventKind::Def, form, name_id(*t), t);
@@ -583,7 +557,7 @@ private:
             target(t->child("value"), form);
         } else if (k == "Attribute") {
             expr(t->child("value"), false, nullptr);
-        } else if (k == "Subscript") {
+        } else {
             expr(t->child("value"), false, nullptr);
             expr(t->child("slice"), false, nullptr);
         }
@@ -604,9 +578,9 @@ private:
         }
         if (k == "NamedExpr") {
             expr(n->child("value"), conditional, shadow);
-            const AstNode* t = n->child("target");
-            if (t != nullptr && tracked(name_id(*t))) {
-                add_event(conditional ? EventKind::MayDef : EventKind::Def, DefForm::Expression, name_id(*t), n);
+            const AstNode& t = n->node("target");
+            if (tracked(name_id(t))) {
+                add_event(conditional ? EventKind::MayDef : EventKind::Def, DefForm::Expression, name_id(t), n);
             }
             return;
         }
@@ -628,7 +602,6 @@ private:
             std::set<std::string> inner = shadow != nullptr ? *shadow : std::set<std::string>{};
             const std::vector<AstValue>& gens = n->list("generators");
             for (size_t g = 0; g < gens.size(); ++g) {
-                if (!gens[g].is_node()) continue;
                 const AstNode& gen = gens[g].as_node();
                 expr(gen.child("iter"), g == 0 ? conditional : true, g == 0 ? shadow : &inner);
                 target_names(gen.child("target"), inner);
@@ -726,36 +699,23 @@ private:
 
     bool live_at(const Bitset& web_reads, Pos pos) const {
         auto it = stmt_entry_.find(pos);
-        return it != stmt_entry_.end() && live_in_[it->second].intersects(web_reads);
+        return live_in_[it->second].intersects(web_reads);
     }
 
     // The statement position of the innermost loop whose body (transitively) contains `block`, if any.
     std::optional<Pos> enclosing_loop(const TypedNode* block) const {
         for (const TypedNode* b = block; b != nullptr;) {
             auto it = blocks_.find(b);
-            if (it == blocks_.end()) return std::nullopt;
             if (it->second.is_loop_body) return Pos{it->second.parent, it->second.parent_index};
             b = it->second.parent;
         }
         return std::nullopt;
     }
 
-    std::optional<ResolvedType> binding_type(const std::string& name, const std::vector<size_t>& web) const {
-        auto typed_at = [&](const Event& e) -> std::optional<ResolvedType> {
-            if (e.site == nullptr) return std::nullopt;
-            auto it = typed_by_ast_.find(e.site);
-            if (it == typed_by_ast_.end()) return std::nullopt;
-            return it->second->type;
-        };
-        for (size_t e : web) {
-            if (events_[e].kind == EventKind::Read || events_[e].kind == EventKind::Kill) continue;
-            if (std::optional<ResolvedType> t = typed_at(events_[e])) return t;
-        }
-        for (const Event& e : events_) {
-            if (e.name != name || e.kind == EventKind::Kill) continue;
-            if (std::optional<ResolvedType> t = typed_at(e)) return t;
-        }
-        return std::nullopt;
+    std::optional<ResolvedType> binding_type(const std::vector<size_t>& web) const {
+        const auto binding =
+            std::find_if(web.begin(), web.end(), [&](size_t e) { return events_[e].kind != EventKind::Read; });
+        return typed_by_ast_.at(events_[*binding].site)->type;
     }
 
     void place(LocalDeclPlan& plan) {
@@ -795,32 +755,24 @@ private:
             while (common < depth && common < c.size() && c[common].block == f[common].block) ++common;
             depth = common;
         }
-        if (depth == 0) return;
         const TypedNode* block = events_[web.front()].chain[depth - 1].block;
-        long first_index = events_[web.front()].chain[depth - 1].index;
-        for (size_t e : web) first_index = std::min(first_index, events_[e].chain[depth - 1].index);
-        const Event* first = nullptr;
-        for (size_t e : web) {
-            if (events_[e].chain[depth - 1].index == first_index) {
-                first = &events_[e];
-                break;
-            }
-        }
+        const Event& first = events_[*std::min_element(web.begin(), web.end(), [&](size_t a, size_t b) {
+            return events_[a].chain[depth - 1].index < events_[b].chain[depth - 1].index;
+        })];
+        const long first_index = first.chain[depth - 1].index;
 
         // S6b's own declaration at the first binding is already right when that binding sits directly in `block`
-        // and no earlier value of the local is still live there (a loop-carried value would be reset each pass). A
-        // loop target the function declares with a bare `x: T` keeps that declared type instead of the element's.
+        // (an earlier value still live there has a read in its web that comes before the binding). A loop
+        // target the function declares with a bare `x: T` keeps that declared type instead of the element's.
         bool bare_annotated = bare_annotations_.count(name) != 0;
         bool declares_itself =
-            (first->kind == EventKind::Def && first->form == DefForm::Statement && first->chain.size() == depth) ||
-            (first->kind == EventKind::Def && first->form == DefForm::LoopTarget && first_index == -1 &&
-             !bare_annotated);
+            (first.kind == EventKind::Def && first.form == DefForm::Statement && first.chain.size() == depth) ||
+            (first.kind == EventKind::Def && first.form == DefForm::LoopTarget && first_index == -1 && !bare_annotated);
         Pos pos{block, first_index};
-        if (declares_itself && !live_at(web_reads, pos)) return;
+        if (declares_itself) return;
 
         if (pos.index == -1) {
             auto it = blocks_.find(block);
-            if (it == blocks_.end()) return;
             pos = Pos{it->second.parent, it->second.parent_index};
         }
         while (live_at(web_reads, pos)) {
@@ -837,17 +789,17 @@ private:
         decl.name = name;
         auto ann = annotated_.find(name);
         if (ann != annotated_.end()) decl.type = ann->second->annotations.declared_type;
-        if (!decl.type.has_value()) decl.type = binding_type(name, web);
+        if (!decl.type.has_value()) decl.type = binding_type(web);
         at.push_back(std::move(decl));
     }
 
     // Records every `name: T` AnnAssign (with or without a value) directly in this function's own statements.
     void collect_annotations(const TypedNode& n) {
-        if (n.kind == TypedNodeKind::FunctionDef && &n != &body_) return;
+        if (n.kind == TypedNodeKind::FunctionDef) return;
         if (n.kind == TypedNodeKind::AnnAssign) {
-            const AstNode* t = n.ast->child("target");
-            if (t != nullptr && t->kind() == "Name") {
-                std::string id = name_id(*t);
+            const AstNode& t = n.ast->node("target");
+            if (t.kind() == "Name") {
+                std::string id = name_id(t);
                 annotated_.emplace(id, &n);
                 if (n.ast->child("value") == nullptr) bare_annotations_[id].push_back(n.ast);
             }

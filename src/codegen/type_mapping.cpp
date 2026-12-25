@@ -1,6 +1,7 @@
 #include "type_mapping.h"
 
 #include "cpp_text.h"
+#include "int_range.h"
 
 #include <algorithm>
 
@@ -64,10 +65,10 @@ namespace {
 // or the symbol isn't in it.
 std::optional<std::string> local_import_alias(const std::string& module, const std::string& name,
                                               const AnnotationContext* ctx) {
-    if (ctx == nullptr || ctx->import_aliases == nullptr) return std::nullopt;
+    if (ctx->import_aliases == nullptr) return std::nullopt;
     auto it = ctx->import_aliases->find(module + "::" + name);
     if (it == ctx->import_aliases->end()) return std::nullopt;
-    if (ctx->used_import_aliases != nullptr) ctx->used_import_aliases->insert(it->second);
+    ctx->used_import_aliases->insert(it->second);
     return it->second;
 }
 
@@ -76,13 +77,13 @@ std::vector<std::string> split_dotted(const std::string& dotted_name) {
     std::string current;
     for (char c : dotted_name) {
         if (c == '.') {
-            if (!current.empty()) parts.push_back(current);
+            parts.push_back(current);
             current.clear();
         } else {
             current += c;
         }
     }
-    if (!current.empty()) parts.push_back(current);
+    parts.push_back(current);
     return parts;
 }
 
@@ -193,7 +194,7 @@ std::string module_source_relpath(const std::string& dotted_name) {
 std::string module_own_header_include(const std::string& dotted_name) {
     std::string path = module_header_relpath(dotted_name);
     auto slash = path.find_last_of('/');
-    return slash == std::string::npos ? path : path.substr(slash + 1);
+    return path.substr(slash + 1);
 }
 
 std::string library_identifier(const std::string& library_name) {
@@ -250,9 +251,6 @@ std::string with_short_module_names(std::string text, const natpy::sema::Resolve
     return drop_redundant_parens(shorten_module_names(text, roots));
 }
 
-std::optional<std::string> imported_class_alias(const std::string& module, const std::string& name,
-                                                 const AnnotationContext* ctx);
-
 std::string namespace_open(const std::string& dotted_name) {
     std::ostringstream out;
     out << "namespace " << module_namespace(dotted_name) << " {\n";
@@ -265,25 +263,13 @@ std::string namespace_close(const std::string& dotted_name) {
     return out.str();
 }
 
-std::string qualified_class_name(const TypeId& id, const std::string& current_module) {
-    return qualified_class_name(id, current_module, nullptr);
-}
-
 std::string qualified_class_name(const TypeId& id, const std::string& current_module, const AnnotationContext* ctx) {
-    if (ctx != nullptr) {
-        if (std::optional<std::string> alias = local_import_alias(id.module, id.name, ctx)) {
-            return *alias;
-        }
-        if (std::optional<std::string> alias = imported_class_alias(id.module, id.name, ctx)) {
-            return *alias;
-        }
-    }
+    if (std::optional<std::string> alias = local_import_alias(id.module, id.name, ctx)) return *alias;
     // `str` has a member function named `bytes`, which would hide the class inside `str`'s own body.
     if (id.module == "builtins" && id.name == "bytes") return "NatPy::builtins::bytes";
     // A builtin class (`list`, `dict`, ...) whose bare name this module rebinds with a variable or function of its
     // own (`list: int = 3`): the bare spelling would name that declaration.
-    if (id.module.empty() && ctx != nullptr && ctx->own_interface != nullptr &&
-        ctx->own_interface->classes.count(id.name) == 0 &&
+    if (id.module.empty() &&
         (ctx->own_interface->variables.count(id.name) != 0 || ctx->own_interface->functions.count(id.name) != 0)) {
         return "NatPy::builtins::" + id.name;
     }
@@ -318,7 +304,6 @@ std::optional<TypeId> erased_enum_underlying(const TypeId& id, const AnnotationC
         out.nullable = id.nullable;
         return out;
     }
-    if (ctx == nullptr) return std::nullopt;
     const natpy::sema::ClassInterface* ci = find_class_interface(id, *ctx);
     if (ci == nullptr || !natpy::sema::is_erased_enum_kind(ci->enum_kind)) return std::nullopt;
     TypeId out = ci->enum_kind == natpy::sema::EnumKind::IntEnum ? TypeId{"", "int", {}}
@@ -345,7 +330,7 @@ std::optional<ResolvedType> erase_enum_resolved_type(const ResolvedType& type, c
 TypeCategory guess_category_of(const TypeId& id, const AnnotationContext* ctx);
 
 std::optional<ResolvedType> erase_enum_resolved_type(const ResolvedType& type, const AnnotationContext* ctx) {
-    if (ctx == nullptr || type.is_type_param || type.is_native_cpp) return std::nullopt;
+    if (type.is_type_param || type.is_native_cpp) return std::nullopt;
     TypeId erased = erase_enums_in(type.id, ctx);
     if (canonical_type_id(erased) == canonical_type_id(type.id)) return std::nullopt;
     ResolvedType out = type;
@@ -356,17 +341,14 @@ std::optional<ResolvedType> erase_enum_resolved_type(const ResolvedType& type, c
 
 TypeCategory guess_category_of(const TypeId& id, const AnnotationContext* ctx) {
     if (id.module.empty() && (id.name == "int" || id.name == "float" || id.name == "bool")) return TypeCategory::Value;
-    if (ctx != nullptr) {
-        if (const natpy::sema::ClassInterface* ci = find_class_interface(id, *ctx)) {
-            // An erased enum carries its underlying primitive's category, not
-            // is_value_type's answer: a StrEnum is a `Ref<str>` (Reference)
-            // even though every enum is nominally a value type.
-            if (natpy::sema::is_erased_enum_kind(ci->enum_kind)) {
-                return ci->enum_kind == natpy::sema::EnumKind::IntEnum ? TypeCategory::Value
-                                                                        : TypeCategory::Reference;
-            }
-            return ci->is_value_type ? TypeCategory::Value : TypeCategory::Reference;
+    if (const natpy::sema::ClassInterface* ci = find_class_interface(id, *ctx)) {
+        // An erased enum carries its underlying primitive's category, not
+        // is_value_type's answer: a StrEnum is a `Ref<str>` (Reference)
+        // even though every enum is nominally a value type.
+        if (natpy::sema::is_erased_enum_kind(ci->enum_kind)) {
+            return ci->enum_kind == natpy::sema::EnumKind::IntEnum ? TypeCategory::Value : TypeCategory::Reference;
         }
+        return ci->is_value_type ? TypeCategory::Value : TypeCategory::Reference;
     }
     return TypeCategory::Reference;
 }
@@ -380,7 +362,7 @@ TypeCategory guess_category_of(const TypeId& id, const AnnotationContext* ctx) {
 // precisely so this constructor can recover it here and route through
 // cpp_storage_type's own is_type_param bare-rendering, instead of
 // mis-wrapping an opaque `T` as `Ref<T>`.
-ResolvedType nested_resolved_type(const TypeId& id, const AnnotationContext* ctx = nullptr) {
+ResolvedType nested_resolved_type(const TypeId& id, const AnnotationContext* ctx) {
     return ResolvedType{id, guess_category_of(id, ctx), id.nullable, false, id.is_type_param};
 }
 
@@ -406,9 +388,6 @@ std::string bare_inner_from_type_id(const TypeId& id, TypeCategory category, con
     // current_module)` -- an empty `render_generic_args` result for the
     // non-generic `bytearray`/`bytes`), exactly like any other user-defined
     // class (generic `Box[T]` or plain `Foo`) -- no special case needed.
-    if (id.name == "str" && (id.module == "builtins" || id.module.empty())) {
-        return qualified_class_name(id, current_module, ctx);
-    }
     if (id.module.empty() && id.name == "object") return "NatPy::rt::object";
     // The flat/erased `type` value -- provided by the runtime library
     // (`NatPy::rt::type`, object.h), not by natpy_stdlib/builtins.py, so
@@ -563,7 +542,7 @@ std::string cpp_native_storage_type(const ResolvedType& type, const std::string&
         if (id.name == "unordered_map") return "std::unordered_map" + args;
         if (id.name == "unordered_map_iterator") return "std::unordered_map" + args + "::iterator";
         if (id.name == "unordered_set") return "std::unordered_set" + args;
-        if (id.name == "unordered_set_iterator") return "std::unordered_set" + args + "::iterator";
+        return "std::unordered_set" + args + "::iterator";
     }
     // All other primitives (cython.int, cython.libc.stdint.uint8_t, etc.)
     return nti->cpp_type;
@@ -611,7 +590,8 @@ std::string cpp_storage_type(const ResolvedType& type, const std::string& curren
     }
     // Native C++ types (cython.* / cython.libcpp.*): render directly.
     if (type.is_native_cpp || is_native_cpp_module(type.id.module)) {
-        return cpp_native_storage_type(type, current_module, ctx);
+        const std::string native = cpp_native_storage_type(type, current_module, ctx);
+        return type.nullable ? "std::optional<" + native + ">" : native;
     }
     if (type.id.module.empty() && type.id.name == "Callable") {
         std::string fn = std_function_type(type.id, current_module, ctx);
@@ -628,7 +608,7 @@ std::string cpp_storage_type(const ResolvedType& type, const std::string& curren
         if (type.id.module.empty() && type.id.name == "float") {
             return type.nullable ? "std::optional<double>" : "double";
         }
-        if (type.id.module.empty() && type.id.name == "bool") {
+        if (type.id.module.empty()) {
             return type.nullable ? "std::optional<bool>" : "bool";
         }
         // A @value_type dataclass (possibly a generic one, `@value_type
@@ -643,7 +623,6 @@ std::string cpp_storage_type(const ResolvedType& type, const std::string& curren
 
 std::string bare_reference_inner_type(const ResolvedType& type, const std::string& current_module,
                                       const AnnotationContext* ctx) {
-    if (type.is_type_param) return type.id.name;
     return bare_inner_from_type_id(type.id, type.category, current_module, ctx);
 }
 
@@ -652,7 +631,7 @@ std::optional<std::string> cpp_aggregate_param_type(const ResolvedType& type, Pa
     if (!natpy::sema::is_aggregate_param_type(type) || erase_enum_resolved_type(type, ctx).has_value()) {
         return std::nullopt;
     }
-    const bool is_tuple = type.id.module.empty() && type.id.name == "tuple";
+    const bool is_tuple = type.id.module.empty();
     if (is_tuple && passing == ParamPassing::ConstRef) {
         return "const " + cpp_storage_type(type, current_module, ctx) + "&";
     }
@@ -674,9 +653,8 @@ std::string cpp_param_type(const ResolvedType& type, const std::string& current_
     if (std::optional<ResolvedType> erased = erase_enum_resolved_type(type, ctx)) {
         return cpp_param_type(*erased, current_module, ctx);
     }
-    if (type.is_generator) return cpp_storage_type(type, current_module, ctx);  // Generator<T> is move-only; pass as-is
     if (type.is_type_param) return cpp_storage_type(type, current_module, ctx);  // see cpp_storage_type's matching comment
-    if (type.is_native_cpp || is_native_cpp_module(type.id.module)) {
+    if (type.is_native_cpp) {
         // cython.*/cython.libcpp.* types (e.g. vector[T]) aren't NatPy-declared
         // classes -- qualified_class_name below would mis-namespace them (see
         // cpp_storage_type's matching is_native_cpp branch). passing() still
@@ -704,100 +682,36 @@ std::string cpp_param_type(const ResolvedType& type, const std::string& current_
 
 namespace {
 
-struct ClassOrigin {
-    std::string module;
-    std::string name;
-    bool found = false;
-};
-
 const natpy::sema::ClassInterface* find_class_interface_anywhere(const std::string& module, const std::string& name,
                                                                    const AnnotationContext& ctx) {
-    if (ctx.own_interface != nullptr && module == ctx.own_interface->dotted_name) {
+    if (module == ctx.own_interface->dotted_name) {
         auto it = ctx.own_interface->classes.find(name);
         if (it != ctx.own_interface->classes.end()) return &it->second;
     }
-    if (ctx.all_interfaces != nullptr) {
-        auto mit = ctx.all_interfaces->find(module);
-        if (mit != ctx.all_interfaces->end()) {
-            auto cit = mit->second.classes.find(name);
-            if (cit != mit->second.classes.end()) return &cit->second;
-        }
+    auto mit = ctx.all_interfaces->find(module);
+    if (mit != ctx.all_interfaces->end()) {
+        auto cit = mit->second.classes.find(name);
+        if (cit != mit->second.classes.end()) return &cit->second;
     }
     return nullptr;
 }
 
-ClassOrigin resolve_class_name(const std::string& name, const AnnotationContext& ctx) {
-    if (ctx.own_interface == nullptr) return ClassOrigin{};
-
-    auto sit = ctx.own_interface->symbol_table.find(name);
-    // A module-level variable or function of this module that takes a builtin class's name (`list: int = 3`) is
-    // not a class: a type spelled `list[...]` still names the builtin one (CPython evaluates annotations lazily).
-    const bool own_non_class = sit != ctx.own_interface->symbol_table.end() &&
-                               sit->second.module == ctx.own_interface->dotted_name &&
-                               ctx.own_interface->classes.count(sit->second.name) == 0 &&
-                               (ctx.own_interface->variables.count(name) != 0 ||
-                                ctx.own_interface->functions.count(name) != 0);
-    if (sit != ctx.own_interface->symbol_table.end() && !own_non_class) {
-        const natpy::sema::SymbolEntry& se = sit->second;
-        return ClassOrigin{se.module, se.name, true};
-    }
-    // A builtin that is not in symbol_table.
-    if (ctx.all_interfaces != nullptr) {
-        auto mit = ctx.all_interfaces->find("builtins");
-        if (mit != ctx.all_interfaces->end() && mit->second.classes.count(name) != 0) {
-            return ClassOrigin{mit->first, name, true};
-        }
-    }
-    return ClassOrigin{};
+// The module that declares the class named `name` here, and its name there.
+natpy::sema::SymbolEntry resolve_class_name(const std::string& name, const AnnotationContext& ctx) {
+    const ResolvedInterface& own = *ctx.own_interface;
+    const natpy::sema::SymbolEntry& entry = own.symbol_table.at(name);
+    // Anything else of this module that takes a builtin class's name (`list: int = 3`) is not a class: a type
+    // spelled `list[...]` still names the builtin one (CPython evaluates annotations lazily).
+    if (entry.module == own.dotted_name && own.classes.count(entry.name) == 0) return {"builtins", name};
+    return entry;
 }
 
 }  // namespace
 
-std::optional<std::string> imported_class_alias(const std::string& module, const std::string& name,
-                                                 const AnnotationContext* ctx) {
-    // `ctx->import_aliases` is the same null-in-header-emission guard
-    // local_import_alias (above) already honors -- AnnotationContext's own
-    // doc comment says it's "Always null in the header emitter ..., so this
-    // is a strict no-op for header emission". Gating on `import_aliases`
-    // (rather than just `outline`/`all_interfaces`, which are set in header
-    // context too) is what makes that true: without it this would return an
-    // alias-shaped name a header, with no `using` declaration in scope,
-    // can't actually resolve.
-    if (ctx == nullptr || ctx->outline == nullptr || ctx->all_interfaces == nullptr || ctx->import_aliases == nullptr) {
-        return std::nullopt;
-    }
-    for (const natpy::frontend::ImportDecl& imp : ctx->outline->imports) {
-        if (imp.kind != natpy::frontend::ImportKind::FromImport) continue;
-        if (!module.empty() && imp.module != module) continue;
-        auto mit = ctx->all_interfaces->find(imp.module);
-        if (mit == ctx->all_interfaces->end()) continue;
-        auto cit = mit->second.classes.find(name);
-        if (cit == mit->second.classes.end() || !cit->second.type_params.empty()) continue;
-        for (const auto& sym : imp.symbols) {
-            if (sym.name == name) {
-                std::string local = sym.alias.value_or(sym.name);
-                if (natpy::frontend::is_module_reference_name(local)) continue;
-                // A module-level variable or function of that name rebinds it: spell the class qualified.
-                if (ctx->own_interface != nullptr && (ctx->own_interface->variables.count(local) != 0 ||
-                                                      ctx->own_interface->functions.count(local) != 0)) {
-                    return std::nullopt;
-                }
-                if (ctx->used_import_aliases != nullptr) ctx->used_import_aliases->insert(local);
-                return local;
-            }
-        }
-    }
-    return std::nullopt;
-}
-
 std::string qualified_generic_class_name(const std::string& name, const AnnotationContext& ctx) {
-    ClassOrigin origin = resolve_class_name(name, ctx);
-    if (!origin.found) return name;
-    if (ctx.own_interface != nullptr && origin.module == ctx.own_interface->dotted_name) return origin.name;
+    const natpy::sema::SymbolEntry origin = resolve_class_name(name, ctx);
+    if (origin.module == ctx.own_interface->dotted_name) return origin.name;
     if (std::optional<std::string> alias = local_import_alias(origin.module, origin.name, &ctx)) {
-        return *alias;
-    }
-    if (std::optional<std::string> alias = imported_class_alias(origin.module, origin.name, &ctx)) {
         return *alias;
     }
     return module_namespace(origin.module) + "::" + origin.name;
@@ -809,7 +723,7 @@ const natpy::sema::ClassInterface* find_class_interface(const TypeId& id, const 
 
 bool base_holds_field(const natpy::sema::ClassInterface& ci, const std::string& name, const AnnotationContext& ctx) {
     std::vector<const natpy::sema::ClassInterface*> pending{&ci};
-    for (size_t i = 0; i < pending.size() && i < 256; ++i) {
+    for (size_t i = 0; i < pending.size(); ++i) {
         for (const natpy::sema::ResolvedBase& b : pending[i]->bases) {
             const natpy::sema::ClassInterface* base = find_class_interface(b.id, ctx);
             if (base == nullptr) continue;
@@ -910,7 +824,7 @@ bool is_exception_derived_class(const natpy::sema::ClassInterface& ci, const Ann
 
 bool exception_ctor_is_builtin(const natpy::sema::ClassInterface& ci, const AnnotationContext& ctx) {
     const natpy::sema::ClassInterface* c = &ci;
-    for (int depth = 0; c != nullptr && depth < 64; ++depth) {
+    while (c != nullptr) {
         if (c->dataclass.present || c->bases.empty()) return false;
         for (const natpy::sema::ResolvedFunction& m : c->methods) {
             if (m.name == "__init__") return false;
@@ -940,7 +854,7 @@ namespace {
 // (0xC3, 0xA9) instead of the single code point U+00E9 -- the UTF-8 bytes
 // must reach the C++ compiler raw so its source-charset decoding assembles
 // them.
-std::string render_string_literal_impl(const std::string& value, bool escape_high) {
+std::string render_string_literal_impl(const std::string& value) {
     std::string out = "\"";
     for (char c : value) {
         unsigned char uc = static_cast<unsigned char>(c);
@@ -970,7 +884,7 @@ std::string render_string_literal_impl(const std::string& value, bool escape_hig
                 // this way also makes the emitted `.cpp` pure ASCII, so the
                 // literal's value does not depend on the host compiler's
                 // input charset.
-                if (uc < 0x20 || uc == 0x7f || (escape_high && uc >= 0x80)) {
+                if (uc < 0x20 || uc == 0x7f || uc >= 0x80) {
                     char buf[5];
                     std::snprintf(buf, sizeof(buf), "\\%03o", static_cast<unsigned int>(uc));
                     out += buf;
@@ -991,7 +905,7 @@ std::string exception_family_cpp_type(const TypeId& id) {
 }
 
 std::string render_string_literal(const std::string& value) {
-    return render_string_literal_impl(value, /*escape_high=*/true);
+    return render_string_literal_impl(value);
 }
 
 std::string render_static_str_literal(const std::string& value) {
@@ -1011,17 +925,15 @@ std::string render_bytes_literal_expr(const std::string& raw, const std::string&
         return "NatPy::rt::natpy_bytes_literal<" + bytes_type + ", " + render_string_literal(raw) + ">()";
     }
     std::string out = "[]() -> const NatPy::rt::Ref<" + bytes_type + ">& { ";
-    if (!raw.empty()) {
-        out += "static const uint8_t __d[] = {";
-        for (size_t i = 0; i < raw.size(); ++i) {
-            if (i != 0) out += ", ";
-            out += std::to_string(static_cast<unsigned>(static_cast<unsigned char>(raw[i])));
-        }
-        out += "}; ";
+    out += "static const uint8_t __d[] = {";
+    for (size_t i = 0; i < raw.size(); ++i) {
+        if (i != 0) out += ", ";
+        out += std::to_string(static_cast<unsigned>(static_cast<unsigned char>(raw[i])));
     }
+    out += "}; ";
     out += "static const auto* const __b = [] { auto* b = new NatPy::rt::Ref<" + bytes_type +
            ">(NatPy::rt::natpy_make_ref<" + bytes_type + ">()); ";
-    if (!raw.empty()) out += "(*b)->natpy_assign_bytes(__d, " + std::to_string(raw.size()) + "); ";
+    out += "(*b)->natpy_assign_bytes(__d, " + std::to_string(raw.size()) + "); ";
     return out + "return b; }(); return *__b; }()";
 }
 
@@ -1049,21 +961,16 @@ std::string render_int_literal(int64_t value) {
 }
 
 std::string render_double_literal(double value) {
-    if (std::isnan(value)) return "std::numeric_limits<double>::quiet_NaN()";
-    if (std::isinf(value)) return value > 0 ? "std::numeric_limits<double>::infinity()"
-                                             : "-std::numeric_limits<double>::infinity()";
     // The fewest digits that read back as `value`.
     std::string s;
-    for (int digits = 15; digits <= 17; ++digits) {
+    for (int digits = 15;; ++digits) {
         std::ostringstream out;
         out.precision(digits);
         out << value;
         s = out.str();
         if (std::strtod(s.c_str(), nullptr) == value) break;
     }
-    if (s.find('.') == std::string::npos && s.find('e') == std::string::npos &&
-        s.find('E') == std::string::npos && s.find("inf") == std::string::npos &&
-        s.find("nan") == std::string::npos) {
+    if (s.find('.') == std::string::npos && s.find('e') == std::string::npos) {
         s += ".0";
     }
     return s;
@@ -1071,7 +978,7 @@ std::string render_double_literal(double value) {
 
 std::optional<bool> integer_signedness(const std::optional<ResolvedType>& type) {
     if (!type.has_value() || type->nullable) return std::nullopt;
-    if (type->id.module.empty() && type->id.name == "int" && type->category == TypeCategory::Value) return true;
+    if (type->id.module.empty() && type->id.name == "int") return true;
     static const std::set<std::string> kSigned = {"char", "short", "int", "long", "long long", "int8_t",
                                                   "int16_t", "int32_t", "int64_t"};
     static const std::set<std::string> kUnsigned = {"unsigned long", "unsigned long long", "size_t", "uint8_t",
@@ -1083,7 +990,7 @@ std::optional<bool> integer_signedness(const std::optional<ResolvedType>& type) 
 }
 
 std::string native_scalar_cpp_type(const std::optional<ResolvedType>& type) {
-    if (!type.has_value() || type->nullable) return "";
+    if (!type.has_value()) return "";
     const sema::NativeTypeInfo* nti = sema::find_native_scalar(type->id);
     return nti != nullptr ? nti->cpp_type : "";
 }
@@ -1093,8 +1000,6 @@ std::string render_native_numeric_literal(const natpy::frontend::AstValue& value
     if (cpp_type == "float" || cpp_type == "double") {
         double d = is_int ? static_cast<double>(value.as_int()) : value.as_double();
         if (cpp_type == "double") return render_double_literal(d);
-        if (std::isnan(d)) return "std::numeric_limits<float>::quiet_NaN()";
-        if (std::isinf(d)) return d > 0 ? "std::numeric_limits<float>::infinity()" : "-std::numeric_limits<float>::infinity()";
         // The double rounded to float (what `cython.cast` gives), spelled as its shortest float literal.
         char buf[64];
         auto res = std::to_chars(buf, buf + sizeof(buf), static_cast<float>(d));
@@ -1104,8 +1009,7 @@ std::string render_native_numeric_literal(const natpy::frontend::AstValue& value
     }
     if (is_int) return "static_cast<" + cpp_type + ">(" + render_int_literal(value.as_int()) + ")";
     // An integer literal past int64_t, accepted only into an unsigned 64-bit slot it fits.
-    if (!value.big_int_digits().empty()) return "static_cast<" + cpp_type + ">(UINT64_C(" + value.big_int_digits() + "))";
-    return render_double_literal(value.as_double());
+    return "static_cast<" + cpp_type + ">(UINT64_C(" + value.big_int_digits() + "))";
 }
 
 namespace {
@@ -1140,16 +1044,12 @@ const std::map<std::string, std::string>& constexpr_unaryop_tokens() {
 // set/...) is Reference category or heap-allocated through `Ref<T>`/
 // `StringStorage` even when Value category, so none of it is eligible.
 bool is_constexpr_scalar_final_type(const ResolvedType& type) {
-    if (!type.is_final) return false;
-    if (type.category != TypeCategory::Value) return false;
-    if (type.nullable || type.is_type_param || type.is_generator || type.is_none_marker) return false;
-    if (!type.id.module.empty() || !type.id.args.empty()) return false;
-    return type.id.name == "int" || type.id.name == "float" || type.id.name == "bool";
+    return type.is_final && type.category == TypeCategory::Value && !type.nullable && type.id.module.empty();
 }
 
 // A leaf type of a constexpr tuple, or a nested tuple of them (never nullable).
 bool is_constexpr_tuple_type_id(const TypeId& id) {
-    if (id.nullable || id.is_type_param || !id.module.empty()) return false;
+    if (id.nullable || !id.module.empty()) return false;
     if (id.name == "int" || id.name == "float" || id.name == "bool") return id.args.empty();
     if (id.name != "tuple" || id.args.empty()) return false;
     for (const TypeId& arg : id.args) {
@@ -1174,220 +1074,183 @@ std::string constexpr_tuple_type_text(const TypeId& id) {
 // A `Final` fixed-length tuple whose elements are int/float/bool or such tuples: a literal type, so a
 // constant initializer makes it a real `constexpr`.
 bool is_constexpr_tuple_final_type(const ResolvedType& type) {
-    if (!type.is_final || type.nullable || type.is_type_param || type.is_generator || type.is_none_marker) return false;
-    if (type.is_native_cpp || type.id.name != "tuple") return false;
+    if (!type.is_final || type.nullable) return false;
+    if (type.id.name != "tuple") return false;
     return is_constexpr_tuple_type_id(type.id);
 }
 
+// The value of a constant initializer.
+struct ConstValue {
+    enum class Kind { Bool, Int, Float } kind;
+    int64_t i = 0;  // a Bool's too
+    double d = 0;
+
+    static ConstValue of_bool(bool v) { return {Kind::Bool, v ? 1 : 0, 0}; }
+    static ConstValue of_int(int64_t v) { return {Kind::Int, v, 0}; }
+    static ConstValue of_float(double v) { return {Kind::Float, 0, v}; }
+    bool is_float() const { return kind == Kind::Float; }
+    double as_double() const { return is_float() ? d : static_cast<double>(i); }
+};
+
 // What eligibility and rendering of one module's `Final` initializers read besides the AST: the module's
 // own interface (is `len` the builtin; which names are imported from where), every module's interface (the
-// declared type of an imported tuple, for `len`), the `import m` aliases, and the arity of each own tuple
-// constant accepted so far.
+// declared type of a tuple, for `len`), the `import m` aliases, and the value of each scalar constant
+// accepted so far.
 struct ConstexprFoldContext {
-    const ResolvedInterface* iface = nullptr;
-    const std::map<std::string, ResolvedInterface>* all = nullptr;
+    const ResolvedInterface& iface;
+    const std::map<std::string, ResolvedInterface>& all;
     std::map<std::string, std::string> module_aliases;  // local name -> dotted module
-    std::map<std::string, int64_t> own_tuple_arity;
+    std::map<std::string, ConstValue> values;
+    bool spells_names = true;  // whether a rendered initializer names the other constants or spells their values
 };
 
 // A fixed-length `Final` tuple's declared arity (its length is static whatever its elements are).
 std::optional<int64_t> final_tuple_arity(const ResolvedType& type) {
-    if (!type.is_final || type.nullable || !type.id.module.empty() || type.id.name != "tuple") return std::nullopt;
-    if (type.id.args.empty()) return std::nullopt;
+    if (!type.is_final || type.id.name != "tuple") return std::nullopt;
     return static_cast<int64_t>(type.id.args.size());
 }
 
-std::optional<int64_t> imported_final_tuple_arity(const ConstexprFoldContext& fold, const std::string& module,
-                                                  const std::string& name) {
-    if (fold.all == nullptr) return std::nullopt;
-    std::string mod = module;
-    std::string nm = name;
-    for (int hop = 0; hop < 8; ++hop) {
-        auto mod_it = fold.all->find(mod);
-        if (mod_it == fold.all->end()) return std::nullopt;
-        auto var_it = mod_it->second.variables.find(nm);
-        if (var_it != mod_it->second.variables.end()) return final_tuple_arity(var_it->second);
-        auto sym_it = mod_it->second.symbol_table.find(nm);  // a re-export: follow it to its declaring module
-        if (sym_it == mod_it->second.symbol_table.end() || sym_it->second.module.empty() ||
-            (sym_it->second.module == mod && sym_it->second.name == nm)) {
-            return std::nullopt;
-        }
-        mod = sym_it->second.module;
-        nm = sym_it->second.name;
-    }
-    return std::nullopt;
+// The arity of the `Final` tuple that `name` is in module `module`, through whatever re-exports it.
+std::optional<int64_t> final_tuple_arity_of(const ConstexprFoldContext& fold, const std::string& module,
+                                            const std::string& name) {
+    const ResolvedInterface& m = fold.all.at(module);
+    if (auto var = m.variables.find(name); var != m.variables.end()) return final_tuple_arity(var->second);
+    const natpy::sema::SymbolEntry& entry = m.symbol_table.at(name);
+    if (entry.module == module) return std::nullopt;
+    return final_tuple_arity_of(fold, entry.module, entry.name);
 }
 
 // `len(NAME)` / `len(mod.NAME)` of a `Final` fixed tuple, when `len` is the builtin: its arity.
 std::optional<int64_t> constexpr_len_arity(const AstNode& call, const ConstexprFoldContext& fold) {
-    if (fold.iface == nullptr) return std::nullopt;
-    const AstNode* func = call.child("func");
-    if (func == nullptr || func->kind() != "Name" || func->string_field("id").value_or("") != "len") return std::nullopt;
-    auto len_sym = fold.iface->symbol_table.find("len");
-    if (len_sym != fold.iface->symbol_table.end() && len_sym->second.module != "builtins") return std::nullopt;
-    if (fold.iface->variables.count("len") != 0 || fold.iface->functions.count("len") != 0) return std::nullopt;
-    const std::vector<AstValue>& args = call.list("args");
-    if (args.size() != 1 || !args[0].is_node() || !call.list("keywords").empty()) return std::nullopt;
-    const AstNode& arg = args[0].as_node();
-    if (arg.kind() == "Name") {
-        std::string id = arg.string_field("id").value_or("");
-        auto own_it = fold.own_tuple_arity.find(id);
-        if (own_it != fold.own_tuple_arity.end()) return own_it->second;
-        auto sym_it = fold.iface->symbol_table.find(id);
-        if (sym_it != fold.iface->symbol_table.end() && sym_it->second.module != fold.iface->dotted_name &&
-            !sym_it->second.module.empty()) {
-            return imported_final_tuple_arity(fold, sym_it->second.module, sym_it->second.name);
+    const AstNode& func = call.node("func");
+    if (func.kind() != "Name" || func.string_field("id").value_or("") != "len") return std::nullopt;
+    if (fold.iface.symbol_table.count("len") != 0) return std::nullopt;  // not the implicit builtin
+    const AstNode& arg = call.list("args")[0].as_node();
+    if (arg.kind() == "Name")
+        return final_tuple_arity_of(fold, fold.iface.dotted_name, arg.string_field("id").value_or(""));
+    if (arg.kind() != "Attribute" || arg.node("value").kind() != "Name") return std::nullopt;
+    auto alias = fold.module_aliases.find(arg.node("value").string_field("id").value_or(""));
+    if (alias == fold.module_aliases.end()) return std::nullopt;
+    return final_tuple_arity_of(fold, alias->second, arg.string_field("attr").value_or(""));
+}
+
+std::optional<int64_t> exact(const char* op, int64_t l, int64_t r) {
+    const std::optional<IntRange> v = int_range_of(op, {l, l}, {r, r});
+    return v.has_value() ? std::optional<int64_t>(v->lo) : std::nullopt;
+}
+
+// `base ** exp`, or nullopt when it leaves int64_t.
+std::optional<int64_t> exact_power(int64_t base, int64_t exp) {
+    int64_t result = 1;
+    while (true) {
+        if (exp % 2 != 0) {
+            const std::optional<int64_t> next = exact("Mult", result, base);
+            if (!next.has_value()) return std::nullopt;
+            result = *next;
         }
-        return std::nullopt;
+        exp /= 2;
+        if (exp == 0) return result;
+        const std::optional<int64_t> square = exact("Mult", base, base);
+        if (!square.has_value()) return std::nullopt;
+        base = *square;
     }
-    if (arg.kind() == "Attribute") {
-        const AstNode* base = arg.child("value");
-        if (base == nullptr || base->kind() != "Name") return std::nullopt;
-        auto alias_it = fold.module_aliases.find(base->string_field("id").value_or(""));
-        if (alias_it == fold.module_aliases.end()) return std::nullopt;
-        return imported_final_tuple_arity(fold, alias_it->second, arg.string_field("attr").value_or(""));
-    }
-    return std::nullopt;
 }
 
-// Fully evaluates a `**`-containing subtree to its actual integer value at NatPy-compile
-// time, since C++ has no `**` operator to fall back on rendering as literal source text the
-// way every other constexpr_binop_tokens op can (render_constexpr_initializer just emits `a
-// op b`). Deliberately narrower than is_constexpr_literal_initializer's own recursion: no
-// `Name` references (an earlier constant's *value* isn't available here, only its eligibility
-// as a name -- see eligible_so_far) and no float operands (Python's `**` on two ints can still
-// produce a float for a negative exponent, which this only rejects by returning nullopt).
-// Returns nullopt for anything not a pure int/bool literal combination, including a negative
-// `**` exponent (Python itself would return a float there, never a valid int64_t constant).
-std::optional<int64_t> eval_constexpr_int_literal(const AstNode* node) {
-    if (node == nullptr) return std::nullopt;
-    const std::string& kind = node->kind();
-    if (kind == "Constant") {
-        const AstValue* v = node->get("value");
-        if (v == nullptr || v->is_null()) return std::nullopt;
-        if (v->is_bool()) return v->as_bool() ? 1 : 0;
-        if (v->is_int()) return v->as_int();
-        return std::nullopt;
-    }
-    if (kind == "UnaryOp") {
-        const AstNode* op = node->child("op");
-        std::optional<int64_t> operand = eval_constexpr_int_literal(node->child("operand"));
-        if (op == nullptr || !operand.has_value()) return std::nullopt;
-        const std::string& opk = op->kind();
-        if (opk == "USub") return -*operand;
-        if (opk == "UAdd") return *operand;
-        if (opk == "Invert") return ~*operand;
-        if (opk == "Not") return *operand == 0 ? 1 : 0;
-        return std::nullopt;
-    }
-    if (kind == "BinOp") {
-        const AstNode* op = node->child("op");
-        std::optional<int64_t> l = eval_constexpr_int_literal(node->child("left"));
-        std::optional<int64_t> r = eval_constexpr_int_literal(node->child("right"));
-        if (op == nullptr || !l.has_value() || !r.has_value()) return std::nullopt;
-        const std::string& opk = op->kind();
-        if (opk == "Add") return *l + *r;
-        if (opk == "Sub") return *l - *r;
-        if (opk == "Mult") return *l * *r;
-        if (opk == "LShift") return *l << *r;
-        if (opk == "RShift") return *l >> *r;
-        if (opk == "BitOr") return *l | *r;
-        if (opk == "BitAnd") return *l & *r;
-        if (opk == "BitXor") return *l ^ *r;
-        if (opk == "Pow") {
-            if (*r < 0) return std::nullopt;
-            int64_t result = 1;
-            for (int64_t i = 0; i < *r; ++i) result *= *l;
-            return result;
-        }
-        return std::nullopt;
-    }
-    return std::nullopt;
+std::optional<int64_t> int_binop(const std::string& op, int64_t l, int64_t r) {
+    if (op == "Add" || op == "Sub" || op == "Mult") return exact(op.c_str(), l, r);
+    if (op == "BitOr") return l | r;
+    if (op == "BitAnd") return l & r;
+    if (op == "BitXor") return l ^ r;
+    if (r < 0 || (op != "Pow" && r > 62)) return std::nullopt;
+    if (op == "LShift") return exact("Mult", l, int64_t{1} << r);
+    if (op == "RShift") return l >> r;
+    return exact_power(l, r);
 }
 
-bool is_constexpr_literal_initializer(const AstNode* node, const std::set<std::string>& eligible_so_far,
-                                      const ConstexprFoldContext& fold) {
-    if (node == nullptr) return false;
-    const std::string& kind = node->kind();
-    if (kind == "Constant") {
-        const AstValue* v = node->get("value");
-        return v != nullptr && !v->is_null() && (v->is_bool() || v->is_int() || v->is_double());
-    }
-    if (kind == "UnaryOp") {
-        const AstNode* op = node->child("op");
-        const AstNode* operand = node->child("operand");
-        if (op == nullptr || operand == nullptr || constexpr_unaryop_tokens().count(op->kind()) == 0) return false;
-        return is_constexpr_literal_initializer(operand, eligible_so_far, fold);
-    }
-    if (kind == "BinOp") {
-        const AstNode* op = node->child("op");
-        const AstNode* left = node->child("left");
-        const AstNode* right = node->child("right");
-        if (op == nullptr || left == nullptr || right == nullptr) return false;
-        // `**` has no C++ operator to render as source text (unlike every other op here) --
-        // only accepted when the whole subtree is a pure int/bool literal combination that
-        // eval_constexpr_int_literal can fold to an actual value at NatPy-compile time (no
-        // `Name` operands, no negative exponent); render_constexpr_initializer folds the same
-        // subtree the same way, so the two never disagree on eligibility.
-        if (op->kind() == "Pow") return eval_constexpr_int_literal(node).has_value();
-        if (constexpr_binop_tokens().count(op->kind()) == 0) return false;
-        return is_constexpr_literal_initializer(left, eligible_so_far, fold) &&
-               is_constexpr_literal_initializer(right, eligible_so_far, fold);
-    }
-    if (kind == "Name") {
-        std::optional<std::string> id = node->string_field("id");
-        return id.has_value() && eligible_so_far.count(*id) > 0;
-    }
-    if (kind == "Call") return constexpr_len_arity(*node, fold).has_value();
-    return false;
-}
-
-// Renders a node `is_constexpr_literal_initializer` accepted.
-std::string render_constexpr_initializer(const AstNode& node, const ConstexprFoldContext& fold) {
+// The value of a constant initializer: literals, `+ - ~ not`, `constexpr_binop_tokens` and `**` over constants,
+// earlier constants of the module, and the `len` of a `Final` tuple. nullopt for anything else, and where the value
+// leaves its type or the operation raises: that initializer runs at import, as any other does (modules.md §6.4a).
+std::optional<ConstValue> constant_value(const AstNode& node, const ConstexprFoldContext& fold) {
     const std::string& kind = node.kind();
     if (kind == "Constant") {
-        const AstValue* v = node.get("value");
-        if (v->is_bool()) return v->as_bool() ? "true" : "false";
-        if (v->is_int()) return render_int_literal(v->as_int());
-        return render_double_literal(v->as_double());
+        const AstValue& v = *node.get("value");
+        if (v.is_bool()) return ConstValue::of_bool(v.as_bool());
+        if (v.is_int()) return ConstValue::of_int(v.as_int());
+        if (v.is_double()) return ConstValue::of_float(v.as_double());
+        return std::nullopt;
+    }
+    if (kind == "Name") {
+        auto it = fold.values.find(node.string_field("id").value_or(""));
+        return it != fold.values.end() ? std::optional<ConstValue>(it->second) : std::nullopt;
+    }
+    if (kind == "Call") {
+        const std::optional<int64_t> arity = constexpr_len_arity(node, fold);
+        return arity.has_value() ? std::optional<ConstValue>(ConstValue::of_int(*arity)) : std::nullopt;
     }
     if (kind == "UnaryOp") {
-        const std::string& token = constexpr_unaryop_tokens().at(node.child("op")->kind());
-        return "(" + token + render_constexpr_initializer(*node.child("operand"), fold) + ")";
+        const std::optional<ConstValue> v = constant_value(node.node("operand"), fold);
+        if (!v.has_value()) return std::nullopt;
+        const std::string& op = node.node("op").kind();
+        if (op == "Not") return ConstValue::of_bool(v->as_double() == 0);
+        if (op == "Invert") return ConstValue::of_int(~v->i);
+        if (v->is_float()) return op == "USub" ? ConstValue::of_float(-v->d) : *v;
+        const std::optional<int64_t> i = exact(op == "USub" ? "Sub" : "Add", 0, v->i);
+        return i.has_value() ? std::optional<ConstValue>(ConstValue::of_int(*i)) : std::nullopt;
     }
-    if (kind == "BinOp") {
-        // `**` has no C++ operator: is_constexpr_literal_initializer only ever admits a `Pow`
-        // BinOp once eval_constexpr_int_literal already proved the whole subtree folds to a
-        // real value, so render that folded value directly as an integer literal instead of
-        // `constexpr_binop_tokens` (which deliberately has no "Pow" entry).
-        if (node.child("op")->kind() == "Pow") {
-            std::optional<int64_t> folded = eval_constexpr_int_literal(&node);
-            assert(folded.has_value() && "Pow subtree admitted by is_constexpr_literal_initializer must fold");
-            return render_int_literal(*folded);
-        }
-        const std::string& token = constexpr_binop_tokens().at(node.child("op")->kind());
-        return "(" + render_constexpr_initializer(*node.child("left"), fold) + " " + token + " " +
-               render_constexpr_initializer(*node.child("right"), fold) + ")";
+    if (kind != "BinOp") return std::nullopt;
+    const std::string& op = node.node("op").kind();
+    if (op != "Pow" && constexpr_binop_tokens().count(op) == 0) return std::nullopt;
+    const std::optional<ConstValue> l = constant_value(node.node("left"), fold);
+    const std::optional<ConstValue> r = constant_value(node.node("right"), fold);
+    if (!l.has_value() || !r.has_value()) return std::nullopt;
+    if (l->is_float() || r->is_float()) {
+        if (op == "Pow") return std::nullopt;
+        const double a = l->as_double();
+        const double b = r->as_double();
+        const double d = op == "Add" ? a + b : op == "Sub" ? a - b : a * b;
+        return std::isfinite(d) ? std::optional<ConstValue>(ConstValue::of_float(d)) : std::nullopt;
     }
-    if (kind == "Call") return render_int_literal(*constexpr_len_arity(node, fold));
-    // Name: a reference to an earlier constexpr-eligible module var, in this
-    // same module -- always reachable bare at namespace scope.
-    return cpp_safe_identifier(node.string_field("id").value_or(""));
+    const std::optional<int64_t> i = int_binop(op, l->i, r->i);
+    if (!i.has_value()) return std::nullopt;
+    const bool bits = op == "BitOr" || op == "BitAnd" || op == "BitXor";
+    const bool stays_bool = bits && l->kind == ConstValue::Kind::Bool && r->kind == ConstValue::Kind::Bool;
+    return stays_bool ? ConstValue::of_bool(*i != 0) : ConstValue::of_int(*i);
 }
 
-// A tuple display `node` whose shape matches `type` and whose leaves are constant scalars (no names: the
-// text is reused verbatim as a default in an importing module).
-bool is_constexpr_tuple_initializer(const AstNode* node, const TypeId& type, const ConstexprFoldContext& fold) {
-    if (node == nullptr) return false;
-    if (type.name != "tuple") {
-        static const std::set<std::string> no_names;
-        return is_constexpr_literal_initializer(node, no_names, fold);
+// Renders an initializer `constant_value` accepted: as written, except where C++ would compute something else --
+// it has no `**`, and a `bool` operand is a 32-bit `int` there.
+std::string render_constexpr_initializer(const AstNode& node, const ConstexprFoldContext& fold) {
+    const std::string& kind = node.kind();
+    const ConstValue value = constant_value(node, fold).value();
+    const auto is_bool = [&](const char* operand) {
+        return constant_value(node.node(operand), fold)->kind == ConstValue::Kind::Bool;
+    };
+    if (kind == "Name" && fold.spells_names) return cpp_safe_identifier(node.string_field("id").value_or(""));
+    if (kind == "UnaryOp") {
+        const std::string& op = node.node("op").kind();
+        if (op == "Not" || !is_bool("operand")) {
+            return "(" + constexpr_unaryop_tokens().at(op) + render_constexpr_initializer(node.node("operand"), fold) +
+                   ")";
+        }
     }
-    if (node->kind() != "Tuple") return false;
-    const std::vector<AstValue>& elts = node->list("elts");
-    if (elts.size() != type.args.size()) return false;
+    if (kind == "BinOp" && node.node("op").kind() != "Pow" &&
+        (value.is_float() || (!is_bool("left") && !is_bool("right")))) {
+        return "(" + render_constexpr_initializer(node.node("left"), fold) + " " +
+               constexpr_binop_tokens().at(node.node("op").kind()) + " " +
+               render_constexpr_initializer(node.node("right"), fold) + ")";
+    }
+    if (value.is_float()) return render_double_literal(value.d);
+    if (value.kind == ConstValue::Kind::Bool) return value.i != 0 ? "true" : "false";
+    return render_int_literal(value.i);
+}
+
+// Whether `node` initializes a constexpr tuple of type `type`: a display whose leaves are constants.
+bool is_constexpr_tuple_initializer(const AstNode& node, const TypeId& type, const ConstexprFoldContext& fold) {
+    if (type.name != "tuple") return constant_value(node, fold).has_value();
+    if (node.kind() != "Tuple") return false;
+    const std::vector<AstValue>& elts = node.list("elts");
     for (size_t i = 0; i < elts.size(); ++i) {
-        if (!elts[i].is_node() || !is_constexpr_tuple_initializer(&elts[i].as_node(), type.args[i], fold)) return false;
+        if (!is_constexpr_tuple_initializer(elts[i].as_node(), type.args[i], fold)) return false;
     }
     return true;
 }
@@ -1407,7 +1270,7 @@ std::string render_constexpr_tuple_initializer(const AstNode& node, const TypeId
 }  // namespace
 
 std::optional<HomogeneousTupleShape> constexpr_homogeneous_tuple_shape(const ResolvedType& type) {
-    if (!is_constexpr_tuple_final_type(type) || type.id.args.empty()) return std::nullopt;
+    if (!is_constexpr_tuple_final_type(type)) return std::nullopt;
     std::string first = constexpr_tuple_type_text(type.id.args[0]);
     for (size_t i = 1; i < type.id.args.size(); ++i) {
         if (constexpr_tuple_type_text(type.id.args[i]) != first) return std::nullopt;
@@ -1419,36 +1282,41 @@ std::vector<ConstexprFinalDecl> constexpr_final_module_decls(
     const natpy::frontend::ModuleOutline& outline, const ResolvedInterface& iface,
     const std::map<std::string, ResolvedInterface>* all_interfaces) {
     std::vector<ConstexprFinalDecl> decls;
-    ConstexprFoldContext fold;
-    fold.iface = &iface;
-    fold.all = all_interfaces;
+    ConstexprFoldContext fold{iface, *all_interfaces, {}, {}, true};
     for (const natpy::frontend::ImportDecl& imp : outline.imports) {
-        if (imp.kind != natpy::frontend::ImportKind::Import || imp.implicit) continue;
+        if (imp.kind != natpy::frontend::ImportKind::Import) continue;
         if (imp.module_alias.has_value()) {
             fold.module_aliases[*imp.module_alias] = imp.module;
         } else if (imp.module.find('.') == std::string::npos) {
             fold.module_aliases[imp.module] = imp.module;
         }
     }
-    std::set<std::string> eligible;
+    // An initializer as the module's header spells it, and with every value in place, as an importer does.
+    const auto both = [&](const auto& render) {
+        std::string in_header = render();
+        fold.spells_names = false;
+        std::string text = render();
+        fold.spells_names = true;
+        return std::pair{std::move(in_header), std::move(text)};
+    };
     for (const AstNode& stmt : outline.ast.nodes("body")) {
         if (stmt.kind() != "AnnAssign") continue;
-        const AstNode* target = stmt.child("target");
-        if (target == nullptr || target->kind() != "Name") continue;
-        std::optional<std::string> name = target->string_field("id");
-        if (!name.has_value()) continue;
-        auto var_it = iface.variables.find(*name);
-        if (var_it == iface.variables.end()) continue;
+        const AstNode& target = stmt.node("target");
+        const std::string name = target.string_field("id").value_or("");
+        const ResolvedType& type = iface.variables.at(name);
         const AstNode* value = stmt.child("value");
         if (value == nullptr) continue;
-        if (is_constexpr_scalar_final_type(var_it->second)) {
-            if (!is_constexpr_literal_initializer(value, eligible, fold)) continue;
-            eligible.insert(*name);
-            decls.push_back({*name, render_constexpr_initializer(*value, fold)});
-        } else if (is_constexpr_tuple_final_type(var_it->second)) {
-            if (!is_constexpr_tuple_initializer(value, var_it->second.id, fold)) continue;
-            fold.own_tuple_arity[*name] = static_cast<int64_t>(var_it->second.id.args.size());
-            decls.push_back({*name, render_constexpr_tuple_initializer(*value, var_it->second.id, fold)});
+        if (is_constexpr_scalar_final_type(type)) {
+            const std::optional<ConstValue> v = constant_value(*value, fold);
+            if (!v.has_value()) continue;
+            auto [in_header, text] = both([&] { return render_constexpr_initializer(*value, fold); });
+            decls.push_back({name, std::move(in_header), std::move(text)});
+            fold.values.emplace(name, type.id.name == "float" ? ConstValue::of_float(v->as_double())
+                                      : type.id.name == "int" ? ConstValue::of_int(v->i)
+                                                              : *v);
+        } else if (is_constexpr_tuple_final_type(type) && is_constexpr_tuple_initializer(*value, type.id, fold)) {
+            auto [in_header, text] = both([&] { return render_constexpr_tuple_initializer(*value, type.id, fold); });
+            decls.push_back({name, std::move(in_header), std::move(text)});
         }
     }
     return decls;
@@ -1462,19 +1330,15 @@ std::set<std::string> constexpr_eligible_final_module_vars(
     return names;
 }
 
-std::optional<std::string> render_foreign_name(std::string name, std::string module, const AnnotationContext& ctx) {
-    for (int hop = 0; hop < 8; ++hop) {
-        auto it = ctx.all_interfaces->find(module);
-        if (it == ctx.all_interfaces->end()) return std::nullopt;
-        const ResolvedInterface& iface = it->second;
-        if (auto text = iface.constexpr_final_var_text.find(name); text != iface.constexpr_final_var_text.end()) return text->second;
-        if (iface.variables.count(name) != 0) return module_namespace(module) + "::" + cpp_safe_identifier(name);
-        auto sym = iface.symbol_table.find(name);
-        if (sym == iface.symbol_table.end() || sym->second.module == module) return std::nullopt;
-        module = sym->second.module;
-        name = sym->second.name;
-    }
-    return std::nullopt;
+std::optional<std::string> render_foreign_name(const std::string& name, const std::string& module,
+                                               const AnnotationContext& ctx) {
+    const ResolvedInterface& iface = ctx.all_interfaces->at(module);
+    if (auto text = iface.constexpr_final_var_text.find(name); text != iface.constexpr_final_var_text.end())
+        return text->second;
+    if (iface.variables.count(name) != 0) return module_namespace(module) + "::" + cpp_safe_identifier(name);
+    const natpy::sema::SymbolEntry& entry = iface.symbol_table.at(name);
+    if (entry.module == module) return std::nullopt;
+    return render_foreign_name(entry.name, entry.module, ctx);
 }
 
 bool has_keyword_only_params(const std::vector<natpy::sema::ResolvedParam>& params) {

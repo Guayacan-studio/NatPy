@@ -167,12 +167,6 @@ void test_classic_options() {
         NATPY_CHECK(result.args.given.empty());
     }
 
-    // --help and --version are fields but never `given`.
-    for (const Tokens& tokens : std::vector<Tokens>{{"-h"}, {"--help"}, {"--version"}}) {
-        const ArgsResult result = parse(tokens);
-        NATPY_CHECK(result.ok);
-        NATPY_CHECK(result.args.given.empty());
-    }
     NATPY_CHECK(parse({"-h"}).args.show_help);
     NATPY_CHECK(parse({"--version"}).args.show_version);
     check_round_trip({"--version", "-h"});
@@ -180,16 +174,16 @@ void test_classic_options() {
     // Errors keep their wording.
     NATPY_CHECK_EQ(parse({"-O", "9"}).error_message, "natpy: -O must be one of 0|1|2|3|s|z, got '9'");
     NATPY_CHECK_EQ(parse({"--error-format", "xml"}).error_message,
-                   "natpy: --error-format must be 'human', 'json' or 'msvc', got 'xml'");
-    NATPY_CHECK_EQ(parse({"--color", "yes"}).error_message, "natpy: --color must be 'auto', 'off' or 'on', got 'yes'");
+                   "natpy: --error-format must be one of human|json|msvc, got 'xml'");
+    NATPY_CHECK_EQ(parse({"--color", "yes"}).error_message, "natpy: --color must be one of auto|off|on, got 'yes'");
     // main styles a usage error by the --color given before it, so a failed parse keeps it.
     NATPY_CHECK_EQ(parse({"--color", "off", "-O", "9"}).args.color, std::string("off"));
-    NATPY_CHECK_EQ(parse({"--vs-version", "2019"}).error_message, "natpy: --vs-version must be 2022, 2026 or auto, got '2019'");
-    NATPY_CHECK_EQ(parse({"--vs-backend", "rc"}).error_message, "natpy: --vs-backend must be gc or no_gc, got 'rc'");
+    NATPY_CHECK_EQ(parse({"--vs-version", "2019"}).error_message, "natpy: --vs-version must be one of 2022|2026|auto, got '2019'");
+    NATPY_CHECK_EQ(parse({"--vs-backend", "rc"}).error_message, "natpy: --vs-backend must be one of gc|no_gc, got 'rc'");
     NATPY_CHECK_EQ(parse({"--emit-vcxproj", ""}).error_message, "natpy: --emit-vcxproj must not be empty");
     NATPY_CHECK_EQ(parse({"--emit-ninja", "build.ninja"}).error_message, "natpy: unknown option '--emit-ninja'");
     NATPY_CHECK_EQ(parse({"--windows-toolchain", "gcc"}).error_message,
-                   "natpy: invalid --windows-toolchain 'gcc' (expected 'mingw', 'msvc' or 'clang-cl')");
+                   "natpy: --windows-toolchain must be one of mingw|msvc|clang-cl, got 'gcc'");
     NATPY_CHECK_EQ(parse({"--bogus"}).error_message, "natpy: unknown option '--bogus'");
     NATPY_CHECK_EQ(parse({"-I"}).error_message, "natpy: option '-I' requires an argument");
     NATPY_CHECK_EQ(parse({"--source-path"}).error_message, "natpy: option '--source-path' requires an argument");
@@ -406,12 +400,11 @@ void test_entry_name() {
     NATPY_CHECK(!natpy::cli::is_valid_entry_name("", &why));
     NATPY_CHECK_EQ(why, "is empty");
 
-    // The Config carries it, and it is part of the cache key.
+    // The Config carries it.
     natpy::cli::ParsedArgs args;
     args.entry_name = "natpy_main";
     const natpy::cli::Config named = natpy::cli::build_config(args);
     NATPY_CHECK_EQ(named.entry_name, "natpy_main");
-    NATPY_CHECK(named.global_config_hash != natpy::cli::build_config(natpy::cli::ParsedArgs{}).global_config_hash);
 }
 
 // --- --lib-version git, --require-tag ---------------------------------------------------------------------------------------
@@ -510,6 +503,89 @@ void test_check_lock_options() {
     NATPY_CHECK(!empty.ok);
     NATPY_CHECK_EQ(empty.exit_code, 2);
     NATPY_CHECK(!parse({}).args.check_lock);
+    NATPY_CHECK_EQ(parse({"--lock", "uv.lock"}).error_message, "natpy: --lock needs --check-lock");
+}
+
+// The modes that are no build refuse everything a build takes, and each other.
+void test_distinct_modes() {
+    const auto clash = [](const Tokens& tokens) { return parse(tokens).error_message; };
+    for (const char* mode : {"--check-lock", "--list-docs", "--list-docs-json", "--host-flags", "--host-flags-json"}) {
+        NATPY_CHECK(parse({mode}).ok);
+        const std::string refused = std::string("natpy: ") + mode + " cannot be combined with ";
+        NATPY_CHECK_EQ(clash({mode, "app.py"}), refused + "an input (app.py)");
+        NATPY_CHECK_EQ(clash({mode, "-c"}), refused + "--emit or -c");
+        NATPY_CHECK_EQ(clash({mode, "--variant", "v"}), refused + "--variant");
+        for (const char* other : {"--check", "--clean", "--bundle-merge", "--list-variants"}) {
+            NATPY_CHECK_EQ(clash({mode, other}), refused + other);
+        }
+        // --list-docs reads the environment of the project that is named.
+        const bool docs = std::string(mode).starts_with("--list-docs");
+        NATPY_CHECK_EQ(clash({mode, "--project", "p"}), docs ? "" : refused + "--project");
+    }
+    NATPY_CHECK_EQ(clash({"--list-docs", "--list-docs-json"}), "natpy: --list-docs cannot be combined with --list-docs-json");
+}
+
+// The values the topic tests leave.
+void test_rarer_values() {
+    for (const char* value : {"static", "shared"}) NATPY_CHECK_EQ(parse({"--linkage", value}).args.linkage, value);
+    NATPY_CHECK_EQ(parse({"--linkage", "dynamic"}).error_message, "natpy: --linkage must be one of static|shared, got 'dynamic'");
+    NATPY_CHECK_EQ(parse({"--emit", "shared", "--linkage", "static"}).error_message,
+                   "natpy: --emit shared builds a shared library; it cannot be combined with --linkage static");
+    NATPY_CHECK(parse({"--emit", "shared", "--linkage", "shared"}).ok);
+    NATPY_CHECK(parse({"--linkage", "static"}).ok);
+    NATPY_CHECK_EQ(natpy::cli::build_config(parse({"--emit", "shared"}).args).linkage, "shared");
+    for (const char* id : {"org.example.lib", "a-1"}) NATPY_CHECK_EQ(parse({"--lib-bundle-id", id}).args.lib_bundle_id, id);
+    for (const char* id : {"", ".a", "a.", "a..b", "a b"}) NATPY_CHECK(!parse({"--lib-bundle-id", id}).ok);
+    for (const char* number : {"", "x", "3x", "-", "99999999999"}) NATPY_CHECK(!parse({"-j", number}).ok);
+    NATPY_CHECK_EQ(parse({"--unity-build", "8"}).args.unity_build, 8);
+    check_round_trip({"--unity-build", "8"});
+    for (const char* number : {"-1", "x"}) NATPY_CHECK(!parse({"--unity-build", number}).ok);
+    NATPY_CHECK(!parse({"--unity-build"}).ok);
+    for (const char* option : {"-O7", "-Ofast", "--lto-cachex", "-"}) NATPY_CHECK(!parse({option}).ok);
+    NATPY_CHECK_EQ(parse({"-O1"}).args.optimize, "1");
+    NATPY_CHECK_EQ(parse({"--lto-cache=d"}).args.lto_cache, "d");
+    // An unterminated quote runs to the end of a response file, and blank lines make no token.
+    const TempFile response("\n\n  a.py \"b c.py");
+    NATPY_CHECK((parse({response.reference()}).args.inputs == Tokens{"a.py", "b c.py"}));
+    NATPY_CHECK(parse({"-Da{=1"}).ok == false);
+    std::string why;
+    for (const char* name : {"a{", "a:", "1a"}) NATPY_CHECK(!natpy::cli::is_valid_entry_name(name, &why));
+    NATPY_CHECK(natpy::cli::is_valid_entry_name("_"));
+    NATPY_CHECK(!natpy::cli::is_valid_entry_name("int"));   // no reason requested
+    // A group that selects nothing has no spelling.
+    natpy::cli::ParsedArgs groups;
+    groups.file_groups = {natpy::cli::FileGroup{}};
+    NATPY_CHECK(natpy::cli::to_argv(groups).empty());
+
+    // cl.exe knows one sanitizer and spells it its own way; on another host the toolchain setting is not read.
+    const natpy::cli::ParsedArgs msvc = parse({"-fsanitize=address", "--windows-toolchain", "msvc"}).args;
+    const natpy::cli::Config windows = natpy::cli::build_config(msvc, natpy::backend::HostPlatform::Windows);
+    NATPY_CHECK((windows.cxxflags == Tokens{"/fsanitize=address"}));
+    NATPY_CHECK(windows.ldflags.empty());
+    const natpy::cli::ParsedArgs both = parse({"-fsanitize=undefined,address"}).args;
+    for (const auto host : {natpy::backend::HostPlatform::Windows, natpy::backend::HostPlatform::Linux}) {
+        const natpy::cli::Config config = natpy::cli::build_config(both, host);
+        NATPY_CHECK((config.cxxflags == Tokens{"-fsanitize=address,undefined"} && config.ldflags == config.cxxflags));
+    }
+    NATPY_CHECK((natpy::cli::build_config(msvc, natpy::backend::HostPlatform::MacOS).cxxflags == Tokens{"-fsanitize=address"}));
+    NATPY_CHECK_EQ(natpy::cli::build_config(parse({"-frtti"}).args).rtti.value_or(false), true);
+    NATPY_CHECK(natpy::cli::build_config(parse({"--host-flags"}).args).host_flags);
+    NATPY_CHECK(natpy::cli::build_config(parse({"--host-flags-json"}).args).host_flags);
+
+    // $NATPY_COMPILE_CACHE is the default of --compile-cache.
+#if defined(_WIN32)
+    _putenv_s("NATPY_COMPILE_CACHE", "from-env");
+#else
+    setenv("NATPY_COMPILE_CACHE", "from-env", 1);
+#endif
+    NATPY_CHECK_EQ(natpy::cli::build_config({}).compile_cache, "from-env");
+    NATPY_CHECK_EQ(natpy::cli::build_config(parse({"--compile-cache", "c"}).args).compile_cache, "c");
+#if defined(_WIN32)
+    _putenv_s("NATPY_COMPILE_CACHE", "");
+#else
+    unsetenv("NATPY_COMPILE_CACHE");
+#endif
+    NATPY_CHECK_EQ(natpy::cli::build_config({}).compile_cache, "");
 }
 
 // --- -D --------------------------------------------------------------------------------------------------------------
@@ -1290,7 +1366,7 @@ void test_config_copy() {
     NATPY_CHECK_EQ(config.emit, "wheel");
     NATPY_CHECK_EQ(config.version, natpy::cli::compiler_version());
 
-    // The section-GC switch and the file groups reach the Config, and change its hash.
+    // The section-GC switch and the file groups reach the Config.
     natpy::cli::ParsedArgs grouped = args;
     grouped.no_section_gc = true;
     natpy::cli::FileGroup group;
@@ -1300,9 +1376,6 @@ void test_config_copy() {
     const natpy::cli::Config grouped_config = natpy::cli::build_config(grouped);
     NATPY_CHECK(grouped_config.no_section_gc);
     NATPY_CHECK(grouped_config.file_groups == grouped.file_groups);
-    NATPY_CHECK(grouped_config.global_config_hash != config.global_config_hash);
-    grouped.file_groups[0].optimize = "s";
-    NATPY_CHECK(natpy::cli::build_config(grouped).global_config_hash != grouped_config.global_config_hash);
 }
 
 }  // namespace
@@ -1314,6 +1387,8 @@ int main() {
     test_entry_name();
     test_library_version_options();
     test_check_lock_options();
+    test_distinct_modes();
+    test_rarer_values();
     test_export_compile_options();
     test_defines();
     test_extra_source();

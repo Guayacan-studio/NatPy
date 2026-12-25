@@ -16,15 +16,18 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
 from bundle_e2e_common import clang_cl_cxx, reset_workdir, run_binary
+from child_process import run_captured
 
 BUILDS = ("O0", "O2", "O3-lto")
 NORTTI_BUILD = "O2-nortti"
 # A program that deadlocks (a stuck collector, a thread never joined) fails its build instead of hanging the run.
 RUN_TIMEOUT_SECONDS = 600
+X86_64_PROBE_SECONDS = 20
 
 
 @dataclass(frozen=True)
@@ -50,11 +53,23 @@ class Build:
         return self.rtti_units is None or unit in self.rtti_units
 
 
-def x86_64_runs_here() -> bool:
-    """Whether this Mac runs x86_64 code: natively, or under Rosetta."""
-    if sys.platform != "darwin":
-        return False
-    return subprocess.run(["arch", "-x86_64", "/usr/bin/true"], capture_output=True).returncode == 0
+def x86_64_problem(workdir: Path) -> str:
+    """Why this Mac cannot run an x86_64 program built just now, or "" when it can. The program is new each time: Rosetta
+    may still run what it translated before and never finish translating anything else."""
+    workdir.mkdir(parents=True, exist_ok=True)
+    source, program = workdir / "probe.c", workdir / f"probe-{time.time_ns()}"
+    source.write_text(f"const char stamp[] = \"{program.name}\";\nint main(void) {{ return stamp[0] != 'p'; }}\n",
+                      encoding="utf-8")
+    build = subprocess.run(["/usr/bin/clang", "-arch", "x86_64", str(source), "-o", str(program)], capture_output=True,
+                           text=True)
+    if build.returncode != 0:
+        return "clang builds no x86_64 program: " + build.stderr.strip().split("\n")[0]
+    try:
+        return "" if run_captured([str(program)], X86_64_PROBE_SECONDS).returncode == 0 else "an x86_64 program fails"
+    except subprocess.TimeoutExpired:
+        return f"a new x86_64 program does not start in {X86_64_PROBE_SECONDS} s (Rosetta)"
+    except OSError as error:
+        return f"an x86_64 program does not start: {error}"
 
 
 def default_cxx(windows_toolchain: str | None) -> str:

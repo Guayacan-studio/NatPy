@@ -23,6 +23,10 @@ Every module a wave imports is final when the wave runs — an earlier wave, a
 module reused by an incremental build, or a library bundle (the stdlib
 included) — and is read from its recorded interface facts.
 
+The pass first drops from each body the statements that can never run: those after a `return`, `raise`, `break` or
+`continue`, or after an `if` or `try` whose every arm leaves. No analysis visits them, so none decides how they read a
+local, and they are not emitted. A `yield` among them keeps them, because it is what makes the function a generator.
+
 ## 2. Soundness bar
 
 `noexcept` is a promise C++ enforces with `std::terminate`. A function is

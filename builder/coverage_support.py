@@ -4,8 +4,9 @@ import hashlib
 import shutil
 from pathlib import Path
 
-"""What `coverage=1` adds to the build: the flags that instrument natpy, and where each run leaves its profile.
-tools/coverage_gate.py reads the profiles (docs/04-compiler-internals/testing.md, "Coverage of natpy's own sources")."""
+"""What `coverage=1` adds to the build: the flags that instrument natpy, a second stdlib whose programs are instrumented,
+and where each run leaves its profile. tools/coverage_measure.py reads them (docs/04-compiler-internals/testing.md
+section 11.4)."""
 
 # Written into a run's profile directory once the run passed: a failed or interrupted one covers less than the battery.
 COMPLETE_STAMP = "complete"
@@ -24,6 +25,19 @@ def compile_flags(profile_dir: Path) -> list[str]:
 def link_flags(profile_dir: Path) -> list[str]:
     # The default file is for runs outside the battery; the gate does not read it.
     return [f"-fprofile-instr-generate={(profile_dir / 'unattributed' / _PROFILE_FILE).as_posix()}"]
+
+
+def program_flags() -> list[str]:
+    """What instruments the C++ natpy emits and the runtime headers it includes."""
+    return ["-fprofile-instr-generate", "-fcoverage-mapping", "-fprofile-update=atomic"]
+
+
+def stdlib_flags() -> list[str]:
+    """natpy's arguments for the instrumented stdlib. The bundle exports the flags, so a program that links it is
+    instrumented without knowing."""
+    compile_flags = " ".join(program_flags())
+    return ["-O", "0", "--ccflags", compile_flags, "--export-ccflags", compile_flags,
+            "--export-ldflags", "-fprofile-instr-generate"]
 
 
 def begin_run(profile_dir: Path, name: str) -> dict[str, str]:

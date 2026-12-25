@@ -102,11 +102,25 @@ NatPy/
 │   ├── cli/                     # S0 front door
 │   │   ├── args.{h,cpp}         #   flag parsing (cli.md §2); `to_argv` / `format_response_file`
 │   │   │                        #   render a merged recipe back into a child's response file
-│   │   ├── config.{h,cpp}       #   effective config + config hash
+│   │   ├── config.{h,cpp}       #   effective config
 │   │   └── terminal.{h,cpp}     #   `--color`: terminal detection, NO_COLOR/FORCE_COLOR, Windows VT and
 │   │                            #   UTF-8 console setup, the colored/emoji decoration of human output
 │   ├── driver/                  # orchestration (pipeline §6)
-│   │   ├── driver.{h,cpp}       #   builds the task DAG, owns the run
+│   │   ├── driver.{h,cpp}       #   owns the run: discovery, the front end (cold or incremental), S6
+│   │   ├── request_checks.{h,cpp} # what a command line cannot ask for, before any work
+│   │   ├── install_layout.{h,cpp} # where the runtime, the stdlib and the caches are (§4a)
+│   │   ├── backend_build.{h,cpp} #  S7: PCH, compiles, archive or link, the bundle
+│   │   ├── backend_settings.{h,cpp} # the settings every compile and link of a build shares
+│   │   ├── library_bundle.{h,cpp}, bundle_manifest.{h,cpp}, bundle_files.h
+│   │   │                        #   loading a `.natpylib`; its manifest, read and written in one place
+│   │   ├── bundle_writer.{h,cpp}, bundle_merge.{h,cpp}
+│   │   │                        #   `--emit library`; `--bundle-merge` (library-bundles.md §5.4a)
+│   │   ├── deployment.{h,cpp}   #   the run-time files of shared libraries beside the output
+│   │   ├── host_flags.{h,cpp}   #   `--host-flags`
+│   │   ├── vs_project.{h,cpp}   #   the Visual Studio configuration of a build (visual-studio.md)
+│   │   ├── compile_cache.{h,cpp} #  `--compile-cache` (pipeline.md §7b)
+│   │   ├── atomic_file.h        #   header-only: files and trees that appear whole or not at all
+│   │   ├── json_member.h, log.h #   header-only: reading natpy's own JSON; the `-v` log
 │   │   ├── thread_pool.h        #   worker pool behind the `-j` fan-out (`parallel_for`;
 │   │   │                        #   thread_pool_impl.h)
 │   │   ├── incremental.{h,cpp}  #   the build state an incremental build reuses work from (pipeline.md §7)
@@ -126,6 +140,10 @@ NatPy/
 │   │   ├── pyproject.{h,cpp}    #   pyproject.toml model: find/load, variants, recipes, layers,
 │   │   │                        #   interpolation (reads TOML through third_party/tomlplusplus)
 │   │   ├── recipe_file.{h,cpp}  #   the recipe file an umbrella wheel publishes (project-config.md §12)
+│   │   ├── build_environment.{h,cpp} # what `vcvars`, `env-script` and `env` give a variant's children
+│   │   ├── umbrella_marker.{h,cpp} # `lib/natpy/dists/<dist>.json`, written and read
+│   │   ├── project_wheels.{h,cpp} # the contents of the payload and umbrella wheels
+│   │   ├── files.h              #   header-only: the file and environment queries the directory shares
 │   │   ├── git_version.{h,cpp}  #   `--lib-version git` / `version-source = "git"`: `git describe` in the
 │   │   │                        #   project directory, mapped to PEP 440 (pep.cpp)
 │   │   ├── installed_docs.{h,cpp} # the docs and assets NatPy wheels install, `--list-docs`
@@ -136,7 +154,7 @@ NatPy/
 │   ├── package/                 # wheels (wheel-distribution.md)
 │   │   ├── pep.{h,cpp}          #   PEP 440/503/508/685 names, versions, requirements; git describe, release gate
 │   │   ├── sha256.{h,cpp}       #   SHA-256 and URL-safe base64 for RECORD
-│   │   ├── zip_writer.{h,cpp}   #   deterministic, streaming ZIP over miniz
+│   │   ├── zip_writer.{h,cpp}   #   deterministic, streaming ZIP over miniz; digests what it stores
 │   │   └── wheel.{h,cpp}        #   METADATA/WHEEL/RECORD, payload and umbrella wheels
 │   ├── discovery/               # S0
 │   │   └── module_map.{h,cpp}   #   dotted name ↔ path, source hashing
@@ -153,7 +171,7 @@ NatPy/
 │   │   ├── json.{h,cpp}         #   the JSON reader of the AST dump
 │   │   ├── ast.{h,cpp}          #   thin views over the resulting AST
 │   │   ├── unsupported_syntax.{h,cpp} # rejects syntax NatPy has no lowering for (right after S1)
-│   │   ├── desugar_enum_cls / desugar_literal / desugar_method_alias / desugar_tstring / desugar_with / desugar_yield_from.{h,cpp}
+│   │   ├── desugar_del / desugar_enum_cls / desugar_literal / desugar_method_alias / desugar_tstring / desugar_with / desugar_yield_from.{h,cpp}
 │   │   │                        #   AST-level lowerings of t-strings, `with` and `yield from`
 │   │   ├── canonical_markers.{h,cpp} # compiler decorators and dataclasses.field resolved through the imports
 │   │   ├── glue_call.{h,cpp}    #   the shape of an `__emit_cpp__` call
@@ -305,7 +323,9 @@ NatPy/
 ├── bench/                       # programs measured against CPython (testing.md §10)
 ├── tools/                       # dev utilities
 │   ├── check_installed_wheels.py # installs a release's wheels and builds with them (release.yml)
-│   ├── coverage_gate.py         # the coverage of natpy's own sources against tests/coverage/ (testing.md §11)
+│   ├── coverage_gate.py         # judges the platforms' union against tests/coverage/, writes the badge (testing.md §11)
+│   ├── coverage_measure.py      #   from the profiles of a coverage=1 build to what this platform covered
+│   ├── coverage_source.py       #   code Clang has no counters for; emitted C++ back to its .py
 │   ├── gen_reserved_macros.py   # refreshes src/codegen/reserved_macros.inc from a toolchain's prelude
 │   └── natpy_ast_dump.py        # exists — stdlib-only ast.parse()→JSON dump script,
 │                                 #   the python-fallback bridge's script, invoked as a
@@ -544,7 +564,7 @@ stdlib's `.py` sources are not shipped at all — the stdlib is a bundle of
 headers, serialized interfaces and archives — and there is no
 `include/natpy_stdlib/` or umbrella header.
 
-`resolve_install_prefix()` in `driver.cpp` identifies an install/package
+`resolve_install_prefix()` in `src/driver/install_layout.cpp` identifies an install/package
 prefix by probing candidate directories for `include/natpy_rt/object.h`
 (including a `Contents/Resources` fallback for the macOS bundle layout
 above), then locates the stdlib bundles at the fixed
@@ -565,7 +585,7 @@ build/scons/<cache_key>/stdlib/bundles/natpy_stdlib-<natpy version>+<flavor>.nat
 
 The build tree nests the executable two levels deep (`<cache_key>/bin/`) and
 keeps the stdlib bundles in a sibling `stdlib/bundles/` directory, which is
-why `resolve_stdlib_bundle_root()` (`driver.cpp`) includes the fixed
+why `resolve_stdlib_bundle_root()` (`install_layout.cpp`) includes the fixed
 `<exe>/../stdlib/bundles/` candidate next to the install-prefix one
 (`<prefix>/lib/natpy/stdlib/`, plus executable-relative `lib/natpy/stdlib`
 offsets). A build tree holds the flavor of its own mode (`o0` for
@@ -660,9 +680,11 @@ GitHub Actions runs `scons` directly on hosted runners (`.github/workflows/ci.ym
 
 | Job | Runner | Toolchain | `scons test` arguments | Compiled besides |
 |---|---|---|---|---|
-| Windows x64 | `windows-2025` | LLVM-mingw clang | `target_platform=windows-desktop toolchain=mingw` | `web_smoke`: the browser payload, and a program run under Node |
-| macOS arm64 | `macos-15` | Apple Clang | `target_platform=macos-desktop toolchain=clang coverage=1`, then the coverage gate ([testing.md §11](testing.md#11-coverage-of-natpys-own-sources)) | the `ios-*-o0` stdlib bundles |
-| Linux x64 (does not gate) | `ubuntu-24.04` | Clang 19 | `target_platform=linux-desktop` | - |
+| Windows x64 | `windows-2025` | LLVM-mingw clang | `target_platform=windows-desktop toolchain=mingw coverage=1` | `web_smoke`: the browser payload, and a program run under Node |
+| macOS arm64 | `macos-15` | Apple Clang | `target_platform=macos-desktop toolchain=clang coverage=1` | the `ios-*-o0` stdlib bundles |
+| Linux x64 (does not gate) | `ubuntu-24.04` | Clang 19 | `target_platform=linux-desktop coverage=1` | - |
+
+A last job joins what the three measured and runs the coverage gate ([testing.md §11](testing.md#11-coverage)).
 
 Every job builds with `mode=testing` for the host architecture alone; only the release's macOS package passes
 `universal=1`, because a universal compile takes about twice as long per translation unit. `scons test` is the

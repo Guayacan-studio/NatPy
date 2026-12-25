@@ -482,7 +482,7 @@ whose `natpy_compiler_version` differs from the compiler's only draws a warning:
 the two hard gates above are what protect the consumer, and the
 flavor-dependent `compat` rules (§4a.3) apply at link time. The bundle's
 `include/` dir is added to the backend's plain include-search path
-(`req.include_dirs`, driver.cpp — the same `-I`/`/I` list used for a
+(`backend_settings.cpp` — the same `-I`/`/I` list used for a
 project's own `out_dir`; MSVC included, since it has no quote-only include
 mode). This is safe on every backend precisely because a bundle module's
 generated header lives at `include/<name>/__init__.h` for a root-level
@@ -838,7 +838,7 @@ included, is built by invoking `natpy` through a variant.
   calls through a bundle (`tests/harness/test_library_bundle_defaults_e2e.py`),
   and the stdlib as a bundle (`tests/harness/test_stdlib_bundle_e2e.py`); the
   search, manifest, packaging and project-model units by
-  `tests/unit/{bundle_search,package,pyproject,cli_args,backend_process}_test.cpp`,
+  `tests/unit/{bundle_search,driver_bundles,package,pyproject,project_run,cli_args,backend_process}_test.cpp`,
   and project mode, wheels and venv consumption end to end by
   `tests/harness/test_project_mode_e2e.py` — see
   [testing.md §8](testing.md#8-library-bundle-round-trip) for all scripts.

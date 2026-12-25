@@ -1416,8 +1416,14 @@ std::optional<ResolvedType> TypeResolver::resolve_subscript(const AstNode& node,
 
     // `list[int]` in a module whose own variable or function takes the name `list` is still the builtin class.
     static const std::set<std::string> kBuiltinContainers = {"list", "dict", "set", "frozenset"};
+    static const std::set<std::string> kStructural = {"tuple", "Callable", "InitVar"};
+    const bool builtin_container = kBuiltinContainers.count(base_name) != 0;
+    if (!builtin_container && kStructural.count(base_name) == 0 && base_module.empty()) {
+        diagnostics.emplace_back(Severity::Error, Stage::Resolve, "unresolved type name '" + base_name + "'", node.span());
+        return std::nullopt;
+    }
     ResolvedType rt;
-    rt.id = TypeId{kBuiltinContainers.count(base_name) != 0 ? "builtins" : "", base_name, std::move(args)};
+    rt.id = TypeId{builtin_container ? "builtins" : "", base_name, std::move(args)};
     rt.category = TypeCategory::Reference;  // containers are always heap-allocated
     rt.nullable = false;
     return rt;

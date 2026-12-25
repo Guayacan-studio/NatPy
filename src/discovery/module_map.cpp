@@ -1,8 +1,10 @@
 #include "module_map.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <filesystem>
 #include <sstream>
+#include <system_error>
 #include <tuple>
 #include <utility>
 
@@ -16,65 +18,28 @@ std::string dotted_name_to_path(const std::string& dotted_name, const std::strin
     // Split dotted name by '.' and append each component
     std::istringstream iss(dotted_name);
     std::string component;
-    while (std::getline(iss, component, '.')) {
-        result /= component;
-    }
+    while (std::getline(iss, component, '.')) result /= component;
 
     result += ".py";
     return result.string();
 }
 
 std::string path_to_dotted_name(const std::string& file_path, const std::string& source_root) {
-    fs::path abs_file = fs::absolute(file_path);
-    fs::path abs_root = fs::absolute(source_root);
-
-    // Try to compute relative path
-    try {
-        fs::path rel = fs::relative(abs_file, abs_root);
-        std::string rel_str = rel.string();
-
-        // Check if the path tries to escape the root (contains ..)
-        if (rel_str.find("..") != std::string::npos) {
-            return "";
-        }
-
-        // Remove .py extension if present
-        if (rel_str.size() >= 3 && rel_str.substr(rel_str.size() - 3) == ".py") {
-            rel_str = rel_str.substr(0, rel_str.size() - 3);
-        } else {
-            return "";
-        }
-
-        // Replace path separators with dots
-        std::string dotted;
-        for (char c : rel_str) {
-            if (c == '/' || c == '\\') {
-                dotted += '.';
-            } else {
-                dotted += c;
-            }
-        }
-
-        // A package's `__init__.py` is the package itself; one directly in the root has no package to name.
-        const std::string init = ".__init__";
-        if (dotted.size() > init.size() && dotted.compare(dotted.size() - init.size(), init.size(), init) == 0) {
-            dotted.resize(dotted.size() - init.size());
-        }
-
-        return dotted;
-    } catch (...) {
-        return "";
-    }
+    std::error_code ec;   // a path that has none relative to the root names no module
+    std::string dotted = fs::relative(file_path, source_root, ec).generic_string();
+    if (dotted.find("..") != std::string::npos || !dotted.ends_with(".py")) return "";
+    dotted.resize(dotted.size() - 3);
+    std::replace(dotted.begin(), dotted.end(), '/', '.');
+    // A package's `__init__.py` is the package itself; one directly in the root has no package to name.
+    const std::string init = ".__init__";
+    if (dotted.ends_with(init)) dotted.resize(dotted.size() - init.size());
+    return dotted;
 }
 
-// Path relative to matched_root for diagnostics/#line (stable across
-// checkouts, unlike an absolute path); falls back to abs_file when no root
-// matched (e.g. an ad-hoc single-file input outside any source root).
+// Path relative to matched_root for diagnostics/#line (stable across checkouts, unlike an absolute path); falls back
+// to abs_file when no root matched (e.g. an ad-hoc single-file input outside any source root).
 std::string relative_display_path(const fs::path& abs_file, const std::string& matched_root) {
-    if (matched_root.empty()) return abs_file.string();
-    std::error_code ec;
-    fs::path rel = fs::relative(abs_file, fs::path(matched_root), ec);
-    return ec ? abs_file.string() : rel.string();
+    return (matched_root.empty() ? abs_file : fs::proximate(abs_file, fs::path(matched_root))).string();
 }
 
 namespace {

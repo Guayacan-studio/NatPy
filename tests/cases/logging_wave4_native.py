@@ -3,10 +3,8 @@
 #   deliberately diverge from CPython and so cannot be oracle-differential:
 #   `exception(msg, exc=...)` takes an explicit exception (no
 #   sys.exc_info()) and the Formatter appends `str(exc)` with no traceback;
-#   `_name_to_level_or_raise` is the internal name->number helper behind
-#   `_check_level` (the level-setting API accepts a name `str` or a number
-#   directly, like CPython); and the module-level helpers configuring the
-#   root logger exactly once.
+#   the module-level helpers configuring the root logger exactly once; and
+#   the rotating handlers, which CPython keeps in `logging.handlers`.
 # exercises: 05-stdlib/modules.md's `logging` row (Wave 4) -- deviations 4 and 8
 
 from __future__ import annotations
@@ -45,15 +43,11 @@ def test_exception_appends_explicit_exc_text() -> None:
     h: logging.StreamHandler = logging.StreamHandler(buf)
     h.setFormatter(logging.Formatter("%(levelname)s:%(message)s"))
     lg.addHandler(h)
-    # A *caught* exception (`except X as e`) binds as a value, not a
-    # storable reference, and its message text is unreachable from NatPy
-    # source anyway -- so pass an explicitly constructed exception and
-    # only assert that the ERROR line is followed by an appended tail.
     err: Exception = ValueError("boom")
     lg.exception("caught it", err)
-    out: str = buf.getvalue()
-    assert out.startswith("ERROR:caught it\n")
-    assert len(out) > len("ERROR:caught it\n")
+    lg.exception("ends its own line\n", err)
+    logging.LoggerAdapter(lg).exception("adapted", err)
+    assert buf.getvalue() == "ERROR:caught it\nboom\nERROR:ends its own line\nboom\nERROR:adapted\nboom\n"
 
 
 def test_exception_without_exc_is_plain_error() -> None:
@@ -66,17 +60,6 @@ def test_exception_without_exc_is_plain_error() -> None:
     lg.addHandler(h)
     lg.exception("no exc object")
     assert buf.getvalue() == "ERROR:no exc object\n"
-
-
-def test_name_to_level_helper() -> None:
-    assert logging._name_to_level_or_raise("WARNING") == 30
-    assert logging._name_to_level_or_raise("DEBUG") == 10
-    raised: bool = False
-    try:
-        logging._name_to_level_or_raise("NOPE")
-    except ValueError:
-        raised = True
-    assert raised
 
 
 def test_string_level_through_public_api() -> None:
@@ -101,8 +84,49 @@ def test_module_level_helpers_configure_root_once() -> None:
     before: int = len(logging.getLogger().handlers)
     logging.warning("first")
     logging.error("second")
+    logging.exception("third", ValueError("why"))
     assert len(logging.getLogger().handlers) == before
-    assert buf.getvalue() == "WARNING:first\nERROR:second\n"
+    assert buf.getvalue() == "WARNING:first\nERROR:second\nERROR:third\nwhy\n"
+
+
+class _Quiet(logging.BaseRotatingHandler):
+    """The base's own policy: never rolls over."""
+
+
+def test_rotation_policies() -> None:
+    base: str = "logging_wave4_policies_" + str(os.getpid()) + ".tmp"
+    lg: logging.Logger = logging.getLogger("w4n.policies")
+    lg.propagate = False
+
+    def write(h: logging.Handler, texts: list[str]) -> None:
+        lg.addHandler(h)
+        for text in texts:
+            lg.error(text)
+        lg.removeHandler(h)
+        h.close()
+
+    quiet: _Quiet = _Quiet(base, "w")
+    write(quiet, ["a", "b"])
+    quiet.doRollover()
+    assert _read_text(base) == "a\nb\n"
+    # No size: "w" is honoured and nothing rolls.
+    write(logging.RotatingFileHandler(base, "w", 0, 3), ["c", "d"])
+    assert _read_text(base) == "c\nd\n" and not _exists(base + ".1")
+    # A size without backups: the file only grows.
+    write(logging.RotatingFileHandler(base, "w", 3, 0), ["e"])
+    assert _read_text(base) == "c\nd\ne\n" and not _exists(base + ".1")
+    # Each record rolls; the oldest of the backups goes. An empty file does not roll, however long the record.
+    _rm(base)
+    late: logging.RotatingFileHandler = logging.RotatingFileHandler(base, "a", 2, 2, None, True)
+    write(late, ["1111", "2222", "3333", "4444"])
+    assert _read_text(base) == "4444\n"
+    assert _read_text(base + ".1") == "3333\n" and _read_text(base + ".2") == "2222\n"
+    assert not _exists(base + ".3")
+    late.doRollover()
+    assert _read_text(base + ".1") == "4444\n" and _read_text(base) == ""
+    late.close()
+    for suffix in ("", ".1", ".2"):
+        _rm(base + suffix)
 
 
 def test_rotating_file_handler_rolls_over() -> None:
@@ -134,8 +158,8 @@ def test_rotating_file_handler_rolls_over() -> None:
 def __main__() -> int:
     test_exception_appends_explicit_exc_text()
     test_exception_without_exc_is_plain_error()
-    test_name_to_level_helper()
     test_string_level_through_public_api()
     test_module_level_helpers_configure_root_once()
+    test_rotation_policies()
     test_rotating_file_handler_rolls_over()
     return 0

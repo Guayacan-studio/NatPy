@@ -89,7 +89,9 @@ namespace {
 //      added ResolvedFunction::has_static_slot and has_reflected_slot (§5e).
 //  41: StoreSummary::synchronizes (store-effects.md §2).
 //  42: dropped ResolvedFunction::super_init_call and ResolvedField::should_hoist_default.
-constexpr uint64_t kNtpiFormatVersion = 42;
+//  43: ResolvedFunction::is_stub (a `super()` call of an abstract method runs its body, or has none to run).
+//  44: DecoratorCustomArg::default_expr is written as any other default, and GenericAliasInfo::value always.
+constexpr uint64_t kNtpiFormatVersion = 44;
 
 // A netstring-token writer: every atomic value is emitted as
 // "<byte-length>:<bytes>", so no delimiter character anywhere in a name,
@@ -154,6 +156,7 @@ public:
     explicit Reader(std::string_view data) : data_(data) {}
 
     bool ok() const { return !bad_; }
+    void fail() { bad_ = true; }
 
     std::string token() {
         if (bad_) return {};
@@ -172,7 +175,7 @@ public:
             len = len * 10 + static_cast<size_t>(c - '0');
         }
         size_t start = colon + 1;
-        if (start + len > data_.size()) {
+        if (len > data_.size() - start) {
             bad_ = true;
             return {};
         }
@@ -181,14 +184,10 @@ public:
     }
 
     uint64_t u64() {
-        std::string t = token();
-        if (bad_) return 0;
-        return std::strtoull(t.c_str(), nullptr, 10);
+        return std::strtoull(token().c_str(), nullptr, 10);  // 0 for a bad token, like every reader below
     }
     int64_t i64() {
-        std::string t = token();
-        if (bad_) return 0;
-        return std::strtoll(t.c_str(), nullptr, 10);
+        return std::strtoll(token().c_str(), nullptr, 10);
     }
     bool boolean() { return token() == "1"; }
     std::string str() { return token(); }
@@ -197,8 +196,6 @@ public:
     std::vector<T> vec(F read_one) {
         std::vector<T> out;
         uint64_t n = u64();
-        if (bad_) return out;
-        out.reserve(n);
         for (uint64_t i = 0; i < n && !bad_; ++i) out.push_back(read_one(*this));
         return out;
     }
@@ -207,7 +204,6 @@ public:
     std::map<std::string, V> map(F read_one) {
         std::map<std::string, V> out;
         uint64_t n = u64();
-        if (bad_) return out;
         for (uint64_t i = 0; i < n && !bad_; ++i) {
             std::string key = str();
             out.emplace(std::move(key), read_one(*this));
@@ -216,18 +212,15 @@ public:
     }
 
     std::optional<std::string> opt_str() {
-        bool present = boolean();
-        if (!present || bad_) return std::nullopt;
+        if (!boolean()) return std::nullopt;
         return str();
     }
     std::optional<int64_t> opt_i64() {
-        bool present = boolean();
-        if (!present || bad_) return std::nullopt;
+        if (!boolean()) return std::nullopt;
         return i64();
     }
     std::optional<int> opt_int() {
-        bool present = boolean();
-        if (!present || bad_) return std::nullopt;
+        if (!boolean()) return std::nullopt;
         return static_cast<int>(i64());
     }
 
@@ -417,9 +410,11 @@ natpy::frontend::AstValue read_ast_value(Reader& r, const natpy::diagnostics::So
             return natpy::frontend::AstValue(std::move(items));
         }
         case AstTag::Null:
+            break;
         default:
-            return natpy::frontend::AstValue();
+            r.fail();
     }
+    return natpy::frontend::AstValue();
 }
 
 void write_param(Writer& w, const ResolvedParam& p) {
@@ -495,6 +490,7 @@ void write_function(Writer& w, const ResolvedFunction& f) {
     w.boolean(f.has_reflected_slot);  // format 40+
     w.boolean(f.is_overload);
     w.boolean(f.is_abstract);
+    w.boolean(f.is_stub);  // format 43+
     w.boolean(f.is_inline);
     w.u64(static_cast<uint64_t>(f.noexcept_spec));  // format 28+
     w.boolean(f.nothrow);                              // format 28+
@@ -531,6 +527,7 @@ ResolvedFunction read_function(Reader& r) {
     f.has_reflected_slot = r.boolean();  // format 40+
     f.is_overload = r.boolean();
     f.is_abstract = r.boolean();
+    f.is_stub = r.boolean();  // format 43+
     f.is_inline = r.boolean();
     f.noexcept_spec = static_cast<natpy::frontend::NoexceptSpec>(r.u64());  // format 28+
     f.nothrow = r.boolean();                                                 // format 28+
@@ -788,93 +785,16 @@ ReexportOrigin read_reexport(Reader& r) {
 // consumer resolves `Pair[int]` against it exactly as it would against the producing module's own outline.
 void write_generic_alias(Writer& w, const GenericAliasInfo& a) {
     w.vec(a.type_param_names, [](Writer& w2, const std::string& s) { w2.str(s); });
-    w.boolean(a.value != nullptr);
-    if (a.value != nullptr) write_ast_node(w, *a.value);
+    write_ast_node(w, *a.value);
     write_opt_resolved_type(w, a.resolved);
 }
 
 GenericAliasInfo read_generic_alias(Reader& r) {
     GenericAliasInfo a;
     a.type_param_names = r.vec<std::string>([](Reader& r2) { return r2.str(); });
-    if (r.boolean()) {
-        a.value = read_ast_node(r, natpy::diagnostics::SourceSpan{}).release();
-    }
+    a.value = read_ast_node(r, natpy::diagnostics::SourceSpan{}).release();
     a.resolved = read_opt_resolved_type(r);
     return a;
-}
-
-// Decorator custom-argument defaults are restricted to scalar compile-time
-// constants. Serialize that small AST subset rather than leaking an
-// AstNode* from the producer's outline into a consumer interface.
-void write_decorator_constant(Writer& w, const natpy::frontend::AstNode* node) {
-    if (node == nullptr) {
-        w.str("none");
-        return;
-    }
-    if (node->kind() == "UnaryOp") {
-        const natpy::frontend::AstNode& operand = node->node("operand");
-        const natpy::frontend::AstNode& op = node->node("op");
-        if (op.kind() == "USub" && operand.kind() == "Constant") {
-            w.str("neg");
-            write_decorator_constant(w, &operand);
-            return;
-        }
-    }
-    if (node->kind() != "Constant") {
-        w.str("unsupported");
-        return;
-    }
-    const natpy::frontend::AstValue* value = node->get("value");
-    if (value == nullptr || value->is_null()) {
-        w.str("none");
-    } else if (value->is_bool()) {
-        w.str(value->as_bool() ? "true" : "false");
-    } else if (value->is_int()) {
-        w.str("int");
-        w.i64(value->as_int());
-    } else if (value->is_double()) {
-        w.str("float");
-        w.str(std::to_string(value->as_double()));
-    } else if (value->is_string()) {
-        w.str("str");
-        w.str(value->as_string());
-    } else {
-        w.str("unsupported");
-    }
-}
-
-const natpy::frontend::AstNode* read_decorator_constant(Reader& r) {
-    std::string kind = r.str();
-    natpy::diagnostics::SourceSpan span;
-    if (kind == "none") {
-        auto* node = new natpy::frontend::AstNode("Constant", span);
-        node->set_field("value", natpy::frontend::AstValue());
-        return node;
-    }
-    if (kind == "neg") {
-        const natpy::frontend::AstNode* operand = read_decorator_constant(r);
-        auto* node = new natpy::frontend::AstNode("UnaryOp", span);
-        auto* op = new natpy::frontend::AstNode("USub", span);
-        node->set_field("op", natpy::frontend::AstValue(std::unique_ptr<natpy::frontend::AstNode>(op)));
-        node->set_field("operand", natpy::frontend::AstValue(
-                                      std::unique_ptr<natpy::frontend::AstNode>(const_cast<natpy::frontend::AstNode*>(operand))));
-        return node;
-    }
-    auto* node = new natpy::frontend::AstNode("Constant", span);
-    if (kind == "true" || kind == "false") {
-        node->set_field("value", natpy::frontend::AstValue(kind == "true"));
-    } else if (kind == "int") {
-        node->set_field("value", natpy::frontend::AstValue(r.i64()));
-    } else if (kind == "float") {
-        std::string text = r.str();
-        node->set_field("value", natpy::frontend::AstValue(std::strtod(text.c_str(), nullptr)));
-    } else if (kind == "str") {
-        node->set_field("value", natpy::frontend::AstValue(r.str()));
-    } else {
-        delete node;
-        return nullptr;
-    }
-    return node;
 }
 
 void write_decorator(Writer& w, const DecoratorSchema& schema) {
@@ -890,7 +810,7 @@ void write_decorator(Writer& w, const DecoratorSchema& schema) {
     w.vec(schema.custom_args, [](Writer& w2, const DecoratorCustomArg& arg) {
         w2.str(arg.name);
         w2.boolean(arg.default_expr != nullptr);
-        if (arg.default_expr != nullptr) write_decorator_constant(w2, arg.default_expr);
+        if (arg.default_expr != nullptr) write_ast_node(w2, *arg.default_expr);
     });
     std::vector<std::string> metadata(schema.read_metadata.begin(), schema.read_metadata.end());
     w.vec(metadata, [](Writer& w2, const std::string& attr) { w2.str(attr); });
@@ -911,7 +831,7 @@ DecoratorSchema read_decorator(Reader& r, const std::string& local_name) {
     schema.custom_args = r.vec<DecoratorCustomArg>([](Reader& r2) {
         DecoratorCustomArg arg;
         arg.name = r2.str();
-        if (r2.boolean()) arg.default_expr = read_decorator_constant(r2);
+        if (r2.boolean()) arg.default_expr = read_ast_node(r2, natpy::diagnostics::SourceSpan{}).release();
         return arg;
     });
     std::vector<std::string> metadata = r.vec<std::string>([](Reader& r2) { return r2.str(); });
@@ -964,6 +884,12 @@ std::string serialize_interface_payload(const ResolvedInterface& iface, bool wit
 
 std::string serialize_interface(const ResolvedInterface& iface) { return serialize_interface_payload(iface, true); }
 
+std::string ast_text(const natpy::frontend::AstNode& node) {
+    Writer w;
+    write_ast_node(w, node);
+    return w.result();
+}
+
 std::string interface_content_text(const ResolvedInterface& iface) {
     ResolvedInterface without_fingerprint = iface;
     without_fingerprint.fp_iface = 0;
@@ -977,7 +903,7 @@ std::optional<ResolvedInterface> deserialize_interface(std::string_view data,
     // NatPy makes no commitment to consume artifacts produced by an earlier
     // version of itself (library-bundles.md §6's abi_epoch check is the
     // coarse gate); an exact-match requirement here keeps the reader simple.
-    if (!r.ok() || format_version != kNtpiFormatVersion) {
+    if (format_version != kNtpiFormatVersion) {
         diagnostics.emplace_back(natpy::diagnostics::Severity::Error, natpy::diagnostics::Stage::Resolve,
                                   "malformed or unsupported .ntpi interface file (format version " +
                                       std::to_string(format_version) + ", expected " +
