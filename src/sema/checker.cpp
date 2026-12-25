@@ -5044,7 +5044,7 @@ private:
     std::optional<std::string> assignability_mismatch(ResolvedType have, const ResolvedType& want) {
         if (have.is_none_marker) return std::nullopt;
         if (want.is_none_marker) {  // held as a reference, which no value converts to
-            if (have.category != TypeCategory::Value) return std::nullopt;
+            if (have.category != TypeCategory::Value || have.is_generator) return std::nullopt;
             return "'" + shown_type(have) + "' is not assignable to 'None'";
         }
         // A generator expression is an `Iterable[T]` and nothing more, although it is held as a list.
@@ -5591,14 +5591,14 @@ private:
         if (op != "Eq" && op != "NotEq") return false;
         const TypedNode& a = node.children[0];
         const TypedNode& b = node.children[1];
-        auto named = [&](const TypedNode& n) { return !n.type.has_value() && referenced_function(n.ast) != nullptr; };
-        auto function = [&](const TypedNode& n) {
-            return n.type.has_value() ? is_callable_type(n.type) : n.kind == TypedNodeKind::Lambda || named(n);
+        auto written = [&](const TypedNode& n) {
+            return n.kind == TypedNodeKind::Lambda || (!n.type.has_value() && referenced_function(n.ast) != nullptr);
         };
-        // An `object` compares with a variable that holds a function, not with a function's name.
+        auto function = [&](const TypedNode& n) { return is_callable_type(n.type) || written(n); };
+        // An `object` compares with a variable that holds a function, not with a function's name or a lambda.
         auto value = [&](const TypedNode& n, const TypedNode& other) {
             return n.type.has_value() && !is_callable_type(n.type) && !n.type->is_none_marker && !n.type->is_type_param &&
-                   (!is_object_id(n.type->id) || named(other));
+                   (!is_object_id(n.type->id) || written(other));
         };
         return (function(a) && value(b, a)) || (value(a, b) && function(b));
     }
