@@ -698,7 +698,7 @@ ClassDecl extract_class(const AstNode& class_def, const std::set<std::string>& m
     for (const AstNode& item : class_def.nodes("body")) {
         if (item.kind() == "FunctionDef") {
             FunctionSig method = extract_function_sig(item, module_fn_names, module_bindings);
-            if (!method.is_static && (method.params.empty() || method.params[0].kind > ParamKind::PositionalOrKeyword)) {
+            if (!method.is_static && (method.params.empty() || method.params[0].kind > ParamKind::VarArg)) {
                 diagnostics.emplace_back(Severity::Error, Stage::Outline,
                                          "method '" + item.string_field("name").value_or("") + "' of class '" + decl.name +
                                              "' takes no 'self': a method's first parameter is the instance, a "
