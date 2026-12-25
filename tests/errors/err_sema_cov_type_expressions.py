@@ -6,6 +6,8 @@
 # expect-error: a union needs at least one non-None member
 # expect-error: unsupported type expression of kind 'List'
 # expect-error: 'make' takes no type arguments
+# expect-error: 'KeyError' takes no type arguments
+# expect-error: generic class 'dict' needs its type arguments here: 'dict[K, V]'
 # expect-error: 'Number' takes no type arguments
 # expect-error: unresolved type name 'Missing'
 # expect-error: unresolved type name 'Gone'
@@ -36,6 +38,8 @@ import builtins
 import enum
 import math
 import cython
+from array import typecodes
+from collections.abc import Iterator
 from copy import copy
 from cython import nothing
 from typing import Callable, Final, Optional, Union
@@ -76,11 +80,26 @@ class Holder:
     def boxed(self) -> Box: ...
 
 
+class KeyError:
+    pass
+
+
 def make() -> Plain:
     return Plain()
 
 
 def not_generic(a: Plain[int], b: int[int], e: Number[int], f: list[int][int], g: make[int]) -> None: ...
+
+
+def own_error(a: KeyError[int], b: dict, c: Union[()]) -> None: ...
+
+
+def numbers() -> Plain[int]:
+    yield 1
+
+
+def more_numbers() -> make[int]:
+    yield 1
 
 
 def unknown(a: Missing[int], b: list[Gone], c: tuple[Gone, ...], d: Final[Gone], e: Optional[Gone], f: type[Gone]) -> None: ...

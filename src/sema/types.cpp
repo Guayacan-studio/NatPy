@@ -1074,16 +1074,15 @@ std::optional<ResolvedType> TypeResolver::resolve_subscript(const AstNode& node,
         return rt;
     }
 
-    // `mod.Box[int]`, `typing.Sequence[int]`: a module-qualified generic resolves like the same name
-    // from-imported, chasing a re-export to its origin. The dotted key can never collide with a
-    // real name in `from_import_aliases`.
+    // `mod.Box[int]`, `mod.Pair[int]`: a module-qualified generic resolves like the same name from-imported; a re-exported
+    // one names its origin by now (graph/module_refs.h). The dotted key can never collide with a real name in
+    // `from_import_aliases`.
     const NativeTypeInfo* native = nullptr;
     std::pair<std::string, std::string> origin{base_module, base_name};
     if (base_module.empty()) {
         auto alias = ctx_.from_import_aliases.find(base_name);
         if (alias != ctx_.from_import_aliases.end()) origin = alias->second;
-    } else if (auto view = ctx_.imported_modules.find(base_module); view != ctx_.imported_modules.end()) {
-        if (auto rx = view->second.reexports.find(base_name); rx != view->second.reexports.end()) origin = rx->second;
+    } else if (ctx_.imported_modules.count(base_module) != 0) {
         base_name = base_module + "." + base_name;
         ctx_.from_import_aliases[base_name] = origin;
     }
@@ -1159,21 +1158,21 @@ std::optional<ResolvedType> TypeResolver::resolve_subscript(const AstNode& node,
     const bool container = kBuiltinContainers.count(base_name) != 0;
     if (!container && form != "Callable" && form != "tuple") {
         const auto& functions = ctx_.own_outline->functions;
-        const bool function =
-            std::any_of(functions.begin(), functions.end(), [&](const auto& fn) { return fn.name == base_name; });
+        const bool other = ctx_.module_bindings.count(base_name) != 0 ||  // a module or a function
+                           std::any_of(functions.begin(), functions.end(), [&](const auto& fn) { return fn.name == base_name; });
         DiagnosticSink unnamed;
-        const std::optional<ResolvedType> named = function ? std::nullopt : resolve(&base, unnamed);
+        const std::optional<ResolvedType> named = other ? std::nullopt : resolve(&base, unnamed);
         if (named.has_value() && (named->id.name == "object" || named->id == TypeId{"builtins", "str", {}} ||
                                   is_builtin_exception_name(named->id.name)) && find_own_class(base_name) == nullptr) {
             return named;  // CPython evaluates no annotation, and these are the same type whatever follows them
         }
         // A generator's return type is read for its element, whatever it is a subscript of.
-        if (generator_return_ && !named.has_value() && !function) {
+        if (generator_return_ && !named.has_value()) {
             ResolvedType rt;
             rt.id = TypeId{"", base_name, std::move(args)};
             return rt;
         }
-        if (named.has_value() || function) {
+        if (named.has_value() || other) {
             return error("'" + (base_name.empty() ? type_id_display(named->id, /*with_nullable=*/false) : base_name) +
                          "' takes no type arguments");
         }

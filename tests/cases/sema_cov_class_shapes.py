@@ -116,6 +116,24 @@ class Voxel(Pixel):
         return self.x * 20
 
 
+class Drawn[T](ABC):
+    @abstractmethod
+    def draw(self) -> T: ...
+
+
+@value_type
+@dataclass
+class Dot(Drawn[int]):
+    x: int
+
+    def draw(self) -> int:
+        return self.x
+
+
+def test_value_type_over_an_instantiated_interface() -> None:
+    assert Dot(3).draw() == 3
+
+
 def test_value_type_chain() -> None:
     assert Pixel(2, 3).total() == 7
     assert Voxel(2, 3, 4).doubled() == 40
@@ -203,3 +221,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_final_fields_unpacked_once, test_final_fields_unpacked_once.__name__)
     registry.add_test_method(test_calls_in_defaults, test_calls_in_defaults.__name__)
     registry.add_test_method(test_own_generic_class_without_arguments, test_own_generic_class_without_arguments.__name__)
+    registry.add_test_method(test_value_type_over_an_instantiated_interface, test_value_type_over_an_instantiated_interface.__name__)

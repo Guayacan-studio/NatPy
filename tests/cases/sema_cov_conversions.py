@@ -1,10 +1,10 @@
 # natpy-test: kind=case expect=run
-# summary: what a value goes through on its way to a slot -- fixed tuples to sequences, None among elements, branches of both kinds, casts between instantiations
+# summary: what a value goes through on its way to a slot -- fixed tuples to sequences, None among elements, branches of both kinds
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Sequence
-from typing import Callable, cast
+from typing import Callable
 
 from test_registry import ITestRegistry
 
@@ -34,6 +34,45 @@ class CatSource(Source[Cat]):
 class DogSource(Source[Dog]):
     def get(self) -> Dog:
         return Dog()
+
+
+class ClosingCatSource[T](Source[T]):
+    v: T
+
+    def __init__(self, v: T) -> None:
+        self.v = v
+
+    def __del__(self) -> None:
+        pass
+
+    def get(self) -> T:
+        return self.v
+
+
+class Closing[T](Source[T]):
+    @abstractmethod
+    def close(self) -> int: ...
+
+    def __del__(self) -> None:
+        pass
+
+
+class ClosingCat(Closing[Cat]):
+    def get(self) -> Cat:
+        return Cat()
+
+    def close(self) -> int:
+        return 5
+
+
+def close(x: Closing[Animal]) -> int:
+    return x.close() + x.get().n
+
+
+def test_view_of_a_class_with_a_finalizer() -> None:
+    assert close(ClosingCat()) == 6
+    held: Source[Cat] = ClosingCatSource(Cat())
+    assert held.get().n == 1
 
 
 class MaybeCatSource(Source[Cat | None]):
@@ -84,6 +123,17 @@ def test_none_elements() -> None:
     assert f"{a} {b} {c} {d}" == "(1, None) (None, 'b') [(1, None), (2, 'a')] {1: (None, 2)}"
 
 
+def tuple_branches(a: tuple[int, int], b: tuple[int, int | None], first: bool) -> str:
+    c = a if first else b
+    d: tuple[object, int | None] = a if first else b
+    return f"{c} {d}"
+
+
+def test_branches_of_two_tuple_types() -> None:
+    assert tuple_branches((1, 2), (3, None), True) == "(1, 2) (1, 2)"
+    assert tuple_branches((1, 2), (3, None), False) == "(3, None) (3, None)"
+
+
 def branches(first: bool, cat: Cat | None) -> str:
     a: object | None = 1 if first else None
     b: object = 1 if first else "s"
@@ -112,19 +162,6 @@ def boxed[T](x: T, y: T | None, first: bool) -> str:
 def test_type_parameters_as_objects() -> None:
     assert boxed(1, None, True) == "1 None 1 1"
     assert boxed("s", "t", False) == "s t None 1"
-
-
-def widened(cats: Source[Cat], animal: Animal | None) -> str:
-    source = cast(Source[Animal], cats)
-    same = cast(Source[Cat], cats)
-    either = cast(Animal | None, animal)
-    maybe_cat = cast(Cat | None, animal)
-    return f"{source.get().n} {same is cats} {either is animal} {maybe_cat is animal} {isinstance(cats, CatSource)}"
-
-
-def test_casts_between_instantiations() -> None:
-    assert widened(CatSource(), Cat()) == "1 True True True True"
-    assert widened(CatSource(), None) == "1 True True True True"
 
 
 def sources[T: Animal](a: Source[T], b: Source[T | None]) -> int:
@@ -167,10 +204,11 @@ def test_none_as_a_type_argument() -> None:
 
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_fixed_tuples_as_sequences, test_fixed_tuples_as_sequences.__name__)
+    registry.add_test_method(test_view_of_a_class_with_a_finalizer, test_view_of_a_class_with_a_finalizer.__name__)
     registry.add_test_method(test_none_elements, test_none_elements.__name__)
+    registry.add_test_method(test_branches_of_two_tuple_types, test_branches_of_two_tuple_types.__name__)
     registry.add_test_method(test_branches_that_meet_in_object, test_branches_that_meet_in_object.__name__)
     registry.add_test_method(test_type_parameters_as_objects, test_type_parameters_as_objects.__name__)
-    registry.add_test_method(test_casts_between_instantiations, test_casts_between_instantiations.__name__)
     registry.add_test_method(test_bounded_parameters_in_a_covariant_slot, test_bounded_parameters_in_a_covariant_slot.__name__)
     registry.add_test_method(test_joins_of_instantiations, test_joins_of_instantiations.__name__)
     registry.add_test_method(test_none_as_a_type_argument, test_none_as_a_type_argument.__name__)

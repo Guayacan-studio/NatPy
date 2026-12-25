@@ -199,7 +199,13 @@ class Loud(Concrete):
         return u
 
 
+class Echoing:
+    def echo[U](self, u: U) -> U:
+        return u
+
+
 def test_generic_method_over_a_concrete_one() -> None:
+    assert Echoing().echo(3) == 3
     loud = Loud()
     base: Concrete = loud
     assert (base.echo(1), base.echo("a"), Concrete().echo(2)) == (1, "a", 2)

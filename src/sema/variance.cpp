@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <set>
+#include <utility>
 
 namespace natpy::sema {
 
@@ -157,7 +158,9 @@ std::vector<TypeId> needs_view_for(const ConversionPlan& plan) {
 }
 
 std::optional<ConversionPlan> plan_conversion(const TypeId& from, const TypeId& to, const ClassLookup& lookup,
-                                              const TypeParamBoundLookup& bound_lookup) {
+                                              const TypeParamBoundLookup& bound_lookup, int depth) {
+    // `class A(Sink[Sink[A]])` is a `Sink[A]` only if it is one: such a question has no answer, so it is no conversion.
+    if (depth > 64) return std::nullopt;
     // A nullable source into a non-nullable target is never sound (audit
     // #10); a nullable target accepts a non-nullable source (a lift) and
     // every other case compares with nullability stripped, since it never
@@ -197,14 +200,14 @@ std::optional<ConversionPlan> plan_conversion(const TypeId& from, const TypeId& 
                 TypeId bound_id = bound->id;
                 bound_id.nullable = bound_id.nullable || from.nullable;
                 std::optional<ConversionPlan> via_bound =
-                    plan_conversion(bound_id, to, lookup, bound_lookup);
+                    plan_conversion(bound_id, to, lookup, bound_lookup, depth + 1);
                 if (via_bound.has_value()) return ConversionPlan{true, via_bound->views_needed};
             }
         }
         return std::nullopt;  // an open (or unbound) type param is only ever sound into bare `object` above
     }
     if (std::optional<TypeId> value = erased_enum_value(lookup, from_id)) {
-        return plan_conversion(*value, to_id, lookup, bound_lookup);
+        return plan_conversion(*value, to_id, lookup, bound_lookup, depth + 1);
     }
     if (is_numeric_primitive_name(from_id) && is_numeric_primitive_name(to_id)) {
         // bool -> int -> float, never the reverse.
@@ -219,8 +222,8 @@ std::optional<ConversionPlan> plan_conversion(const TypeId& from, const TypeId& 
             const TypeId& want = to_id.args[i];
             // The target's own parameter type must reach the source's.
             std::optional<ConversionPlan> slot = is_contravariant_slot(from_id, i)
-                                                     ? plan_conversion(want, have, lookup, bound_lookup)
-                                                     : plan_conversion(have, want, lookup, bound_lookup);
+                                                     ? plan_conversion(want, have, lookup, bound_lookup, depth + 1)
+                                                     : plan_conversion(have, want, lookup, bound_lookup, depth + 1);
             if (!slot.has_value()) return std::nullopt;
             plan.needs_runtime_work = plan.needs_runtime_work || slot->needs_runtime_work || have != want;
             merge_views(plan, *slot);
@@ -253,9 +256,9 @@ std::optional<ConversionPlan> plan_conversion(const TypeId& from, const TypeId& 
         if (v == Variance::Bivariant) continue;  // no observer -- this slot itself needs no recursion/conversion at all
         std::optional<ConversionPlan> slot;
         if (v == Variance::Covariant) {
-            slot = plan_conversion(matching->args[i], to_id.args[i], lookup, bound_lookup);
+            slot = plan_conversion(matching->args[i], to_id.args[i], lookup, bound_lookup, depth + 1);
         } else if (v == Variance::Contravariant) {
-            slot = plan_conversion(to_id.args[i], matching->args[i], lookup, bound_lookup);
+            slot = plan_conversion(to_id.args[i], matching->args[i], lookup, bound_lookup, depth + 1);
         }
         if (!slot.has_value()) return std::nullopt;  // Invariant (no slot computed above), or an unsound recursion
         merge_views(plan, *slot);
@@ -296,7 +299,7 @@ std::vector<TypeId> ancestor_chain(const ClassLookup& lookup, const TypeId& id) 
     std::vector<TypeId> chain;
     TypeId cur = id;
     cur.nullable = false;
-    while (true) {
+    for (;;) {
         chain.push_back(cur);
         const ClassInterface* ci = lookup(cur);
         if (ci == nullptr) return chain;
@@ -337,7 +340,10 @@ std::vector<TypeId> all_ancestors(const ClassLookup& lookup, const TypeId& id) {
 // to a symmetric join/meet instead of a directional from/to check (this
 // function's own header comment in variance.h has the full soundness
 // argument for why the flip is correct in both directions).
-std::optional<TypeId> combine_type_id(const TypeId& a, const TypeId& b, const ClassLookup& lookup, bool is_join) {
+// `searching` holds the pairs of classes whose common ancestor is being looked for: `class A(Cmp[A])` and
+// `class B(Cmp[B])` meet in `Cmp` of their own join, which is then `object`.
+std::optional<TypeId> combine_type_id(const TypeId& a, const TypeId& b, const ClassLookup& lookup, bool is_join,
+                                      std::set<std::pair<std::string, std::string>>& searching) {
     bool result_nullable = is_join ? (a.nullable || b.nullable) : (a.nullable && b.nullable);
     TypeId a_id = a;
     TypeId b_id = b;
@@ -372,7 +378,7 @@ std::optional<TypeId> combine_type_id(const TypeId& a, const TypeId& b, const Cl
                                                                   : Variance::Covariant;
             std::optional<TypeId> slot;
             if (v != Variance::Invariant) {
-                slot = combine_type_id(x, y, lookup, v == Variance::Contravariant ? !is_join : is_join);
+                slot = combine_type_id(x, y, lookup, v == Variance::Contravariant ? !is_join : is_join, searching);
                 // Nothing reads through a phantom slot, so `object` is sound where the operands have no join.
                 if (!slot.has_value() && v == Variance::Bivariant && is_join) slot = bare_object_id();
             }
@@ -406,37 +412,26 @@ std::optional<TypeId> combine_type_id(const TypeId& a, const TypeId& b, const Cl
         }
         return std::nullopt;
     }
-    // join: nearest common ancestor by walking each side's own
-    // single-inheritance reference-base chain, falling back to the
-    // universal `object` base every reference class has.
-    std::vector<TypeId> chain_a = ancestor_chain(lookup, a_id);
-    std::vector<TypeId> chain_b = ancestor_chain(lookup, b_id);
-    for (const TypeId& cand : chain_a) {
-        for (const TypeId& other : chain_b) {
-            if (same_class_id(cand, other)) {
-                TypeId out = cand;
-                out.nullable = result_nullable;
-                return out;
-            }
-        }
-    }
-    // No shared Reference-chain ancestor: a shared interface (`list[T]` and `_Iterable[T]`) still beats `object`.
-    for (const TypeId& cand : all_ancestors(lookup, a_id)) {
-        for (const TypeId& other : all_ancestors(lookup, b_id)) {
-            if (!same_class_id(cand, other) || cand.name == "object") continue;
-            TypeId out = cand;
-            if (!(cand == other)) {
-                // Same generic ancestor, different arguments: combine slot-wise unless that is the pair we started from.
-                if (cand == a_id && other == b_id) continue;
-                std::optional<TypeId> slot = combine_type_id(cand, other, lookup, true);
-                if (!slot.has_value()) continue;
-                out = *slot;
-            }
-            out.nullable = result_nullable;
-            return out;
-        }
-    }
+    // join: the nearest ancestor the primary bases share, then an interface (`list[T]` and `_Iterable[T]`), then `object`.
     TypeId out = bare_object_id();
+    const std::pair<std::string, std::string> classes{a_id.module + "." + a_id.name, b_id.module + "." + b_id.name};
+    if (searching.insert(classes).second) {
+        const auto shared = [&](const std::vector<TypeId>& of_a, const std::vector<TypeId>& of_b) {
+            for (const TypeId& cand : of_a) {
+                for (const TypeId& other : of_b) {
+                    // Two instantiations of one class meet slot by slot; the pair at hand did not, above.
+                    if (!same_class_id(cand, other) || (cand == a_id && other == b_id)) continue;
+                    out = *combine_type_id(cand, other, lookup, /*is_join=*/true, searching);
+                    if (!is_bare_object(out)) return true;
+                }
+            }
+            return false;
+        };
+        if (!shared(ancestor_chain(lookup, a_id), ancestor_chain(lookup, b_id))) {
+            shared(all_ancestors(lookup, a_id), all_ancestors(lookup, b_id));
+        }
+        searching.erase(classes);
+    }
     out.nullable = result_nullable;
     return out;
 }
@@ -458,13 +453,15 @@ ResolvedType make_resolved(const TypeId& id, const ClassLookup& lookup) {
 }  // namespace
 
 std::optional<ResolvedType> join_types(const ResolvedType& a, const ResolvedType& b, const ClassLookup& lookup) {
-    std::optional<TypeId> id = combine_type_id(a.id, b.id, lookup, /*is_join=*/true);
+    std::set<std::pair<std::string, std::string>> searching;
+    std::optional<TypeId> id = combine_type_id(a.id, b.id, lookup, /*is_join=*/true, searching);
     if (!id.has_value()) return std::nullopt;
     return make_resolved(*id, lookup);
 }
 
 std::optional<ResolvedType> meet_types(const ResolvedType& a, const ResolvedType& b, const ClassLookup& lookup) {
-    std::optional<TypeId> id = combine_type_id(a.id, b.id, lookup, /*is_join=*/false);
+    std::set<std::pair<std::string, std::string>> searching;
+    std::optional<TypeId> id = combine_type_id(a.id, b.id, lookup, /*is_join=*/false, searching);
     if (!id.has_value()) return std::nullopt;
     return make_resolved(*id, lookup);
 }

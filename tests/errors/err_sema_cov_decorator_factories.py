@@ -12,6 +12,8 @@
 # expect-error: decorator factory 'guard_keyword' must contain exactly the 'if func is not None: return decorate(func)' guard and 'return decorate'
 # expect-error: decorator factory 'guard_no_return' must contain exactly the 'if func is not None: return decorate(func)' guard and 'return decorate'
 # expect-error: decorator factory 'guard_two_statements' must contain exactly the 'if func is not None: return decorate(func)' guard and 'return decorate'
+# expect-error: decorator factory 'guard_else_two' must contain exactly the 'if func is not None: return decorate(func)' guard and 'return decorate'
+# expect-error: decorator factory 'guard_else_other' must contain exactly the 'if func is not None: return decorate(func)' guard and 'return decorate'
 # expect-error: decorator factory 'guard_else' must contain exactly the 'if func is not None: return decorate(func)' guard and 'return decorate'
 # expect-error: decorator factory 'guard_is_while' body must contain only the nested 'def decorate', the 'if func is not None: return decorate(func)' guard, and 'return decorate'
 # expect-error: decorator factory 'factory_no_return' body must contain only the nested 'def decorate', the 'if func is not None: return decorate(func)' guard, and 'return decorate'
@@ -251,6 +253,47 @@ def guard_two_statements[**P, R](func: Callable[P, R] | None = None, *, n: int =
 
 @guard_two_statements
 def use_guard_two_statements(x: int) -> int:
+    return x
+
+
+def guard_else_two[**P, R](func: Callable[P, R] | None = None, *, n: int = 1) -> Callable[P, R]:
+    def decorate(actual: Callable[P, R]) -> Callable[P, R]:
+        @wraps(actual)
+        def w_guard_else_two(*args: P.args, **kwargs: P.kwargs) -> R:
+            return actual(*args, **kwargs)
+
+        return w_guard_else_two
+
+    if func is not None:
+        return decorate(func)
+    else:
+        print(1)
+        return decorate
+    return decorate
+
+
+@guard_else_two
+def use_guard_else_two(x: int) -> int:
+    return x
+
+
+def guard_else_other[**P, R](func: Callable[P, R] | None = None, *, n: int = 1) -> Callable[P, R]:
+    def decorate(actual: Callable[P, R]) -> Callable[P, R]:
+        @wraps(actual)
+        def w_guard_else_other(*args: P.args, **kwargs: P.kwargs) -> R:
+            return actual(*args, **kwargs)
+
+        return w_guard_else_other
+
+    if func is not None:
+        return decorate(func)
+    else:
+        return func
+    return decorate
+
+
+@guard_else_other
+def use_guard_else_other(x: int) -> int:
     return x
 
 
