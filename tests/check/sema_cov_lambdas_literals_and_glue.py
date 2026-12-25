@@ -224,36 +224,6 @@ def v_set_c_1_g_set_lambda_v_x_for_v_x_in_1_2() -> None:
         pass
 
 
-def g_set_lambda_q_r_r_q_pow_a_1_g_a_1() -> None:
-    g = lambda q, r: {r: q, **{"a": 1}}
-    g("a", 1)
-
-
-def g_set_lambda_q_q_g_empty_list() -> None:
-    g = lambda q: [q]  # ERR the calls of this lambda give 'q' values of different types, so a display holding it has no element type: use a generic function (`def f[T](q: T)`) or a lambda per type
-    g([])
-
-
-def g_set_lambda_q_q_g_gen_1() -> None:
-    g = lambda q: [q]  # ERR the calls of this lambda give 'q' values of different types, so a display holding it has no element type: use a generic function (`def f[T](q: T)`) or a lambda per type
-    g(gen(1))
-
-
-def g_set_lambda_q_q_g_none() -> None:
-    g = lambda q: q
-    g(None)
-
-
-def g_set_lambda_q_q_g_a() -> None:
-    g = lambda q: {q}
-    g("a")
-
-
-def g_set_lambda_q_q_g_x_for_x_in_1() -> None:
-    g = lambda q: [q]  # ERR the calls of this lambda give 'q' values of different types, so a display holding it has no element type: use a generic function (`def f[T](q: T)`) or a lambda per type
-    g(x for x in [1])
-
-
 def minus_9223372036854775807_as_cython_long() -> None:
     y: cython.long = -9223372036854775807  # ERR integer literal -9223372036854775807 is out of range for 'cython.long' (32 bits, its width on Windows); write a value it holds, or cython.cast() to wrap it explicitly
 

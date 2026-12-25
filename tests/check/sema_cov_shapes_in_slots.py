@@ -274,6 +274,10 @@ def n1_2_if_c_else_none_as_sequence_float(c: bool) -> None:
     y: Sequence[float] = (1, 2) if c else None  # ERR value may be None: 'tuple[int, int] | None' assigned to a non-nullable target of type '_Sequence[float]' (narrow it with 'is not None' first, or declare the target nullable)
 
 
+def star_1_none_as_sequence_float() -> None:
+    y: Sequence[float] = [*(1, None)]  # ERR incompatible type: a possibly-None element in a '_Sequence[float]' whose element type is not nullable
+
+
 def gen_1_if_c_else_empty_list_as_sequence_float(c: bool) -> None:
     y: Sequence[float] = gen(1) if c else []  # ERR incompatible type: a generator of 'int' is not assignable to '_Sequence[float]' (a generator is only an Iterable)
 
@@ -294,6 +298,10 @@ def list_1_2_as_list_tuple_float_float() -> None:
     y: list[tuple[float, float]] = list([(1, 2)])
 
 
+def star_1_none_as_list_uint8_t() -> None:
+    y: list[uint8_t] = [*(1, None)]  # ERR incompatible type: a possibly-None element in a 'list[cython.libc.stdint.uint8_t]' whose element type is not nullable
+
+
 def ot2_as_tuple_object_object(ot2: tuple[int, int] | None) -> None:
     y: tuple[object, object] = ot2  # ERR value may be None: 'tuple[int, int] | None' assigned to a non-nullable target of type 'tuple[object, object]' (narrow it with 'is not None' first, or declare the target nullable)
 
@@ -310,7 +318,7 @@ def takes_c_v_callable_t_t_2[T](v: Callable[[T], T]) -> None:
     pass
 
 
-def a18043001_pick() -> None:
+def a21043001_pick() -> None:
     takes_c_v_callable_t_t_2(pick)  # ERR cannot infer the argument type for the generic function 'pick' passed as a value here -- pass an explicitly typed callable instead, e.g. a lambda with the surrounding call's element type known
 
 
@@ -318,7 +326,7 @@ def takes_c_v_callable_t_t_3[T](v: Callable[[T], T]) -> None:
     pass
 
 
-def a18042771_a_fn() -> None:
+def a21042771_a_fn() -> None:
     takes_c_v_callable_t_t_3({"a": fn})  # ERR incompatible type: 'dict[str, Callable[[int, str], int]]' is not assignable to 'Callable[[T], T]'
 
 
@@ -326,7 +334,7 @@ def takes_c_v_list_t_none[T](v: list[T | None]) -> None:
     pass
 
 
-def a18014055_wrap_none() -> None:
+def a21014055_wrap_none() -> None:
     takes_c_v_list_t_none(wrap(None))
 
 

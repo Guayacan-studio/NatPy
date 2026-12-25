@@ -272,6 +272,11 @@ def try_pass_except_exi_as_e4() -> None:
         print(e10)
 
 
+def if_e_raise_none_fn_1(e: Err) -> None:
+    if e:
+        raise none_fn(1)  # ERR exceptions must derive from BaseException: 'None' cannot be raised
+
+
 def if_isinstance_p_int_p_set_1(p: C | bool) -> int:
     if isinstance(p, int):
         p = 1
