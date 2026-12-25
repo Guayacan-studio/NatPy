@@ -176,9 +176,9 @@ struct FunctionSig {
     // where super() lands depends on the MRO of the instance's class, which S4 checks per subclass.
     std::vector<std::string> super_calls;
     bool is_overload = false;    // @overload
-    // An `@overload` stub whose body is more than a docstring and `...`/`pass`: that overload's own body, run
-    // instead of the implementation's for the calls bound to it (functions-and-calls.md §11a). Allowed only on an
-    // overload whose parameters name a `cython.*` type (interface.cpp's resolve_overload).
+    // The body is more than a docstring and `...`/`pass`. An `@overload` stub's own body is run instead of the
+    // implementation's for the calls bound to it (functions-and-calls.md §11a), allowed only on an overload whose
+    // parameters name a `cython.*` type (interface.cpp's resolve_overload); an abstract method's, by `super()`.
     bool has_own_body = false;
     bool is_abstract = false;    // @abstractmethod (used for interface-shape detection)
     bool is_final = false;       // @final (typing.final) -- no subclass may override this method

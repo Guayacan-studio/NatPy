@@ -89,7 +89,8 @@ namespace {
 //      added ResolvedFunction::has_static_slot and has_reflected_slot (§5e).
 //  41: StoreSummary::synchronizes (store-effects.md §2).
 //  42: dropped ResolvedFunction::super_init_call and ResolvedField::should_hoist_default.
-constexpr uint64_t kNtpiFormatVersion = 42;
+//  43: ResolvedFunction::is_stub (a `super()` call of an abstract method runs its body, or has none to run).
+constexpr uint64_t kNtpiFormatVersion = 43;
 
 // A netstring-token writer: every atomic value is emitted as
 // "<byte-length>:<bytes>", so no delimiter character anywhere in a name,
@@ -495,6 +496,7 @@ void write_function(Writer& w, const ResolvedFunction& f) {
     w.boolean(f.has_reflected_slot);  // format 40+
     w.boolean(f.is_overload);
     w.boolean(f.is_abstract);
+    w.boolean(f.is_stub);  // format 43+
     w.boolean(f.is_inline);
     w.u64(static_cast<uint64_t>(f.noexcept_spec));  // format 28+
     w.boolean(f.nothrow);                              // format 28+
@@ -531,6 +533,7 @@ ResolvedFunction read_function(Reader& r) {
     f.has_reflected_slot = r.boolean();  // format 40+
     f.is_overload = r.boolean();
     f.is_abstract = r.boolean();
+    f.is_stub = r.boolean();  // format 43+
     f.is_inline = r.boolean();
     f.noexcept_spec = static_cast<natpy::frontend::NoexceptSpec>(r.u64());  // format 28+
     f.nothrow = r.boolean();                                                 // format 28+

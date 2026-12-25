@@ -1673,6 +1673,15 @@ private:
     }
 
     // note_callee for a property read (getter) or store (setter) of `prop`, found from `lookup_start`.
+    // `super().<name>` runs the base's own body; an abstract method that is only declared has none.
+    void reject_super_stub(const ResolvedFunction& method, const std::string& name, const natpy::diagnostics::SourceSpan& span) {
+        if (!method.is_stub) return;
+        diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                  "'super()." + name + "' reaches an abstract method with no body to run: give it one in "
+                                  "the base class, or drop the call",
+                                  span);
+    }
+
     void note_property_callee(TypedNode& node, const ClassInterface& lookup_start, const PropertyInfo& prop,
                               bool is_store, bool static_dispatch, const ClassInterface* receiver = nullptr) {
         ++narrow_effects_;
@@ -1686,6 +1695,7 @@ private:
                 if (&p != &prop) continue;
                 std::optional<size_t> index = is_store ? p.setter : std::optional<size_t>(p.getter);
                 if (index.has_value() && *index < c->methods.size()) {
+                    if (static_dispatch) reject_super_stub(c->methods[*index], prop.name, node.ast->span());
                     note_callee(node, *c, &c->methods[*index], static_dispatch, receiver);
                 }
                 return;
@@ -20176,6 +20186,7 @@ private:
                                                                           chain_lookup.declaring_args)
                                 : *chain_lookup.method;
                         node.children.push_back(type_expr(*base));
+                        reject_super_stub(*chain_lookup.method, attr + "()", expr.span());
                         note_callee(node, *base_ci, chain_lookup.method, /*static_dispatch=*/true);
                         return type_of_bound_call(substituted_m, expr, node, pos_ast, kw_args, true, base_ci,
                                                   &*base_tid);
