@@ -175,7 +175,7 @@ def cast_list_1() -> None:
 
 
 def math_name() -> None:
-    y = math.__name__  # ERR the type of this expression is not known: it applies an operation its operands do not have
+    y = math.__name__  # ERR module 'math' has no attribute '__name__' in NatPy
 
 
 def cast_c_list() -> None:
@@ -183,7 +183,7 @@ def cast_c_list() -> None:
 
 
 def type_box_eq_type_box() -> None:
-    y = type(Box) == type(Box)  # ERR 'Box' is a generic class: as a value it needs its type arguments, e.g. 'Box[int]'
+    y = type(Box) == type(Box)
 
 
 def cast_c_lambda_a_a() -> None:
@@ -258,7 +258,7 @@ def box_if_limit_gt_1_else_1() -> None:
 
 
 def none_eq_list() -> None:
-    y = None == list  # ERR 'list' is a generic class: as a value it needs its type arguments, e.g. 'list[int]'
+    y = None == list
 
 
 def list_if_list_else_list() -> None:

@@ -5797,6 +5797,10 @@ private:
                                           node.span);
                 return;
             }
+            if (reads_class_only(node) && child.kind == TypedNodeKind::Name && !child.type.has_value() &&
+                class_type_id_by_name(get_id(*child.ast)).has_value()) {
+                continue;
+            }
             const bool operand = node.kind != TypedNodeKind::Subscript || &child == &node.children[0] ||
                                  !subscripts_by_function(node);
             if (operand && !takes_function_operand(node) && !child.type.has_value() &&
@@ -5829,6 +5833,14 @@ private:
         }
         if (node.annotations.percent_format) return true;  // `"%s" % f`
         return kind != "BinOp" && kind != "AugAssign" && kind != "Raise" && kind != "Subscript";
+    }
+
+    // `type(Box)` and `Box is None` need no type arguments: the answer is the same for every one.
+    static bool reads_class_only(const TypedNode& node) {
+        if (node.kind == TypedNodeKind::Call) return node.ast->node("func").string_field("id") == "type";
+        return node.kind == TypedNodeKind::Compare && node.children.size() == 2 &&
+               std::any_of(node.children.begin(), node.children.end(),
+                           [](const TypedNode& c) { return c.type.has_value() && c.type->is_none_marker; });
     }
 
     // Whether the receiver of `x[f]` is a mapping whose keys are functions.
@@ -5900,6 +5912,11 @@ private:
         if (node.kind == TypedNodeKind::Call) {
             if (std::optional<std::string> module = imported_module_spelled(node.ast->node("func"))) {
                 return "'" + *module + "' is a module, which cannot be called";
+            }
+        }
+        if (node.kind == TypedNodeKind::Attribute) {
+            if (std::optional<std::string> module = imported_module_spelled(node.ast->node("value"))) {
+                return "module '" + *module + "' has no attribute '" + node.ast->string_field("attr").value_or("") + "' in NatPy";
             }
         }
         const TypedNode* receiver = node.children.empty() ? nullptr : &node.children[0];
