@@ -8568,7 +8568,9 @@ private:
     // direction) and only falls back to a generic "cannot convert" leaf
     // message when the class chain has nothing left to decompose (`to_id`
     // isn't generic here, or `from_id` has no nominal path to it at all).
-    std::string describe_variance_mismatch(const TypeId& from, const TypeId& to) {
+    std::string describe_variance_mismatch(const TypeId& from, const TypeId& to, int depth = 0) {
+        // `class Endless(Sink[Sink[Endless]])` asks the same question again at every slot.
+        if (depth > 32) return "the mismatch nests too deeply to describe in detail";
         if (from.nullable && !to.nullable) {
             return "a nullable '" + type_identity_display(type_from_id(from)) +
                    "' cannot narrow to the non-nullable '" + type_identity_display(type_from_id(to)) + "'";
@@ -8591,11 +8593,12 @@ private:
                        std::to_string(want) + (have > want ? " (wrap it in a lambda to pass fewer)" : "");
             }
             if (!plan_conversion(from_id.args.back(), to_id.args.back(), lookup, bounds).has_value()) {
-                return "its result: " + describe_variance_mismatch(from_id.args.back(), to_id.args.back());
+                return "its result: " + describe_variance_mismatch(from_id.args.back(), to_id.args.back(), depth + 1);
             }
             size_t i = 0;  // the result converts, so some parameter does not
             while (plan_conversion(to_id.args[i], from_id.args[i], lookup, bounds).has_value()) ++i;
-            return "parameter " + std::to_string(i + 1) + ": " + describe_variance_mismatch(to_id.args[i], from_id.args[i]);
+            return "parameter " + std::to_string(i + 1) + ": " +
+                   describe_variance_mismatch(to_id.args[i], from_id.args[i], depth + 1);
         }
         if (value_type_narrowed_to_non_object_reference(from_id, to_id)) {
             return "value type '" + type_identity_display(type_from_id(from_id)) +
@@ -8629,8 +8632,9 @@ private:
             return slot + " is invariant: '" + type_id_display(matching->args[i], true) + "' does not exactly match '" +
                    type_id_display(to_id.args[i], true) + "'";
         }
-        return slot + ": " + (tp.variance == Variance::Covariant ? describe_variance_mismatch(matching->args[i], to_id.args[i])
-                                                                 : describe_variance_mismatch(to_id.args[i], matching->args[i]));
+        return slot + ": " +
+               (tp.variance == Variance::Covariant ? describe_variance_mismatch(matching->args[i], to_id.args[i], depth + 1)
+                                                   : describe_variance_mismatch(to_id.args[i], matching->args[i], depth + 1));
     }
 
     // Detects a sound covariant/contravariant instantiation coercion
@@ -19829,9 +19833,8 @@ private:
             // keyword-only arguments bind by name, and a mis-bound call
             // reports a real diagnostic instead of silently emitting C++.
             // `super()` stays node.children[0], the receiver slot
-            // type_and_bind_args appends this call's arguments after. Static
-            // and classmethod members are excluded -- `super().<method>(...)`
-            // only ever means an instance-bound call through the base.
+            // type_and_bind_args appends this call's arguments after. A static or class method is a static C++ one, which
+            // the base's name reaches the same way.
             if (is_super_zero_arg_call(base)) {
                 if (self_type_stack_.empty() || !self_type_stack_.back().has_value()) {  // no method: of no known type
                     type_arguments(node, pos_ast, kw_args, /*spreads=*/true);
@@ -19850,8 +19853,7 @@ private:
                 }
                 if (base_ci != nullptr) {
                     ChainMethodLookup chain_lookup = find_method_with_chain_subst(*base_ci, *base_tid, attr);
-                    if (chain_lookup.method != nullptr && !chain_lookup.method->is_static &&
-                        !chain_lookup.method->is_classmethod) {
+                    if (chain_lookup.method != nullptr) {
                         node.children.push_back(type_expr(base));
                         reject_super_stub(*chain_lookup.method, attr + "()", expr.span());
                         note_callee(node, *base_ci, chain_lookup.method, /*static_dispatch=*/true);
@@ -19869,11 +19871,9 @@ private:
                     return own;
                 }
                 if (attr != "__init__") {
-                    const bool found = base_ci != nullptr && find_method_in_class_or_bases(*base_ci, attr) != nullptr;
                     diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                               "cannot call 'super()." + attr + "(...)': " +
-                                                  (found ? "a static or class method is called through its class"
-                                               : base_ci != nullptr && dataclass_synthesizes_dunder_in_chain(*base_ci, attr)
+                                                  (base_ci != nullptr && dataclass_synthesizes_dunder_in_chain(*base_ci, attr)
                                                    ? "the one '@dataclass' synthesizes has no method form"
                                                    : "no base class has such a method taking these arguments"),
                                               expr.span());

@@ -14,6 +14,8 @@
 # expect-error: generic method 'Abstract11.f' cannot be abstract: parameter 'u' is a 'Callable[[U], int]'
 # expect-error: generic method 'Abstract12.f' cannot be abstract: it returns a 'list[U]', not 'U' itself or a fixed tuple of it
 # expect-error: generic method 'Abstract13.f' cannot be abstract: it returns a 'tuple[U, list[U]]'
+# expect-error: generic method 'Abstract14.f' cannot be abstract: it returns a 'Callable[[], U]'
+# expect-error: generic method 'Abstract15.f' cannot be abstract: parameter 'u' is a 'Viewless[U]'
 # expect-error: generic method 'Yields.f' cannot be overridden: it is a generator
 # expect-error: 'Other0.none' overrides generic method 'Base.none' with another signature
 # expect-error: 'Other1.none' overrides generic method 'Base.none' with another signature
@@ -41,6 +43,11 @@ class Animal:
 
 class Box[T]:
     pass
+
+
+class Viewless[T](ABC):
+    @abstractmethod
+    def make(self, **sizes: int) -> T: ...
 
 
 class Named(Protocol):
@@ -120,6 +127,16 @@ class Abstract12(ABC):
 class Abstract13(ABC):
     @abstractmethod
     def f[U](self, u: U) -> tuple[U, list[U]]: ...
+
+
+class Abstract14(ABC):
+    @abstractmethod
+    def f[U](self, u: U) -> Callable[[], U]: ...
+
+
+class Abstract15(ABC):
+    @abstractmethod
+    def f[U](self, u: Viewless[U]) -> None: ...
 
 
 class Yields:

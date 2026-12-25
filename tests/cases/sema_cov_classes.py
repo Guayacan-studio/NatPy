@@ -824,6 +824,34 @@ def test_class_of_a_class() -> None:
     assert type(Cat()).__name__ == "Cat" and type(OfAnyType(1).v) is int
 
 
+class Factory:
+    @staticmethod
+    def successor(n: int) -> int:
+        return n + 1
+
+    @classmethod
+    def count(cls, *more: int, by: int = 1) -> int:
+        return by + len(more)
+
+
+class Counting(Factory):
+    def through_super(self) -> int:
+        return super().successor(1) * 100 + super().count(1, 2, by=3)
+
+    @staticmethod
+    def successor(n: int) -> int:
+        return -n
+
+    @classmethod
+    def count(cls, *more: int, by: int = 1) -> int:
+        return 10 * super().count(by=by)
+
+
+def test_super_of_static_and_class_methods() -> None:
+    assert Counting().through_super() == 205
+    assert Counting.count(by=4) == 40
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_narrowed_returns_through_the_base, test_narrowed_returns_through_the_base.__name__)
     registry.add_test_method(test_wider_parameters, test_wider_parameters.__name__)
@@ -843,3 +871,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_noexcept_through_two_overrides, test_noexcept_through_two_overrides.__name__)
     registry.add_test_method(test_super_past_the_first_base, test_super_past_the_first_base.__name__)
     registry.add_test_method(test_class_of_a_class, test_class_of_a_class.__name__)
+    registry.add_test_method(test_super_of_static_and_class_methods, test_super_of_static_and_class_methods.__name__)

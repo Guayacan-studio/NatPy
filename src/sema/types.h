@@ -643,6 +643,8 @@ public:
     // the only caller, scoping it around one parameter annotation (or, for an
     // `@overload` implementation's own return annotation, around that).
     void set_param_union_context(bool allow) { allow_param_union_ = allow; }
+    // Set while the return annotation of a generator function is resolved.
+    void set_generator_return_context(bool generator) { generator_return_ = generator; }
     // Takes (and clears) the arms recorded by the union just resolved under
     // set_param_union_context(true) -- empty when that resolve() call did not
     // resolve a real multi-arm union (an ordinary type, or `X | None`, or a
@@ -656,6 +658,7 @@ public:
 
 private:
     bool allow_param_union_ = false;
+    bool generator_return_ = false;
     std::vector<ResolvedType> last_alternatives_;
 };
 

@@ -36,6 +36,45 @@ class DogSource(Source[Dog]):
         return Dog()
 
 
+class ClosingCatSource[T](Source[T]):
+    v: T
+
+    def __init__(self, v: T) -> None:
+        self.v = v
+
+    def __del__(self) -> None:
+        pass
+
+    def get(self) -> T:
+        return self.v
+
+
+class Closing[T](Source[T]):
+    @abstractmethod
+    def close(self) -> int: ...
+
+    def __del__(self) -> None:
+        pass
+
+
+class ClosingCat(Closing[Cat]):
+    def get(self) -> Cat:
+        return Cat()
+
+    def close(self) -> int:
+        return 5
+
+
+def close(x: Closing[Animal]) -> int:
+    return x.close() + x.get().n
+
+
+def test_view_of_a_class_with_a_finalizer() -> None:
+    assert close(ClosingCat()) == 6
+    held: Source[Cat] = ClosingCatSource(Cat())
+    assert held.get().n == 1
+
+
 class MaybeCatSource(Source[Cat | None]):
     def get(self) -> Cat | None:
         return None
@@ -82,6 +121,17 @@ def test_none_elements() -> None:
     c: list[tuple[int, str | None]] = [(1, None), (2, "a")]
     d: dict[int, tuple[int | None, int]] = {1: (None, 2)}
     assert f"{a} {b} {c} {d}" == "(1, None) (None, 'b') [(1, None), (2, 'a')] {1: (None, 2)}"
+
+
+def tuple_branches(a: tuple[int, int], b: tuple[int, int | None], first: bool) -> str:
+    c = a if first else b
+    d: tuple[object, int | None] = a if first else b
+    return f"{c} {d}"
+
+
+def test_branches_of_two_tuple_types() -> None:
+    assert tuple_branches((1, 2), (3, None), True) == "(1, 2) (1, 2)"
+    assert tuple_branches((1, 2), (3, None), False) == "(3, None) (3, None)"
 
 
 def branches(first: bool, cat: Cat | None) -> str:
@@ -154,7 +204,9 @@ def test_none_as_a_type_argument() -> None:
 
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_fixed_tuples_as_sequences, test_fixed_tuples_as_sequences.__name__)
+    registry.add_test_method(test_view_of_a_class_with_a_finalizer, test_view_of_a_class_with_a_finalizer.__name__)
     registry.add_test_method(test_none_elements, test_none_elements.__name__)
+    registry.add_test_method(test_branches_of_two_tuple_types, test_branches_of_two_tuple_types.__name__)
     registry.add_test_method(test_branches_that_meet_in_object, test_branches_that_meet_in_object.__name__)
     registry.add_test_method(test_type_parameters_as_objects, test_type_parameters_as_objects.__name__)
     registry.add_test_method(test_bounded_parameters_in_a_covariant_slot, test_bounded_parameters_in_a_covariant_slot.__name__)

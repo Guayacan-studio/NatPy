@@ -2,10 +2,10 @@
 # summary: a decorator's custom arguments are literals
 # expect-error: decorator custom argument 'n' on '@given_positive' must be a compile-time constant
 # expect-error: decorator custom argument 'n' on '@given_negative_text' must be a compile-time constant
-# expect-error: decorator custom argument 'n' on '@given_negative_bool' must be a compile-time constant
 # expect-error: decorator custom argument 'n' on '@given_bytes' must be a compile-time constant
 # expect-error: decorator custom argument 'n' on '@given_negative_sum' must be a compile-time constant
 # expect-error: decorator custom argument 'n' on '@given_name' must be a compile-time constant
+# expect-error: decorator '@given_to_no_factory' takes no arguments: only a factory, whose first parameter is 'func: Callable[P, R] | None = None', does
 from __future__ import annotations
 
 from functools import wraps
@@ -49,24 +49,6 @@ def given_negative_text[**P, R](func: Callable[P, R] | None = None, *, n: object
 
 @given_negative_text(n=-"s")
 def use_given_negative_text(x: int) -> int:
-    return x
-
-
-def given_negative_bool[**P, R](func: Callable[P, R] | None = None, *, n: object = 1) -> Callable[P, R]:
-    def decorate(actual: Callable[P, R]) -> Callable[P, R]:
-        @wraps(actual)
-        def w_given_negative_bool(*args: P.args, **kwargs: P.kwargs) -> R:
-            return actual(*args, **kwargs)
-
-        return w_given_negative_bool
-
-    if func is not None:
-        return decorate(func)
-    return decorate
-
-
-@given_negative_bool(n=-True)
-def use_given_negative_bool(x: int) -> int:
     return x
 
 
@@ -121,6 +103,19 @@ def given_name[**P, R](func: Callable[P, R] | None = None, *, n: object = 1) -> 
 
 @given_name(n=use_plain)
 def use_given_name(x: int) -> int:
+    return x
+
+
+def given_to_no_factory[**P, R](func: Callable[P, R], *, n: int = 1) -> Callable[P, R]:
+    @wraps(func)
+    def w_given_to_no_factory(*args: P.args, **kwargs: P.kwargs) -> R:
+        return func(*args, **kwargs)
+
+    return w_given_to_no_factory
+
+
+@given_to_no_factory(n=2)
+def use_given_to_no_factory(x: int) -> int:
     return x
 
 

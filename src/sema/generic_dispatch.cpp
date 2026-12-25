@@ -48,9 +48,8 @@ bool converts_to_erased(const ResolvedType& t, const std::string& param, const C
     if (t.is_type_param) return true;
     const std::function<bool(const TypeId&)> has_views = [&](const TypeId& id) {
         if (!mentions(id, param) || id.is_type_param) return true;
-        const bool structural = id.module.empty() && (id.name == "Callable" || id.name == "tuple");
-        const ClassInterface* ci = structural ? nullptr : lookup(id);
-        if (!structural && (ci == nullptr || view_ineligibility_reason(*ci, lookup).has_value())) return false;
+        // A `Callable` and a fixed tuple convert by themselves; any other covariant use is of a class with an interface.
+        if (!id.module.empty() && view_ineligibility_reason(*lookup(id), lookup).has_value()) return false;
         return std::all_of(id.args.begin(), id.args.end(), has_views);
     };
     Variance use = Variance::Bivariant;

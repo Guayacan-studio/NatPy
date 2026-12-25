@@ -9,7 +9,7 @@
 # expect-error: decorator 'returns_func' must end with 'return wrapper'
 # expect-error: decorator factory 'nullable_func' parameter 'func' must default to None ('func: Callable[P, R] | None = None') (function-decorators.md §3)
 # expect-error: decorator factory 'factory_other_return' must declare return type 'Callable[P, R]'
-# expect-error: decorator 'factory_required' can take custom arguments only as a factory, whose first parameter is 'func: Callable[P, R] | None = None' (function-decorators.md §3)
+# expect-error: decorator 'factory_required' body must contain only the nested 'def wrapper' and 'return wrapper'
 # expect-error: decorator factory 'factory_no_guard' body must contain only the nested 'def decorate', the 'if func is not None: return decorate(func)' guard, and 'return decorate'
 # expect-error: decorator factory 'factory_other_guard' must contain exactly the 'if func is not None: return decorate(func)' guard and 'return decorate'
 # expect-error: decorator factory 'factory_returns_func' must end with 'return decorate'

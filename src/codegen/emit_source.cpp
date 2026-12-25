@@ -2787,7 +2787,7 @@ private:
         if (ci.bases.empty()) return std::nullopt;
         const ClassInterface* cur = find_class_interface(ci.bases[0].id, ctx_);
         std::vector<TypeId> edge_args = ci.bases[0].id.args;
-        while (true) {
+        while (cur != nullptr) {  // null: an exception class of the runtime library
             for (const ResolvedFunction& m : cur->methods) {
                 if (m.name == "__init__") {
                     ResolvedFunction out = m;
@@ -8279,6 +8279,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         }
         for (const ResolvedBase& b : ci.bases) {
             const ClassInterface* bci = find_class_interface(b.id, ctx_);
+            if (bci == nullptr) continue;  // an exception class of the runtime library
             if (const ClassInterface* found = declaring_class_of_method(*bci, name)) return found;
         }
         return nullptr;
