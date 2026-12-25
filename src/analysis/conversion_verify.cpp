@@ -89,6 +89,10 @@ private:
         if (is_bare(from, "tuple") && is_bare(to, "tuple")) {
             if (from.args.size() != to.args.size()) return false;
             for (size_t i = 0; i < from.args.size(); ++i) {
+                // std::tuple's own conversion upcasts a handle, into `object` too.
+                const ClassInterface* held = find_class(from.args[i]);
+                const bool handle = held != nullptr && !held->is_value_type && held->enum_kind == EnumKind::None;
+                if (handle && !from.args[i].nullable && is_bare(to.args[i], "object")) continue;
                 if (!holds(from.args[i], to.args[i])) return false;
             }
             return true;

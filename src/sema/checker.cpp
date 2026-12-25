@@ -4843,7 +4843,7 @@ private:
         // the element type this call binds it to. There is nothing here to
         // judge it against, so it stays opaque as before.
         if (tp == nullptr) return;
-        if (tp != nullptr && !tp->constraints.empty()) {
+        if (!tp->constraints.empty()) {
             std::string arms;
             for (const ResolvedType& arm : tp->constraints) {
                 if (!arms.empty()) arms += ", ";
@@ -4855,13 +4855,14 @@ private:
                                       span);
             return;
         }
-        std::string detail = tp != nullptr && tp->bound_name.has_value()
-                                 ? " (its bound '" + *tp->bound_name + "' is not a class this module can see)"
-                                 : "";
+        std::string detail = " -- give it a bound, e.g. '[" + t.id.name + ": SomeBase]'";
+        if (tp->bound.has_value() && find_class_interface(tp->bound->id) != nullptr) {
+            detail = ": its bound '" + type_identity_display(*tp->bound) + "' does not declare it";
+        } else if (tp->bound_name.has_value()) {
+            detail = " (its bound '" + *tp->bound_name + "' is not a class this module can see)" + detail;
+        }
         diagnostics_.emplace_back(Severity::Error, Stage::Check,
-                                  "'" + member + "' is not available on type parameter '" + t.id.name +
-                                      "'" + detail + " -- give it a bound, e.g. '[" + t.id.name + ": SomeBase]'",
-                                  span);
+                                  "'" + member + "' is not available on type parameter '" + t.id.name + "'" + detail, span);
     }
 
     // True when this `def`/method carries `@__opaque_body__` (cpp-glue.md).
@@ -5009,11 +5010,20 @@ private:
                                                            const std::optional<ResolvedType>& source_type) {
         const ClassInterface* tci = find_class_interface(target.id);
         if (tci == nullptr || !is_erased_enum_kind(tci->enum_kind)) return std::nullopt;
-        if (!source_type.has_value() || source_type->is_type_param || source_type->is_none_marker) return std::nullopt;
+        if (!source_type.has_value() || source_type->is_none_marker) return std::nullopt;
         if (same_type_id_exact(target.id, source_type->id)) return std::nullopt;
         const ClassInterface* sci = find_class_interface(source_type->id);
         std::string underlying = tci->enum_kind == EnumKind::IntEnum ? "int" : "str";
         std::string got = type_identity_display(*source_type);
+        if (source_type->is_type_param) {
+            const ResolvedTypeParam* tp = type_param_info(source_type->id.name);  // null for a callee's own, not bound yet
+            if (tp == nullptr || (tp->bound.has_value() && same_type_id_exact(target.id, tp->bound->id))) return std::nullopt;
+            return "incompatible type: '" + got + "' is not assignable to '" + target.id.name + "'";
+        }
+        const bool plain = source_type->id.name == underlying && !source_type->is_generator;
+        if (!plain && !(sci != nullptr && is_erased_enum_kind(sci->enum_kind)) && !is_enum_base_marker(source_type->id)) {
+            return "incompatible type: '" + got + "' is not assignable to '" + target.id.name + "'";
+        }
         std::string why = (sci != nullptr && is_erased_enum_kind(sci->enum_kind))
                               ? "a different enum"
                               : "a bare '" + underlying + "'";
@@ -5285,6 +5295,9 @@ private:
             return "a generator of '" + type_identity_display(elem) + "' is not assignable to '" +
                    type_identity_display(want) + "' (a generator is only an Iterable)";
         }
+        if (have.is_generator && !want.is_generator && is_opaque_type_param(want.id)) {
+            return "'" + type_identity_display(have) + "' is not assignable to '" + type_identity_display(want) + "'";
+        }
         if (want.is_type_param && is_object_id(have.id) && !have.is_generator && !contains_out_of_scope_type_param(want.id)) {
             return "'object' is not assignable to '" + type_identity_display(want) + "'";
         }
@@ -5342,7 +5355,8 @@ private:
                 return find_method_in_class_or_bases(*hci, "__call__") != nullptr ? std::nullopt
                                                                                   : std::optional<std::string>(shown());
             }
-            const bool unrelated = want_ci != nullptr || is_fixed_tuple_type(want) || is_runtime_exception_id(want.id);
+            const bool unrelated = want_ci != nullptr || is_fixed_tuple_type(want) || is_runtime_exception_id(want.id) ||
+                                   is_type_value_type(want.id);
             return unrelated ? std::optional<std::string>(shown()) : std::nullopt;
         }
         if (is_range_type(have) && range_conversion_target(want).has_value()) return std::nullopt;
@@ -5351,7 +5365,7 @@ private:
         if (have_tuple || want_tuple) {
             if (!(have_tuple && want_tuple)) {
                 // A fixed tuple converts into `tuple[T, ...]` and the classes it derives from (tuple.md §6).
-                if (have_tuple && ((want_ci == nullptr && !is_runtime_exception_id(want.id)) ||
+                if (have_tuple && ((want_ci == nullptr && !is_runtime_exception_id(want.id) && !is_type_value_type(want.id)) ||
                                    fixed_tuple_conversion_target(have, want, SourceSpan{}, /*quiet=*/true).has_value())) {
                     return std::nullopt;
                 }
@@ -9377,6 +9391,15 @@ private:
         return result;
     }
 
+    // `n or []`, `n` an int: an empty display takes its element types from the whole, which only a class it is an
+    // instance of can give it.
+    void reject_unplaceable_display(const TypedNode& part, const std::optional<ResolvedType>& whole) {
+        if (!is_empty_display(part) || !whole.has_value() || whole->is_none_marker || !part.type.has_value()) return;
+        const bool same = whole->id.module == part.type->id.module && whole->id.name == part.type->id.name;
+        if (same || is_object_id(whole->id) || class_derives_from(part.type->id, whole->id)) return;
+        check_empty_container_literal_inference(*part.ast, std::nullopt);
+    }
+
     // ---- control-flow type narrowing (nullability.md §4) --------------------
     //
     // mypy's narrowing model. A *narrowing key* (narrowing_key_for_expr: a Name, or an Attribute
@@ -11946,6 +11969,7 @@ private:
             const AstNode& boolop_op = expr.node("op");
             bool boolop_is_or = boolop_op.kind() == "Or";
             std::optional<ResolvedType> boolop_value_type = boolop_value_result_type(node.children, boolop_is_or);
+            for (const TypedNode& child : node.children) reject_unplaceable_display(child, boolop_value_type);
             if (boolop_is_or && node.children.size() == 2 && node.children[1].annotations.never_returns &&
                 boolop_value_type.has_value()) {
                 node.type = boolop_value_type;
@@ -16793,13 +16817,13 @@ private:
         for (const AstNode* a : pos_ast) {
             if (!shown.empty()) shown += ", ";
             auto it = arg_types.find(a);
-            shown += it != arg_types.end() && it->second.has_value() ? type_identity_display(*it->second) : "<unknown>";
+            shown += it != arg_types.end() && it->second.has_value() ? shown_type(*it->second) : "<unknown>";
         }
         for (const CallKeywordArg& k : kw_args) {
             if (!shown.empty()) shown += ", ";
             auto it = arg_types.find(k.value);
             shown += k.name.value_or("**") + "=" +
-                     (it != arg_types.end() && it->second.has_value() ? type_identity_display(*it->second)
+                     (it != arg_types.end() && it->second.has_value() ? shown_type(*it->second)
                                                                       : std::string("<unknown>"));
         }
         diagnostics_.emplace_back(Severity::Error, Stage::Check,
@@ -22826,6 +22850,7 @@ private:
             body_idx < node.children.size() && orelse_idx < node.children.size()
                 ? merge_ifexp_branch_types(body_type, orelse_type, node.children[body_idx], node.children[orelse_idx])
                 : merge_ifexp_branch_types(body_type, orelse_type);
+        for (const TypedNode& child : node.children) reject_unplaceable_display(child, merged);
         // Retarget whichever branch is a still-generic empty container literal (see
         // retarget_empty_container_literal's own comment) now that the ternary's real merged
         // type is known -- a no-op for every branch that already inferred a concrete type on
