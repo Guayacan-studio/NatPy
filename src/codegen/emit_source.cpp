@@ -8222,6 +8222,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                            (attr == "__name__" ? pub_name : pub_module) + "\"))";
                 }
             }
+            if (attr == "__class__" && bid.name == "type") return "((void)(" + base + "), NatPy::rt::__type())";
             std::string tv = emit_type_value(base, bid);
             if (attr == "__class__") return tv;
             return "NatPy::rt::natpy_make_ref<NatPy::builtins::str>(std::string(" + tv + "->" + attr + "))";
@@ -12645,6 +12646,11 @@ private:
                     const std::string text = answer ? "true" : "false";
                     return inert ? text : "((void)(" + operand_text + "), " + text + ")";
                 };
+                const std::vector<TypeId>& named = node.annotations.isinstance_targets;
+                if (std::any_of(named.begin(), named.end(),
+                                [](const TypeId& t) { return is_core_type(t, "object"); })) {
+                    return "((void)(" + operand_text + "), true)";  // everything is one, None too
+                }
                 if (is_none(operand_type)) return decided(false);
                 // `isinstance(self, Derived)`/`isinstance(cls, Derived)`:
                 // the operand is the implicit receiver, which resolves to
