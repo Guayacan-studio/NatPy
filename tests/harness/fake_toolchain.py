@@ -7,6 +7,8 @@ As a module: `install(directory, name)` creates the tool, `commands(log)` reads 
 decides the rest:
     FAKE_TOOL_LOG    the file each command line is appended to, one JSON array per line
     FAKE_TOOL_FAIL   a text; a command with an argument that contains it fails with exit code 9
+    FAKE_TOOL_RACE   a text; a command with an argument that contains it fails as well, after another build wrote the file
+                     that natpy will rename its `-o` to
     FAKE_TOOL_QUIET  a text; a command with an argument that contains it succeeds and writes nothing
     FAKE_TOOL_SPARE  a text; a compile of a source whose path contains it writes its dependency list but no object
     FAKE_TOOL_DEP    a file every compile claims to have read
@@ -17,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -102,6 +105,10 @@ def main() -> int:
         with open(log, "a", encoding="utf-8") as stream:
             stream.write(json.dumps([name, *args]) + "\n")
     fail, quiet = os.environ.get("FAKE_TOOL_FAIL"), os.environ.get("FAKE_TOOL_QUIET")
+    race = os.environ.get("FAKE_TOOL_RACE")
+    if race and any(race in a for a in args):
+        write(re.sub(r"\.\d+-\d+-\d+\.tmp$", "", after(args, "-o") or ""), args)
+        return 9
     if fail and any(fail in a for a in args):
         print(f"{name}: fake failure of {fail}")
         return 9

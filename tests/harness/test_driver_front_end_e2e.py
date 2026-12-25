@@ -145,6 +145,24 @@ def is_shape(value: object) -> bool:
 """
 
 
+def check_clean_of_a_damaged_state(args) -> None:
+    scene = Scene(args, "clean", {"leaf.py": LEAF})
+    scene.emit()
+    mine = scene.dir / "mine" / "notes.txt"
+    mine.parent.mkdir()
+    mine.write_text("mine", encoding="utf-8")
+    state = scene.dir / "out" / "natpy-state" / "state.json"
+    document = json.loads(state.read_text(encoding="utf-8"))
+    recorded = scene.dir / "out" / "old.o"
+    recorded.write_text("", encoding="utf-8")
+    # --clean removes what the state records by absolute path, and nothing relative to where it runs.
+    document["files"] = ["mine", ".", "", 7, None, ["mine"], str(recorded)]
+    state.write_text(json.dumps(document), encoding="utf-8")
+    scene.emit("--clean")
+    check(mine.is_file(), "--clean removed a path relative to the working directory")
+    check(not recorded.exists(), "--clean left a recorded file")
+
+
 def check_protocol_fallback(args) -> None:
     # A class in a module that does not import the protocol makes its test wrong: only the whole program shows it.
     scene = Scene(args, "protocol", {"shapes.py": PROTOCOL, "other.py": "class Box:\n    def side(self) -> int:\n        return 1\n"})
@@ -320,7 +338,8 @@ def check_modes_without_a_build(args) -> None:
         check(proc.returncode == 4 and "natpy: internal error: " in proc.stderr, f"exit {proc.returncode}: {proc.stderr}")
 
 
-CHECKS = (check_reuse_and_fallbacks, check_protocol_fallback, check_submodule_names, check_without_stdlib, check_modes_without_a_build)
+CHECKS = (check_reuse_and_fallbacks, check_clean_of_a_damaged_state, check_protocol_fallback, check_submodule_names,
+          check_without_stdlib, check_modes_without_a_build)
 
 
 def main(argv: list[str]) -> int:
