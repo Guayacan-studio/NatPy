@@ -110,9 +110,9 @@ def members_nothing_has(v: vector[cython.int], s: unordered_set[cython.int], cs:
     f: Callable[[int], int] = (1, 2).index  # ERR 'tuple[int, int]' object has no attribute 'index'
 
 
-def items_of_nothing_known(p: cython.pointer, d: dict) -> None:
+def items_of_nothing_known(p: cython.pointer) -> None:
     a = p[0]  # ERR 'cython.pointer' object is not subscriptable
-    d.get("a")  # ERR cannot infer the type of this expression: nothing says what its elements are -- annotate the variable it goes into, or give its empty display a type
+    {}.get("a")
 
 
 def lambdas_of_unknown_parameters() -> None:

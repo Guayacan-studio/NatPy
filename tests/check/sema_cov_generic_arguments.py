@@ -34,6 +34,10 @@ def gen(n: int) -> Iterator[int]:
     yield n
 
 
+def bounded_t[T: C](a: T) -> list[T]:
+    return []
+
+
 def beside_type_t[T](a: T, b: type[T]) -> T:
     return a
 
@@ -51,7 +55,11 @@ def case_generic_all_t_none_none() -> None:
 
 
 def case_bounded_type_t_int() -> None:
-    y = bounded_type_t(int)  # ERR incompatible type: 'type' is not assignable to 'type[T]'
+    y = bounded_type_t(int)  # ERR type argument 'int' does not satisfy the bound 'C' of type parameter 'T' of 'bounded_type_t'
+
+
+def case_bounded_t_list() -> None:
+    y = bounded_t(list())  # ERR type argument 'list[object]' does not satisfy the bound 'C' of type parameter 'T' of 'bounded_t'
 
 
 def case_bounded_type_t_gen_1() -> None:

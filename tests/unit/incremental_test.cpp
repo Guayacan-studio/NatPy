@@ -4,43 +4,32 @@
 // Registered directly as its own SCons-built/run executable (builder/scons_main.py, test_cpp), like the other unit
 // tests; tests/harness/test_incremental_e2e.py covers whole builds.
 
-#include <chrono>
+#include <atomic>
 #include <filesystem>
-#include <fstream>
+#include <numeric>
+#include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "../../src/driver/incremental.h"
 #include "../../src/driver/pch_freshness.h"
+#include "../../src/driver/thread_pool.h"
 #include "test_check.h"
+#include "test_files.h"
+
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
 
 namespace fs = std::filesystem;
 namespace incremental = natpy::driver::incremental;
 
 namespace {
 
-// A fresh directory in the system temp directory, removed when the object dies.
-class TempDir {
-public:
-    TempDir() {
-        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-        path_ = fs::temp_directory_path() / ("natpy-incremental-test-" + std::to_string(stamp));
-        fs::create_directories(path_);
-    }
-    ~TempDir() {
-        std::error_code ec;
-        fs::remove_all(path_, ec);
-    }
-    const fs::path& path() const { return path_; }
-
-private:
-    fs::path path_;
-};
-
-void write(const fs::path& path, const std::string& text) {
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    out << text;
-}
+using natpy::test::read;
+using natpy::test::TempDir;
+using natpy::test::write;
 
 void test_state_round_trip() {
     TempDir dir;
@@ -82,6 +71,22 @@ void test_state_round_trip() {
     NATPY_CHECK(incremental::recorded_files(out).empty());
     write(incremental::state_dir(out) / "state.json", "{\"format\": 999, \"config_key\": \"config-1\"}");
     NATPY_CHECK(incremental::load_state(out, "config-1").tus.empty());
+    write(incremental::state_dir(out) / "state.json", "{\"format\": \"two\", \"config_key\": \"config-1\"}");
+    NATPY_CHECK(incremental::load_state(out, "config-1").tus.empty());
+
+    // An empty state is one too, and a state directory that cannot be written is reported.
+    incremental::BuildState none;
+    none.config_key = "config-1";
+    NATPY_CHECK(incremental::save_state(out, none));
+    NATPY_CHECK(incremental::load_state(out, "config-1").modules.empty());
+    state.tus["out/b.o"] = {"key-b", "hash-b", {}};
+    state.outputs["b"] = {"key-b", "hash-b"};
+    state.modules["pkg.b"] = {"k", "o", "h", "c", "n", {}, {}};
+    NATPY_CHECK(incremental::save_state(out, state));
+    NATPY_CHECK_EQ(incremental::load_state(out, "config-1").tus.size(), std::size_t{2});
+    NATPY_CHECK_EQ(incremental::interface_path(out, "pkg.a").filename().string(), std::string("pkg.a.ntpi"));
+    write(dir.path() / "file", "");
+    NATPY_CHECK(!incremental::save_state((dir.path() / "file").string(), state));
 }
 
 void test_make_depfile() {
@@ -96,6 +101,14 @@ void test_make_depfile() {
     const std::vector<std::string> windows = incremental::parse_make_depfile("C:\\out\\a.o: C:\\src\\a.cpp\n");
     NATPY_CHECK(windows == std::vector<std::string>{"C:\\src\\a.cpp"});
     NATPY_CHECK(incremental::parse_make_depfile("").empty());
+    // A target alone, tabs, a continuation that ends the file, an escaped '#', a lone '$' and a final backslash.
+    NATPY_CHECK(incremental::parse_make_depfile("a.o:").empty());
+    NATPY_CHECK(incremental::parse_make_depfile("a.o:\n").empty());
+    NATPY_CHECK(incremental::parse_make_depfile("a.o:\r\n").empty());
+    NATPY_CHECK(incremental::parse_make_depfile("a.o:\tb.h\tc\\#.h \\\r") == (std::vector<std::string>{"b.h", "c#.h"}));
+    NATPY_CHECK(incremental::parse_make_depfile("a.o: b.h \\\rc.h") == (std::vector<std::string>{"b.h", "c.h"}));
+    NATPY_CHECK(incremental::parse_make_depfile("a.o: a$b.h c$") == (std::vector<std::string>{"a$b.h", "c$"}));
+    NATPY_CHECK(incremental::parse_make_depfile("a.o: b\\") == std::vector<std::string>{"b\\"});
     // A UNC path: GCC and Clang never escape a backslash.
     NATPY_CHECK(incremental::parse_make_depfile("a.o: \\\\server\\share\\b.h\n") ==
                 std::vector<std::string>{"\\\\server\\share\\b.h"});
@@ -108,6 +121,9 @@ void test_msvc_source_dependencies() {
     const std::vector<std::string> want = {"c:\\src\\a.cpp", "c:\\inc\\b.h", "c:\\inc\\c.h", "c:\\out\\pch.pch"};
     NATPY_CHECK(deps == want);
     NATPY_CHECK(incremental::parse_msvc_source_dependencies("not json").empty());
+    NATPY_CHECK(incremental::parse_msvc_source_dependencies("{}").empty());
+    NATPY_CHECK(incremental::parse_msvc_source_dependencies(R"({"Data": {"Source": "a.cpp", "PCH": ""}})") ==
+                std::vector<std::string>{"a.cpp"});
 }
 
 void test_work_key() {
@@ -154,6 +170,24 @@ void test_work_key() {
     write(tree / "sub" / "f.txt", "2");
     NATPY_CHECK(incremental::hash_tree(tree) != first);
     NATPY_CHECK(!incremental::hash_tree(dir.path() / "no-such-dir").has_value());
+    // A content is hashed once per build, and a directory has none.
+    const auto once = fresh.get(input.string());
+    write(input, "int z;\n");
+    NATPY_CHECK(once.has_value() && fresh.get(input.string()) == once);
+    NATPY_CHECK(!incremental::hash_file(tree).has_value());
+#if !defined(_WIN32)
+    // A file that cannot be read never hashes as one that can.
+    if (geteuid() != 0) {
+        const auto readable = incremental::hash_tree(tree);
+        fs::permissions(tree / "sub" / "f.txt", fs::perms::none);
+        NATPY_CHECK(incremental::hash_tree(tree) != readable);
+        fs::permissions(tree / "sub" / "f.txt", fs::perms::owner_all);
+    }
+#endif
+    // Content cut off while it is read (another process truncated the file) is no content.
+    std::istringstream cut("four");
+    natpy::driver::ContentHash partial;
+    NATPY_CHECK(!partial.field_from(cut, 5));
 }
 
 void test_link_inputs() {
@@ -162,27 +196,81 @@ void test_link_inputs() {
     fs::create_directories(lib_dir);
     write(lib_dir / "libfoo.a", "foo");
     write(lib_dir / "bar.a", "bar");
+    write(lib_dir / "natpy.lib", "lib");
     write(dir.path() / "main.o", "obj");
     const std::string out = (dir.path() / "app").string();
     write(out, "old");
     const std::vector<std::string> inputs = incremental::link_inputs(
         {"clang++", (dir.path() / "main.o").string(), "-L" + lib_dir.string(), "-lfoo", "-l:bar.a", "-lpthread", "-o",
-         out},
-        out);
+         out});
     const std::vector<std::string> want = {(dir.path() / "main.o").string(), (lib_dir / "libfoo.a").string(),
                                            (lib_dir / "bar.a").string()};
     NATPY_CHECK(inputs == want);
     // A token no path can spell (not UTF-8: a localized compiler banner) is no input, never an exception.
-    NATPY_CHECK(incremental::link_inputs({"cl \xA2 banner", "-L\xFF", "-lfoo"}, "").empty());
+    NATPY_CHECK(incremental::link_inputs({"cl \xA2 banner", "-L\xFF", "-lfoo"}).empty());
+    // The separate spellings, the first directory that has the library, one nothing has, and flags cut short.
+    const std::string empty_dir = (dir.path() / "empty").string();
+    fs::create_directories(empty_dir);
+    NATPY_CHECK(incremental::link_inputs({"clang++", "-L", empty_dir, "-L", lib_dir.string(), "-l", "foo", "-lnone"}) ==
+                std::vector<std::string>{(lib_dir / "libfoo.a").string()});
+    NATPY_CHECK(incremental::link_inputs({"link", "-LIBPATH:" + lib_dir.string(), "natpy.lib", "-l"}) ==
+                std::vector<std::string>{(lib_dir / "natpy.lib").string()});
     // MSVC: a bare `.lib` name is found in a /LIBPATH: directory.
-    write(lib_dir / "natpy.lib", "lib");
-    NATPY_CHECK(incremental::link_inputs({"/LIBPATH:" + lib_dir.string(), "natpy.lib"}, "") ==
+    NATPY_CHECK(incremental::link_inputs({"/LIBPATH:" + lib_dir.string(), "natpy.lib"}) ==
                 std::vector<std::string>{(lib_dir / "natpy.lib").string()});
     // clang-cl: `-o` names `app.exe` for the requested `app`, and the previous link's result is no input of the next;
     // `-l<name>` finds `<name>.lib`.
     write(dir.path() / "app.exe", "previous link");
-    NATPY_CHECK(incremental::link_inputs({"clang++", "-o", out + ".exe", "-L" + lib_dir.string(), "-lnatpy"}, out) ==
+    NATPY_CHECK(incremental::link_inputs({"clang++", "-o", out + ".exe", "-L" + lib_dir.string(), "-lnatpy"}) ==
                 std::vector<std::string>{(lib_dir / "natpy.lib").string()});
+}
+
+// The precompiled header's freshness (pch_freshness.h).
+void test_pch_freshness() {
+    TempDir dir;
+    const fs::path rt = dir.path() / "include";
+    write(rt / "natpy_rt" / "natpy.h", "1");
+    write(dir.path() / "sgcl" / "sgcl" / "sgcl.h", "1");
+    const std::string sgcl = (dir.path() / "sgcl").string();
+    const std::string print = natpy::driver::pch_fingerprint("w", "clang++", rt.string(), sgcl, "cmd");
+    NATPY_CHECK(print != natpy::driver::pch_fingerprint("w", "clang++", "", "", "cmd"));
+    write(rt / "natpy_rt" / "natpy.h", "2");
+    NATPY_CHECK(print != natpy::driver::pch_fingerprint("w", "clang++", rt.string(), sgcl, "cmd"));
+
+    const fs::path pch = dir.path() / "p.pch";
+    NATPY_CHECK(!natpy::driver::pch_is_fresh(pch, print));
+    write(pch, "pch");
+    NATPY_CHECK(!natpy::driver::pch_is_fresh(pch, print));
+    natpy::driver::record_pch_fingerprint(pch, print);
+    NATPY_CHECK(natpy::driver::pch_is_fresh(pch, print));
+    NATPY_CHECK(!natpy::driver::pch_is_fresh(pch, "other"));
+    natpy::driver::discard_pch(pch);
+    NATPY_CHECK(!fs::exists(pch) && !fs::exists(natpy::driver::pch_stamp_path(pch)));
+}
+
+// The worker pool (thread_pool.h): every item runs, whatever fails, and the first failure in item order is thrown.
+void test_parallel_for() {
+    std::vector<int> items(50);
+    std::iota(items.begin(), items.end(), 0);
+    for (const std::size_t jobs : {std::size_t{0}, std::size_t{1}, std::size_t{4}, std::size_t{200}}) {
+        std::atomic<int> sum{0};
+        natpy::driver::parallel_for(items, jobs, [&](int i) { sum += i; });
+        NATPY_CHECK_EQ(sum.load(), 1225);
+
+        std::atomic<int> ran{0};
+        std::string caught;
+        try {
+            natpy::driver::parallel_for(items, jobs, [&](int i) {
+                ++ran;
+                if (i % 20 == 7) throw std::runtime_error("item " + std::to_string(i));
+            });
+        } catch (const std::runtime_error& error) {
+            caught = error.what();
+        }
+        NATPY_CHECK_EQ(caught, std::string("item 7"));
+        NATPY_CHECK_EQ(ran.load(), 50);
+    }
+    natpy::driver::parallel_for(std::vector<int>{}, 4, [](int) { NATPY_CHECK(false); });
 }
 
 }  // namespace
@@ -193,5 +281,7 @@ int main() {
     test_msvc_source_dependencies();
     test_work_key();
     test_link_inputs();
+    test_pch_freshness();
+    test_parallel_for();
     return natpy::test::finish("incremental_test");
 }

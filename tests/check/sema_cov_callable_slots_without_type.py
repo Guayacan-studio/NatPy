@@ -19,7 +19,7 @@ def case_take_callable_int_int_int_pg() -> None:
 
 
 def case_max_words_key_am_array(words: list[str]) -> None:
-    y = max(words, key=am.array)  # ERR the type of this expression is not known: it applies an operation its operands do not have
+    y = max(words, key=am.array)  # ERR module 'array' has no attribute 'array' in NatPy
 
 
 def __main__() -> int:

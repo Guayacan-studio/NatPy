@@ -207,7 +207,7 @@ def x_if_limit_gt_1_else_1_range(x: range) -> None:
 
 
 def none_if_limit_gt_1_else_x_vector_int(x: vector[int]) -> None:
-    y = None if LIMIT > 1 else x  # ERR a 'cython.libcpp.vector[int]' value cannot be None: convert it to a Python type first, e.g. with int(...)
+    y = None if LIMIT > 1 else x
 
 
 def x_or_at_vector_int(x: vector[int]) -> None:
@@ -253,7 +253,7 @@ def for_at_in_at_1_2() -> None:
 
 
 def x_is_x_callable_int_int(x: Callable[[int], int]) -> None:
-    y = x is x  # ERR 'is' compares object identity, which a function value does not have
+    y = x is x
 
 
 def sub_1_or_at() -> None:
@@ -269,7 +269,7 @@ def n0_or_x_cython_int(x: cython.int) -> None:
 
 
 def x_is_x_vector_int(x: vector[int]) -> None:
-    y = x is x  # ERR 'is' compares object identity, which a flat numeric value does not have
+    y = x is x  # ERR 'is' compares object identity, which a native or numeric value does not have
 
 
 def for_a_b_in_at() -> None:
@@ -316,7 +316,7 @@ def n1_lt_ab_lt_3() -> None:
 
 
 def x_is_x_float(x: float) -> None:
-    y = x is x  # ERR 'is' compares object identity, which a flat numeric value does not have
+    y = x is x  # ERR 'is' compares object identity, which a native or numeric value does not have
 
 
 def x_ne_a_int(x: int) -> None:
@@ -416,7 +416,7 @@ def or_a_1() -> None:
 
 
 def fn_or_q_callable_int_int_none(q: Callable[[int], int] | None) -> None:
-    y = fn or q  # ERR cannot convert 'Callable[[int], int] | None' to 'Callable[[int, str], int] | None': it takes 1 parameter, the slot passes 2
+    y = fn or q  # ERR with no common Callable type: wrap one in a lambda
 
 
 def at_x_z_w_set_x_if_cython_bint_z_bool(x: cython.bint, z: bool) -> None:
@@ -638,7 +638,7 @@ def at_x_z_w_set_x_if_tuple_int_z_tuple_int_str_none(x: tuple[int, ...], z: tupl
 def at_x_z_w_set_x_if_callable_int_object_z_callable_int(x: Callable[[int], object], z: Callable[[], int]) -> None:
     y = [x, z]
     w = x if LIMIT > 2 else z  # ERR the branches are callables of different signatures
-    v = x or z  # ERR cannot convert 'Callable[[], int]' to 'Callable[[int], object]': it takes 0 parameters, the slot passes 1
+    v = x or z  # ERR with no common Callable type: wrap one in a lambda
 
 
 def at_x_z_w_set_x_if_callable_int_object_z_callable_object_int(x: Callable[[int], object], z: Callable[[object], int]) -> None:

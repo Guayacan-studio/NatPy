@@ -139,6 +139,8 @@ def lambdas_no_argument_types_rejected(c: bool) -> None:
 
 
 def composed_lambdas_rejected() -> None:
+    compose(lambda: 1, lambda q: q)  # ERR this lambda takes 0 parameters, but the 'Callable' it is used as is called with 1
+    compose(lambda q, r: 1, lambda q: q)  # ERR this lambda takes 2 parameters, but the 'Callable' it is used as is called with 1
     h = compose(lambda q: None, lambda q: q)  # ERR cannot infer the type of the lambda parameter 'q': no other argument of 'compose' says what 'A' is -- annotate the variable the result goes into, or pass a 'def'  # ERR cannot infer the type of the lambda parameter 'q': no other argument of 'compose' says what 'B' is -- annotate the variable the result goes into, or pass a 'def'
     h2 = compose(lambda q: gen(1), lambda q: q)  # ERR cannot infer the type of the lambda parameter 'q': no other argument of 'compose' says what 'A' is -- annotate the variable the result goes into, or pass a 'def'  # ERR cannot infer the type of the lambda parameter 'q': no other argument of 'compose' says what 'B' is -- annotate the variable the result goes into, or pass a 'def'
     h4 = compose(lambda q: missing, lambda q: q)  # ERR cannot infer the type of the lambda parameter 'q': no other argument of 'compose' says what 'A' is -- annotate the variable the result goes into, or pass a 'def'  # ERR name 'missing' is not defined  # ERR cannot infer the type of the lambda parameter 'q': no other argument of 'compose' says what 'B' is -- annotate the variable the result goes into, or pass a 'def'

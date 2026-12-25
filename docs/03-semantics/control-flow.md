@@ -582,11 +582,11 @@ including nested inside `if`/`while`/`for`/`try`, but stopping at (not
 descending into) a further-nested `def`/`AsyncFunctionDef`/`lambda` — a
 nested function's own `yield` makes *that* function a generator, not the
 enclosing one. This threads through S4 (`ResolvedFunction::is_generator` +
-`element_type`, interface.cpp's `resolve_function`: the element type T is
-read from the return annotation's first bracketed argument — `Iterator[T]`
-or the fuller `Generator[T, SendType, ReturnType]` spelling, ignoring
-SendType/ReturnType — falling back to `object` for any other annotation
-shape) to S6 codegen: the shared `render_return_type` helper
+`element_type`, interface.cpp's `set_element_type`: the element type T is
+that of the declared `Iterator[T]` or `Iterable[T]`, which may be written
+through a type alias or as `Iterator[T] | None`, and `object` under a bare
+`Iterator`, `-> object` or no annotation; a generator declared to return
+anything else is a compile error) to S6 codegen: the shared `render_return_type` helper
 (emit_header.cpp, reused by emit_source.cpp) substitutes `GeneratorImpl<T>` for
 the function's ordinary computed return type whenever `is_generator` is
 set, and `emit_source.cpp`'s statement emitter lowers a bare-statement
@@ -1110,6 +1110,7 @@ control flow with pyright's precision:
   `static_tail_unreachable`) is not walked; `return`/`raise`/`break`/
   `continue`, `assert False` and a leading-`return`/`raise` `__emit_cpp__`
   end a path. Unreachable code reports nothing.
+- An augmented assignment (`x += 1`) and `del x` read `x` first, so both need it bound, and `del x` leaves it unbound.
 - **Loops.** A `for` target is assigned at the top of the body, so the
   header-to-exit edge leaves it possibly unbound after the loop; a
   `while`-body local likewise. `else:` runs only on the no-`break` edge.
@@ -1155,8 +1156,8 @@ function (undefined behavior). The same path analysis decides it, so a
 `return`/`raise` on every path, a constant-true `while` without `break`, a
 `NoReturn` call or an exhaustive `if`/`elif`/`else` all satisfy it:
 `missing return statement: 'f' can reach the end of its body without
-returning a value`. A generator (its end is the end of iteration), a `Protocol` member, an
-abstract method, an `@overload` stub and an `@__opaque_body__` body are not
+returning a value`. A generator (its end is the end of iteration), a `Protocol` member or an
+abstract method that is only declared (`...`, `pass`, a docstring), an `@overload` stub and an `@__opaque_body__` body are not
 checked, and an `__emit_cpp__` block that returns is trusted to return on the
 paths it does not fall through.
 

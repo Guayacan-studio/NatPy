@@ -412,6 +412,26 @@ def nothing_returned[T](x: T) -> None:
     pass
 
 
+def named[T](t: type[T]) -> str:
+    return t.__name__
+
+
+def same[T](x: T, t: type[T] | None = None) -> T:
+    return x
+
+
+def test_classes_of_the_runtime_as_type_arguments() -> None:
+    assert named(ValueError) == "ValueError" and named(object) == "object" and named(int) == "int"
+    assert str(same(ValueError("a"), ValueError)) == "a"
+    assert same(double)(4) == 8
+
+
+def test_variable_length_tuple_is_built_from_its_argument() -> None:
+    assert tuple[int, ...]([1, 2]) == (1, 2)
+    assert tuple[int, ...](n + 1 for n in [1, 2]) == (2, 3)
+    assert len(tuple[object, ...]()) == 0
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_method_through_subclass_of_generic, test_method_through_subclass_of_generic.__name__)
     registry.add_test_method(test_cls_of_generic_constructs, test_cls_of_generic_constructs.__name__)
@@ -431,4 +451,10 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_fromkeys_and_union, test_fromkeys_and_union.__name__)
     registry.add_test_method(
         test_functions_without_a_plain_result_as_values, test_functions_without_a_plain_result_as_values.__name__
+    )
+    registry.add_test_method(
+        test_classes_of_the_runtime_as_type_arguments, test_classes_of_the_runtime_as_type_arguments.__name__
+    )
+    registry.add_test_method(
+        test_variable_length_tuple_is_built_from_its_argument, test_variable_length_tuple_is_built_from_its_argument.__name__
     )

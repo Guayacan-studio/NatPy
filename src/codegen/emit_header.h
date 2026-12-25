@@ -158,7 +158,7 @@ struct CovariantSlot {
     std::vector<InheritedSlot> forwards;  // the slots that get a forwarder
 };
 CovariantSlot covariant_slot(const natpy::sema::ClassInterface& owner, const natpy::sema::ResolvedFunction& m,
-                              const AnnotationContext& ctx, const std::string& current_module, int budget = 64);
+                             const AnnotationContext& ctx, const std::string& current_module);
 // The virtual function through which an instance reaches the static or class method `m` of its own class
 // (ResolvedFunction::has_static_slot), `declaring` being the class that declares `m`.
 std::string static_slot_cpp_name(const natpy::sema::ClassInterface& declaring, const natpy::sema::ResolvedFunction& m);

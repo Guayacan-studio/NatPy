@@ -1,2 +1,6 @@
 # Hashes written by tools/coverage_gate.py: collapsed in reviews, where tests/coverage/baseline.txt shows the numbers.
 tests/coverage/uncovered.txt linguist-generated
+# Written by tools/coverage_gate.py, which compares them with what it would write.
+tests/coverage/*.txt text eol=lf
+tests/coverage/README.md text eol=lf
+tests/coverage/badge.svg text eol=lf

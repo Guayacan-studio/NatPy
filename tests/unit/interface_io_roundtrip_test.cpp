@@ -15,6 +15,7 @@
 // test_cpp step).
 
 #include <cstdio>
+#include <memory>
 
 #include "../../src/sema/interface_io.h"
 #include "test_check.h"
@@ -310,13 +311,107 @@ int main() {
     NATPY_CHECK_EQ(r.symbol_table.at("Point").module, "mypkg.shapes");
     NATPY_CHECK_EQ(r.symbol_table.at("Point").name, "Point");
 
-    // A truncated/corrupt .ntpi is a diagnostic, never a crash (untrusted
-    // bundle input -- library-bundles.md §5.3).
-    std::vector<natpy::diagnostics::Diagnostic> corrupt_diagnostics;
-    std::optional<ResolvedInterface> corrupt = deserialize_interface(wire.substr(0, wire.size() / 2),
-                                                                      corrupt_diagnostics);
-    NATPY_CHECK(!corrupt.has_value());
-    NATPY_CHECK(!corrupt_diagnostics.empty());
+    std::vector<std::string> wires{wire};
+    // Every kind of constant a decorator argument can default to comes back as it was written, a small float included.
+    {
+        using natpy::frontend::AstNode;
+        using natpy::frontend::AstValue;
+        auto constant = [](AstValue value) {
+            auto node = std::make_unique<AstNode>("Constant", natpy::diagnostics::SourceSpan{});
+            node->set_field("value", std::move(value));
+            return node;
+        };
+        std::vector<std::unique_ptr<AstNode>> defaults;
+        defaults.push_back(constant(AstValue()));
+        defaults.push_back(constant(AstValue(true)));
+        defaults.push_back(constant(AstValue(1e-10)));
+        defaults.push_back(constant(AstValue(std::string("a:b"))));
+        defaults.push_back(constant(AstValue(AstValue::BytesTag{"\xff"})));
+        auto negated = std::make_unique<AstNode>("UnaryOp", natpy::diagnostics::SourceSpan{});
+        negated->set_field("op", AstValue(std::make_unique<AstNode>("USub", natpy::diagnostics::SourceSpan{})));
+        negated->set_field("operand", AstValue(constant(AstValue(2.5))));
+        defaults.push_back(std::move(negated));
+        std::vector<AstValue> items;
+        items.emplace_back(int64_t{7});
+        items.emplace_back(constant(AstValue(int64_t{8})));
+        auto tuple = std::make_unique<AstNode>("Tuple", natpy::diagnostics::SourceSpan{});
+        tuple->set_field("elts", AstValue(std::move(items)));
+        defaults.push_back(std::move(tuple));
+
+        ResolvedInterface with_defaults = original;
+        std::vector<DecoratorCustomArg>& args = with_defaults.decorators.at("trace").custom_args;
+        args.clear();
+        for (const auto& node : defaults) args.push_back(DecoratorCustomArg{"arg", nullptr, node.get()});
+        // ... beside every optional part of a declaration.
+        ClassInterface& full = with_defaults.classes.at("Point");
+        full.fields[0].hash = true;
+        full.fields[0].span.line = 3;
+        full.properties[0].setter = 0;
+        full.properties[0].deleter = 0;
+        full.enum_members[0].str_value = "origin";
+        natpy::sema::ResolvedTypeParam param;
+        param.name = "T";
+        param.bound_name = "object";
+        param.bound = make_resolved_type("object", TypeCategory::Reference);
+        param.default_value = make_resolved_type("int", TypeCategory::Value);
+        param.constraints.push_back(*param.default_value);
+        full.type_params.push_back(param);
+        ResolvedParam& variadic = full.methods[0].params[0];
+        variadic.variadic_element_type = param.bound;
+        natpy::frontend::CppIncludeSpec include;
+        include.header = "limits.h";
+        include.undef_capture.push_back({"INT_MAX", "int"});
+        with_defaults.cpp_includes.push_back(include);
+        with_defaults.protocol_tests.push_back({param.bound->id, param.bound->id, {}});
+        with_defaults.literal_final_values["N"] = {3, false};
+        with_defaults.reexports["P"] = {"mypkg.other", "P", natpy::sema::ReexportOrigin::Kind::Class};
+        natpy::sema::GenericAliasInfo alias;
+        alias.type_param_names = {"T"};
+        alias.value = defaults[0].get();
+        alias.resolved = param.bound;
+        with_defaults.generic_type_aliases["Alias"] = alias;
+
+        const std::string full_wire = serialize_interface(with_defaults);
+        std::optional<ResolvedInterface> read = deserialize_interface(full_wire, diagnostics);
+        NATPY_REQUIRE(read.has_value());
+        NATPY_CHECK_EQ(serialize_interface(*read), full_wire);
+        wires.push_back(full_wire);
+        const std::vector<DecoratorCustomArg>& got = read->decorators.at("trace").custom_args;
+        NATPY_REQUIRE(got.size() == defaults.size());
+        for (size_t k = 0; k < got.size(); ++k) {
+            NATPY_REQUIRE(got[k].default_expr != nullptr);
+            NATPY_CHECK_EQ(natpy::sema::ast_text(*got[k].default_expr), natpy::sema::ast_text(*defaults[k]));
+        }
+        NATPY_CHECK_EQ(got[2].default_expr->get("value")->as_double(), 1e-10);
+
+        // A kind of value this format does not have: the tag after a constant's one field, `value`.
+        std::string unknown_tag = full_wire;
+        const size_t tag_at = unknown_tag.find("8:Constant1:15:value1:");
+        NATPY_REQUIRE(tag_at != std::string::npos);
+        unknown_tag[tag_at + std::string("8:Constant1:15:value1:").size()] = '9';
+        std::vector<natpy::diagnostics::Diagnostic> reported;
+        NATPY_CHECK(!deserialize_interface(unknown_tag, reported).has_value());
+        NATPY_CHECK_EQ(reported.size(), 1);
+    }
+
+    // A truncated or corrupt .ntpi is a diagnostic, never a crash (untrusted bundle input -- library-bundles.md §5.3),
+    // wherever it is cut, and also where a length or a count is no number or far beyond the data.
+    std::vector<std::string> corrupt;
+    for (const std::string& whole : wires) {
+        for (size_t cut = 0; cut < whole.size(); ++cut) corrupt.push_back(whole.substr(0, cut));
+    }
+    const size_t name_at = wire.find("12:mypkg.shapes");
+    NATPY_REQUIRE(name_at != std::string::npos);
+    for (const char* length : {"x2", "/2", "999999", "18446744073709551615"}) {
+        corrupt.push_back(wire.substr(0, name_at) + length + wire.substr(name_at + 2));
+    }
+    corrupt.push_back(wire.substr(0, name_at) + "12:mypkg.shapes18:999999999999999999");
+    for (const std::string& data : corrupt) {
+        std::vector<natpy::diagnostics::Diagnostic> reported;
+        if (deserialize_interface(data, reported).has_value() || reported.size() != 1) {
+            NATPY_CHECK_EQ(data, "(a corrupt interface that was accepted or not reported once)");
+        }
+    }
 
     return natpy::test::finish("interface_io_roundtrip_test");
 }

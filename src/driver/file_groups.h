@@ -23,8 +23,7 @@ namespace natpy::driver {
 /// discovered module path that spell one file differently still meet.
 inline std::string file_group_key(const std::filesystem::path& path) {
     std::error_code ec;
-    std::filesystem::path absolute = std::filesystem::absolute(path, ec);
-    std::string key = glob_normalized(ec ? path : absolute).generic_string();
+    std::string key = glob_normalized(std::filesystem::absolute(path, ec)).generic_string();
 #if defined(_WIN32) || defined(__APPLE__)
     for (char& c : key) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
 #endif

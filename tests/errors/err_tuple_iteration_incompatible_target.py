@@ -4,7 +4,7 @@
 #          the function's own variable), so a slot type not assignable to
 #          that type is rejected -- here an int/str slot into a `Dog`
 # exercises: tuple.md
-# expect-error: is not assignable to it (tuple.md §4)
+# expect-error: the loop stores 'object' into 'x', which already holds 'Dog'
 from __future__ import annotations
 
 

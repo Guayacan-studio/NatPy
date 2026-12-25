@@ -262,7 +262,7 @@ struct ResolvedTypeParam {
     // mid-class-resolution, to see the owning class's own body yet) and is
     // overwritten once every class in the module has a fully resolved
     // method/field list, by interface.cpp's infer_module_type_param_variance
-    // (a monotone fixed point over variance.h's VarianceLattice/walk_type).
+    // (a monotone fixed point over variance.h's walk_type).
     Variance variance = Variance::Invariant;
 };
 
@@ -317,6 +317,9 @@ std::string canonical_resolved_type(const ResolvedType& type);
 // module that declares its own `class ValueError:` shadows this) and only
 // fall back to this predicate once that lookup comes back empty.
 bool is_builtin_exception_name(const std::string& name);
+
+// `int`, `float` or `bool`.
+bool is_builtin_primitive_name(const std::string& name);
 
 // `int`/`float`/`bool`/`object`/`None` or a runtime exception: a class whose `type` value is a runtime singleton held
 // as the flat `type` (a runtime exception's descriptors are not a per-class chain a `type[C]` could name).
@@ -378,15 +381,9 @@ bool is_native_cpp(const ResolvedType& type);
 // unlikely/address).
 bool is_cython_native_function_name(const std::string& name);
 
-// Returns the C++ expression for a cython.libcpp.* method call given the
-// receiver type name, method name, and the bound receiver expression text.
-// For example, for a call `v.push_back(x)` where v: vector[int], returns
-// "v.push_back(x)". Returns nullopt if this method isn't recognized on
-// the given libcpp type.
-std::optional<std::string> cpp_libcpp_method_expression(const std::string& libcpp_type,
-                                                          const std::string& method_name,
-                                                          const std::string& receiver_text,
-                                                          const std::vector<std::string>& arg_texts);
+// The C++ of a call to `method`, one the checker found on `libcpp_type`, with as many `args` as it takes.
+std::string cpp_libcpp_method_expression(const std::string& libcpp_type, const std::string& method,
+                                         const std::string& receiver, const std::vector<std::string>& args);
 
 // The type arguments given to type parameters, by name.
 using TypeArgs = std::map<std::string, TypeId>;
@@ -496,12 +493,7 @@ public:
     // repeated work.
     explicit TypeResolver(ModuleSymbolContext ctx);
 
-    // Resolves any TypeExpr to a ResolvedType. `expr == nullptr` (no
-    // annotation present) returns std::nullopt without emitting a
-    // diagnostic -- callers that require an annotation (validate.cpp's
-    // untyped-parameter rule) check for that separately, since "missing
-    // annotation" and "annotation present but unresolvable" are different
-    // errors.
+    // Resolves any type expression to a ResolvedType, or reports why it cannot; `expr` is not null.
     std::optional<ResolvedType> resolve(natpy::frontend::TypeExpr expr,
                                          natpy::diagnostics::DiagnosticSink& diagnostics);
 
@@ -510,19 +502,6 @@ public:
     // class in scope at all (a builtin primitive, an unresolvable name, or a
     // recognized non-class marker like "ABC" from `abc.ABC`). Memoized.
     std::optional<TypeCategory> classify_class_by_name(const std::string& name);
-    void reclassify_after_substitution(ResolvedType& resolved);
-
-    // True iff `name` resolves to a class (own or imported) whose category
-    // is Value.
-    bool is_value_type_class(const std::string& name);
-
-    // The method names declared directly on class `name` (own module: read
-    // straight from the outline's ClassDecl; imported: not available through
-    // this narrow view -- imported class method names aren't needed by any
-    // current validation rule, so this only serves own-module lookups and
-    // returns nullopt otherwise). Used by validate.cpp's value-type
-    // method-override rule.
-    std::optional<std::vector<std::string>> own_class_method_names(const std::string& name);
 
     // Looks up the ClassDecl for `name` in the module's own outline, or
     // nullptr if `name` isn't an own-module class.
@@ -632,21 +611,17 @@ private:
                                                    natpy::diagnostics::DiagnosticSink& diagnostics);
     std::optional<ResolvedType> resolve_subscript(const natpy::frontend::AstNode& node,
                                                     natpy::diagnostics::DiagnosticSink& diagnostics);
-    // Substitutes type-param references in `type` with the corresponding entry
-    // from `concrete_type_ids` (indexed by position in `type_param_names`).
-    // Walks TypeId::args recursively to replace any TypeId with is_type_param
-    // true whose name matches one of the param names.
-    static void substitute_type_params_in_place(TypeId& type,
-                                                  const std::vector<std::string>& type_param_names,
-                                                  const std::vector<TypeId>& concrete_type_ids);
-    // Looks up a generic alias (same-module or cross-module) and resolves the
-    // Subscript `node` by activating the alias's type params, resolving the
-    // value expression, and substituting the concrete args into the result.
-    // Returns nullopt when `base_name` does not name a generic alias.
-    std::optional<ResolvedType> resolve_generic_alias_subscript(const std::string& base_name,
-                                                                  std::vector<TypeId> concrete_args,
-                                                                  natpy::diagnostics::DiagnosticSink& diagnostics,
-                                                                  const std::string& base_prefix = std::string());
+    // The library name `name` stands for here, under whatever local name it was imported ("" for a class of the program):
+    // `Optional` for `from typing import Optional as Maybe` and for `typing.Optional`, which module_refs.h makes a name.
+    std::string library_name(const std::string& name) const;
+    // `Generic` and `Protocol`: a class with one as its base gets no base from it.
+    bool is_marker_class(const std::string& name) const;
+    // The class `name` names through a `from m import name`, or null.
+    const ExternalClassInfo* find_imported_class(const std::string& name) const;
+    // The generic alias `name` names, this module's own or imported; its `resolved` is empty when the value has an error.
+    std::optional<GenericAliasInfo> find_generic_alias(const std::string& name, natpy::diagnostics::DiagnosticSink& diagnostics,
+                                                       const natpy::diagnostics::SourceSpan& span);
+    ResolvedType instantiate_alias(const GenericAliasInfo& info, const std::vector<TypeId>& args);
     std::optional<ResolvedType> resolve_binop_union(const natpy::frontend::AstNode& node,
                                                      natpy::diagnostics::DiagnosticSink& diagnostics);
     // The union of `arm_exprs` (a flattened `A | B | ...` chain or `Union[A, B, ...]`'s
@@ -668,6 +643,8 @@ public:
     // the only caller, scoping it around one parameter annotation (or, for an
     // `@overload` implementation's own return annotation, around that).
     void set_param_union_context(bool allow) { allow_param_union_ = allow; }
+    // Set while the return annotation of a generator function is resolved.
+    void set_generator_return_context(bool generator) { generator_return_ = generator; }
     // Takes (and clears) the arms recorded by the union just resolved under
     // set_param_union_context(true) -- empty when that resolve() call did not
     // resolve a real multi-arm union (an ordinary type, or `X | None`, or a
@@ -681,6 +658,7 @@ public:
 
 private:
     bool allow_param_union_ = false;
+    bool generator_return_ = false;
     std::vector<ResolvedType> last_alternatives_;
 };
 

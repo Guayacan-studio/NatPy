@@ -57,8 +57,8 @@ namespace fs = std::filesystem;
 // The entries of `dir` as paths below it, sorted; empty when it cannot be read.
 inline std::vector<fs::path> list_directory(const fs::path& dir) {
     std::vector<fs::path> entries;
-    std::error_code ec;
-    for (fs::directory_iterator it(extended_path(dir), ec), end; !ec && it != end; it.increment(ec)) {
+    std::error_code ec;  // an error ends the iteration
+    for (fs::directory_iterator it(extended_path(dir), ec), end; it != end; it.increment(ec)) {
         entries.push_back(dir / it->path().filename());
     }
     std::sort(entries.begin(), entries.end());

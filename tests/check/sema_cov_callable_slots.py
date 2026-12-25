@@ -107,6 +107,10 @@ def take_box_str(a: Box[str]) -> int:
     return 1
 
 
+def case_xs_sort_key_gen(xs: list[int]) -> None:
+    xs.sort(key=gen)
+
+
 def case_take_callable_int_object_ggen() -> None:
     take_callable_int_object(ggen)
 
@@ -115,16 +119,16 @@ def case_take_callable_int_none_co_no(co: CO) -> None:
     take_callable_int_none(co.no)
 
 
-def case_xs_sort_key_gen(xs: list[int]) -> None:
-    xs.sort(key=gen)
-
-
 def case_app3_lambda_q_z_for_z_in_q_1() -> None:
     y = app3(lambda q: (z for z in [q]), 1)
 
 
 def case_take_callable_int_object_print() -> None:
     take_callable_int_object(print)  # ERR cannot convert 'Callable[[int], None]' to 'Callable[[int], object]': its result: a '-> None' result is None, which the non-nullable 'object' cannot hold (write 'object | None' to allow it)
+
+
+def case_xs_sort_key_ovn(xs: list[int]) -> None:
+    xs.sort(key=ovn)  # ERR no signature of 'ovn' matches Callable[[...], U]; available: (int) -> None, (str) -> int
 
 
 def case_take_callable_int_int_int_len() -> None:
@@ -145,10 +149,6 @@ def case_take_callable_int_none_co_va(co: CO) -> None:
 
 def case_take_callable_int_none_co_kw(co: CO) -> None:
     take_callable_int_none(co.kw)  # ERR 'kw' collects *args or **kwargs, so it has no fixed Callable signature as a value -- wrap it in a lambda
-
-
-def case_xs_sort_key_ovn(xs: list[int]) -> None:
-    xs.sort(key=ovn)  # ERR no signature of 'ovn' matches Callable[[...], U]; available: (int) -> None, (str) -> int
 
 
 def case_am_array_1() -> None:

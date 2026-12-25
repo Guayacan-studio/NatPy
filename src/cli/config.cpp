@@ -1,85 +1,16 @@
 #include "cli/config.h"
 #include "cli/args.h"
 
-#include <cstdint>
 #include <cstdlib>
-#include <sstream>
 
 #ifndef NATPY_VERSION
 #define NATPY_VERSION "unknown"
 #endif
 
-// Bumped whenever the refcount-elision analysis or its codegen lowering
-// changes shape (docs/04-compiler-internals/refcount-elision.md). Folded
-// into the global configuration hash below so a change to the pass
-// invalidates every cached artifact -- the stand-in for the not-yet-built
-// per-stage TYPECK_VER/CPPGEN_VER constants (pipeline.md §3).
-#define NATPY_REFCOUNT_OPT_VER 9
-// Bumped whenever noexcept inference (S5.7, noexcept-inference.md) changes what it proves.
-#define NATPY_NOEXCEPT_INFER_VER 1
-
 namespace natpy::cli {
-namespace {
-
-std::uint64_t fnv1a64(const std::string& input) {
-  std::uint64_t hash = 14695981039346656037ull;
-  for (unsigned char ch : input) {
-    hash ^= ch;
-    hash *= 1099511628211ull;
-  }
-  return hash;
-}
-
-std::string to_hex(std::uint64_t value) {
-  std::ostringstream stream;
-  stream << std::hex << value;
-  return stream.str();
-}
-
-std::string flavor_sanitizer_key(const Config& config) {
-  std::string key;
-  for (const std::string& s : config.sanitizers) key += s + ",";
-  return key;
-}
-
-std::string compute_global_config_hash(const Config& config) {
-  std::ostringstream seed;
-  seed << config.version << '|'
-       << (config.no_gc ? "no_gc" : "gc") << '|'
-       << (config.no_stdlib ? "no_stdlib" : "stdlib") << '|'
-       << config.optimize << '|'
-       << (config.debug ? "debug" : "nodebug") << '|'
-       << (config.flto ? "flto" : "noflto") << '|'
-       << flavor_sanitizer_key(config) << '|'
-       << config.lto_cache << '|'
-       << config.ast_bridge << '|'
-       << (config.no_line_directives ? "no_line" : "line") << '|'
-       << (config.refcount_opt ? "rcopt" : "norcopt") << '|'
-       << (config.noexcept_inference ? "nxinf" : "nonxinf") << '|'
-       << (config.forward_decl_imports ? "fwdimp" : "nofwdimp") << '|'
-       << (!config.rtti.has_value() ? "rtti-default" : *config.rtti ? "rtti" : "nortti") << '|'
-       << (config.no_section_gc ? "no_secgc" : "secgc") << '|'
-       << (config.emit_vcxproj.empty() ? "rel_src" : "abs_src") << '|';
-  for (const FileGroup& group : config.file_groups) {
-    seed << '[';
-    for (const std::string& glob : group.globs) seed << glob << ';';
-    seed << group.optimize << ',' << (group.lto ? (*group.lto ? "lto" : "nolto") : "-") << ','
-         << (group.replace_flags ? "replace" : "append");
-    for (const std::string& flag : group.flags) seed << ',' << flag;
-    seed << ']';
-  }
-  if (!config.store_effect_pins) seed << "|nopins";  // appended only when off: the default's hash is unchanged
-  if (config.native_numbers) seed << "|native-numbers";
-  if (!config.entry_name.empty()) seed << "|entry=" << config.entry_name;
-  seed << '|' << NATPY_REFCOUNT_OPT_VER << '|' << NATPY_NOEXCEPT_INFER_VER;
-  return to_hex(fnv1a64(seed.str()));
-}
-
-}  // namespace
-
 std::string compiler_version() { return NATPY_VERSION; }
 
-Config build_config(const ParsedArgs& args) {
+Config build_config(const ParsedArgs& args, backend::HostPlatform host) {
   Config config;
   config.check_only = args.check;
   config.compile_only = args.compile_only;
@@ -123,9 +54,8 @@ Config build_config(const ParsedArgs& args) {
   config.jobs = args.jobs;
   config.cache_dir = args.cache_dir;
   config.compile_cache = args.compile_cache;
-  if (config.compile_cache.empty()) {
-    const char* from_env = std::getenv("NATPY_COMPILE_CACHE");
-    if (from_env != nullptr) config.compile_cache = from_env;
+  if (const char* from_env = std::getenv("NATPY_COMPILE_CACHE"); from_env != nullptr && args.compile_cache.empty()) {
+    config.compile_cache = from_env;
   }
   config.unity_build = args.unity_build;
   config.clean = args.clean;
@@ -196,12 +126,7 @@ Config build_config(const ParsedArgs& args) {
   if (!config.sanitizers.empty()) {
     std::string joined;
     for (const std::string& s : config.sanitizers) joined += (joined.empty() ? "" : ",") + s;
-#if defined(_WIN32)
-    const bool msvc = config.windows_toolchain == "msvc";
-#else
-    const bool msvc = false;
-#endif
-    if (msvc) {
+    if (host == backend::HostPlatform::Windows && config.windows_toolchain == "msvc") {
       // cl.exe supports only AddressSanitizer (the driver rejects the other kinds); one driver
       // compiles and links, so the compile flag also pulls in the ASan runtime libraries.
       config.cxxflags.push_back("/fsanitize=address");
@@ -211,7 +136,6 @@ Config build_config(const ParsedArgs& args) {
     }
   }
   config.version = compiler_version();
-  config.global_config_hash = compute_global_config_hash(config);
   return config;
 }
 

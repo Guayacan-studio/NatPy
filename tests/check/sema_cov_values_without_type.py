@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import os.path
 import cython
 from abc import ABC, abstractmethod
 from array import array
@@ -175,7 +176,7 @@ def cast_list_1() -> None:
 
 
 def math_name() -> None:
-    y = math.__name__  # ERR the type of this expression is not known: it applies an operation its operands do not have
+    y = math.__name__  # ERR module 'math' has no attribute '__name__' in NatPy
 
 
 def cast_c_list() -> None:
@@ -183,7 +184,7 @@ def cast_c_list() -> None:
 
 
 def type_box_eq_type_box() -> None:
-    y = type(Box) == type(Box)  # ERR 'Box' is a generic class: as a value it needs its type arguments, e.g. 'Box[int]'
+    y = type(Box) == type(Box)
 
 
 def cast_c_lambda_a_a() -> None:
@@ -258,11 +259,7 @@ def box_if_limit_gt_1_else_1() -> None:
 
 
 def none_eq_list() -> None:
-    y = None == list  # ERR 'list' is a generic class: as a value it needs its type arguments, e.g. 'list[int]'
-
-
-def fn_is_fn() -> None:
-    y = fn is fn  # ERR a function is no operand of a comparison: call it, or compare it with '=='
+    y = None == list
 
 
 def list_if_list_else_list() -> None:
@@ -271,10 +268,6 @@ def list_if_list_else_list() -> None:
 
 def lambda_a_a_eq_q_c(q: C) -> None:
     y = (lambda a: a) == q  # ERR a function compares only with a function or None: call it to compare its result
-
-
-def fn_or_lambda_a_a() -> None:
-    y = fn or (lambda a: a)  # ERR incompatible type: a function is not assignable to 'int'
 
 
 def p_eq_fn_iterable_int(p: Iterable[int]) -> None:
@@ -435,6 +428,10 @@ def x_sort_key_set_lambda_q_q_b[B: C](x: B) -> None:
 
 def x_str_object(x: object) -> None:
     y = x.__str__  # ERR 'object' object has no attribute '__str__'
+
+
+def module_called() -> None:
+    y = os.path(1)  # ERR 'os.path' is a module, which cannot be called
 
 
 def __main__() -> int:

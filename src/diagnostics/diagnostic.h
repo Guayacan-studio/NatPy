@@ -87,45 +87,27 @@ struct Diagnostic {
 // `parse_module`.
 using DiagnosticSink = std::vector<Diagnostic>;
 
+inline bool has_errors(const DiagnosticSink& diagnostics) {
+    for (const Diagnostic& diagnostic : diagnostics) {
+        if (diagnostic.severity == Severity::Error) return true;
+    }
+    return false;
+}
+
 // Renders `stage` as the lowercase token used in JSON diagnostics
 // (render_json in render.h) and as a natural-language stage name for human
 // output.
 inline const char* stage_name(Stage stage) {
-    switch (stage) {
-        case Stage::Parse:
-            return "parse";
-        case Stage::Outline:
-            return "outline";
-        case Stage::Graph:
-            return "graph";
-        case Stage::Resolve:
-            return "resolve";
-        case Stage::Check:
-            return "check";
-        case Stage::Codegen:
-            return "codegen";
-        case Stage::Backend:
-            return "backend";
-        case Stage::Config:
-            return "config";
-        case Stage::Internal:
-            return "internal";
-    }
-    return "internal";
+    static constexpr const char* names[] = {"parse", "outline", "graph",  "resolve", "check",
+                                            "codegen", "backend", "config", "internal"};
+    return names[static_cast<int>(stage)];
 }
 
 // Renders `severity` as the lowercase token used in JSON diagnostics and in
 // the `file:line:col: <severity>: message` human shape.
 inline const char* severity_name(Severity severity) {
-    switch (severity) {
-        case Severity::Error:
-            return "error";
-        case Severity::Warning:
-            return "warning";
-        case Severity::Note:
-            return "note";
-    }
-    return "error";
+    static constexpr const char* names[] = {"error", "warning", "note"};
+    return names[static_cast<int>(severity)];
 }
 
 }  // namespace natpy::diagnostics

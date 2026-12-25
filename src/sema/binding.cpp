@@ -108,7 +108,7 @@ std::variant<BindingPlan, BindingError> bind_call_arguments(const ResolvedFuncti
         if (!kw.name.has_value()) {
             // A call-site `**expr` spread merges into `**kwargs`; its keys are unknown until run time, so it can
             // never fill a named parameter statically.
-            if (!kwarg_index.has_value() || kw.value == nullptr) {
+            if (!kwarg_index.has_value()) {
                 BindingError err;
                 err.kind = BindingErrorKind::UnsupportedSpread;
                 err.message = "cannot spread '**' argument into '" + fn.name +

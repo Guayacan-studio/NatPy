@@ -15,7 +15,7 @@
 # expect-error: unsupported pointer arithmetic 'cython.pointer[cython.int]' + 'cython.pointer[cython.int]'
 # expect-error: unsupported pointer arithmetic 'int' - 'cython.pointer[cython.int]'
 # expect-error: unsupported pointer arithmetic 'cython.pointer[cython.int]' + 'float'
-# expect-error: cannot convert 'Callable[[int], int]' to 'Callable[[], int]'
+# expect-error: the operands of 'or' are callables of different signatures ('Callable[[], int]' and 'Callable[[int], int]') with no common Callable type
 
 import cython
 from cython.libcpp import vector

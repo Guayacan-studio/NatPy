@@ -66,9 +66,11 @@ include.
   header.
 - A module-level `__cpp_include__("header.h", ...)` statement takes the same
   arguments and needs no class to hang on; its headers (and its
-  `undef_capture` symbols) come before every class's. Its arguments must be
-  literals -- a computed header name is an outline-stage error -- and, like
-  the decorator, it needs `from natpy import __cpp_include__`.
+  `undef_capture` symbols) come before every class's. Like the decorator, it
+  needs `from natpy import __cpp_include__`.
+- The arguments must be literals of the shapes described here: a computed
+  header name, another keyword or an `undef_capture` entry of another type is
+  an outline-stage error, in the decorator and in the statement.
 - This is typically used for RT storage headers such as
   `<natpy_rt/collections.h>`.
 

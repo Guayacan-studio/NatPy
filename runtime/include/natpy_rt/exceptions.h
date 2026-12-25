@@ -49,6 +49,7 @@ std::string natpy_exception_str_utf8(E* e);
         ::NatPy::rt::natpy_type_hash("builtins.type"), ::NatPy::rt::natpy_type_hash("builtins." #Name)); \
     static constexpr bool natpy_primary = true;                                           \
     static constexpr const char* natpy_qualname = "type";                                 \
+    using natpy_instance = ::NatPy::rt::Ref<Name>;                                        \
     using natpy_bases = ::NatPy::rt::natpy_type_list<::NatPy::rt::type>;
 
 // Root class for all language-level exceptions: an ordinary `Ref<T>`-managed reference class (it inherits `object`

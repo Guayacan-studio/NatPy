@@ -108,10 +108,6 @@ def case_t2_index_x_ni(ni: cython.int, t2: tuple[int, str]) -> None:
     y = t2.index('x', ni)
 
 
-def case_tuple_int_cc_1(cc: CC) -> None:
-    y = tuple[int, ...](cc, 1)
-
-
 def case_array_d1_m_a_1(d1: D) -> None:
     y = array(d1.m, a=1)  # ERR array() takes no keyword arguments
 
@@ -196,8 +192,16 @@ def case_ccast_a_1_b_2(b: bool) -> None:
     y = ccast('a', 1, b=2)  # ERR cast() takes exactly 2 arguments: a type and a value
 
 
+def case_sum_list_str() -> None:
+    y = sum(list[str], [])  # ERR incompatible type: 'type[list[str]]' is not assignable to '_Iterable[list[object]]'  # ERR type argument 'list' is not a member of the constraint set of type parameter 'T' of 'sum' -- must be one of (int, float)
+
+
 def case_t2_index_1_2_3_4(t2: tuple[int, str]) -> None:
     y = t2.index(1, 2, 3, 4)  # ERR 'tuple.index' takes a value and optional start/stop positions
+
+
+def case_tuple_int_cc_1(cc: CC) -> None:
+    y = tuple[int, ...](cc, 1)  # ERR too many positional arguments to '__init__': expected at most 1, got 2
 
 
 def __main__() -> int:

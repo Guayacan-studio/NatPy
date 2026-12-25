@@ -1,0 +1,7 @@
+kind = "error"
+expect = "error"
+main = "main"
+source-paths = ["."]
+summary = "a stdlib class reached through a re-export of a module the project replaces: a diagnostic, never an import of the project's module by itself"
+exercises = ["modules.md"]
+expect-error = "unresolved type 'FileIO' in module 'zipfile'"

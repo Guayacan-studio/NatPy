@@ -15,7 +15,7 @@ namespace {
 bool is_ident_char(char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_'; }
 
 size_t skip_space(const std::string& code, size_t i) {
-    while (i < code.size() && std::isspace(static_cast<unsigned char>(code[i])) != 0) ++i;
+    while (std::isspace(static_cast<unsigned char>(code[i])) != 0) ++i;
     return i;
 }
 
@@ -68,7 +68,7 @@ std::string shorten_module_names(const std::string& text, const std::set<std::st
             const size_t next = code.find(kRoot, at);
             if (next == std::string::npos || next >= end) break;
             size_t name_end = next + kRoot.size();
-            while (name_end < end && is_ident_char(code[name_end])) ++name_end;
+            while (is_ident_char(code[name_end])) ++name_end;
             const bool qualified = next > 0 && (is_ident_char(code[next - 1]) || code[next - 1] == ':');
             const bool found = !qualified && code.compare(name_end, 2, "::") == 0 &&
                                names.count(code.substr(next + kRoot.size(), name_end - next - kRoot.size())) != 0;
@@ -150,8 +150,8 @@ std::string drop_redundant_parens(const std::string& marked) {
     for (size_t from = 0;;) {
         const size_t begin = marked.find(kGlueOpen, from);
         const size_t end = begin == std::string::npos ? begin : marked.find(kGlueClose, begin);
-        text.append(marked, from, begin == std::string::npos || end == std::string::npos ? std::string::npos : begin - from);
-        if (begin == std::string::npos || end == std::string::npos) break;
+        text.append(marked, from, begin == std::string::npos ? std::string::npos : begin - from);
+        if (begin == std::string::npos) break;
         const size_t raw = begin + kGlueOpen.size();
         glue.emplace_back(text.size(), text.size() + end - raw);
         text.append(marked, raw, end - raw);
@@ -354,11 +354,11 @@ std::string strip_capture_default(std::string text) {
         if (c == '[' && opens_lambda(code, i)) {
             pending.push_back(nesting);
             const size_t first = skip_space(code, i + 1);
-            if (lambda_depth == 0 && first < code.size() && (code[first] == '&' || code[first] == '=')) {
+            if (lambda_depth == 0 && (code[first] == '&' || code[first] == '=')) {
                 const size_t after = skip_space(code, first + 1);
-                if (after < code.size() && code[after] == ']') {
+                if (code[after] == ']') {
                     erased.emplace_back(i + 1, after);  // `[&]` -> `[]`
-                } else if (after < code.size() && code[after] == ',') {
+                } else if (code[after] == ',') {
                     erased.emplace_back(i + 1, skip_space(code, after + 1));  // `[=, x = e]` -> `[x = e]`
                 }
             }
@@ -413,11 +413,18 @@ std::string with_this(const std::string& text, const std::string& object) {
     size_t copied = 0;
     for (size_t i = code.find("this"); i != std::string::npos; i = code.find("this", i + 4)) {
         const size_t end = i + 4;
-        if ((i != 0 && is_ident_char(code[i - 1])) || (end < code.size() && is_ident_char(code[end]))) continue;
-        const bool whole = i >= copied + 2 && code.compare(i - 2, 2, "(*") == 0 && code.compare(end, 1, ")") == 0;
+        if ((i != 0 && is_ident_char(code[i - 1])) || is_ident_char(code[end])) continue;
+        const bool value = i != 0 && code[i - 1] == '*';
+        // `(*this)` in parentheses of its own, not those of a call.
+        const bool grouped = value && i > 1 && code[i - 2] == '(' && code[end] == ')' &&
+                             (i == 2 || (!is_ident_char(code[i - 3]) &&
+                                         std::string_view(")]}>").find(code[i - 3]) == std::string_view::npos));
         const bool member = code.compare(end, 2, "->") == 0;
-        out.append(text, copied, i - copied - (whole ? 2 : 0)).append(whole || member ? "" : "&").append(object).append(member ? "." : "");
-        copied = end + (whole ? 1 : member ? 2 : 0);
+        out.append(text, copied, i - copied - (grouped ? 2 : value ? 1 : 0));
+        if (!value && !member) out += '&';
+        out += object;
+        if (member) out += '.';
+        copied = end + (grouped ? 1 : member ? 2 : 0);
     }
     return out.append(text, copied, std::string::npos);
 }

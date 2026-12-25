@@ -41,15 +41,15 @@ struct Handler {
 size_t parse_try_statement(const std::string& code, size_t i, std::vector<Handler>& handlers,
                            std::set<std::string>& captured) {
     i = skip_space(code, i);
-    if (i >= code.size() || code[i] != '{') return i;
+    if (code[i] != '{') return i;
     i = skip_group(code, i, '{', '}');
     for (;;) {
         size_t k = skip_space(code, i);
-        if (code.compare(k, 5, "catch") != 0 || (k + 5 < code.size() && is_ident_char(code[k + 5]))) return i;
+        if (code.compare(k, 5, "catch") != 0 || is_ident_char(code[k + 5])) return i;
         k = skip_space(code, k + 5);
-        if (k >= code.size() || code[k] != '(') return i;
+        if (code[k] != '(') return i;
         k = skip_space(code, skip_group(code, k, '(', ')'));
-        if (k >= code.size() || code[k] != '{') return i;
+        if (code[k] != '{') return i;
         i = skip_group(code, k, '{', '}');
         handlers.push_back({k, i});
         static const std::string stores[] = {"= std::current_exception()", "= std::move(__natpy_thrown.exc)",
@@ -57,9 +57,9 @@ size_t parse_try_statement(const std::string& code, size_t i, std::vector<Handle
         for (const std::string& store : stores) {
             for (size_t at = code.find(store, k); at != std::string::npos && at < i; at = code.find(store, at + 1)) {
                 size_t e = at;
-                while (e > k && std::isspace(static_cast<unsigned char>(code[e - 1])) != 0) --e;
+                while (std::isspace(static_cast<unsigned char>(code[e - 1])) != 0) --e;
                 size_t b = e;
-                while (b > k && is_ident_char(code[b - 1])) --b;
+                while (is_ident_char(code[b - 1])) --b;
                 if (b < e) captured.insert(code.substr(b, e - b));
             }
         }
@@ -149,7 +149,7 @@ std::optional<std::string> scan(const std::string& code, size_t i, size_t end, S
                 continue;
             }
             size_t after = skip_space(code, body->close);
-            if (!mode.skip_lambdas || (after < end && code[after] == '(')) {
+            if (!mode.skip_lambdas || code[after] == '(') {
                 if (auto v = scan(code, body->open + 1, body->close - 1, mode, false, captured)) return v;
             }
             i = body->close;
@@ -175,7 +175,7 @@ std::optional<std::string> scan(const std::string& code, size_t i, size_t end, S
         // Re-raising what a skipped block threw (a `finally`'s rethrow, an `except` dispatch's bare `raise` or miss).
         if (id == "rethrow_exception" || (runtime && id == "natpy_reraise")) {
             size_t k = skip_space(code, j);
-            size_t close = k < end && code[k] == '(' ? skip_group(code, k, '(', ')') : k;
+            size_t close = code[k] == '(' ? skip_group(code, k, '(', ')') : k;
             std::string arg = close > k + 1 ? code.substr(k + 1, close - k - 2) : std::string();
             arg = arg.substr(0, arg.find(','));
             arg.erase(0, arg.find_first_not_of(" \t\n"));
@@ -185,7 +185,7 @@ std::optional<std::string> scan(const std::string& code, size_t i, size_t end, S
             continue;
         }
         if (id == "throw") {
-            if (!(in_handler && skip_space(code, j) < end && code[skip_space(code, j)] == ';')) return std::string(id);
+            if (!(in_handler && code[skip_space(code, j)] == ';')) return std::string(id);
         }
         if (runtime && (id.starts_with("natpy_throw_") || raising.count(id) != 0)) return std::string(id);
         if (mode.glue) {
@@ -200,8 +200,8 @@ std::optional<std::string> scan(const std::string& code, size_t i, size_t end, S
         const bool division = runtime && divisions.count(id) != 0;
         if (division || (runtime && shifts.count(id) != 0)) {
             size_t k = skip_space(code, j);
-            if (k < end && code[k] == '<') k = skip_space(code, skip_group(code, k, '<', '>'));
-            if (k >= end || code[k] != '(') return std::string(id);
+            if (code[k] == '<') k = skip_space(code, skip_group(code, k, '<', '>'));
+            if (code[k] != '(') return std::string(id);
             size_t close = skip_group(code, k, '(', ')');
             // The divisor or count is the last top-level argument.
             size_t last = k + 1;

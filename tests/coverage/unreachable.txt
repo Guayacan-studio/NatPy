@@ -1,0 +1,10 @@
+# Code left out of the coverage figure, or not judged by its gate (docs/04-compiler-internals/testing.md section 11.2).
+# One entry is:
+#
+#   <file>: <reason>: <why no test can run it>
+#       <the exact lines of the source, 1 to 8, indented>
+#
+# Reasons: `invariant` (it runs only if natpy or the runtime has a bug, and ends in the failure), `system` (it runs only
+# if the system refuses what no test can make it refuse) and `race` (it needs two threads to meet: it stays in the figure
+# as uncovered and is not judged). The gate rejects an entry whose text is not in the file exactly once, or that a test
+# covers.

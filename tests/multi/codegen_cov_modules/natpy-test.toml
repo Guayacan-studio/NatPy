@@ -1,0 +1,7 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "what an importing module sees through names of its own: a module `array` and classes `list` and `str` of the program beside the builtins of those names, whose items and lengths run user code while a field is held; a call of a Callable variable of another module, which the call replaces; an `except Exception` where the module defines that name"
+exercises = ["04-compiler-internals/store-effects.md", "04-compiler-internals/noexcept-inference.md", "05-stdlib/module-resolution.md"]
+expect-stdout = ["old5 new", "old7 item", "old4 length", "length2 grid", "imported missed", "8", "caught zero", "own caught", "own missed"]

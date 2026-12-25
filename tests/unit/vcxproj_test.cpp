@@ -83,7 +83,230 @@ vs::Configuration sample(const std::string& name, const std::string& out) {
 
 }  // namespace
 
+std::string unused_stamp;
+
+// The flags of a compile, and the settings they become.
+vs::ClSettings compile_settings(std::vector<std::string> flags, bool clang_cl = false) {
+    CxxInvokeRequest req;
+    req.cxxflags = std::move(flags);
+    return vs::classify_compile(req, clang_cl);
+}
+
+vs::LinkSettings link_settings(std::vector<std::string> flags, bool clang_cl = false) {
+    CxxInvokeRequest req;
+    req.emit_kind = EmitKind::Binary;
+    req.ldflags = std::move(flags);
+    return vs::classify_link(req, {}, clang_cl);
+}
+
+void test_flag_spellings() {
+    using Names = std::vector<std::string>;
+    // One-letter options take the rest of their token, or the next one, or nothing at the end.
+    vs::ClSettings cl = compile_settings({"-DA=1", "/D", "B", "-Iinc", "/I", "dir", "", "-wd4100", "plain", "/D"});
+    NATPY_CHECK((cl.defines == Names{"A=1", "B", ""} && cl.include_dirs == Names{"inc", "dir"}));
+    NATPY_CHECK(cl.disabled_warnings == Names{"4100"} && cl.options.back() == "plain");
+    const std::pair<const char*, const char*> sets[] = {{"SSE", "StreamingSIMDExtensions"},
+                                                        {"sse2", "StreamingSIMDExtensions2"},
+                                                        {"AVX512", "AdvancedVectorExtensions512"},
+                                                        {"IA32", "NoExtensions"}};
+    for (const auto& [arch, value] : sets) {
+        NATPY_CHECK_EQ(compile_settings({std::string("/arch:") + arch}).enhanced_instruction_set, value);
+    }
+    NATPY_CHECK_EQ(compile_settings({"/arch:ARMv8"}).options.back(), "/arch:ARMv8");
+    NATPY_CHECK(compile_settings({"-fsanitize=address"}, true).asan);
+    NATPY_CHECK_EQ(compile_settings({"-Wextra"}, true).options.back(), "/clang:-Wextra");
+    NATPY_CHECK_EQ(compile_settings({"/W4"}, true).options.back(), "/W4");
+
+    vs::LinkSettings link = link_settings({"-libpath:a", "/NODEFAULTLIB:b.lib", "-nodefaultlib", "/SUBSYSTEM:windows",
+                                           "-ENTRY:start", "x.OBJ", "y.o", "z.a", "k.lib", "/abs/dir/lib.lib", "", "@rsp",
+                                           "/OPT:REF", "-verbose"});
+    NATPY_CHECK(link.library_dirs == Names{"a"} && link.ignored_libraries == Names{"b.lib"});
+    NATPY_CHECK(link.ignore_all_default_libraries && link.subsystem == "Windows" && link.entry == "start");
+    NATPY_CHECK((link.dependencies == Names{"x.OBJ", "y.o", "z.a", "k.lib", "/abs/dir/lib.lib"}));
+    NATPY_CHECK((link.options == Names{"@rsp", "/OPT:REF", "-verbose"}));
+    NATPY_CHECK_EQ(link_settings({"/SUBSYSTEM:CONSOLE,6.0"}).options.size(), 1U);
+    NATPY_CHECK_EQ(link_settings({"/SUBSYSTEM:NATIVE"}).subsystem, "Native");
+
+    // A clang-cl variant's flags are its driver's: what they mean to lld-link is kept, the rest is dropped.
+    link = link_settings({"-Wl,/MAP,/OPT:REF", "-Xlinker", "/DEBUG", "-L", "d", "-Le", "-LIBPATH:f", "-lz", "-fuse-ld=lld",
+                          "-flto=thin", "-fsanitize=address", "--target=x", "-fms-runtime-lib=dll", "-march=x86-64-v3",
+                          "-shared", "-g", "-L"}, true);
+    NATPY_CHECK((link.library_dirs == Names{"d", "e", "f"} && link.dependencies == Names{"z.lib"}));
+    NATPY_CHECK((link.options == Names{"/MAP", "/OPT:REF", "/DEBUG"}));
+    NATPY_CHECK(link_settings({"-Xlinker"}, true).options.empty());
+
+    CxxInvokeRequest req;
+    req.optimize = "2";
+    req.emit_kind = EmitKind::Shared;
+    NATPY_CHECK(vs::classify_link(req, {}).opt_ref && vs::classify_link(req, {}).opt_icf);
+    req.cxxflags = {"/fsanitize=address"};
+    NATPY_CHECK(!vs::classify_link(req, {}).opt_icf);
+    req.emit_kind = EmitKind::Static;
+    NATPY_CHECK(!vs::classify_link(req, {}).opt_ref);
+}
+
+// Everything a configuration may carry, and what each part becomes in the project file.
+void test_every_setting() {
+    vs::Configuration c = sample("a%$@;'&<>\"", "C:/game/out");
+    c.debug_args = "--x \"y\"";
+    c.include_path = {"C:/inc;x"};
+    c.library_path = {"C:/lib"};
+    c.executable_path = {"C:/bin"};
+    c.game_config = "C:/MicrosoftGame.config";
+    c.gdk_edition = "250400";
+    c.link.ignore_all_default_libraries = true;
+    c.link.subsystem = "Console";
+    c.link.entry = "start";
+    c.link.opt_ref = c.link.opt_icf = true;
+    c.link.flto = true;
+    c.regen_argv = {"C:/a b/natpy.exe", "", "@x.rsp"};
+    c.base.asan = true;
+    std::string text = vs::render_vcxproj("game", {c}, unused_stamp);
+    for (const char* part :
+         {"a%25%24%40%3B%27&amp;&lt;&gt;&quot;", "<IncludePath>C:\\inc%3Bx;$(IncludePath)", "<LibraryPath>C:\\lib;",
+          "<ExecutablePath>C:\\bin;", "<IgnoreAllDefaultLibraries>true", "<SubSystem>Console", "<EntryPointSymbol>start",
+          "<EnableCOMDATFolding>true", "UseLinkTimeCodeGeneration", "&quot;C:/a b/natpy.exe&quot; &quot;&quot; %40x.rsp",
+          "<EnableASAN>true", "<XdkEditionTarget>250400", "<MGCCompile Include=", "<LocalDebuggerCommandArguments>"}) {
+        NATPY_CHECK(contains(text, part));
+    }
+    const std::optional<vs::Configuration> back = vs::from_json(vs::to_json(c));
+    NATPY_REQUIRE(back.has_value());
+    NATPY_CHECK_EQ(vs::to_json(*back), vs::to_json(c));
+    NATPY_CHECK(!vs::from_json("{\"version\": 99}").has_value() && !vs::from_json("[]").has_value());
+    NATPY_CHECK(vs::from_json("{\"version\": 1, \"python_sources\": [[\"a\"]]}")->python_sources.size() == 1);
+
+    // Edit and Continue: x64, unoptimized, debug, not LTO, not ASan, not clang-cl.
+    c.link = {};
+    c.base = {};
+    c.base.debug = true;
+    c.base.optimize = "0";
+    NATPY_CHECK(vs::edit_and_continue(c));
+    const auto without = [&](auto change) {
+        vs::Configuration other = c;
+        change(other);
+        return !vs::edit_and_continue(other);
+    };
+    NATPY_CHECK(without([](auto& o) { o.base.debug = false; }) && without([](auto& o) { o.base.optimize = "1"; }) &&
+                without([](auto& o) { o.base.flto = true; }) && without([](auto& o) { o.base.asan = true; }) &&
+                without([](auto& o) { o.platform = "Gaming.Desktop.x64"; }) &&
+                without([](auto& o) { o.toolset = vs::kClangClToolset; }));
+
+    // A unit's own settings appear only where they differ from the build's.
+    const auto unit_text = [&](auto change) {
+        vs::Configuration other = c;
+        vs::Unit unit;
+        unit.source = "elsewhere.cpp";  // not below the generated root
+        unit.object = "e.obj";
+        unit.cl = other.base;
+        change(unit.cl);
+        other.units = {unit};
+        other.platform = "Gaming.Desktop.x64";
+        const std::string all = vs::render_vcxproj("game", {other}, unused_stamp);
+        NATPY_CHECK(contains(vs::render_filters({other}), "Generated C++"));
+        return all.substr(all.find("elsewhere.cpp"));
+    };
+    NATPY_CHECK(contains(unit_text([](auto& cl) { cl.rtti = true; }), "<RuntimeTypeInfo>true"));
+    NATPY_CHECK(contains(unit_text([](auto& cl) { cl.c_language = true; }), "<RuntimeTypeInfo></RuntimeTypeInfo>"));
+    NATPY_CHECK(contains(unit_text([](auto& cl) { cl.debug = false; }), "<DebugInformationFormat>None"));
+    NATPY_CHECK(contains(unit_text([](auto& cl) { cl.flto = true; }), "<WholeProgramOptimization>true"));
+    NATPY_CHECK(contains(unit_text([](auto& cl) { cl.section_gc = !cl.section_gc; }), "ObjectFileName"));
+    for (const auto& [level, value] : {std::pair("s", "MinSpace"), std::pair("z", "MinSpace"), std::pair("1", "MinSpace"),
+                                       std::pair("2", "MaxSpeed")}) {
+        const std::string own = unit_text([&, level = std::string(level)](auto& cl) { cl.optimize = level; });
+        NATPY_CHECK(contains(own, std::string("<Optimization>") + value));
+        NATPY_CHECK_EQ(contains(own, "<FavorSizeOrSpeed>Size"), std::string(value) == "MinSpace" && std::string(level) != "1");
+    }
+    c.base.optimize = "2";
+    c.base.section_gc = false;
+    NATPY_CHECK(contains(unit_text([](auto& cl) { cl.section_gc = true; }), "<FunctionLevelLinking>true"));
+    c.base.section_gc = true;
+    NATPY_CHECK(contains(unit_text([](auto& cl) { cl.section_gc = false; }), "<FunctionLevelLinking></FunctionLevelLinking>"));
+    c.base.enhanced_instruction_set = "AdvancedVectorExtensions";
+    NATPY_CHECK(contains(unit_text([](auto& cl) { cl.enhanced_instruction_set.clear(); }), "NotSet"));
+
+    // A unit that cannot be edited while it runs, in a configuration that can.
+    vs::Configuration edited = sample("debug", "C:/game/out");
+    edited.debug_args.clear();
+    edited.debug_env.clear();
+    edited.link.library_dirs = {"C:/lib"};
+    edited.headers.push_back("C:/game/out/top.h");
+    edited.base.debug = true;
+    for (auto change : {+[](vs::ClSettings& cl) { cl.optimize = "1"; }, +[](vs::ClSettings& cl) { cl.flto = true; }}) {
+        vs::Unit unit;
+        unit.source = "/outside/any/root.cpp";
+        unit.object = "e.obj";
+        unit.cl = edited.base;
+        change(unit.cl);
+        edited.units = {unit};
+        text = vs::render_vcxproj("game", {edited}, unused_stamp);
+        NATPY_CHECK(contains(text, "EditAndContinue") && contains(text, "ProgramDatabase"));
+        NATPY_CHECK(contains(text, "<AdditionalLibraryDirectories>C:\\lib<"));
+        NATPY_CHECK(!contains(text, "LocalDebuggerCommandArguments") && !contains(text, "LocalDebuggerEnvironment"));
+    }
+    NATPY_CHECK(contains(vs::render_filters({edited}), "Generated C++"));
+
+    // A static library, archived by lib.exe or llvm-lib.
+    c.configuration_type = "StaticLibrary";
+    for (const bool clang_cl : {false, true}) {
+        c.toolset = clang_cl ? vs::kClangClToolset : "v143";
+        for (const bool flto : {false, true}) {
+            c.link.flto = flto;
+            text = vs::render_vcxproj("game", {c}, unused_stamp);
+            NATPY_CHECK_EQ(contains(text, "<LinkTimeCodeGeneration>true"), flto && !clang_cl);
+        }
+    }
+    c.configuration_type = "Application";
+    NATPY_CHECK(contains(vs::render_vcxproj("game", {c}, unused_stamp), "<LinkTimeCodeGeneration>Default"));
+}
+
+void test_installed_visual_studio() {
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "natpy_vswhere_test";
+    std::filesystem::remove_all(dir);
+    std::string note;
+    natpy::backend::ToolchainHost host;
+    host.env = [](const char*) { return std::nullopt; };
+    NATPY_CHECK_EQ(vs::toolset_for_version("auto", note, host), "v143");
+    NATPY_CHECK(contains(note, "no Visual Studio 2022 or 2026"));
+#if !defined(_WIN32)
+    for (const auto& [version, toolset] : {std::pair("18.1.2", "v145"), std::pair("17.9", "v143"), std::pair("16.4", "v143")}) {
+        const std::filesystem::path vswhere = dir / version / "Microsoft Visual Studio" / "Installer" / "vswhere.exe";
+        std::filesystem::create_directories(vswhere.parent_path());
+        std::ofstream(vswhere) << "#!/bin/sh\necho " << version << "\n";
+        std::filesystem::permissions(vswhere, std::filesystem::perms::owner_all);
+        host.env = [&, root = (dir / version).string()](const char* name) {
+            return std::string(name) == "ProgramFiles(x86)" ? std::optional<std::string>(root) : std::nullopt;
+        };
+        note.clear();
+        NATPY_CHECK_EQ(vs::toolset_for_version("auto", note, host), toolset);
+        NATPY_CHECK_EQ(note.empty(), std::string(version) != "16.4");
+    }
+#endif
+    std::filesystem::remove_all(dir);
+}
+
+// What stops a project directory from being written, or read back.
+void test_project_directory_failures() {
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "natpy_vcxproj_failures";
+    std::filesystem::remove_all(dir);
+    const vs::Configuration c = sample("debug", "C:/game/d");
+    std::filesystem::create_directories(dir / "natpy" / "debug.json" / "x");
+    NATPY_CHECK(contains(vs::write_project(dir.string(), "game", c), "cannot record the configuration"));
+    NATPY_CHECK(contains(vs::render_project_dir(dir.string(), "game", {}), "cannot remove"));
+    std::filesystem::remove_all(dir / "natpy");
+    std::filesystem::create_directories(dir / "natpy");
+    std::ofstream(dir / "natpy" / "old.json") << "{";
+    std::ofstream(dir / "natpy" / "notes.txt") << "x";
+    NATPY_CHECK(contains(vs::render_project_dir(dir.string(), "game", {}), "no configuration is recorded"));
+    std::filesystem::create_directories(dir / "game.sln" / "x");
+    NATPY_CHECK(contains(vs::write_project(dir.string(), "game", c), "cannot write the Visual Studio project"));
+    std::filesystem::remove_all(dir);
+}
+
 int main() {
+    test_flag_spellings();
+    test_every_setting();
+    test_installed_visual_studio();
+    test_project_directory_failures();
     // ---- compile flags: properties where MSBuild has one, the rest in order in AdditionalOptions ----
     {
         const vs::ClSettings cl = vs::classify_compile(xbox_compile());
@@ -163,8 +386,10 @@ int main() {
         NATPY_CHECK_EQ(vs::platform_for_target("xbox-one-msvc"), "Gaming.Xbox.XboxOne.x64");
         NATPY_CHECK_EQ(vs::platform_for_target("windows-gdk-x64"), "Gaming.Desktop.x64");
         NATPY_CHECK_EQ(vs::platform_for_target("windows-x86_64-msvc"), "x64");
-        NATPY_CHECK_EQ(vs::toolset_for_version("2022", nullptr), "v143");
-        NATPY_CHECK_EQ(vs::toolset_for_version("2026", nullptr), "v145");
+        std::string note;
+        NATPY_CHECK_EQ(vs::toolset_for_version("2022", note), "v143");
+        NATPY_CHECK_EQ(vs::toolset_for_version("2026", note), "v145");
+        NATPY_CHECK(note.empty());
 
         vs::Configuration c = sample("debug", "C:/game/out");
         NATPY_CHECK(vs::edit_and_continue(c));
@@ -213,7 +438,7 @@ int main() {
         c.toolset = vs::kClangClToolset;
         NATPY_CHECK(!vs::edit_and_continue(c));
         c.link.flto = true;
-        const std::string text = vs::render_vcxproj("game", {c}, nullptr);
+        const std::string text = vs::render_vcxproj("game", {c}, unused_stamp);
         NATPY_CHECK(contains(text, "<PlatformToolset>ClangCL</PlatformToolset>"));
         NATPY_CHECK(contains(text, "<LinkTimeCodeGeneration>Default</LinkTimeCodeGeneration>"));
         NATPY_CHECK(!contains(text, "EditAndContinue"));
@@ -241,11 +466,11 @@ int main() {
         xbox.link.subsystem = "Windows";
         xbox.link.ignored_libraries = {"kernel32"};
         std::string stamp;
-        const std::string text = vs::render_vcxproj("game", {debug, xbox}, &stamp);
+        const std::string text = vs::render_vcxproj("game", {debug, xbox}, stamp);
         NATPY_CHECK_EQ(stamp.size(), std::size_t{16});
         NATPY_CHECK(contains(text, "<NatPyProjectStamp>" + stamp + "</NatPyProjectStamp>"));
         std::string again;
-        NATPY_CHECK_EQ(vs::render_vcxproj("game", {debug, xbox}, &again), text);   // deterministic, GUIDs too
+        NATPY_CHECK_EQ(vs::render_vcxproj("game", {debug, xbox}, again), text);   // deterministic, GUIDs too
         NATPY_CHECK_EQ(again, stamp);
 
         NATPY_CHECK(contains(text, "<ProjectConfiguration Include=\"debug|x64\">"));

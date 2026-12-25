@@ -57,6 +57,14 @@ public:
         return true;
     }
 
+    // `field` of the whole content of a file; false when it cannot be read.
+    bool field_file(const std::filesystem::path& path) {
+        std::ifstream in(extended_path(path), std::ios::binary | std::ios::ate);
+        const std::streamoff size = static_cast<std::streamoff>(in.tellg());  // -1 when the file did not open
+        in.seekg(0);
+        return size >= 0 && field_from(in, static_cast<std::uint64_t>(size));
+    }
+
     // 32 lowercase hexadecimal characters.
     std::string hex() const {
         static const char digits[] = "0123456789abcdef";
@@ -106,14 +114,13 @@ namespace pch_detail {
 // path: directory iteration order is unspecified, and the fingerprint must not depend on it.
 inline std::vector<std::pair<std::string, std::filesystem::path>> sorted_files(const std::filesystem::path& root) {
     std::vector<std::pair<std::string, std::filesystem::path>> files;
-    std::error_code ec;
-    if (!std::filesystem::is_directory(root, ec)) return files;
+    std::error_code ec;  // an unreadable or absent directory is the end iterator
     std::filesystem::recursive_directory_iterator it(root, std::filesystem::directory_options::skip_permission_denied,
                                                      ec);
     const std::filesystem::recursive_directory_iterator end;
-    for (; !ec && it != end; it.increment(ec)) {
+    for (; it != end; it.increment(ec)) {
         std::error_code entry_ec;
-        if (!it->is_regular_file(entry_ec) || entry_ec) continue;
+        if (!it->is_regular_file(entry_ec)) continue;
         files.emplace_back(it->path().lexically_relative(root).generic_string(), it->path());
     }
     std::sort(files.begin(), files.end());
@@ -124,11 +131,7 @@ inline void append_tree(ContentHash& hash, const std::string& tag, const std::fi
     for (const auto& [relative, path] : sorted_files(root)) {
         hash.field(tag + "/" + relative);
         // An unreadable header cannot match any readable one, so it never aliases the content it hides.
-        std::ifstream in(extended_path(path), std::ios::binary | std::ios::ate);
-        const std::streamoff size = in ? static_cast<std::streamoff>(in.tellg()) : -1;
-        if (size < 0 || !in.seekg(0) || !hash.field_from(in, static_cast<std::uint64_t>(size))) {
-            hash.field("unreadable");
-        }
+        if (!hash.field_file(path)) hash.field("unreadable");
     }
 }
 
@@ -168,7 +171,7 @@ inline std::filesystem::path pch_stamp_path(const std::filesystem::path& pch_pat
 // one an interrupted or failed build leaves behind, which is none -- means rebuild.
 inline bool pch_is_fresh(const std::filesystem::path& pch_path, const std::string& fingerprint) {
     std::error_code ec;
-    if (!std::filesystem::exists(pch_path, ec) || ec) return false;
+    if (!std::filesystem::exists(pch_path, ec)) return false;
     std::ifstream stamp(pch_stamp_path(pch_path), std::ios::binary);
     std::string recorded;
     return std::getline(stamp, recorded) && recorded == fingerprint;

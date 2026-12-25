@@ -50,6 +50,17 @@ void test_division_helpers() {
                      .has_value());
     NATPY_CHECK(!check("return NatPy::rt::natpy_native_ifloordiv<int32_t>(f(a, b), 4);").has_value());
     NATPY_CHECK(!check("return NatPy::rt::natpy_imod(self->x < y ? a : b, INT64_C(7));").has_value());
+    NATPY_CHECK(!check("return NatPy::rt::natpy_native_imod<uint64_t>(xs[f(a, b)], UINT64_C(5));").has_value());
+    NATPY_CHECK(!check("return NatPy::rt::natpy_truediv(V{a, b}, 2e5);").has_value());
+    NATPY_CHECK(!check("return NatPy::rt::natpy_truediv(a, ( .5E3 ) );").has_value());
+    NATPY_CHECK(check("return NatPy::rt::natpy_truediv(a, .0);").has_value());
+    NATPY_CHECK(check("return NatPy::rt::natpy_truediv(a, 0e5);").has_value());
+    NATPY_CHECK(check("return NatPy::rt::natpy_imod(a, 2 + b);").has_value());
+    NATPY_CHECK(check("return NatPy::rt::natpy_imod(a, -);").has_value());
+    NATPY_CHECK(check("return NatPy::rt::natpy_imod();").has_value());
+    NATPY_CHECK(check("return NatPy::rt::natpy_imod(a, static_cast<b);").has_value());
+    // The helper as a value, called who knows where.
+    NATPY_CHECK(check("auto f = &NatPy::rt::natpy_imod;").has_value());
     // A shift count must be a non-negative literal.
     NATPY_CHECK(check("return NatPy::rt::natpy_native_shl(a, n);").has_value());
     NATPY_CHECK(check("return NatPy::rt::natpy_native_shr(a, -1);").has_value());
@@ -94,6 +105,16 @@ void test_skipped_regions() {
     // A handler body runs when the block threw: anything but a bare rethrow there counts.
     NATPY_CHECK(check("try { g(); } catch (NatPy::rt::NatpyThrown& t) { NatPy::rt::natpy_raise(x); }").has_value());
     NATPY_CHECK(check("try { g(); } catch (...) { NatPy::rt::natpy_throw_value_error(m); }").has_value());
+    // Neither is a `try` or `catch` that is no statement; an exception kept in no variable is not known afterwards.
+    NATPY_CHECK(check("try x; throw 1;").has_value());
+    NATPY_CHECK(check("try { g(); } catch x; throw 1;").has_value());
+    NATPY_CHECK(check("try { g(); } catch (...) x; throw 1;").has_value());
+    NATPY_CHECK(check("try { g(); } catches(1); throw 1;").has_value());
+    NATPY_CHECK(check("try { g(); } catch (...) { e[0] = std::current_exception(); }\nstd::rethrow_exception(e[0]);")
+                    .has_value());
+    NATPY_CHECK(check("auto f = std::rethrow_exception;").has_value());
+    NATPY_CHECK(check("std::rethrow_exception();").has_value());
+    NATPY_CHECK(check("try { g(); } catch (...) { throw E(); }").has_value());
     // A subscript is not a lambda.
     NATPY_CHECK(check("int64_t v = xs[0];\nthrow;").has_value());
     NATPY_CHECK(check("return fns[0](NatPy::rt::natpy_throw_type_error(m));").has_value());

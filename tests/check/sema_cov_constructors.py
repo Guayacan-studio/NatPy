@@ -76,14 +76,10 @@ gx: list[type[C]] = [C]
 class AE(Exception, ABC):
     @abstractmethod
     def m(self) -> int: ...
-
-
 class AP(ABC):
     @property
     @abstractmethod
     def p(self) -> int: ...
-
-
 class AQ(AP):
     @property
     def p(self) -> int:
@@ -165,13 +161,13 @@ def subscripted_callees_rejected(xs: list[int], t: tuple[int, ...]) -> None:
     j: Box[Callable[[int], int]] = Box("a")  # ERR cannot convert 'Box[str]' to 'Box[Callable[[int], int]]': type parameter 'T' of 'Box' is invariant: 'str' does not exactly match 'Callable[[int], int]'
     o = vector[missing]()  # ERR unresolved type name 'missing'
     q = missing[0](1)  # ERR name 'missing' is not defined
-    r = C[int](1)  # ERR 'C'
-    s = am.nope[int](1)  # ERR 'nope' takes no type arguments
-    u = cython.int[0](1)  # ERR a literal cannot be used as a type expression  # ERR 'int' takes no type arguments
+    r = C[int](1)  # ERR 'C' takes no type arguments
+    s = am.nope[int](1)  # ERR unresolved type 'nope' in module 'array'
+    u = cython.int[0](1)  # ERR a literal cannot be used as a type expression  # ERR 'cython.int' takes no type arguments
     v = missing.foo[0](1)  # ERR name 'missing' is not defined
     w = xs.foo[0](1)  # ERR 'list[int]' object has no attribute 'foo'  # ERR cannot call a value of no known type: annotate the variable or the display it comes from
     x = C(1).x[0](1)  # ERR 'int' object is not subscriptable  # ERR cannot call a value of no known type: annotate the variable or the display it comes from
-    y = cdouble[0](1)  # ERR a literal cannot be used as a type expression  # ERR 'cdouble'
+    y = cdouble[0](1)  # ERR a literal cannot be used as a type expression  # ERR 'cdouble' takes no type arguments
     z = sizeof[0](1)  # ERR cython.sizeof cannot be subscripted; write cython.sizeof(T)
 
 

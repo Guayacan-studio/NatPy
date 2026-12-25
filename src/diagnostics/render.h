@@ -8,6 +8,7 @@
 #pragma once
 
 #include <ostream>
+#include <string>
 #include <vector>
 
 #include "../cli/terminal.h"
@@ -47,5 +48,9 @@ void render_json(const std::vector<Diagnostic>& diagnostics, std::ostream& out);
 // MSBuild's canonical form, `file(line,col): error NP000<n>: message` with an absolute file, so a regeneration step
 // in a Visual Studio project lists the diagnostic in the Error List and jumps to the `.py` (visual-studio.md §6).
 void render_msvc(const std::vector<Diagnostic>& diagnostics, std::ostream& out);
+
+// Renders in the form `--error-format` names: human, json or msvc. `style` and `verbose` are the human one's.
+void render(const std::vector<Diagnostic>& diagnostics, const std::string& error_format, std::ostream& out,
+            const natpy::cli::Style& style, bool verbose);
 
 }  // namespace natpy::diagnostics

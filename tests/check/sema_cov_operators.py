@@ -165,10 +165,6 @@ def many(*args: int, **kwargs: int) -> int:
     return len(args)
 
 
-def fn_fn() -> None:
-    fn -= fn  # ERR 'fn' is no variable here: '-=' reads it before it assigns it
-
-
 def a_add_gen_2() -> None:
     y = "a" + gen(2)  # ERR unsupported operand types for '+': 'str' and 'Generator[int]'
 

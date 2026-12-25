@@ -26,13 +26,11 @@
 
 namespace natpy::frontend {
 
-// Thrown when the JSON natpy_ast_dump.py produced does not match the node
-// shape this module expects (missing/mistyped "kind", "fields" not an
-// object, malformed JSON, ...). In practice this indicates the producer
-// (tools/natpy_ast_dump.py) and consumer (this file) have drifted out of
-// sync -- an internal-consistency bug, not a NatPy source error -- so
-// parser.h treats it as an Internal-stage diagnostic rather than a Parse
-// one.
+namespace json {
+class JsonValue;
+}
+
+// Thrown for a tree natpy itself built wrongly, a bug of natpy and not an error of the NatPy source.
 class AstBuildError : public std::runtime_error {
 public:
     explicit AstBuildError(const std::string& message) : std::runtime_error(message) {}
@@ -121,7 +119,7 @@ private:
 // declaration order (the order ast.iter_fields()/_fields defines, preserved
 // through natpy_ast_dump.py's JSON object and this module's JSON parser).
 //
-// `span().file` is stamped by build_ast_from_json's caller: the JSON
+// `span().file` is what build_ast's caller names: the JSON
 // payload for an individual node carries only line/column offsets (see
 // tools/natpy_ast_dump.py), not a path, since the whole document describes
 // one file. Every node in a tree built from the same document shares the
@@ -154,19 +152,13 @@ public:
         return nullptr;
     }
 
-    // Mutable counterpart of get() -- used by frontend desugaring passes
-    // that need to replace an existing field's value in place (e.g.
-    // replacing a statement-list field's elements) rather than only ever
-    // appending a brand-new field (set_field always appends, even for a
-    // name that already exists -- see its own comment). Undefined behavior
-    // expectations mirror get(): returns nullptr if absent.
-    AstValue* get_mutable(const std::string& field_name) {
+    // The value of a field every node of this kind has, to rewrite it in place (set_field only ever appends). Throws
+    // like node().
+    AstValue& field(const std::string& field_name) {
         for (auto& [name, value] : fields_) {
-            if (name == field_name) {
-                return &value;
-            }
+            if (name == field_name) return value;
         }
-        return nullptr;
+        throw AstBuildError(kind_ + " without its '" + field_name + "' field");
     }
 
     // Returns the child node at `field_name`, or nullptr if the field is
@@ -238,15 +230,9 @@ private:
     std::vector<std::pair<std::string, AstValue>> fields_;
 };
 
-// Parses `json_text` (natpy_ast_dump.py's stdout for a *successful* parse --
-// i.e. NOT the `{"error": "SyntaxError", ...}` shape, which parser.h checks
-// for before calling this) into an AstNode tree, stamping `file` into every
-// node's span.
-//
-// Throws AstBuildError if `json_text` is not valid JSON, or is valid JSON
-// that doesn't match the expected node shape (missing "kind", "fields" not
-// an object, etc.).
-AstNode build_ast_from_json(const std::string& json_text, const std::string& file);
+// The tree of a bridge's JSON document (parser.h reports the `{"error": ...}` shape instead of calling this), `file`
+// in every node's span. Throws json::JsonParseError if a node lacks one of its members.
+AstNode build_ast(const json::JsonValue& document, const std::string& file);
 
 // Deep-copies an AstNode subtree (every field: scalar AstValues copied by
 // value, child nodes recursively cloned, list values recursively mapped,
@@ -260,9 +246,7 @@ std::unique_ptr<AstNode> clone_ast_node(const AstNode& src);
 // Constant(value=None) -- never a Name("None") -- confirmed by dumping
 // `ast.parse("x: int | None = None")`. Shared across sema/ and codegen/.
 inline bool is_none_literal(const AstNode& node) {
-    if (node.kind() != "Constant") return false;
-    const AstValue* value = node.get("value");
-    return value != nullptr && value->is_null();
+    return node.kind() == "Constant" && node.get("value")->is_null();
 }
 
 // What a decorator names: `d` in `@d` and in `@d(...)`.
@@ -287,8 +271,7 @@ inline const AstNode& access_root(const AstNode& expr) {
 // is the initializer's, inferred by S4 for a module variable or class-body constant and by S5 for
 // a local), or as `Final[T]`. `typing.Final` is matched like `Final`. Shared by S2, S4, S5 and S6.
 enum class FinalAnnotation { None, Bare, Subscript };
-inline FinalAnnotation final_annotation_kind(const AstNode* annotation) {
-    if (annotation == nullptr) return FinalAnnotation::None;
+inline FinalAnnotation final_annotation_kind(const AstNode* annotation) {  // never null
     auto names_final = [](const AstNode& n) {
         if (n.kind() == "Name") return n.string_field("id").value_or("") == "Final";
         if (n.kind() == "Attribute") return n.string_field("attr").value_or("") == "Final";
@@ -353,6 +336,18 @@ void for_each_child(const AstNode& node, Visit&& visit) {
         visit(child);
         return false;
     });
+}
+
+// Calls `visit(value, field_name)` with every value that holds a direct child of `node`, which `visit` may replace.
+template <typename Visit>
+void for_each_child_value(AstNode& node, Visit&& visit) {
+    for (auto& [field, value] : node.fields_mutable()) {
+        if (value.is_node()) visit(value, field);
+        if (!value.is_list()) continue;
+        for (AstValue& item : value.as_list_mutable()) {
+            if (item.is_node()) visit(item, field);
+        }
+    }
 }
 
 // How a name gets bound in a scope. A function body holds no import, class, `match` or `async` construct
