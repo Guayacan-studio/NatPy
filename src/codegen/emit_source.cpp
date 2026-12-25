@@ -3102,8 +3102,11 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // Phase 3e, stack lists: `l = [a, b, c]` of numbers only ever indexed is a `std::array` on the stack, read and
     // written through the same `__lb_<l>` / `__ln_<l>` names a hoisted list has; `l` is never declared.
     bool emit_stack_list(std::ostream& out, const TypedNode& stmt, int indent) {
-        if (!stmt.annotations.function_frozen_list_stack) return false;
         const std::string& l = stmt.annotations.function_frozen_list;
+        if (!stmt.annotations.function_frozen_list_stack || current_function_is_generator_ ||
+            hoisted_list(l) != nullptr) {
+            return false;
+        }
         const TypedNode& display = stmt.children.back();
         // The list's own element type: the target's, which a display flowing into an annotated slot adopts.
         const std::optional<ResolvedType>& lt = stmt.children[0].type;
@@ -3128,7 +3131,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // Phase 3e: right after the statement that binds a function-frozen list, its storage and length are read once.
     void emit_function_frozen_hoist(std::ostream& out, const TypedNode& stmt, int indent) {
         const std::string& l = stmt.annotations.function_frozen_list;
-        if (l.empty()) {
+        if (l.empty() || current_function_is_generator_ || !is_declared(l) || hoisted_list(l) != nullptr ||
+            deferred_storage(l).has_value()) {
             return;
         }
         const std::string text = local_value_text(l);
@@ -3767,7 +3771,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             // Not `bool`: `list[bool]` storage is a `std::vector<bool>` under --no-gc, with no contiguous elements.
             if ((e.module.empty() || e.module == "builtins") && (e.name == "int" || e.name == "float")) return true;
             const ClassInterface* ci = find_class_interface(e, ctx_);
-            return ci->is_value_type && ci->enum_kind == natpy::sema::EnumKind::None;
+            return ci != nullptr && ci->is_value_type && ci->enum_kind == natpy::sema::EnumKind::None;
         };
         const bool lists = is_builtin_list_type(dt) && is_builtin_list_type(st) && dt.args.size() == 1 &&
                            st.args.size() == 1 && dt.args[0] == st.args[0] && value_elem(dt.args[0]);
@@ -3811,9 +3815,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             const TypedNode& t = target.children[i];
             const TypedNode& v = value.children[i];
             const std::string name = t.kind == TypedNodeKind::Name ? t.ast->string_field("id").value_or("") : "";
-            const bool plain = v.type->id == t.type->id && !v.type->nullable && !t.type->nullable &&
-                               !v.type->is_generator && !v.type->is_none_marker && v.kind != TypedNodeKind::Lambda &&
-                               v.annotations.conversions.empty();
+            const bool plain = v.type.has_value() && v.type->id == t.type->id && !v.type->nullable &&
+                               !t.type->nullable && !v.type->is_generator && !v.type->is_none_marker &&
+                               v.kind != TypedNodeKind::Lambda && v.annotations.conversions.empty();
             if (name.empty() || !plain || is_declared(name) || own_.variables.count(name) != 0 || !names.insert(name).second ||
                 t.annotations.discarded_target || t.annotations.storage == TypedAnnotations::Storage::Borrow) {
                 return false;
@@ -4115,14 +4119,14 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             if (target_typed.annotations.discarded_target) return;
             std::string name = target_ast.string_field("id").value_or("");
             std::optional<ResolvedType> t = target_typed.type;
-            if (mentions_inactive_type_param(t->id)) t.reset();
+            if (t.has_value() && mentions_inactive_type_param(t->id)) t.reset();  // none: a function or a lambda
             if (!fresh_names) {
                 declare_or_assign_name(out, indent, name, t, t, false, value_text);
                 return;
             }
-            std::string cpp_type = cpp_storage_type(*t, own_.dotted_name, &ctx_);
+            std::string cpp_type = t.has_value() ? cpp_storage_type(*t, own_.dotted_name, &ctx_) : "auto";
             // Nothing assigns a comprehension's own names: a slot of its item is referred to where it is.
-            const bool slot = from == BoundFrom::ItemSlot && cheaper_by_reference(*t);
+            const bool slot = from == BoundFrom::ItemSlot && t.has_value() && cheaper_by_reference(*t);
             out << ind(indent) << (slot ? "const " : "") << cpp_type << (slot ? "& " : " ") << cpp_safe_identifier(name)
                 << " = " << value_text << ";\n";
             mark_declared(name);
@@ -5513,10 +5517,28 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         std::vector<std::string> hoists;
         std::vector<const natpy::ir::RegionHoist*> seqs;
         if (!current_function_is_generator_) {
-            hoists = node.annotations.region_hoisted_lists;
-            for (const natpy::ir::RegionHoist& h : node.annotations.region_hoists) seqs.push_back(&h);
+            for (const std::string& l : node.annotations.region_hoisted_lists) {
+                // A local held in deferred storage (declared ahead of its first binding) may still be unbound
+                // when the loop starts; its reads keep the ordinary checked `getitem` instead.
+                if (!is_declared(l) || hoisted_list(l) != nullptr || deferred_storage(l).has_value()) continue;
+                hoists.push_back(l);
+            }
+            for (const natpy::ir::RegionHoist& h : node.annotations.region_hoists) {
+                if (hoisted_list(h.key) != nullptr) continue;
+                const std::string root = h.key.substr(0, h.key.find('.'));
+                const bool self_root = root == receiver_name_;
+                if (!self_root && (!is_declared(root) || deferred_storage(root).has_value())) continue;
+                seqs.push_back(&h);
+            }
         }
-        if (hoists.empty() && seqs.empty()) {
+        bool guard_on_earlier_hoist = false;
+        for (const auto& g : node.annotations.region_len_guards) {
+            if (hoisted_list(g.first) != nullptr) guard_on_earlier_hoist = true;
+        }
+        for (const auto& g : node.annotations.region_box_guards) {
+            if (hoisted_list(g.hoist) != nullptr) guard_on_earlier_hoist = true;
+        }
+        if (hoists.empty() && seqs.empty() && !guard_on_earlier_hoist) {
             loop(indent);
             return;
         }
@@ -11634,7 +11656,7 @@ private:
                 if (!joined.empty()) joined += ", ";
                 joined += emit_deepcopy_value(comp_expr, true, comp_type, depth + 1);
             }
-            return "[&] { auto& " + src_var + " = " + expr_text + "; return std::make_tuple(" + joined + "); }()";
+            return "[&] { auto&& " + src_var + " = " + expr_text + "; return std::make_tuple(" + joined + "); }()";
         }
         const ClassInterface* ci = find_class_interface(id, ctx_);
         bool arg_is_value = type.category == TypeCategory::Value;
@@ -12350,6 +12372,7 @@ private:
                     const std::string text = answer ? "true" : "false";
                     return inert ? text : "((void)(" + operand_text + "), " + text + ")";
                 };
+                if (operand_type->is_none_marker) return decided(false);
                 // `isinstance(self, Derived)`/`isinstance(cls, Derived)`:
                 // the operand is the implicit receiver, which resolves to
                 // the bare C++ `this` pointer (resolved_name's own
@@ -14614,7 +14637,8 @@ private:
                     return "if (" + test + ") " + then;
                 };
             };
-            if (own_prelude_in_lambda_ || returned_ == &node) {
+            // The loop's own `return` gives the call's value, so nothing may convert it on the way out.
+            if ((own_prelude_in_lambda_ && node.annotations.conversions.empty()) || returned_ == &node) {
                 own_prelude_->add(loops("", decided("return " + decides + ";")));
                 return otherwise;
             }
