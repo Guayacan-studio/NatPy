@@ -262,6 +262,12 @@ def what_a_conditional_leaves_untyped(n: int) -> None:
     c = None if n else []  # ERR cannot infer element type of empty list literal '[]' -- add an explicit annotation, e.g. 'x: list[int] = []'
 
 
+def bare_containers_inside(c: bool) -> None:
+    a: Iterable[list[int]] = [list()] if c else [1]  # ERR incompatible type: 'int' is not assignable to 'list[int]'  # ERR incompatible type: 'int' is not assignable to 'list[int]'
+    b: Sequence[list[int]] = [[]] or [1]  # ERR incompatible type: 'int' is not assignable to 'list[int]'  # ERR cannot convert '_Sequence[object]' to '_Sequence[list[int]]': type parameter 'T' of '_Sequence': 'object' has  # ERR incompatible type: 'int' is not assignable to 'list[int]'
+    d: Iterable[tuple[list[int], int]] = [(list(), "a")]  # ERR incompatible type: 'str' is not assignable to 'int'
+
+
 def nullable_on_both_sides(x: Iterable[int | None], y: Iterable[Iterable[int | None] | None]) -> None:
     a: Iterable[str | None] = x  # ERR cannot convert '_Iterable[int | None]' to '_Iterable[str | None]': type parameter 'T' of '_Iterable': value type 'int'
     b: Iterable[Iterable[str | None] | None] = y  # ERR type parameter 'T' of '_Iterable': type parameter 'T' of '_Iterable': value type 'int' cannot be narrowed to 'str'

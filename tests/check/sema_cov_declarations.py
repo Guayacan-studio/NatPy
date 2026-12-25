@@ -230,5 +230,23 @@ def leaves_out_a_wrong_lambda() -> None:
     a = missing  # ERR name 'missing' is not defined
 
 
+@overload
+def chosen(a: int) -> int: ...
+
+
+@overload
+def chosen(a: str) -> str: ...
+
+
+def chosen(a: object) -> object:
+    return a
+
+
+def untyped_into_declared_names() -> None:
+    f: Callable[[int], int] = lambda x: x
+    f, a = chosen, 1  # ERR 'chosen' is declared with @overload and cannot be used as a value (functions-and-calls.md §11) -- call it,
+    f, b = lambda x: x, 1
+
+
 def __main__() -> int:
     return 0

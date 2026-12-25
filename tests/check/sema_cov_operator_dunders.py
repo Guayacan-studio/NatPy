@@ -507,5 +507,13 @@ def displays_compared(xs: list[object], ys: list[tuple[int, ...]], c: Rich) -> N
     j = {1: "a"} == {1: 2}
 
 
+def bounded_by_what_says_little[T: C, O: object](t: T, o: O) -> None:
+    a = list(o)  # ERR 'O' object is not iterable
+
+
+def negated_by_a_subclass[T: C](t: T) -> None:
+    a = -t
+
+
 def __main__() -> int:
     return 0
