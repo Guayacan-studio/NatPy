@@ -11001,9 +11001,9 @@ private:
             return;
         }
         const ResolvedType& t = *iter_node.type;
-        if (awaits_type_args(t.id)) return;  // `[]` has a diagnostic of its own
         const ClassInterface* ci = find_class_interface(t.id);
         const auto declares = [&](const char* dunder) { return ci != nullptr && find_method_in_class_or_bases(*ci, dunder) != nullptr; };
+        if (awaits_type_args(t.id) || (t.nullable && declares("__iter__"))) return;  // reported where the `[]` is, or above
         diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                   "'" + (t.is_none_marker ? std::string("None") : type_identity_display(t)) +
                                       "' object is not iterable" +
@@ -12508,7 +12508,7 @@ private:
     // the callers. Returns whether it reported.
     bool reject_missing_module_member(const std::string& module, const ResolvedInterface& iface, const std::string& attr,
                                       const SourceSpan& span) {
-        if (attr.empty() || (attr.size() > 4 && attr.starts_with("__") && attr.ends_with("__"))) return false;
+        if ((attr.size() > 4 && attr.starts_with("__") && attr.ends_with("__"))) return false;
         if (iface.classes.count(attr) != 0 || iface.functions.count(attr) != 0 || iface.variables.count(attr) != 0 ||
             iface.type_aliases.count(attr) != 0 || iface.generic_type_aliases.count(attr) != 0 ||
             iface.decorators.count(attr) != 0 || iface.reexports.count(attr) != 0) {
@@ -12578,6 +12578,13 @@ private:
         return true;
     }
 
+    void reject_constant_store(const AstNode& target, const std::string& what) {
+        if (target.node("ctx").kind() == "Load") return;
+        diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                  "cannot assign to " + what + " '" + target.string_field("attr").value_or("") + "'",
+                                  target.span());
+    }
+
     std::optional<ResolvedType> type_of_attribute(const AstNode& expr, TypedNode& node, bool is_store = false) {
         const AstNode& base = expr.node("value");
         std::string attr = expr.string_field("attr").value_or("");
@@ -12617,20 +12624,23 @@ private:
         // the real type, not just "compiles at the C++ level".
         if (is_super_zero_arg_call(base)) {
             node.children.push_back(type_expr(base));
-            if (const ClassInterface* base_ci = enclosing_super_base_class(attr)) {
-                if (const PropertyInfo* prop = find_property_in_class_or_bases(*base_ci, attr)) {
-                    node.annotations.super_property_access = true;
-                    note_property_callee(node, *base_ci, *prop, is_store, /*static_dispatch=*/true);
-                    return is_store ? prop->setter_value_type : prop->value_type;
-                }
-                if (find_method_in_class_or_bases(*base_ci, attr) != nullptr) {
-                    diagnostics_.emplace_back(Severity::Error, Stage::Check,
-                                              "'super()." + attr + "' can only be called, not used as a value: wrap "
-                                              "the call in a method of this class and use that",
-                                              expr.span());
-                    node.kind = TypedNodeKind::Other;
-                }
+            const ClassInterface* base_ci = enclosing_super_base_class(attr);
+            const PropertyInfo* prop = base_ci != nullptr ? find_property_in_class_or_bases(*base_ci, attr) : nullptr;
+            const bool store = expr.node("ctx").kind() != "Load";
+            if (prop != nullptr && !store) {
+                node.annotations.super_property_access = true;
+                note_property_callee(node, *base_ci, *prop, /*is_store=*/false, /*static_dispatch=*/true);
+                return prop->value_type;
             }
+            const bool method = base_ci != nullptr && find_method_in_class_or_bases(*base_ci, attr) != nullptr;
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      store ? "'super()." + attr + "' cannot be assigned: write 'self." + attr + " = ...'"
+                                      : method ? "'super()." + attr + "' can only be called, not used as a value: wrap "
+                                               "the call in a method of this class and use that"
+                                             : "'super()." + attr + "' names no property or method of a base class: "
+                                               "write 'self." + attr + "'",
+                                      expr.span());
+            node.kind = TypedNodeKind::Other;
             return std::nullopt;
         }
 
@@ -12667,6 +12677,7 @@ private:
                 // `type` singleton (`s__class__()->RED`), not a `__prop_x`
                 // _Property<I, V, S> descriptor.
                 if (cci->enum_kind != EnumKind::None && has_enum_member(*cci, attr)) {
+                    reject_constant_store(expr, "an enum member");
                     node.annotations.enum_member_access = true;
                     ResolvedType rt;
                     rt.id = class_id;
@@ -12688,6 +12699,7 @@ private:
                 // floor. The read's type is the constant's declared type.
                 for (const ResolvedField& cf : cci->class_constants) {
                     if (cf.name != attr) continue;
+                    reject_constant_store(expr, "a Final constant");
                     node.annotations.class_constant_access = true;
                     return cf.type;
                 }
@@ -12750,10 +12762,9 @@ private:
                     // Only a bare class name says statically which class is meant: a `type[C]` value may hold a
                     // subclass, and so may a classmethod's `cls`.
                     const bool bare_class_name = base.kind() == "Name" && !lookup_local(get_id(base)).has_value() &&
-                                                 own_.variables.count(get_id(base)) == 0 &&
-                                                 class_type_id_by_name(get_id(base)).has_value();
+                                                 own_.variables.count(get_id(base)) == 0;
                     auto [cv, cv_owner] = find_class_var(*cci, attr);
-                    if (cv != nullptr && !cv->default_cell.empty()) {
+                    if (cv != nullptr) {
                         if (store && (!bare_class_name || cv_owner != cci)) {
                             diagnostics_.emplace_back(
                                 Severity::Error, Stage::Check,
@@ -12858,8 +12869,7 @@ private:
         // module's interface (`ResolvedInterface::variables`).
         if (!base_type.has_value() && base.kind() == "Name") {
             std::string base_id = base.string_field("id").value_or("");
-            bool shadowed = lookup_local(base_id).has_value() || own_.variables.count(base_id) != 0;
-            if (!shadowed) {
+            if (!lookup_local(base_id).has_value()) {
                 for (const natpy::frontend::ImportDecl& imp : outline_.imports) {
                     if (imp.kind != natpy::frontend::ImportKind::Import) continue;
                     if (imp.module_alias.value_or(imp.module) != base_id) continue;
@@ -12945,7 +12955,10 @@ private:
             return std::nullopt;
         }
 
-        if (attr == "args" && inherits_exception(*base_type) && !class_declares_member(base_type->id, "args")) {
+        // A bounded type parameter's value is one of its bound.
+        const std::optional<TypeId> owner = attribute_target_owner(node);
+        const bool exception = owner.has_value() && inherits_exception(type_from_id(*owner));
+        if (attr == "args" && exception && !class_declares_member(*owner, "args")) {
             node.annotations.exception_args_access = true;
             TypeId elem{"", "object", {}};
             elem.nullable = true;
@@ -12954,7 +12967,7 @@ private:
             rt.category = TypeCategory::Reference;
             return rt;
         }
-        if ((attr == "__cause__" || attr == "__context__") && inherits_exception(*base_type)) {
+        if ((attr == "__cause__" || attr == "__context__") && exception) {
             // Exception chaining fields (exceptions.md §6): exposed under
             // Python's own real dunder attribute names -- not a NatPy-
             // invented spelling -- so that a differential fixture asserting
@@ -12971,8 +12984,7 @@ private:
             rt.nullable = true;
             return rt;
         }
-        if (attr == "__suppress_context__" && inherits_exception(*base_type) &&
-            !class_declares_member(base_type->id, attr)) {
+        if (attr == "__suppress_context__" && exception && !class_declares_member(*owner, attr)) {
             // CPython's flag that hides `__context__` in a printed chain; set by `raise ... from`
             // (exceptions.md §6), stored as the runtime's `suppress_context`.
             ResolvedType rt;
@@ -13078,7 +13090,7 @@ private:
         // statically -- is the class's one shared value (classes-inheritance.md §4c). Assigning one through an
         // instance would, in CPython, create an instance attribute shadowing it; NatPy instances have no such
         // storage, so it is rejected, as mypy rejects it.
-        if (auto [cv, cv_owner] = find_class_var(*ci, attr); cv != nullptr && !cv->default_cell.empty()) {
+        if (auto [cv, cv_owner] = find_class_var(*ci, attr); cv != nullptr) {
             const AstNode& ctx_node = expr.node("ctx");
             if (ctx_node.kind() != "Load") {
                 diagnostics_.emplace_back(Severity::Error, Stage::Check,
@@ -13162,7 +13174,9 @@ private:
             const ClassInterface* oci = find_class_interface(owner);
             if (oci == nullptr) continue;
             for (const ResolvedField& constant : oci->class_constants) {
-                if (constant.name == attr) return constant.type;
+                if (constant.name != attr) continue;
+                reject_constant_store(expr, "a Final constant");
+                return constant.type;
             }
         }
         if (const ResolvedFunction* m = find_method_in_class_or_bases(*ci, attr)) {
@@ -13177,10 +13191,8 @@ private:
                     if (picked.has_value()) {
                         node.annotations.bound_method_value = true;
                         node.annotations.selected_overload_value = *picked;
-                        if (!base_type->id.name.empty()) {
-                            node.annotations.bound_method_qualified_name =
-                                base_type->id.module + "::" + base_type->id.name + "." + attr;
-                        }
+                        node.annotations.bound_method_qualified_name =
+                            base_type->id.module + "::" + base_type->id.name + "." + attr;
                         return *pending_overload_value_slot_;
                     }
                     diagnose_no_matching_value_overload(attr, m->overloads, *pending_overload_value_slot_, expr.span());
@@ -13214,10 +13226,8 @@ private:
             }
             node.annotations.bound_method_value = true;
             node.annotations.static_slot = dispatches_static_method(*ci, *m, expr);
-            if (!base_type->id.name.empty()) {
-                node.annotations.bound_method_qualified_name =
-                    base_type->id.module + "::" + base_type->id.name + "." + attr;
-            }
+            node.annotations.bound_method_qualified_name =
+                base_type->id.module + "::" + base_type->id.name + "." + attr;
 
             return c;
         }
@@ -13388,15 +13398,13 @@ private:
 
     void place_operands(const OperandPlan& plan, TypedNode* left, TypedNode* right) {
         TypedNode* const sides[] = {left, right};
-        if (plan.literal_side >= 0 && sides[plan.literal_side] != nullptr) {
+        if (plan.literal_side >= 0) {
             mark_native_literal(*sides[plan.literal_side], plan.literal_type);
         }
-        if (plan.argument_side >= 0 && sides[plan.argument_side] != nullptr) {
+        if (plan.argument_side >= 0) {
             TypedNode& argument = *sides[plan.argument_side];
             // A display is built with the parameter's element types (`floats + [3]`).
-            if (builds_container(argument) && plan.argument.slot.has_value()) {
-                retarget_value_to_target(argument, *plan.argument.slot);
-            }
+            if (builds_container(argument)) retarget_value_to_target(argument, *plan.argument.slot);
             argument.annotations.conversions = plan.argument.conversions;
             argument.annotations.slot = plan.argument.slot;
         }
@@ -13414,7 +13422,7 @@ private:
         if (is_shift_opkind(opkind)) return promoted_native_int(lt);
         std::optional<NativeIntShape> a = native_int_shape(lt);
         std::optional<NativeIntShape> b = native_int_shape(rt);
-        if (!a.has_value() || !b.has_value()) return lt;
+        if (!a.has_value() || !b.has_value()) return lt;  // a `cython.bint`
         // Integer promotion to `int`, then the wider type, an unsigned one winning a tie.
         auto promote = [](NativeIntShape s) { return s.bits < 32 ? NativeIntShape{32, true} : s; };
         NativeIntShape pa = promote(*a);
@@ -13429,11 +13437,7 @@ private:
         }
         if (*a == r) return lt;
         if (*b == r) return rt;
-        ResolvedType t;
-        t.id = TypeId{"cython.libc.stdint", std::string(r.is_signed ? "int" : "uint") + std::to_string(r.bits) + "_t", {}};
-        t.category = TypeCategory::Value;
-        t.is_native_cpp = true;
-        return t;
+        return promoted_native_int(lt);  // both were promoted
     }
 
     // Arithmetic between a native numeric scalar `n` and a Python `int`/`float`/`bool` `p`

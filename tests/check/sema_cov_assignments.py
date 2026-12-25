@@ -91,7 +91,7 @@ anything: object = 1
 
 
 def exception_args[E: Err](e: E, k: KeyError, own: OwnArgs) -> None:
-    e.args = (1,)
+    e.args = (1,)  # ERR an exception's 'args' cannot be assigned: they are what 'super().__init__(...)' is given
     k.args = (1,)  # ERR an exception's 'args' cannot be assigned: they are what 'super().__init__(...)' is given
     own.args = 4
     missing.args = 3  # ERR name 'missing' is not defined
