@@ -32,25 +32,17 @@ namespace rt {
 namespace atexit_rt {
 
 // Defined by the `builtins` owner, so a callback registered from any image runs once (shared-libraries.md I1).
-// `slots_mutex` guards both: any thread may register.
+// `slots_mutex` guards the slots: any thread may register.
 NATPY_RT_API std::mutex& slots_mutex();
 NATPY_RT_API std::vector<Function<void()>>& slots();
-NATPY_RT_API bool& already_ran();
 
 inline void add(Function<void()> fn) {
     std::lock_guard<std::mutex> g(slots_mutex());
     slots().push_back(std::move(fn));
 }
 
-// Called by the last natpy_rt_process_shutdown. Idempotent. A callback may register another, which runs next.
+// Called once, by the last natpy_rt_process_shutdown. A callback may register another, which runs next.
 inline void run_all() {
-    {
-        std::lock_guard<std::mutex> g(slots_mutex());
-        if (already_ran()) {
-            return;
-        }
-        already_ran() = true;
-    }
     for (;;) {
         Function<void()> fn;
         {
@@ -61,13 +53,11 @@ inline void run_all() {
             fn = std::move(slots().back());
             slots().pop_back();
         }
-        if (fn) {
-            try {
-                fn();
-            } catch (...) {
-                // CPython prints a traceback and continues; NatPy has no
-                // interpreter-level traceback machinery here.
-            }
+        try {
+            fn();
+        } catch (...) {
+            // CPython prints a traceback and continues; NatPy has no
+            // interpreter-level traceback machinery here.
         }
     }
 }

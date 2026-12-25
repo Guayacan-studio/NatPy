@@ -136,7 +136,7 @@ std::optional<std::string> scan(const std::string& code, size_t i, size_t end, S
     static const std::set<std::string_view> shifts = {"natpy_native_shl", "natpy_native_shr", "natpy_arith_shl",
                                                       "natpy_arith_shr"};
     static const std::set<std::string_view> raising = {"natpy_native_index", "natpy_raise", "natpy_raise_new",
-                                                          "natpy_raise_lit", "natpy_raise_built", "natpy_raise_from"};
+                                                          "natpy_raise_built", "natpy_raise_from"};
     static const std::set<std::string_view> glue_calls = {
         "natpy_unbox", "natpy_cast_object", "natpy_normalize_and_check_index", "stoi", "stol", "stoll", "stoul",
         "stoull", "stof", "stod", "stold"};

@@ -112,16 +112,10 @@ public:
         }
         return *this;
     }
-    RefListStorage& operator=(std::initializer_list<R> init) {
-        assign(init.begin(), init.end());
-        return *this;
-    }
-
     size_t size() const noexcept { return v_.size(); }
     size_t capacity() const noexcept { return v_.capacity(); }
     bool empty() const noexcept { return v_.size() == 0; }
     R* data() noexcept { return at_slot(0); }
-    const R* data() const noexcept { return at_slot(0); }
 
     iterator begin() noexcept { return at_slot(0); }
     iterator end() noexcept { return at_slot(v_.size()); }
@@ -188,10 +182,6 @@ public:
         }
         return at_slot(i);
     }
-    iterator insert(const_iterator pos, std::initializer_list<R> init) {
-        return insert(pos, init.begin(), init.end());
-    }
-
     // Appends the slots of `src` (which may be this storage) `times` times, bytewise: the caller has already taken
     // the references they hold (natpy_append_repeated, collections.h).
     void append_repeated_slots(const RefListStorage& src, size_t times) {
@@ -221,10 +211,6 @@ public:
     template <typename It, typename = typename std::iterator_traits<It>::iterator_category>
     void assign(It first, It last) {
         RefListStorage fresh(first, last);
-        *this = std::move(fresh);
-    }
-    void assign(size_t n, const R& value) {
-        RefListStorage fresh(n, value);
         *this = std::move(fresh);
     }
 

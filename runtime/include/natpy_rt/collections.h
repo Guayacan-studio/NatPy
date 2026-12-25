@@ -755,13 +755,8 @@ std::optional<K> natpy_key_from_object(const NullableRef<object>& o) {
 
 // True for a handle to a `tuple[T, ...]` (`builtins._VarTuple<T>`), the class a fixed-shape tuple converts to.
 template <typename H>
-inline constexpr bool natpy_is_var_tuple_handle_v = [] {
-    if constexpr (natpy_is_handle_v<H> && requires { typename H::element_type; }) {
-        return requires { H::element_type::natpy_from_fixed(std::tuple<>{}); };
-    } else {
-        return false;
-    }
-}();
+inline constexpr bool natpy_is_var_tuple_handle_v =
+    natpy_is_handle_v<H> && requires { H::element_type::natpy_from_fixed(std::tuple<>{}); };
 
 // The `K`-typed key a lookup for `x` must use: `x` itself when it already is a `K` or
 // widens to one without changing its value (an upcast, `int` into `int | None`), else

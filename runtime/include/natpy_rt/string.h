@@ -49,20 +49,6 @@ struct StaticStr {
     // natpy_stdlib/builtins.py) with no codegen or stdlib-glue changes
     // needed at those call sites.
     constexpr operator std::string_view() const noexcept { return view(); }
-
-    constexpr bool equals(const StaticStr& other) const noexcept { return view() == other.view(); }
-    bool equals(const StringStorage& other) const noexcept;
-    constexpr std::strong_ordering compare(const StaticStr& other) const noexcept { return view() <=> other.view(); }
-    std::strong_ordering compare(const StringStorage& other) const noexcept;
-
-    // See StringStorage::contains for the byte-substring-search safety
-    // argument; it applies identically here since both operands are raw
-    // UTF-8 bytes either way.
-    constexpr bool contains(const StaticStr& sub) const noexcept { return view().find(sub.view()) != std::string_view::npos; }
-    bool contains(const StringStorage& sub) const noexcept;
-
-    friend constexpr bool operator==(const StaticStr& a, const StaticStr& b) noexcept { return a.equals(b); }
-    friend constexpr std::strong_ordering operator<=>(const StaticStr& a, const StaticStr& b) noexcept { return a.compare(b); }
 };
 
 constexpr size_t utf8_codepoint_length(unsigned char first) noexcept {
@@ -294,7 +280,6 @@ public:
     // recomputed by a decode walk on every call -- `data_` never mutates
     // after construction, so the cached value can never go stale.
     size_t length() const noexcept { return ncodepoints_; }
-    size_t len() const noexcept { return length(); }
 
     // INVARIANT: ncodepoints_ == data_.size()  <=>  data_ is pure ASCII.
     // Every codepoint occupies at least 1 byte, so ncodepoints_ <= nbytes()
@@ -401,9 +386,6 @@ public:
     bool contains(const StringStorage& sub) const noexcept {
         return data_.find(sub.data_) != std::string::npos;
     }
-    bool contains(const StaticStr& sub) const noexcept {
-        return data_.find(sub.view()) != std::string_view::npos;
-    }
 
     // Content-equality/ordering primitives. Every comparison in
     // builtins::str's friend operators routes through these rather than
@@ -417,9 +399,6 @@ public:
     bool equals(std::string_view other) const noexcept {
         return data_ == other;
     }
-    bool equals(const StaticStr& other) const noexcept {
-        return data_ == other.view();
-    }
     // UTF-8 byte-lexicographic order is order-isomorphic to codepoint order
     // (every continuation byte is numerically greater than every lead byte
     // of a shorter sequence, and multi-byte sequences sort by their leading
@@ -430,9 +409,6 @@ public:
     }
     std::strong_ordering compare(std::string_view other) const noexcept {
         return std::string_view(data_) <=> other;
-    }
-    std::strong_ordering compare(const StaticStr& other) const noexcept {
-        return std::string_view(data_) <=> other.view();
     }
 
 private:
@@ -468,15 +444,6 @@ private:
     mutable std::atomic<const std::vector<uint32_t>*> offsets_{nullptr};
     mutable std::atomic<size_t> hash_{0};
 };
-
-// Out-of-line: these mirror StringStorage's own StaticStr-facing overloads
-// above (by symmetry, so either operand order works) and can only be
-// defined once StringStorage is a complete type.
-inline bool StaticStr::equals(const StringStorage& other) const noexcept { return other.equals(*this); }
-inline std::strong_ordering StaticStr::compare(const StringStorage& other) const noexcept {
-    return 0 <=> other.compare(*this);
-}
-inline bool StaticStr::contains(const StringStorage& sub) const noexcept { return view().find(sub.bytes()) != std::string_view::npos; }
 
 } // namespace rt
 

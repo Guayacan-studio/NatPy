@@ -225,16 +225,12 @@ public:
         explicit Iterator(handle_type handle) : handle_(handle) { advance(); }
 
         const T& operator*() const { return *handle_.promise().current_value; }
-        const T* operator->() const { return &*handle_.promise().current_value; }
 
         Iterator& operator++() {
             handle_.resume();
             rethrow_if_pending();
             return *this;
         }
-        // Provided for a complete input-iterator shape; a range-based `for`
-        // never actually calls this (pre-increment only).
-        void operator++(int) { ++(*this); }
 
         bool operator==(const Iterator& other) const { return at_end() == other.at_end(); }
         bool operator!=(const Iterator& other) const { return !(*this == other); }

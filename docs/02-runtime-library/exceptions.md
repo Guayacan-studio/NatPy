@@ -51,7 +51,7 @@ public:
 // str(KeyError(k)) is repr(k) for a single argument.
 class KeyError : public LookupError {
 public:
-    explicit KeyError(const std::string& key) : LookupError(key) {}
+    explicit KeyError(NatpyExceptionArgs args) : LookupError(std::move(args)) {}  // the arguments, already rendered
     bool natpy_message_is_str() const override { return false; }
 };
 
@@ -72,7 +72,7 @@ public:
 
 class AssertionError : public Exception {
 public:
-    explicit AssertionError(const std::string& msg) : Exception(msg) {}
+    explicit AssertionError(NatpyExceptionArgs args) : Exception(std::move(args)) {}
 };
 
 class NullPointerException : public ValueError {
@@ -417,7 +417,7 @@ carries no conversion annotation. A user exception class with its own `__init__`
 `natpy_raise(<expr>)` form. The runtime's own `const char*` helpers (`natpy_throw_index_error(const char*)` and the
 value/type/null-pointer ones, declared in `detail/exception_fwd.h`) are cold out-of-line too, so
 `natpy_normalize_and_check_index` builds no `std::string` at its inlined sites. Noexcept inference and the emitted-C++
-check recognize all of `natpy_raise`, `natpy_raise_new`, `natpy_raise_lit`, `natpy_raise_built` and `natpy_raise_from`
+check recognize all of `natpy_raise`, `natpy_raise_new`, `natpy_raise_built` and `natpy_raise_from`
 as raises ([noexcept-inference.md](../04-compiler-internals/noexcept-inference.md)).
 
 `IndexError` messages are CPython's per-type text: `list index out of
