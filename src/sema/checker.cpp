@@ -5535,6 +5535,14 @@ private:
             // A C++ generic lambda: each call types its body.
             if (node.kind == TypedNodeKind::Lambda && !raw_param_names(node.ast->node("args")).empty()) return;
         }
+        // The type of a conditional is then the other arm's.
+        if (const AstNode* function = node.kind == TypedNodeKind::IfExp && node.type.has_value() ? untyped_callable(node) : nullptr) {
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "the arms of this conditional are a function and '" + type_identity_display(*node.type) +
+                                          "', which no type both are: annotate a 'Callable' it goes into, or give both arms one type",
+                                      function->span());
+            return;
+        }
         // `f: Callable[[int], C] = C` is an adapter that builds a `C`; a class value cannot be called.
         if (node.type.has_value() && node.type->id.name == "type" && is_callable_type(node.annotations.slot)) {
             diagnostics_.emplace_back(Severity::Error, Stage::Check,
@@ -6638,6 +6646,7 @@ private:
         check_assignment_compatibility(target, false, span, value.type);
         maybe_mark_box(value, target);
         retarget_value_to_target(value, target);
+        complete_displays(value);
         mod.default_values.emplace(&expr, TypedDefault{std::move(value)});
     }
 
@@ -10983,6 +10992,7 @@ private:
         bool numbers = false;  // an int here and a float there
         enum_class_positions_.insert(&iter);
         TypedNode iter_node = type_expr(iter);
+        if (iter_node.kind != TypedNodeKind::TupleExpr) settle_none_slots(iter_node);  // no slot says more of its items
         elem_type = element_type_of_iterable(iter_node.type);
         check_iterable_source(iter_node, elem_type);
         check_untyped_lambda_inference(iter_node, std::nullopt);
@@ -11083,6 +11093,7 @@ private:
             std::optional<ResolvedType> iter_type;
             enum_class_positions_.insert(&iter);
             TypedNode iter_node = type_expr(iter);
+            if (iter_node.kind != TypedNodeKind::TupleExpr) settle_none_slots(iter_node);  // no slot says more of its items
             elem_type = element_type_of_iterable(iter_node.type);
             check_iterable_source(iter_node, elem_type);
             annotate_dunder_iteration(iter_node);
@@ -16302,7 +16313,8 @@ private:
             if (a == nullptr) continue;
             for (TypedNode& child : node.children) {
                 if (child.ast != a || child.annotations.conversions.has(ConversionKind::Box) ||
-                    child.annotations.conversions.has(ConversionKind::Variance)) {
+                    child.annotations.conversions.has(ConversionKind::Variance) ||
+                    child.annotations.conversions.has(ConversionKind::NoneToSlot)) {
                     continue;
                 }
                 child.annotations.conversions.erase(ConversionKind::ExactCast);
