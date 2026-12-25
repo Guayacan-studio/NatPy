@@ -18842,6 +18842,7 @@ private:
                 // hash(x) -> int: dispatches through natpy_hash (numeric.h),
                 // reusing PythonHasher's existing identity/content dispatch.
                 node.children.push_back(type_expr(*pos_ast[0]));
+                type_as_callable_value(node.children.back());
                 reject_untyped_function(node.children.back());
                 if (node.children.back().type.has_value()) {
                     if (std::optional<std::string> cls = identity_hashed_value_type(node.children.back().type->id)) {
