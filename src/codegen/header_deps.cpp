@@ -103,6 +103,7 @@ std::vector<NamespaceChain> find_chains(const std::string& clean, size_t from, s
     std::vector<NamespaceChain> out;
     size_t pos = from;
     static const std::string kPrefix = "NatPy::";
+    static const std::string kOpens = "namespace ";
     while ((pos = clean.find(kPrefix, pos)) != std::string::npos && pos < to) {
         std::vector<std::string> parts;
         size_t i = pos + kPrefix.size();
@@ -119,8 +120,10 @@ std::vector<NamespaceChain> find_chains(const std::string& clean, size_t from, s
                 break;
             }
         }
-        // The longest prefix of the chain that names a module.
-        for (size_t k = parts.size(); k >= 1; --k) {
+        // The longest prefix of the chain that names a module. The last part is a symbol of it, even one with the name of
+        // a submodule, except in `namespace NatPy::m {`.
+        const bool opens = pos >= kOpens.size() && clean.compare(pos - kOpens.size(), kOpens.size(), kOpens) == 0;
+        for (size_t k = parts.size() + (opens ? 1 : 0); k-- > 1;) {
             std::string ns = "NatPy";
             for (size_t p = 0; p < k; ++p) ns += "::" + parts[p];
             auto it = map.find(ns);
