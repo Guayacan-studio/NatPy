@@ -79,7 +79,62 @@ def test_standard_streams() -> None:
     assert sys.stderr.closed
 
 
+class _Letters(io.TextIOBase):
+    """Only what a text stream must have: `readline` and what stands on it come from the base."""
+
+    text: str
+    at: int
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.at = 0
+
+    def read(self, size: int = -1) -> str:
+        end: int = len(self.text) if size < 0 else self.at + size
+        out: str = self.text[self.at:end]
+        self.at += len(out)
+        return out
+
+    def write(self, s: str) -> int:
+        self.text += s
+        return len(s)
+
+    def tell(self) -> int:
+        return self.at
+
+    def seek(self, pos: int, whence: int = 0) -> int:
+        self.at = pos
+        return pos
+
+    def truncate(self, size: int | None = None) -> int:
+        return 0
+
+    def flush(self) -> None:
+        pass
+
+    def fileno(self) -> int:
+        return -1
+
+    def readable(self) -> bool:
+        return True
+
+    def writable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+
+def test_stream_with_only_read() -> None:
+    s: _Letters = _Letters("ab\ncd\n\ne")
+    assert s.readline(1) == "a" and s.readline() == "b\n" and s.readline(0) == ""
+    assert s.readlines() == ["cd\n", "\n", "e"] and s.readline() == ""
+    s.seek(0)
+    assert [line for line in s] == ["ab\n", "cd\n", "\n", "e"]
+
+
 def __main__() -> int:
+    test_stream_with_only_read()
     test_write_after_read()
     test_short_archives()
     os.remove(_PATH)

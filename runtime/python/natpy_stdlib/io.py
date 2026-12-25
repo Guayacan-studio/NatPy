@@ -342,6 +342,19 @@ class TextIOBase(IOBase[str]):
     """Abstract base for text streams. `TextIOWrapper`/`StringIO` derive
     from this."""
 
+    def readline(self, size: int = -1) -> str:
+        """A character at a time, for a stream that has only `read`."""
+        self._check_closed()
+        chars: list[str] = []
+        while size < 0 or len(chars) < size:
+            ch: str = self.read(1)
+            if ch == "":
+                break
+            chars.append(ch)
+            if ch == "\n":
+                break
+        return "".join(chars)
+
     def readlines(self, hint: int = -1) -> list[str]:
         lines: list[str] = []
         total: int = 0
