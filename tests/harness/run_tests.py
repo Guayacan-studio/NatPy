@@ -139,6 +139,8 @@ LIBRARY_BUNDLE_E2E_SCRIPTS = [
     # Whole builds driven through stand-in compilers: the command lines of toolchains this host lacks, what a failing
     # one reports, and files natpy cannot write (skipped on Windows).
     HARNESS_DIR / "test_driver_toolchains_e2e.py",
+    # The driver's front end and the modes that build nothing: no toolchain at all.
+    HARNESS_DIR / "test_driver_front_end_e2e.py",
 ]
 
 # Scripts whose independent parts (`--part K/N`, bundle_e2e_common.selected_part) run as jobs of their own, each in its
