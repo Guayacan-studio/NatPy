@@ -8,6 +8,8 @@
 
 namespace natpy::codegen {
 
+using natpy::analysis::is_kind;
+using natpy::analysis::is_name;
 using natpy::frontend::AstNode;
 using natpy::frontend::AstValue;
 using natpy::ir::TypedNode;
@@ -36,8 +38,7 @@ IntRange around(IntRange a, IntRange b) { return {std::min(a.lo, b.lo), std::max
 // A call of the builtin `name`, not of something else the program calls so.
 bool calls_builtin(const TypedNode& n, const char* name) {
     const AstNode* func = n.ast->child("func");
-    return func != nullptr && func->kind() == "Name" && func->string_field("id").value_or("") == name &&
-           !n.annotations.callee_name_rebound && n.children.size() == 1;
+    return is_name(func, name) && !n.annotations.callee_name_rebound && n.children.size() == 1;
 }
 
 }  // namespace
@@ -89,7 +90,7 @@ IntRange int_range(const TypedNode& n, const KnownInts& known) {
             return n.children.size() == 3 ? around(int_range(n.children[1], known), int_range(n.children[2], known)) : any;
         case TypedNodeKind::UnaryOp: {
             const AstNode* op = n.ast->child("op");
-            if (op == nullptr || op->kind() != "USub" || n.children.size() != 1) return any;
+            if (!is_kind(op, "USub") || n.children.size() != 1) return any;
             return int_range_of("Sub", {0, 0}, int_range(n.children[0], known)).value_or(any);
         }
         case TypedNodeKind::BinOp: {

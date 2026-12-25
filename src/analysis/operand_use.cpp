@@ -21,12 +21,8 @@ using natpy::sema::ResolvedFunction;
 using natpy::sema::ResolvedInterface;
 using Use = TypedAnnotations::Use;
 
-bool is_name(const AstNode* n, const std::string& id) {
-    return n != nullptr && n->kind() == "Name" && n->string_field("id").value_or("") == id;
-}
-
 bool is_super_call(const AstNode* n) {
-    return n != nullptr && n->kind() == "Call" && is_name(&n->node("func"), "super");
+    return is_kind(n, "Call") && is_name(&n->node("func"), "super");
 }
 
 struct OperandUse {

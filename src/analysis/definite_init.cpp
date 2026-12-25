@@ -14,6 +14,7 @@
 #include "../sema/interface.h"
 #include "cfg.h"
 #include "interface_lookup.h"
+#include "shape_verify.h"
 
 namespace natpy::analysis {
 
@@ -64,11 +65,11 @@ bool empty_state_is_unsafe(const ResolvedType& t, const std::map<std::string, Re
     }
     // A fixed-shape tuple has no natural zero of its own -- and may hold a
     // reference component, whose empty state is a null handle.
-    if (t.id.module.empty() && t.id.name == "tuple") {
+    if (is_core_type(t.id, "tuple")) {
         return true;
     }
     // An empty std::function traps when invoked.
-    if (t.id.module.empty() && t.id.name == "Callable") {
+    if (is_core_type(t.id, "Callable")) {
         return true;
     }
     if (t.category == TypeCategory::Reference || t.category == TypeCategory::Interface) {
@@ -167,7 +168,7 @@ void collect_self_field_stores(const AstNode& n, const std::string& receiver, st
 
 bool calls_super_post_init(const TypedNode& n) {
     const AstNode* func = n.ast != nullptr && n.ast->kind() == "Call" ? n.ast->child("func") : nullptr;
-    if (func != nullptr && func->kind() == "Attribute" && func->string_field("attr").value_or("") == "__post_init__") {
+    if (is_kind(func, "Attribute") && func->string_field("attr").value_or("") == "__post_init__") {
         return true;
     }
     return std::any_of(n.children.begin(), n.children.end(), calls_super_post_init);
@@ -287,8 +288,7 @@ private:
             // `<receiver>.f += v` reads `f` although its target is a store.
             if (const AstNode& tgt = n.node("target"); tgt.kind() == "Attribute") {
                 const AstNode* base = tgt.child("value");
-                if (base != nullptr && base->kind() == "Name" && base->string_field("id").value_or("") == receiver &&
-                    is_own_field(tgt.string_field("attr").value_or(""))) {
+                if (is_name(base, receiver) && is_own_field(tgt.string_field("attr").value_or(""))) {
                     loads.push_back(&tgt);
                 }
             }
@@ -311,6 +311,7 @@ private:
 bool check_definite_field_init(const TypedModule& typed,
                                const std::map<std::string, ResolvedInterface>& interfaces,
                                DiagnosticSink& diagnostics) {
+    verify_shape(typed);  // for this pass, the first one after the checker, and every one that follows
     auto own = interfaces.find(typed.dotted_name);
     bool ok = true;
 

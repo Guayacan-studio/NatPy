@@ -611,6 +611,7 @@ the "plain production" half of Python's generator protocol:
   shape); using its value (`x = yield y`, a call argument, ...) is a
   compile-time error. `GeneratorImpl<T>`'s `promise_type` (generator.h) has no
   `.send()`-shaped resume-with-a-value entry point at all.
+- **`x in gen` is a compile-time error**: a generator has no `__contains__`. `any(x == y for y in gen)` tests its items.
 - **`yield from` is statement-form only.** `yield from E` as a bare
   statement is lowered at the AST level (`frontend/desugar_yield_from.cpp`,
   run right after `with` desugaring and before S4/S5) to
@@ -818,7 +819,8 @@ it twice gets the items again.
 
 A comprehension written as the argument of `any`, `all`, `sum`, `min`, `max` or `str.join` builds no list: the loops
 feed each element to the result (`emit_fused_comprehension`). `next(x for x in xs if ...)`, with a default or without, is
-such a loop too, left at its first item.
+such a loop too, left at its first item. `set(...)` and `frozenset(...)` of a generator expression fill the set in the
+loops themselves (`emit_set_in_loops`).
 
 ```python
 # Python (NatPy source)
@@ -924,7 +926,8 @@ its right-hand side is evaluated exactly once, from any statement: an
 an `and`-chain conjunct (which narrows the target for later conjuncts and the
 body, like `x is not None` would), an expression statement, an assignment or
 `return` value, a call argument, a comprehension condition (binding the
-enclosing function's local, PEP 572), a nested walrus. A walrus inside an `__init__`
+enclosing function's local, PEP 572), a nested walrus. Outside a function it is a compile error: it would bind a module
+variable, and those are declared with their type. A walrus inside an `__init__`
 needs no special handling: `__init__` is an ordinary method body
 ([classes-inheritance.md §4a](../01-type-system/classes-inheritance.md)), and
 a `super().__init__()` argument is an ordinary call argument.

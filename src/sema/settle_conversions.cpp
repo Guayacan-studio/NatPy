@@ -44,7 +44,8 @@ void settle_element(TypedNode& element, const TypeId& slot, const TypeOf& type_o
     const ResolvedType& have = *element.type;
     const ResolvedType& want = *element.annotations.slot;
     if (is_object(slot)) {
-        if (!is_object(have.id) && !have.is_none_marker) {
+        // A generator is typed by its items: one of objects is none itself.
+        if ((have.is_generator || !is_object(have.id)) && !have.is_none_marker) {
             element.annotations.conversions.set(ConversionKind::Box);
         }
         return;
@@ -107,6 +108,7 @@ void settle(TypedNode& node, const TypeOf& type_of) {
 ConversionChain conversion_steps(const ResolvedType& from, const ResolvedType& to) {
     ConversionChain chain;
     if (from.is_none_marker || to.is_none_marker) return chain;
+    if (from.is_generator && to.is_generator) return chain;  // one raw handle or the other
     ResolvedType have = from;
     if (have.nullable && !to.nullable) {
         have = non_null(have);

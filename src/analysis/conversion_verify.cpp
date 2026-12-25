@@ -6,6 +6,7 @@
 
 #include "../sema/settle_conversions.h"
 #include "../sema/variance.h"
+#include "queries.h"
 
 namespace natpy::analysis {
 namespace {
@@ -103,7 +104,7 @@ private:
             return fc == nullptr || fc->enum_kind == EnumKind::IntEnum;
         }
         if (is_number(from)) return false;
-        if (is_builtin(to, "str") && fc != nullptr && fc->enum_kind == EnumKind::StrEnum) return true;
+        if (fc != nullptr && fc->enum_kind == EnumKind::StrEnum) return holds(TypeId{"builtins", "str", {}}, to);
         if (is_builtin(from, "type") && is_builtin(to, "type")) return true;
         const ClassInterface* tc = find_class(to);
         if (fc == nullptr || tc == nullptr) return true;
@@ -138,7 +139,7 @@ private:
         const ResolvedType have = natpy::sema::type_after(branch.annotations.conversions, *branch.type);
         const natpy::frontend::AstNode* op =
             whole.kind == TypedNodeKind::BoolOp ? whole.ast->child("op") : nullptr;
-        const bool chosen_by_truth = op != nullptr && op->kind() == "Or" && i + 1 < whole.children.size();
+        const bool chosen_by_truth = is_kind(op, "Or") && i + 1 < whole.children.size();
         if (join.conversions.has(ConversionKind::Unwrap) && !chosen_by_truth) {
             report(branch, have, join.conversions, *join.slot);
             return;

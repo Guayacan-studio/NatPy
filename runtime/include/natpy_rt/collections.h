@@ -35,18 +35,17 @@ namespace rt {
 // A bound method (`c.method`, emit_source.cpp's emit_bound_method) as a callable: the receiver, called through a
 // method known at compile time, so it is one word for a `Ref` receiver and fits a std::function's inline buffer.
 // `Recv` is an owning `Ref<Class>`, a `@value_type` copy, or the raw `Class*` of a callable that stays within the
-// frame of the method that made it.
+// frame of the method that made it. `Method` is a member function, or a closure without captures that takes the
+// receiver first (a generator method, whose raw handle it wraps).
 template <auto Method, typename Recv, typename R, typename... Args>
 struct BoundMethod {
     mutable Recv recv;  // a `@value_type` method is not const
 
     R operator()(Args... args) const {
-        if constexpr (std::is_pointer_v<Recv>) {
-            return (recv->*Method)(std::forward<Args>(args)...);
-        } else if constexpr (is_ref<Recv>::value) {
-            return (recv.operator->()->*Method)(std::forward<Args>(args)...);
+        if constexpr (is_ref<Recv>::value) {
+            return std::invoke(Method, recv.operator->(), std::forward<Args>(args)...);
         } else {
-            return (recv.*Method)(std::forward<Args>(args)...);
+            return std::invoke(Method, recv, std::forward<Args>(args)...);
         }
     }
 };
@@ -58,7 +57,7 @@ struct BoundMethod {
 // A `@staticmethod`/`@classmethod` is a plain C++ function, the same callable through any receiver.
 template <uint64_t NameHash, auto Method, typename Recv, typename R, typename... Args>
 Function<R(Args...)> natpy_make_bound_method(Recv recv) {
-    if constexpr (!std::is_member_function_pointer_v<decltype(Method)>) {
+    if constexpr (std::is_invocable_v<decltype(Method), Args...>) {
         return Function<R(Args...)>(Method);
     } else {
         NatpyCallableIdentity id;
@@ -645,6 +644,50 @@ template <typename U> inline constexpr bool natpy_is_optional_v<std::optional<U>
 // runtime class can carry an `__eq__` accepting some other class's instances.
 template <typename T>
 inline constexpr bool natpy_is_handle_v = is_ref<T>::value || is_nullable_ref<T>::value || std::is_pointer_v<T>;
+
+// `a is b` of two values of a type parameter, either of which may be None: one object, or for a type whose values have no
+// identity, one a copy of the other. Runs no user code: the analyses take `is` for a comparison of two pointers.
+template <typename A, typename B>
+bool natpy_same_object(const A& a, const B& b) {
+    constexpr bool pointers = std::is_pointer_v<A> && std::is_pointer_v<B> && !std::is_convertible_v<A, const object*>;
+    if constexpr (natpy_is_optional_v<A> && natpy_is_optional_v<B>) {
+        return a.has_value() && b.has_value() ? natpy_same_object(*a, *b) : a.has_value() == b.has_value();
+    } else if constexpr (natpy_is_optional_v<A>) {
+        return a.has_value() && natpy_same_object(*a, b);
+    } else if constexpr (natpy_is_optional_v<B>) {
+        return b.has_value() && natpy_same_object(a, *b);
+    } else if constexpr (pointers) {  // a `cython.pointer`
+        return a == b;
+    } else if constexpr (natpy_is_handle_v<A> && natpy_is_handle_v<B>) {
+        const auto pointer = [](const auto& x) -> object* {
+            if constexpr (std::is_pointer_v<std::decay_t<decltype(x)>>) return x;
+            else return x.get();
+        };
+        return natpy_view_target_or_null(pointer(a)) == natpy_view_target_or_null(pointer(b));
+    } else if constexpr (variance_detail::is_std_tuple<A>::value && variance_detail::is_std_tuple<B>::value) {
+        if constexpr (std::tuple_size_v<A> != std::tuple_size_v<B>) {
+            return false;
+        } else {
+            return [&]<size_t... I>(std::index_sequence<I...>) {
+                return (natpy_same_object(std::get<I>(a), std::get<I>(b)) && ...);
+            }(std::make_index_sequence<std::tuple_size_v<A>>{});
+        }
+    } else if constexpr (natpy_is_function_v<A> || natpy_is_function_v<B>) {
+        return PythonEquator{}(a, b);
+    } else if constexpr (!std::is_same_v<A, B>) {
+        if constexpr (std::is_arithmetic_v<A> && std::is_arithmetic_v<B>) return PythonEquator{}(a, b);
+        else return false;
+    } else if constexpr (requires { a.natpy_same_fields(b, [](const auto&, const auto&) { return true; }); }) {
+        return a.natpy_same_fields(b, [](const auto& x, const auto& y) { return natpy_same_object(x, y); });
+    } else if constexpr (std::is_empty_v<A>) {
+        return true;
+    } else if constexpr (std::is_floating_point_v<A> || std::has_unique_object_representations_v<A>) {
+        // A number, an enum member, a struct of C++ fields: every byte is part of the value, and a NaN is itself.
+        return std::memcmp(&a, &b, sizeof(A)) == 0;
+    } else {
+        return std::addressof(a) == std::addressof(b);
+    }
+}
 
 // `x` as an `object` handle: a reference upcast, a value boxed, `None` null.
 template <typename X>

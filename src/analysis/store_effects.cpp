@@ -557,7 +557,7 @@ private:
         if (dict_read_call(n, e)) return e;
         // The temporary result is released at the end of the statement. A generator made by an exact call runs
         // nothing but its own body when dropped (its `finally` blocks), which the call's dependency covers.
-        if (&n != raised_ && !(n.type.has_value() && n.type->is_generator && a.callee.has_value() && a.callee->exact)) {
+        if (&n != raised_ && !(is_generator(n.type) && a.callee.has_value() && a.callee->exact)) {
             release_of(n.type, e);
         }
         if (a.is_range_ctor_call || a.is_slice_ctor_call || a.is_list_from_range_call || a.cython_native_call ||
@@ -1191,7 +1191,7 @@ private:
         const natpy::ir::TypedAnnotations& a = iter.annotations;
         if (a.is_range_ctor_call) return;
         const std::optional<ResolvedType>& t = iter.type;
-        if (t.has_value() && t->is_generator) {
+        if (is_generator(t)) {
             if (iter.kind == TypedNodeKind::Call && a.callee.has_value() && a.callee->exact) {
                 return;  // the call's own effect is the generator body's (call_own)
             }

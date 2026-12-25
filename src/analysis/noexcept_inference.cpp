@@ -269,7 +269,7 @@ private:
         if (a.conversions.has(natpy::ir::ConversionKind::Unbox)) e.raise("unbox@" + span_text(n));
         // The type parameter may stand for a nullable type, whose None a non-nullable `object` refuses.
         const bool boxed = a.conversions.boxes() || (a.join.has_value() && a.join->conversions.boxes());
-        if (boxed && n.type.has_value() && n.type->is_type_param) e.raise("box@" + span_text(n));
+        if (boxed && is_type_param(n.type)) e.raise("box@" + span_text(n));
     }
 
     void callee_into(const TypedNode& n, Effect& e) {
@@ -506,8 +506,10 @@ private:
             }
             if (op == "Is" || op == "IsNot") {
                 // Two Callables without a function of their own refuse to be compared (function.h).
-                const auto is_callable = [](const auto& t) { return t.has_value() && t->id.name == "Callable"; };
-                if (is_callable(l) && is_callable(r)) e.raise("callable-identity@" + span_text(n));
+                const auto is_callable = [](const auto& t) { return is_named(t, "Callable"); };
+                // Values of a type parameter may be such, or have a user's `__eq__` (natpy_same_object).
+                if ((is_callable(l) && is_callable(r)) || (is_type_param(l) && is_type_param(r)))
+                    e.raise("callable-identity@" + span_text(n));
                 continue;
             }
             if (pair.result.has_value()) {

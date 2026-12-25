@@ -11,9 +11,11 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "cpp_text.h"
+#include "../analysis/queries.h"
 #include "../frontend/ast.h"
 #include "../frontend/outline.h"
 #include "../ir/typed_ir.h"
@@ -183,9 +185,9 @@ std::string cpp_param_type_by_rule(const natpy::sema::ResolvedType& type, const 
 // S5, S6 has the *entire* build's resolved interfaces available (driver.cpp
 // threads the whole map through), not just this module's own imports.
 struct AnnotationContext {
-    const natpy::frontend::ModuleOutline* outline = nullptr;
-    const natpy::sema::ResolvedInterface* own_interface = nullptr;
-    const std::map<std::string, natpy::sema::ResolvedInterface>* all_interfaces = nullptr;
+    const natpy::frontend::ModuleOutline& outline;
+    const natpy::sema::ResolvedInterface& own_interface;
+    const std::map<std::string, natpy::sema::ResolvedInterface>& all_interfaces;
     // The type parameters (generics.md §4) in scope of the body being emitted, its class's included; empty outside
     // a generic one.
     std::set<std::string> active_type_params;
@@ -259,6 +261,13 @@ std::string library_api_prologue(const std::string& library_name);
 // if `id.module` names the emitting module, else `ctx.all_interfaces`.
 // Returns nullptr if not found (best-effort callers degrade gracefully).
 const natpy::sema::ClassInterface* find_class_interface(const natpy::sema::TypeId& id, const AnnotationContext& ctx);
+inline const natpy::sema::ClassInterface* find_class_interface(const std::optional<natpy::sema::ResolvedType>& t,
+                                                               const AnnotationContext& ctx) {
+    return t.has_value() ? find_class_interface(t->id, ctx) : nullptr;
+}
+inline bool is_value_class(const natpy::sema::ClassInterface* ci) {
+    return ci != nullptr && ci->is_value_type;
+}
 
 // Whether a base of `ci` holds the field `name`: `ci` declaring it again gives it a new starting value, never a second
 // storage (classes-inheritance.md §4c).
@@ -282,12 +291,21 @@ natpy::sema::ResolvedType substitute_type_params(const natpy::sema::ResolvedType
 // a redundant `.__iter__()` call when the iterated expression is already an
 // `Iterator[T]`.
 bool is_builtin_iterator_type(const natpy::sema::TypeId& id, const AnnotationContext& ctx);
+inline bool is_builtin_iterator_type(const std::optional<natpy::sema::ResolvedType>& t, const AnnotationContext& ctx) {
+    return t.has_value() && is_builtin_iterator_type(t->id, ctx);
+}
 
 // True when `module` names the builtins module, which a type may also leave empty.
 inline bool is_builtins_module(const std::string& module) { return module.empty() || module == "builtins"; }
+inline bool is_builtin_type(const std::optional<natpy::sema::ResolvedType>& t, std::string_view name) {
+    return t.has_value() && !t->is_generator && is_builtins_module(t->id.module) && t->id.name == name;
+}
 
 // True iff `id` names natpy_stdlib/builtins.py's own `list[T]` class (final, so no subclass exists).
 bool is_builtin_list_type(const natpy::sema::TypeId& id);
+inline bool is_builtin_list_type(const std::optional<natpy::sema::ResolvedType>& t) {
+    return t.has_value() && !t->is_generator && is_builtin_list_type(t->id);
+}
 
 // True iff `ci` transitively derives from one of the runtime's exception classes (exceptions.md §5): walks `ci.bases`
 // up through `find_class_interface` until it hits a builtin exception TypeId (module empty) or runs out of resolvable

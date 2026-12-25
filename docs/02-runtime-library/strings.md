@@ -508,7 +508,9 @@ conversion (`s r a d i u x X o e E f F g G c %`), flag (`- + space # 0`),
 `*` width/precision, and `h`/`l`/`L` modifier follows CPython, including its
 `TypeError`/`ValueError`/`OverflowError` messages (`not enough arguments for
 format string`, `not all arguments converted during string formatting`,
-`unsupported format character 'z' (0x7a) at index N`, ...).
+`unsupported format character 'z' (0x7a) at index N`, ...). As in CPython, one
+operand that has items and is no tuple or `str` may be left unread
+(`"ab" % [1]` is `"ab"`), judged by its static type.
 
 **`bytes % args`** runs the same engine in bytes mode (`natpy_percent_format_bytes*`,
 `TypedAnnotations::percent_bytes`): the result is the left operand's own kind

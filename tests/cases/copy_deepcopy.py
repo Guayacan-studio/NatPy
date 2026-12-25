@@ -127,6 +127,22 @@ def test_deepcopy_sets_and_tuples() -> None:
     assert sorted(a2) == [1, 2] and b2 == ([1], "x") and sorted(c2[0]) == [1] and sorted(d2) == [3]
 
 
+@dataclass
+class Switches:
+    on: list[bool]
+    named: dict[str, list[bool]]
+
+
+def test_deepcopy_of_bools() -> None:
+    s = Switches([True, False], {"a": [True]})
+    c = deepcopy(s)
+    c.on[0] = False
+    c.named["a"].append(False)
+    assert s == Switches([True, False], {"a": [True]})
+    assert c == Switches([False, False], {"a": [True, False]})
+    assert deepcopy([[True], [False]]) == [[True], [False]]
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_deepcopy_list_of_ints, test_deepcopy_list_of_ints.__name__)
     registry.add_test_method(test_deepcopy_nested_lists, test_deepcopy_nested_lists.__name__)
@@ -134,3 +150,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_deepcopy_dataclass_mutable_field, test_deepcopy_dataclass_mutable_field.__name__)
     registry.add_test_method(test_deepcopy_nested_dataclass, test_deepcopy_nested_dataclass.__name__)
     registry.add_test_method(test_deepcopy_sets_and_tuples, test_deepcopy_sets_and_tuples.__name__)
+    registry.add_test_method(test_deepcopy_of_bools, test_deepcopy_of_bools.__name__)

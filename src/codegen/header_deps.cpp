@@ -510,8 +510,7 @@ class Planner {
 public:
     Planner(const ResolvedInterface& iface, const natpy::frontend::ModuleOutline& outline,
             const natpy::ir::TypedModule& typed, const AllInterfaces& all)
-        : iface_(iface), typed_(typed),
-          ctx_{&outline, &iface, &all, {}, nullptr, nullptr, true},
+        : iface_(iface), typed_(typed), ctx_{outline, iface, all, {}, nullptr, nullptr, true},
           closure_(ctx_, iface.dotted_name, all) {}
 
     HeaderDepsPlan run() {
@@ -748,7 +747,7 @@ std::vector<std::string> plan_source_includes(const natpy::ir::TypedModule& type
                                                const AllInterfaces& all_interfaces, const std::string& source_body,
                                                bool enabled) {
     if (!enabled) return {};
-    AnnotationContext ctx{&outline, &iface, &all_interfaces, {}, nullptr, nullptr, true};
+    AnnotationContext ctx{outline, iface, all_interfaces, {}, nullptr, nullptr, true};
     const std::string& own = iface.dotted_name;
     TypeClosure closure(ctx, own, all_interfaces);
 

@@ -7,10 +7,13 @@
 #include <set>
 #include <utility>
 
+#include "../analysis/queries.h"
+
 namespace natpy::codegen {
 
 namespace {
 
+using natpy::analysis::is_kind;
 using natpy::frontend::AstNode;
 using natpy::frontend::AstValue;
 using natpy::ir::TypedNode;
@@ -141,7 +144,7 @@ void free_loads(const AstNode& n, const std::set<std::string>& bound, std::set<s
     if (k == "Name") {
         const AstNode* ctx = n.child("ctx");
         std::string id = name_id(n);
-        if ((ctx == nullptr || ctx->kind() != "Store") && bound.count(id) == 0) out.insert(id);
+        if ((!is_kind(ctx, "Store")) && bound.count(id) == 0) out.insert(id);
         return;
     }
     if (k == "Lambda" || is_comprehension(k)) {
@@ -545,7 +548,7 @@ private:
             target(s.child("target"), DefForm::Statement);
         } else if (k == "AugAssign") {
             const AstNode* t = s.child("target");
-            if (t != nullptr && t->kind() == "Name" && tracked(name_id(*t))) {
+            if (is_kind(t, "Name") && tracked(name_id(*t))) {
                 add_event(EventKind::Read, DefForm::Expression, name_id(*t), t);
                 expr(s.child("value"), false, nullptr);
                 add_event(EventKind::Def, DefForm::Expression, name_id(*t), t);
@@ -846,7 +849,7 @@ private:
         if (n.kind == TypedNodeKind::FunctionDef && &n != &body_) return;
         if (n.kind == TypedNodeKind::AnnAssign) {
             const AstNode* t = n.ast->child("target");
-            if (t != nullptr && t->kind() == "Name") {
+            if (is_kind(t, "Name")) {
                 std::string id = name_id(*t);
                 annotated_.emplace(id, &n);
                 if (n.ast->child("value") == nullptr) bare_annotations_[id].push_back(n.ast);

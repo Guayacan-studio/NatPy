@@ -107,6 +107,10 @@ std::string erased_enum_helper(const natpy::sema::ClassInterface& eci, const cha
 // handful of lines) since that one is private to sema/checker.cpp.
 const natpy::sema::ResolvedFunction* find_method_recursive(const natpy::sema::ClassInterface& ci,
                                                              const std::string& name, const AnnotationContext& ctx);
+inline const natpy::sema::ResolvedFunction* find_method(const natpy::sema::ClassInterface* ci, const std::string& name,
+                                                        const AnnotationContext& ctx) {
+    return ci != nullptr ? find_method_recursive(*ci, name, ctx) : nullptr;
+}
 
 // True iff `m` is a generator-shaped method (`is_generator`, compiled to a
 // literal `GeneratorImpl<T>` return type per control-flow.md §3) that shares
