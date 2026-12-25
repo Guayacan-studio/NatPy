@@ -1506,9 +1506,8 @@ private:
                                          const std::optional<ResolvedType>& self_type, const std::string& dunder,
                                          size_t index) {
         if (text == "this") return emit_stored_value_expr(arg);  // a bare `self`: the parameter takes a handle
-        if (!natpy::sema::is_aggregate_param_type(*arg.type)) {
-            return text;
-        }
+        // An untyped argument is a lambda, for a `Callable` parameter.
+        if (!arg.type.has_value() || !natpy::sema::is_aggregate_param_type(*arg.type)) return text;
         const ClassInterface* ci = find_class_interface(self_type->id, ctx_);
         const ResolvedFunction* m = find_method_recursive(*ci, dunder, ctx_);
         auto const_ref_at = [&](const ResolvedFunction& f) {
