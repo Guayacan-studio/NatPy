@@ -213,21 +213,21 @@ bool method_shadows(const ResolvedFunction& m, const std::string& param_name) {
 // of that slot into `ci`'s own answer for `T`, transitively -- no separate
 // "walk the base's body" pass is needed, since that's exactly what already
 // determined `Base`'s own type_params[i].variance in the first place.
-VarianceLattice infer_one_type_param(const ClassInterface& ci, const std::string& type_param_name,
+Variance infer_one_type_param(const ClassInterface& ci, const std::string& type_param_name,
                                      const ClassLookup& lookup, const VarianceWorkingLookup& working_lookup) {
-    VarianceLattice acc = VarianceLattice::Bivariant;
+    Variance acc = Variance::Bivariant;
     for (const ResolvedField& f : ci.fields) {
         // An ordinary field is both readable and assignable through the
         // class's own static type, so it is always an invariant root
         // position -- never covariant (an outside reader could store a
         // narrower value back through it) or contravariant.
-        walk_type(f.type, type_param_name, VariancePosition::Invariant, acc, lookup, working_lookup);
+        walk_type(f.type, type_param_name, Variance::Invariant, acc, lookup, working_lookup);
     }
     for (const ResolvedBase& b : ci.bases) {
         ResolvedType base_type;
         base_type.id = b.id;
         base_type.category = b.category;
-        walk_type(base_type, type_param_name, VariancePosition::Covariant, acc, lookup, working_lookup);
+        walk_type(base_type, type_param_name, Variance::Covariant, acc, lookup, working_lookup);
     }
     for (const ResolvedFunction& impl : ci.methods) {
         if (impl.name == "__init__" || impl.name == "__new__") continue;
@@ -246,10 +246,10 @@ VarianceLattice infer_one_type_param(const ClassInterface& ci, const std::string
         for (const ResolvedFunction* m : signatures) {
             if (method_shadows(*m, type_param_name)) continue;
             for (const ResolvedParam& p : m->params) {
-                walk_type(p.type, type_param_name, VariancePosition::Contravariant, acc, lookup, working_lookup);
+                walk_type(p.type, type_param_name, Variance::Contravariant, acc, lookup, working_lookup);
             }
             if (!m->returns_none) {
-                walk_type(m->return_type, type_param_name, VariancePosition::Covariant, acc, lookup, working_lookup);
+                walk_type(m->return_type, type_param_name, Variance::Covariant, acc, lookup, working_lookup);
             }
         }
     }
@@ -265,7 +265,7 @@ VarianceLattice infer_one_type_param(const ClassInterface& ci, const std::string
 // same-module class that itself has type parameters still being inferred
 // (`_Iterable[T].__iter__() -> _Iterator[T]`, with `_Iterator` itself
 // pending) -- resolved via a genuinely monotone fixed-point iteration over
-// variance.h's VarianceLattice (Bivariant top, Invariant bottom): every
+// Variance (Bivariant top, Invariant bottom): every
 // parameter's *working* answer starts at Bivariant and only ever moves down
 // the lattice, pass over pass (via variance_meet against the previous pass's
 // own value, not a raw overwrite), so the loop is guaranteed to reach a
@@ -289,22 +289,22 @@ void infer_module_type_param_variance(const std::string& module_dotted_name,
     // converging towards. Seeded Bivariant for every parameter: "no evidence
     // yet, could still turn out either way" -- the lattice's own top element
     // and variance_meet's identity.
-    std::map<std::string, std::vector<VarianceLattice>> working;
+    std::map<std::string, std::vector<Variance>> working;
     for (auto& [name, ci] : classes) {
-        working[name] = std::vector<VarianceLattice>(ci.type_params.size(), VarianceLattice::Bivariant);
+        working[name] = std::vector<Variance>(ci.type_params.size(), Variance::Bivariant);
     }
     // walk_type's own recursion (variance.cpp) reads a referenced class's
     // per-slot variance through this lookup whenever the reference lands on
     // a class this same fixed point is still tracking -- `working` directly,
     // not a value written back into ResolvedTypeParam::variance (there is no
     // "still unknown" proxy to write there: a not-yet-resolved slot's true
-    // answer is exactly VarianceLattice::Bivariant, and walk_type treats
+    // answer is exactly Variance::Bivariant, and walk_type treats
     // that as "no evidence from this subtree yet" rather than any concrete
-    // sign, multiply_position_lattice's own contract). A class outside this
+    // sign). A class outside this
     // fixed point's scope (a different module, already fully resolved) is
     // not in `working` at all, and the lookup returns nullptr so walk_type
     // falls back to its own already-final ResolvedTypeParam::variance.
-    VarianceWorkingLookup working_lookup = [&](const TypeId& id) -> const std::vector<VarianceLattice>* {
+    VarianceWorkingLookup working_lookup = [&](const TypeId& id) -> const std::vector<Variance>* {
         if (id.module != module_dotted_name) return nullptr;
         auto it = working.find(id.name);
         return it != working.end() ? &it->second : nullptr;
@@ -331,10 +331,10 @@ void infer_module_type_param_variance(const std::string& module_dotted_name,
     }
     size_t iteration_cap = std::max<size_t>(64, total_params * 4 + 8);
     for (size_t iteration = 0; iteration < iteration_cap; ++iteration) {
-        std::map<std::string, std::vector<VarianceLattice>> candidates;
+        std::map<std::string, std::vector<Variance>> candidates;
         for (auto& [name, ci] : classes) {
             if (ci.type_params.empty()) continue;
-            std::vector<VarianceLattice> c(ci.type_params.size());
+            std::vector<Variance> c(ci.type_params.size());
             for (size_t i = 0; i < ci.type_params.size(); ++i) {
                 c[i] = infer_one_type_param(ci, ci.type_params[i].name, lookup, working_lookup);
             }
@@ -342,9 +342,9 @@ void infer_module_type_param_variance(const std::string& module_dotted_name,
         }
         bool changed = false;
         for (auto& [name, candidate] : candidates) {
-            std::vector<VarianceLattice>& w = working[name];
+            std::vector<Variance>& w = working[name];
             for (size_t i = 0; i < w.size(); ++i) {
-                VarianceLattice next = variance_meet(w[i], candidate[i]);
+                Variance next = variance_meet(w[i], candidate[i]);
                 if (next != w[i]) {
                     w[i] = next;
                     changed = true;
@@ -354,19 +354,19 @@ void infer_module_type_param_variance(const std::string& module_dotted_name,
         if (!changed) break;
     }
     for (auto& [name, ci] : classes) {
-        const std::vector<VarianceLattice>& w = working[name];
+        const std::vector<Variance>& w = working[name];
         for (size_t i = 0; i < ci.type_params.size(); ++i) {
             // A parameter still at the Bivariant seed after the fixed point
             // has no real occurrence anywhere in the class's own body at all
             // (a "phantom" parameter, e.g. one only ever passed through a
             // Phantom[T]-shaped base with no member exposing it) --
-            // collapse_lattice stores that as Variance::Bivariant, a real
+            // stored as Variance::Bivariant, a real
             // fourth resting state (types.h), not folded into Covariant or
             // Invariant: a phantom slot licenses any pair of type arguments
             // in *either* direction, which a stored Covariant (this design's
             // own predecessor) got wrong whenever the phantom was reached
             // contravariantly through some other class's own base clause.
-            ci.type_params[i].variance = collapse_lattice(w[i]);
+            ci.type_params[i].variance = w[i];
         }
     }
 }

@@ -56,9 +56,9 @@ bool converts_to_erased(const ResolvedType& t, const std::string& param, const C
         if (!structural && (ci == nullptr || view_ineligibility_reason(*ci, lookup).has_value())) return false;
         return std::all_of(id.args.begin(), id.args.end(), has_views);
     };
-    VarianceLattice use = VarianceLattice::Bivariant;
-    walk_type(t, param, VariancePosition::Covariant, use, lookup);
-    return (use == VarianceLattice::Bivariant || use == VarianceLattice::Covariant) && has_views(t.id);
+    Variance use = Variance::Bivariant;
+    walk_type(t, param, Variance::Covariant, use, lookup);
+    return (use == Variance::Bivariant || use == Variance::Covariant) && has_views(t.id);
 }
 
 // Whether the slot's result, holding what `param` is erased to, converts back.
