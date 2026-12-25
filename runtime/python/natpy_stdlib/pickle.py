@@ -115,18 +115,15 @@ import io
 
 
 class PickleError(Exception):
-    def __init__(self, msg: str) -> None:
-        super().__init__(msg)
+    pass
 
 
 class PicklingError(PickleError):
-    def __init__(self, msg: str) -> None:
-        super().__init__(msg)
+    pass
 
 
 class UnpicklingError(PickleError):
-    def __init__(self, msg: str) -> None:
-        super().__init__(msg)
+    pass
 
 
 # --- C++ glue: IEEE-754 double <-> bit pattern -------------------------------
@@ -144,15 +141,6 @@ def _double_to_bits(x: float) -> int:
 @__noexcept__
 def _bits_to_double(bits: int) -> float:
     return __emit_cpp__[float]("std::bit_cast<double>(static_cast<uint64_t>(bits))")
-
-
-def _slice_bytes(data: bytes, start: int, length: int) -> bytes:
-    result: bytearray = bytearray()
-    i: int = 0
-    while i < length:
-        result.append(data[start + i])
-        i += 1
-    return bytes(result)
 
 
 # --- Opcode constants (protocol 2's data opcodes, plus the memo opcodes and
@@ -207,92 +195,62 @@ _EXT4: int = 0x84
 
 # --- Encoding -----------------------------------------------------------
 
+def _put16(buf: bytearray, v: int) -> None:
+    buf.append(v & 0xFF)
+    buf.append((v >> 8) & 0xFF)
+
+
+def _put32(buf: bytearray, v: int) -> None:
+    _put16(buf, v)
+    _put16(buf, v >> 16)
+
+
+def _encode_long(buf: bytearray, v: int) -> None:
+    # The shortest two's complement: a negative power of two needs one byte less than its bits say.
+    body: bytes = v.to_bytes(v.bit_length() // 8 + 1, "little", signed=True)
+    if body[-1] == 0xFF and body[-2] >= 0x80:
+        body = body[:-1]
+    buf.append(_LONG1)
+    buf.append(len(body))
+    buf += body
+
+
 def _encode_int(buf: bytearray, v: int) -> None:
     if 0 <= v < 256:
         buf.append(_BININT1)
         buf.append(v)
     elif 0 <= v < 65536:
         buf.append(_BININT2)
-        buf.append(v & 0xFF)
-        buf.append((v >> 8) & 0xFF)
+        _put16(buf, v)
     elif -2147483648 <= v < 2147483648:
         buf.append(_BININT)
-        buf.append(v & 0xFF)
-        buf.append((v >> 8) & 0xFF)
-        buf.append((v >> 16) & 0xFF)
-        buf.append((v >> 24) & 0xFF)
+        _put32(buf, v)
     else:
-        body: bytes = _encode_long1_body(v)
-        buf.append(_LONG1)
-        buf.append(len(body))
-        i: int = 0
-        n: int = len(body)
-        while i < n:
-            buf.append(body[i])
-            i += 1
-
-
-def _encode_long1_body(value: int) -> bytes:
-    raw: bytearray = bytearray()
-    i: int = 0
-    while i < 8:
-        raw.append((value >> (i * 8)) & 0xFF)
-        i += 1
-    length: int = 8
-    if value >= 0:
-        while length > 1 and raw[length - 1] == 0 and (raw[length - 2] & 0x80) == 0:
-            length -= 1
-    else:
-        while length > 1 and raw[length - 1] == 0xFF and (raw[length - 2] & 0x80) != 0:
-            length -= 1
-    # `bytearray`/`bytes` have no `Slice`-based `__getitem__` (only the
-    # int-index form, collections.md §8) -- copy the prefix by hand.
-    trimmed: bytearray = bytearray()
-    i = 0
-    while i < length:
-        trimmed.append(raw[i])
-        i += 1
-    return bytes(trimmed)
+        _encode_long(buf, v)
 
 
 def _encode_float(buf: bytearray, v: float) -> None:
-    bits: int = _double_to_bits(v)
     buf.append(_BINFLOAT)
-    i: int = 7
-    while i >= 0:
-        buf.append((bits >> (i * 8)) & 0xFF)
-        i -= 1
+    bits: int = _double_to_bits(v)
+    for shift in (56, 48, 40, 32, 24, 16, 8, 0):
+        buf.append((bits >> shift) & 0xFF)
 
 
 def _encode_str(buf: bytearray, s: str) -> None:
     encoded: bytes = s.encode("utf-8")
-    n: int = len(encoded)
     buf.append(_BINUNICODE)
-    buf.append(n & 0xFF)
-    buf.append((n >> 8) & 0xFF)
-    buf.append((n >> 16) & 0xFF)
-    buf.append((n >> 24) & 0xFF)
-    i: int = 0
-    while i < n:
-        buf.append(encoded[i])
-        i += 1
+    _put32(buf, len(encoded))
+    buf += encoded
 
 
 def _encode_bytes(buf: bytearray, b: bytes) -> None:
-    n: int = len(b)
-    if n < 256:
+    if len(b) < 256:
         buf.append(_SHORT_BINBYTES)
-        buf.append(n)
+        buf.append(len(b))
     else:
         buf.append(_BINBYTES)
-        buf.append(n & 0xFF)
-        buf.append((n >> 8) & 0xFF)
-        buf.append((n >> 16) & 0xFF)
-        buf.append((n >> 24) & 0xFF)
-    i: int = 0
-    while i < n:
-        buf.append(b[i])
-        i += 1
+        _put32(buf, len(b))
+    buf += b
 
 
 def _check_and_push_seen(container: object, seen: list[object]) -> None:
@@ -301,17 +259,10 @@ def _check_and_push_seen(container: object, seen: list[object]) -> None:
     # none either; it just handles cycles via memoization instead, which
     # this encoder doesn't implement -- see the module docstring's "no
     # cycle/aliasing support" deviation).
-    i: int = 0
-    n: int = len(seen)
-    while i < n:
-        if seen[i] is container:
+    for outer in seen:
+        if outer is container:
             raise PicklingError("circular reference detected (not supported by this module's encoder)")
-        i += 1
     seen.append(container)
-
-
-def _pop_seen(seen: list[object]) -> None:
-    seen.pop()
 
 
 def _encode_list(buf: bytearray, items: list[object | None], seen: list[object]) -> None:
@@ -322,23 +273,19 @@ def _encode_list(buf: bytearray, items: list[object | None], seen: list[object])
     for item in items:
         _encode_value(buf, item, seen)
     buf.append(_APPENDS)
-    _pop_seen(seen)
+    seen.pop()
 
 
 def _encode_dict(buf: bytearray, d: dict[str, object | None], seen: list[object]) -> None:
     container: object = d
     _check_and_push_seen(container, seen)
-    keys: list[str] = []
-    for k in d.keys():
-        keys.append(k)
-    keys.sort()
     buf.append(_EMPTY_DICT)
     buf.append(_MARK)
-    for key in keys:
+    for key in sorted(d):
         _encode_str(buf, key)
         _encode_value(buf, d[key], seen)
     buf.append(_SETITEMS)
-    _pop_seen(seen)
+    seen.pop()
 
 
 def _encode_value(buf: bytearray, value: object | None, seen: list[object]) -> None:
@@ -402,36 +349,42 @@ def dump(obj: object | None, fp: io.BytesIO, protocol: int | None = None) -> Non
 
 # --- Decoding -------------------------------------------------------------
 
-def _require(n: int, pos: int, count: int) -> None:
-    if pos + count > n:
-        raise UnpicklingError("truncated pickle stream")
+class _Source:
+    """The stream and how much of it has been read."""
 
+    data: bytes
+    pos: int
 
-def _read_u32(data: bytes, pos: int) -> int:
-    return data[pos] | (data[pos + 1] << 8) | (data[pos + 2] << 16) | (data[pos + 3] << 24)
+    def __init__(self, data: bytes) -> None:
+        self.data = data
+        self.pos = 0
 
+    def skip(self, count: int) -> int:
+        """Moves past the next *count* bytes and returns where they start."""
+        start: int = self.pos
+        if start + count > len(self.data):
+            raise UnpicklingError("truncated pickle stream")
+        self.pos = start + count
+        return start
 
-def _decode_signed_le(data: bytes, start: int, length: int) -> int:
-    if length == 0:
-        return 0
-    take: int = length if length < 8 else 8
-    result: int = 0
-    i: int = 0
-    while i < take:
-        result = result | (data[start + i] << (i * 8))
-        i += 1
-    if take < 8:
-        sign_bit: int = 1 << (take * 8 - 1)
-        if result & sign_bit != 0:
-            result = result - (1 << (take * 8))
-    if length > 8:
-        expect: int = 255 if result < 0 else 0
-        j: int = 8
-        while j < length:
-            if data[start + j] != expect:
-                raise UnpicklingError("pickled int exceeds supported 64-bit range")
-            j += 1
-    return result
+    def take(self, count: int) -> bytes:
+        start: int = self.skip(count)
+        return self.data[start:start + count]
+
+    def byte(self) -> int:
+        return self.data[self.skip(1)]
+
+    def u16(self) -> int:
+        at: int = self.skip(2)
+        return self.data[at] | self.data[at + 1] << 8
+
+    def u32(self) -> int:
+        at: int = self.skip(4)
+        return self.data[at] | self.data[at + 1] << 8 | self.data[at + 2] << 16 | self.data[at + 3] << 24
+
+    def big32(self) -> int:
+        at: int = self.skip(4)
+        return self.data[at] << 24 | self.data[at + 1] << 16 | self.data[at + 2] << 8 | self.data[at + 3]
 
 
 class _Mark:
@@ -446,49 +399,42 @@ class _Mark:
 _MARK_SENTINEL: _Mark = _Mark()
 
 
-def _require_list(v: object | None) -> list[object | None]:
-    if v is None or not isinstance(cast(object, v), list[object | None]):
-        raise UnpicklingError("malformed pickle stream: stack type mismatch")
-    return cast(list[object | None], v)
+def _pop(stack: list[object | None]) -> object | None:
+    if len(stack) == 0:
+        raise UnpicklingError("malformed pickle stream: the stack is empty")
+    return stack.pop()
 
 
-def _require_dict(v: object | None) -> dict[str, object | None]:
-    if v is None or not isinstance(cast(object, v), dict[str, object | None]):
+def _top(stack: list[object | None]) -> object | None:
+    top: object | None = _pop(stack)
+    stack.append(top)
+    return top
+
+
+def _top_list(stack: list[object | None]) -> list[object | None]:
+    top: object | None = _top(stack)
+    if not isinstance(top, list[object | None]):
         raise UnpicklingError("malformed pickle stream: stack type mismatch")
-    return cast(dict[str, object | None], v)
+    return top
+
+
+def _set_item(stack: list[object | None], key: object | None, value: object | None) -> None:
+    top: object | None = _top(stack)
+    if not isinstance(top, dict[str, object | None]):
+        raise UnpicklingError("malformed pickle stream: stack type mismatch")
+    if not isinstance(key, str):
+        raise UnpicklingError("this module's dict decoding requires str keys")
+    top[key] = value
 
 
 def _pop_to_mark(stack: list[object | None]) -> list[object | None]:
     result: list[object | None] = []
-    while True:
-        if len(stack) == 0:
-            raise UnpicklingError("malformed pickle stream: missing MARK")
-        top: object | None = stack.pop()
-        if top is not None and cast(object, top) is _MARK_SENTINEL:
-            break
+    top: object | None = _pop(stack)
+    while top is not _MARK_SENTINEL:
         result.append(top)
-    # `result` collects in pop order (reverse of push order) -- flip it back
-    # to source order.
+        top = _pop(stack)
     result.reverse()
     return result
-
-
-def _memo_put(memo: list[object | None], idx: int, value: object | None) -> None:
-    n: int = len(memo)
-    if idx == n:
-        memo.append(value)
-    elif 0 <= idx < n:
-        memo[idx] = value
-    else:
-        while len(memo) < idx:
-            memo.append(None)
-        memo.append(value)
-
-
-def _memo_get(memo: list[object | None], idx: int) -> object | None:
-    if idx < 0 or idx >= len(memo):
-        raise UnpicklingError("pickle GET references an unknown memo index")
-    return memo[idx]
 
 
 _REJECTED_OPCODES: list[int] = [
@@ -523,159 +469,81 @@ def loads(data: bytes) -> object | None:
     opcode requiring class-instance reconstruction, or for a pickled
     tuple/non-`str`-keyed dict (see the module docstring's deviations).
     """
-    n: int = len(data)
-    if n < 2:
-        raise UnpicklingError("pickle data too short")
-    if data[0] != _PROTO:
+    source: _Source = _Source(data)
+    if source.byte() != _PROTO:
         raise UnpicklingError("pickle stream does not start with a PROTO opcode")
-    pos: int = 2
+    source.byte()
     stack: list[object | None] = []
-    memo: list[object | None] = []
+    memo: dict[int, object | None] = {}
 
-    while pos < n:
-        op: int = data[pos]
-        pos += 1
-
+    while True:
+        op: int = source.byte()
         if op == _STOP:
             if len(stack) != 1:
                 raise UnpicklingError("malformed pickle stream: STOP with stack size != 1")
-            return stack[-1]
+            return stack[0]
         elif op == _NONE_OP:
             stack.append(None)
         elif op == _NEWTRUE:
-            true_v: object = True
-            stack.append(true_v)
+            stack.append(True)
         elif op == _NEWFALSE:
-            false_v: object = False
-            stack.append(false_v)
+            stack.append(False)
         elif op == _BININT1:
-            _require(n, pos, 1)
-            i1: object = data[pos]
-            stack.append(i1)
-            pos += 1
+            stack.append(source.byte())
         elif op == _BININT2:
-            _require(n, pos, 2)
-            i2: object = data[pos] | (data[pos + 1] << 8)
-            stack.append(i2)
-            pos += 2
+            stack.append(source.u16())
         elif op == _BININT:
-            _require(n, pos, 4)
-            i4: object = _decode_signed_le(data, pos, 4)
-            stack.append(i4)
-            pos += 4
+            four: int = source.u32()
+            stack.append(four - (1 << 32) if four >= 1 << 31 else four)
         elif op == _LONG1:
-            _require(n, pos, 1)
-            length: int = data[pos]
-            pos += 1
-            _require(n, pos, length)
-            il: object = _decode_signed_le(data, pos, length)
-            stack.append(il)
-            pos += length
+            try:
+                stack.append(int.from_bytes(source.take(source.byte()), "little", signed=True))
+            except OverflowError:
+                raise UnpicklingError("pickled int exceeds supported 64-bit range")
         elif op == _BINFLOAT:
-            _require(n, pos, 8)
-            bits: int = 0
-            i: int = 0
-            while i < 8:
-                bits = bits | (data[pos + i] << ((7 - i) * 8))
-                i += 1
-            fv: object = _bits_to_double(bits)
-            stack.append(fv)
-            pos += 8
+            high: int = source.big32()
+            stack.append(_bits_to_double(high << 32 | source.big32()))
         elif op == _BINUNICODE:
-            _require(n, pos, 4)
-            slen: int = _read_u32(data, pos)
-            pos += 4
-            _require(n, pos, slen)
-            sv: object = _slice_bytes(data, pos, slen).decode("utf-8")
-            stack.append(sv)
-            pos += slen
+            stack.append(source.take(source.u32()).decode("utf-8"))
         elif op == _SHORT_BINBYTES:
-            _require(n, pos, 1)
-            blen: int = data[pos]
-            pos += 1
-            _require(n, pos, blen)
-            bv: object = _slice_bytes(data, pos, blen)
-            stack.append(bv)
-            pos += blen
+            stack.append(source.take(source.byte()))
         elif op == _BINBYTES:
-            _require(n, pos, 4)
-            blen = _read_u32(data, pos)
-            pos += 4
-            _require(n, pos, blen)
-            bv2: object = _slice_bytes(data, pos, blen)
-            stack.append(bv2)
-            pos += blen
+            stack.append(source.take(source.u32()))
         elif op == _EMPTY_LIST:
-            empty_list_items: list[object | None] = []
-            lv: object = empty_list_items
-            stack.append(lv)
+            items: list[object | None] = []
+            stack.append(items)
         elif op == _EMPTY_DICT:
-            empty_dict_items: dict[str, object | None] = {}
-            dv: object = empty_dict_items
-            stack.append(dv)
+            pairs: dict[str, object | None] = {}
+            stack.append(pairs)
         elif op == _MARK:
-            mark_v: object = _MARK_SENTINEL
-            stack.append(mark_v)
+            stack.append(_MARK_SENTINEL)
         elif op == _APPEND:
-            if len(stack) < 2:
-                raise UnpicklingError("malformed pickle stream: APPEND with empty stack")
-            top: object | None = stack.pop()
-            lst: list[object | None] = _require_list(stack[-1])
-            lst.append(top)
+            item: object | None = _pop(stack)
+            _top_list(stack).append(item)
         elif op == _APPENDS:
             popped: list[object | None] = _pop_to_mark(stack)
-            if len(stack) == 0:
-                raise UnpicklingError("malformed pickle stream: APPENDS with empty stack")
-            lst = _require_list(stack[-1])
-            for it in popped:
-                lst.append(it)
+            _top_list(stack).extend(popped)
         elif op == _SETITEM:
-            if len(stack) < 3:
-                raise UnpicklingError("malformed pickle stream: SETITEM with too-small stack")
-            item_v: object | None = stack.pop()
-            item_k: object | None = stack.pop()
-            if item_k is None or not isinstance(cast(object, item_k), str):
-                raise UnpicklingError("this module's dict decoding requires str keys")
-            d: dict[str, object | None] = _require_dict(stack[-1])
-            d[cast(str, cast(object, item_k))] = item_v
+            value: object | None = _pop(stack)
+            key: object | None = _pop(stack)
+            _set_item(stack, key, value)
         elif op == _SETITEMS:
             popped = _pop_to_mark(stack)
-            if len(stack) == 0:
-                raise UnpicklingError("malformed pickle stream: SETITEMS with empty stack")
-            d = _require_dict(stack[-1])
             if len(popped) % 2 != 0:
                 raise UnpicklingError("malformed pickle stream: SETITEMS with odd item count")
-            j: int = 0
-            while j < len(popped):
-                key_v: object | None = popped[j]
-                if key_v is None or not isinstance(cast(object, key_v), str):
-                    raise UnpicklingError("this module's dict decoding requires str keys")
-                d[cast(str, cast(object, key_v))] = popped[j + 1]
-                j += 2
+            for at in range(0, len(popped), 2):
+                _set_item(stack, popped[at], popped[at + 1])
         elif op == _BINPUT:
-            _require(n, pos, 1)
-            if len(stack) == 0:
-                raise UnpicklingError("malformed pickle stream: BINPUT with empty stack")
-            _memo_put(memo, data[pos], stack[-1])
-            pos += 1
+            memo[source.byte()] = _top(stack)
         elif op == _LONG_BINPUT:
-            _require(n, pos, 4)
-            if len(stack) == 0:
-                raise UnpicklingError("malformed pickle stream: LONG_BINPUT with empty stack")
-            _memo_put(memo, _read_u32(data, pos), stack[-1])
-            pos += 4
+            memo[source.u32()] = _top(stack)
         elif op == _MEMOIZE:
-            if len(stack) == 0:
-                raise UnpicklingError("malformed pickle stream: MEMOIZE with empty stack")
-            memo.append(stack[-1])
-        elif op == _BINGET:
-            _require(n, pos, 1)
-            stack.append(_memo_get(memo, data[pos]))
-            pos += 1
-        elif op == _LONG_BINGET:
-            _require(n, pos, 4)
-            stack.append(_memo_get(memo, _read_u32(data, pos)))
-            pos += 4
+            memo[len(memo)] = _top(stack)
+        elif op == _BINGET or op == _LONG_BINGET:
+            index: int = source.byte() if op == _BINGET else source.u32()
+            if index not in memo:
+                raise UnpicklingError("pickle GET references an unknown memo index")
+            stack.append(memo[index])
         elif op in _REJECTED_TUPLE_OPCODES:
             raise UnpicklingError(
                 "pickled tuples are not supported by this module's object-based API "
@@ -688,8 +556,6 @@ def loads(data: bytes) -> object | None:
             )
         else:
             raise UnpicklingError("unsupported pickle opcode")
-
-    raise UnpicklingError("pickle stream ended without a STOP opcode")
 
 
 def load(fp: io.BytesIO) -> object | None:

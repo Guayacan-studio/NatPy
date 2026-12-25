@@ -7953,6 +7953,16 @@ private:
     // The value of the assignment whose target is being typed: an overloaded `__setitem__` is picked by it too.
     const TypedNode* stored_value_ = nullptr;
 
+    // `f = lambda x: ...`, in a statement or as an item of a tuple's: a call through `f` types it (untyped_lambdas_).
+    void track_untyped_lambda(const std::string& name, const TypedNode* value) {
+        if (untyped_lambdas_.empty()) return;
+        if (value != nullptr && value->ast->kind() == "Lambda" && !value->type.has_value()) {
+            untyped_lambdas_.back()[name] = value->ast;
+        } else {
+            untyped_lambdas_.back().erase(name);
+        }
+    }
+
     void check_assign(const AstNode& stmt, TypedNode& node) {
         node.kind = TypedNodeKind::Assign;
         const AstNode& value = stmt.node("value");
@@ -7977,7 +7987,8 @@ private:
                 if (value_node.kind == TypedNodeKind::TupleExpr) {
                     for (TypedNode& element : value_node.children) type_as_callable_value(element);
                 }
-                bind_target(target, target_node, value_node.type, &value_node, TargetKind::Assign, false);
+                bind_target(target, target_node, value_node.type, targets.size() == 1 ? &value_node : nullptr, TargetKind::Assign,
+                            false);
             } else if (target.kind() == "Name") {
                 std::string tname = get_id(target);
                 std::optional<ResolvedType> existing = assigned_variable(tname);
@@ -8008,8 +8019,7 @@ private:
                     // `g = (1, None)`: no slot gives the None a type, so the tuple takes one of its own.
                     settle_none_slots(value_node);
                 }
-                if (value.kind() == "Lambda" && !value_node.type.has_value()) untyped_lambdas_.back()[tname] = &value;
-                else untyped_lambdas_.back().erase(tname);
+                track_untyped_lambda(tname, &value_node);
                 if (!existing.has_value()) {
                     // A fresh (never-annotated) `Name` target being bound for
                     // the first time here: no annotation anywhere gives this
@@ -11003,7 +11013,13 @@ private:
             }
             if (kind == TargetKind::Assign) {
                 if (value_display == nullptr || (value_type.has_value() && value_type->is_none_marker)) convert_unpacked_element(target_node, assigned_variable(get_id(target)), value_type);
-                check_single_assign_target(target, target_node, value_type, value_is_none_literal);
+                std::optional<ResolvedType> given = value_type;
+                // `f, g = inc, dec`: as in `f = inc`, called and passed on as the `Callable` it is.
+                if (!given.has_value() && value_display != nullptr && !assigned_variable(get_id(target)).has_value()) {
+                    if (const ResolvedFunction* fn = referenced_function(value_display->ast)) given = function_value_type(*fn);
+                }
+                check_single_assign_target(target, target_node, given, value_is_none_literal);
+                track_untyped_lambda(get_id(target), value_display);
             } else {
                 if (kind == TargetKind::For) {
                     reject_final_name_store(target);

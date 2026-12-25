@@ -740,9 +740,13 @@ int ProjectRun::run_children(const project::ResolvedVariant& variant, const std:
         fs::create_directories(driver::extended_path(dir), ec);
         if (ec) return internal_error("cannot create " + utf8(dir) + ": " + ec.message(), 1);
 
-        // The bundles of earlier builds, whose versions may differ, are of no use to anyone.
-        for (const fs::directory_entry& entry : fs::directory_iterator(driver::extended_path(dir))) {
-            if (entry.path().extension() == ".natpylib") fs::remove_all(entry.path(), ec);
+        // A bundle left by an earlier build must never be mistaken for this one's.
+        const std::vector<fs::directory_entry> earlier = driver::directory_entries(dir, ec);
+        if (ec) return internal_error("cannot read " + utf8(dir) + ": " + ec.message(), 1);
+        for (const fs::directory_entry& entry : earlier) {
+            if (entry.path().extension() != ".natpylib") continue;
+            fs::remove_all(entry.path(), ec);
+            if (ec) return internal_error("cannot remove the stale bundle " + utf8(entry.path()) + ": " + ec.message(), 1);
         }
 
         cli::ParsedArgs child = variant.child;

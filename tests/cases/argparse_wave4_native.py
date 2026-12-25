@@ -14,7 +14,7 @@
 
 from __future__ import annotations
 import argparse
-from typing import cast
+from typing import NoReturn, cast
 
 _EMPTY: list[str] = []
 
@@ -206,7 +206,102 @@ def test_argument_group_forwards() -> None:
     assert cast(bool, p.parse_args(["--grouped"]).get("grouped"))
 
 
+class _Failure(Exception):
+    pass
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        raise _Failure(message)
+
+
+def _failure(p: _Parser, argv: list[str]) -> str:
+    try:
+        p.parse_args(argv)
+    except _Failure as e:
+        return str(e)
+    return ""
+
+
+def _texts(value: object | None) -> str:
+    return " ".join([str(v) for v in cast(list[object], value)])
+
+
+def test_typed_values() -> None:
+    p: _Parser = _Parser(prog="t")
+    p.add_argument("--int", type="int")
+    p.add_argument("--float", type="float")
+    p.add_argument("--bool", type="bool")
+    p.add_argument("--two", nargs="2", type="int")
+    p.add_argument("--one", nargs="1")
+    ns: argparse.Namespace = p.parse_args(["--int", "-5", "--float=2.5", "--bool=", "--two", "1", "2", "--one", "x"])
+    assert ns.get("int") == -5 and ns.get("float") == 2.5 and ns.get("bool") == False
+    assert _texts(ns.get("two")) == "1 2" and _texts(ns.get("one")) == "x"
+    assert p.parse_args(["--bool", "False"]).get("bool") == True
+    assert _failure(p, ["--int", "x"]) == "argument --int: invalid int value: 'x'"
+    assert _failure(p, ["--float", "x"]) == "argument --float: invalid float value: 'x'"
+    assert _failure(p, ["--two", "1"]) == "argument --two: expected 2 arguments"
+    assert _failure(p, ["--one"]) == "argument --one: expected 1 argument"
+    assert "--two TWO TWO" in p.format_help()
+
+
+def test_defaults_and_constants() -> None:
+    p: _Parser = _Parser(prog="t")
+    p.add_argument("--off", action="store_false")
+    p.add_argument("--const", action="store_const", const=7)
+    p.add_argument("--maybe", nargs="?", default="d", const="c")
+    p.add_argument("--bare", nargs="?", default="d")
+    p.add_argument("--n", action="count", default=2)
+    ns: argparse.Namespace = p.parse_args(_EMPTY)
+    assert ns.get("off") == True and ns.get("const") is None and ns.get("maybe") == "d" and ns.get("n") == 2
+    assert "const" in ns and "nothing" not in ns and ns.get("nothing") is None
+    ns = p.parse_args(["--off", "--const", "--maybe", "--bare", "--n"])
+    assert ns.get("off") == False and ns.get("const") == 7 and ns.get("maybe") == "c" and ns.get("n") == 3
+    assert ns.get("bare") is None
+
+
+def test_append_of_lists() -> None:
+    start: list[object] = ["s"]
+    p: _Parser = _Parser(prog="t")
+    p.add_argument("--one", action="append", default=start)
+    p.add_argument("--many", action="append", nargs="+")
+    p.add_argument("--maybe", action="append", nargs="?")
+    ns: argparse.Namespace = p.parse_args(["--one", "a", "--many", "b", "c", "--many", "d", "--maybe", "--maybe", "e"])
+    assert _texts(ns.get("one")) == "s a" and len(start) == 1
+    many: list[object] = cast(list[object], ns.get("many"))
+    assert _texts(many[0]) == "b c" and _texts(many[1]) == "d"
+    assert _texts(ns.get("maybe")) == "e"
+
+
+def test_positionals_around_options() -> None:
+    p: _Parser = _Parser(prog="t")
+    p.add_argument("-f", action="store_true")
+    p.add_argument("first")
+    p.add_argument("rest", nargs="*")
+    ns: argparse.Namespace = p.parse_args(["-f", "a", "b", "--", "-f"])
+    assert ns.get("first") == "a" and _texts(ns.get("rest")) == "b -f"
+
+
+def test_command_line_and_names() -> None:
+    p: argparse.ArgumentParser = argparse.ArgumentParser()
+    assert p.prog != "" and "/" not in p.prog
+    p.add_argument("--version", action="version")
+    assert len(p.parse_known_args()[1]) == 0
+    code: int = -1
+    try:
+        p.parse_args(["--version"])
+    except SystemExit as e:
+        code = e.code
+    assert code == 0
+    assert str(argparse.ArgumentError("a")) == argparse.ArgumentTypeError("a").message
+
+
 def __main__() -> int:
+    test_typed_values()
+    test_defaults_and_constants()
+    test_append_of_lists()
+    test_positionals_around_options()
+    test_command_line_and_names()
     test_store_true_present_and_absent()
     test_long_opt_equals_and_space_forms()
     test_short_opt_space_and_attached_forms()

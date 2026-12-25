@@ -27,11 +27,20 @@ bool same_path_char(char a, char b) {
 #endif
 }
 
-// Where the path `needle` occurs in `hay` at or after `from`, or npos.
-std::size_t find_path(const std::string& hay, const std::string& needle, std::size_t from) {
-    const auto found = std::search(hay.begin() + static_cast<std::ptrdiff_t>(from), hay.end(), needle.begin(),
-                                   needle.end(), same_path_char);
-    return found == hay.end() ? std::string::npos : static_cast<std::size_t>(found - hay.begin());
+// Whether `text` is the path `dir`, or one inside it, from position `at` on.
+bool names_path_in(std::string_view text, std::size_t at, std::string_view dir) {
+    const std::size_t end = at + dir.size();
+    return end <= text.size() && std::equal(dir.begin(), dir.end(), text.begin() + static_cast<std::ptrdiff_t>(at), same_path_char) &&
+           (end == text.size() || text[end] == '/');
+}
+
+// Where the path in a command-line argument starts: after a flag that takes one attached, else at the beginning. A
+// path anywhere else (`-DDIR=...`) is a value the object may hold.
+std::size_t attached_path(std::string_view argument) {
+    for (const std::string_view flag : {"-I", "-L", "-isystem", "/I", "/Fo", "/Fp", "/Fd"}) {
+        if (argument.starts_with(flag)) return flag.size();
+    }
+    return 0;
 }
 
 // Backslashes become slashes on Windows, where both separate path components.
@@ -113,16 +122,13 @@ PathMap::PathMap(const std::vector<std::pair<std::string, std::string>>& roots,
 std::string PathMap::key(std::string_view text) const {
     if (!portable_) return std::string(text);
     std::string out = generic(text);
+    const std::size_t attached = attached_path(out);
     for (const auto& [name, dir] : roots_) {
-        for (std::size_t at = find_path(out, dir, 0); at != std::string::npos;
-             at = find_path(out, dir, at + 1)) {
-            const std::size_t end = at + dir.size();
-            // Whole path components only; and a relative root (`-Inatpy-out`) names nothing inside a longer path.
-            if ((end != out.size() && out[end] != '/') || (at > 0 && out[at - 1] == '/')) continue;
-            out.replace(at, dir.size(), name);
+        for (const std::size_t at : {std::size_t{0}, attached}) {
+            if (names_path_in(out, at, dir)) return out.replace(at, dir.size(), name);
         }
     }
-    return strip_bundle_versions(out);
+    return out.find('=') == std::string::npos ? strip_bundle_versions(out) : out;
 }
 
 std::optional<std::string> PathMap::local(std::string_view key_path) const {

@@ -1044,6 +1044,16 @@ void test_zip_writer_errors() {
         NATPY_CHECK(!fs::exists(archive));
     }
 
+#if defined(__linux__)
+    // A file that holds more than its size says, as one another process is writing does.
+    {
+        ZipWriter writer;
+        NATPY_REQUIRE(writer.open(dir.path() / "growing.zip"));
+        NATPY_CHECK(!writer.add_file("version", "/proc/version"));
+        NATPY_CHECK(contains(writer.error(), "or is being written"));
+    }
+#endif
+
     // An archive that is never finished does not stay behind.
     {
         const fs::path archive = dir.path() / "unfinished.zip";
