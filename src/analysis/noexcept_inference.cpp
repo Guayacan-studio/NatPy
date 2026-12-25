@@ -507,7 +507,9 @@ private:
             if (op == "Is" || op == "IsNot") {
                 // Two Callables without a function of their own refuse to be compared (function.h).
                 const auto is_callable = [](const auto& t) { return is_named(t, "Callable"); };
-                if (is_callable(l) && is_callable(r)) e.raise("callable-identity@" + span_text(n));
+                // Values of a type parameter may be such, or have a user's `__eq__` (natpy_same_object).
+                if ((is_callable(l) && is_callable(r)) || (is_type_param(l) && is_type_param(r)))
+                    e.raise("callable-identity@" + span_text(n));
                 continue;
             }
             if (pair.result.has_value()) {

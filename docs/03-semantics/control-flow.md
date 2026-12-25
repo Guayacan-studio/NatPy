@@ -611,6 +611,7 @@ the "plain production" half of Python's generator protocol:
   shape); using its value (`x = yield y`, a call argument, ...) is a
   compile-time error. `GeneratorImpl<T>`'s `promise_type` (generator.h) has no
   `.send()`-shaped resume-with-a-value entry point at all.
+- **`x in gen` is a compile-time error**: a generator has no `__contains__`. `any(x == y for y in gen)` tests its items.
 - **`yield from` is statement-form only.** `yield from E` as a bare
   statement is lowered at the AST level (`frontend/desugar_yield_from.cpp`,
   run right after `with` desugaring and before S4/S5) to

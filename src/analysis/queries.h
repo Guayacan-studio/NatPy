@@ -27,16 +27,17 @@ inline bool is_name(const frontend::AstNode* n, std::string_view name) {
 }
 
 // --- Types ---
+// The type of a generator is its items' type, marked (ResolvedType::is_generator): it is of none of the classes asked for.
 // `id` is the language's own type `name`, which belongs to no module (`int`, `tuple`, `object`, `Callable`).
 inline bool is_core_type(const sema::TypeId& id, std::string_view name) {
     return id.module.empty() && id.name == name;
 }
 inline bool is_core_type(const std::optional<sema::ResolvedType>& t, std::string_view name) {
-    return t.has_value() && is_core_type(t->id, name);
+    return t.has_value() && !t->is_generator && is_core_type(t->id, name);
 }
 // `t` is the class `name` of `module`.
 inline bool is_class(const std::optional<sema::ResolvedType>& t, std::string_view module, std::string_view name) {
-    return t.has_value() && t->id.module == module && t->id.name == name;
+    return t.has_value() && !t->is_generator && t->id.module == module && t->id.name == name;
 }
 inline bool is_value(const std::optional<sema::ResolvedType>& t) {
     return t.has_value() && t->category == sema::TypeCategory::Value;
@@ -52,7 +53,7 @@ inline bool is_type_param(const std::optional<sema::ResolvedType>& t) {
 }
 // `t` is named `name`, whichever module declares it.
 inline bool is_named(const std::optional<sema::ResolvedType>& t, std::string_view name) {
-    return t.has_value() && t->id.name == name;
+    return t.has_value() && !t->is_generator && t->id.name == name;
 }
 inline bool is_generator(const std::optional<sema::ResolvedType>& t) {
     return t.has_value() && t->is_generator;

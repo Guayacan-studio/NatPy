@@ -59,6 +59,7 @@ bool well_formed(const TypedNode& n) {
         // A module's variable has no object; it cannot be assigned through the module.
         case TypedNodeKind::Attribute: return have == 1 || (have == 0 && !is_kind(ast.child("ctx"), "Store"));
         case TypedNodeKind::IfExp: return have == (decided ? 2 : 3);
+        case TypedNodeKind::Call: return have > 0 || !n.annotations.stdlib_intrinsic_call.has_value();
         case TypedNodeKind::Lambda: return have >= 1 + n.annotations.lambda_init_captures.size();
         case TypedNodeKind::DictExpr: return have % 2 == 0;
         case TypedNodeKind::SliceExpr: return have == has(ast, "lower") + has(ast, "upper") + has(ast, "step");

@@ -114,6 +114,10 @@ void test_expressions() {
     NATPY_CHECK(!failure(node(TypedNodeKind::BoolOp, &both, 4)).empty());
     name.set_field("ctx", AstValue(std::make_unique<AstNode>("Store", natpy::diagnostics::SourceSpan{})));
     takes(TypedNodeKind::Attribute, name, 1);
+    TypedNode call = node(TypedNodeKind::Call, &name, 0);
+    NATPY_CHECK(failure(call).empty());
+    call.annotations.stdlib_intrinsic_call = "replace";
+    NATPY_CHECK(!failure(call).empty());
     // The values `functools.partial` binds follow the body.
     TypedNode partial = node(TypedNodeKind::Lambda, &name, 2);
     partial.annotations.lambda_init_captures = {"a"};

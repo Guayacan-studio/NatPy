@@ -646,6 +646,20 @@ template <typename U> inline constexpr bool natpy_is_optional_v<std::optional<U>
 template <typename T>
 inline constexpr bool natpy_is_handle_v = is_ref<T>::value || is_nullable_ref<T>::value || std::is_pointer_v<T>;
 
+// `a is b` of two values of a type parameter: one object, or for a type whose values have no identity, equal ones.
+template <typename A, typename B>
+bool natpy_same_object(const A& a, const B& b) {
+    if constexpr (natpy_is_handle_v<A> && natpy_is_handle_v<B>) {
+        const auto pointer = [](const auto& x) -> object* {
+            if constexpr (std::is_pointer_v<std::decay_t<decltype(x)>>) return x;
+            else return x.get();
+        };
+        return natpy_view_target_or_null(pointer(a)) == natpy_view_target_or_null(pointer(b));
+    } else {
+        return PythonEquator{}(a, b);
+    }
+}
+
 // `x` as an `object` handle: a reference upcast, a value boxed, `None` null.
 template <typename X>
 NullableRef<object> natpy_as_object(const X& x) {

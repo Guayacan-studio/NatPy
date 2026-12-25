@@ -298,13 +298,13 @@ inline bool is_builtin_iterator_type(const std::optional<natpy::sema::ResolvedTy
 // True when `module` names the builtins module, which a type may also leave empty.
 inline bool is_builtins_module(const std::string& module) { return module.empty() || module == "builtins"; }
 inline bool is_builtin_type(const std::optional<natpy::sema::ResolvedType>& t, std::string_view name) {
-    return t.has_value() && is_builtins_module(t->id.module) && t->id.name == name;
+    return t.has_value() && !t->is_generator && is_builtins_module(t->id.module) && t->id.name == name;
 }
 
 // True iff `id` names natpy_stdlib/builtins.py's own `list[T]` class (final, so no subclass exists).
 bool is_builtin_list_type(const natpy::sema::TypeId& id);
 inline bool is_builtin_list_type(const std::optional<natpy::sema::ResolvedType>& t) {
-    return t.has_value() && is_builtin_list_type(t->id);
+    return t.has_value() && !t->is_generator && is_builtin_list_type(t->id);
 }
 
 // True iff `ci` transitively derives from one of the runtime's exception classes (exceptions.md §5): walks `ci.bases`
