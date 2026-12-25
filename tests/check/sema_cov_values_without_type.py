@@ -237,6 +237,10 @@ def divmod_p_fn_array_int(p: array[int]) -> None:
     y = divmod(p, fn)  # ERR the type of this expression is not known: it applies an operation its operands do not have
 
 
+def math_pi_d_c_int() -> None:
+    y = math.pi(D, (C, int))  # ERR the type of this expression is not known: it applies an operation its operands do not have
+
+
 def n1_lt_lambda_a_a_lt_3() -> None:
     y = 1 < (lambda a: a) < 3  # ERR a function is no operand of a comparison: call it, or compare it with '=='
 
@@ -427,6 +431,10 @@ def raise_err_from_lambda_a_a() -> None:
 
 def x_sort_key_set_lambda_q_q_b[B: C](x: B) -> None:
     y = x.sort(key=lambda q: q)  # ERR 'B' object has no attribute 'sort'
+
+
+def x_str_object(x: object) -> None:
+    y = x.__str__  # ERR 'object' object has no attribute '__str__'
 
 
 def __main__() -> int:

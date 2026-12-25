@@ -301,5 +301,33 @@ def p_at_q_sequence_int_q_t_none[T](p: Sequence[int], q: T | None) -> None:
     y = p[q]  # ERR incompatible type: 'T' is not assignable to 'int'
 
 
+def slice_at_1_start_set_1() -> None:
+    y = slice([1], start=1)  # ERR duplicate argument for parameter 'start' of 'slice'
+
+
+def cython_declare_at_int() -> None:
+    y = cython.declare[int]()  # ERR 'declare' takes no type arguments
+
+
+def sum_at_int_1() -> None:
+    y = sum[int](1)  # ERR incompatible type: 'int' is not assignable to '_Iterable[int]'
+
+
+def type_at_int_1() -> None:
+    y = type[int](1)  # ERR 'type' takes no type arguments
+
+
+def cython_address_at_int() -> None:
+    y = cython.address[int]()  # ERR cython.address cannot be subscripted; write cython.address(x)
+
+
+def cython_offsetof_at_int() -> None:
+    y = cython.offsetof[int]()  # ERR cython.offsetof cannot be subscripted; write cython.offsetof(T, "field")
+
+
+def x_get_1_dict_str_int(x: dict[str, int]) -> None:
+    y = x.get(*[1])  # ERR cannot spread '*' argument into 'get': only a trailing '*args' parameter collects a '*expr' whose length is not known at compile time
+
+
 def __main__() -> int:
     return 0

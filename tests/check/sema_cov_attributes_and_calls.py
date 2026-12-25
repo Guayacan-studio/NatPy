@@ -348,5 +348,109 @@ def c_m_q_t_none[T](q: T | None) -> None:
     y = C.m(q)  # ERR cannot use a possibly-None value of type 'T | None' where 'C'
 
 
+def x_getitem_slice_1_mode(x: Mode) -> None:
+    y = x.__getitem__(slice(1))
+
+
+def x_getitem_key_set_len_mode(x: Mode) -> None:
+    y = x.__getitem__(key=len)  # ERR no @overload of '__getitem__' accepts argument types
+
+
+def x_index_a_b_tuple_int_str(x: tuple[int, str]) -> None:
+    y = x.index("a", "b")  # ERR 'tuple.index' start/stop must be an 'int', not 'str'
+
+
+def x_get_x_set_1_dict_str_int(x: dict[str, int]) -> None:
+    y = x.get(x=1)  # ERR unknown keyword argument 'x'; 'get' has no parameter of that name
+
+
+def x_upper_mode(x: Mode) -> None:
+    y = x.upper
+
+
+def x_index_tuple_int_str(x: tuple[int, str]) -> None:
+    y = x.index()  # ERR 'tuple.index' takes a value and optional start/stop positions
+
+
+def x_count_a_2_tuple_int_str(x: tuple[int, str]) -> None:
+    y = x.count("a", 2)  # ERR 'tuple.count' takes one positional argument
+
+
+def bool_x() -> None:
+    y = bool.x  # ERR type object 'bool' has no attribute 'x' in NatPy
+
+
+def float_x() -> None:
+    y = float.x  # ERR type object 'float' has no attribute 'x' in NatPy
+
+
+def slice_call() -> None:
+    y = slice()  # ERR missing required argument 'start' of 'slice'
+
+
+def cython_sizeof() -> None:
+    y = cython.sizeof()  # ERR sizeof() takes exactly 1 argument: a type or a value
+
+
+def cython_likely() -> None:
+    y = cython.likely()  # ERR likely() takes exactly 1 argument: a condition
+
+
+def object_a_b() -> None:
+    y = object("a", "b")  # ERR 'object()' with 2 positional arguments is not supported by NatPy
+
+
+def cython_address_2() -> None:
+    y = cython.address()  # ERR address() takes exactly 1 argument: a variable, a field or an element
+
+
+def x_p_1_type_c(x: type[C]) -> None:
+    y = x.p(1)  # ERR 'C.p' is an instance attribute: read it from an instance
+
+
+def object_a_1() -> None:
+    y = object(**{"a": 1})  # ERR 'object()' with 0 positional arguments and keyword arguments is not supported by NatPy
+
+
+def slice_a_1_2_3() -> None:
+    y = slice("a", 1, 2, 3)  # ERR too many positional arguments to 'slice': expected at most 3, got 4
+
+
+def cython_declare_v_a() -> None:
+    y = cython.declare(V, a)  # ERR name 'a' is not defined
+
+
+def cython_address_v_a() -> None:
+    y = cython.address(V, a)  # ERR name 'a' is not defined  # ERR address() takes exactly 1 argument: a variable, a field or an element
+
+
+def x_union_key_set_len_mode(x: Mode) -> None:
+    y = x.union(key=len)  # ERR 'str' object has no attribute 'union'  # ERR 'len' is a compiler builtin with no declaration to take a reference to: it can only be passed where the expected argument type is known
+
+
+def x_getitem_1_rich(x: Rich) -> None:
+    y = x.__getitem__(1)
+
+
+def x_update_dict_str_int(x: dict[str, int]) -> None:
+    y = x.update  # ERR 'update' collects *args or **kwargs, so it has no fixed Callable signature as a value
+
+
+def x_eq_missing_object(x: object) -> None:
+    y = x.__eq__(missing)  # ERR name 'missing' is not defined
+
+
+def cython_offsetof_cython_int_1() -> None:
+    y = cython.offsetof(cython.int, 1)  # ERR offsetof() field name must be a string literal
+
+
+def cython_offsetof_abc_utf_sub_8() -> None:
+    y = cython.offsetof("abc", "utf-8")  # ERR a string cannot be used as a type expression: write 'abc' without the quotes
+
+
+def x_get_a_1_dict_str_int(x: dict[str, int]) -> None:
+    y = x.get(**{"a": 1})  # ERR cannot spread '**' argument into 'get': a call-site '**expr' spread can only be collected into a '**kwargs' parameter
+
+
 def __main__() -> int:
     return 0

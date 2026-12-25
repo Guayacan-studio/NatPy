@@ -569,5 +569,162 @@ def pow_big_q_bool(q: bool) -> None:
     y = pow(99999999999999999999, q)  # ERR integer literal 99999999999999999999 does not fit a 64-bit 'int'; only a 'cython.libc.stdint.uint64_t'
 
 
+def pow_fn_at_1_at_2() -> None:
+    y = pow(fn, [1], [2])  # ERR pow() with a modulus takes three int arguments
+
+
+def round_c_c() -> None:
+    y = round(C, C)  # ERR round() ndigits must be 'int', not 'type[C]'  # ERR round() argument must be a numeric primitive or a class defining '__round__', not 'type[C]'
+
+
+def len_a_b() -> None:
+    y = len("a", "b")  # ERR 'len()' with 2 positional arguments is not supported by NatPy
+
+
+def sum_c_1_c_d_list() -> None:
+    y = sum(C(1), (C, D, list))  # ERR incompatible type: 'C' is not assignable to '_Iterable[tuple]'  # ERR type argument 'tuple' is not a member of the constraint set of type parameter 'T' of 'sum'
+
+
+def round_at_1_at_2_key_set() -> None:
+    y = round([1], [2], key=lambda q: q)  # ERR 'round()' with 2 positional arguments and keyword arguments is not supported by NatPy
+
+
+def sorted_call() -> None:
+    y = sorted()  # ERR missing required argument 'items' of 'sorted'
+
+
+def int_a_b() -> None:
+    y = int("a", "b")  # ERR int() with an explicit base takes a non-nullable str and an int base
+
+
+def round_1_x_set_1() -> None:
+    y = round(1, x=1)  # ERR 'round()' with 1 positional argument and keyword arguments is not supported by NatPy
+
+
+def dict_1_a_1() -> None:
+    y = dict(1, **{"a": 1})  # ERR cannot spread '**' argument into '__init__': a call-site '**expr' spread can only be collected into a '**kwargs' parameter  # ERR cannot infer the type arguments of 'dict()'
+
+
+def math_ceil_1_2() -> None:
+    y = math.ceil(1, *[2])  # ERR cannot spread '*' argument into 'ceil': only a trailing '*args' parameter collects a '*expr' whose length is not known at compile time
+
+
+def bytes_1_sep_set_end_set() -> None:
+    y = bytes(1, sep="", end="")  # ERR no @overload of '__init__' accepts argument types
+
+
+def hash_call() -> None:
+    y = hash()  # ERR 'hash()' with 0 positional arguments is not supported by NatPy
+
+
+def next_call() -> None:
+    y = next()  # ERR 'next()' with 0 positional arguments is not supported by NatPy
+
+
+def pow_x_set_1() -> None:
+    y = pow(x=1)  # ERR 'pow()' with 0 positional arguments and keyword arguments is not supported by NatPy
+
+
+def str_1_2() -> None:
+    y = str(1, 2)  # ERR str() takes one argument; decode bytes with 'data.decode()'
+
+
+def range_x_set_1() -> None:
+    y = range(x=1)  # ERR unknown keyword argument 'x'; 'range' has no parameter of that name
+
+
+def reversed_call() -> None:
+    y = reversed()  # ERR missing required argument 'items' of 'reversed'
+
+
+def abs_a_b() -> None:
+    y = abs("a", "b")  # ERR 'abs()' with 2 positional arguments is not supported by NatPy
+
+
+def int_1_x_set_1() -> None:
+    y = int(1, x=1)  # ERR 'int()' with 1 positional argument and keyword arguments is not supported by NatPy
+
+
+def id_a_b() -> None:
+    y = id("a", "b")  # ERR 'id()' with 2 positional arguments is not supported by NatPy
+
+
+def chr_a_b() -> None:
+    y = chr("a", "b")  # ERR 'chr()' with 2 positional arguments is not supported by NatPy
+
+
+def bool_a_b() -> None:
+    y = bool("a", "b")  # ERR 'bool()' with 2 positional arguments is not supported by NatPy
+
+
+def ord_a_b() -> None:
+    y = ord("a", "b")  # ERR 'ord()' with 2 positional arguments is not supported by NatPy
+
+
+def bytes_fn_at_1() -> None:
+    y = bytes(fn, [1])  # ERR no @overload of '__init__' accepts argument types
+
+
+def tuple_a_b() -> None:
+    y = tuple("a", "b")  # ERR 'tuple()' with 2 positional arguments is not supported by NatPy
+
+
+def round_c_c_d() -> None:
+    y = round(C, (C, D))  # ERR round() ndigits must be 'int', not 'tuple[type[C], type[D]]'  # ERR round() argument must be a numeric primitive or a class defining '__round__', not 'type[C]'
+
+
+def abs_1_a_1() -> None:
+    y = abs(1, **{"a": 1})  # ERR 'abs()' with 1 positional argument and keyword arguments is not supported by NatPy
+
+
+def id_1_a_1() -> None:
+    y = id(1, **{"a": 1})  # ERR 'id()' with 1 positional argument and keyword arguments is not supported by NatPy
+
+
+def chr_1_a_1() -> None:
+    y = chr(1, **{"a": 1})  # ERR 'chr()' with 1 positional argument and keyword arguments is not supported by NatPy
+
+
+def tuple_a_1() -> None:
+    y = tuple(**{"a": 1})  # ERR 'tuple()' with 0 positional arguments and keyword arguments is not supported by NatPy
+
+
+def range_1_2_3_4() -> None:
+    y = range(1, 2, 3, 4)  # ERR too many positional arguments to 'range': expected at most 3, got 4
+
+
+def len_1_a_1() -> None:
+    y = len(1, **{"a": 1})  # ERR 'len()' with 1 positional argument and keyword arguments is not supported by NatPy
+
+
+def bool_1_a_1() -> None:
+    y = bool(1, **{"a": 1})  # ERR 'bool()' with 1 positional argument and keyword arguments is not supported by NatPy
+
+
+def ord_1_a_1() -> None:
+    y = ord(1, **{"a": 1})  # ERR 'ord()' with 1 positional argument and keyword arguments is not supported by NatPy
+
+
+def zip_set_1_y_set_zip_1() -> None:
+    zip = 1
+    y = zip(1)  # ERR 'int' object is not callable
+
+
+def int_1_sep_set_end_set() -> None:
+    y = int(1, sep="", end="")  # ERR 'int()' with 1 positional argument and keyword arguments is not supported by NatPy
+
+
+def pow_at_1_at_2_key_set() -> None:
+    y = pow([1], [2], key=lambda q: q)  # ERR 'pow()' with 2 positional arguments and keyword arguments is not supported by NatPy
+
+
+def int_at_1_at_2_key_set() -> None:
+    y = int([1], [2], key=lambda q: q)  # ERR 'int()' with 2 positional arguments and keyword arguments is not supported by NatPy
+
+
+def divmod_at_1_at_2_key_set() -> None:
+    y = divmod([1], [2], key=lambda q: q)  # ERR 'divmod()' with 2 positional arguments and keyword arguments is not supported by NatPy
+
+
 def __main__() -> int:
     return 0

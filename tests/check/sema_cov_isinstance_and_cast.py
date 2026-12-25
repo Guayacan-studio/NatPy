@@ -522,5 +522,53 @@ def cast_tuple_at_float_object_x_z_callable_int_int(x: Callable[[int], int]) -> 
     z = cast(list[tuple[float, object]], [x])  # ERR incompatible type: 'Callable[[int], int]' is not assignable to 'tuple[float, object]'  # ERR cast from 'list[Callable[[int], int]]' to 'list[tuple[float, object]]': unrelated types
 
 
+def cython_cast() -> None:
+    y = cython.cast()  # ERR cast() takes exactly 2 arguments: a type and a value
+
+
+def isinstance_1() -> None:
+    y = isinstance(*[1])  # ERR isinstance() cannot take a '*' spread
+
+
+def cast_call() -> None:
+    y = cast()  # ERR missing required argument 'typ' of 'cast'
+
+
+def isinstance_x_set_1() -> None:
+    y = isinstance(x=1)  # ERR 'isinstance()' with 0 positional arguments and keyword arguments is not supported by NatPy
+
+
+def issubclass_x_set_1() -> None:
+    y = issubclass(x=1)  # ERR 'issubclass()' with 0 positional arguments and keyword arguments is not supported by NatPy
+
+
+def issubclass_1() -> None:
+    y = issubclass(*[1])  # ERR issubclass() cannot take a '*' spread
+
+
+def cython_cast_1_2() -> None:
+    y = cython.cast(1, 2)  # ERR a literal cannot be used as a type expression
+
+
+def callable_a_b() -> None:
+    y = callable("a", "b")  # ERR 'callable()' with 2 positional arguments is not supported by NatPy
+
+
+def type_d_c_int() -> None:
+    y = type(D, (C, int))  # ERR 'type()' with 2 positional arguments is not supported by NatPy
+
+
+def callable_1_a_1() -> None:
+    y = callable(1, **{"a": 1})  # ERR 'callable()' with 1 positional argument and keyword arguments is not supported by NatPy
+
+
+def isinstance_at_1_at_2_key_set() -> None:
+    y = isinstance([1], [2], key=lambda q: q)  # ERR 'isinstance()' with 2 positional arguments and keyword arguments is not supported by NatPy
+
+
+def issubclass_at_1_at_2_key_set() -> None:
+    y = issubclass([1], [2], key=lambda q: q)  # ERR 'issubclass()' with 2 positional arguments and keyword arguments is not supported by NatPy
+
+
 def __main__() -> int:
     return 0

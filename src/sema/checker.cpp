@@ -17152,6 +17152,12 @@ private:
         // this only ever sees a 0-arg or 2+-arg `type(...)` (or a
         // `property`/`Property` construction), which is exactly the misuse to
         // reject.
+        if (tid.module == "builtins" && tid.name == "str") {  // `str(x)` is an intrinsic, handled before
+            type_arguments(node, pos_ast, kw_args);
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "str() takes one argument; decode bytes with 'data.decode()'", expr.span());
+            return std::nullopt;
+        }
         if (tid.module == "builtins" && (tid.name == "property" || tid.name == "_Property" || tid.name == "type")) {
             type_arguments(node, pos_ast, kw_args);
             diagnostics_.emplace_back(
@@ -17489,10 +17495,23 @@ private:
 
     // A `cython` native function call (`cast`, `sizeof`, `offsetof`, `likely`, `unlikely`, `address`), reached
     // either through the module (`cython.cast(T, x)`) or as a name imported from it (`from cython
-    // import cast`). Records the function in `cython_native_call` for codegen; nullopt (nothing
-    // recorded, no argument typed) when `fn` does not take this call's shape.
-    std::optional<ResolvedType> type_of_cython_native_call(const std::string& fn, TypedNode& node,
-                                                             const std::vector<const AstNode*>& pos_ast) {
+    // import cast`). Records the function in `cython_native_call` for codegen.
+    std::optional<ResolvedType> type_of_cython_native_call(const std::string& fn, const AstNode& expr, TypedNode& node,
+                                                             const std::vector<const AstNode*>& pos_ast,
+                                                             const std::vector<CallKeywordArg>& kw_args) {
+        static const std::map<std::string, std::pair<size_t, std::string>> kArguments = {
+            {"cast", {2, "2 arguments: a type and a value"}},
+            {"sizeof", {1, "1 argument: a type or a value"}},
+            {"offsetof", {2, "2 arguments: a @value_type and a field name"}},
+            {"address", {1, "1 argument: a variable, a field or an element"}},
+            {"likely", {1, "1 argument: a condition"}},
+            {"unlikely", {1, "1 argument: a condition"}}};
+        const auto& [arity, what] = kArguments.at(fn);
+        if (pos_ast.size() != arity || !kw_args.empty()) {
+            type_arguments(node, pos_ast, kw_args);
+            diagnostics_.emplace_back(Severity::Error, Stage::Check, fn + "() takes exactly " + what, expr.span());
+            return std::nullopt;
+        }
         auto native = [](const std::string& name, std::vector<TypeId> args = {}) {
             ResolvedType rt;
             rt.id = TypeId{"cython", name, std::move(args)};
@@ -17500,7 +17519,7 @@ private:
             rt.is_native_cpp = true;
             return rt;
         };
-        if (fn == "cast" && pos_ast.size() >= 2) {
+        if (fn == "cast") {
             // cython.cast[T](t: type[T], x) -> T: the first argument is a type reference, not a value.
             std::optional<ResolvedType> target_type = resolver_.resolve(pos_ast[0], diagnostics_);
             if (!target_type.has_value()) return std::nullopt;
@@ -17536,7 +17555,7 @@ private:
             }
             return target_type;
         }
-        if (fn == "sizeof" && pos_ast.size() >= 1) {
+        if (fn == "sizeof") {
             // cython.sizeof(T) / cython.sizeof(x) -> cython.size_t: an argument that resolves as a
             // type (a class, `cython.double`, `int`, `vector[V]`, an alias) is that type -- never its
             // `type[T]` object -- unless its root name is a variable in scope.
@@ -17555,12 +17574,6 @@ private:
         if (fn == "offsetof") {
             // cython.offsetof(T, "field") -> cython.size_t (primitives.md §4.1).
             node.annotations.cython_native_call = fn;
-            if (pos_ast.size() != 2) {
-                diagnostics_.emplace_back(Severity::Error, Stage::Check,
-                                           "offsetof() takes exactly 2 arguments: a @value_type and a field name",
-                                           node.ast->span());
-                return native("size_t");
-            }
             std::optional<ResolvedType> target = resolver_.resolve(pos_ast[0], diagnostics_);
             const AstNode* field_ast = pos_ast[1];
             if (field_ast->kind() != "Constant" || !field_ast->string_field("value").has_value()) {
@@ -17578,13 +17591,13 @@ private:
             node.annotations.cython_offsetof_field = std::move(field);
             return native("size_t");
         }
-        if ((fn == "likely" || fn == "unlikely") && pos_ast.size() >= 1) {
+        if ((fn == "likely" || fn == "unlikely")) {
             // cython.likely(cond: bool) / cython.unlikely(cond: bool) -> cython.bint
             node.children.push_back(type_expr(*pos_ast[0]));
             node.annotations.cython_native_call = fn;
             return native("bint");
         }
-        if (fn == "address" && pos_ast.size() >= 1) {
+        if (fn == "address") {
             // cython.address[T](v: T) -> cython.pointer[T]; a `const T&` parameter's address would be a pointer to const.
             note_native_mutable_use(pos_ast[0], "'cython.address'");
             TypedNode arg = type_expr(*pos_ast[0]);
@@ -18719,9 +18732,7 @@ private:
             std::optional<std::pair<std::string, std::string>> origin = from_import_origin(fname);
             if (!shadowed && origin.has_value() && origin->first == "cython" &&
                 is_cython_native_function_name(origin->second)) {
-                if (std::optional<ResolvedType> native = type_of_cython_native_call(origin->second, node, pos_ast)) {
-                    return native;
-                }
+                return type_of_cython_native_call(origin->second, expr, node, pos_ast, kw_args);
             }
             const bool is_typing_cast =
                 origin.has_value() ? origin->first == "typing" && origin->second == "cast" : fname == "cast";
@@ -18942,67 +18953,31 @@ private:
                 node.children.push_back(type_expr(*pos_ast[0]));
                 return make_primitive("int");
             }
-            if (!builtin_shadowed && fname == "len") {
-                std::vector<TypedNode> len_args;
-                for (const AstNode* a : pos_ast) len_args.push_back(type_expr(*a));
-                if (len_args.size() == 1 && len_args[0].type.has_value()) {
-                    require_non_null_receiver(len_args[0], "take len() of", pos_ast[0]->span());
-                }
-                // dunder-methods.md §7: len(obj) is the compiler-known
-                // builtin-container fast path (list/dict/set/frozenset/str/
-                // range -- codegen's own kBuiltinClassRawLenNames,
-                // emit_source.cpp) for those types, and otherwise requires
-                // the argument's class to declare __len__ -- falling
-                // through to codegen's already-existing unrenamed
-                // `->__len__()` call for anything else. Without this check,
-                // a class missing __len__ silently produced a raw,
-                // unreadable C++ compiler error instead of a NatPy-level
-                // diagnostic.
-                // A bare type parameter belonging to a *callee* rather than to
-                // this body -- the `w` of a `lambda w: len(w)` handed to
-                // `sorted(items, key=...)`, typed with sorted's own `T` --
-                // stays unchecked (generics.md §3). One of THIS body's own
-                // type parameters is still checked, against its bound.
-                bool len_arg_is_foreign_type_param = false;
-                if (len_args.size() == 1 && len_args[0].type.has_value() && len_args[0].type->is_type_param) {
-                    if (type_param_info(len_args[0].type->id.name) == nullptr) {
-                        len_arg_is_foreign_type_param = true;
-                    } else if (!type_param_provides(*len_args[0].type, "__len__")) {
-                        diagnostics_.emplace_back(
-                            Severity::Error, Stage::Check,
-                            "'__len__' is not available on type parameter '" + len_args[0].type->id.name +
-                                "' -- give it a bound, e.g. '[" + len_args[0].type->id.name + ": Sized]'",
-                            expr.span());
-                        len_arg_is_foreign_type_param = true;  // reported; skip the generic check below
-                    } else {
-                        len_arg_is_foreign_type_param = true;  // the bound supplies it
-                    }
-                }
-                if (len_args.size() == 1 && len_args[0].type.has_value() && !len_arg_is_foreign_type_param) {
-                    ResolvedType arg_type = *len_args[0].type;
-                    // An erased IntEnum/StrEnum IS an int/str
-                    // (value-vs-reference.md §7), so `len()` sees `str`.
-                    if (std::optional<ResolvedType> prim = enum_implicit_primitive(arg_type)) arg_type = *prim;
-                    bool is_builtin_container_name =
-                        (arg_type.id.module.empty() || arg_type.id.module == "builtins") &&
-                        (arg_type.id.name == "list" || arg_type.id.name == "dict" || arg_type.id.name == "set" ||
-                         arg_type.id.name == "frozenset" || arg_type.id.name == "str" ||
-                         arg_type.id.name == "range");
-                    // A fixed tuple's length is its arity (tuple.md §4).
-                    bool is_fixed_tuple =
-                        is_fixed_tuple_type(arg_type) && !arg_type.is_generator && known_non_null(len_args[0]);
-                    if (!is_builtin_container_name && !is_fixed_tuple) {
-                        const ClassInterface* ci = find_class_interface(arg_type.id);
-                        if (ci == nullptr || find_method_in_class_or_bases(*ci, "__len__") == nullptr) {
-                            diagnostics_.emplace_back(
-                                Severity::Error, Stage::Check,
-                                "len() argument must be a builtin container or a class defining '__len__'" +
-                                    (ci != nullptr ? ", not '" + arg_type.id.name + "'" : ""),
-                                expr.span());
+            if (!builtin_shadowed && fname == "len" && pos_ast.size() == 1 && kw_args.empty()) {
+                // The builtin containers declare `__len__` too; a fixed tuple's length is its arity (tuple.md §4).
+                TypedNode arg = type_expr(*pos_ast[0]);
+                if (arg.type.has_value()) {
+                    require_non_null_receiver(arg, "take len() of", arg.span);
+                    // An erased StrEnum is the str it holds (value-vs-reference.md §7).
+                    const ResolvedType t = enum_implicit_primitive(*arg.type).value_or(*arg.type);
+                    const ClassInterface* ci = find_class_interface(t.id);
+                    if (t.is_type_param) {
+                        // A callee's own `T` (`sorted(items, key=lambda w: len(w))`) stays unchecked (generics.md §3).
+                        if (type_param_info(t.id.name) != nullptr && !type_param_provides(t, "__len__")) {
+                            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                                      "'__len__' is not available on type parameter '" + t.id.name +
+                                                          "' -- give it a bound, e.g. '[" + t.id.name + ": Sized]'",
+                                                      expr.span());
                         }
+                    } else if (t.is_generator || (!is_fixed_tuple_type(t) &&
+                                                  (ci == nullptr || find_method_in_class_or_bases(*ci, "__len__") == nullptr))) {
+                        diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                                  "len() argument must be a builtin container or a class defining '__len__'" +
+                                                      (ci != nullptr ? ", not '" + t.id.name + "'" : ""),
+                                                  expr.span());
                     }
                 }
-                for (TypedNode& a : len_args) node.children.push_back(std::move(a));
+                node.children.push_back(std::move(arg));
                 return make_primitive("int");
             }
             if (!builtin_shadowed && fname == "sorted" && !pos_ast.empty()) {
@@ -20398,9 +20373,10 @@ private:
             std::optional<ResolvedType> ctype = resolver_.resolve(&func, diagnostics_);
             for (const AstNode* a : pos_ast) node.children.push_back(type_expr(*a));
             // Only a container or a native template is built this way: every generic class was bound above.
-            if (ctype.has_value() && !ctype->is_native_cpp && ctype->id.module != "builtins") {
+            if (ctype.has_value() && !ctype->is_native_cpp && (ctype->id.module != "builtins" || ctype->id.name == "type")) {
                 diagnostics_.emplace_back(Severity::Error, Stage::Check,
-                                          "'" + (base_name.empty() ? "this" : base_name) + "' takes no type arguments", expr.span());
+                                          "'" + (base_name.empty() ? sub_base.string_field("attr").value_or("this") : base_name) +
+                                              "' takes no type arguments", expr.span());
                 return std::nullopt;
             }
             return ctype;
@@ -20608,9 +20584,7 @@ private:
                     // Cython native function calls through the module (`cython.cast(...)`, or any
                     // alias `import cython as cy` binds): dispatched by the binding's origin module.
                     if (cython_module_alias(base_name) && is_cython_native_function_name(attr)) {
-                        if (std::optional<ResolvedType> native = type_of_cython_native_call(attr, node, pos_ast)) {
-                            return native;
-                        }
+                        return type_of_cython_native_call(attr, expr, node, pos_ast, kw_args);
                     }
                     // Generic `<module>.function(...)` free-function call
                     // (the module-qualified sibling of the bare `from X
