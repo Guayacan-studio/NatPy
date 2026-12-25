@@ -190,6 +190,7 @@ def extends(xs: list[int], ys: list[int]) -> str:
 
 
 def ranges(k: int, xs: list[int], t: tuple[int, int, int], neg: int) -> list[str]:
+    drain()  # what another test left
     out: list[str] = []
     out.append(str([i for i in range(0, 10, +3)]) + str([i for i in range(9, 0, -4)]) + str([i for i in range(3, 0, ~0)]))
     s = ""
@@ -469,7 +470,7 @@ def test_targets() -> None:
 
 def test_loops() -> None:
     assert ranges(2, [5, 6, 7], (1, 2, 3), -2) == (
-        ['[0, 3, 6, 9][9, 5, 1][3, 2, 1]', '024642712356012132462103 5 6 1 5 2'])
+        ['[0, 3, 6, 9][9, 5, 1][3, 2, 1]', '024642712356012132462101 5 2'])
     assert walks([5, 6], ["a", "b"], [(1, "p"), (2, "q")], 3) == (
         "0516051635462536560101p12q5a6b5t6u1p2q2p3q652q1p21ab9798121[2, 3]1a(1, 'a')else2")
     assert leaves([0, 1, 2, 3, 4]) + drain() == '0ff2ffwfNone10early early'
