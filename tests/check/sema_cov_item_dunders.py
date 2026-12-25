@@ -68,6 +68,59 @@ def gen(n: int) -> Iterator[int]:
 gvar: int = 1
 
 
+class I1:
+    def __getitem__(self, k: float) -> int:
+        return 1
+
+
+class I2:
+    def __getitem__(self, k: Box[int]) -> int:
+        return 1
+
+
+class I3:
+    def __getitem__(self, k: C) -> int:
+        return 1
+
+
+class I4:
+    def __getitem__(self, k: int) -> int:
+        return 1
+
+    def __setitem__(self, k: int) -> None:
+        pass
+
+
+class I5:
+    @overload
+    def __getitem__(self, k: int) -> int: ...
+    @overload
+    def __getitem__(self, k: slice) -> int: ...
+    def __getitem__(self, k: object) -> int:
+        return 1
+
+
+class I6:
+    def __getitem__(self, k: str | None) -> int:
+        return 1
+
+
+def user_item_dunders(a: I1, b: I2, c: I3, d: I4, e: I5, g: I6, nb: cython.bint, ni: cython.int, vec: vector[cython.int], xs: list[int], cn: C | None) -> None:
+    a[1]
+    a[1.5]
+    b[Box(1)]
+    c[D(1)]
+    d[True]
+    d[nb]
+    d[ni]
+    e[1]
+    g["a"]
+    g[None]
+    vec[nb]
+    xs[nb]
+    xs[Level.LOW]
+
+
 def container_keys(d: dict[tuple[object, int], int], e: dict[tuple[int, ...], int], t: tuple[int, int], s: dict[str, int], sn: str | None, l: list, g: dict) -> None:
     d[t]
     d[(1, 2)]
@@ -96,73 +149,23 @@ def container_keys(d: dict[tuple[object, int], int], e: dict[tuple[int, ...], in
     pi[0]  # ERR 'float' object is not subscriptable
 
 
-class I1:
-    def __getitem__(self, k: float) -> int:
-        return 1
-
-
-class I2:
-    def __getitem__(self, k: Box[int]) -> int:
-        return 1
-
-
-class I3:
-    def __getitem__(self, k: C) -> int:
-        return 1
-
-
-class I4:
-    def __getitem__(self, k: int) -> int:
-        return 1
-
-    def __setitem__(self, k: int) -> None:
-        pass
-
-
-class I5:
-    @overload
-    def __getitem__(self, k: int) -> int: ...
-    @overload
-    def __getitem__(self, k: slice) -> str: ...
-    def __getitem__(self, k: object) -> object:
-        return 1  # ERR incompatible type: 'int' is not assignable to 'str'
-
-
-class I6:
-    def __getitem__(self, k: str | None) -> int:
-        return 1
-
-
-def user_item_dunders(a: I1, b: I2, c: I3, d: I4, e: I5, g: I6, nb: cython.bint, ni: cython.int, vec: vector[cython.int], xs: list[int], cn: C | None) -> None:
-    a[1]
+def user_item_dunders_rejected(a: I1, b: I2, c: I3, d: I4, e: I5, g: I6, nb: cython.bint, ni: cython.int, vec: vector[cython.int], xs: list[int], cn: C | None) -> None:
     a["a"]  # ERR incompatible type: 'str' is not assignable to 'float'  # ERR subscript key of type 'str' does not match 'I1's item dunder key parameter of type 'float'
-    a[1.5]
-    b[Box(1)]
     b[Box("a")]  # ERR cannot convert 'Box[str]' to 'Box[int]': type parameter 'T' of 'Box' is invariant: 'str' does not exactly match 'int'  # ERR subscript key of type 'Box[str]' does not match 'I2's item dunder key parameter of type 'Box[int]'
-    c[D(1)]
     c[cn]  # ERR cannot use a possibly-None value of type 'C | None' where 'C' (not nullable) is expected: narrow it first (e.g. 'assert x is not None')  # ERR subscript key of type 'C | None' does not match 'I3's item dunder key parameter of type 'C'
     c[1]  # ERR incompatible type: 'int' is not assignable to 'C'  # ERR subscript key of type 'int' does not match 'I3's item dunder key parameter of type 'C'
     c[None]  # ERR cannot assign None to a value of type 'C': its type is not nullable here (write 'C | None' on the target to allow None)  # ERR subscript key of type 'None' does not match 'I3's item dunder key parameter of type 'C'
-    d[1] = 2
+    d[1] = 2  # ERR 'I4.__setitem__' has no parameter for the key and the value of a subscript
     d["a"]  # ERR incompatible type: 'str' is not assignable to 'int'  # ERR subscript key of type 'str' does not match 'I4's item dunder key parameter of type 'int'
-    d[True]
-    d[nb]
-    d[ni]
     d[missing]  # ERR name 'missing' is not defined
     d[1.5]  # ERR incompatible type: 'float' is not assignable to 'int'  # ERR subscript key of type 'float' does not match 'I4's item dunder key parameter of type 'int'
     e["a"]  # ERR incompatible type: 'str' is not assignable to 'int'  # ERR subscript key of type 'str' does not match 'I5's item dunder key parameter of type 'int'
-    e[1]
-    g["a"]
-    g[None]
     g[1]  # ERR incompatible type: 'int' is not assignable to 'str'  # ERR subscript key of type 'int' does not match 'I6's item dunder key parameter of type 'str | None'
-    vec[nb]
-    xs[nb]
     xs[missing]  # ERR name 'missing' is not defined
     xs[gen]  # ERR subscript key of type 'function' is neither 'int' nor a 'SupportsIndex'/'slice' (unions.md §4)
     vec[missing]  # ERR name 'missing' is not defined
     vec[1:2]  # ERR 'cython.libcpp.vector[cython.int]' is indexed with an integer, not a slice
     vec["a"]  # ERR 'cython.libcpp.vector[cython.int]' is indexed with an integer, not 'str'
-    xs[Level.LOW]
 
 
 def __main__() -> int:

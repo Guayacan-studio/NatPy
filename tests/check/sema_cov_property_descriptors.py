@@ -68,18 +68,12 @@ class GD[T]:
 def descriptor_calls(a: Desc, o: object, b: GD[int], a2: Desc2) -> None:
     type(a).v.fget(a)
     type(a).v.fset(a, 1)
-    type(a).v.fset(a, 1.5)  # ERR incompatible type: 'float' is not assignable to 'int'
-    type(a).v.fset(a, "a")  # ERR incompatible type: 'str' is not assignable to 'int'
-    type(a).v.fset(a, missing)  # ERR name 'missing' is not defined
-    type(a).v.fset(o, o)  # ERR incompatible type: 'object' is not assignable to 'Desc'  # ERR incompatible type: 'object' is not assignable to 'int'
     type(a).v.fset(a2, True)
     type(a).v.__get__(a)
     type(a).v.__set__(a, 1.5)
     type(a).v.__set__(a, "a")
     type(a).v.__set__(o, o)
-    type(a).v.__set__(a2, None)  # ERR cannot assign None to a value of type 'object': its type is not nullable here (write 'object | None' on the target to allow None)
     type(a).v.__set__(a2, True)
-    Desc.v.__set__(C(1), missing)  # ERR name 'missing' is not defined
     Desc.v.__set__(a2, V(1))
     GD[int].v.__set__(b, 1)
     GD[int].v.__set__(b, "a")
@@ -94,6 +88,15 @@ def descriptor_calls_in_a_generic[T](x: GD[T], y: T, z: Desc) -> None:
     GD[T].v.__set__(x, y)
     GD[list[T]].v.__set__(GD([y]), [y])
     GD[int].v.__set__(GD(1), [y])
+
+
+def descriptor_calls_rejected(a: Desc, o: object, b: GD[int], a2: Desc2) -> None:
+    type(a).v.fset(a, 1.5)  # ERR incompatible type: 'float' is not assignable to 'int'
+    type(a).v.fset(a, "a")  # ERR incompatible type: 'str' is not assignable to 'int'
+    type(a).v.fset(a, missing)  # ERR name 'missing' is not defined
+    type(a).v.fset(o, o)  # ERR incompatible type: 'object' is not assignable to 'Desc'  # ERR incompatible type: 'object' is not assignable to 'int'
+    type(a).v.__set__(a2, None)  # ERR cannot assign None to a value of type 'object': its type is not nullable here (write 'object | None' on the target to allow None)
+    Desc.v.__set__(C(1), missing)  # ERR name 'missing' is not defined
 
 
 def __main__() -> int:

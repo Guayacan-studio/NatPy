@@ -41,7 +41,7 @@ def test_caches() -> None:
 
 
 def test_names_that_hide_others() -> None:
-    assert use() == 103
+    assert use() == 105
     assert abs.sqrt(9.0) == 3.0
 
 

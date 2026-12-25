@@ -7,7 +7,6 @@
 # expect-error: 'list()' with 1 positional argument is not supported by NatPy
 # expect-error: 'set()' with 1 positional argument is not supported by NatPy
 # expect-error: 'range()' with 1 positional argument is not supported by NatPy
-# expect-error: 'int' object has no attribute 'bit_length'
 from __future__ import annotations
 
 

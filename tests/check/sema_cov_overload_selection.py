@@ -85,7 +85,6 @@ def selected_by_conversion(n: int, cn: C | None) -> None:
     optional_c_or_str(None)
     optional_c_or_str(cn)
     optional_c_or_str(D(1))
-    exception_or_int(None)  # ERR no @overload of 'exception_or_int' accepts argument types (None)
 
 
 def optional_exception(e: Exception | None, c: C | None = None) -> int:
@@ -93,14 +92,7 @@ def optional_exception(e: Exception | None, c: C | None = None) -> int:
 
 
 def nullable_upcasts() -> None:
-    optional_exception(C(1))  # ERR incompatible type: 'C' is not assignable to 'Exception'
     optional_exception(E1("a"))
-    optional_exception(None, E1("a"))  # ERR incompatible type: 'E1' is not assignable to 'C'
-
-
-def type_parameter_selects_none[T](x: T) -> None:
-    exception_or_int(x)  # ERR no @overload of 'exception_or_int' accepts argument types (T)
-    optional_c_or_str(x)  # ERR no @overload of 'optional_c_or_str' accepts argument types (T)
 
 
 @value_type
@@ -147,6 +139,34 @@ class OvB(Ov):
     pass
 
 
+def overloads_through_the_class(o: Ov) -> None:
+    Ov.m(o, 1)
+    OvB.m(OvB(), "a")
+
+
+xq: int = C.m(C(1), 1)
+
+
+def selected_by_conversion_rejected(n: int, cn: C | None) -> None:
+    exception_or_int(None)  # ERR no @overload of 'exception_or_int' accepts argument types (None)
+
+
+def nullable_upcasts_rejected() -> None:
+    optional_exception(C(1))  # ERR incompatible type: 'C' is not assignable to 'Exception'
+    optional_exception(None, E1("a"))  # ERR incompatible type: 'E1' is not assignable to 'C'
+
+
+def type_parameter_selects_none[T](x: T) -> None:
+    exception_or_int(x)  # ERR no @overload of 'exception_or_int' accepts argument types (T)
+    optional_c_or_str(x)  # ERR no @overload of 'optional_c_or_str' accepts argument types (T)
+
+
+def overloads_through_the_class_rejected(o: Ov) -> None:
+    Ov.m(o, 1.5)  # ERR no @overload of 'm' accepts argument types (float)
+    Ov.m(missing, 1)  # ERR name 'missing' is not defined
+    Ov.m(1, 1)  # ERR 'Ov.m(obj, ...)' needs an instance of 'Ov' as 'obj', not 'int'
+
+
 class SO(Ov):
     def n(self) -> None:
         super().m(1)
@@ -154,17 +174,6 @@ class SO(Ov):
         super().m(1.5)  # ERR no @overload of 'm' accepts argument types (float)
         super().m(1, 2)  # ERR no @overload of 'm' accepts argument types (int, int)
         Ov.m(self, 1)
-
-
-def overloads_through_the_class(o: Ov) -> None:
-    Ov.m(o, 1)
-    Ov.m(o, 1.5)  # ERR no @overload of 'm' accepts argument types (float)
-    Ov.m(missing, 1)  # ERR name 'missing' is not defined
-    Ov.m(1, 1)  # ERR 'Ov.m(obj, ...)' needs an instance of 'Ov' as 'obj', not 'int'
-    OvB.m(OvB(), "a")
-
-
-xq: int = C.m(C(1), 1)
 
 
 def __main__() -> int:

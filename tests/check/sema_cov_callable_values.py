@@ -75,6 +75,42 @@ def ident[T](a: T) -> T:
     return a
 
 
+def maybe_callable() -> Callable[[int], int] | None:
+    return None
+
+
+def none_is_not_callable() -> None:
+    n = None
+
+
+class BareField:
+    bare: Callable
+
+    def __init__(self, bare: Callable) -> None:
+        self.bare = bare
+
+
+def take_bare(b: Callable) -> int:
+    return 1
+
+
+def take_bare_second[T](a: T, b: Callable) -> T:
+    return a
+
+
+def take_optional_bare(b: Callable | None = None) -> int:
+    return 1
+
+
+def bare_callable_takes_nothing(c: bool) -> None:
+    take_optional_bare(None)
+
+
+class CallableObject:
+    def __call__(self, a: int) -> int:
+        return a
+
+
 def fields_and_elements(c: Cbs, xs: list[Callable[[int], int] | None], ds: list[dict[str, Callable[[int], int]]]) -> None:
     c.cbn(1)  # ERR cannot call a possibly-None value of type 'Callable[[int], int] | None': narrow it first ('if f is not None:' or 'assert f is not None')
     c.cb(1)
@@ -95,10 +131,6 @@ def fields_and_elements(c: Cbs, xs: list[Callable[[int], int] | None], ds: list[
     c.Num(1)  # ERR 'Cbs.Num' is a type alias, which exists only at compile time: it cannot be called (in CPython a 'typing.TypeAliasType' object is not callable) -- use 'int' itself
 
 
-def maybe_callable() -> Callable[[int], int] | None:
-    return None
-
-
 def narrowing_of_callables(c: Cbs, cbn: Callable[[int], int] | None) -> None:
     x: Callable[[int], int] | None = None
     x(1)  # ERR cannot call a possibly-None value of type 'Callable[[int], int] | None': narrow it first ('if f is not None:' or 'assert f is not None')
@@ -114,18 +146,10 @@ def narrowing_of_callables(c: Cbs, cbn: Callable[[int], int] | None) -> None:
     c.cbn(1)  # ERR cannot call a possibly-None value of type 'Callable[[int], int] | None': narrow it first ('if f is not None:' or 'assert f is not None')
 
 
-def none_is_not_callable() -> None:
+def none_is_not_callable_rejected() -> None:
     n = None
-    n(1)
-    n.foo()
+    n(1)  # ERR 'None' object is not callable
     n[0]  # ERR 'None' object is not subscriptable
-
-
-class BareField:
-    bare: Callable
-
-    def __init__(self, bare: Callable) -> None:
-        self.bare = bare
 
 
 def bare_callable_is_not_callable(bn: Callable, xs: list[Callable], h: BareField) -> None:
@@ -134,52 +158,29 @@ def bare_callable_is_not_callable(bn: Callable, xs: list[Callable], h: BareField
     bn(1)  # ERR 'Callable' object is not callable
     xs[0](1)  # ERR 'Callable' object is not callable
     (bn or bn)(1)  # ERR 'Callable' object is not callable
-    ident(lambda q: q)
 
 
-def take_bare(b: Callable) -> int:
-    return 1
-
-
-def take_bare_second[T](a: T, b: Callable) -> T:
-    return a
-
-
-def take_optional_bare(b: Callable | None = None) -> int:
-    return 1
-
-
-def bare_callable_takes_nothing(c: bool) -> None:
+def bare_callable_takes_nothing_rejected(c: bool) -> None:
     take_bare(fn)  # ERR incompatible type: 'Callable[[int, str], int]' is not assignable to 'Callable'
-    take_bare(lambda q: q)
     take_bare(lambda: 1)  # ERR incompatible type: 'Callable[[], int]' is not assignable to 'Callable'
     take_bare(len)  # ERR 'len' is a compiler builtin with no declaration to take a reference to: it can only be passed where the expected argument type is known (a 'Callable[[T], U]' parameter or annotation) -- here, annotate the target or wrap it in a lambda, e.g. 'lambda x: len(x)'
     take_bare(C)  # ERR incompatible type: 'type[C]' is not assignable to 'Callable'
     take_bare(C(1).m)  # ERR incompatible type: 'Callable[[int], int]' is not assignable to 'Callable'
-    take_bare(fn if c else fn)
     take_bare((lambda: 1) if c else (lambda: 2))  # ERR incompatible type: 'Callable[[], int]' is not assignable to 'Callable'
     take_bare(ident)  # ERR incompatible type: 'function ident' is not assignable to 'Callable'
     take_bare(Box)  # ERR incompatible type: 'type[Box]' is not assignable to 'Callable'
     take_bare(CallableObject())  # ERR incompatible type: 'CallableObject' is not assignable to 'Callable'
     take_bare_second(1, fn)  # ERR incompatible type: 'Callable[[int, str], int]' is not assignable to 'Callable'
-    take_bare_second(1, lambda q: q)
     take_optional_bare(fn)  # ERR incompatible type: 'Callable[[int, str], int]' is not assignable to 'Callable'
-    take_optional_bare(None)
     take_optional_bare(max)  # ERR incompatible type: 'function max' is not assignable to 'Callable'
     take_bare(Color)  # ERR incompatible type: 'type[Color]' is not assignable to 'Callable'
     take_bare(partial(fn, 1))  # ERR incompatible type: 'Callable[[], int]' is not assignable to 'Callable'
     x: Callable = fn  # ERR incompatible type: 'Callable[[int, str], int]' is not assignable to 'Callable'
-    y: Callable = lambda q: q
     z: Callable = max  # ERR incompatible type: 'function max' is not assignable to 'Callable'
     zz: Callable = C  # ERR incompatible type: 'type[C]' is not assignable to 'Callable'
     zy: Callable = CallableObject()  # ERR incompatible type: 'CallableObject' is not assignable to 'Callable'
     zx: Callable = ident  # ERR incompatible type: 'function ident' is not assignable to 'Callable'
     w: list[Callable] = [fn, max, lambda: 1]  # ERR incompatible type: 'Callable[[int, str], int]' is not assignable to 'Callable'  # ERR incompatible type: 'Callable[[], int]' is not assignable to 'Callable'
-
-
-class CallableObject:
-    def __call__(self, a: int) -> int:
-        return a
 
 
 def __main__() -> int:

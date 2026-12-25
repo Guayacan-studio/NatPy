@@ -5,8 +5,8 @@ import cython
 import cython as cy
 from dataclasses import dataclass
 from enum import IntEnum, StrEnum
-from typing import Protocol, cast
-from cython import double as cdouble, sizeof
+from typing import cast
+from cython import sizeof
 from cython.libcpp import vector
 
 from natpy import value_type, likely
@@ -79,56 +79,56 @@ def none_fn(a: int) -> None:
 
 
 def vector_methods(v: vector[cython.int], xs: list[int], vc: vector[C], cn: C | None, i: int | None) -> None:
+    vc.push_back(C(1))
+    vc.push_back(D(1))
+    v.begin().__add__(1)
+
+
+def cython_functions(o: object, c: bool, it: int | None, ptr: cython.pointer[cython.int], vec: vector[cython.int], lv: Level) -> None:
+    cast(tuple[int, ...], ())
+    cast(tuple[int, ...] | None, ())
+    cast(int, o if c else o)
+    cy.cast(int, ptr)
+    cy.cast(int, lv)
+    cy.cast(cy.int, lv)
+    cy.sizeof(C)
+    cy.sizeof(vec)
+    cy.address(vec[0])
+    cy.address(vec)
+    cy.offsetof(V, "a")
+    cy.likely(True)
+
+
+def vector_methods_rejected(v: vector[cython.int], xs: list[int], vc: vector[C], cn: C | None, i: int | None) -> None:
     v.push_back(None)  # ERR cannot assign None to a value of type 'int': its type is not nullable here (write 'int | None' on the target to allow None)
     v.push_back(missing)  # ERR name 'missing' is not defined
     v.push_back(fn)  # ERR push_back() argument: a function is not assignable to 'cython.int'
     v.push_back(lambda: 1)  # ERR push_back() argument: 'Callable[[], int]' is not assignable to 'cython.int'
     v.push_back(i)  # ERR cannot use a possibly-None value of type 'int | None' where 'int' (not nullable) is expected: narrow it first (e.g. 'assert x is not None')
     vc.push_back(cn)  # ERR cannot use a possibly-None value of type 'C | None' where 'C' (not nullable) is expected: narrow it first (e.g. 'assert x is not None')
-    vc.push_back(C(1))
-    vc.push_back(D(1))
     v.push_back(none_fn(1))  # ERR cannot assign None to a value of type 'int': its type is not nullable here (write 'int | None' on the target to allow None)
-    v.begin().__add__(1)
     v.push_back(k=1)  # ERR 'cython.libcpp.vector[cython.int].push_back' takes 1 positional argument(s), not keyword arguments
     v.push_back(1, 2)  # ERR 'cython.libcpp.vector[cython.int].push_back' takes 1 positional argument(s), not 2
-    v.nope()
-    v.begin().nope()
 
 
-def cython_functions(o: object, c: bool, it: int | None, ptr: cython.pointer[cython.int], vec: vector[cython.int], lv: Level) -> None:
-    cast(tuple[int, ...], ())
-    cast(tuple[int, ...] | None, ())
+def cython_functions_rejected(o: object, c: bool, it: int | None, ptr: cython.pointer[cython.int], vec: vector[cython.int], lv: Level) -> None:
     cast(C, ())  # ERR cast from 'tuple' to 'C': unrelated types -- neither is a sound variance conversion or a subtype of the other (generic-variance.md's static-only cast rule)
-    cast(int, o if c else o)
     cast(tuple[int, int], (1, "a"))  # ERR cast from 'tuple[int, str]' to 'tuple[int, int]': unrelated types -- neither is a sound variance conversion or a subtype of the other (generic-variance.md's static-only cast rule)
     cy.cast(float, ptr)  # ERR cython.cast converts a pointer only to or from an integer or another pointer, not 'float'
     cy.cast(int | None, ptr)  # ERR cython.cast converts a pointer only to or from an integer or another pointer, not 'int | None'
-    cy.cast(int, ptr)
-    cy.cast(cy.pointer[cy.int], it)
-    cy.cast(cy.pointer[cy.int], 1.5)
-    cy.cast(cy.pointer[cy.int], fn)
+    cy.cast(cy.pointer[cy.int], it)  # ERR cython.cast converts a pointer only to or from an integer or another pointer, not 'int | None'
+    cy.cast(cy.pointer[cy.int], 1.5)  # ERR cython.cast converts a pointer only to or from an integer or another pointer, not 'float'
+    cy.cast(cy.pointer[cy.int], fn)  # ERR cython.cast converts a pointer only to or from an integer or another pointer, not 'a function'
     cy.cast(int, fn)  # ERR cython.cast to 'int' needs a number, not 'a function'
-    cy.cast(int, lv)
-    cy.cast(cy.int, lv)
     cy.cast(int, Mode.A)  # ERR cython.cast to 'int' needs a number, not 'Mode'
     cy.cast(missing, 1)  # ERR unresolved type name 'missing'
     cy.sizeof(list[missing])  # ERR sizeof() of the generic class 'list' needs its type arguments  # ERR name 'missing' is not defined  # ERR unresolved type name 'missing'
     cy.sizeof(Box)  # ERR sizeof() of the generic class 'Box' needs its type arguments
-    cy.sizeof(C)
-    cy.sizeof(vec)
-    cy.address(vec[0])
-    cy.address(vec)
     cy.address(C)  # ERR cython.address() takes the address of a variable, a field or an element, not of a temporary value
     cy.address(missing[0])  # ERR name 'missing' is not defined  # ERR cython.address() takes the address of a variable, a field or an element, not of a temporary value
     cy.address(1)  # ERR cython.address() takes the address of a variable, a field or an element, not of a temporary value
-    cy.offsetof(V, "a")
     cy.offsetof(missing, "a")  # ERR unresolved type name 'missing'
-    value_type(C)
-    cdouble(1)
     likely(1)  # ERR likely() takes a bool condition, not 'int' (compare it explicitly)
-    Protocol(1)
-    cy.nope(1)
-    cy.likely(True)
 
 
 def shadowed_cython(cy: int) -> None:

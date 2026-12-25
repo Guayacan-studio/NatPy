@@ -15,6 +15,8 @@ from typing import Callable, overload
 import functools as ft
 import math
 
+from test_registry import ITestRegistry
+
 
 class Box[T]:
     v: T
@@ -174,6 +176,79 @@ def test_item_keys_convert_like_arguments() -> None:
     assert pairs[key] == 2
 
 
+def nothing_binds[T](x: T | None = None) -> int:
+    return 1
+
+
+def list_nothing_binds[T, U](u: U, x: list[T] | None = None) -> U:
+    return u
+
+
+def class_nothing_binds[T, U](u: U, x: type[T] | None = None) -> U:
+    return u
+
+
+class Holds[T]:
+    v: T
+
+    def __init__(self, v: T) -> None:
+        self.v = v
+
+    def also[U](self, x: U | None = None) -> int:
+        return 2
+
+    @property
+    def held(self) -> T:
+        return self.v
+
+
+def through[T](h: Holds[T]) -> int:
+    return h.also()
+
+
+def test_type_parameter_nothing_binds() -> None:
+    assert nothing_binds() == 1
+    assert list_nothing_binds(4) == 4
+    assert class_nothing_binds(5) == 5 and class_nothing_binds(6, IntBox) == 6
+    assert through(Holds("a")) == 2 and Holds(1).also() == 2
+
+
+def test_none_value_into_a_nullable_type_parameter() -> None:
+    d = {"a": 1}
+    assert d.get("b", noop(1)) is None and d.get("a", noop(1)) == 1
+    names = {"a": "x"}
+    assert names.pop("b", noop(1)) is None
+
+
+class Echo:
+    @overload
+    def say(self, a: int) -> int: ...
+    @overload
+    def say(self, a: str) -> str: ...
+    def say(self, a: object) -> object:
+        return a
+
+
+class LoudEcho(Echo):
+    def both(self) -> str:
+        return super().say("b") + Echo.say(self, "q")
+
+
+def test_overloads_of_a_base() -> None:
+    assert Echo.say(Echo(), 3) == 3 and LoudEcho.say(LoudEcho(), "a") == "a"
+    assert LoudEcho().both() == "bq"
+
+
+def raised(make: Callable[[str], ValueError]) -> str:
+    return str(make("wrong"))
+
+
+def test_exception_class_as_a_callable() -> None:
+    assert raised(ValueError) == "wrong"
+    make: Callable[[str], ValueError] = ValueError
+    assert str(make("again")) == "again"
+
+
 class Countdown:
     def __iter__(self) -> Iterator[int]:
         yield 1
@@ -256,18 +331,20 @@ def test_fromkeys_and_union() -> None:
     assert sqrt(4.0) == 2.0
 
 
-def __main__() -> int:
-    test_method_through_subclass_of_generic()
-    test_cls_of_generic_constructs()
-    test_explicit_getitem_keeps_the_container()
-    test_spread_types_the_lambda()
-    test_class_values_and_lambdas()
-    test_partial_of_functions()
-    test_item_keys_convert_like_arguments()
-    test_reversed_generator_with_iterable_result()
-    test_abstract_property_is_implemented()
-    test_self_is_callable()
-    test_cache_statistics_through_paths()
-    test_fromkeys_and_union()
-    print("ok")
-    return 0
+def test_discovery(registry: ITestRegistry) -> None:
+    registry.add_test_method(test_method_through_subclass_of_generic, test_method_through_subclass_of_generic.__name__)
+    registry.add_test_method(test_cls_of_generic_constructs, test_cls_of_generic_constructs.__name__)
+    registry.add_test_method(test_explicit_getitem_keeps_the_container, test_explicit_getitem_keeps_the_container.__name__)
+    registry.add_test_method(test_spread_types_the_lambda, test_spread_types_the_lambda.__name__)
+    registry.add_test_method(test_class_values_and_lambdas, test_class_values_and_lambdas.__name__)
+    registry.add_test_method(test_partial_of_functions, test_partial_of_functions.__name__)
+    registry.add_test_method(test_item_keys_convert_like_arguments, test_item_keys_convert_like_arguments.__name__)
+    registry.add_test_method(test_type_parameter_nothing_binds, test_type_parameter_nothing_binds.__name__)
+    registry.add_test_method(test_none_value_into_a_nullable_type_parameter, test_none_value_into_a_nullable_type_parameter.__name__)
+    registry.add_test_method(test_overloads_of_a_base, test_overloads_of_a_base.__name__)
+    registry.add_test_method(test_exception_class_as_a_callable, test_exception_class_as_a_callable.__name__)
+    registry.add_test_method(test_reversed_generator_with_iterable_result, test_reversed_generator_with_iterable_result.__name__)
+    registry.add_test_method(test_abstract_property_is_implemented, test_abstract_property_is_implemented.__name__)
+    registry.add_test_method(test_self_is_callable, test_self_is_callable.__name__)
+    registry.add_test_method(test_cache_statistics_through_paths, test_cache_statistics_through_paths.__name__)
+    registry.add_test_method(test_fromkeys_and_union, test_fromkeys_and_union.__name__)
