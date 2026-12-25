@@ -50,6 +50,7 @@ class Scene:
         (self.src / "main.py").write_text(MAIN, encoding="utf-8")
         (self.src / "util.py").write_text(UTIL, encoding="utf-8")
         self.output = ""
+        self.path = str(fake_toolchain.install(self.dir / "path", "ccache").parent) + os.pathsep + os.environ["PATH"]
 
     def tool(self, name: str) -> str:
         return str(fake_toolchain.install(self.tools, name))
@@ -69,7 +70,7 @@ class Scene:
         command = [self.natpy, "--color", "off", "-v", *argv, *sources]
         print(f"[{TAG}] running: " + " ".join(command))
         proc = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=self.dir,
-                              env={**os.environ, "FAKE_TOOL_LOG": str(self.log), "CCACHE_DISABLE": "1", **env})
+                              env={**os.environ, "FAKE_TOOL_LOG": str(self.log), "PATH": self.path, **env})
         self.output = proc.stdout + proc.stderr
         if proc.returncode != code:
             raise Failure(f"exit code {proc.returncode}, expected {code}\n{self.tail()}")
@@ -194,6 +195,23 @@ def gcc_program(args) -> None:
         cached = [*build, *flags, "--no-pch", "--compile-cache", name + "-cache"]
         scene.run(*cached, "--out-dir", name + "-one")
         scene.run(*cached, "--out-dir", name + "-two", expect=f"{shared}/3 objects from the compile cache")
+
+
+def ccache(args) -> None:
+    # A ccache on PATH that natpy can configure wraps every compile, and no link; any other is not used.
+    scene = Scene(args, "ccache")
+    build = ["--cxx", scene.tool("clang++"), "--main", "main"]
+    commands = scene.run(*build, FAKE_CCACHE="ccache version 4.9.1")
+    wrapped = [c for c in with_arg(commands, "compiler_check=content") if "-c" in c]
+    check(len(wrapped) >= 3 and all(c[0] == "ccache" and "depend_mode=true" in c for c in wrapped), f"wrapped: {wrapped}")
+    objects = [c for c in commands if c[0] != "ccache" and "-c" in c]
+    check(objects and all(any(w[-len(c) + 1:] == c[1:] for w in wrapped) for c in objects),
+          f"every compile goes through ccache: {objects}")
+    for banner in ("ccache version 4.7.9", "ccache version unknown", "sccache 0.8"):
+        check(not [c for c in scene.run(*build, "--clean", FAKE_CCACHE=banner) if c[0] == "ccache"], f"{banner!r} is not used")
+    # The compile cache does the same work itself.
+    commands = scene.run(*build, "--clean", "--compile-cache", "cache", FAKE_CCACHE="ccache version 4.9.1")
+    check(not [c for c in commands if c[0] == "ccache"], "one cache at a time")
 
 
 def unity(args) -> None:
@@ -447,7 +465,7 @@ def visual_studio(args) -> None:
               sources=plain, code=3, expect="it has the output's own name")
 
 
-CHECKS = [msvc_program, msvc_libraries, gcc_program, unity, frameworks, tool_failures, blocked_outputs, requests, bundles,
+CHECKS = [msvc_program, msvc_libraries, gcc_program, ccache, unity, frameworks, tool_failures, blocked_outputs, requests, bundles,
           visual_studio]
 
 

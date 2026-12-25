@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""A stand-in for a C++ compiler, a linker and an archiver, for the scripts that test how natpy drives one: installed
-under the name of the tool it plays (`cl`, `g++`, `clang++`, `ar`), it answers a version query as that tool
+"""A stand-in for a C++ compiler, a linker, an archiver and ccache, for the scripts that test how natpy drives one: installed
+under the name of the tool it plays (`cl`, `g++`, `clang++`, `ar`, `ccache`), it answers a version query as that tool
 does, writes the files its command line asks for, and appends the command to a log.
 
 As a module: `install(directory, name)` creates the tool, `commands(log)` reads the log. The environment of a natpy run
@@ -10,12 +10,14 @@ decides the rest:
     FAKE_TOOL_QUIET  a text; a command with an argument that contains it succeeds and writes nothing
     FAKE_TOOL_SPARE  a text; a compile of a source whose path contains it writes its dependency list but no object
     FAKE_TOOL_DEP    a file every compile claims to have read
+    FAKE_CCACHE      the version line of the stand-in ccache, which runs the command it wraps; unset, it is one too old
+                     for natpy to use, which also hides a real one further down PATH
 """
 from __future__ import annotations
 
 import json
 import os
-import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -90,6 +92,9 @@ def play_gnu(args: list[str]) -> None:
 
 def main() -> int:
     name, args = Path(sys.argv[0]).name, sys.argv[1:]
+    if name == "ccache" and args == ["--version"]:
+        print(os.environ.get("FAKE_CCACHE", "ccache version 3.0"))
+        return 0
     if name in BANNERS and (not args or args == ["--version"]):
         print(BANNERS[name])
         return 0
@@ -102,6 +107,9 @@ def main() -> int:
         return 9
     if quiet and any(quiet in a for a in args):
         return 0
+    if name == "ccache":  # its configuration comes first: KEY=VALUE... command
+        command = next(i for i, a in enumerate(args) if "=" not in a)
+        return subprocess.run(args[command:], check=False).returncode
     if name == "cl":
         play_cl(args)
     elif name == "ar":
