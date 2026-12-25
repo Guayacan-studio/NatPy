@@ -582,16 +582,8 @@ const natpy::sema::ResolvedType* typed_type(const AstNode* n,
     return typed != nullptr && typed->type.has_value() ? &*typed->type : nullptr;
 }
 
-bool is_builtin_named(const natpy::sema::TypeId& id, std::initializer_list<const char*> names) {
-    if (!(id.module.empty() || id.module == "builtins")) return false;
-    for (const char* n : names) {
-        if (id.name == n) return true;
-    }
-    return false;
-}
-
 // A non-nullable value of one of the builtin types `names`.
-bool is_builtin_value(const natpy::sema::ResolvedType* t, std::initializer_list<const char*> names) {
+bool is_builtin_value(const natpy::sema::ResolvedType* t, std::initializer_list<std::string_view> names) {
     return t != nullptr && !t->nullable && !t->is_generator && is_builtin_named(t->id, names);
 }
 

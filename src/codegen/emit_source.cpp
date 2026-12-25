@@ -1448,10 +1448,7 @@ private:
     // class object, so it has no storage to read or borrow directly.
     bool names_class_value(const TypedNode& n) {
         if (n.annotations.builtin_class_value) return true;
-        if (!n.type.has_value() || n.type->id.name != "type" ||
-            !(n.type->id.module.empty() || n.type->id.module == "builtins")) {
-            return false;
-        }
+        if (!is_builtin(n.type, {"type"})) return false;
         std::string id = n.ast->string_field("id").value_or("");
         return !is_declared(id) && !is_borrowed(id) && own_.variables.count(id) == 0;
     }
@@ -4233,10 +4230,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (!in_place) out << ind(indent) << "auto " << tmp << " = " << value_text << ";\n";
         // `list`/`tuple[T, ...]` read their storage directly; any other `Sequence[T]` goes
         // through its own `__len__`/`__getitem__`.
-        bool native_seq = !plan.fixed && target_typed.type.has_value() &&
-                          (is_builtin_list_type(target_typed.type->id) ||
-                           (is_builtins_module(target_typed.type->id.module) &&
-                            target_typed.type->id.name == "_VarTuple"));
+        bool native_seq = !plan.fixed && is_builtin(target_typed.type, {"list", "_VarTuple"});
         std::string len_text = "static_cast<int64_t>(" + tmp + (native_seq ? "->len()" : "->__len__()") + ")";
         std::string get_prefix = tmp + (native_seq ? "->getitem(" : "->__getitem__(");
         if (!plan.fixed) {
@@ -4544,8 +4538,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (base_type.has_value() && !is_slice_node && !is_tuple_slice) {
             const TypedNode& key = target_typed.children[1];
             bool key_is_slice = is_class(key.type, "builtins", "slice");
-            bool is_store_seq = (is_builtins_module(base_type->id.module) && base_type->id.name == "bytearray") ||
-                                stdlib_array_type(base_type->id);
+            bool is_store_seq = is_builtin(base_type, {"bytearray"}) || stdlib_array_type(base_type->id);
             if (is_store_seq && !key_is_slice) {
                 out << ind(indent) << base_text << "->setitem(" << emit_native_index_key(key) << ", " << value_text
                     << ");\n";
@@ -4577,8 +4570,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // A class/module reference (`C.x`, `mod.x`) and `super()` are not values.
     bool aug_target_part_needs_hoist(const TypedNode& n) {
         if (n.kind == TypedNodeKind::Name || n.kind == TypedNodeKind::Constant) return false;
-        if (!n.type.has_value() || n.type->is_none_marker) return false;
-        if (is_builtins_module(n.type->id.module) && n.type->id.name == "type") return false;
+        if (!n.type.has_value() || n.type->is_none_marker || is_builtin(n.type, {"type"})) return false;
         if (n.kind == TypedNodeKind::Call) {
             const AstNode* func = n.ast->child("func");
             if (is_name(func, "super")) {
@@ -5291,10 +5283,12 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (iterable.kind != TypedNodeKind::Call || !a.callee.has_value() || !a.call_binding.has_value()) return std::nullopt;
         if (a.callee->key == "builtins::reversed") {
             const TypedNode* list = iterable.children.size() == 1 ? &iterable.children[0] : nullptr;
-            if (list == nullptr || !list->type.has_value() || list->type->nullable || list->type->is_generator ||
-                !is_builtin_list_type(list->type->id) || list->type->id.args.size() != 1 || list->type->id.args[0].is_type_param ||
-                (!list->annotations.conversions.empty() && !list->annotations.conversions.has(ConversionKind::Upcast)) ||
-                target.kind != TypedNodeKind::Name || !target.type.has_value() || !(target.type->id == list->type->id.args[0])) {
+            if (list == nullptr || !is_builtin_value(list->type, {"list"}) || list->type->id.args.size() != 1 ||
+                list->type->id.args[0].is_type_param ||
+                (!list->annotations.conversions.empty() &&
+                 !list->annotations.conversions.has(ConversionKind::Upcast)) ||
+                target.kind != TypedNodeKind::Name || !target.type.has_value() ||
+                !(target.type->id == list->type->id.args[0])) {
                 return std::nullopt;
             }
             IndexedLists out;
@@ -5324,8 +5318,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             const TypedNode& slot = target.children[out.counts ? 1 : i];
             // A target that reads something would read it between two items.
             if (!binds_names_only(target.children[0]) || !binds_names_only(target.children[1])) return std::nullopt;
-            if (list == nullptr || !list->type.has_value() || list->type->nullable || list->type->is_generator ||
-                !is_builtin_list_type(list->type->id) || list->type->id.args.size() != 1 ||
+            if (list == nullptr || !is_builtin_value(list->type, {"list"}) || list->type->id.args.size() != 1 ||
                 !list->annotations.conversions.empty()) {
                 return std::nullopt;
             }
@@ -5538,8 +5531,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     }
 
     static bool is_plain_dict(const std::optional<ResolvedType>& t) {
-        return t.has_value() && !t->nullable && !t->is_generator && !t->is_type_param && is_builtins_module(t->id.module) &&
-               t->id.name == "dict" && t->id.args.size() == 2;
+        return is_builtin_value(t, {"dict"}) && t->id.args.size() == 2;
     }
 
     // Binds the target of a loop that reads a dict's entries in place: `entry` is the current one, in the dict's own
@@ -5904,8 +5896,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // into some unrelated later call's receiver.
         forced_call_receiver_text_.reset();
         std::string elem_cpp_type = "auto";
-        if (iter_node.type.has_value() && !iter_node.type->is_generator && is_builtin_list_type(iter_node.type->id) &&
-            iter_node.type->id.args.size() == 1 && !mentions_inactive_type_param(iter_node.type->id)) {
+        if (is_builtin(iter_node.type, {"list"}) && iter_node.type->id.args.size() == 1 &&
+            !mentions_inactive_type_param(iter_node.type->id)) {
             elem_cpp_type = cpp_storage_type(classify_nested_type_id(iter_node.type->id.args[0], ctx_), own_.dotted_name, &ctx_);
         }
         // `list` is a real stdlib class (module "builtins") with its own
@@ -5929,10 +5921,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // were that container/string -- a miscompile. The correct lowering is
         // the plain ADL range-for `is_generator_iter` branch below, which
         // drives the raw handle directly.
-        bool is_list_iter = iter_node.type.has_value() && !iter_node.type->is_generator &&
-                             is_builtins_module(iter_node.type->id.module) && iter_node.type->id.name == "list";
-        bool is_str_iter = iter_node.type.has_value() && !iter_node.type->is_generator &&
-                           is_builtins_module(iter_node.type->id.module) && iter_node.type->id.name == "str";
+        bool is_list_iter = is_builtin(iter_node.type, {"list"});
+        bool is_str_iter = is_builtin(iter_node.type, {"str"});
         // `list` itself is NOT in this set anymore: it gets its own
         // index-based branch just below (CPython live-list semantics).
         bool is_member_iter = is_str_iter;
@@ -7295,8 +7285,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             return "NatPy::rt::natpy_to_object(" + bare_reference_inner_type(vt, own_.dotted_name, &ctx_) +
                    "::natpy_from_fixed(" + expr_text + "))";
         }
-        if (t.has_value() && !t->nullable && t->category == TypeCategory::Value &&
-            (t->id.module.empty() || t->id.module == "builtins") && t->id.name == "range" && t->id.args.empty()) {
+        if (is_builtin_value(t, {"range"})) {
             ResolvedType view{TypeId{"builtins", "_RangeSequence", {}}, TypeCategory::Reference};
             return "NatPy::rt::natpy_to_object(NatPy::rt::natpy_make_init<" +
                    bare_reference_inner_type(view, own_.dotted_name, &ctx_) + ">(" + expr_text + "))";
@@ -7406,7 +7395,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // accepts its `_RangeSequence` view (builtins.md §3a).
     std::string value_from_object(const ResolvedType& to, const std::string& text) {
         std::string storage = cpp_storage_type(to, own_.dotted_name, &ctx_);
-        if ((to.id.module.empty() || to.id.module == "builtins") && to.id.name == "range" && to.id.args.empty()) {
+        if (is_builtin_named(to.id, {"range"})) {
             return "NatPy::rt::natpy_cast_object_or_view<" + storage + ", " +
                    render_class_name(TypeId{"builtins", "_RangeSequence", {}}) + ">(" + text + ")";
         }
@@ -8383,8 +8372,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (!have.has_value() || have->nullable || to.nullable) return false;
         const ClassInterface* ci = find_class_interface(have->id, ctx_);
         if (ci == nullptr || !natpy::sema::is_erased_enum_kind(ci->enum_kind)) return false;
-        return to.id.args.empty() && (to.id.module.empty() || is_builtins_module(to.id.module)) &&
-               to.id.name == (ci->enum_kind == EnumKind::IntEnum ? "int" : "str");
+        return is_builtin_named(to.id, {ci->enum_kind == EnumKind::IntEnum ? "int" : "str"});
     }
 
     // `text`, the value of `n`, for something that writes its `repr()`: a member of an erased enum brings its own.
@@ -8599,7 +8587,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             call = "NatPy::rt::natpy_percent_format_tuple(" + fmt;
             for (const TypedNode& e : args_node.children) call += ", " + argument(e);
             call += ")";
-        } else if (at.has_value() && !at->nullable && is_builtins_module(at->id.module) && at->id.name == "dict") {
+        } else if (is_builtin_value(at, {"dict"})) {
             call = "NatPy::rt::natpy_percent_format_mapping(" + fmt + ", " + emit_expr(args_node) + ")";
         } else {
             call = "NatPy::rt::natpy_percent_format(" + fmt + ", " + argument(args_node) +
@@ -9369,7 +9357,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             return std::nullopt;
         }
         const ResolvedType& t = *lhs_node.type;
-        const bool text = is_builtins_module(t.id.module) && t.id.name == "str";
+        const bool text = is_builtin_named(t.id, {"str"});
         const bool number = t.category == TypeCategory::Value && is_core_type(t.id, "int");
         if (!text && !number) return std::nullopt;
         const bool read_again = is_plain_leaf(lhs_node);
@@ -9593,17 +9581,13 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             // "builtins") exposing public `begin()`/`end()` members (their
             // class-body `__emit_cpp__` blocks) -- scanned by the runtime
             // helper, which evaluates the container once.
-            if (container_t.has_value() && is_builtins_module(container_t->id.module) &&
-                (container_t->id.name == "list" || container_t->id.name == "_VarTuple")) {
+            if (is_builtin(container_t, {"list", "_VarTuple"})) {
                 return negate("NatPy::rt::natpy_seq_contains(" + rhs + ", " + lhs_ref + ")");
             }
             // `dict`/`OrderedDict`/`set`/`frozenset`/`str` are real stdlib
             // classes (module "builtins") -- `->natpy_contains(...)` (a public
             // class-body `__emit_cpp__` method template, natpy_stdlib/builtins.py).
-            if (container_t.has_value() && is_builtins_module(container_t->id.module) &&
-                (container_t->id.name == "dict" || container_t->id.name == "_OrderedDict" ||
-                 container_t->id.name == "set" || container_t->id.name == "frozenset" ||
-                 container_t->id.name == "_BaseSet" || container_t->id.name == "str")) {
+            if (is_builtin(container_t, {"dict", "_OrderedDict", "set", "frozenset", "_BaseSet", "str"})) {
                 return negate(rhs + "->natpy_contains(" + lhs_ref + ")");
             }
             // Generic fallback (dunder-methods.md §7): anything else --
@@ -9687,8 +9671,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // `std::string_view` overload -- skip the optimization there and
         // let it fall through to the ordinary `natpy_make_ref<str>(...)` lowering.
         auto is_non_nullable_str = [&](const TypedNode& child) {
-            if (!child.type.has_value() || !is_builtins_module(child.type->id.module) || child.type->id.name != "str") return false;
-            if (child.type->nullable) return false;
+            if (!is_builtin_value(child.type, {"str"})) return false;
             std::string storage = cpp_storage_type(*child.type, own_.dotted_name, &ctx_);
             return storage.find("NullableRef") == std::string::npos && storage.find("optional") == std::string::npos;
         };
@@ -10149,8 +10132,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         bool is_tuple_slice = is_kind(slice_ast, "Tuple");
         // `list`/`_VarTuple`/`dict` are final builtins: a receiver of that static type is exactly
         // the container, so its subscript read is the native `getitem`.
-        bool is_list = base_type.has_value() && (is_builtin_list_type(base_type->id) ||
-                                                  (base_type->id.module == "builtins" && base_type->id.name == "_VarTuple"));
+        bool is_list = is_builtin(base_type, {"list", "_VarTuple"});
         bool is_dict = is_builtin_type(base_type, "dict");
 
         // Phase 3f: a byte sequence, an array or a field-chain list hoisted by its region.
@@ -10202,10 +10184,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         }
         // A byte sequence's read is its native `getitem`: an `int64_t` element, or -- for a
         // slice -- a new sequence of the receiver's own class.
-        bool is_bytes_like =
-            base_type.has_value() && ((is_builtins_module(base_type->id.module) &&
-                                       (base_type->id.name == "bytes" || base_type->id.name == "bytearray")) ||
-                                      stdlib_array_type(base_type->id));
+        bool is_bytes_like = is_builtin(base_type, {"bytes", "bytearray"}) ||
+                             (base_type.has_value() && stdlib_array_type(base_type->id));
         if (is_bytes_like) {
             if (is_slice_node) return dbase_text + "->getitem(" + emit_slice_literal(node.children[1]) + ")";
             std::string idx = emit_native_index_key(node.children[1]);
@@ -10691,8 +10671,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             return std::nullopt;
         }
         const TypedNode& arg = call.children[0];
-        if (!arg.type.has_value() || arg.type->nullable || arg.type->is_generator || arg.type->id.module != "builtins" ||
-            arg.type->id.name != "list" || arg.type->id.args != call.type->id.args ||
+        if (!is_builtin_value(arg.type, {"list"}) || arg.type->id.args != call.type->id.args ||
             call.ast->list("args")[0].as_node().kind() == "Starred") {
             return std::nullopt;
         }
@@ -10886,15 +10865,14 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // `for (...)` statement that uses `range_expr`, inside the same block.
     // True when `n` is exactly the abstract/interface-typed argument shape
     // write_iterable_loop has to lower through the iterator protocol.
+    static bool is_walked_in_place(const TypedNode& n) {
+        return is_builtin(n.type, {"list", "set", "frozenset", "str"});
+    }
     bool needs_iter_protocol_ctor(const TypedNode& n) {
         if (!n.type.has_value()) return false;
         if (n.type->is_generator) return false;
         if (n.type->category == TypeCategory::Value) return false;
-        if (is_builtins_module(n.type->id.module) &&
-            (n.type->id.name == "list" || n.type->id.name == "set" || n.type->id.name == "frozenset" ||
-             n.type->id.name == "str"))
-            return false;
-        return true;
+        return !is_walked_in_place(n);
     }
 
     // A loop over the iterable `n` that runs `body` for each element, named `__e`. A builtin container or str is walked
@@ -10904,9 +10882,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         const std::string text = emit_expr(n);
         if (!needs_iter_protocol_ctor(n)) {
             // A generator's type is its element's: never the container it may look like.
-            const bool container = n.type.has_value() && !n.type->is_generator && is_builtins_module(n.type->id.module) &&
-                                   (n.type->id.name == "list" || n.type->id.name == "set" ||
-                                    n.type->id.name == "frozenset" || n.type->id.name == "str");
+            const bool container = is_walked_in_place(n);
             std::string range = container ? "*" + text : text;
             if (container && (n.kind != TypedNodeKind::Name || !is_place(n))) {
                 const std::string source = fresh_temp_name("__list_src");
@@ -11871,8 +11847,9 @@ private:
             std::string list_t = qualified_generic_class_name("list", ctx_) + "<" + elem_cpp + ">";
             std::string elem_var = "__dc_e" + suffix;
             std::string inner = emit_deepcopy_value(elem_var, true, elem_type, depth + 1);
-            return "[&] { auto __dc_src" + suffix + " = " + expr_text + "; " + deepcopy_seen("__dc_src" + suffix) + "auto __dc_dst" + suffix +
-                   " = NatPy::rt::natpy_make_ref<" + list_t + ">(); __dc_memo.add(__dc_src" + suffix + ", __dc_dst" + suffix + "); for (auto& " + elem_var + " : *__dc_src" + suffix +
+            return "[&] { auto __dc_src" + suffix + " = " + expr_text + "; " + deepcopy_seen("__dc_src" + suffix) +
+                   "auto __dc_dst" + suffix + " = NatPy::rt::natpy_make_ref<" + list_t + ">(); __dc_memo.add(__dc_src" +
+                   suffix + ", __dc_dst" + suffix + "); for (auto&& " + elem_var + " : *__dc_src" + suffix +
                    ") { __dc_dst" + suffix + "->append(" + inner + "); } return __dc_dst" + suffix + "; }()";
         }
         if (is_builtin && (id.name == "set" || id.name == "frozenset") && id.args.size() == 1) {
@@ -13074,11 +13051,7 @@ private:
                 // such raw method; only `Sized`'s real (dunder-mapped, but
                 // not in the ref_map rename table, so spelled literally)
                 // `__len__()` exists on its vtable.
-                static const std::set<std::string> kBuiltinClassRawLenNames = {
-                    "list", "dict", "set", "frozenset", "str",
-                };
-                bool arg_has_raw_len = arg_type.has_value() && is_builtins_module(arg_type->id.module) &&
-                                        kBuiltinClassRawLenNames.count(arg_type->id.name) != 0;
+                bool arg_has_raw_len = is_builtin(arg_type, {"list", "dict", "set", "frozenset", "str"});
                 if (!arg_has_raw_len) return "static_cast<int64_t>(" + emit_member_prefix(node.children[0]) + "__len__())";
                 return "NatPy::rt::natpy_len(" + emit_expr(node.children[0]) + ")";
             }
@@ -14393,9 +14366,7 @@ private:
         // `{**d}` (and `dict(d)`) alone, of a dict of the same types, is its direct copy.
         if (n == 1 && node.children[0].kind == TypedNodeKind::Unpack && !node.children[0].children.empty()) {
             const TypedNode& src = node.children[0].children[0];
-            if (src.type.has_value() && !src.type->nullable && is_builtins_module(src.type->id.module) &&
-                src.type->id.name == "dict" && src.type->id.args.size() == 2 &&
-                bare_reference_inner_type(*src.type, own_.dotted_name, &ctx_) == dict_t) {
+            if (is_plain_dict(src.type) && bare_reference_inner_type(*src.type, own_.dotted_name, &ctx_) == dict_t) {
                 return "(" + emit_expr(src) + ")->_natpy_copy()";
             }
         }
@@ -14520,9 +14491,7 @@ private:
         // internal fast path -- see that class's own header comment) --
         // needs the same dereference-before-range-for treatment `list`
         // gets just below, for the same reason.
-        bool iter_is_set = iter_typed.type.has_value() && is_builtins_module(iter_typed.type->id.module) &&
-                            (iter_typed.type->id.name == "set" || iter_typed.type->id.name == "frozenset") &&
-                            !iter_typed.type->id.args.empty();
+        bool iter_is_set = is_builtin(iter_typed.type, {"set", "frozenset"}) && !iter_typed.type->id.args.empty();
         // `str` is the same direct-member `begin()`/`end()` fast path as emit_for's own
         // `is_member_iter` (non-generic, so `elem_cpp_type` is left at "auto").
         bool iter_is_str = is_builtin_type(iter_typed.type, "str");
@@ -14924,10 +14893,7 @@ private:
         const TypedNode& elt = comp->children.back();
         if (!elt.type.has_value()) return std::nullopt;
         // Testing, comparing or dropping any other element may run user code.
-        const bool scalar = !elt.type->is_generator && !elt.type->is_type_param &&
-                            (elt.type->id.module.empty() || is_builtins_module(elt.type->id.module)) &&
-                            (elt.type->id.name == "int" || elt.type->id.name == "float" || elt.type->id.name == "bool" ||
-                             elt.type->id.name == "str");
+        const bool scalar = is_builtin(elt.type, {"int", "float", "bool", "str"});
         // The loops as statements ahead of the call's value: `add` writes one element's, after `decl`.
         auto loops = [&](const std::string& decl, const std::function<std::string(std::ostream&, int)>& add) {
             std::ostringstream oss;
@@ -15037,10 +15003,7 @@ private:
                    : "NatPy::rt::natpy_kept(std::move(" + best + "), \"" + name + "() iterable argument is empty\")";
     }
 
-    static bool is_plain_str(const std::optional<ResolvedType>& t) {
-        return t.has_value() && !t->nullable && !t->is_generator && !t->is_type_param && is_builtins_module(t->id.module) &&
-               t->id.name == "str";
-    }
+    static bool is_plain_str(const std::optional<ResolvedType>& t) { return is_builtin_value(t, {"str"}); }
 
     std::string emit_set_comp(const TypedNode& node) {
         const std::string elem = literal_element_type(comprehension_element_type(node));
@@ -15380,8 +15343,7 @@ private:
             if (child_idx >= node.children.size()) continue;
             const TypedNode& arg_node = node.children[child_idx];
             bool plain = part.child("format_spec") == nullptr && formatted_value_conversion(part) == 0;
-            bool arg_is_str = arg_node.type.has_value() && !arg_node.type->nullable &&
-                              is_builtins_module(arg_node.type->id.module) && arg_node.type->id.name == "str";
+            bool arg_is_str = is_builtin_value(arg_node.type, {"str"});
             if (plain && arg_is_str) {
                 const std::string text = emit_expr(arg_node) + "->bytes()";
                 const AstNode* func = arg_node.ast->child("func");

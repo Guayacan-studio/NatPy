@@ -68,10 +68,8 @@ bool is_str_sum(const TypedNode& n) {
     const AstNode* op = n.kind == TypedNodeKind::BinOp ? n.ast->child("op") : nullptr;
     return is_kind(op, "Add") && n.children.size() == 2 && !n.annotations.resolved_dunder.has_value() &&
            n.annotations.conversions.empty() &&
-           std::all_of(n.children.begin(), n.children.end(), [](const TypedNode& c) {
-               return c.type.has_value() && !c.type->nullable && !c.type->is_generator && !c.type->is_type_param &&
-                      is_builtins_module(c.type->id.module) && c.type->id.name == "str";
-           });
+           std::all_of(n.children.begin(), n.children.end(),
+                       [](const TypedNode& c) { return is_builtin_value(c.type, {"str"}); });
 }
 
 }  // namespace
@@ -360,8 +358,7 @@ EvalFacts EvaluationOrder::facts(const TypedNode& n, const std::set<std::string>
                 const AstNode* func = c.kind == TypedNodeKind::Call ? c.ast->child("func") : nullptr;
                 const std::string view = func != nullptr ? func->string_field("attr").value_or("") : "";
                 const bool dict_view = (view == "items" || view == "keys" || view == "values") && !c.children.empty() &&
-                                       is_named(c.children[0].type, "dict") &&
-                                       is_builtins_module(c.children[0].type->id.module);
+                                       is_builtin(c.children[0].type, {"dict"});
                 if (dict_view || c.annotations.is_range_ctor_call) {
                     for (const TypedNode& part : c.children) own.merge(facts(part, rebound));
                 } else {
