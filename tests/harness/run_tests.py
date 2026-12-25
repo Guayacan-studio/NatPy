@@ -28,6 +28,7 @@ import traceback
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from child_process import run_captured  # noqa: E402
 from directives import STAGES, Fixture, has_directive_header, parse_case_file, parse_project_file  # noqa: E402
 from scheduler import Job, Scheduler, default_memory_budget_mb, machine_cpus  # noqa: E402
 
@@ -35,6 +36,8 @@ HARNESS_DIR = Path(__file__).resolve().parent
 
 # Bounds one CPython oracle run, one compiled-binary run, and each helper subprocess.
 RUN_TIMEOUT_SECONDS = 200
+# Bounds one end-to-end script, whose own steps have limits of their own.
+SCRIPT_TIMEOUT_SECONDS = 3600
 TESTS_DIR = HARNESS_DIR.parent
 REPO_ROOT = TESTS_DIR.parent
 FUZZ_SCRIPT = TESTS_DIR / "fuzz" / "fuzz_frontend.py"
@@ -528,8 +531,7 @@ def _build_timeout_seconds(args) -> int:
 
 def _run_capture(argv: list[str], timeout: int | None, env: dict[str, str] | None = None,
                  cwd: Path | None = None) -> subprocess.CompletedProcess:
-    return subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
-                          env=env, cwd=cwd)
+    return run_captured(argv, timeout, env, cwd)
 
 
 def compiler_check(natpy: str, fx: Fixture, args=None) -> subprocess.CompletedProcess:
@@ -792,7 +794,10 @@ def run_e2e_script(script: Path, args, cpus: int, part: tuple[int, int] | None =
         argv += ["--part", f"{part[0]}/{part[1]}"]
         workdir = args.workdir / f"{script.stem}-{part[0]}"
     argv += ["--workdir", str(workdir)]
-    return _script_result(_run_capture(argv, timeout=None, env=_script_env(cpus), cwd=REPO_ROOT))
+    try:
+        return _script_result(_run_capture(argv, SCRIPT_TIMEOUT_SECONDS, env=_script_env(cpus), cwd=REPO_ROOT))
+    except subprocess.TimeoutExpired as expired:
+        return FAIL, f"timed out after {SCRIPT_TIMEOUT_SECONDS} s", f"{expired.stdout}{expired.stderr}"
 
 
 # --------------------------------------------------------------------------- #
