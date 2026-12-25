@@ -47,6 +47,29 @@ std::vector<int> values(const Storage& s) {
     return out;
 }
 
+void test_vector_interface() {
+    {
+        const Ref<Item> one = item(1);
+        Storage s(2, one);
+        NATPY_CHECK(values(s) == (std::vector<int>{1, 1}));
+        s = {item(2), item(3)};
+        NATPY_CHECK(values(s) == (std::vector<int>{2, 3}));
+        s.insert(s.begin() + 1, {item(4), item(5)});
+        const Storage& read = s;
+        NATPY_CHECK(values(s) == (std::vector<int>{2, 4, 5, 3}));
+        NATPY_CHECK(read.data() == read.begin() && read.cbegin() + 4 == read.cend());
+        NATPY_CHECK_EQ(read.front()->value, 2);
+        NATPY_CHECK_EQ(read.back()->value, 3);
+        NATPY_CHECK_EQ((*read.rbegin())->value, 3);
+        NATPY_CHECK_EQ((*(read.rend() - 1))->value, 2);
+        s.assign(3, one);
+        s.resize(1, one);
+        s.resize(2, item(6));
+        NATPY_CHECK(values(s) == (std::vector<int>{1, 6}));
+    }
+    NATPY_CHECK_EQ(live, 0);
+}
+
 void test_push_insert_erase() {
     {
         Storage s;
@@ -205,6 +228,7 @@ void test_buffer_address() {
 }  // namespace ref_list_storage_test
 
 int main() {
+    ref_list_storage_test::test_vector_interface();
     ref_list_storage_test::test_push_insert_erase();
     ref_list_storage_test::test_self_range_insert_and_copies();
     ref_list_storage_test::test_resize_reserve_and_algorithms();

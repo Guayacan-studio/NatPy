@@ -369,7 +369,10 @@ def _split(url_in: str, scheme_in: str | None, allow_fragments: bool) -> tuple[s
     fragment: str | None = None
     i: int = url.find(":")
     if i > 0 and url[0:1].isascii() and url[0:1].isalpha():
-        if all([c in _SCHEME_CHARS for c in url[:i]]):
+        for c in url[:i]:
+            if c not in _SCHEME_CHARS:
+                break
+        else:
             scheme = url[:i].lower()
             url = url[i + 1:]
     if url[:2] == "//":

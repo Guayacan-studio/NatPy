@@ -43,7 +43,7 @@ deviations that follows from that are listed here in full and mirrored in
    ``funcName``, ``lineno``, ``pathname``. The format is applied with
    ``str.__mod__`` too, so widths and precisions work, an unknown field
    raises CPython's ``ValueError``, and a format without any field is
-   refused by ``__init__``. ``Formatter()`` with no ``fmt`` yields just
+   refused by ``__init__``. ``Formatter()`` with no ``fmt`` or an empty one yields just
    ``"%(message)s"`` (CPython's ``PercentStyle.default_format``), NOT the
    richer ``BASIC_FORMAT``, which only ``basicConfig`` uses by default.
    ``{``- and ``$``-style formatting raise ``ValueError`` from
@@ -90,7 +90,11 @@ deviations that follows from that are listed here in full and mirrored in
    ``str`` directly, exactly like CPython -- ``_check_level`` normalizes
    it (``ValueError`` on an unknown name).
 
-9. **``RotatingFileHandler`` / ``BaseRotatingHandler`` live in ``logging``
+9. **``Handler.handleError`` reports an exception of ``emit`` to
+   ``sys.stderr``** without a call stack, and there is no
+   ``raiseExceptions`` switch: a subclass overrides ``handleError``.
+
+10. **``RotatingFileHandler`` / ``BaseRotatingHandler`` live in ``logging``
    itself**, not a ``logging.handlers`` submodule (there is no submodule
    here). The hierarchy matches CPython:
    ``RotatingFileHandler(BaseRotatingHandler(FileHandler))``.
@@ -121,6 +125,7 @@ import os
 import os.path
 import sys
 import time
+import traceback
 
 from natpy import __emit_cpp__
 from typing import cast
@@ -262,7 +267,7 @@ class LogRecord:
     def getMessage(self) -> str:
         if len(self.args) == 0:
             return self.msg
-        if len(self.args) == 1 and "%(" in self.msg:
+        if len(self.args) == 1 and "%(" in self.msg and not isinstance(self.args[0], tuple):
             return self.msg % self.args[0]
         return self.msg % tuple(self.args)
 
@@ -392,7 +397,7 @@ class Formatter:
         self._fmt = _DEFAULT_FORMAT
         self.datefmt = datefmt
         self._style = style
-        if fmt is not None:
+        if fmt:
             self._fmt = fmt
         if style != "%":
             raise ValueError("Style must be '%' (only '%' is supported)")
@@ -472,6 +477,15 @@ class Handler(_Filterer):
             self.release()
         return rv
 
+    def handleError(self, record: LogRecord) -> None:
+        """Reports the exception an ``emit`` handles to ``sys.stderr``, so that a wrong log call does not stop the
+        program. Override it to do something else."""
+        try:
+            sys.stderr.write("--- Logging error ---\n" + traceback.format_exc()
+                             + f"Message: {record.msg!r}\nArguments: {tuple(record.args)!r}\n")
+        except OSError:
+            pass
+
     def acquire(self) -> None:
         pass
 
@@ -521,9 +535,11 @@ class StreamHandler(Handler):
         self._resolve_stream().flush()
 
     def emit(self, record: LogRecord) -> None:
-        msg: str = self.format(record)
-        self._resolve_stream().write(msg + self.terminator)
-        self.flush()
+        try:
+            self._resolve_stream().write(self.format(record) + self.terminator)
+            self.flush()
+        except Exception:
+            self.handleError(record)
 
     def setStream(self, stream: io.TextIOBase) -> None:
         self.flush()
@@ -596,7 +612,10 @@ class FileHandler(StreamHandler):
         stream.flush()
 
     def emit(self, record: LogRecord) -> None:
-        self._emit_to_file(record)
+        try:
+            self._emit_to_file(record)
+        except Exception:
+            self.handleError(record)
 
 
 class BaseRotatingHandler(FileHandler):
@@ -614,9 +633,12 @@ class BaseRotatingHandler(FileHandler):
         return default_name
 
     def emit(self, record: LogRecord) -> None:
-        if self.shouldRollover(record):
-            self.doRollover()
-        self._emit_to_file(record)
+        try:
+            if self.shouldRollover(record):
+                self.doRollover()
+            self._emit_to_file(record)
+        except Exception:
+            self.handleError(record)
 
 
 class RotatingFileHandler(BaseRotatingHandler):
@@ -641,12 +663,10 @@ class RotatingFileHandler(BaseRotatingHandler):
     def shouldRollover(self, record: LogRecord) -> bool:
         if self.maxBytes <= 0:
             return False
-        stream: io.TextIOWrapper = self._ensure_open()
-        stream.flush()
-        msg: str = self.format(record) + self.terminator
-        current: int = os.path.getsize(self.baseFilename)
+        # The size of the open file: another process may have renamed or removed the name.
+        size: int = self._ensure_open().seek(0, 2)
         # An empty file is never rolled over, however long the record is.
-        return current > 0 and current + len(msg) >= self.maxBytes
+        return size > 0 and size + len(self.format(record)) + len(self.terminator) >= self.maxBytes
 
     def doRollover(self) -> None:
         open_stream: io.TextIOWrapper | None = self._fh_stream
@@ -660,7 +680,8 @@ class RotatingFileHandler(BaseRotatingHandler):
                 dfn: str = self.rotation_filename("%s.%d" % (self.baseFilename, i + 1))
                 if os.path.exists(sfn):
                     os.replace(sfn, dfn)
-            os.replace(self.baseFilename, self.rotation_filename(self.baseFilename + ".1"))
+            if os.path.exists(self.baseFilename):
+                os.replace(self.baseFilename, self.rotation_filename(self.baseFilename + ".1"))
         self._fh_stream = self._open()
 
 

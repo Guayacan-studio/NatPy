@@ -1431,6 +1431,10 @@ def main() -> None:
             ("natpy_runtime_process_test", repo_root / "tests" / "unit" / "runtime_process_test.cpp"),
             # NTI lookups and binding (runtime/include/natpy_rt/type_info.h).
             ("natpy_type_info_test", repo_root / "tests" / "unit" / "type_info_test.cpp"),
+            # The Python class of a C++ library exception (runtime/include/natpy_rt/detail/foreign_impl.h).
+            ("natpy_foreign_exception_test", repo_root / "tests" / "unit" / "foreign_exception_test.cpp"),
+            # Runtime helpers with no NatPy program to reach them: null handles, constexpr tables, native integers.
+            ("natpy_runtime_helpers_test", repo_root / "tests" / "unit" / "runtime_helpers_test.cpp"),
             # The no-GC storage of a list of handles (runtime/include/natpy_rt/detail/ref_list_storage.h).
             ("natpy_ref_list_storage_test", repo_root / "tests" / "unit" / "ref_list_storage_test.cpp"),
             # The no-GC small-block allocator (runtime/include/natpy_rt/detail/small_alloc.h).

@@ -400,10 +400,6 @@ constexpr bool natpy_truthy(T* p) {
 }
 // A callable reached through a type parameter: always truthy unless empty (None).
 template <typename R, typename... Args>
-bool natpy_truthy(const std::function<R(Args...)>& f) {
-    return static_cast<bool>(f);
-}
-template <typename R, typename... Args>
 bool natpy_truthy(const Function<R(Args...)>& f) {
     return static_cast<bool>(f);
 }

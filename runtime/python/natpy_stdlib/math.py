@@ -838,7 +838,10 @@ def dist(p: Sequence[float], q: Sequence[float]) -> float:
     """Return the Euclidean distance between points *p* and *q* (equal dimension)."""
     if len(p) != len(q):
         raise ValueError("both points must have the same number of dimensions")
-    return _vector_norm([a - b for a, b in zip(p, q)])
+    diffs: list[float] = []
+    for i in range(len(p)):
+        diffs.append(p[i] - q[i])
+    return _vector_norm(diffs)
 
 
 # --- Sums and products ------------------------------------------------------

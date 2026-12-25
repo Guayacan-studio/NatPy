@@ -113,6 +113,23 @@ def test_positionals() -> None:
     assert _run(s, "a -f -- b") == "-- b" and _run(s, "-f a -- b") == "b" and _run(s, "a b -- c") == "b -- c"
 
 
+def test_positionals_around_options() -> None:
+    p: _Parser = _Parser()
+    p.add_argument("-v", action="store_true")
+    p.add_argument("-n")
+    p.add_argument("src")
+    p.add_argument("maybe", nargs="?")
+    p.add_argument("rest", nargs="*")
+    for line in ["a -v b c", "a b -v c", "a b c -v d", "a -v -n 1 b", "a -n 1 -- -x b", "-v a", "a -v", "-v a -n 1 b -v c", "a -v b -v c d"]:
+        print(line, "=>", _run(p, line))
+    q: _Parser = _Parser()
+    q.add_argument("-v", action="store_true")
+    q.add_argument("rest", nargs="*", default="none")
+    q.add_argument("last")
+    for line in ["a -v", "a -v b", "-v a b", "a b -v c"]:
+        print(line, "=>", _run(q, line))
+
+
 def test_required_choices_and_groups() -> None:
     p: _Parser = _Parser()
     p.add_argument("-r", "--req", required=True, choices=["x", "y"])
@@ -198,3 +215,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_refused_declarations, test_refused_declarations.__name__)
     registry.add_test_method(test_exits, test_exits.__name__)
     registry.add_test_method(test_help_names_everything, test_help_names_everything.__name__)
+    registry.add_test_method(test_positionals_around_options, test_positionals_around_options.__name__)

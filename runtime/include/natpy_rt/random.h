@@ -232,12 +232,6 @@ NATPY_RT_API MT19937State& natpy_rt_random_engine();
 
 } // namespace natpy_rt_detail
 
-// Reseeds the global engine deterministically. Backs `random.seed(n)`; also
-// usable directly by tests that need a reproducible stream.
-inline void natpy_rt_random_seed(uint64_t seed) {
-    mt19937_seed_int64(natpy_rt_detail::natpy_rt_random_engine(), static_cast<int64_t>(seed));
-}
-
 // Raw 64 bits from the global engine (two 32-bit draws) -- backs
 // `uuid.py`'s 128-bit `uuid4()`.
 inline uint64_t natpy_rt_random_u64() {
@@ -245,11 +239,6 @@ inline uint64_t natpy_rt_random_u64() {
     uint64_t hi = mt19937_genrand_uint32(engine);
     uint64_t lo = mt19937_genrand_uint32(engine);
     return (hi << 32) | lo;
-}
-
-// Uniform double in [0, 1) -- backs `random.random()`.
-inline double natpy_rt_random_double() {
-    return mt19937_random_double(natpy_rt_detail::natpy_rt_random_engine());
 }
 
 // ---------------------------------------------------------------------

@@ -405,7 +405,7 @@ class ArgumentParser:
         while i < len(argv):
             arg: str = argv[i]
             if arg == "--":
-                self._consume_positionals(run + argv[i + 1:], len(run), pending, ns, extras, seen)
+                self._consume_positionals(run + argv[i + 1:], len(run), False, pending, ns, extras, seen)
                 return
             matches: list[_OptMatch] = self._parse_optional(arg)
             if len(matches) == 0:
@@ -413,13 +413,13 @@ class ArgumentParser:
                 i += 1
                 continue
             if len(run) > 0:
-                self._consume_positionals(run, -1, pending, ns, extras, seen)
+                self._consume_positionals(run, -1, True, pending, ns, extras, seen)
                 run = []
             if len(matches) > 1:
                 self.error("ambiguous option: " + arg + " could match "
                            + ", ".join([m.option_string for m in matches]))
             i = self._consume_optional(matches[0], argv, i, ns, seen, extras)
-        self._consume_positionals(run, -1, pending, ns, extras, seen)
+        self._consume_positionals(run, -1, False, pending, ns, extras, seen)
 
     # -- token classification ------------------------------------------
 
@@ -501,10 +501,11 @@ class ArgumentParser:
 
     # -- positional consumption --------------------------------------------
 
-    def _consume_positionals(self, run: list[str], dashes: int, pending: list[_Action],
+    def _consume_positionals(self, run: list[str], dashes: int, before_option: bool, pending: list[_Action],
                              ns: Namespace, extras: list[str], seen: list[_Action]) -> None:
         """Hands *run* to as many of the *pending* positionals as it is enough for, each taking all it can; what is
-        left goes to *extras*. A `--` stood before `run[dashes]`; it belongs to the positionals that reach it."""
+        left goes to *extras*. A `--` stood before `run[dashes]`; it belongs to the positionals that reach it. The
+        last ones that got nothing stay pending when *before_option*: arguments for them may follow the option."""
         needed: int = 0
         matched: int = 0
         for a in pending:
@@ -513,13 +514,15 @@ class ArgumentParser:
             needed += a.fewest
             matched += 1
         at: int = 0
-        for a in pending[:matched]:
+        served: int = 0
+        for i, a in enumerate(pending[:matched]):
             needed -= a.fewest
             take: int = min(a.most, len(run) - at - needed)
             if take > 0:
                 self._apply(a, run[at:at + take], ns, seen)
+                served = i + 1
             at += take
-        del pending[:matched]
+        del pending[:served if before_option and at == len(run) else matched]
         if dashes > at or (dashes == at and matched == 0):
             extras.extend(run[at:dashes])
             extras.append("--")
@@ -537,7 +540,7 @@ class ArgumentParser:
                 value = float(text)
             elif a.type == "bool":
                 value = text != ""
-        except ValueError:
+        except (ValueError, OverflowError):
             self.error(f"argument {a.names()}: invalid {a.type} value: {text!r}")
         choices: list[str] | None = a.choices
         if choices is not None and text not in choices:

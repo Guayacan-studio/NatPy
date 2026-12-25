@@ -90,8 +90,6 @@ public:
     const NatpyCallableIdentity& natpy_identity() const noexcept { return id_; }
     const std::function<R(A...)>& natpy_std() const noexcept { return fn_; }
 
-    friend bool operator==(const Function& f, std::nullptr_t) noexcept { return !f; }
-
 private:
     std::function<R(A...)> fn_;
     NatpyCallableIdentity id_;

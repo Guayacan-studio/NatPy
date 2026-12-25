@@ -155,7 +155,29 @@ def test_rotating_file_handler_rolls_over() -> None:
     _rm(base + ".2")
 
 
+def test_rotation_of_a_file_that_was_removed() -> None:
+    base: str = "natpy_rot_gone.log"
+    for name in [base, base + ".1", base + ".2"]:
+        _rm(name)
+    lg: logging.Logger = logging.getLogger("w4n.gone")
+    lg.setLevel(logging.DEBUG)
+    lg.propagate = False
+    rh: logging.RotatingFileHandler = logging.RotatingFileHandler(base, "a", 20, 2)
+    lg.addHandler(rh)
+    lg.info("aaaaaaaa")
+    os.remove(base)
+    lg.info("bbbbbbbb")
+    lg.info("cccccccc")
+    lg.info("wrong %d", "x")
+    lg.info("dddddddd")
+    rh.close()
+    lg.removeHandler(rh)
+    assert _read_text(base) == "cccccccc\ndddddddd\n" and not _exists(base + ".1")
+    _rm(base)
+
+
 def __main__() -> int:
+    test_rotation_of_a_file_that_was_removed()
     test_exception_appends_explicit_exc_text()
     test_exception_without_exc_is_plain_error()
     test_string_level_through_public_api()

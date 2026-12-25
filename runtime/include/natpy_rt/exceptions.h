@@ -219,7 +219,6 @@ public:
     NATPY_RT_EXCEPTION_TYPE_INFO(NullPointerException, ValueError)
     NullPointerException() = default;
     explicit NullPointerException(const std::string& msg) : ValueError(msg) {}
-    explicit NullPointerException(NatpyExceptionArgs args) : ValueError(std::move(args)) {}
     class type_npy7 : virtual public NatPy::rt::type {
     public:
         NATPY_RT_DESCRIPTOR_TYPE_INFO(type_npy7, NullPointerException)

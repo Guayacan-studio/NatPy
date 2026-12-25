@@ -205,6 +205,51 @@ def test_functions() -> None:
     print(held == f, held == other, hash(held) == hash(_one), anonymous() + f())
 
 
+def _twice(n: int) -> int:
+    return n * 2
+
+
+def _thrice(n: int) -> int:
+    return n * 3
+
+
+def _truth[T](x: T) -> bool:
+    return bool(x)
+
+
+def test_functions_in_containers() -> None:
+    fns: list[Callable[[int], int]] = [_twice, _thrice, _twice]
+    print(_twice in fns, fns.index(_thrice), fns.count(_twice), fns[0] == _twice, _twice == fns[1], fns[0] != fns[2])
+    fns.remove(_twice)
+    g: Callable[[int], int] = _twice
+    h: Callable[[int], int] | None = None
+    print(len(fns), _truth(g), _truth(h), _truth(1), _truth(""), h == g, g == h, bool(h))
+
+
+class _Key:
+    n: int
+
+    def __init__(self, n: int) -> None:
+        self.n = n
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _Key) and other.n == self.n
+
+
+class _SubKey(_Key):
+    pass
+
+
+def _compare(x: _Key, y: _Key | None, z: object | None, s: str, b: _SubKey | None, bb: _SubKey) -> None:
+    print(x == y, x != y, y == x, y != x, z == s, z != s, s == z, s != z, y == b, x == b, b == x, x != b, b != x, y != b, bb == y, y == bb, y != bb, bb != y)
+
+
+def test_nullable_operands() -> None:
+    _compare(_Key(1), _Key(1), "s", "s", _SubKey(1), _SubKey(1))
+    _compare(_Key(1), None, None, "s", None, _SubKey(2))
+    _compare(_Key(1), _Key(2), 1, "s", _SubKey(3), _SubKey(2))
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_across_types, test_across_types.__name__)
     registry.add_test_method(test_order_of_objects, test_order_of_objects.__name__)
@@ -214,3 +259,5 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_lookups, test_lookups.__name__)
     registry.add_test_method(test_other_containers, test_other_containers.__name__)
     registry.add_test_method(test_functions, test_functions.__name__)
+    registry.add_test_method(test_functions_in_containers, test_functions_in_containers.__name__)
+    registry.add_test_method(test_nullable_operands, test_nullable_operands.__name__)
