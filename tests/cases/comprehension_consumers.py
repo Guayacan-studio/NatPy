@@ -47,5 +47,19 @@ def test_comprehension_consumers() -> None:
     print([ys.append(y + 10) is None for y in ys if len(ys) < 6], ys)
 
 
+def test_containers_a_local_takes() -> None:
+    maybe: list[int | None] = [1, None, 4]
+    xs = [3, 1, 2]
+    odd = set(x % 2 for x in xs)
+    more: set[int] = set(x + 1 for x in xs)
+    frozen = frozenset(x for x in xs if x > 1)
+    pairs = dict((x, str(x)) for x in xs)
+    data = bytes(x for x in xs)
+    print(sorted(odd), sorted(more), sorted(frozen), pairs[3], data)
+    odd = set(m for m in maybe if m)
+    print(sorted(odd), sorted(odd - more))
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_comprehension_consumers, test_comprehension_consumers.__name__)
+    registry.add_test_method(test_containers_a_local_takes, test_containers_a_local_takes.__name__)

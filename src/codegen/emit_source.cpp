@@ -7147,6 +7147,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (lifetime == Lifetime::Quiet && out.prelude.holds) {
             out.text = in_lambda(out.prelude, out.text);
             out.prelude = {};
+            built_as_.erase(&value);  // what the lambda declares is its own, not the declared local
         }
         return out;
     }
