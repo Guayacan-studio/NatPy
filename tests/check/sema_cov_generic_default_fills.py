@@ -193,7 +193,7 @@ def return_x_n_plus_z_3[T](y: T, x: Sized[T] = Sized[T](1), z: int = 0) -> int:
     return x.n + z
 
 
-def f2_1_z_set_2_f3_1_z_set_2_f6_1_z_set_2() -> None:
+def f04000002_1_z_set_2_f04000003_1_z_set_2_f04000006_1_z_se() -> None:
     return_x_n_plus_z(1, z=2)  # ERR unsupported default value expression: the default of parameter 'x' depends on a type parameter and is too complex to be filled in at this call -- pass the argument explicitly, or give the parameter a literal default
     return_x_n_plus_z_2(1, z=2)  # ERR unsupported default value expression: the default of parameter 'x' depends on a type parameter and is too complex to be filled in at this call -- pass the argument explicitly, or give the parameter a literal default
     return_x_n_plus_z_3(1, z=2)  # ERR unsupported default value expression: the default of parameter 'x' depends on a type parameter and is too complex to be filled in at this call -- pass the argument explicitly, or give the parameter a literal default

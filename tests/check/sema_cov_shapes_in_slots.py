@@ -310,7 +310,7 @@ def takes_c_v_callable_t_t_2[T](v: Callable[[T], T]) -> None:
     pass
 
 
-def a43001_pick() -> None:
+def a18043001_pick() -> None:
     takes_c_v_callable_t_t_2(pick)  # ERR cannot infer the argument type for the generic function 'pick' passed as a value here -- pass an explicitly typed callable instead, e.g. a lambda with the surrounding call's element type known
 
 
@@ -318,7 +318,7 @@ def takes_c_v_callable_t_t_3[T](v: Callable[[T], T]) -> None:
     pass
 
 
-def a42771_a_fn() -> None:
+def a18042771_a_fn() -> None:
     takes_c_v_callable_t_t_3({"a": fn})  # ERR incompatible type: 'dict[str, Callable[[int, str], int]]' is not assignable to 'Callable[[T], T]'
 
 
@@ -326,7 +326,7 @@ def takes_c_v_list_t_none[T](v: list[T | None]) -> None:
     pass
 
 
-def a14055_wrap_none() -> None:
+def a18014055_wrap_none() -> None:
     takes_c_v_list_t_none(wrap(None))
 
 
@@ -335,7 +335,7 @@ def c1_zz_as_list_cython_int_or_none(c1: C) -> None:
 
 
 def k_c1_zz_as_dict_str_cython_uint(c1: C) -> None:
-    y: dict[str, cython.uint] = {"k": c1.zz}  # ERR unresolved module reference 'cython' in type expression  # ERR 'C' object has no attribute 'zz'
+    y: dict[str, cython.uint] = {"k": c1.zz}  # ERR unresolved type 'uint' in module 'cython'  # ERR 'C' object has no attribute 'zz'
 
 
 def a1_or_2_5_1_as_tuple_float_int(a1: int) -> None:

@@ -53,7 +53,6 @@ using natpy::sema::ResolvedType;
 using natpy::sema::TypeCategory;
 using natpy::sema::TypeId;
 using natpy::sema::is_native_cpp_module;
-using natpy::sema::is_cython_libcpp_iterator_name;
 using natpy::sema::is_virtual_module;
 
 namespace {
@@ -418,8 +417,8 @@ std::string bare_inner_from_type_id(const TypeId& id, TypeCategory category, con
         // like an ordinary bare `x: T` parameter. Spell it as plain `T` so the parameter still
         // takes part in template argument deduction.
         if (cls_id.is_type_param) return cls_id.name + "__desc";
-        return qualified_class_name(cls_id, current_module, ctx) + render_generic_args(cls_id, current_module, ctx) +
-               "::type_npy7";
+        return (mentions_type_param(cls_id) ? "typename " : "") + qualified_class_name(cls_id, current_module, ctx) +
+               render_generic_args(cls_id, current_module, ctx) + "::type_npy7";
     }
     // Seven runtime-library exception classes (`exceptions.md` §5 -- real,
     // hand-written `Exception` subclasses in runtime/include/natpy_rt/

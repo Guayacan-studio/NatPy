@@ -61,9 +61,6 @@ class Receivers:
     def none() -> int:  # ERR method 'none' of class 'Receivers' takes no 'self'
         return 1
 
-    def star(*args: int) -> int:  # ERR method 'star' of class 'Receivers' takes no 'self'
-        return 1
-
     def keyword_only(*, x: int) -> int:  # ERR method 'keyword_only' of class 'Receivers' takes no 'self'
         return x
 

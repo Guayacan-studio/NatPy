@@ -1,0 +1,7 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "a generic alias and a generic class subscripted through a module that only re-exports them"
+exercises = ["type-aliases.md", "modules.md"]
+expect-stdout = ["15 A"]

@@ -27,6 +27,7 @@
 #include "type_mapping.h"
 #include "../sema/redefinitions.h"
 #include "../sema/settle_conversions.h"
+#include "../sema/validate.h"
 #include "../sema/variance.h"
 
 namespace natpy::codegen {
@@ -139,8 +140,8 @@ static bool ast_may_rebind_name(const AstNode& n, const std::string& id) {
             if (ast_may_rebind_name(value.as_node(), id)) return true;
         } else if (value.is_list()) {
             for (const AstValue& e : value.as_list()) {
-                if (ast_may_rebind_name(e.as_node(), id)) return true;
-                if (e.is_string() && field == "names" && e.as_string() == id) return true;
+                if (e.is_node() && ast_may_rebind_name(e.as_node(), id)) return true;
+                if (e.is_string() && e.as_string() == id) return true;  // `global id`
             }
         }
     }
@@ -2525,7 +2526,7 @@ public:
         // type expects, with no second constant-rendering rule to drift.
         for (size_t i = 0; i < schema.custom_args.size(); ++i) {
             ResolvedParam tmp = wrapper->params[1 + i];
-            tmp.default_expr = effective_custom_arg_value(schema, schema.custom_args[i].name, app.args);
+            tmp.default_expr = effective_custom_arg_value(schema.custom_args[i], app.args);
             call += ", " + render_default_value_expr(tmp, own_.dotted_name, &ctx_);
         }
         // Metadata constants, in the same sorted order S4 appends the hidden
@@ -2786,7 +2787,7 @@ private:
         if (ci.bases.empty()) return std::nullopt;
         const ClassInterface* cur = find_class_interface(ci.bases[0].id, ctx_);
         std::vector<TypeId> edge_args = ci.bases[0].id.args;
-        while (true) {
+        while (cur != nullptr) {  // null: an exception class of the runtime library
             for (const ResolvedFunction& m : cur->methods) {
                 if (m.name == "__init__") {
                     ResolvedFunction out = m;
@@ -3206,12 +3207,11 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 emit_raise(out, node, indent);
                 break;
             case TypedNodeKind::ExprStmt:
-                // A root class's `super().__init__()` reaches
-                // `object.__init__`, which does nothing: drop the statement
-                // (classes-inheritance.md §4a). validate.cpp already rejects
-                // passing it any argument.
-                if (current_method_owner_class_ != nullptr && current_method_owner_class_->bases.empty() &&
-                    is_super_init_call_stmt(node)) {
+                // `object.__init__` does nothing: drop the statement (classes-inheritance.md §4a). validate.cpp
+                // rejects passing it any argument.
+                if (current_method_owner_class_ != nullptr && is_super_init_call_stmt(node) &&
+                    natpy::sema::super_init_is_object_init(
+                        *current_method_owner_class_, [this](const TypeId& id) { return find_class_interface(id, ctx_); })) {
                     break;
                 }
                 if (!is_pure_literal_expression(node.children[0])) {
@@ -4458,11 +4458,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 return;
             }
             std::string libcpp_type = base_type->id.module == "cython.libcpp" ? base_type->id.name : std::string();
-            if (std::optional<std::string> expr = sema::cpp_libcpp_method_expression(
-                    libcpp_type, "__setitem__", base_text, {idx0, value_text})) {
-                out << ind(indent) << *expr << ";\n";
-                return;
-            }
+            out << ind(indent)
+                << sema::cpp_libcpp_method_expression(libcpp_type, "__setitem__", base_text, {idx0, value_text}) << ";\n";
+            return;
         }
         // `bytearray`/`array.array` are final: an element store through a receiver of that static type
         // is the native, non-virtual `setitem(int64_t, element)` (checker.cpp marks the key like a
@@ -6690,7 +6688,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                         !is_fixed_tuple(*step.to) && value->annotations.slot->id.name != step.to->id.name &&
                         value->annotations.slot->id.name != "object" && !value->annotations.slot->is_type_param) {
                         ResolvedType base = *value->annotations.slot;
-                        base.set_nullable(false);
+                        base.set_nullable(step.to->nullable);
                         text = "static_cast<" + cpp_storage_type(base, own_.dotted_name, &ctx_) + ">(" + text + ")";
                     }
                     break;
@@ -8281,6 +8279,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         }
         for (const ResolvedBase& b : ci.bases) {
             const ClassInterface* bci = find_class_interface(b.id, ctx_);
+            if (bci == nullptr) continue;  // an exception class of the runtime library
             if (const ClassInterface* found = declaring_class_of_method(*bci, name)) return found;
         }
         return nullptr;
@@ -10090,9 +10089,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 return base_text + "[" + idx + "]";
             }
             std::string libcpp_type = base_type->id.module == "cython.libcpp" ? base_type->id.name : std::string();
-            std::optional<std::string> expr =
-                sema::cpp_libcpp_method_expression(libcpp_type, "__getitem__", base_text, {idx});
-            return *expr;
+            return sema::cpp_libcpp_method_expression(libcpp_type, "__getitem__", base_text, {idx});
         }
         if (ci != nullptr) idx = copy_unstable_dunder_arg(idx, node.children[1], node, base_type, "__getitem__", 0);
         if (ci != nullptr) {
@@ -11422,7 +11419,8 @@ private:
             // `int64_t` and *does* need wrapping, so nullability must be
             // part of the test).
             if (i < params->size() && arg_node.type.has_value() && (*params)[i].type.nullable &&
-                (*params)[i].type.is_type_param && !(arg_node.type->nullable && is_optional_storage(*arg_node.type))) {
+                (*params)[i].type.is_type_param && !arg_node.type->is_none_marker &&
+                !(arg_node.type->nullable && is_optional_storage(*arg_node.type))) {
                 // `arg_node.type` is the argument's own PRE-boxing static type (e.g. `int`), but
                 // when checker.cpp marked the argument ConversionKind::Box (the type param resolved to `object`
                 // and the argument's own type doesn't already match it, e.g. `dict[str,
@@ -11872,11 +11870,13 @@ private:
                     for (size_t i = 0; i < types.size(); ++i) {
                         if (!out.empty()) out += ", ";
                         if (type_param_used_as_type_descriptor(tps[i].name, params)) {
-                            // The slot is `Ref<T__desc>`; an enclosing `type[U]` parameter's U has its `U__desc`.
+                            // The slot is `Ref<T__desc>`; an enclosing `type[U]` parameter's U has its `U__desc`. The
+                            // slot of a T nothing binds is empty, so any descriptor serves.
+                            const bool unbound = types[i].id.module.empty() && types[i].id.name == "object";
                             const bool primitive =
                                 types[i].id.module.empty() && natpy::sema::is_builtin_primitive_name(types[i].id.name);
                             out += (types[i].is_type_param || types[i].id.is_type_param) ? types[i].id.name + "__desc, "
-                                   : primitive
+                                   : primitive || unbound
                                        ? "NatPy::rt::type, "
                                        : bare_reference_inner_type(types[i], own_.dotted_name, &ctx_) + "::type_npy7, ";
                         }
@@ -12832,10 +12832,15 @@ private:
                     std::string inner = at.category == TypeCategory::Value ? "(*__natpy_v)" : "__natpy_v";
                     return "([&](const auto& __natpy_v) -> NatPy::rt::Ref<NatPy::rt::type> { if (!__natpy_v) "
                            "return NatPy::rt::natpy_none_class(); return " +
-                           emit_type_value(inner, at.id) + "; }(" + emit_expr(node.children[0]) + "))";
+                           (at.id.name == "type" ? "NatPy::rt::__type()" : emit_type_value(inner, at.id)) + "; }(" + emit_expr(node.children[0]) + "))";
+                }
+                // The class of a class; naming one computes nothing.
+                if (at.id.name == "type") {
+                    return node.children[0].kind == TypedNodeKind::Name
+                               ? "NatPy::rt::__type()"
+                               : "(static_cast<void>(" + emit_expr(node.children[0]) + "), NatPy::rt::__type())";
                 }
                 return emit_type_value(emit_expr(node.children[0]), at.id);
-                return "NatPy::rt::__type()";
             }
             // `from cython import cast` & co.: the checker dispatched by the import's origin module.
             if (node.annotations.cython_native_call.has_value()) return emit_cython_native_call(node);
@@ -13266,30 +13271,13 @@ private:
                 return *generic_call;
             }
 
-            TypeId cid = class_id_for_name(base_name);
-            if (!cid.name.empty()) {
-                if (const ClassInterface* ci = find_class_interface(cid, ctx_); !ci->type_params.empty()) {
-                    // `node.type` is the instantiation (`Box[int](...)`); `cid` names the bare class.
-                    return emit_constructor_call(*ci, node, by_ast, node.type->id);
-                }
+            // The type the checker gave the call is what it constructs: a native container (`vector[cython.int]()`), or
+            // the instantiated class of `Box[int](...)` and `mod.Box[int](...)`.
+            if (node.type->is_native_cpp) {
+                const std::string native = cpp_storage_type(*node.type, own_.dotted_name, &ctx_);
+                return native.back() == '*' ? "static_cast<" + native + ">(nullptr)" : native + "()";
             }
-            // `mod.Box[int](5)`: the module-qualified constructor call, typed by the checker as the
-            // instantiated class itself.
-            // A native cpp libcpp container/pointer constructor call
-            // (`vector[cython.int]()`, `cython.libcpp.unordered_map[K,
-            // V]()`, bare-imported or dotted alike): checker.cpp's
-            // type_of_call already resolved this Subscript-callee call to
-            // the native container's own ResolvedType (is_native_cpp, via
-            // resolver_.resolve on the Subscript itself) once it determined
-            // `base_name` doesn't name a real user-defined generic class --
-            // render that type directly and default-construct it, rather
-            // than falling through to the list/dict/set/frozenset
-            // literal-constructor fallback below, which otherwise
-            // (wrongly) assumes any other bracketed, non-generic-class
-            // constructor call must be one of those four.
-            return cpp_storage_type(*node.type, own_.dotted_name, &ctx_) + "()";
-            if (!node.type.has_value()) return "0";
-            return "NatPy::rt::natpy_make_init<" + bare_reference_inner_type(*node.type, own_.dotted_name, &ctx_) + ">()";
+            return emit_constructor_call(*find_class_interface(node.type->id, ctx_), node, by_ast, node.type->id);
         }
 
         if (func.kind() == "Attribute") {
@@ -13385,7 +13373,7 @@ private:
                 bool has_keyword_args =
                     !node.ast->list("keywords").empty();
                 const ResolvedFunction* base_method =
-                    base_ci != nullptr ? find_method_recursive(*base_ci, attr, ctx_) : nullptr;
+                    bound_signature(base_ci != nullptr ? find_method_recursive(*base_ci, attr, ctx_) : nullptr, node);
                 // A dataclass base's synthesized `__init__` shadows any inherited one and has no declaration to
                 // find: bind against its field signature, as a construction of that base would.
                 ResolvedFunction synthesized_init;
@@ -13538,23 +13526,12 @@ private:
             // just below, which relies on a real CallBindingPlan.
             // `node.children[0]` is still always the receiver (checker.cpp
             // pushes it unconditionally before branching on is_native_cpp).
-            const std::optional<ResolvedType>& native_recv_type = node.children[0].type;
-            if (native_recv_type->is_native_cpp) {
-                const TypeId& tid = native_recv_type->id;
-                std::string libcpp_type;  // "vector", "unordered_map", etc.
-                libcpp_type = tid.name;
-                std::string native_recv_text = emit_receiver_expr(node.children[0]);
-                // Collect argument expressions from children after the receiver.
+            const ResolvedType& native_recv_type = *node.children[0].type;
+            if (native_recv_type.is_native_cpp) {
+                const std::string native_recv_text = emit_receiver_expr(node.children[0]);
                 std::vector<std::string> arg_texts;
-                for (size_t i = 1; i < node.children.size(); ++i) {
-                    arg_texts.push_back(emit_expr(node.children[i]));
-                }
-                // Use the cpp_libcpp_method_expression helper from sema.
-                std::optional<std::string> expr =
-                    sema::cpp_libcpp_method_expression(libcpp_type, attr, native_recv_text, arg_texts);
-                return *expr;
-                // Fallback for unknown native method: emit as direct call.
-                return native_recv_text + "." + attr + "(" + render_bound_args(node, by_ast, nullptr) + ")";
+                for (size_t i = 1; i < node.children.size(); ++i) arg_texts.push_back(emit_expr(node.children[i]));
+                return sema::cpp_libcpp_method_expression(native_recv_type.id.name, attr, native_recv_text, arg_texts);
             }
 
             // Regular instance method call.

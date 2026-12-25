@@ -24,7 +24,7 @@ bool mentions_param(const TypeId& id) {
 // parameter and result types.
 void for_each_instantiation(const TypeId& id, const std::function<void(const TypeId&)>& visit) {
     if (id.module.empty() && id.name == "Callable") return;
-    if (!id.args.empty() && !id.is_type_param) visit(id);
+    if (!id.args.empty()) visit(id);
     for (const TypeId& a : id.args) for_each_instantiation(a, visit);
 }
 
@@ -182,7 +182,7 @@ void check_instantiation_growth(const natpy::ir::TypedModule& module, const Reso
                 if (target == &ci) continue;
                 const auto body = std::find_if(target->methods.begin(), target->methods.end(),
                                                [&](const ResolvedFunction& o) { return o.name == m.name; });
-                for (size_t i = 0; i < m.type_params.size() && i < body->type_params.size(); ++i) {
+                for (size_t i = 0; i < m.type_params.size(); ++i) {
                     growth.edges[{name + "." + m.name, m.type_params[i].name}].push_back(
                         {{target->name + "." + m.name, body->type_params[i].name}, false, m.span, m.name, nullptr});
                 }
@@ -198,13 +198,12 @@ void check_instantiation_growth(const natpy::ir::TypedModule& module, const Reso
             continue;
         }
         const ClassInterface& ci = cls->second;
-        for (const ResolvedFunction& m : ci.methods) {
-            if (m.name != qname.substr(dot + 1)) continue;
-            const bool on_use = instantiated_on_use(ci, m, lookup);
-            const bool can_be_final = !on_use && !base_declares(ci, m.name, lookup) && !calls_member(body.body, m.name);
-            growth.add_body(on_use ? qname : ci.name, body.body, can_be_final ? &m : nullptr);
-            break;
-        }
+        const ResolvedFunction& m = *std::find_if(ci.methods.begin(), ci.methods.end(), [&](const ResolvedFunction& own_method) {
+            return own_method.name == qname.substr(dot + 1);
+        });
+        const bool on_use = instantiated_on_use(ci, m, lookup);
+        const bool can_be_final = !on_use && !base_declares(ci, m.name, lookup) && !calls_member(body.body, m.name);
+        growth.add_body(on_use ? qname : ci.name, body.body, can_be_final ? &m : nullptr);
     }
     std::set<std::string> reported;
     for (const auto& [from, out] : growth.edges) {

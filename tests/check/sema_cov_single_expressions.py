@@ -188,6 +188,10 @@ def td2[X](t: type[X]) -> None:
     pass
 
 
+def pick2[T](a: list[T]) -> list[T]:
+    return a
+
+
 def fn1(a: int) -> int:
     return a
 
@@ -232,11 +236,25 @@ def tpv[X: PV](a: X) -> int:
     return a.q()
 
 
+class U7:
+    @property
+    def m(self) -> int:
+        return 1
+
+
+def quiet[X: HasM](a: X) -> int:
+    return 4
+
+
+klass: type = C
+
+
 class Sequence2[T]:
     pass
 
 
-klass: type = C
+class U5:
+    m: int = 1
 
 
 def isinstance_1_frozenset() -> None:
@@ -250,6 +268,10 @@ def isinstance_frozenset_1_set() -> None:
 def g2_set_gen_1_y_set_isinstance_g2_int() -> None:
     g2 = gen(1)
     y = isinstance(g2, int)
+
+
+def math_call() -> None:
+    y = math()  # ERR 'math' is a module, which cannot be called
 
 
 def mk_1_as_list_float() -> None:
@@ -266,6 +288,18 @@ def gen_1_none_if_c_else_gen_2_1(c: bool) -> None:
 
 def td2_t[T](t: type[T]) -> None:
     td2(t)
+
+
+def pick2_1_pick2() -> None:
+    y = pick2([1])[pick2]  # ERR subscript key of type 'function' is neither 'int' nor a 'SupportsIndex'/'slice' (unions.md §4)
+
+
+def xs_lambda_q_q(xs: list[int]) -> None:
+    y = xs[lambda q: q]  # ERR subscript key of type 'function' is neither 'int' nor a 'SupportsIndex'/'slice' (unions.md §4)
+
+
+def table_pick2() -> None:
+    y = table[pick2]  # ERR incompatible key type: 'function' is not assignable to 'str'
 
 
 def fd_fn1(fd: dict[Callable[[int], int], int]) -> None:
@@ -325,40 +359,61 @@ def tuple_star_1_as_list_int() -> None:
     y: list[int] = tuple([*[1]])  # ERR incompatible type: '_VarTuple[int]' is not assignable to 'list[int]'
 
 
-def plus_99999999999999999999_as_cython_ulong() -> int:
+def o_object_set_c_1_print_quiet_u7_call() -> None:
+    o: object = C(1)
+    print(quiet(U7()))
+
+
+def plus_99999999999999999999_as_cython_ulong() -> None:
     y: cython.ulong = +99999999999999999999  # ERR integer literal 99999999999999999999 is out of range for 'cython.ulong' (32 bits, its width on Windows); write a value it holds, or cython.cast() to wrap it explicitly
 
 
-def k_type_c_set_c_print_isinstance_o_int_k() -> int:
+def d_dict_callable_int_int_int_set_fn1_2() -> None:
+    d: dict[Callable[[int], int], int] = {fn1: 2}
+
+
+def k_type_c_set_c_print_isinstance_o_int_k() -> None:
     k: type[C] = C
     print(isinstance(o, (int, k)))  # ERR name 'o' is not defined  # ERR 'k' is a variable here: isinstance()'s class tuple names its classes, so test a class held in a variable in a call of its own
 
 
-def x_set_1_y_tuple_tuple_tuple_tuple_tuple_tuple_tuple_tupl() -> int:
+def x_set_1_y_tuple_tuple_tuple_tuple_tuple_tuple_tuple_tupl() -> None:
     x = (((((((((((1,),),),),),),),),),),)
     y: tuple[tuple[tuple[tuple[tuple[tuple[tuple[tuple[tuple[tuple[tuple[str]]]]]]]]]]] = x  # ERR incompatible type: 'tuple[tuple[tuple[tuple[tuple[tuple[tuple[tuple[tuple[tuple[tuple[int]]]]]]]]]]]' is not assignable to 'tuple[tuple[tuple[tuple[tuple[tuple[tuple[tuple[tuple[tuple[tuple[str]]]]]]]]]]]'
 
 
-def def_g_x_none_minus_gt_none_x_set_1_g_none() -> int:
+def def_g_x_none_minus_gt_none_x_set_1_g_none() -> None:
     def g(x: None) -> None:
         x = 1  # ERR incompatible type: 'int' is not assignable to 'None'
     g(None)
 
 
-def t_type_c_set_c_f_callable_int_c_set_t_if_c_else_c() -> int:
+def t_type_c_set_c_f_callable_int_c_set_t_if_c_else_c() -> None:
     t: type[C] = C
     f: Callable[[int], C] = t if c else C  # ERR name 'c' is not defined
 
 
-def print_isinstance_o_missing() -> int:
+def print_isinstance_o_missing() -> None:
     print(isinstance(o, missing))  # ERR name 'o' is not defined  # ERR name 'missing' is not defined
 
 
-def a_sequence2_int_set_1() -> int:
+def a_sequence2_int_set_1() -> None:
     a: Sequence2[int] = [1]  # ERR incompatible type: 'list[int]' is not assignable to 'Sequence2[int]'
 
 
-def print_isinstance_o_klass_int() -> int:
+def min_empty_dict_empty_dict_key_set_len() -> None:
+    y = min([{}, {}], key=len)
+
+
+def print_quiet_u5_call() -> None:
+    print(quiet(U5()))
+
+
+def c_1_as_none() -> None:
+    y: None = C(1)  # ERR incompatible type: 'C' is not assignable to 'None'
+
+
+def print_isinstance_o_klass_int() -> None:
     print(isinstance(o, (klass, int)))  # ERR name 'o' is not defined  # ERR 'klass' is a variable here: isinstance()'s class tuple names its classes, so test a class held in a variable in a call of its own
 
 

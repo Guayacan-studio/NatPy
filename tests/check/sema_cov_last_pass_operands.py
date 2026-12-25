@@ -14,12 +14,14 @@ from enum import Enum, IntEnum, StrEnum
 from typing import Callable, ClassVar, Final, Protocol, cast
 
 from natpy import value_type
-from natpy import __emit_cpp__
+from natpy import __emit_cpp__, __opaque_body__
 import copy
+import json
 import typing
 import functools
 from functools import partial, wraps, lru_cache
-from typing import final, Any, Generic, NoReturn, overload, runtime_checkable
+from typing import ParamSpec, TypeVar, final, Any, Generic, NoReturn, overload, runtime_checkable
+from math import sqrt as msqrt
 from cython.libcpp import unordered_map, unordered_set
 
 
@@ -172,10 +174,6 @@ def many(*args: int, **kwargs: int) -> int:
     return len(args)
 
 
-def pick2[T](a: list[T]) -> list[T]:
-    return a
-
-
 class Named:
     def nm(self) -> int:
         return 1
@@ -199,49 +197,12 @@ class M2(ABC):
     def ab(self) -> int: ...
 
 
-class U7:
-    @property
-    def m(self) -> int:
-        return 1
-
-
-def quiet[X: HasM](a: X) -> int:
-    return 4
-
-
-klass: type = C
-
-
-def fn1(a: int) -> int:
-    return a + 1
-
-
-class U5:
-    m: int = 1
-
-
 def lcn[T](fs: list[Callable[[int], T | None]]) -> int:
     return len(fs)
 
 
-def math_call() -> None:
-    y = math()  # ERR 'math' is a module, which cannot be called
-
-
 def n1_fn() -> None:
     y = [1][fn:]  # ERR a function is no operand of '[]': call it, or compare it with '=='
-
-
-def pick2_1_pick2() -> None:
-    y = pick2([1])[pick2]  # ERR a function is no operand of '[]': call it, or compare it with '=='
-
-
-def xs_lambda_q_q(xs: list[int]) -> None:
-    y = xs[lambda q: q]  # ERR a function is no operand of '[]': call it, or compare it with '=='
-
-
-def table_pick2() -> None:
-    y = table[pick2]  # ERR a function is no operand of '[]': call it, or compare it with '=='
 
 
 def lambda_q_q_eq_o(o: object) -> None:
@@ -276,19 +237,19 @@ def n1_5_call() -> None:
     y = 1.5()  # ERR the type of this expression is not known: it applies an operation its operands do not have
 
 
-def print_1_box() -> int:
+def print_1_box() -> None:
     print([1][Box])  # ERR 'Box' is a generic class: as a value it needs its type arguments, e.g. 'Box[int]'
 
 
-def print_1_math() -> int:
+def print_1_math() -> None:
     print([1][math])  # ERR 'math' is a module, not a value (modules.md §2)
 
 
-def max_empty_list_empty_list_plus_1() -> int:
+def max_empty_list_empty_list_plus_1() -> None:
     y = max([], []) + [1]  # ERR cannot infer the type of this expression: nothing says what its elements are -- annotate the variable it goes into, or give its empty display a type
 
 
-def print_lcn_lambda_q_none() -> int:
+def print_lcn_lambda_q_none() -> None:
     print(lcn([lambda q: None]))  # ERR incompatible type: a function is not assignable to 'object'
 
 

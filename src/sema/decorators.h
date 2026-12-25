@@ -38,7 +38,8 @@ struct DecoratorSchema {
     std::string defining_module;
     std::string origin_name;
     const natpy::frontend::AstNode* def = nullptr;  // the template FunctionDef
-    std::string func_param;    // the `Callable[P, R]` parameter name
+    // The parameter the wrapper body calls: the decorator's own (shape A) or the nested decorator's (shape B).
+    std::string func_param;
     std::string wrapper_param; // the nested `wrapper`/`decorador` def name
     std::string args_param;    // the wrapper's `*args` parameter name
     std::string kwargs_param;  // the wrapper's `**kwargs` parameter name
@@ -65,24 +66,13 @@ std::optional<DecoratorSchema> validate_decorator_definition(
     const natpy::frontend::AstNode& template_def,
     natpy::diagnostics::DiagnosticSink& diagnostics);
 
-// The name the innermost wrapper body uses for its callable parameter
-// (`func` in shape A, `actual_func` in shape B, function-decorators.md
-// §3/§5). The wrapper declares only `(*args: P.args, **kwargs: P.kwargs)`,
-// so its callable is a free variable bound by an enclosing def (the decorator
-// itself in shape A, the nested `decorador` in shape B). Recovered from the
-// mandatory `@wraps(<name>)` marker, which always names it.
-std::string innermost_wrapper_callable_name(const DecoratorSchema& schema);
-
 // True iff `value` is a compile-time constant (function-decorators.md §7):
 // a bool/int/float/str literal, `None`, or a unary-`-` numeric constant.
-bool decorator_arg_is_constant(const natpy::frontend::AstNode* value);
+bool decorator_arg_is_constant(const natpy::frontend::AstNode& value);
 
-// The effective custom-argument constant for `name` in one application:
-// the application's own argument value when supplied, else the template's
-// default expression. Nullopt when neither exists (a required custom arg
-// that the application omitted). Only called on already-validated shapes.
-const natpy::frontend::AstNode* effective_custom_arg_value(
-    const DecoratorSchema& schema, const std::string& name,
-    const std::vector<natpy::frontend::DecoratorArg>& app_args);
+// The constant one application binds `custom` to: its own argument when supplied, else the template's default, null
+// when neither exists (a required argument the application omitted).
+const natpy::frontend::AstNode* effective_custom_arg_value(const DecoratorCustomArg& custom,
+                                                           const std::vector<natpy::frontend::DecoratorArg>& app_args);
 
 }  // namespace natpy::sema

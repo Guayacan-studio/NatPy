@@ -20,28 +20,26 @@ bool is_static_like(const ResolvedFunction& m) { return m.is_static || m.is_clas
 
 bool is_tracked(const ResolvedFunction& m) {
     if (is_private_method(m)) return false;
-    if (is_static_like(m)) return m.name != "__new__" && m.name != "__init_subclass__" && m.name != "__class_getitem__";
-    return is_tracked_dunder(m.name);
+    return is_static_like(m) || is_tracked_dunder(m.name);
 }
 
 std::string key(const TypeId& id, const std::string& name) { return id.module + "::" + id.name + "." + name; }
 
 bool may_be_subclassed(const ClassInterface& ci) {
-    return !ci.is_final && !ci.is_value_type && ci.enum_kind == EnumKind::None;
+    return !ci.is_final && !ci.is_value_type;
 }
 }  // namespace
 
 std::set<std::string> redefined_methods(const std::map<std::string, ResolvedInterface>& modules) {
     const ClassLookup lookup = [&](const TypeId& id) -> const ClassInterface* {
-        auto mod = modules.find(id.module.empty() ? "builtins" : id.module);
-        if (mod == modules.end()) return nullptr;
-        auto cls = mod->second.classes.find(id.name);
-        return cls != mod->second.classes.end() ? &cls->second : nullptr;
+        const std::map<std::string, ClassInterface>& classes = modules.at(id.module.empty() ? "builtins" : id.module).classes;
+        auto cls = classes.find(id.name);
+        return cls != classes.end() ? &cls->second : nullptr;
     };
     std::set<std::string> out;
     for (const auto& [module, iface] : modules) {
         for (const auto& [name, ci] : iface.classes) {
-            if (ci.is_value_type || ci.enum_kind != EnumKind::None || ci.bases.empty()) continue;
+            if (ci.is_value_type || ci.bases.empty()) continue;
             std::set<std::string> own;
             for (const ResolvedFunction& m : ci.methods) {
                 if (is_tracked(m)) own.insert(m.name);

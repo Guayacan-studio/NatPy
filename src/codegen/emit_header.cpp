@@ -1306,6 +1306,7 @@ std::optional<TypeId> base_instantiation(const ClassInterface& ci, const ClassIn
                                          const AnnotationContext& ctx) {
     for (const ResolvedBase& b : ci.bases) {
         const ClassInterface* bci = find_class_interface(b.id, ctx);
+        if (bci == nullptr) continue;  // an exception class of the runtime library
         if (bci->id == base.id) return b.id;
         if (std::optional<TypeId> found = base_instantiation(*bci, base, ctx)) {
             for (TypeId& a : found->args) a = natpy::sema::substitute_type_params(a, bci->type_params, b.id.args);
