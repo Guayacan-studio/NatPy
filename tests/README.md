@@ -10,6 +10,7 @@ this README is the operational quick-start.
 tests/
 ├── cases/    # single-module positive fixtures (must compile, run, and self-check)
 ├── errors/   # single-module negative fixtures (must be rejected with a diagnostic)
+├── check/    # modules whose exact diagnostics are marked line by line (# ERR ...)
 ├── multi/    # multi-module projects (one directory + natpy-test.toml each)
 └── harness/  # run_tests.py + directives.py
 ```

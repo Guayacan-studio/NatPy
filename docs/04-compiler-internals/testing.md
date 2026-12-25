@@ -56,6 +56,7 @@ tests/
 ├── errors/                 # single-module NEGATIVE fixtures (must be rejected)
 │   ├── err_assign_none_to_ref.py
 │   └── …
+├── check/                  # modules checked line by line against their `# ERR` markers (test_type_check_e2e.py)
 ├── multi/                  # multi-module PROJECTS (a directory each)
 │   ├── basic_import/
 │   │   ├── natpy-test.toml  # project-level expectations
@@ -693,7 +694,9 @@ and without `-fno-noexcept-inference`), `test_definite_assignment_e2e.py`
 jumps out of a `finally`, with the shapes that must stay silent) and
 `test_type_check_e2e.py` (the exact set of S5 type-check diagnostics, each
 `# ERR <substring>` marker in its source, with the well-typed shapes beside
-them silent) and `test_assignability_matrix_e2e.py` (every source type against
+them silent; every file of `tests/check/` is held to such markers too, one per
+diagnostic of the line, and its functions without one must compile) and
+`test_assignability_matrix_e2e.py` (every source type against
 every target type in every kind of typed slot: `--check` must report exactly the
 flows its own small relation forbids, and every flow it allows must compile).
 A new kind of type or slot belongs in that matrix. Behavioural coverage of the passes lives in

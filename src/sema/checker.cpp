@@ -2040,21 +2040,12 @@ private:
         return false;
     }
 
-    // `list`/`dict` are real stdlib classes (module "builtins") -- build a
-    // bare, un-subscripted ResolvedType (no element-type args known at this
-    // call site, e.g. a bare `[1, 2, 3]`/`{}` literal or comprehension
-    // before element-type inference runs elsewhere) through
-    // class_type_id_by_name so its TypeId::module carries the real owning
-    // module, identical to what `class_type_id_by_name(name)` would already
-    // return for an explicit `list(...)`/`dict(...)` call. Falls back to
-    // the module-empty spelling only if the lookup somehow failed
-    // (should not happen -- defensive only). Covers `list[T]` and
-    // `dict[K, V]`; `set`/`frozenset` stay hardcoded.
+    // The type of a container display or comprehension, its type arguments still to be inferred: the builtin class,
+    // whatever else the module calls `list`.
     ResolvedType make_container_reference(const std::string& name) {
-        std::optional<TypeId> tid = class_type_id_by_name(name);
         ResolvedType rt;
-        rt.id = tid.value_or(TypeId{"", name, {}});
-        const ClassInterface* ci = tid.has_value() ? find_class_interface(*tid) : nullptr;
+        rt.id = TypeId{"builtins", name, {}};
+        const ClassInterface* ci = find_class_interface(rt.id);
         rt.category = ci != nullptr ? ci->category : TypeCategory::Reference;
         return rt;
     }
@@ -5387,7 +5378,8 @@ private:
                                     (want_type_value && find_class_interface(have.id) != nullptr);
                 return judged ? std::optional<std::string>(shown()) : std::nullopt;
             }
-            if (!is_type_value_type(want.id) || !is_type_value_type(have.id)) return std::nullopt;  // flat `type`
+            if (!is_type_value_type(want.id)) return std::nullopt;  // flat `type`
+            if (!is_type_value_type(have.id)) return shown();
             if (same_type_id_exact(have.id.args[0], want.id.args[0]) ||
                 class_derives_from(have.id.args[0], want.id.args[0])) {
                 return std::nullopt;
@@ -5727,7 +5719,8 @@ private:
                 diagnostics_.emplace_back(Severity::Error, Stage::Check, *why, node.ast->span());
                 return;
             }
-            if (node.kind == TypedNodeKind::Lambda) return;  // a C++ generic lambda: each call types its body
+            // A C++ generic lambda: each call types its body.
+            if (node.kind == TypedNodeKind::Lambda && !raw_param_names(node.ast->node("args")).empty()) return;
         }
         // `f: Callable[[int], C] = C` builds a `C`; a `type[C]` variable cannot be called.
         if (node.type.has_value() && is_type_value_type(node.type->id) && is_callable_type(node.annotations.slot) &&
@@ -5773,7 +5766,8 @@ private:
                                           node.span);
                 return;
             }
-            const bool operand = node.kind != TypedNodeKind::Subscript || &child == &node.children[0];
+            const bool operand = node.kind != TypedNodeKind::Subscript || &child == &node.children[0] ||
+                                 !subscripts_by_function(node);
             if (operand && !takes_function_operand(node) && !child.type.has_value() &&
                 (child.kind == TypedNodeKind::Lambda || referenced_function(child.ast) != nullptr)) {
                 diagnostics_.emplace_back(Severity::Error, Stage::Check,
@@ -5798,6 +5792,12 @@ private:
         }
         if (node.annotations.percent_format) return true;  // `"%s" % f`
         return kind != "BinOp" && kind != "AugAssign" && kind != "Raise" && kind != "Subscript";
+    }
+
+    // Whether the receiver of `x[f]` is a mapping whose keys are functions.
+    static bool subscripts_by_function(const TypedNode& node) {
+        const std::optional<ResolvedType>& receiver = node.children[0].type;
+        return !receiver.has_value() || (!receiver->id.args.empty() && receiver->id.args[0].name == "Callable");
     }
 
     // `f == 1`, `f` a function: no value but a function is one.
@@ -17587,7 +17587,7 @@ private:
             if (to_number && !is_pointer(source) &&
                 !(source.has_value() && !source->nullable && !source->is_generator &&
                   (source->is_type_param || is_numeric_primitive(*source) || is_native_scalar(*source) ||
-                   enum_implicit_primitive(*source).has_value()))) {
+                   enum_implicit_primitive(*source).value_or(*source).id.name == "int"))) {
                 diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                           "cython.cast to '" + type_identity_display(*target_type) + "' needs a number, not '" +
                                               (source.has_value() ? type_identity_display(*source) : "a function") + "'",
@@ -17647,6 +17647,15 @@ private:
             // cython.address[T](v: T) -> cython.pointer[T]; a `const T&` parameter's address would be a pointer to const.
             note_native_mutable_use(pos_ast[0], "'cython.address'");
             TypedNode arg = type_expr(*pos_ast[0]);
+            const bool place = (arg.kind == TypedNodeKind::Name && class_names_read_.count(arg.ast) == 0) ||
+                               arg.kind == TypedNodeKind::Attribute ||
+                               (arg.kind == TypedNodeKind::Subscript && arg.children[0].type.has_value());
+            if (!place) {
+                diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                          "cython.address() takes the address of a variable, a field or an element, not of a "
+                                          "temporary value",
+                                          pos_ast[0]->span());
+            }
             std::vector<TypeId> pointee;
             if (arg.type.has_value() && arg.type->is_native_cpp) pointee.push_back(arg.type->id);
             node.children.push_back(std::move(arg));
@@ -19332,7 +19341,7 @@ private:
                 // structs) is copied, not shared, so it has no identity to number.
                 TypedNode arg = type_expr(*pos_ast[0]);
                 const bool typed_object =
-                    arg.type.has_value() && (arg.type->is_none_marker ||
+                    arg.type.has_value() && (!arg.type->is_none_marker &&
                                              (arg.type->category != TypeCategory::Value && !arg.type->is_native_cpp &&
                                               !is_type_value_type(arg.type->id) &&
                                               !(arg.type->id.module.empty() &&
@@ -19342,7 +19351,7 @@ private:
                         Severity::Error, Stage::Check,
                         arg.type.has_value()
                             ? "id() needs an object with identity (a class instance, a list/dict/set/str, 'object'): '" +
-                                  type_identity_display(*arg.type) +
+                                  (arg.type->is_none_marker ? "None" : type_identity_display(*arg.type)) +
                                   "' is a value that is copied, not shared; compare values with '==' or key by the "
                                   "value itself"
                             : std::string("id() needs an object with identity, but this expression has none: a "
@@ -20025,8 +20034,10 @@ private:
                 ResolvedType int_type = make_primitive("int");
                 for (const AstNode* a : pos_ast) {
                     TypedNode an = type_expr(*a);
-                    if (an.type.has_value() && !an.type->nullable) {
-                        if (std::optional<std::string> why = assignability_mismatch(*an.type, int_type)) {
+                    if (an.type.has_value()) {
+                        require_non_null_receiver(an, "count over", a->span());
+                        ResolvedType bound = without_none(*an.type);
+                        if (std::optional<std::string> why = assignability_mismatch(bound, int_type)) {
                             diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                                       "range() argument: " + *why, a->span());
                         }
