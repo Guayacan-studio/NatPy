@@ -10,6 +10,7 @@
 
 #include "emit_source.h"
 #include "type_mapping.h"
+#include "../analysis/interface_lookup.h"
 #include "../sema/generic_dispatch.h"
 #include "../sema/override_binding.h"
 #include "../sema/redefinitions.h"
@@ -2685,7 +2686,12 @@ void emit_value_struct(std::ostringstream& out, const ClassInterface& ci, const 
     }
     if (ci.dataclass.present && !has_explicit_eq) {
         if (ci.dataclass.eq) {
-            out << "    bool operator==(const " << ci.name << "& other) const noexcept { return ";
+            const bool nothrow =
+                std::all_of(compared_fields.begin(), compared_fields.end(), [&](const ResolvedField& f) {
+                    return !f.type.is_type_param && natpy::analysis::eq_nothrow(*ctx.all_interfaces, f.type.id);
+                });
+            const char* specifiers = nothrow ? ") const noexcept { return " : ") const { return ";
+            out << "    bool operator==(const " << ci.name << "& other" << specifiers;
             if (compared_fields.empty()) {
                 out << "true";
             } else {
@@ -2696,8 +2702,7 @@ void emit_value_struct(std::ostringstream& out, const ClassInterface& ci, const 
                 }
             }
             out << "; }\n";
-            out << "    bool operator!=(const " << ci.name << "& other) const noexcept { return !(*this == other); "
-                   "}\n";
+            out << "    bool operator!=(const " << ci.name << "& other" << specifiers << "!(*this == other); }\n";
         } else {
             out << "    bool operator==(const " << ci.name << "& other) const = delete;\n";
             out << "    bool operator!=(const " << ci.name << "& other) const = delete;\n";
@@ -3761,6 +3766,11 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
             out << "    virtual " << render_return_type(m, current_module, &ctx) << " " << slot_name << "("
                 << render_params(m.params, current_module, true, &ctx, kw_struct_type, first_default) << ")"
                 << (emits_noexcept(m) ? " noexcept" : "") << " = 0;\n";
+            // Its body, which only a subclass's `super()` runs, is defined after the class like any member of a template.
+            if (is_generic && !m.is_stub) {
+                std::ostringstream declared_above;
+                defer_member_template(declared_above, typed, ci, m, ctx, "");
+            }
             emit_forwarders();
             continue;
         }

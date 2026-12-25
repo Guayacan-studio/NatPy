@@ -17,6 +17,7 @@
 #include "cpp_text.h"
 #include "emit_header.h"
 #include "emit_runtime_owner.h"
+#include "../analysis/noexcept_inference.h"
 #include "../frontend/glue_call.h"
 #include "evaluation_order.h"
 #include "header_deps.h"
@@ -2006,7 +2007,7 @@ private:
                 return;
             }
             const ResolvedFunction* init_rf = find_resolved_function(key);
-            if (init_rf != nullptr && !init_rf->is_abstract) emit_method(out, ci, *init_rf, body);
+            if (init_rf != nullptr) emit_method(out, ci, *init_rf, body);
             return;
         }
         if (method_name == "__del__" && ci.is_value_type) {
@@ -2015,7 +2016,7 @@ private:
         }
         const ResolvedFunction* rf = find_resolved_function(key);
         if (rf == nullptr) return;
-        if (rf->is_abstract) return;  // pure-virtual; no body to emit
+        if (rf->is_stub) return;  // pure virtual, and nothing can call it
         emit_method(out, ci, *rf, body);
     }
 
@@ -2108,20 +2109,9 @@ public:
         out << "    return __natpy_result;\n}\n\n";
     }
 
-    // A stub body (`...`, `pass` or only a docstring: a Protocol or abstract-style method) of a
-    // function that returns a value raises NotImplementedError, so no path falls off the end of a
-    // non-void C++ function (which MSVC rejects, C4716).
+    // No path falls off the end of a non-void C++ function (which MSVC rejects, C4716).
     void emit_stub_body_raise(std::ostream& out, const ResolvedFunction& rf, const TypedNode& block, int indent) {
-        if (rf.returns_none || rf.is_generator || current_return_cpp_type_ == "void") return;
-        for (const TypedNode& stmt : block.children) {
-            const AstNode* a = stmt.ast;
-            if (a == nullptr) return;
-            if (a->kind() == "Pass") continue;
-            const AstNode* value = a->kind() == "Expr" ? a->child("value") : nullptr;
-            if (value == nullptr || value->kind() != "Constant") return;
-            const AstValue* v = value->get("value");
-            if (v == nullptr || !v->is_string()) return;
-        }
+        if (!natpy::analysis::stub_body_raises(rf, block)) return;
         out << ind(indent) << "NatPy::rt::natpy_raise(NatPy::rt::natpy_make_ref<NatPy::builtins::NotImplementedError>("
             << "NatPy::rt::natpy_exception_args()));\n";
     }
@@ -3439,7 +3429,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         const bool builtin = is_builtins_module(t.id.module);
         if (builtin && t.id.name == "bytes") return "const uint8_t";
         if (builtin && t.id.name == "bytearray") return "uint8_t";
-        if (t.id.module == "array" && t.id.name == "array") return "void";
+        if (stdlib_array_type(t.id)) return "void";
         if (!builtin || t.id.name != "list" || t.id.args.size() != 1) return "";
         return cpp_storage_type(classify_nested_type_id(t.id.args[0], ctx_), own_.dotted_name, &ctx_);
     }
@@ -4593,7 +4583,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             const TypedNode& key = target_typed.children[1];
             bool key_is_slice = key.type.has_value() && key.type->id.module == "builtins" && key.type->id.name == "slice";
             bool is_store_seq = (is_builtins_module(base_type->id.module) && base_type->id.name == "bytearray") ||
-                                (base_type->id.module == "array" && base_type->id.name == "array");
+                                stdlib_array_type(base_type->id);
             if (is_store_seq && !key_is_slice) {
                 out << ind(indent) << base_text << "->setitem(" << emit_native_index_key(key) << ", " << value_text
                     << ");\n";
@@ -7802,7 +7792,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 const ResolvedFunction& sig = owner->overloads[*node.annotations.selected_overload_value];
                 std::string casted = overload_pointer(sig, call_prefix);
                 return free_function_needs_callable_adapter(sig, node.type->nullable)
-                           ? emit_function_value_adapter(sig, casted, node.type->nullable)
+                           ? in_nullable_slot(emit_function_value_adapter(sig, casted, std::nullopt),
+                                              node.type->nullable)
                            : casted;
             }
         }
@@ -7835,7 +7826,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (!is_declared(id) && node.annotations.function_value_arity.has_value()) {
             std::string call_prefix;
             if (const ResolvedFunction* fn = find_free_function_for_value(id, call_prefix)) {
-                return emit_function_value_adapter(*fn, call_prefix, false, node.annotations.function_value_arity);
+                return emit_function_value_adapter(*fn, call_prefix, node.annotations.function_value_arity);
             }
         }
         if ((node.type.has_value() && node.type->id.name == "Callable") ||
@@ -7912,13 +7903,14 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // targets are never nullable Callables, so `target_nullable` alone keeps
     // them correctly unwrapped.
     bool free_function_needs_callable_adapter(const ResolvedFunction& fn, bool target_nullable) {
-        if (target_nullable) return true;
-        for (const ResolvedParam& p : fn.params) {
-            std::string outer_type = cpp_storage_type(p.type, own_.dotted_name, &ctx_);
-            std::string callee_type = param_signature_cpp_type(p, own_.dotted_name, &ctx_);
-            if (outer_type != callee_type) return true;
-        }
-        return false;
+        return target_nullable || !takes_stored_types(fn);
+    }
+    // Whether `fn` takes every parameter as a Callable passes it.
+    bool takes_stored_types(const ResolvedFunction& fn) {
+        return std::all_of(fn.params.begin(), fn.params.end(), [&](const ResolvedParam& p) {
+            return cpp_storage_type(p.type, own_.dotted_name, &ctx_) ==
+                   param_signature_cpp_type(p, own_.dotted_name, &ctx_);
+        });
     }
 
     // Builds the `std::function<...>([](...){ ... })` adapter for a bare
@@ -7935,18 +7927,10 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // call. `.get()` (which Ref<T> and
     // NullableRef<T> exposes on either GC backend) performs that Ref<T>/
     // NullableRef<T> -> T* conversion explicitly.
-    // `wrap_optional`: also wrap the result in `std::optional<...>{...}` of
-    // the exact same std::function<...> type, for a target whose real C++
-    // storage is `std::optional<std::function<Ret(Params...)>>` (a nullable
-    // Callable, e.g. a generic method's `key: Callable[[T], U] | None`
-    // keyword-only parameter). Plain `std::function<...>(...)` alone is not
-    // enough there: `std::optional<std::function<U(T)>>` is only matched by
-    // template argument deduction when the ARGUMENT's own static type is
-    // structurally `optional<function<...>>` already -- deduction does not
-    // look through `std::optional`'s converting constructor to find U,
-    // confirmed by a real build (list.sort(key=a_plain_function) still
-    // failed with "could not match 'optional' against 'std::function'"
-    // after wrapping in `std::function<...>` alone).
+    static std::string in_nullable_slot(const std::string& value, bool nullable) {
+        return nullable ? "NatPy::rt::natpy_some(" + value + ")" : value;
+    }
+
     // `&name` cast to the one overload `sig` of an overload set, so a C++ overload set names one function.
     std::string overload_pointer(const ResolvedFunction& sig, const std::string& name) {
         std::string ret_type = sig.returns_none ? "void" : cpp_storage_type(sig.return_type, own_.dotted_name, &ctx_);
@@ -7982,7 +7966,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (arg.annotations.conversions.has(ConversionKind::NoneResult)) {
             text = wrap_none_result(arg, call_prefix);
         } else {
-            text = emit_function_value_adapter(fn, call_prefix, false, arg.annotations.function_value_arity);
+            text = emit_function_value_adapter(fn, call_prefix, arg.annotations.function_value_arity);
             if (arg.annotations.conversions.has(ConversionKind::Variance)) {
                 text = wrap_variance_view(text, *arg.annotations.conversions.find(ConversionKind::Variance));
             }
@@ -7990,7 +7974,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // A conversion to the nullable slot's own type already produced its `std::optional`.
         bool already_optional = arg.annotations.conversions.has(ConversionKind::Variance) &&
                                 arg.annotations.conversions.target(ConversionKind::Variance)->nullable;
-        return param.nullable && !already_optional ? "NatPy::rt::natpy_some(" + text + ")" : text;
+        return in_nullable_slot(text, param.nullable && !already_optional);
     }
 
     // `text`, a `-> None` callable, adapted to return the value `node`'s slot expects after running (checker.cpp's
@@ -8004,7 +7988,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     }
 
     std::string emit_function_value_adapter(const ResolvedFunction& fn, const std::string& call_prefix,
-                                             bool wrap_optional = false, std::optional<size_t> arity = std::nullopt) {
+                                            std::optional<size_t> arity) {
         std::string ret_type = fn.returns_none ? "void" : cpp_storage_type(fn.return_type, own_.dotted_name, &ctx_);
 
         std::string param_list;
@@ -8030,11 +8014,15 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             joined_args += call_args[i];
         }
 
+        std::string fn_type = "NatPy::rt::Function<" + ret_type + "(" + type_list + ")>";
+        // Made from the function itself, the value compares equal to it (function.h) and calls it directly.
+        if (passed == fn.params.size() && fn.type_params.empty() && !has_keyword_only_params(fn.params) &&
+            takes_stored_types(fn)) {
+            return fn_type + "(" + call_prefix + ")";
+        }
         std::string body = call_prefix + "(" + joined_args + ")";
         body = fn.returns_none ? (body + ";") : ("return " + body + ";");
-        std::string fn_type = "NatPy::rt::Function<" + ret_type + "(" + type_list + ")>";
-        std::string value = fn_type + "([](" + param_list + ") -> " + ret_type + " { " + body + " })";
-        return wrap_optional ? ("std::optional<" + fn_type + ">(" + value + ")") : value;
+        return fn_type + "([](" + param_list + ") -> " + ret_type + " { " + body + " })";
     }
 
     // The concrete `Ref<C::type>` value of a receiver expression whose own
@@ -8516,7 +8504,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         bool nullable = node.type->nullable;
         if (!free_function_needs_callable_adapter(sig, nullable)) return target;
         std::string callee = node.annotations.selected_overload_value.has_value() ? target : qualified;
-        return emit_function_value_adapter(sig, callee, nullable);
+        return in_nullable_slot(emit_function_value_adapter(sig, callee, std::nullopt), nullable);
     }
 
     // The class whose declaration of `name` a lookup from `ci` finds (find_method_recursive).
@@ -9188,6 +9176,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // for each is natpy_truthy's overload set, never the handle's non-null test.
         if (t.is_type_param) return "NatPy::rt::natpy_truthy(" + local + ")";
         if (t.is_none_marker) return after_running(text, "false");
+        if (t.is_generator) return after_running(text, "true");
         // A cython.* native C++ scalar/pointer (bint, int8_t, size_t, a raw pointer, ...) has no
         // __bool__ and isn't std::optional-wrapped -- it's a plain C++ primitive whose own
         // contextual bool conversion already matches Python's answer (mirrors is_native_cpp's use
@@ -9441,6 +9430,30 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return opkind == "In" ? test : "!" + test;
     }
 
+    // `f == g` and `f is g` of two functions or Callables, which answer alike; nullopt for other operands. A Callable knows
+    // the function or bound method it was made from (function.h) and refuses at run time to compare a closure.
+    std::optional<std::string> emit_same_function(const std::string& lhs, const TypedNode& lhs_node,
+                                                  const std::string& rhs, const TypedNode& rhs_node) {
+        const auto address = [](const std::string& f) { return "reinterpret_cast<const void*>(" + f + ")"; };
+        // The checker gives a bare function name no type: two of them may have different C++ ones.
+        if (!lhs_node.type.has_value() && !rhs_node.type.has_value())
+            return "(" + address(lhs) + " == " + address(rhs) + ")";
+        const auto is_callable = [](const TypedNode& n) {
+            return n.type.has_value() && n.type->id.module.empty() && n.type->id.name == "Callable";
+        };
+        if (!is_callable(lhs_node) || !is_callable(rhs_node)) return std::nullopt;
+        if (lhs_node.type->nullable == rhs_node.type->nullable)
+            return "NatPy::rt::PythonEquator{}(" + lhs + ", " + rhs + ")";
+        // `Callable | None` next to a Callable: both as the first.
+        const auto as_nullable = [&](const std::string& f, ResolvedType t) {
+            if (t.nullable) return f;
+            t.set_nullable(true);
+            return cpp_storage_type(t, own_.dotted_name, &ctx_) + "(" + f + ")";
+        };
+        return "NatPy::rt::PythonEquator{}(" + as_nullable(lhs, *lhs_node.type) + ", " +
+               as_nullable(rhs, *rhs_node.type) + ")";
+    }
+
     // emit_compare_pair is re-entered for a membership test whose needle it hoisted.
     std::string emit_compare_pair(const TypedNode& node, const std::string& opkind, const std::string& lhs,
                                     const TypedNode& lhs_node, const std::string& rhs, const TypedNode& rhs_node) {
@@ -9542,6 +9555,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             if (is_enum_operand(lhs_node) || is_enum_operand(rhs_node)) {
                 return "(" + lhs + " " + (opkind == "Is" ? "==" : "!=") + " " + rhs + ")";
             }
+            if (auto same = emit_same_function(lhs, lhs_node, rhs, rhs_node))
+                return (opkind == "Is" ? "" : "!") + *same;
             // A bare `self`/`cls` operand is already the raw `this` pointer
             // (emit_name's fallback via resolved_name), not a `NatPy::rt::Ref<T>`
             // handle -- it has no `.operator->()` member, so comparing pointer
@@ -9681,29 +9696,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 }
             }
         }
-        // `Callable[...]` values (lowered to `std::function`, type_mapping.cpp): `std::function`
-        // has no `operator==` of its own (by design -- it can't compare arbitrary closures), so a
-        // bare `lhs == rhs` here is a hard C++ compile error. Route through `PythonEquator`
-        // instead (collections.h's Callable overload), which recognizes a plain function's or a
-        // bound method's own identity (natpy_make_bound_method, emit_bound_method) and raises at
-        // runtime only for a genuinely opaque lambda/closure on either side -- the same "identity,
-        // not full closure equality" contract `list[Callable[...]].remove`/`.index`/`.count`
-        // already rely on for their own element comparisons. Only Eq/NotEq: Callable has no
-        // ordering in Python either, so `<`/`<=`/`>`/`>=` fall through unchanged (checker.cpp
-        // never validated those against Callable operands, so this preserves prior behavior there).
-        // Not gated on `category`: a `Callable`-typed annotation resolves through checker.cpp's
-        // `type_from_id` general fallback (no `Callable` class interface exists to look up), which
-        // stamps `TypeCategory::Reference` on it -- checker.cpp/type_mapping.cpp both already key
-        // off `id.module.empty() && id.name == "Callable"` alone for this same reason (e.g.
-        // checker.cpp's kwonly_struct_bundle_disqualified, type_mapping.cpp's Callable routing).
-        auto is_callable_type = [](const std::optional<ResolvedType>& t) {
-            return t.has_value() && t->id.module.empty() && t->id.name == "Callable";
-        };
-        if ((opkind == "Eq" || opkind == "NotEq") && is_callable_type(lhs_node.type) && is_callable_type(rhs_node.type)) {
-            // `T | None` next to `T`: two C++ types.
-            const bool one_type = lhs_node.type.has_value() && rhs_node.type.has_value() && lhs_node.type->id == rhs_node.type->id;
-            std::string check = std::string(one_type ? "NatPy::rt::PythonEquator{}(" : "NatPy::rt::natpy_py_eq(") + lhs + ", " + rhs + ")";
-            return opkind == "Eq" ? check : ("!" + check);
+        if (opkind == "Eq" || opkind == "NotEq") {
+            if (auto same = emit_same_function(lhs, lhs_node, rhs, rhs_node))
+                return (opkind == "Eq" ? "" : "!") + *same;
         }
         // `==`/`!=` on an opaque type parameter: a raw C++ `==` would mean
         // whatever the substitution happens to provide (pointer identity for
@@ -10254,10 +10249,10 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         }
         // A byte sequence's read is its native `getitem`: an `int64_t` element, or -- for a
         // slice -- a new sequence of the receiver's own class.
-        bool is_bytes_like = base_type.has_value() &&
-                              ((is_builtins_module(base_type->id.module) &&
-                                (base_type->id.name == "bytes" || base_type->id.name == "bytearray")) ||
-                               (base_type->id.module == "array" && base_type->id.name == "array"));
+        bool is_bytes_like =
+            base_type.has_value() && ((is_builtins_module(base_type->id.module) &&
+                                       (base_type->id.name == "bytes" || base_type->id.name == "bytearray")) ||
+                                      stdlib_array_type(base_type->id));
         if (is_bytes_like) {
             if (is_slice_node) return dbase_text + "->getitem(" + emit_slice_literal(node.children[1]) + ")";
             std::string idx = node.children.size() > 1 ? emit_native_index_key(node.children[1]) : "0";
@@ -11129,7 +11124,7 @@ private:
             !free_function_needs_callable_adapter(*fn, /*target_nullable=*/false)) {
             return std::nullopt;
         }
-        return emit_function_value_adapter(*fn, call_prefix, false, std::nullopt);
+        return emit_function_value_adapter(*fn, call_prefix, std::nullopt);
     }
 
     std::string emit_stored_value_expr(const TypedNode& n) {
