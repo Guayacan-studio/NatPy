@@ -182,6 +182,13 @@ def test_make_and_rename() -> None:
     shutil.rmtree(root)
 
 
+def test_names_of_dots() -> None:
+    for p in ["foo.", ".foo", "a.tar.gz", "..", ".", "/", "a/..b.c", "...x.y", "...", "..x", "a", "", "a..", ".a."]:
+        q = Path(p)
+        print(repr(q.name), repr(q.stem), repr(q.suffix), q.suffixes)
+    print(Path("a", "b", "/c", "d").as_posix(), Path("a", "").as_posix(), Path().as_posix())
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     if _POSIX:
         registry.add_test_method(test_strings, test_strings.__name__)
@@ -192,3 +199,4 @@ def test_discovery(registry: ITestRegistry) -> None:
         registry.add_test_method(test_relative_to, test_relative_to.__name__)
         registry.add_test_method(test_glob, test_glob.__name__)
         registry.add_test_method(test_make_and_rename, test_make_and_rename.__name__)
+    registry.add_test_method(test_names_of_dots, test_names_of_dots.__name__)

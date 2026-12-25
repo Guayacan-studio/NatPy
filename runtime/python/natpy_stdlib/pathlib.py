@@ -101,7 +101,6 @@ from os.path import (
     join,
     samefile,
     sep,
-    splitext,
     splitroot,
 )
 
@@ -120,9 +119,11 @@ def _fs_samefile(a: str, b: PathLike) -> bool:
 
 def _join_parts(parts: list[str]) -> str:
     """The raw (not yet normalized) string form of `PurePath(*parts)`."""
-    raw: str = ""
-    for part in parts:
-        raw = join(raw, part)
+    if len(parts) == 0:
+        return ""
+    raw: str = parts[0]
+    for i in range(1, len(parts)):
+        raw = join(raw, parts[i])
     return raw
 
 
@@ -186,6 +187,14 @@ def _token_matches(ch: str, pattern: str, pi: int) -> bool:
                 seq_start = seq_start + 1
             return _char_in_seq(ch, pattern[seq_start:end]) != neg
     return ch == pc
+
+
+def _suffix_at(name: str) -> int:
+    """Where the suffix of *name* starts, its end when it has none: dots it begins with start no suffix."""
+    dot: int = name.rfind(".")
+    if dot <= 0 or (name.startswith(".") and name[:dot].lstrip(".") == ""):
+        return len(name)
+    return dot
 
 
 def _fnmatch1(name: str, pattern: str) -> bool:
@@ -303,12 +312,14 @@ class PurePath(PathLike):
     @property
     def stem(self) -> str:
         """`.name` without its final suffix."""
-        return splitext(self.name)[0]
+        n: str = self.name
+        return n[:_suffix_at(n)]
 
     @property
     def suffix(self) -> str:
         """The final component's extension (`".txt"`, `""` if none)."""
-        return splitext(self.name)[1]
+        n: str = self.name
+        return n[_suffix_at(n):]
 
     @property
     def suffixes(self) -> list[str]:

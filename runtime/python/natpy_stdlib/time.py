@@ -223,8 +223,8 @@ def asctime(t: struct_time | None = None) -> str:
         raise ValueError("month out of range")
     if st.tm_wday < 0:
         raise ValueError("day of week out of range")
-    return "%s %s%3d %02d:%02d:%02d %d" % (_WDAY_ABBR[st.tm_wday % 7], _MON_ABBR[st.tm_mon - 1], st.tm_mday,
-                                           st.tm_hour, st.tm_min, st.tm_sec, st.tm_year)
+    return (f"{_WDAY_ABBR[st.tm_wday % 7]} {_MON_ABBR[st.tm_mon - 1]}{st.tm_mday:3d} "
+            f"{st.tm_hour:02d}:{st.tm_min:02d}:{st.tm_sec:02d} {st.tm_year}")
 
 
 def ctime(secs: float | None = None) -> str:
