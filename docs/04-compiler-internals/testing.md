@@ -970,7 +970,8 @@ and leaves the figure as it was, since a figure needs all of them. The exact fil
 `coverage-baseline` artifact of its CI run:
 
 ```bash
-gh run download <run id> -n coverage-baseline -D tests/coverage
+gh run download <run id> -n coverage-baseline -D build/coverage-ci    # gh overwrites no file
+cp build/coverage-ci/* tests/coverage/
 ```
 
 Take either side of a merge conflict in `tests/coverage/` and do the same. `report.txt`, beside the artifact's files and
