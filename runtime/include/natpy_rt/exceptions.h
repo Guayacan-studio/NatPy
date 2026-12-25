@@ -85,15 +85,19 @@ public:
 
     // Empty state for the two-phase construction every compiled reference
     // class uses (classes-inheritance.md §4a): the trivial constructor leaves
-    // an exception message-less, and the `__init__` below -- reached
+    // an exception message-less, and the `__init__` overloads below -- reached
     // from a compiled subclass's own `__init__` as `Exception::__init__(...)`,
-    // exactly where Python wrote `super().__init__(...)` -- fills it in. The
+    // exactly where Python wrote `super().__init__(...)` -- fill it in. The
     // `explicit X(std::string)` / `explicit X(NatpyExceptionArgs)` forms stay:
     // every runtime-internal raise site constructs in one step.
     Exception() = default;
     void __init__(NatpyExceptionArgs args) {
         message_ = args.str_text;
         args_ = std::move(args);
+    }
+    void __init__(std::string msg) {
+        message_ = std::move(msg);
+        args_.reset();
     }
 
     const std::string& message() const noexcept { return message_; }
@@ -132,6 +136,7 @@ class KeyError : public LookupError {
 public:
     NATPY_RT_EXCEPTION_TYPE_INFO(KeyError, LookupError)
     KeyError() = default;
+    explicit KeyError(const std::string& key) : LookupError(key) {}
     explicit KeyError(NatpyExceptionArgs args) : LookupError(std::move(args)) {}
     bool natpy_message_is_str() const override { return false; }
     class type_npy7 : virtual public NatPy::rt::type {
@@ -198,6 +203,7 @@ class AssertionError : public Exception {
 public:
     NATPY_RT_EXCEPTION_TYPE_INFO(AssertionError, Exception)
     AssertionError() = default;
+    explicit AssertionError(const std::string& msg) : Exception(msg) {}
     explicit AssertionError(NatpyExceptionArgs args) : Exception(std::move(args)) {}
     class type_npy7 : virtual public NatPy::rt::type {
     public:

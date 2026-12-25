@@ -619,6 +619,13 @@ NATPY_RT_FORCE_INLINE inline void natpy_assert(const Test& test) {
     if (!test) [[unlikely]] natpy_assertion_failed();
 }
 
+// `raise E("literal")`: the same for one string-literal argument. `S` is `builtins::str` (the caller names it, so
+// the runtime never spells the stdlib type).
+template <typename E, typename S>
+[[noreturn]] NATPY_RT_COLD_NOINLINE void natpy_raise_lit(StaticStr text) {
+    natpy_raise(natpy_make_ref<E>(natpy_exception_args(natpy_make_ref<S>(text))));
+}
+
 // `raise E(<non-trivial args>)`: `make_args` is a lambda returning the `NatpyExceptionArgs` record, so the argument
 // expressions (concatenation, formatting, calls) are evaluated inside this out-of-line instantiation, left to right,
 // exactly as at the old inline site. An exception thrown while building them propagates from here unchanged.

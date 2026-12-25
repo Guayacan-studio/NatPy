@@ -25,6 +25,8 @@ void test_throw_sources() {
     NATPY_CHECK_EQ(check("NatPy::rt::natpy_throw_index_error(m);").value_or(""),
                    std::string("natpy_throw_index_error"));
     // The out-of-line raise helpers (`raise E(...)` / `assert`) are raises like `natpy_raise`.
+    NATPY_CHECK_EQ(check("NatPy::rt::natpy_raise_lit<ValueError, str>(NatPy::rt::StaticStr{\"m\", 1, 1});").value_or(""),
+                   std::string("natpy_raise_lit"));
     NATPY_CHECK_EQ(check("if (!(a > 0)) { NatPy::rt::natpy_raise_new<NatPy::rt::AssertionError>(m); }").value_or(""),
                    std::string("natpy_raise_new"));
     NATPY_CHECK_EQ(check("if (a) { NatPy::rt::natpy_raise_built<NatPy::rt::ValueError>([&]() { return NatPy::rt::natpy_exception_args(m + n); }); }")

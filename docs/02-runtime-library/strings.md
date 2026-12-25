@@ -393,8 +393,9 @@ NatPy::rt::StaticStr{"caf\303\251", 5, 4}
   makes that failure mode unrepresentable rather than merely avoided by
   convention.
 - **A literal used purely as a comparison/containment operand allocates
-  nothing at all** — `StaticStr` converts implicitly to `std::string_view`,
-  which `StringStorage`'s `equals`/`compare` take.
+  nothing at all** — `StaticStr` converts implicitly to `std::string_view`
+  and has its own `equals`/`compare`/`contains` overloads against both
+  `StaticStr` and `StringStorage`.
 - **Where an owning `Ref<str>` is required**, `str(StaticStr)` copies the
   bytes but takes the codepoint count straight from the descriptor,
   skipping the O(n) decode walk `str(std::string)` would otherwise pay.

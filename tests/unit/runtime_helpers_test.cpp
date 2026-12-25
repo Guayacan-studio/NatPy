@@ -47,6 +47,15 @@ public:
     RH_CLASS(Other)
 };
 
+// Stands for `builtins::str`: made from a literal, with text of its own.
+class Text : public virtual object {
+public:
+    RH_CLASS(Text)
+    explicit Text(rt::StaticStr s) : storage(s) {}
+    std::string_view bytes() const { return storage.bytes(); }
+    rt::StringStorage storage;
+};
+
 template <typename E, typename F>
 bool raises(F&& run) {
     try {
@@ -338,6 +347,58 @@ void test_type_id_tables() {
     NATPY_CHECK_EQ(storage.chain[0], object::natpy_type_id);
 }
 
+template <typename F>
+std::string raised_text(F&& run) {
+    try {
+        run();
+    } catch (rt::NatpyThrown& thrown) {
+        return rt::natpy_exception_str_utf8(thrown.exc.get()) + " " + rt::natpy_exception_repr_utf8(thrown.exc.get());
+    }
+    return "nothing raised";
+}
+
+// What glue code raises with a C++ string or a literal (exceptions.md).
+void test_exceptions_of_glue() {
+    const std::string text = "it's";
+    NATPY_CHECK_EQ(raised_text([&] { rt::natpy_raise(natpy_make_ref<rt::KeyError>(text)); }),
+                   std::string("\"it's\" KeyError(\"it's\")"));
+    NATPY_CHECK_EQ(raised_text([&] { rt::natpy_raise(natpy_make_ref<rt::AssertionError>(text)); }),
+                   std::string("it's AssertionError(\"it's\")"));
+    NATPY_CHECK_EQ(raised_text([] { rt::natpy_raise_lit<rt::ValueError, Text>(rt::StaticStr{"m", 1, 1}); }),
+                   std::string("m ValueError('m')"));
+    const Ref<rt::Exception> e = natpy_make_ref<rt::Exception>(rt::natpy_exception_args(int64_t{1}, int64_t{2}));
+    e->__init__(std::string("later"));
+    NATPY_CHECK_EQ(e->message(), std::string("later"));
+    NATPY_CHECK(!e->natpy_args().has_value());
+}
+
+void test_static_strings() {
+    const rt::StaticStr ab{"ab", 2, 2};
+    const rt::StaticStr abc{"abc", 3, 3};
+    const rt::StringStorage stored(abc);
+    NATPY_CHECK(ab == ab && !(ab == abc) && ab < abc);
+    NATPY_CHECK(abc.contains(ab) && !ab.contains(abc));
+    NATPY_CHECK(abc.equals(stored) && !ab.equals(stored) && stored.equals(abc));
+    NATPY_CHECK(ab.compare(stored) < 0 && stored.compare(ab) > 0);
+    NATPY_CHECK(abc.contains(stored) && !ab.contains(stored) && stored.contains(ab));
+    NATPY_CHECK_EQ(stored.len(), size_t{3});
+}
+
+rt::GeneratorImpl<std::string> two_words() {
+    co_yield "a";
+    co_yield "bcd";
+}
+
+void test_generator_iterator() {
+    auto words = two_words();
+    auto it = words.begin();
+    NATPY_CHECK_EQ(it->size(), size_t{1});
+    it++;
+    NATPY_CHECK_EQ(it->size(), size_t{3});
+    ++it;
+    NATPY_CHECK(it == words.end());
+}
+
 void test_json_plain_bytes() {
     const std::array<uint8_t, 256> table = rt::json_rt::plain_table();
     NATPY_CHECK(table == rt::json_rt::kPlain);
@@ -360,6 +421,9 @@ int main() {
     test_native_integers();
     test_callables();
     test_type_id_tables();
+    test_exceptions_of_glue();
+    test_static_strings();
+    test_generator_iterator();
     test_json_plain_bytes();
     return natpy::test::finish("runtime_helpers_test");
 }

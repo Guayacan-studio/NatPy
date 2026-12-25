@@ -8,7 +8,7 @@
 namespace natpy::codegen {
 
 // The first construct of `definition`, an emitted C++ function, that may throw: `throw`, `std::rethrow_exception`,
-// `natpy_raise`, `natpy_raise_new`, `natpy_raise_built`, `natpy_raise_from`, a `natpy_throw_*` or other raising runtime
+// `natpy_raise`, `natpy_raise_new`, `natpy_raise_lit`, `natpy_raise_built`, `natpy_raise_from`, a `natpy_throw_*` or other raising runtime
 // helper, or a dividing or shifting one whose divisor or count is not a literal ruling the raise out. A `try` block is skipped, since what it throws is S5.7's judgement; its
 // handlers are scanned, a bare `throw;` there excepted, and so is re-raising what a handler captured from it (a
 // `finally`'s `std::rethrow_exception`, an `except` dispatch's `natpy_reraise`). A lambda body is skipped unless the
