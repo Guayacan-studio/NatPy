@@ -2858,15 +2858,7 @@ std::optional<ResolvedFunction> synthesize_wrapper_template(const DecoratorSchem
     TypeId callable_id{"", "Callable", {list_id, dict_id, r_type.id}};
 
     ResolvedParam func_p;
-    // The adapter parameter must carry the name the wrapper template's own
-    // *body* uses for the callable -- `func` in shape A, `actual_func` in
-    // shape B (function-decorators.md §3/§5). This is not the decorator
-    // definition's own top-level first parameter in shape B: the wrapper
-    // body's callable is bound by the nested `decorador` def, not the
-    // factory's top-level `func`. Recovered from the mandatory
-    // `@wraps(<name>)` marker (see innermost_wrapper_callable_name), which
-    // always names it.
-    func_p.name = innermost_wrapper_callable_name(schema);
+    func_p.name = schema.func_param;
     func_p.span = schema.span;
     func_p.type = ResolvedType{callable_id, TypeCategory::Reference};
     func_p.passing = func_p.type.passing();
@@ -2967,7 +2959,7 @@ bool validate_decorator_application(const DecoratorSchema& schema, const std::ve
                                       a.span);
             return false;
         }
-        if (!decorator_arg_is_constant(a.value)) {
+        if (!decorator_arg_is_constant(*a.value)) {
             diagnostics.emplace_back(Severity::Error, Stage::Resolve,
                                       "decorator custom argument '" + *a.name + "' on '@" + schema.name +
                                           "' must be a compile-time constant (literal or 'None'); no variables or "

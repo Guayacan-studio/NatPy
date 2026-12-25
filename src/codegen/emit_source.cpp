@@ -2590,7 +2590,7 @@ public:
         for (size_t i = 0; i < schema.custom_args.size(); ++i) {
             if (1 + i >= wrapper->params.size()) return "/* malformed decorator wrapper */0";
             ResolvedParam tmp = wrapper->params[1 + i];
-            tmp.default_expr = effective_custom_arg_value(schema, schema.custom_args[i].name, app.args);
+            tmp.default_expr = effective_custom_arg_value(schema.custom_args[i], app.args);
             call += ", " + render_default_value_expr(tmp, own_.dotted_name, &ctx_);
         }
         // Metadata constants, in the same sorted order S4 appends the hidden

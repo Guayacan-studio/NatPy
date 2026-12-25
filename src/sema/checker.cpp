@@ -6048,14 +6048,6 @@ private:
         if (wit == own_.functions.end()) return;
         const ResolvedFunction& wf = wit->second;
 
-        std::string func_param = innermost_wrapper_callable_name(*schema);
-        // (The innermost wrapper's own callable-parameter name -- `func` in
-        // shape A, `actual_func` in shape B. It is a free variable bound by
-        // an enclosing def -- the decorator itself in shape A, the nested
-        // `decorador` in shape B -- never a parameter of the wrapper's own
-        // `(*args, **kwargs)` list, so it is recovered from the mandatory
-        // `@wraps(<name>)` marker via the shared helper above.)
-
         narrow_env_.clear();
         push_scope();
         self_type_stack_.emplace_back(std::nullopt);
@@ -6079,7 +6071,7 @@ private:
         }
 
         resolver_.set_active_type_params({schema->return_var});
-        decorator_forward_func_ = func_param;
+        decorator_forward_func_ = schema->func_param;
         decorator_forward_ret_ = schema->return_var;
 
         ResolvedType r;
