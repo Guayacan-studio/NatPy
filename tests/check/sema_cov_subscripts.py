@@ -174,7 +174,7 @@ def del_x_at_a_cython_int(x: cython.int) -> None:
 
 
 def math_at_int_1() -> None:
-    y = math[int](1)  # ERR 'math' takes no type arguments
+    y = math[int](1)  # ERR 'math' is a module, which takes no type arguments
 
 
 def abc_at_x_t[T](x: T) -> None:
@@ -197,8 +197,10 @@ def c_1_m_at_int_1() -> None:
     y = C(1).m[int](1)  # ERR 'm' is not generic
 
 
-def del_at() -> None:
+def del_of_a_list_of_targets(x: list[int], y: dict[str, int]) -> None:
     del []
+    del (x[0], [y["a"]])
+    del (x[LIMIT.x],)  # ERR 'int' object has no attribute 'x'
 
 
 def box_at_0_1() -> None:

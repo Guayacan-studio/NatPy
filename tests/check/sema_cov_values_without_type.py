@@ -261,10 +261,6 @@ def none_eq_list() -> None:
     y = None == list  # ERR 'list' is a generic class: as a value it needs its type arguments, e.g. 'list[int]'
 
 
-def fn_is_fn() -> None:
-    y = fn is fn  # ERR a function is no operand of a comparison: call it, or compare it with '=='
-
-
 def list_if_list_else_list() -> None:
     y = list if list else list  # ERR the type of this expression is not known: it applies an operation its operands do not have
 
@@ -431,6 +427,10 @@ def x_sort_key_set_lambda_q_q_b[B: C](x: B) -> None:
 
 def x_str_object(x: object) -> None:
     y = x.__str__  # ERR 'object' object has no attribute '__str__'
+
+
+def module_called() -> None:
+    y = math(1)  # ERR 'math' is a module, which cannot be called
 
 
 def __main__() -> int:

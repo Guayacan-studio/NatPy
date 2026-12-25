@@ -3811,7 +3811,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             const TypedNode& t = target.children[i];
             const TypedNode& v = value.children[i];
             const std::string name = t.kind == TypedNodeKind::Name ? t.ast->string_field("id").value_or("") : "";
-            const bool plain = v.type->id == t.type->id && !v.type->nullable && !t.type->nullable &&
+            // A function by its name has no type (check_values_typed).
+            const bool plain = v.type.has_value() && v.type->id == t.type->id && !v.type->nullable && !t.type->nullable &&
                                !v.type->is_generator && !v.type->is_none_marker && v.kind != TypedNodeKind::Lambda &&
                                v.annotations.conversions.empty();
             if (name.empty() || !plain || is_declared(name) || own_.variables.count(name) != 0 || !names.insert(name).second ||

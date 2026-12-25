@@ -82,12 +82,16 @@ int compute_wave(const std::string& node, const std::map<std::string, std::vecto
     return wave;
 }
 
-// `NatPy::pkg::tool` cannot be both a namespace and what module `pkg` declares as `tool` (modules.md §2a).
-void report_submodule_name_clashes(const std::map<std::string, ModuleOutline>& outlines, DiagnosticSink& diagnostics) {
+// `NatPy::pkg::tool` cannot be both a namespace and what module `pkg` declares as `tool` (modules.md §2a). Only an
+// import of the submodule brings its header, and so the namespace, next to the package's.
+void report_submodule_name_clashes(const std::map<std::string, ModuleOutline>& outlines,
+                                   const std::map<std::string, std::vector<std::string>>& edges, DiagnosticSink& diagnostics) {
+    std::set<std::string> imported;
+    for (const auto& [module, imports] : edges) imported.insert(imports.begin(), imports.end());
     for (const auto& [module, outline] : outlines) {
         const auto check = [&, &module = module](const auto& declarations) {
             for (const auto& d : declarations) {
-                if (outlines.count(module + "." + d.name) == 0) continue;
+                if (imported.count(module + "." + d.name) == 0) continue;
                 diagnostics.emplace_back(Severity::Error, Stage::Graph,
                                          "'" + d.name + "' of module '" + module + "' has the name of its submodule '" + module +
                                              "." + d.name + "', and both are one C++ name: rename one of them (modules.md §2a)",
@@ -130,7 +134,7 @@ ImportGraph build_import_graph(const std::map<std::string, ModuleOutline>& outli
         }
     }
 
-    report_submodule_name_clashes(outlines, diagnostics);
+    report_submodule_name_clashes(outlines, graph.edges, diagnostics);
 
     std::map<std::string, Color> color;
     std::vector<std::string> stack;
