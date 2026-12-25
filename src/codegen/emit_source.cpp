@@ -4580,11 +4580,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 return;
             }
             std::string libcpp_type = base_type->id.module == "cython.libcpp" ? base_type->id.name : std::string();
-            if (std::optional<std::string> expr = sema::cpp_libcpp_method_expression(
-                    libcpp_type, "__setitem__", base_text, {idx0, value_text})) {
-                out << ind(indent) << *expr << ";\n";
-                return;
-            }
+            out << ind(indent)
+                << sema::cpp_libcpp_method_expression(libcpp_type, "__setitem__", base_text, {idx0, value_text}) << ";\n";
+            return;
         }
         // `bytearray`/`array.array` are final: an element store through a receiver of that static type
         // is the native, non-virtual `setitem(int64_t, element)` (checker.cpp marks the key like a
@@ -6882,7 +6880,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                         !is_fixed_tuple(*step.to) && value->annotations.slot->id.name != step.to->id.name &&
                         value->annotations.slot->id.name != "object" && !value->annotations.slot->is_type_param) {
                         ResolvedType base = *value->annotations.slot;
-                        base.set_nullable(false);
+                        base.set_nullable(step.to->nullable);
                         text = "static_cast<" + cpp_storage_type(base, own_.dotted_name, &ctx_) + ">(" + text + ")";
                     }
                     break;
@@ -10364,10 +10362,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 return base_text + "[" + idx + "]";
             }
             std::string libcpp_type = base_type->id.module == "cython.libcpp" ? base_type->id.name : std::string();
-            if (std::optional<std::string> expr =
-                    sema::cpp_libcpp_method_expression(libcpp_type, "__getitem__", base_text, {idx})) {
-                return *expr;
-            }
+            return sema::cpp_libcpp_method_expression(libcpp_type, "__getitem__", base_text, {idx});
         }
         if (ci != nullptr) idx = copy_unstable_dunder_arg(idx, node.children[1], node, base_type, "__getitem__", 0);
         if (ci != nullptr) {
@@ -14011,12 +14006,7 @@ private:
                     for (size_t i = 1; i < node.children.size(); ++i) {
                         arg_texts.push_back(emit_expr(node.children[i]));
                     }
-                    // Use the cpp_libcpp_method_expression helper from sema.
-                    std::optional<std::string> expr =
-                        sema::cpp_libcpp_method_expression(libcpp_type, attr, native_recv_text, arg_texts);
-                    if (expr.has_value()) return *expr;
-                    // Fallback for unknown native method: emit as direct call.
-                    return native_recv_text + "." + attr + "(" + render_bound_args(node, by_ast, nullptr) + ")";
+                    return sema::cpp_libcpp_method_expression(libcpp_type, attr, native_recv_text, arg_texts);
                 }
             }
 

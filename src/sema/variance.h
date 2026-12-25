@@ -22,8 +22,6 @@ namespace natpy::sema {
 Variance variance_meet(Variance a, Variance b);
 
 // A position is where one occurrence of a type parameter sits: Covariant, Contravariant or Invariant.
-Variance flip_position(Variance p);
-
 // Multiplies an accumulated position by one more nesting level's own
 // declared/inferred variance -- sign multiplication, Invariant absorbing.
 Variance multiply_position(Variance pos, Variance slot_variance);
@@ -67,19 +65,6 @@ bool is_virtual_for_variance(const ResolvedFunction& m);
 // ResolvedInterface + imports) since the two phases hold their class tables
 // in different shapes.
 
-// `lookup`, with the fallback every caller needs: a handful of
-// container/primitive builtins (`list`, `dict`, `frozenset`, a fixed
-// `tuple`, `object`, ...) are spelled with an empty TypeId::module
-// everywhere outside their own ClassInterface, which is recorded under the
-// real `builtins` module (natpy_stdlib/builtins.py) -- types.h's "not owned
-// by any NatPy module" convention. A plain `lookup(id)` on such an id always
-// misses; this tries the `builtins`-qualified id first (audit #4: without
-// this, `frozenset`/a fixed `tuple`'s own base-chain variance is invisible
-// to the walker, so any type parameter reaching them through a base clause
-// or a nested generic argument comes out invariant no matter what those
-// classes' own bodies actually license).
-const ClassInterface* lookup_class_or_builtin(const ClassLookup& lookup, const TypeId& id);
-
 // The fixed point's answer so far for a class it is inferring, which walk_type reads in place of that class's stored
 // ResolvedTypeParam::variance; null for any other class. By the class's TypeId, as the fixed point's own map is.
 using VarianceWorkingLookup = std::function<const std::vector<Variance>*(const TypeId&)>;
@@ -111,7 +96,7 @@ std::optional<TypeId> find_base_instantiation(const ClassLookup& lookup, const T
 //   - `_VarTuple[T]` and a fixed `tuple[T0, ...]` -- every element is
 //     covariant (tuple.md: read-only through indexing/iteration).
 //   - a referenced class `G[...]`'s own per-slot declared variance
-//     (`lookup_class_or_builtin(G)->type_params[i].variance`), multiplying
+//     (`lookup(G)->type_params[i].variance`), multiplying
 //     the enclosing position by that slot's sign -- this is what lets a
 //     base class's or an unrelated referenced class's own variance
 //     propagate through a nested reference to it.

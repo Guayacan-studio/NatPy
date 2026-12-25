@@ -20820,8 +20820,17 @@ private:
                     }
                     // For libcpp containers/iterators and pointers, return
                     // the appropriate return type based on the method.
+                    const std::optional<ResolvedType> result = type_of_native_call(tid, attr);
+                    const size_t expected = native_method_arity(tid, attr);
+                    if (result.has_value() && pos_ast.size() + kw_args.size() != expected) {
+                        diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                                  "'" + tid.name + "." + attr + "' takes " + std::to_string(expected) +
+                                                      (expected == 1 ? " argument, " : " arguments, ") +
+                                                      std::to_string(pos_ast.size() + kw_args.size()) + " given (primitives.md §3)",
+                                                  expr.span());
+                    }
                     if (native_op_needs_mutable(tid, attr)) note_native_mutable_use(&base, "'" + attr + "()'");
-                    return type_of_native_call(tid, attr);
+                    return result;
                 }
             }
 

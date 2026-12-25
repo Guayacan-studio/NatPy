@@ -1,5 +1,6 @@
 # natpy-test: kind=error expect=error
 # summary: members a class body cannot declare, over bases and decorators of every kind
+# expect-error: 'Statics.__new__' would never be called
 # expect-error: @overload of 'h' is not supported: @__inline__ goes on the implementation
 # expect-error: @overload of 'g' is not supported: @__inline__ goes on the implementation
 # expect-error: 'B' in the body of class 'Body' is not supported

@@ -381,15 +381,12 @@ bool is_cython_libcpp_iterator_name(const std::string& name);
 // unlikely/address).
 bool is_cython_native_function_name(const std::string& name);
 
-// Returns the C++ expression for a cython.libcpp.* method call given the
-// receiver type name, method name, and the bound receiver expression text.
-// For example, for a call `v.push_back(x)` where v: vector[int], returns
-// "v.push_back(x)". Returns nullopt if this method isn't recognized on
-// the given libcpp type.
-std::optional<std::string> cpp_libcpp_method_expression(const std::string& libcpp_type,
-                                                          const std::string& method_name,
-                                                          const std::string& receiver_text,
-                                                          const std::vector<std::string>& arg_texts);
+// How many arguments `method` of the native container or iterator `type` takes (primitives.md §3).
+size_t native_method_arity(const TypeId& type, const std::string& method);
+
+// The C++ of a call to `method`, one the checker found on `libcpp_type`, with as many `args` as it takes.
+std::string cpp_libcpp_method_expression(const std::string& libcpp_type, const std::string& method,
+                                         const std::string& receiver, const std::vector<std::string>& args);
 
 // The type arguments given to type parameters, by name.
 using TypeArgs = std::map<std::string, TypeId>;
@@ -620,6 +617,8 @@ private:
     // The library name `name` stands for here, under whatever local name it was imported ("" for a class of the program):
     // `Optional` for `from typing import Optional as Maybe` and for `typing.Optional`, which module_refs.h makes a name.
     std::string library_name(const std::string& name) const;
+    // `Generic` and `Protocol`: a class with one as its base gets no base from it.
+    bool is_marker_class(const std::string& name) const;
     // The class `name` names through a `from m import name`, or null.
     const ExternalClassInfo* find_imported_class(const std::string& name) const;
     // The generic alias `name` names, this module's own or imported; its `resolved` is empty when the value has an error.

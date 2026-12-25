@@ -26,11 +26,23 @@
 # expect-error: a string cannot be used as a type expression: write 'x' without the quotes
 # expect-error: unresolved type 'nope' in module 'cython'
 # expect-error: unresolved type 'Nope' in module 'math'
+# expect-error: unresolved type 'nope' in module 'builtins'
+# expect-error: unresolved type 'nope' in module 'enum'
+# expect-error: unresolved type name 'nothing'
+# expect-error: 'cython.int' takes no type arguments
+# expect-error: 'Num2[...]' expects 1 type argument(s), got 0
+# expect-error: generic class 'list' needs its type arguments here: 'list[T]'
+# expect-error: generic class 'Box' needs its type arguments here: 'Box[T]'
+# expect-error: generic class 'Itself' needs its type arguments here: 'Itself[T]'
 # expect-error: type argument 'str' is not a member of the constraint set of type parameter 'N' of 'Num' -- must be one of (int, float)
 from __future__ import annotations
 
+import builtins
+import enum
 import math
 import cython
+from copy import copy
+from cython import nothing
 from typing import Callable, Final, Optional, Union
 
 type Pair[T] = tuple[T, T]
@@ -49,6 +61,24 @@ class Box[T]:
 
 class Num[N: (int, float)]:
     pass
+
+
+class Num2[N: (int, Gone)]:
+    pass
+
+
+class Itself[T = Itself]:
+    pass
+
+
+class BadDefault[T = Gone]:
+    pass
+
+
+class Holder:
+    held: dict[str, list]
+
+    def boxed(self) -> Box: ...
 
 
 def make() -> Plain:
@@ -76,13 +106,13 @@ def more_callables(a: Callable[..., int], b: Callable[[Gone], int], c: Callable[
 def shapes(a: make()[int], b: Optional[int, str], c: [int], d: make().x.y, e: make().x[int], f: int + int) -> None: ...
 
 
-def unions(a: Union[None], b: Union[()], c: int | 1, d: tuple[int, "x"]) -> None: ...
+def unions(a: Union[None], b: Union[()], c: int | 1, d: tuple[int, "x"], e: int | (str + int)) -> None: ...
 
 
-def modules(a: cython.nope, b: math.Nope, c: math.Nope[int]) -> None: ...
+def modules(a: cython.nope, b: math.Nope, c: math.Nope[int], d: builtins.nope, e: enum.nope, f: nothing, g: nothing[int], h: cython.int[3]) -> None: ...
 
 
-def constrained(a: Num[str], b: Num[int]) -> None: ...
+def constrained(a: Num[str], b: Num[int], c: Num2[int], d: BadDefault, e: Itself, f: Num2[()]) -> None: ...
 
 
 def __main__() -> int:

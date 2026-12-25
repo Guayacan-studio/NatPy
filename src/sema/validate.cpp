@@ -1,6 +1,7 @@
 #include "validate.h"
 
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <set>
 
@@ -654,7 +655,7 @@ void check_static_instance_mixing(const ClassDecl& cls, const ClassInterface& ci
         return m.is_static ? std::string("static method") : m.is_classmethod ? "class method" : "instance method";
     };
     for (const ResolvedFunction& m : ci.methods) {
-        if (m.name == "__init__" || m.name == "__new__" || m.name.rfind("__natpy_", 0) == 0 || is_private_method(m)) continue;
+        if (m.name == "__init__" || m.name.rfind("__natpy_", 0) == 0 || is_private_method(m)) continue;
         std::set<std::string> visited;
         auto base = nearest_base_method(ci, m.name, lookup, visited);
         if (!base.has_value()) continue;
@@ -772,6 +773,38 @@ std::string inline_rejection(const FunctionSig& fn, const ClassInterface* ci) {
 
 }  // namespace
 
+// Rule: a generic class in a signature, a field, a base or a type parameter's default has its type arguments: C++ has no
+// type for a bare `list`. `type[list]` is the class itself.
+void check_type_arguments(const ResolvedInterface& own, const std::map<std::string, ResolvedInterface>& imports,
+                          DiagnosticSink& diagnostics) {
+    const std::function<void(const TypeId&, const SourceSpan&)> check = [&](const TypeId& id, const SourceSpan& span) {
+        if (id.name == "type") return;
+        const ClassInterface* ci = find_any_class(id, own, imports);
+        if (ci != nullptr && !ci->type_params.empty() && id.args.empty()) {
+            std::string params;
+            for (const ResolvedTypeParam& tp : ci->type_params) params += (params.empty() ? "" : ", ") + tp.name;
+            diagnostics.emplace_back(Severity::Error, Stage::Resolve,
+                                     "generic class '" + ci->name + "' needs its type arguments here: '" + ci->name + "[" +
+                                         params + "]'",
+                                     span);
+        }
+        for (const TypeId& arg : id.args) check(arg, span);
+    };
+    const auto check_function = [&](const ResolvedFunction& fn) {
+        for (const ResolvedParam& p : fn.params) check(p.type.id, p.span);
+        check(fn.return_type.id, fn.span);
+    };
+    for (const auto& [name, fn] : own.functions) check_function(fn);
+    for (const auto& [name, ci] : own.classes) {
+        for (const ResolvedTypeParam& tp : ci.type_params) {
+            if (tp.default_value.has_value()) check(tp.default_value->id, ci.span);
+        }
+        for (const ResolvedBase& b : ci.bases) check(b.id, ci.span);
+        for (const ResolvedField& f : ci.fields) check(f.type.id, f.span);
+        for (const ResolvedFunction& m : ci.methods) check_function(m);
+    }
+}
+
 void check_inline_members(const ModuleOutline& outline, const ResolvedInterface& own, DiagnosticSink& diagnostics) {
     const auto check = [&](const FunctionSig& fn, const ClassInterface* ci) {
         if (!fn.is_inline || !fn.type_params.empty()) return;  // a generic is header-only already
@@ -852,18 +885,18 @@ void validate_dataclasses(const ModuleOutline& outline, const ResolvedInterface&
         const ClassInterface& ci = own.classes.at(cls.name);
         check_field_shadows_base_property(cls, ci, own, already_resolved_imports, diagnostics);
         check_class_body_assignments(cls, ci, diagnostics);
-        // The dunders CPython calls implicitly from its class-creation, attribute-lookup and pickle machinery
+        // The dunders CPython calls implicitly from its object- and class-creation, attribute-lookup and pickle machinery
         // (dunder-methods.md §11-12): NatPy has none of that machinery, so a definition would never be called
         // where CPython calls it -- rejected rather than silently ignored.
         static const std::set<std::string> kNeverCalledDunders = {
-            "__init_subclass__", "__set_name__", "__getattr__", "__getattribute__", "__setattr__",
+            "__new__", "__init_subclass__", "__set_name__", "__getattr__", "__getattribute__", "__setattr__",
             "__delattr__", "__dir__", "__class_getitem__", "__mro_entries__", "__reduce__", "__reduce_ex__",
             "__getnewargs__", "__getnewargs_ex__", "__getstate__", "__setstate__"};
         for (const FunctionSig& m : cls.methods) {
             if (kNeverCalledDunders.count(m.name) == 0) continue;
             diagnostics.emplace_back(Severity::Error, Stage::Resolve,
                                      "'" + cls.name + "." + m.name + "' would never be called: CPython calls '" +
-                                         m.name + "' from its dynamic class-creation, attribute-lookup or pickle "
+                                         m.name + "' from its dynamic object- and class-creation, attribute-lookup or pickle "
                                          "machinery, which NatPy's statically resolved classes do not have "
                                          "(dunder-methods.md §11-12)",
                                      m.span);

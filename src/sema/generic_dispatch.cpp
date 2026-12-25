@@ -31,10 +31,7 @@ Root root_above(const ClassInterface& ci, const std::string& name, const ClassLo
     for (const ResolvedBase& b : ci.bases) {
         const ClassInterface* base = lookup(b.id);
         if (base == nullptr) continue;
-        TypeArgs through;
-        for (size_t i = 0; i < base->type_params.size() && i < b.id.args.size(); ++i) {
-            through[base->type_params[i].name] = substitute_type_params(b.id.args[i], subst);
-        }
+        const TypeArgs through = bind_type_args(base->type_params, substitute_type_params(b.id, subst).args);
         Root above = root_above(*base, name, lookup, through);
         if (above.method != nullptr) return above;
         if (const ResolvedFunction* m = own_method(*base, name)) return {base, m, through};
@@ -52,7 +49,7 @@ bool converts_to_erased(const ResolvedType& t, const std::string& param, const C
     const std::function<bool(const TypeId&)> has_views = [&](const TypeId& id) {
         if (!mentions(id, param) || id.is_type_param) return true;
         const bool structural = id.module.empty() && (id.name == "Callable" || id.name == "tuple");
-        const ClassInterface* ci = structural ? nullptr : lookup_class_or_builtin(lookup, id);
+        const ClassInterface* ci = structural ? nullptr : lookup(id);
         if (!structural && (ci == nullptr || view_ineligibility_reason(*ci, lookup).has_value())) return false;
         return std::all_of(id.args.begin(), id.args.end(), has_views);
     };
@@ -69,7 +66,6 @@ bool converts_from_erased(const TypeId& id, const std::string& param) {
 }
 
 std::optional<std::string> undispatchable(const ResolvedFunction& m, const ClassLookup& lookup) {
-    if (!m.overloads.empty()) return "it is declared with @overload or takes a union";
     if (m.is_generator) return "it is a generator";
     for (const ResolvedTypeParam& tp : m.type_params) {
         const ClassInterface* bound = tp.bound.has_value() && !enum_bound_of(tp).has_value() ? lookup(tp.bound->id) : nullptr;

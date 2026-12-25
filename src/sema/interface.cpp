@@ -76,7 +76,7 @@ TypeOfId classified_by(const ClassLookup& lookup) {
         t.nullable = id.nullable;
         t.is_type_param = id.is_type_param;
         if (t.is_type_param) return t;
-        const ClassInterface* ci = lookup_class_or_builtin(lookup, id);
+        const ClassInterface* ci = lookup(id);
         const bool number = id.module.empty() && (id.name == "int" || id.name == "float" || id.name == "bool");
         t.category = ci != nullptr ? ci->category : number ? TypeCategory::Value : TypeCategory::Reference;
         return t;
@@ -713,7 +713,7 @@ void derive_from_runtime_checkable_protocols(const ModuleOutline& outline, std::
 bool override_return_mismatch(const TypeId& have, const TypeId& want, const ClassLookup& lookup) {
     auto judged = [&](const TypeId& id) {
         if (mentions_type_param(id) || is_native_cpp_module(id.module) || id.name == "type") return false;
-        const ClassInterface* ci = lookup_class_or_builtin(lookup, id);
+        const ClassInterface* ci = lookup(id);
         return ci == nullptr || (ci->enum_kind == EnumKind::None && !ci->is_protocol);
     };
     if (!judged(have) || !judged(want)) return false;
@@ -725,7 +725,7 @@ bool override_return_mismatch(const TypeId& have, const TypeId& want, const Clas
             const TypeId id = pending.back();
             pending.pop_back();
             if (id.module.empty() && id.name == want.name) return false;
-            if (const ClassInterface* ci = lookup_class_or_builtin(lookup, id)) {
+            if (const ClassInterface* ci = lookup(id)) {
                 for (const ResolvedBase& b : ci->bases) pending.push_back(b.id);
             } else if (id.module.empty()) {
                 if (std::string parent = builtin_exception_base_name(id.name); !parent.empty()) {
@@ -828,7 +828,7 @@ void resolve_override_covariant_returns(const std::string& module_dotted_name,
             std::optional<TypeId> matching = find_base_instantiation(lookup, have, want.module, want.name);
             if (!matching.has_value()) continue;  // unrelated -- leave to whatever the C++ backend says
             if (matching->args.size() != want.args.size()) continue;
-            const ClassInterface* iface = lookup_class_or_builtin(lookup, want);
+            const ClassInterface* iface = lookup(want);
             if (iface == nullptr || iface->type_params.size() != want.args.size()) continue;
             bool sound = true;
             bool any_slot_differs = false;
@@ -2747,7 +2747,7 @@ std::optional<ParamPassing> aggregate_param_passing(const ResolvedType& type, bo
     if (!is_aggregate_param_type(type)) return std::nullopt;
     const bool is_tuple = type.id.module.empty() && type.id.name == "tuple";
     if (!is_tuple) {
-        const ClassInterface* ci = lookup_class_or_builtin(lookup, type.id);
+        const ClassInterface* ci = lookup(type.id);
         if (ci == nullptr || is_erased_enum_kind(ci->enum_kind)) return std::nullopt;
     }
     if (in_generator) return is_tuple ? type.passing() : ParamPassing::ByValue;
@@ -3822,6 +3822,7 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
     validate_dataclasses(outline, result, already_resolved_imports, diagnostics);
     check_final_inheritance(outline, result, already_resolved_imports, diagnostics);
     check_inline_members(outline, result, diagnostics);
+    check_type_arguments(result, already_resolved_imports, diagnostics);
 
     // Bare-`Final` module variables, in declaration order (a later initializer may read an earlier
     // one), typed against everything resolved above.

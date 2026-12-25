@@ -345,31 +345,29 @@ bool is_native_cpp(const ResolvedType& type) {
 }
 
 bool is_cython_libcpp_iterator_name(const std::string& name) {
-    const NativeTypeInfo* info = find_native_type("cython.libcpp", name);
-    return info != nullptr && info->kind == NativeKind::Iterator;
+    return find_native_type("cython.libcpp", name)->kind == NativeKind::Iterator;
 }
 
 bool is_cython_native_function_name(const std::string& name) {
     return kNativeFunctions.count(name) != 0;
 }
 
-// The checker has found `method_name` among the methods of `libcpp_type` (primitives.md §3); nullopt for a dunder given
-// another number of arguments than it takes.
-std::optional<std::string> cpp_libcpp_method_expression(const std::string& libcpp_type,
-                                                          const std::string& method_name,
-                                                          const std::string& receiver_text,
-                                                          const std::vector<std::string>& arg_texts) {
-    const size_t count = arg_texts.size();
-    if (method_name == "__getitem__" && count == 1) return receiver_text + "[" + arg_texts[0] + "]";
-    if (method_name == "__setitem__" && count == 2) return receiver_text + "[" + arg_texts[0] + "] = " + arg_texts[1];
-    if (method_name == "__add__" && count == 1) return receiver_text + " + " + arg_texts[0];
-    if (method_name.rfind("__", 0) == 0) return std::nullopt;
-    if (method_name == "first" || method_name == "second") return receiver_text + "->" + method_name;
+size_t native_method_arity(const TypeId& type, const std::string& method) {
+    if (method == "__setitem__") return 2;
+    if (method == "insert") return type.name == "unordered_map" ? 2 : 1;
+    static const std::set<std::string> kOne = {"push_back", "reserve", "__getitem__", "__add__", "erase", "find", "count"};
+    return kOne.count(method);
+}
+
+std::string cpp_libcpp_method_expression(const std::string& libcpp_type, const std::string& method,
+                                         const std::string& receiver, const std::vector<std::string>& args) {
+    if (method == "__getitem__") return receiver + "[" + args[0] + "]";
+    if (method == "__setitem__") return receiver + "[" + args[0] + "] = " + args[1];
+    if (method == "__add__") return receiver + " + " + args[0];
+    if (method == "first" || method == "second") return receiver + "->" + method;
     // `std::unordered_map::insert` takes one pair.
-    const bool pair = libcpp_type == "unordered_map" && method_name == "insert" && count == 2;
-    std::string args;
-    for (const std::string& arg : arg_texts) args += (args.empty() ? "" : ", ") + arg;
-    return receiver_text + "." + method_name + (pair ? "({" + args + "})" : "(" + args + ")");
+    if (libcpp_type == "unordered_map" && method == "insert") return receiver + ".insert({" + args[0] + ", " + args[1] + "})";
+    return receiver + "." + method + "(" + (args.empty() ? "" : args[0]) + ")";
 }
 
 ParamPassing ResolvedType::passing() const {
@@ -490,7 +488,7 @@ std::optional<TypeCategory> TypeResolver::classify_class_by_name(const std::stri
     // one as a base gets no base from it. `ABC` is NOT here: it is a real
     // (empty) class in `abc.py` now, resolved through the ordinary import
     // path below.
-    if (const std::string marker = library_name(name); marker == "Generic" || marker == "Protocol") return std::nullopt;
+    if (is_marker_class(name)) return std::nullopt;
 
     auto cached = class_category_cache_.find(name);
     if (cached != class_category_cache_.end()) return cached->second;
@@ -599,8 +597,7 @@ std::vector<std::vector<TypeId>> TypeResolver::class_type_param_constraints_by_n
         }
         return sets;
     }
-    if (const ExternalClassInfo* imported = find_imported_class(name)) return imported->type_param_constraints;
-    return {};
+    return find_imported_class(name)->type_param_constraints;
 }
 
 std::vector<std::optional<TypeId>> TypeResolver::class_type_param_defaults_by_name(const std::string& name) {
@@ -617,8 +614,7 @@ std::vector<std::optional<TypeId>> TypeResolver::class_type_param_defaults_by_na
         resolving_defaults_.erase(name);
         return defaults;
     }
-    if (const ExternalClassInfo* imported = find_imported_class(name)) return imported->type_param_defaults;
-    return {};
+    return find_imported_class(name)->type_param_defaults;
 }
 
 bool TypeResolver::append_default_type_args(const std::string& name, std::vector<TypeId>& args) {
@@ -679,6 +675,11 @@ std::string TypeResolver::library_name(const std::string& name) const {
     if (alias == ctx_.from_import_aliases.end()) return name;
     static const std::set<std::string> kModules = {"builtins", "typing", "typing_extensions", "types", "collections.abc"};
     return kModules.count(alias->second.first) != 0 ? alias->second.second : "";
+}
+
+bool TypeResolver::is_marker_class(const std::string& name) const {
+    static const std::set<std::string> kMarkers = {"Generic", "Protocol"};
+    return kMarkers.count(library_name(name)) != 0;
 }
 
 std::optional<ResolvedType> TypeResolver::resolve_name(const std::string& id, DiagnosticSink& diagnostics,
@@ -806,7 +807,7 @@ std::optional<ResolvedType> TypeResolver::resolve_name(const std::string& id, Di
         rt.category = TypeCategory::Reference;
         return rt;
     }
-    if (form == "Generic" || form == "Protocol") {
+    if (is_marker_class(id)) {
         // Recognized non-class markers (a class using one as a base gets no
         // base from it) -- not a real type, but not an error
         // either; silently unresolvable rather than diagnosed.
@@ -1017,17 +1018,8 @@ std::optional<ResolvedType> TypeResolver::resolve_subscript(const AstNode& node,
         }
     }
 
-    const bool of_library = base_module == "builtins" || base_module == "typing" || base_module == "types";
-    const std::string form = base_module.empty() ? library_name(base_name) : of_library ? base_name : "";
-    if (form == "Generic" || form == "Protocol") {
-        // `class Box(Generic[T]):` / `class P(Protocol[T]):` -- the
-        // subscripted marker base contributes no base (mirrors the bare
-        // `Generic`/`Protocol` handling in resolve_name /
-        // classify_class_by_name). Without this the `typing.py` placeholder
-        // `class Generic` (no type params) would make `Generic[T]` an
-        // arity error.
-        return std::nullopt;
-    }
+    // `builtins.tuple` and `builtins.type`; every other library name is a bare one by now (graph/module_refs.h).
+    const std::string form = base_module.empty() ? library_name(base_name) : base_module == "builtins" ? base_name : "";
     if (form == "Final") {
         // typing.Final[X] (final-constants.md) -- pure annotation sugar:
         // resolves to X's own type, tagged is_final so codegen emits

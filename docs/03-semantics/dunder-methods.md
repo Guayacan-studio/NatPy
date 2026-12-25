@@ -39,7 +39,7 @@ constructor already built. There is no separate
 allocation-control step and no metaclass machinery to redirect construction
 (to a cached singleton, a different subtype, etc.) — `__new__`'s actual use
 cases in CPython — so there is no slot in NatPy's static object model for it
-to occupy.
+to occupy, and defining it is a compile error (§11).
 
 `__del__(self)` follows CPython's finalizer semantics on both memory-model
 backends:
@@ -466,7 +466,7 @@ call, and class relationship **statically**, to a fixed C++ member offset or
 vtable slot, at compile time. There is no `__dict__`, no dynamic attribute
 lookup chain, and no metaclass/class-creation pipeline for any of these
 protocols to hook into — each is excluded by that same static-resolution
-design, not by oversight. A class defining `__init_subclass__`, `__set_name__`,
+design, not by oversight. A class defining `__new__` (§1), `__init_subclass__`, `__set_name__`,
 `__getattr__`, `__getattribute__`, `__setattr__`, `__delattr__`, `__dir__`,
 `__class_getitem__` or `__mro_entries__` -- or one of §12's pickle hooks
 (`__reduce__`, `__reduce_ex__`, `__getnewargs__`, `__getnewargs_ex__`,

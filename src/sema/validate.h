@@ -52,6 +52,10 @@ void check_final_inheritance(const natpy::frontend::ModuleOutline& outline, cons
                              const std::map<std::string, ResolvedInterface>& already_resolved_imports,
                              natpy::diagnostics::DiagnosticSink& diagnostics);
 
+// A generic class named without its type arguments in a signature, a field, a base or a type parameter's default.
+void check_type_arguments(const ResolvedInterface& own, const std::map<std::string, ResolvedInterface>& imports,
+                          natpy::diagnostics::DiagnosticSink& diagnostics);
+
 // `@__inline__` (cpp-glue.md): the function or method is defined in the module's header, so it must be a plain
 // non-generic function with a body the header can spell. Rejected: a decorated, memoized (`lru_cache`), generator,
 // overloaded, abstract or enum-member definition, a value type's constructor and destructor.

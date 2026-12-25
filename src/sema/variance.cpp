@@ -8,30 +8,13 @@ namespace natpy::sema {
 bool is_virtual_for_variance(const ResolvedFunction& m) { return !m.is_final && m.type_params.empty(); }
 
 Variance variance_meet(Variance a, Variance b) {
-    if (a == Variance::Bivariant || a == b) return b;
-    return b == Variance::Bivariant ? a : Variance::Invariant;
-}
-
-Variance flip_position(Variance p) {
-    if (p == Variance::Covariant) return Variance::Contravariant;
-    if (p == Variance::Contravariant) return Variance::Covariant;
-    return Variance::Invariant;
+    return a == Variance::Bivariant || a == b ? b : Variance::Invariant;
 }
 
 Variance multiply_position(Variance pos, Variance slot_variance) {
     if (pos == Variance::Invariant || slot_variance == Variance::Invariant) return Variance::Invariant;
-    if (slot_variance == Variance::Contravariant) return flip_position(pos);
-    return pos;  // Covariant (or Bivariant, no observer -- sign is moot) preserves the sign unchanged
-}
-
-const ClassInterface* lookup_class_or_builtin(const ClassLookup& lookup, const TypeId& id) {
-    if (const ClassInterface* ci = lookup(id)) return ci;
-    if (id.module.empty()) {
-        TypeId qualified = id;
-        qualified.module = "builtins";
-        if (const ClassInterface* ci = lookup(qualified)) return ci;
-    }
-    return nullptr;
+    if (slot_variance != Variance::Contravariant) return pos;  // Bivariant has no observer: its sign is moot
+    return pos == Variance::Covariant ? Variance::Contravariant : Variance::Covariant;
 }
 
 namespace {
@@ -52,7 +35,7 @@ void walk_type_id(const TypeId& id, const std::string& param_name, Variance pos,
         return;
     }
     const bool native_shape = is_callable(id) || is_fixed_tuple(id);
-    const ClassInterface* nested = native_shape ? nullptr : lookup_class_or_builtin(lookup, id);
+    const ClassInterface* nested = native_shape ? nullptr : lookup(id);
     // The fixed point's answer so far comes before the stored variance, which it has not written yet.
     const std::vector<Variance>* working_slots = working_lookup ? working_lookup(id) : nullptr;
     for (size_t i = 0; i < id.args.size(); ++i) {
@@ -93,7 +76,7 @@ bool is_bare_object(const TypeId& id) {
 // soundly boxed into `object`.
 bool is_value_type_id(const TypeId& id, const ClassLookup& lookup) {
     if (is_numeric_primitive_name(id)) return true;
-    const ClassInterface* ci = lookup_class_or_builtin(lookup, id);
+    const ClassInterface* ci = lookup(id);
     return ci != nullptr && ci->category == TypeCategory::Value;
 }
 
@@ -109,7 +92,7 @@ bool class_derives_from(const ClassLookup& lookup, const TypeId& derived, const 
     std::string key = canonical_type_id(derived);
     if (visited.count(key) != 0) return false;
     visited.insert(key);
-    const ClassInterface* ci = lookup_class_or_builtin(lookup, derived);
+    const ClassInterface* ci = lookup(derived);
     if (ci == nullptr) return false;
     for (const ResolvedBase& b : ci->bases) {
         if (class_derives_from(lookup, b.id, base, visited)) return true;
@@ -128,7 +111,7 @@ std::optional<TypeId> find_base_instantiation_impl(const ClassLookup& lookup, co
     std::string key = canonical_type_id(derived);
     if (visited.count(key) != 0) return std::nullopt;
     visited.insert(key);
-    const ClassInterface* ci = lookup_class_or_builtin(lookup, derived);
+    const ClassInterface* ci = lookup(derived);
     if (ci == nullptr) return std::nullopt;
     for (const ResolvedBase& b : ci->bases) {
         TypeId substituted_base = substitute_type_params(b.id, ci->type_params, derived.args);
@@ -144,7 +127,7 @@ std::optional<TypeId> find_base_instantiation_impl(const ClassLookup& lookup, co
 
 std::optional<TypeId> erased_enum_value(const ClassLookup& lookup, const TypeId& id) {
     if (id.is_type_param || id.module.empty() || !id.args.empty()) return std::nullopt;
-    const ClassInterface* ci = lookup_class_or_builtin(lookup, id);
+    const ClassInterface* ci = lookup(id);
     if (ci == nullptr || !is_erased_enum_kind(ci->enum_kind)) return std::nullopt;
     TypeId value = ci->enum_kind == EnumKind::IntEnum ? TypeId{"", "int", {}} : TypeId{"builtins", "str", {}};
     value.nullable = id.nullable;
@@ -257,7 +240,7 @@ std::optional<ConversionPlan> plan_conversion(const TypeId& from, const TypeId& 
                    : std::nullopt;
     }
     std::optional<TypeId> matching = find_base_instantiation(lookup, from_id, to_id.module, to_id.name);
-    const ClassInterface* iface = lookup_class_or_builtin(lookup, to_id);
+    const ClassInterface* iface = lookup(to_id);
     if (!matching.has_value() || iface == nullptr) return std::nullopt;
     if (matching->args.size() != to_id.args.size()) return std::nullopt;  // a bare `list`, whose elements nothing says
     ConversionPlan plan{needs_lift, {}};
@@ -315,7 +298,7 @@ std::vector<TypeId> ancestor_chain(const ClassLookup& lookup, const TypeId& id) 
     cur.nullable = false;
     while (true) {
         chain.push_back(cur);
-        const ClassInterface* ci = lookup_class_or_builtin(lookup, cur);
+        const ClassInterface* ci = lookup(cur);
         if (ci == nullptr) return chain;
         auto primary = std::find_if(ci->bases.begin(), ci->bases.end(),
                                     [](const ResolvedBase& b) { return b.category == TypeCategory::Reference; });
@@ -335,7 +318,7 @@ std::vector<TypeId> all_ancestors(const ClassLookup& lookup, const TypeId& id) {
         TypeId cur = queue[head];
         if (!visited.insert(canonical_type_id(cur)).second) continue;
         out.push_back(cur);
-        const ClassInterface* ci = lookup_class_or_builtin(lookup, cur);
+        const ClassInterface* ci = lookup(cur);
         if (ci == nullptr) continue;
         for (const ResolvedBase& b : ci->bases) {
             TypeId next = substitute_type_params(b.id, ci->type_params, cur.args);
@@ -375,7 +358,7 @@ std::optional<TypeId> combine_type_id(const TypeId& a, const TypeId& b, const Cl
     }
     const bool same_shape = same_class_id(a_id, b_id) && a_id.args.size() == b_id.args.size();
     const bool structural = is_fixed_tuple(a_id) || is_var_tuple(a_id) || is_callable(a_id);
-    const ClassInterface* iface = same_shape && !structural ? lookup_class_or_builtin(lookup, a_id) : nullptr;
+    const ClassInterface* iface = same_shape && !structural ? lookup(a_id) : nullptr;
     if (same_shape && (structural || iface != nullptr)) {
         TypeId out = a_id;
         out.nullable = result_nullable;
@@ -464,7 +447,7 @@ ResolvedType make_resolved(const TypeId& id, const ClassLookup& lookup) {
     out.nullable = id.nullable;
     if (is_numeric_primitive_name(id)) {
         out.category = TypeCategory::Value;
-    } else if (const ClassInterface* ci = lookup_class_or_builtin(lookup, id)) {
+    } else if (const ClassInterface* ci = lookup(id)) {
         out.category = ci->category;
     } else {
         out.category = TypeCategory::Reference;
@@ -563,7 +546,7 @@ std::optional<std::string> view_ineligibility_reason(const ClassInterface& g, co
             }
         }
         for (const ResolvedBase& b : ci->bases) {
-            if (const ClassInterface* bci = lookup_class_or_builtin(lookup, b.id)) stack.push_back(bci);
+            if (const ClassInterface* bci = lookup(b.id)) stack.push_back(bci);
         }
     }
     return std::nullopt;
