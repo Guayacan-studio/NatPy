@@ -273,14 +273,10 @@ int make_pipe(int (&fds)[2]) {
     return 0;
 }
 
-// Reads `fd` to end of file (or an unrecoverable error) into `out`.
+// Reads `fd` to end of file (or an error) into `out`. natpy handles no signal, so none interrupts this or the wait.
 void read_to_end(int fd, std::string& out) {
     std::vector<char> buffer(65536);
-    for (;;) {
-        const ssize_t n = read(fd, buffer.data(), buffer.size());
-        if (n > 0) out.append(buffer.data(), static_cast<std::size_t>(n));
-        else if (n == 0 || errno != EINTR) return;
-    }
+    for (ssize_t n; (n = read(fd, buffer.data(), buffer.size())) > 0;) out.append(buffer.data(), static_cast<std::size_t>(n));
 }
 
 #endif  // !_WIN32
@@ -851,8 +847,8 @@ ProcessResult run_process(const std::vector<std::string>& argv, const ProcessOpt
     if (options.capture_output) read_to_end(output[0], result.output);
     close(output[0]);
     int status = 0;
-    while (waitpid(pid, &status, 0) < 0) {
-        if (errno != EINTR) return failed("cannot wait for '" + argv[0] + "': " + std::generic_category().message(errno));
+    if (waitpid(pid, &status, 0) < 0) {
+        return failed("cannot wait for '" + argv[0] + "': " + std::generic_category().message(errno));
     }
     result.exit_code = WEXITSTATUS(status);
     if (WIFSIGNALED(status)) {

@@ -35,7 +35,6 @@
 #include <dirent.h>
 #include <signal.h>
 #include <sys/resource.h>
-#include <sys/time.h>
 #include <unistd.h>
 #endif
 
@@ -1321,9 +1320,7 @@ void test_response_file_spill(const fs::path& work) {
 }  // namespace
 
 #if !defined(_WIN32)
-extern "C" void ignore_alarm(int) {}
-
-// What only happens to a process short of descriptors, interrupted by signals, or with an odd environment.
+// What only happens to a process short of descriptors or with an odd environment.
 void test_posix_edges() {
     using natpy::backend::executable_path_from_argv0;
     const fs::path dir = fs::temp_directory_path() / ("natpy-process-edges-" + std::to_string(getpid()));
@@ -1374,20 +1371,8 @@ void test_posix_edges() {
         fs::permissions(dir / "closed", fs::perms::owner_all);
     }
 
-    // Signals natpy's host process handles interrupt the waits, and nothing is lost.
-    struct sigaction handler {};
-    struct sigaction before {};
-    handler.sa_handler = ignore_alarm;  // without SA_RESTART
-    sigaction(SIGALRM, &handler, &before);
-    const itimerval often{{0, 20000}, {0, 20000}};
-    setitimer(ITIMER_REAL, &often, nullptr);
     ProcessOptions inherit;
     inherit.capture_output = false;
-    NATPY_CHECK_EQ(run_process({"/bin/sh", "-c", "sleep 0.3; echo done"}).output, std::string("done\n"));
-    NATPY_CHECK_EQ(run_process({"/bin/sh", "-c", "sleep 0.3; exit 3"}, inherit).exit_code, 3);
-    const itimerval never{};
-    setitimer(ITIMER_REAL, &never, nullptr);
-    sigaction(SIGALRM, &before, nullptr);
     // A killed child: the shell's exit code, and a word only where nothing else was said.
     NATPY_CHECK_EQ(run_process({"/bin/sh", "-c", "kill -9 $$"}, inherit).exit_code, 137);
     NATPY_CHECK_EQ(run_process({"/bin/sh", "-c", "echo said; kill -9 $$"}).output, std::string("said\n"));

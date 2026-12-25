@@ -775,6 +775,8 @@ void test_stdlib() {
         NATPY_CHECK(!select_bundles(request).ok());
         request.compiler_version = "unknown";
         NATPY_CHECK(!select_bundles(request).ok());
+        // A version against one that is none ("unknown" maps to 0+unknown).
+        request.compiler_version = "nightly";
         request.search_dirs = {scratch.dir("numbered")};
         add_bundle(request.search_dirs[0], "natpy_stdlib", "1.0", "o0");
         NATPY_CHECK(!select_bundles(request).ok());
