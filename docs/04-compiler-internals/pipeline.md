@@ -443,6 +443,13 @@ typed IR:
   (`src/analysis/definite_assign.{h,cpp}`), independent of
   `-fno-refcount-opt`. A failure stops the run before S6.
 
+They start by checking natpy itself, on every run: each typed node has its
+syntax and the number of children its kind promises (`verify_shape`,
+`src/analysis/shape_verify.{h,cpp}`; `TypedNodeKind` in `src/ir/typed_ir.h`).
+The passes and codegen after it read children by position and do not test
+again for one that every node of the kind has. A type may still be missing:
+an annotation, a bare function name or code that never runs has none.
+
 With `NATPY_VERIFY_IR` set ([cli.md](cli.md)) a third check follows: every
 value's conversions end at its slot's type
 ([conversion-ir.md §4](conversion-ir.md)). It judges natpy, not the program: a

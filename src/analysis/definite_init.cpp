@@ -14,6 +14,7 @@
 #include "../sema/interface.h"
 #include "cfg.h"
 #include "interface_lookup.h"
+#include "shape_verify.h"
 
 namespace natpy::analysis {
 
@@ -311,6 +312,7 @@ private:
 bool check_definite_field_init(const TypedModule& typed,
                                const std::map<std::string, ResolvedInterface>& interfaces,
                                DiagnosticSink& diagnostics) {
+    verify_shape(typed);  // for this pass, the first one after the checker, and every one that follows
     auto own = interfaces.find(typed.dotted_name);
     bool ok = true;
 

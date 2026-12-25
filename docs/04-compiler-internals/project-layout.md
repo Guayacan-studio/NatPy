@@ -197,6 +197,7 @@ NatPy/
 │   │   └── variance.{h,cpp}     #   the variance lattice, type walker and conversion planner
 │   │                            #   (generic-variance.md)
 │   ├── analysis/                # S5 flow analyses over the typed IR
+│   │   ├── shape_verify.{h,cpp} #   every typed node has the children its kind promises (pipeline.md S5.4)
 │   │   ├── definite_assign / definite_init.{h,cpp} # definite assignment of locals (control-flow.md §5)
 │   │   │                        #   and of fields in `__init__` (classes-inheritance.md §4a)
 │   │   ├── cfg / ssa / liveness / escape.{h,cpp}

@@ -81,6 +81,7 @@ NATPY_SOURCES = [
     "src/analysis/ssa.cpp",
     "src/analysis/liveness.cpp",
     "src/analysis/escape.cpp",
+    "src/analysis/shape_verify.cpp",
     "src/analysis/definite_init.cpp",
     "src/analysis/definite_assign.cpp",
     "src/analysis/noexcept_inference.cpp",
@@ -1391,6 +1392,10 @@ def main() -> None:
         [_src("analysis", "ownership_verify.cpp"), _src("analysis", "operand_use.cpp"), _src("ir", "conversion.cpp"),
          _src("sema", "types.cpp")],
     )
+    shape_verify_test = _compile_and_link_cpp_test(
+        "shape_verify_test",
+        [_src("analysis", "shape_verify.cpp"), _src("ir", "conversion.cpp"), _src("sema", "types.cpp")],
+    )
     cpp_text_test = _compile_and_link_cpp_test("cpp_text_test", [_src("codegen", "cpp_text.cpp")])
 
     runtime_test_libs = [] if request.target_platform == request.target_platform.WINDOWS_DESKTOP else ["pthread"]
@@ -1480,6 +1485,7 @@ def main() -> None:
         ("natpy_cpp_text_test", cpp_text_test),
         ("natpy_conversion_verify_test", conversion_verify_test),
         ("natpy_ownership_verify_test", ownership_verify_test),
+        ("natpy_shape_verify_test", shape_verify_test),
         ("natpy_terminal_test", terminal_test),
         ("natpy_lock_check_test", lock_check_test),
         *sorted(runtime_test_exes.items()),
