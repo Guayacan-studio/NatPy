@@ -1,18 +1,21 @@
 # natpy-test: kind=native-only expect=run
 # summary: what CPython cannot check. A protocol method whose body is only `...`, `pass`, a docstring or a constant raises
 #   NotImplementedError when it is called and returns a value (CPython returns None). A class with hand-written C++
-#   members releases what its declarations say: nothing for scalars and raw pointers, anything otherwise
-# exercises: 04-compiler-internals/store-effects.md §2, 04-compiler-internals/noexcept-inference.md
+#   members releases what its declarations say: nothing for scalars and raw pointers, anything otherwise. A constant past
+#   int64_t wraps. A native type may be `None` too. A `for` drives a class that derives from Iterator, and a generator
+#   method of a value type hands its own copy of `self` to hand-written C++
+# exercises: 01-type-system/primitives.md, 03-semantics/modules.md §6.4a, 04-compiler-internals/store-effects.md §2, 04-compiler-internals/noexcept-inference.md
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import Protocol, final
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from typing import Final, Protocol, final
 from typing import cast as typing_cast
 
 import cython
 from cython import cast
 from cython.libcpp import vector
-from natpy import __emit_cpp__
+from natpy import __emit_cpp__, value_type
 
 
 class Measured(Protocol):
@@ -175,8 +178,95 @@ def test_glue_members() -> None:
     assert h.part.with_count(h.new_word()) == "q5" and h.part.with_count(h.new_numbers()) == "q1"
 
 
+WRAPPED: Final = 9223372036854775807 + 1
+WRAPPED_DIFFERENCE: Final = -9223372036854775807 - 2
+WRAPPED_SHIFT: Final = 3 << 63
+WRAPPED_NEGATION: Final = -(-9223372036854775807 - 1)
+
+
+def test_wrapped_constants() -> None:
+    assert WRAPPED < 0 and WRAPPED_DIFFERENCE > 0 and WRAPPED_SHIFT == WRAPPED_NEGATION == WRAPPED
+
+
+class Sample:
+    level: cython.int | None
+
+    def __init__(self) -> None:
+        self.level = None
+
+
+def or_one(x: cython.double | None) -> float:
+    if x is None:
+        return 1.0
+    return x + 1
+
+
+def test_optional_natives() -> None:
+    s = Sample()
+    assert s.level is None
+    s.level = 4
+    assert s.level is not None and s.level == 4
+    assert or_one(2.5) == 3.5 and or_one(None) == 1.0
+    levels: list[cython.int | None] = [None, 3]
+    assert len(levels) == 2 and levels[0] is None and levels[1] == 3
+
+
+class Countdown(Iterator[int]):
+    n: int
+
+    def __init__(self, n: int) -> None:
+        self.n = n
+
+    def __iter__(self) -> Iterator[int]:
+        return self
+
+    def __next__(self) -> bool:
+        self.n -= 1
+        return self.n >= 0
+
+    def __value__(self) -> int:
+        return self.n
+
+
+class Slow(Countdown):
+    pass
+
+
+def test_own_iterators() -> None:
+    t = 0
+    for k in Countdown(3):
+        t = t * 10 + k
+    for k in Slow(3):
+        t = t * 10 + k
+    assert t == 210210
+
+
+@value_type
+@dataclass
+class Span:
+    lo: int
+    hi: int
+
+    def steps(self) -> Iterator[int]:
+        for k in range(self.lo, self.hi):
+            yield k + width(self)
+        yield __emit_cpp__[int]("[](const Span& s) { return s.hi * 100; }(*this)")
+
+
+def width(s: Span) -> int:
+    return s.hi - s.lo
+
+
+def test_generator_of_a_value() -> None:
+    assert [k for k in Span(1, 3).steps()] == [3, 4, 300]
+
+
 def __main__() -> int:
     test_cast_of_a_function()
     test_stubs()
     test_glue_members()
+    test_wrapped_constants()
+    test_optional_natives()
+    test_own_iterators()
+    test_generator_of_a_value()
     return 0
