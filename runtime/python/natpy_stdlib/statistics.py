@@ -68,7 +68,7 @@ def geometric_mean(data: Iterable[float] | Iterable[int]) -> float:
         else:
             raise StatisticsError("No negative inputs allowed")
     if len(logs) == 0:
-        raise StatisticsError("geometric mean requires a non-empty dataset containing positive numbers")
+        raise StatisticsError("Must have a non-empty dataset")
     return math.exp(math.fsum(logs) / len(logs))
 
 
@@ -133,7 +133,7 @@ def median_grouped(data: Iterable[float] | Iterable[int], interval: float = 1.0)
         raise StatisticsError("no median for empty data")
     x: float = values[n // 2]
     low: int = 0
-    while low < n and values[low] < x:
+    while values[low] < x:
         low += 1
     high: int = low
     while high < n and values[high] == x:

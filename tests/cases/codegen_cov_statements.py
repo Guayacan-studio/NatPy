@@ -466,6 +466,7 @@ def test_targets() -> None:
     )
     assert extends([], [7, 8]) == (
         "[1, 2, 5, 6, 7, 8, 3, 4, 4, 8] [0.5, 1.5, 2.0] [True, False, True] ['a', 'b', 'c'] [1.5, 2.5] 4")
+    assert drain() == "3 5 6"
 
 
 def test_loops() -> None:

@@ -547,20 +547,12 @@ def _is_digit(c: str, base: int) -> bool:
     return base == 16 and (("a" <= c <= "f") or ("A" <= c <= "F"))
 
 
-def _digit_value(c: str) -> int:
-    if "0" <= c <= "9":
-        return ord(c) - 48
-    if "a" <= c <= "f":
-        return ord(c) - 87
-    return ord(c) - 55
-
-
 def _numeric_charref(digits: str, base: int) -> str:
     num: int = 0
     for c in digits:
         # Anything past U+10FFFF is U+FFFD whatever its size; stop before the int64 can overflow.
         if num <= 0x10FFFF:
-            num = num * base + _digit_value(c)
+            num = num * base + int(c, 16)
     if num in _INVALID_CHARREFS:
         return _INVALID_CHARREFS[num]
     if 0xD800 <= num <= 0xDFFF or num > 0x10FFFF:

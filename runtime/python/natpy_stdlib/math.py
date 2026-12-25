@@ -398,11 +398,9 @@ def isqrt(n: int) -> int:
         return static_cast<int64_t>(0);
     }
     uint64_t x = static_cast<uint64_t>(std::sqrt(static_cast<double>(un)));
-    while (x > 0 && x > un / x) {
+    // The estimate is never low: the square of the root rounds to a double whose square root rounds to the root itself.
+    while (x > un / x) {
         x--;
-    }
-    while ((x + 1) * (x + 1) <= un) {
-        x++;
     }
     return static_cast<int64_t>(x);
     """)
@@ -424,13 +422,10 @@ def ceil(x: float) -> int:
 
 def round(x: float, ndigits: int | None = None) -> float:
     """Round to *ndigits* decimal places (default: 0)."""
-    n: int = 0 if ndigits is None else ndigits
-    if n == 0:
+    if ndigits is None:
         return __emit_cpp__[float]("std::round(x)")
-    else:
-        factor: float = 10.0 ** n
-        result: float = round(x * factor) / factor
-        return result
+    factor: float = 10.0 ** ndigits
+    return round(x * factor) / factor
 
 
 # --- Comparison and classification -------------------------------------
@@ -619,11 +614,7 @@ def ldexp(x: float, i: int) -> float:
     """Return `x * 2**i`."""
     if x == 0.0 or isinf(x) or isnan(x):
         return x
-    if i > 100000:
-        i = 100000
-    if i < -100000:
-        i = -100000
-    result: float = __emit_cpp__[float]("std::ldexp(x, static_cast<int>(i))")
+    result: float = __emit_cpp__[float]("std::ldexp(x, static_cast<int>(std::clamp<int64_t>(i, -100000, 100000)))")
     if unlikely(isinf(result)):
         raise OverflowError("math range error")
     return result
@@ -840,22 +831,14 @@ def _vector_norm(values: list[float]) -> float:
 
 def hypot(*coordinates: float) -> float:
     """Return the Euclidean norm `sqrt(sum(x**2 for x in coordinates))`, for any number of coordinates."""
-    values: list[float] = []
-    for c in coordinates:
-        values.append(c)
-    return _vector_norm(values)
+    return _vector_norm(list(coordinates))
 
 
 def dist(p: Sequence[float], q: Sequence[float]) -> float:
     """Return the Euclidean distance between points *p* and *q* (equal dimension)."""
     if len(p) != len(q):
         raise ValueError("both points must have the same number of dimensions")
-    diffs: list[float] = []
-    i: int = 0
-    while i < len(p):
-        diffs.append(p[i] - q[i])
-        i += 1
-    return _vector_norm(diffs)
+    return _vector_norm([a - b for a, b in zip(p, q)])
 
 
 # --- Sums and products ------------------------------------------------------
@@ -936,15 +919,13 @@ _INT_MIN: Final[int] = -9223372036854775807 - 1
 
 def _mul_checked(a: int, b: int) -> int:
     """`a * b`, `OverflowError` when it does not fit in 64 bits."""
-    if a == 0 or b == 0:
-        return 0
-    if a == _INT_MIN or b == _INT_MIN:
-        if a == 1 or b == 1:
-            return _INT_MIN
-        raise OverflowError("integer result does not fit in a 64-bit int")
-    ua: int = a if a >= 0 else -a
-    ub: int = b if b >= 0 else -b
-    if ua > _INT_MAX // ub:
+    fits: bool = __emit_cpp__[bool]("""[&]() -> bool {
+        const uint64_t ua = a < 0 ? uint64_t{0} - static_cast<uint64_t>(a) : static_cast<uint64_t>(a);
+        const uint64_t ub = b < 0 ? uint64_t{0} - static_cast<uint64_t>(b) : static_cast<uint64_t>(b);
+        const uint64_t limit = static_cast<uint64_t>(INT64_MAX) + ((a < 0) != (b < 0) ? 1 : 0);
+        return ub == 0 || ua <= limit / ub;
+    }()""")
+    if not fits:
         raise OverflowError("integer result does not fit in a 64-bit int")
     return a * b
 

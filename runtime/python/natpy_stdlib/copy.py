@@ -17,7 +17,7 @@ This module itself is still an ordinary stdlib module compiled like any
 other, so the stub's *declaration* is genuinely emitted as a real C++
 function (just never called from generated code); a bare `...` body compiles
 to an empty function with a non-`bool`/non-`object` return type, which MSVC
-rejects outright (C4716 "must return a value") -- hence the trivial `return x`
+rejects outright (C4716 "must return a value") -- hence the `raise`
 below. It exists so `from copy import deepcopy` resolves for readability
 (`copy` is already in outline.cpp's `is_recognized_external_module`
 whitelist, so none of this is strictly required for import resolution
@@ -27,4 +27,4 @@ from __future__ import annotations
 
 
 def deepcopy[T](x: T) -> T:
-    return x
+    raise NotImplementedError("copy.deepcopy is a compiler intrinsic")

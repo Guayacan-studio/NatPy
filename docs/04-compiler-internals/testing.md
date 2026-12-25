@@ -829,7 +829,8 @@ Fixture builds share a compile cache ([pipeline.md §7b](pipeline.md#7b-the-comp
 `~/.cache/natpy/compile-cache`, which outlives the work directory and the
 checkout, so a run recompiles only the translation units whose inputs
 changed since any earlier run on the machine. It is emptied whole before a
-run once it holds more than `--compile-cache-limit` MiB (8 GiB): nothing
+run once it holds more than `--compile-cache-limit` MiB (8 GiB), unless another
+run on the machine is using it (a lock file beside it says so): nothing
 records which entries are used, and a file's times decide nothing
 (AGENTS.md rule 11).
 
