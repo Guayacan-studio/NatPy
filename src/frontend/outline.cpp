@@ -699,6 +699,20 @@ void report_orphan_overloads(const std::map<std::string, std::vector<FunctionSig
     }
 }
 
+// CPython keeps the last definition of a name; C++ would get both. A property's setter and an implementation after its
+// `@overload` signatures are one definition: the setter has a name of its own by now, the signatures are folded.
+template <class Decl>
+void report_repeated_definition(const std::vector<Decl>& earlier, const Decl& decl, DiagnosticSink& diagnostics) {
+    for (const Decl& e : earlier) {
+        if (e.name != decl.name) continue;
+        diagnostics.emplace_back(Severity::Error, Stage::Outline,
+                                 "'" + decl.name + "' is already defined at line " + std::to_string(e.span.line.value_or(0)) +
+                                     ": this definition would replace it, so remove one of them",
+                                 decl.span);
+        return;
+    }
+}
+
 ClassDecl extract_class(const AstNode& class_def, const std::set<std::string>& module_fn_names,
                         const std::map<std::string, std::string>& module_bindings, DiagnosticSink& diagnostics) {
     ClassDecl decl;
@@ -750,7 +764,10 @@ ClassDecl extract_class(const AstNode& class_def, const std::set<std::string>& m
         if (item.kind() == "FunctionDef" || item.kind() == "AsyncFunctionDef") {
             std::optional<FunctionSig> sig =
                 fold_overload_stub(extract_function_sig(item, module_fn_names, module_bindings), pending_overloads);
-            if (sig.has_value()) decl.methods.push_back(std::move(*sig));
+            if (sig.has_value()) {
+                report_repeated_definition(decl.methods, *sig, diagnostics);
+                decl.methods.push_back(std::move(*sig));
+            }
         } else if (item.kind() == "AnnAssign") {
             const AstNode& target = item.node("target");
             if (target.kind() != "Name") {
@@ -1055,7 +1072,7 @@ std::optional<LiteralConst> literal_final_value(TypeExpr annotation, const AstNo
     return std::nullopt;
 }
 
-void maybe_extract_module_var(const AstNode& stmt, std::vector<ModuleVar>& out) {
+void maybe_extract_module_var(const AstNode& stmt, std::vector<ModuleVar>& out, DiagnosticSink& diagnostics) {
     if (stmt.kind() != "AnnAssign") return;
     const AstNode& target = stmt.node("target");
     if (target.kind() != "Name") return;
@@ -1065,6 +1082,7 @@ void maybe_extract_module_var(const AstNode& stmt, std::vector<ModuleVar>& out) 
     var.value = stmt.child("value");
     var.literal_final_value = literal_final_value(var.type, var.value);
     var.span = stmt.span();
+    report_repeated_definition(out, var, diagnostics);
     out.push_back(std::move(var));
 }
 
@@ -1271,11 +1289,14 @@ void walk_module_body(const AstNode& module_node, ModuleOutline& outline, Diagno
         seen_non_import = true;
 
         if (kind == "ClassDef") {
-            outline.classes.push_back(extract_class(stmt, module_fn_names, module_bindings, diagnostics));
+            ClassDecl decl = extract_class(stmt, module_fn_names, module_bindings, diagnostics);
+            report_repeated_definition(outline.classes, decl, diagnostics);
+            outline.classes.push_back(std::move(decl));
         } else if (kind == "FunctionDef" || kind == "AsyncFunctionDef") {
             std::optional<FunctionSig> sig =
                 fold_overload_stub(extract_function_sig(stmt, module_fn_names, module_bindings), pending_overloads);
             if (sig.has_value()) {
+                report_repeated_definition(outline.functions, *sig, diagnostics);
                 std::string fn_name = sig->name;  // capture before the move below
                 outline.functions.push_back(std::move(*sig));
                 // Every module-level function is a *candidate* custom-
@@ -1291,7 +1312,7 @@ void walk_module_body(const AstNode& module_node, ModuleOutline& outline, Diagno
         } else if (kind == "TypeAlias") {
             extract_type_alias(stmt, outline.type_aliases);
         } else if (kind == "AnnAssign") {
-            maybe_extract_module_var(stmt, outline.variables);
+            maybe_extract_module_var(stmt, outline.variables, diagnostics);
         } else if (kind == "Assign") {
             // `__all__` only lists what `import *`, which NatPy has not, would take.
             const std::vector<AstValue>& targets = stmt.list("targets");

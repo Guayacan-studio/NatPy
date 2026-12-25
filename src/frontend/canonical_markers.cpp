@@ -349,6 +349,13 @@ private:
         if (reject_ambiguous(deco.as_node())) return;
         const Marker* marker = canonicalize(deco);
         const AstNode& node = deco.as_node();
+        static const std::set<std::string> takes_the_function = {"property", "staticmethod",   "classmethod",
+                                                                 "overload", "abstractmethod", "final"};
+        const std::string known = node.kind() == "Call" ? id_of(node.node("func")) : "";
+        if (takes_the_function.count(known) != 0) {
+            error(node.span(), "'@" + known + "' takes no parentheses: it is given the function itself");
+            return;
+        }
         if (marker != nullptr && marker->on_function) return;
         if (marker == nullptr && reject_impostor(node)) return;
         const AstNode& callee = decorator_callee(node);
