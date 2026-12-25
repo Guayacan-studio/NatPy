@@ -836,7 +836,7 @@ private:
         const TypedNode typed = type_expr(lambda);
         pending_lambda_param_types_ = std::move(saved);
         diagnostics_.erase(diagnostics_.begin() + static_cast<std::ptrdiff_t>(mark), diagnostics_.end());
-        return typed.children[0].type;
+        return displayed_value_type(typed.children[0]);  // it returns a generator as an iterator too
     }
     // Control-flow narrowing facts (nullability.md §4): narrowing key -> the narrower static type a
     // read of it has at the current point. See the "control-flow type narrowing" section below.
@@ -2394,7 +2394,7 @@ private:
                 if (elem_type.nullable) place_none_values(*it, elem_type);
                 continue;
             }
-            if (same_slots(it->type->id, elem)) continue;
+            if (same_slots(it->type->id, elem) && !it->type->is_generator) continue;
             maybe_mark_box(*it, elem_type);
             if (!is_object_id(elem)) retarget_value_to_target(*it, elem_type);
         }
@@ -5918,7 +5918,8 @@ private:
         if (!(target_type.id.module.empty() && target_type.id.name == "object")) return;
         if (!value_node.type.has_value()) return;
         const ResolvedType& vt = *value_node.type;
-        bool already_object = vt.id.module.empty() && vt.id.name == "object";
+        // A generator of objects is typed by its items, and is none of them.
+        bool already_object = vt.id.module.empty() && vt.id.name == "object" && !vt.is_generator;
         // A None literal/marker must never be boxed (it lowers to the bare
         // runtime `None`/nullopt spelling, not to a Boxed<T>).
         bool is_none_marker = vt.is_none_marker;
@@ -11830,19 +11831,12 @@ private:
         } else if (k == "Subscript") {
             node.kind = TypedNodeKind::Subscript;
             node.type = type_of_subscript(expr, node);
-        } else if (k == "List") {
+        } else if (k == "List" && !is_store) {
             node.kind = TypedNodeKind::ListExpr;
-            for (const AstNode& v : expr.nodes("elts")) {
-                // `is_store` forwarded: a `List` node is only ever typed
-                // with is_store=true when it's itself a tuple/list-unpacking
-                // assignment target (`[a, b] = ...`) -- each element is then
-                // itself a target, not a read, exactly like the Tuple case
-                // just below.
-                node.children.push_back(is_store ? type_expr(v, true) : type_display_element(v));
-            }
+            for (const AstNode& v : expr.nodes("elts")) node.children.push_back(type_display_element(v));
             node.type = make_list_reference();
             infer_sequence_literal_arg(node);
-        } else if (k == "Tuple") {
+        } else if (k == "Tuple" || k == "List") {  // `[a, *b] = xs` binds as `(a, *b) = xs` does
             node.kind = TypedNodeKind::TupleExpr;
             for (const AstNode& v : expr.nodes("elts")) {
                 node.children.push_back(is_store ? type_expr(v, true) : type_display_element(v));
@@ -17403,7 +17397,8 @@ private:
             TypedNode arg = type_expr(*pos_ast[0]);
             bool result = false;
             if (arg.type.has_value()) {
-                if (const ClassInterface* ci = find_class_interface(arg.type->id)) {
+                const bool of_class = is_type_value_type(arg.type->id) && !arg.type->id.args.empty();
+                if (const ClassInterface* ci = find_class_interface(of_class ? arg.type->id.args[0] : arg.type->id)) {
                     result = ci->dataclass.present;
                 }
             }
@@ -21976,9 +21971,11 @@ private:
             // synthesized Callable type (e.g. infer_generic_return_type binding a
             // generic callee's own type parameter from it) sees the widened return.
             bool have_widened_target = target_return_type.has_value() && !target_return_type->is_type_param;
-            callable_args.push_back(have_widened_target                     ? target_return_type->id
-                                    : node.children[0].type->is_none_marker ? TypeId{"", "None", {}}
-                                                                            : node.children[0].type->id);
+            const ResolvedType& body_type = *node.children[0].type;
+            callable_args.push_back(have_widened_target      ? target_return_type->id
+                                    : body_type.is_none_marker ? TypeId{"", "None", {}}
+                                    : body_type.is_generator   ? TypeId{"builtins", "_Iterator", {body_type.id}}
+                                                               : body_type.id);
             ResolvedType callable;
             callable.id = TypeId{"", "Callable", std::move(callable_args)};
             callable.category = TypeCategory::Reference;

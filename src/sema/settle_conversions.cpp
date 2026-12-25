@@ -44,7 +44,8 @@ void settle_element(TypedNode& element, const TypeId& slot, const TypeOf& type_o
     const ResolvedType& have = *element.type;
     const ResolvedType& want = *element.annotations.slot;
     if (is_object(slot)) {
-        if (!is_object(have.id) && !have.is_none_marker) {
+        // A generator is typed by its items: one of objects is none itself.
+        if ((have.is_generator || !is_object(have.id)) && !have.is_none_marker) {
             element.annotations.conversions.set(ConversionKind::Box);
         }
         return;

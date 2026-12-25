@@ -4284,7 +4284,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (!value.type.has_value() || !value.type->is_generator || value.annotations.conversions.boxes()) {
             return value_text;
         }
-        if (is_generator(slot)) return value_text;
+        // A view of its items as the slot's already is the iterator.
+        if (is_generator(slot) || value.annotations.conversions.has(ConversionKind::Variance)) return value_text;
         const std::string handle = generator_as("_Iterator", value_text, is_place(value));
         if (!is_nullable(slot) || slot->is_type_param || is_builtin_type(slot, "_Iterator")) return handle;
         ResolvedType held = *slot;
@@ -6228,7 +6229,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // The None of the function's own nullable storage; a nested `def` has no resolved type of its own.
         if (is_none_literal(*retval.ast)) {
             return current_return_type_.has_value() ? none_literal_for(*current_return_type_) : "NatPy::rt::natpy_none";
-        } else if (is_generator(retval.type) && current_return_cpp_type_.find("NatPy::rt::Ref<") == 0) {
+        } else if (is_generator(retval.type) && !retval.annotations.conversions.has(ConversionKind::Variance) &&
+                   current_return_cpp_type_.find("NatPy::rt::Ref<") == 0) {
             // `return some_generator()` from a function declared
             // `-> Iterable[T]`/`-> Iterator[T]` (and not itself a
             // generator): the expression's own C++ type is the
@@ -6813,7 +6815,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                     }
                     break;
                 case ConversionKind::Variance:
-                    if (value != nullptr) text = generator_into_slot(text, *value, std::nullopt);  // none for a narrowed name
+                    // No value for a narrowed name.
+                    if (value != nullptr && is_generator(value->type))
+                        text = generator_as("_Iterator", text, is_place(*value));
                     text = wrap_variance_view(text, step);
                     break;
                 case ConversionKind::Number:
@@ -14229,7 +14233,7 @@ private:
             const std::string sink = result + "->" + sink_method;
             for (const TypedNode& c : node.children) {
                 if (c.kind == TypedNodeKind::Unpack) {
-                    write_unpack_into(out, c, sink, slot_cpp);
+                    write_unpack_into(out, c, sink, slot_cpp, node.kind == TypedNodeKind::SetExpr);
                     continue;
                 }
                 const std::string item = lead(out, 0, c, Lifetime::Block, [&] { return display_plain_element(c, slot_cpp); });
