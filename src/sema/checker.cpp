@@ -5128,9 +5128,9 @@ private:
     // Whether the right operand of `left OP right` is dereferenced by the operator itself: true for a
     // builtin left operand (`1 + x`, `"a" + s`), false for a class whose dunder declares what its
     // parameter accepts, and for `str % None` (any right operand is valid there).
-    bool right_operand_is_dereferenced(const std::optional<ResolvedType>& left, const std::string& opkind) {
+    bool right_operand_is_dereferenced(const std::optional<ResolvedType>& left, const ResolvedType& right, const std::string& opkind) {
         if (!left.has_value() || left->is_type_param) return false;
-        const bool builtin_left = is_numeric_primitive(*left) ||
+        const bool builtin_left = is_numeric_primitive(*left) || (is_native_scalar(*left) && is_native_scalar(right)) ||
                                   ((left->id.module.empty() || left->id.module == "builtins") &&
                                    (left->id.name == "str" || left->id.name == "bytes" ||
                                     left->id.name == "bytearray" || left->id.name == "list" ||
@@ -8333,7 +8333,7 @@ private:
         const size_t value_index = 1;
         if (ttype.has_value()) expect_lambdas(value, *ttype);
         TypedNode vn = ttype.has_value() && is_numeric_primitive(*ttype) ? type_number_operand(value) : type_expr(value);
-        if (vn.type.has_value() && right_operand_is_dereferenced(ttype, opkind)) {
+        if (vn.type.has_value() && right_operand_is_dereferenced(ttype, *vn.type, opkind)) {
             require_non_null_receiver(vn, aug_use, value.span());
         }
         vtype = vn.type;
@@ -13827,7 +13827,7 @@ private:
         TypedNode rn = type_right_operand(right, ln.type, op.kind());
         const std::string operator_use = "apply operator '" + python_symbol_for(op.kind()) + "' to";
         if (ln.type.has_value()) require_non_null_receiver(ln, operator_use, left.span());
-        if (rn.type.has_value() && right_operand_is_dereferenced(ln.type, op.kind())) {
+        if (rn.type.has_value() && right_operand_is_dereferenced(ln.type, *rn.type, op.kind())) {
             require_non_null_receiver(rn, operator_use, right.span());
         }
         // A display with no element evidence (`xs + [None]`, `xs + []`) takes the other operand's container type.
@@ -14743,7 +14743,7 @@ private:
                 if (node.children[i].type.has_value()) {
                     require_non_null_receiver(node.children[i], "order", expr.span());
                     if (node.children[i + 1].type.has_value() &&
-                        right_operand_is_dereferenced(node.children[i].type, opkind)) {
+                        right_operand_is_dereferenced(node.children[i].type, *node.children[i + 1].type, opkind)) {
                         require_non_null_receiver(node.children[i + 1], "order", expr.span());
                     }
                 }
