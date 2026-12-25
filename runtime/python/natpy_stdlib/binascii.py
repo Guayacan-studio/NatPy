@@ -105,17 +105,13 @@ def a2b_base64(data: bytes | bytearray | str, strict_mode: bool = False) -> byte
         ch: int = raw[i]
         if ch == 61:
             pads += 1
-            if quad_pos >= 2 and quad_pos + pads <= 4:
-                i += 1
-                continue
-            if not strict_mode:
-                i += 1
-                continue
-            if quad_pos == 1:
-                break
-            if quad_pos == 0 and i == 0:
-                raise Error("Leading padding not allowed")
-            raise Error("Excess padding not allowed")
+            # Padding that completes no group is skipped like any character outside the alphabet.
+            if strict_mode and (quad_pos < 2 or quad_pos + pads > 4):
+                if quad_pos == 1:
+                    break
+                raise Error("Leading padding not allowed" if i == 0 else "Excess padding not allowed")
+            i += 1
+            continue
         value: int = _base64_value(ch)
         if value >= 64:
             if strict_mode:
@@ -123,9 +119,7 @@ def a2b_base64(data: bytes | bytearray | str, strict_mode: bool = False) -> byte
             i += 1
             continue
         if pads > 0 and strict_mode:
-            if quad_pos + pads == 4:
-                raise Error("Excess data after padding")
-            raise Error("Discontinuous padding not allowed")
+            raise Error("Excess data after padding" if quad_pos + pads == 4 else "Discontinuous padding not allowed")
         pads = 0
         if quad_pos == 0:
             quad_pos = 1

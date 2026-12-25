@@ -430,9 +430,10 @@ def test_dunders() -> None:
     assert raises(lambda: if_branch(bad)) == "ValueError" and if_branch(good) == 1
     assert raises(lambda: comp_branch(bad)) == "ValueError" and comp_branch(good) == [0, 1, 2]
     assert raises(lambda: add_reflected(bad)) == "ValueError" and add_reflected(good) == "a4"
-    empty: set[Boom] = set()
-    assert raises(lambda: in_set(bad, empty)) == "ValueError" and not in_set(good, empty)
-    assert raises(lambda: add_to_set(bad, empty)) == "ValueError"
+    # An empty container may answer without hashing (collections.md §6a).
+    other: set[Boom] = {Boom(5)}
+    assert raises(lambda: in_set(bad, other)) == "ValueError" and not in_set(good, other)
+    assert raises(lambda: add_to_set(bad, other)) == "ValueError"
     d: dict[Boom, int] = {}
     assert raises(lambda: store_key(bad, d)) == "ValueError"
     store_key(good, d)
