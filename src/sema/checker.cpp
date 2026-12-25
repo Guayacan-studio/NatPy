@@ -9407,6 +9407,7 @@ private:
         if (!id.has_value() && target.kind() == "Name") {
             const std::string name = get_id(target);
             id = name == "tuple" || name == "type" ? TypeId{"", name, {}} : class_type_id_by_name(name);
+            if (!id.has_value() && name == "object") id = make_reference(name).id;
         }
         if (id.has_value()) ids.push_back(*id);
         return ids;
