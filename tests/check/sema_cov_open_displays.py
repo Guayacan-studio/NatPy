@@ -9,7 +9,7 @@ def gen(n: int) -> Iterator[int]:
 
 
 def subscripted(b: bool) -> None:
-    ({} if b else {}).get(1)  # ERR cannot infer the type of this expression: nothing says what its elements are -- annotate the variable it goes into, or give its empty display a type
+    ({} if b else {}).get(1)
     ([] if b else [])[0]  # ERR 'list' object is not subscriptable
 
 

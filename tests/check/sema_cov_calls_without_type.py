@@ -116,7 +116,7 @@ def items_of_nothing_known(p: cython.pointer) -> None:
 
 
 def lambdas_of_unknown_parameters() -> None:
-    same(lambda q: q)  # ERR cannot infer the type of this expression: nothing says what its elements are -- annotate the variable it goes into, or give its empty display a type
+    same(lambda q: q)
     take_bare(lambda q: q)  # ERR incompatible type: a function is not assignable to 'Callable'
     f: Callable = lambda q: q  # ERR incompatible type: a function is not assignable to 'Callable'
 

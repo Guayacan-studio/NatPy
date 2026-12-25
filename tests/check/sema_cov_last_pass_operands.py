@@ -246,7 +246,7 @@ def print_1_math() -> None:
 
 
 def max_empty_list_empty_list_plus_1() -> None:
-    y = max([], []) + [1]  # ERR cannot infer the type of this expression: nothing says what its elements are -- annotate the variable it goes into, or give its empty display a type
+    y = max([], []) + [1]  # ERR cannot infer the type of this expression: nothing says what its elements are
 
 
 def print_lcn_lambda_q_none() -> None:

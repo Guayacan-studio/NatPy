@@ -226,6 +226,85 @@ def test_lambdas_that_return_lambdas() -> None:
     assert last(3) == 6 and applied(last) == 8 and held(1) == 4
 
 
+def many[T](*xs: T) -> list[T]:
+    return [x for x in xs]
+
+
+def shown_as_object(o: object) -> str:
+    return str(o)
+
+
+def test_calls_that_bind_nothing() -> None:
+    n = 2
+    many()
+    assert f"{many()}" == "[]" and len(many()) == 0 and shown_as_object(many()) == "[]" and str([] * n) == "[]"
+    assert len([] * 2) == 0 and [] + [] + [] == [] and [q for q in [] + []] == []
+
+
+def either[T: A](x: T, d: T) -> T:
+    return x if isinstance(x, D) else d
+
+
+def collected[T: A](x: T, others: list[T]) -> list[T]:
+    if isinstance(x, D):
+        ys = [x] + others
+        kept = {"k": x}
+        kept["j"] = others[0]
+        held = Box(x)
+        others.append(held.v)
+        x = others[0]
+        return ys
+    return [x]
+
+
+def test_a_tested_value_stays_of_its_parameter() -> None:
+    assert either(D(), D()).me() == "D" and either(A(), D()).me() == "D"
+    more: list[A] = [A()]
+    assert len(collected(D(), [D()])) == 2 and len(collected(A(), more)) == 1
+
+
+def concatenated[S: list[int]](a: S, b: S) -> S:
+    return a + b
+
+
+def repeated[S: list[int]](a: S) -> S:
+    return a * 2
+
+
+def popped[S: list[int]](a: S) -> int:
+    return a.pop() + 1
+
+
+def merged[S: set[int]](a: S, b: S) -> int:
+    return len(a | b)
+
+
+def members[B: Box[int]](a: B) -> int:
+    v = a.v
+    return v + a.v + 1 + -a
+
+
+class Vector:
+    x: int
+
+    def __init__(self, x: int) -> None:
+        self.x = x
+
+    def __neg__(self) -> Vector:
+        return Vector(-self.x)
+
+
+def with_opposite[V: Vector](v: V) -> list[V]:
+    pair = [v, -v]
+    return pair
+
+
+def test_bounds_with_type_arguments() -> None:
+    assert concatenated([1], [2]) == [1, 2] and repeated([1]) == [1, 1] and popped([1, 2]) == 3
+    assert merged({1}, {2}) == 2 and members(IntBox(4)) == 13
+    assert with_opposite(Vector(3))[1].x == -3
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_empty_containers, test_empty_containers.__name__)
     registry.add_test_method(test_isinstance_of_functions_and_calls, test_isinstance_of_functions_and_calls.__name__)
@@ -234,3 +313,6 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_unary_operators_of_a_bounded_parameter, test_unary_operators_of_a_bounded_parameter.__name__)
     registry.add_test_method(test_calls, test_calls.__name__)
     registry.add_test_method(test_lambdas_that_return_lambdas, test_lambdas_that_return_lambdas.__name__)
+    registry.add_test_method(test_calls_that_bind_nothing, test_calls_that_bind_nothing.__name__)
+    registry.add_test_method(test_a_tested_value_stays_of_its_parameter, test_a_tested_value_stays_of_its_parameter.__name__)
+    registry.add_test_method(test_bounds_with_type_arguments, test_bounds_with_type_arguments.__name__)

@@ -1099,9 +1099,6 @@ std::optional<ResolvedType> TypeResolver::resolve_subscript(const AstNode& node,
     } else {
         push_arg(slice);
     }
-    if (form == "Callable" && written == 0) {
-        return error("a 'Callable' lists its parameter types, then names its result: 'Callable[[A, B], R]'");
-    }
     const auto wrong_count = [&](size_t expected) {
         error("'" + base_name + "[...]' expects " + std::to_string(expected) + " type argument(s), got " +
               std::to_string(written));
