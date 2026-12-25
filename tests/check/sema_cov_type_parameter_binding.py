@@ -400,6 +400,10 @@ def first_of[T](xs: Iterable[T]) -> T:
     return next(iter(xs))
 
 
+def one_value[T](x: T) -> int:
+    return 1
+
+
 def named_class[T](t: type[T]) -> int:
     return 1
 
@@ -407,6 +411,7 @@ def named_class[T](t: type[T]) -> int:
 def generators_and_builtin_classes(c: bool) -> None:
     a: str = first_of(made(lambda x: x) if c else gen(1))  # ERR incompatible type: 'int' is not assignable to 'str'
     named_class(object)
+    one_value(made(lambda x: x) if c else gen(1))
     named_class(KeyError)
 
 
