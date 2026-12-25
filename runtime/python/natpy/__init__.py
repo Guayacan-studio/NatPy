@@ -60,6 +60,11 @@ like any cross-module symbol.
     cannot be differentially tested against CPython this way; see this
     docstring's testing caveat below.
 
+  Both shapes take the values the C++ reads as keyword arguments
+  (``__emit_cpp__("Foo_SetSize(foo, n);", foo=self._foo, n=n)``) and two
+  options, ``stores=False`` and ``nothrow=True``. Under CPython the arguments
+  are evaluated and dropped.
+
   ``__emit_cpp__`` is deliberately NOT declared with PEP 696's
   ``def __emit_cpp__[T = None](cpp: str) -> T:`` native generic-function
   syntax, even though this project's ``requires-python = ">=3.14"`` baseline
@@ -137,7 +142,7 @@ class _EmitCppInstantiated(Generic[_T]):
 
     __slots__ = ()
 
-    def __call__(self, cpp: str) -> _T:
+    def __call__(self, cpp: str, /, *, stores: bool = True, nothrow: bool = False, **args: object) -> _T:
         return cast(_T, None)
 
 
@@ -152,7 +157,7 @@ class _EmitCpp:
 
     __slots__ = ()
 
-    def __call__(self, cpp: str) -> None:
+    def __call__(self, cpp: str, /, *, stores: bool = True, nothrow: bool = False, **args: object) -> None:
         """No-op under CPython.
 
         In NatPy, a bare ``__emit_cpp__("raw C++ text")`` statement emits

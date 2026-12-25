@@ -116,7 +116,8 @@ enum class TypedNodeKind {
              //     expressions are walked) but emits nothing.
     EmitCpp,      // `__emit_cpp__("raw text")` (docs/04-compiler-internals/
                   // cpp-glue.md): a compiler-primitive statement recognized
-                  // by sema/checker.cpp. children unused; `ast` points at the
+                  // by sema/checker.cpp. children: the arguments the text
+                  // reads (frontend/glue_call.h); `ast` points at the
                   // original `Expr(Call(...))` node -- codegen pulls the
                   // literal string constant back out of `ast`'s Call's first
                   // arg and emits it verbatim, bypassing normal expression
@@ -128,7 +129,7 @@ enum class TypedNodeKind {
                   // per-expression form -- recognized by sema/checker.cpp's
                   // type_of_call (the Subscript-callee branch), which
                   // resolves `T` (trusted verbatim, same spirit as
-                  // `typing.cast`) as this node's `type`. children unused;
+                  // `typing.cast`) as this node's `type`. children as for EmitCpp;
                   // `ast` points at the whole `Call(func=Subscript(Name(
                   // '__emit_cpp__'), T), args=[Constant(str)])` node --
                   // codegen pulls the literal string constant back out of

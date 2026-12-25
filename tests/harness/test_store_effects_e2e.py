@@ -236,6 +236,56 @@ def __main__() -> int:
 '''
 
 
+# `__emit_cpp__`'s options (cpp-glue.md): what each lets the code around the same glue become.
+GLUE = '''from typing import final
+from natpy import __emit_cpp__
+
+
+@final
+class Body:
+    hp: int
+
+    def __init__(self) -> None:
+        self.hp = 3
+
+    def power(self) -> int:
+        return self.hp
+
+
+@final
+class Host:
+    body: Body
+    data: bytes
+
+    def __init__(self) -> None:
+        self.body = Body()
+        self.data = b"abc"
+
+    def loud(self) -> int:
+        b = self.body
+        n = b.power()
+        __emit_cpp__("(void)data;", data=self.data)
+        return n + b.power()
+
+    def silent(self) -> int:
+        b = self.body
+        n = b.power()
+        __emit_cpp__("(void)data;", data=self.data, stores=False)
+        return n + b.power()
+
+    def quiet(self) -> int:
+        b = self.body
+        n = b.power()
+        __emit_cpp__("(void)n;", stores=False, nothrow=True)
+        return n + b.power()
+
+
+def __main__() -> int:
+    h = Host()
+    return h.loud() + h.silent() + h.quiet() - 18
+'''
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--cxx", help="C++ Compiler")
@@ -436,6 +486,27 @@ def main() -> int:
             continue
         want(any("natpy_copy" in f.read_text(encoding="utf-8") for f in produced) == pinned,
              f"project key store-effect-pins = {key}: pins must be {'kept' if pinned else 'dropped'}")
+
+    glue_src = work / "glue_options.py"
+    glue_src.write_text(GLUE, encoding="utf-8")
+    r = run([args.natpy, str(glue_src), "-c", "--no-gc", "--out-dir", str(work / "glue_out")])
+    glue_cpp = work / "glue_out" / "glue_options" / "__init__.cpp"
+    if r.returncode != 0 or not glue_cpp.exists():
+        failures.append(f"glue options: emit failed (exit {r.returncode}):\n{(r.stdout + r.stderr)[-2000:]}")
+    else:
+        text = glue_cpp.read_text(encoding="utf-8")
+
+        def method(name: str) -> str:
+            found = re.search(r"int64_t Host::" + name + r"\(\).*?\n}", text, re.S)
+            return found.group(0) if found else ""
+
+        owned, borrowed = "Ref<Body> b = this->body;", "Body* b = this->body.get();"
+        want(owned in method("loud") and "natpy_copy(this->data)" in method("loud"),
+             "glue that may store: the object it is used around is held, and so is the buffer's owner:\n" + method("loud"))
+        want(borrowed in method("silent") and "natpy_copy" not in method("silent"),
+             "stores=False: the object and the buffer are borrowed:\n" + method("silent"))
+        want("noexcept" not in method("silent") and "noexcept" in method("quiet") and borrowed in method("quiet"),
+             "nothrow=True: the method is noexcept:\n" + method("quiet"))
 
     # Diagnostics: a spelling the repo does not have, and a value the key does not take.
     r = run([args.natpy, str(src), "--main", "sfmod", "-c", "--out-dir", str(work / "bad1"), "--no-store-effect-pins"])

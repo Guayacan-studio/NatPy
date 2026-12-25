@@ -2,16 +2,21 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cctype>
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <set>
 #include <utility>
 #include <variant>
 
+#include "../codegen/cpp_text.h"
+#include "../codegen/type_mapping.h"
+#include "../frontend/glue_call.h"
 #include "binding.h"
 #include "instantiation_growth.h"
 #include "settle_conversions.h"
@@ -1144,6 +1149,64 @@ private:
             scopes_.back() = entry_scope;
             narrow_env_ = entry_narrow;
         }
+    }
+    // The options and arguments of an `__emit_cpp__` call (cpp-glue.md): each argument is a child of `node`, and the text
+    // of a call with any reads no other local.
+    void type_glue_arguments(const AstNode& call, TypedNode& node) {
+        const natpy::frontend::GlueCall glue = natpy::frontend::glue_of(&call);
+        auto error = [&](const std::string& message, const AstNode& at) {
+            diagnostics_.emplace_back(Severity::Error, Stage::Check, message, at.span());
+        };
+        if (glue.bad_option != nullptr) error("__emit_cpp__()'s 'stores' and 'nothrow' take a literal True or False", *glue.bad_option);
+        std::set<std::string> names;
+        for (const natpy::frontend::GlueCall::Argument& a : glue.args) {
+            if (a.value == nullptr) continue;
+            if (a.name.empty()) {
+                error("__emit_cpp__() takes its C++ arguments by name, not from a '**' mapping", *a.value);
+                continue;
+            }
+            names.insert(a.name);
+            if (natpy::codegen::cpp_safe_identifier(a.name) != a.name) {
+                error("__emit_cpp__() argument '" + a.name + "' is a reserved word or a macro in C++; give it another name", *a.value);
+            }
+            const size_t reported = diagnostics_.size();
+            TypedNode value = type_expr(*a.value);
+            if (diagnostics_.size() == reported) check_glue_argument(a.name, value);
+            node.children.push_back(std::move(value));
+        }
+        if (glue.args.empty()) return;
+        const std::string code = natpy::codegen::blank_comments_and_literals(glue.text);
+        auto is_name_char = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_'; };
+        for (size_t i = 0; i < code.size();) {
+            size_t end = i;
+            while (end < code.size() && is_name_char(code[end])) ++end;
+            const std::string name = code.substr(i, end - i);
+            const size_t before = i == 0 ? std::string::npos : code.find_last_not_of(" \t\r\n", i - 1);
+            const bool member = before != std::string::npos &&
+                                (code[before] == '.' || (before > 0 && (code.compare(before - 1, 2, "->") == 0 ||
+                                                                        code.compare(before - 1, 2, "::") == 0)));
+            if (!name.empty() && !member && names.insert(name).second && lookup_local(name).has_value()) {
+                error("the C++ of this __emit_cpp__() names the local variable '" + name + "', which is not among its arguments; pass '" +
+                          name + "=" + name + "', or rename it in the C++",
+                      call);
+            }
+            i = std::max(end, i + 1);
+        }
+    }
+    void check_glue_argument(const std::string& name, const TypedNode& value) {
+        std::string why;
+        if (!value.type.has_value() || value.type->is_none_marker) {
+            why = "has no value C++ can read";
+        } else if (const TypeId& id = value.type->id; id.module.empty() || id.module == "builtins" || id.module == "array") {
+            const bool list = id.name == "list";
+            if (value.type->nullable && (list || id.name == "bytes" || id.name == "bytearray" || id.name == "array")) {
+                why = "may be None; narrow it before passing its buffer";
+            } else if (list && id.args.size() == 1 && id.args[0].module.empty() && id.args[0].name == "bool") {
+                why = "is a list[bool], which has no contiguous buffer";
+            }
+        }
+        if (why.empty()) return;
+        diagnostics_.emplace_back(Severity::Error, Stage::Check, "__emit_cpp__() argument '" + name + "' " + why, value.span);
     }
     std::optional<ResolvedType> lookup_local(const std::string& name) {
         for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it) {
@@ -7227,6 +7290,7 @@ private:
                         Severity::Error, Stage::Check,
                         "__emit_cpp__() requires exactly one string-literal argument", v->span());
                 }
+                type_glue_arguments(*v, node);
                 node.kind = TypedNodeKind::EmitCpp;
             } else {
                 node.kind = TypedNodeKind::ExprStmt;
@@ -19925,6 +19989,7 @@ private:
                         Severity::Error, Stage::Check,
                         "__emit_cpp__[T]() requires exactly one string-literal argument", expr.span());
                 }
+                type_glue_arguments(expr, node);
                 const AstNode* type_arg = func->child("slice");
                 std::optional<ResolvedType> t = (type_arg != nullptr)
                                                      ? resolver_.resolve(type_arg, diagnostics_)

@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <functional>
+#include <initializer_list>
 #include <iostream>
 #include <optional>
 #include <set>
@@ -11,6 +12,7 @@
 #include <vector>
 
 #include "../cli/config.h"
+#include "../frontend/glue_call.h"
 
 namespace natpy::analysis {
 namespace {
@@ -1126,7 +1128,10 @@ private:
         }
         case TypedNodeKind::EmitCpp:
         case TypedNodeKind::EmitCppExpr:
-            if (trusted_glue_) {
+            if (!natpy::frontend::glue_of(n.ast).stores) {
+                // Declared to store nothing (cpp-glue.md): what is left is what its arguments and its result release.
+                if (n.kind == TypedNodeKind::EmitCppExpr) release_of(n.type, e);
+            } else if (trusted_glue_) {
                 e.type_callbacks = true;
                 e.synchronizes = !orders_no_thread(module_);
                 // It may store its own class's fields.
@@ -1136,7 +1141,7 @@ private:
             } else {
                 e.mark_top("L880");
             }
-            return e;
+            return walk_children_held(n, e);
         case TypedNodeKind::FunctionDef:
             // Creating a closure evaluates its defaults; the body runs when it is called.
             e = walk_children(n, 1);

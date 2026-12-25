@@ -6,7 +6,10 @@
 #include <limits>
 #include <functional>
 #include <map>
+#include <ostream>
 #include <set>
+#include <string_view>
+#include <type_traits>
 #include <unordered_set>
 #include <sstream>
 #include <vector>
@@ -14,6 +17,7 @@
 #include "cpp_text.h"
 #include "emit_header.h"
 #include "emit_runtime_owner.h"
+#include "../frontend/glue_call.h"
 #include "evaluation_order.h"
 #include "header_deps.h"
 #include "int_range.h"
@@ -3417,27 +3421,128 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 }
                 break;
             }
-            case TypedNodeKind::EmitCpp: {
-                // __emit_cpp__("raw text") (docs/04-compiler-internals/
-                // cpp-glue.md): emit the string constant verbatim, bypassing
-                // normal expression codegen entirely. sema/checker.cpp
-                // already validated the shape (Expr(Call(Name('__emit_cpp__'),
-                // [Constant(str)]))) -- node.ast points at the Expr node.
-                std::string raw;
-                const AstNode* call = node.ast->child("value");
-                if (call != nullptr) {
-                    const std::vector<AstValue>& args = call->list("args");
-                    if (!args.empty() && args[0].is_node()) {
-                        raw = args[0].as_node().string_field("value").value_or("");
-                    }
-                }
-                out << ind(indent) << marked_glue(raw) << "\n";
+            case TypedNodeKind::EmitCpp:
+                emit_glue_statement(out, node, indent);
                 break;
-            }
             case TypedNodeKind::Pass:
             default:
                 break;
         }
+    }
+
+    // ---- `__emit_cpp__` with arguments (docs/04-compiler-internals/cpp-glue.md) ----
+
+    // The C++ type of the elements a `bytes`, `bytearray`, `list` or `array` argument's text reads; empty for a value of
+    // another type, which the text reads as it is. An `array`'s depends on its typecode.
+    std::string glue_buffer_element(const ResolvedType& t) const {
+        if (t.nullable || t.is_generator || t.is_type_param || t.is_native_cpp) return "";
+        const bool builtin = is_builtins_module(t.id.module);
+        if (builtin && t.id.name == "bytes") return "const uint8_t";
+        if (builtin && t.id.name == "bytearray") return "uint8_t";
+        if (t.id.module == "array" && t.id.name == "array") return "void";
+        if (!builtin || t.id.name != "list" || t.id.args.size() != 1) return "";
+        return cpp_storage_type(classify_nested_type_id(t.id.args[0], ctx_), own_.dotted_name, &ctx_);
+    }
+    static std::string glue_buffer_address(const std::string& element, const std::string& owner) {
+        return "reinterpret_cast<" + element + "*>(std::get<0>(" + owner + "->buffer_info()))";
+    }
+    static bool glue_mentions(const std::string& code, const std::string& name) {
+        auto is_name_char = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_'; };
+        for (size_t at = code.find(name); at != std::string::npos; at = code.find(name, at + 1)) {
+            const size_t end = at + name.size();
+            if ((at == 0 || !is_name_char(code[at - 1])) && (end == code.size() || !is_name_char(code[end]))) return true;
+        }
+        return false;
+    }
+    // How the text reads argument `name`: `const T name`, or `const T& name` for what is not a plain number.
+    std::string glue_declaration(const std::string& name, const ResolvedType& t, const std::string& element, bool used,
+                                 bool by_value) const {
+        const std::string unused = used ? "" : "[[maybe_unused]] ";
+        if (!element.empty()) return unused + element + "* const " + name;
+        if (t.is_generator) return unused + "auto& " + name;
+        const bool number = is_python_float_or_int(t) || t.is_native_cpp;
+        return unused + "const " + cpp_storage_type(t, own_.dotted_name, &ctx_) + (number || by_value ? " " : "& ") + name;
+    }
+
+    // The arguments are locals of a block around the text, made in order. One named like a variable another reads is
+    // made under another name first.
+    void emit_glue_statement(std::ostream& out, const TypedNode& node, int indent) {
+        const natpy::frontend::GlueCall glue = natpy::frontend::glue_of(node.ast);
+        if (glue.args.empty()) {
+            out << ind(indent) << marked_glue(glue.text) << "\n";
+            return;
+        }
+        const std::string code = natpy::codegen::blank_comments_and_literals(glue.text);
+        std::set<std::string> read;
+        for (const TypedNode& c : node.children) collect_glue_names(c, read);
+        std::ostringstream body;
+        std::string renamed;
+        const int in = indent + 1;
+        for (size_t i = 0; i < node.children.size(); ++i) {
+            const TypedNode& c = node.children[i];
+            const std::string& name = glue.args[i].name;
+            const std::string value = lead(body, in, c, Lifetime::Block, [&] { return emit_stored_value_expr(c); });
+            const std::string element = glue_buffer_element(*c.type);
+            if (element.empty() && value == name) continue;  // the text reads the variable itself
+            std::string held = value;
+            if (!element.empty() && !glue_reads_in_place(c)) {
+                held = "__g" + std::to_string(value_local_counter_++);
+                body << ind(in) << "const auto " << held << " = " << value << ";\n";
+            }
+            const std::string init = element.empty() ? held : glue_buffer_address(element, held);
+            const bool used = glue_mentions(code, name);
+            if (read.count(name) == 0) {
+                body << ind(in) << glue_declaration(name, *c.type, element, used, true) << " = " << init << ";\n";
+                continue;
+            }
+            const std::string first = "__g" + std::to_string(value_local_counter_++);
+            body << ind(in) << glue_declaration(first, *c.type, element, true, true) << " = " << init << ";\n";
+            renamed += ind(in) + (used ? "" : "[[maybe_unused]] ") + "const auto& " + name + " = " + first + ";\n";
+        }
+        if (body.str().empty()) {
+            out << ind(indent) << marked_glue(glue.text) << "\n";
+            return;
+        }
+        out << ind(indent) << "{\n" << body.str() << renamed << ind(in) << marked_glue(glue.text) << "\n" << ind(indent) << "}\n";
+    }
+
+    // The arguments are those of a lambda called where it is written, so whatever they hold lives to the end of the
+    // expression.
+    std::string emit_glue_value(const TypedNode& node) {
+        const natpy::frontend::GlueCall glue = natpy::frontend::glue_of(node.ast);
+        const std::string code = natpy::codegen::blank_comments_and_literals(glue.text);
+        std::string params;
+        std::string values;
+        for (size_t i = 0; i < node.children.size(); ++i) {
+            const TypedNode& c = node.children[i];
+            const std::string& name = glue.args[i].name;
+            const std::string value = emit_stored_value_expr(c);
+            const std::string element = glue_buffer_element(*c.type);
+            if (element.empty() && value == name) continue;
+            const std::string comma = params.empty() ? "" : ", ";
+            params += comma + glue_declaration(name, *c.type, element, glue_mentions(code, name), false);
+            values += comma + (element.empty() ? value : glue_buffer_address(element, value));
+        }
+        if (params.empty()) return "(" + marked_glue(glue.text) + ")";
+        const bool typed = node.type.has_value() && !node.type->is_none_marker;
+        const std::string result = typed ? " -> " + cpp_storage_type(*node.type, own_.dotted_name, &ctx_) : "";
+        return "[&](" + params + ")" + result + " { return " + marked_glue(glue.text) + "; }(" + values + ")";
+    }
+
+    static void collect_glue_names(const TypedNode& n, std::set<std::string>& out) {
+        if (n.kind == TypedNodeKind::Name && n.ast != nullptr) out.insert(n.ast->string_field("id").value_or(""));
+        for (const TypedNode& c : n.children) collect_glue_names(c, out);
+    }
+    // Whether the object `n` reads stays while the C++ runs without another owner: one a local of this frame holds, or
+    // a field S5.8 found nothing to replace.
+    bool glue_reads_in_place(const TypedNode& n) {
+        const TypedNode* at = &n;
+        while (at->kind == TypedNodeKind::Attribute && at->annotations.field_access && !at->annotations.pin_read &&
+               at->annotations.conversions.empty() && at->children.size() == 1) {
+            at = &at->children[0];
+        }
+        if (at->kind != TypedNodeKind::Name || at->ast == nullptr || at->annotations.pin_read) return false;
+        return is_bare_self_or_cls_name(*at) || is_frame_local(at->ast->string_field("id").value_or(""));
     }
 
     // Declares (or, for an already-known local, plain-assigns) a Name
@@ -7432,21 +7537,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 }
                 return call_text;
             }
-            case TypedNodeKind::EmitCppExpr: {
-                // __emit_cpp__[T]("raw C++ expr") (docs/04-compiler-
-                // internals/cpp-glue.md part B): splice the string constant
-                // verbatim as a C++ expression, wrapped in parens so it
-                // composes safely as a sub-expression regardless of
-                // surrounding precedence. sema/checker.cpp already
-                // validated the shape (Call(func=Subscript(Name(
-                // '__emit_cpp__'), T), args=[Constant(str)])).
-                std::string raw;
-                const std::vector<AstValue>& args = node.ast->list("args");
-                if (!args.empty() && args[0].is_node()) {
-                    raw = args[0].as_node().string_field("value").value_or("");
-                }
-                return "(" + marked_glue(raw) + ")";
-            }
+            case TypedNodeKind::EmitCppExpr:
+                return emit_glue_value(node);
             case TypedNodeKind::Subscript:
                 return emit_subscript_get(node);
             case TypedNodeKind::SliceExpr:

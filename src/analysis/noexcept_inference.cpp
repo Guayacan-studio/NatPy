@@ -11,6 +11,7 @@
 #include "../sema/redefinitions.h"
 #include "../cli/config.h"
 #include "../codegen/noexcept_check.h"
+#include "../frontend/glue_call.h"
 
 namespace natpy::analysis {
 namespace {
@@ -1005,7 +1006,8 @@ private:
             return e;
         case TypedNodeKind::EmitCpp:
         case TypedNodeKind::EmitCppExpr:
-            e.raise_glue("emit-cpp@" + span_text(n));
+            children_into(n, e);
+            if (!natpy::frontend::glue_of(n.ast).nothrow) e.raise_glue("emit-cpp@" + span_text(n));
             return e;
         case TypedNodeKind::Attribute:
             children_into(n, e);
@@ -1384,6 +1386,8 @@ private:
         }
 
         bool verified = verify_explicit(typed, diagnostics);
+        verified = verify_nothrow_glue(typed.top_level, diagnostics) && verified;
+        for (const auto& [qname, body] : typed.functions) verified = verify_nothrow_glue(body.body, diagnostics) && verified;
 
         // Write back.
         for (auto& [dep, fact] : facts_) {
@@ -1621,20 +1625,29 @@ private:
         return ok;
     }
 
+    // Glue declared `nothrow=True` (cpp-glue.md) whose text visibly throws.
+    static bool verify_nothrow_glue(const TypedNode& n, diagnostics::DiagnosticSink& diagnostics) {
+        bool ok = true;
+        if (n.kind == TypedNodeKind::EmitCpp || n.kind == TypedNodeKind::EmitCppExpr) {
+            const natpy::frontend::GlueCall glue = natpy::frontend::glue_of(n.ast);
+            if (glue.nothrow) {
+                if (std::optional<std::string> what = natpy::codegen::noexcept_glue_violation(glue.text)) {
+                    diagnostics.emplace_back(diagnostics::Severity::Error, diagnostics::Stage::Check,
+                                             "this __emit_cpp__() is declared nothrow=True but calls `" + *what +
+                                                 "`, which may raise",
+                                             n.span);
+                    ok = false;
+                }
+            }
+        }
+        for (const TypedNode& c : n.children) ok = verify_nothrow_glue(c, diagnostics) && ok;
+        return ok;
+    }
+
     // The first throwing construct in any `__emit_cpp__` text under `n` (noexcept_check.h).
     static std::optional<std::string> glue_violation(const TypedNode& n) {
-        const AstNode* text = nullptr;
-        if (n.kind == TypedNodeKind::EmitCpp) {
-            if (const AstNode* call = n.ast->child("value")) {
-                const std::vector<natpy::frontend::AstValue>& args = call->list("args");
-                if (!args.empty() && args[0].is_node()) text = &args[0].as_node();
-            }
-        } else if (n.kind == TypedNodeKind::EmitCppExpr) {
-            const std::vector<natpy::frontend::AstValue>& args = n.ast->list("args");
-            if (!args.empty() && args[0].is_node()) text = &args[0].as_node();
-        }
-        if (text != nullptr) {
-            if (std::optional<std::string> v = natpy::codegen::noexcept_glue_violation(text->string_field("value").value_or(""))) {
+        if (n.kind == TypedNodeKind::EmitCpp || n.kind == TypedNodeKind::EmitCppExpr) {
+            if (std::optional<std::string> v = natpy::codegen::noexcept_glue_violation(natpy::frontend::glue_of(n.ast).text)) {
                 return v;
             }
         }

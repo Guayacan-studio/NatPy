@@ -13,6 +13,7 @@
 #pragma once
 
 #include <map>
+#include <ostream>
 #include <string>
 
 #include "../frontend/outline.h"

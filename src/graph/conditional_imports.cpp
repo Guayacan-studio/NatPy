@@ -1,5 +1,6 @@
 #include "conditional_imports.h"
 
+#include <cstddef>
 #include <optional>
 #include <utility>
 #include <vector>

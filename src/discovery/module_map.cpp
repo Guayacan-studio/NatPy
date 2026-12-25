@@ -1,8 +1,10 @@
 #include "module_map.h"
 
+#include <cstddef>
 #include <filesystem>
 #include <sstream>
 #include <tuple>
+#include <utility>
 
 namespace natpy::discovery {
 

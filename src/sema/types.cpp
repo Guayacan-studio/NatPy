@@ -1,5 +1,6 @@
 #include "types.h"
 
+#include <algorithm>
 #include <functional>
 #include <map>
 #include <set>
