@@ -162,8 +162,8 @@ def subscripted_callees_rejected(xs: list[int], t: tuple[int, ...]) -> None:
     o = vector[missing]()  # ERR unresolved type name 'missing'
     q = missing[0](1)  # ERR name 'missing' is not defined
     r = C[int](1)  # ERR 'C' takes no type arguments
-    s = am.nope[int](1)  # ERR 'nope' takes no type arguments
-    u = cython.int[0](1)  # ERR a literal cannot be used as a type expression  # ERR 'int' takes no type arguments
+    s = am.nope[int](1)  # ERR unresolved type 'nope' in module 'array'
+    u = cython.int[0](1)  # ERR a literal cannot be used as a type expression  # ERR 'cython.int' takes no type arguments
     v = missing.foo[0](1)  # ERR name 'missing' is not defined
     w = xs.foo[0](1)  # ERR 'list[int]' object has no attribute 'foo'  # ERR cannot call a value of no known type: annotate the variable or the display it comes from
     x = C(1).x[0](1)  # ERR 'int' object is not subscriptable  # ERR cannot call a value of no known type: annotate the variable or the display it comes from

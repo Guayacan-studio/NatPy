@@ -20,6 +20,7 @@
 from __future__ import annotations
 from collections.abc import Iterator
 from test_registry import ITestRegistry
+from collections.abc import Iterator
 
 
 class Item:

@@ -308,7 +308,7 @@ def slice_at_1_start_set_1() -> None:
 
 
 def cython_declare_at_int() -> None:
-    y = cython.declare[int]()  # ERR 'declare' takes no type arguments
+    y = cython.declare[int]()  # ERR unresolved type 'declare' in module 'cython'
 
 
 def sum_at_int_1() -> None:

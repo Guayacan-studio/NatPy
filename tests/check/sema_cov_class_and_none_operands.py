@@ -114,7 +114,7 @@ def format_templates(c: C, d: dict[str, int], xs: list[int]) -> None:
 def callees_rejected(h: Kinds, s: str, dc: dict[str, set[int]], ds: dict[str, int], *x: int) -> None:
     h.k[0](1)  # ERR 'type[C]' object is not subscriptable  # ERR cannot call a value of no known type: annotate the variable or the display it comes from
     threading.Event[int]()  # ERR 'threading.Event' takes no type arguments
-    C.nope[int](1)  # ERR 'nope' takes no type arguments
+    C.nope[int](1)  # ERR type object 'C' has no attribute 'nope'  # ERR cannot call a value of no known type: annotate the variable or the display it comes from
     ds.get("a", *x)  # ERR cannot spread '*' argument into 'get': only a trailing '*args' parameter collects a '*expr' whose length is not known at compile time -- a fixed tuple can be spread once it has a name
     dict.fromkeys([1], 2, 3)  # ERR type object 'dict' has no attribute 'fromkeys' in NatPy
     dict.fromkeys([1], value=3)  # ERR type object 'dict' has no attribute 'fromkeys' in NatPy

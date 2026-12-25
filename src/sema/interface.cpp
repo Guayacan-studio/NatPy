@@ -93,7 +93,7 @@ TypeOfId classified_by(const ClassLookup& lookup) {
         t.is_type_param = id.is_type_param;
         t.is_native_cpp = is_native_cpp_module(id.module);
         if (t.is_type_param) return t;
-        const ClassInterface* ci = lookup_class_or_builtin(lookup, id);
+        const ClassInterface* ci = lookup(id);
         const bool number = id.module.empty() && (id.name == "int" || id.name == "float" || id.name == "bool");
         t.category = ci != nullptr ? ci->category : number || t.is_native_cpp ? TypeCategory::Value : TypeCategory::Reference;
         return t;
@@ -158,21 +158,21 @@ namespace {
 // of that slot into `ci`'s own answer for `T`, transitively -- no separate
 // "walk the base's body" pass is needed, since that's exactly what already
 // determined `Base`'s own type_params[i].variance in the first place.
-VarianceLattice infer_one_type_param(const ClassInterface& ci, const std::string& type_param_name,
+Variance infer_one_type_param(const ClassInterface& ci, const std::string& type_param_name,
                                      const ClassLookup& lookup, const VarianceWorkingLookup& working_lookup) {
-    VarianceLattice acc = VarianceLattice::Bivariant;
+    Variance acc = Variance::Bivariant;
     for (const ResolvedField& f : ci.fields) {
         // An ordinary field is both readable and assignable through the
         // class's own static type, so it is always an invariant root
         // position -- never covariant (an outside reader could store a
         // narrower value back through it) or contravariant.
-        walk_type(f.type, type_param_name, VariancePosition::Invariant, acc, lookup, working_lookup);
+        walk_type(f.type, type_param_name, Variance::Invariant, acc, lookup, working_lookup);
     }
     for (const ResolvedBase& b : ci.bases) {
         ResolvedType base_type;
         base_type.id = b.id;
         base_type.category = b.category;
-        walk_type(base_type, type_param_name, VariancePosition::Covariant, acc, lookup, working_lookup);
+        walk_type(base_type, type_param_name, Variance::Covariant, acc, lookup, working_lookup);
     }
     for (const ResolvedFunction& impl : ci.methods) {
         if (impl.name == "__init__") continue;
@@ -189,10 +189,10 @@ VarianceLattice infer_one_type_param(const ClassInterface& ci, const std::string
         if (signatures.empty()) signatures.push_back(&impl);
         for (const ResolvedFunction* m : signatures) {
             for (const ResolvedParam& p : m->params) {
-                walk_type(p.type, type_param_name, VariancePosition::Contravariant, acc, lookup, working_lookup);
+                walk_type(p.type, type_param_name, Variance::Contravariant, acc, lookup, working_lookup);
             }
             if (!m->returns_none) {
-                walk_type(m->return_type, type_param_name, VariancePosition::Covariant, acc, lookup, working_lookup);
+                walk_type(m->return_type, type_param_name, Variance::Covariant, acc, lookup, working_lookup);
             }
         }
     }
@@ -208,7 +208,7 @@ VarianceLattice infer_one_type_param(const ClassInterface& ci, const std::string
 // same-module class that itself has type parameters still being inferred
 // (`_Iterable[T].__iter__() -> _Iterator[T]`, with `_Iterator` itself
 // pending) -- resolved via a genuinely monotone fixed-point iteration over
-// variance.h's VarianceLattice (Bivariant top, Invariant bottom): every
+// Variance (Bivariant top, Invariant bottom): every
 // parameter's *working* answer starts at Bivariant and only ever moves down
 // the lattice, pass over pass (via variance_meet against the previous pass's
 // own value, not a raw overwrite), so the loop is guaranteed to reach a
@@ -223,22 +223,22 @@ void infer_module_type_param_variance(const std::string& module_dotted_name,
     // converging towards. Seeded Bivariant for every parameter: "no evidence
     // yet, could still turn out either way" -- the lattice's own top element
     // and variance_meet's identity.
-    std::map<std::string, std::vector<VarianceLattice>> working;
+    std::map<std::string, std::vector<Variance>> working;
     for (auto& [name, ci] : classes) {
-        working[name] = std::vector<VarianceLattice>(ci.type_params.size(), VarianceLattice::Bivariant);
+        working[name] = std::vector<Variance>(ci.type_params.size(), Variance::Bivariant);
     }
     // walk_type's own recursion (variance.cpp) reads a referenced class's
     // per-slot variance through this lookup whenever the reference lands on
     // a class this same fixed point is still tracking -- `working` directly,
     // not a value written back into ResolvedTypeParam::variance (there is no
     // "still unknown" proxy to write there: a not-yet-resolved slot's true
-    // answer is exactly VarianceLattice::Bivariant, and walk_type treats
+    // answer is exactly Variance::Bivariant, and walk_type treats
     // that as "no evidence from this subtree yet" rather than any concrete
-    // sign, multiply_position_lattice's own contract). A class outside this
+    // sign). A class outside this
     // fixed point's scope (a different module, already fully resolved) is
     // not in `working` at all, and the lookup returns nullptr so walk_type
     // falls back to its own already-final ResolvedTypeParam::variance.
-    VarianceWorkingLookup working_lookup = [&](const TypeId& id) -> const std::vector<VarianceLattice>* {
+    VarianceWorkingLookup working_lookup = [&](const TypeId& id) -> const std::vector<Variance>* {
         return id.module == module_dotted_name ? &working.at(id.name) : nullptr;
     };
     // The fixed point itself: each pass (a) computes every class's own
@@ -256,10 +256,10 @@ void infer_module_type_param_variance(const std::string& module_dotted_name,
     // point -- this stdlib's own mutual-recursion depth (`_Iterable`
     // <-> `_Iterator`) needs exactly two passes.
     for (;;) {
-        std::map<std::string, std::vector<VarianceLattice>> candidates;
+        std::map<std::string, std::vector<Variance>> candidates;
         for (auto& [name, ci] : classes) {
             if (ci.type_params.empty()) continue;
-            std::vector<VarianceLattice> c(ci.type_params.size());
+            std::vector<Variance> c(ci.type_params.size());
             for (size_t i = 0; i < ci.type_params.size(); ++i) {
                 c[i] = infer_one_type_param(ci, ci.type_params[i].name, lookup, working_lookup);
             }
@@ -267,9 +267,9 @@ void infer_module_type_param_variance(const std::string& module_dotted_name,
         }
         bool changed = false;
         for (auto& [name, candidate] : candidates) {
-            std::vector<VarianceLattice>& w = working[name];
+            std::vector<Variance>& w = working[name];
             for (size_t i = 0; i < w.size(); ++i) {
-                VarianceLattice next = variance_meet(w[i], candidate[i]);
+                Variance next = variance_meet(w[i], candidate[i]);
                 if (next != w[i]) {
                     w[i] = next;
                     changed = true;
@@ -279,19 +279,19 @@ void infer_module_type_param_variance(const std::string& module_dotted_name,
         if (!changed) break;
     }
     for (auto& [name, ci] : classes) {
-        const std::vector<VarianceLattice>& w = working[name];
+        const std::vector<Variance>& w = working[name];
         for (size_t i = 0; i < ci.type_params.size(); ++i) {
             // A parameter still at the Bivariant seed after the fixed point
             // has no real occurrence anywhere in the class's own body at all
             // (a "phantom" parameter, e.g. one only ever passed through a
             // Phantom[T]-shaped base with no member exposing it) --
-            // collapse_lattice stores that as Variance::Bivariant, a real
+            // stored as Variance::Bivariant, a real
             // fourth resting state (types.h), not folded into Covariant or
             // Invariant: a phantom slot licenses any pair of type arguments
             // in *either* direction, which a stored Covariant (this design's
             // own predecessor) got wrong whenever the phantom was reached
             // contravariantly through some other class's own base clause.
-            ci.type_params[i].variance = collapse_lattice(w[i]);
+            ci.type_params[i].variance = w[i];
         }
     }
 }
@@ -498,7 +498,7 @@ bool needs_argument(const ResolvedParam& p) {
 bool returns_iterator(const ResolvedFunction& iter_method, const ClassLookup& lookup) {
     if (iter_method.is_generator) return true;
     for (const TypeId& id : class_mro(iter_method.return_type.id, lookup)) {
-        const ClassInterface* ci = lookup_class_or_builtin(lookup, id);
+        const ClassInterface* ci = lookup(id);
         if (ci == nullptr) continue;
         for (const ResolvedFunction& m : ci->methods) {
             if (m.name == "__next__") return true;
@@ -667,7 +667,7 @@ bool is_exception_below(const TypeId& id, const std::string& exception, const Cl
     if (id.module.empty() && is_builtin_exception_name(id.name)) {
         return id.name == exception || (id.name != "Exception" && is_exception_below({"", builtin_exception_base_name(id.name), {}}, exception, lookup));
     }
-    const ClassInterface* ci = lookup_class_or_builtin(lookup, id);
+    const ClassInterface* ci = lookup(id);
     return ci != nullptr && std::any_of(ci->bases.begin(), ci->bases.end(), [&](const ResolvedBase& b) {
         return is_exception_below(b.id, exception, lookup);
     });
@@ -676,7 +676,7 @@ bool is_exception_below(const TypeId& id, const std::string& exception, const Cl
 // Why `list[Node]` is no `list[Base]`: the first type argument that differs at an invariant type parameter.
 std::string invariance_hint(const TypeId& have, const TypeId& want, const ClassLookup& lookup) {
     const std::optional<TypeId> matching = find_base_instantiation(lookup, have, want.module, want.name);
-    const ClassInterface* ci = lookup_class_or_builtin(lookup, want);
+    const ClassInterface* ci = lookup(want);
     if (!matching.has_value() || ci == nullptr) return "";
     for (size_t i = 0; i < want.args.size(); ++i) {
         if (matching->args[i] == want.args[i] || ci->type_params[i].variance != Variance::Invariant) continue;
@@ -748,7 +748,7 @@ void resolve_override_covariant_returns(const std::string& module_dotted_name,
             if (base_return.id == m.return_type.id) continue;  // already identical -- nothing to do
             const TypeId& have = m.return_type.id;
             const TypeId& want = base_return.id;
-            const ClassInterface* returned = lookup_class_or_builtin(lookup, have);
+            const ClassInterface* returned = lookup(have);
             if (returned != nullptr && returned->type_params.size() != have.args.size()) continue;  // `list[Unknown]`, reported
             if (!returns_as(have, want, ci, lookup)) {
                 diagnostics.emplace_back(Severity::Error, Stage::Resolve,
@@ -788,7 +788,7 @@ void resolve_override_covariant_returns(const std::string& module_dotted_name,
             // Two instantiations of one class are unrelated in C++; any other difference is a covariant return there, or
             // a forwarder converts it.
             const std::optional<TypeId> matching = find_base_instantiation(lookup, have, want.module, want.name);
-            if (!matching.has_value() || matching->args == want.args || lookup_class_or_builtin(lookup, want) == nullptr) continue;
+            if (!matching.has_value() || matching->args == want.args || lookup(want) == nullptr) continue;
             return_as_base();  // codegen and every downstream S5 check now agree with the base
         }
     }
@@ -1118,6 +1118,9 @@ std::optional<ResolvedFunction> resolve_overload(const FunctionSig& impl_sig, co
             return reject("an @overload signature names one type per parameter (unions.md)");
         }
     }
+    if (stub.is_inline) {
+        return reject("@__inline__ goes on the implementation, which makes every overload inline, its own bodies included");
+    }
     if (stub.has_own_body) {
         bool native = false;
         for (const ResolvedParam& p : ov.params) native = native || names_native_type(p.type.id);
@@ -1125,10 +1128,6 @@ std::optional<ResolvedFunction> resolve_overload(const FunctionSig& impl_sig, co
             return reject("only an overload whose parameters name a 'cython.*' type may have a body of its own: CPython "
                           "never runs an @overload's body, so every call it can make must run the implementation's "
                           "(functions-and-calls.md §11a)");
-        }
-        if (stub.is_inline) {
-            return reject("@__inline__ goes on the implementation, which makes every overload inline, its own bodies "
-                          "included");
         }
     }
     if (ov.params.size() != impl.params.size()) {
@@ -2489,7 +2488,7 @@ std::optional<ParamPassing> aggregate_param_passing(const ResolvedType& type, bo
     if (!is_aggregate_param_type(type)) return std::nullopt;
     const bool is_tuple = type.id.module.empty() && type.id.name == "tuple";
     if (!is_tuple) {
-        const ClassInterface* ci = lookup_class_or_builtin(lookup, type.id);
+        const ClassInterface* ci = lookup(type.id);
         if (ci == nullptr || is_erased_enum_kind(ci->enum_kind)) return std::nullopt;
     }
     if (in_generator) return is_tuple ? type.passing() : ParamPassing::ByValue;
@@ -2599,15 +2598,7 @@ ResolvedFunction synthesize_wrapper_template(const DecoratorSchema& schema, Type
     TypeId callable_id{"", "Callable", {list_id, dict_id, r_type.id}};
 
     ResolvedParam func_p;
-    // The adapter parameter must carry the name the wrapper template's own
-    // *body* uses for the callable -- `func` in shape A, `actual_func` in
-    // shape B (function-decorators.md §3/§5). This is not the decorator
-    // definition's own top-level first parameter in shape B: the wrapper
-    // body's callable is bound by the nested `decorador` def, not the
-    // factory's top-level `func`. Recovered from the mandatory
-    // `@wraps(<name>)` marker (see innermost_wrapper_callable_name), which
-    // always names it.
-    func_p.name = innermost_wrapper_callable_name(schema);
+    func_p.name = schema.func_param;
     func_p.span = schema.span;
     func_p.type = ResolvedType{callable_id, TypeCategory::Reference};
     func_p.passing = func_p.type.passing();
@@ -2708,7 +2699,7 @@ bool validate_decorator_application(const DecoratorSchema& schema, const std::ve
                                       a.span);
             return false;
         }
-        if (!decorator_arg_is_constant(a.value)) {
+        if (!decorator_arg_is_constant(*a.value)) {
             diagnostics.emplace_back(Severity::Error, Stage::Resolve,
                                       "decorator custom argument '" + *a.name + "' on '@" + schema.name +
                                           "' must be a compile-time constant (literal or 'None'); no variables or "
@@ -3549,10 +3540,11 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
         }
     }
 
-    validate_module(outline, resolver, already_resolved_imports, diagnostics);
+    validate_module(outline, resolver, diagnostics);
     validate_dataclasses(outline, result, already_resolved_imports, diagnostics);
     check_final_inheritance(outline, result, already_resolved_imports, diagnostics);
     check_inline_members(outline, result, diagnostics);
+    check_type_arguments(result, already_resolved_imports, diagnostics);
 
     // Bare-`Final` module variables, in declaration order (a later initializer may read an earlier
     // one), typed against everything resolved above.
