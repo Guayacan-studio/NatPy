@@ -756,12 +756,19 @@ private:
     }
     // The lambda a local with no type of its own is bound to (`double = lambda v: v * 2`), parallel to `scopes_`: C++ takes
     // its parameters' types from each call, and so does the checker the result's.
-    std::vector<std::map<std::string, const AstNode*>> untyped_lambdas_;
-    const AstNode* untyped_lambda(const std::string& name) const {
+    // One that another such lambda's call returned (`add = lambda q: lambda r: q + r; h = add(1)`) reads the types of
+    // that call's arguments.
+    struct UntypedLambda {
+        const AstNode* ast = nullptr;
+        std::map<std::string, std::optional<ResolvedType>> captured;
+    };
+    std::vector<std::map<std::string, UntypedLambda>> untyped_lambdas_;
+    std::map<const AstNode*, UntypedLambda> returned_lambdas_;  // by the call
+    const UntypedLambda* untyped_lambda(const std::string& name) const {
         for (size_t i = scopes_.size(); i-- > 0;) {
             if (scopes_[i].count(name) == 0) continue;
             auto it = untyped_lambdas_[i].find(name);
-            return it != untyped_lambdas_[i].end() ? it->second : nullptr;
+            return it != untyped_lambdas_[i].end() ? &it->second : nullptr;
         }
         return nullptr;
     }
@@ -3169,12 +3176,13 @@ private:
         const AstNode* func = node.kind == TypedNodeKind::Call ? node.ast->child("func") : nullptr;
         if (func == nullptr || func->kind() != "Name" || node.annotations.callee_name_rebound || !node.type.has_value() ||
             node.type->id.module != "builtins" || node.type->id.name != "list" || want.id.module != "builtins" ||
-            want.id.name != "list" || node.type->id.args.size() != 1 || node.type->id.args == want.id.args) {
+            want.id.name != "list" || node.type->id.args.size() != 1 || want.id.args.size() != 1 ||
+            node.type->id.args == want.id.args) {
             return false;
         }
         const std::string name = get_id(*func);
         const std::vector<AstValue>& args = node.ast->list("args");
-        if (name != "sorted" && name != "list") return false;
+        if (name != "sorted" && !(name == "list" && args.size() == 1)) return false;  // `list(iterable=x)` has none
         const ResolvedType have = type_from_id(node.type->id.args[0]);
         const ResolvedType item = type_from_id(want.id.args[0]);
         if ((have.nullable && !item.nullable) || !slot_assignable(have, item)) {
@@ -3214,7 +3222,7 @@ private:
             return;
         }
         const std::optional<ResolvedType>& src = node.children[0].type;
-        if (src->nullable || src->is_generator) return;
+        if (!src.has_value() || src->nullable || src->is_generator) return;
         if (want.is_type_param || want.id.module != node.type->id.module || want.id.name != node.type->id.name) return;
         const ResolvedType elem = type_from_id(want.id.args[0]);
         const std::vector<ResolvedType> elem_types = unpack_element_types(*src);
@@ -3287,7 +3295,7 @@ private:
     void retarget_inferred_call(TypedNode& node, const ResolvedType& want) {
         // A result a variance conversion already views at the slot's type stays as its arguments gave it.
         if (node.kind != TypedNodeKind::Call || node.annotations.inferred_signature == nullptr ||
-            node.annotations.conversions.has(ConversionKind::Variance) ||
+            node.annotations.conversions.has(ConversionKind::Variance) || !node.type.has_value() ||
             want.is_type_param || want.id.args.empty() ||
             (!node.type->id.args.empty() && same_slots(node.type->id, want.id))) {
             return;
@@ -5653,6 +5661,9 @@ private:
             return "incompatible type: a function is not assignable to '" + type_identity_display(*slot) + "'";
         }
         if (node.kind == TypedNodeKind::Call) {
+            if (returned_lambdas_.count(node.ast) != 0 && (!slot.has_value() || slot->is_type_param || is_callable_type(slot))) {
+                return std::nullopt;
+            }
             if (std::optional<std::string> module = imported_module_spelled(node.ast->node("func"))) {
                 return "'" + *module + "' is a module, which cannot be called";
             }
@@ -7706,7 +7717,10 @@ private:
     // `f = lambda x: ...`, in a statement or as an item of a tuple's: a call through `f` types it (untyped_lambdas_).
     void track_untyped_lambda(const std::string& name, const TypedNode* value) {
         if (value != nullptr && value->ast->kind() == "Lambda" && !value->type.has_value()) {
-            untyped_lambdas_.back()[name] = value->ast;
+            untyped_lambdas_.back()[name] = UntypedLambda{value->ast, {}};
+        } else if (const auto call = value != nullptr ? returned_lambdas_.find(value->ast) : returned_lambdas_.end();
+                   call != returned_lambdas_.end()) {
+            untyped_lambdas_.back()[name] = call->second;
         } else {
             untyped_lambdas_.back().erase(name);
         }
@@ -19396,9 +19410,20 @@ private:
                 }
             }
             type_arguments(node, pos_ast, kw_args);
-            if (const AstNode* lambda = untyped_lambda(fname)) {
-                note_lambda_call(*lambda, node.children);
-                return untyped_lambda_result(*lambda, node.children);
+            if (const UntypedLambda* held = untyped_lambda(fname)) {
+                const UntypedLambda lambda = *held;
+                note_lambda_call(*lambda.ast, node.children);
+                push_scope();
+                for (const auto& [name, type] : lambda.captured) declare_local(name, type);
+                const std::optional<ResolvedType> result = untyped_lambda_result(*lambda.ast, node.children);
+                pop_scope();
+                if (const AstNode& body = lambda.ast->node("body"); !result.has_value() && body.kind() == "Lambda") {
+                    UntypedLambda returned{&body, lambda.captured};
+                    const std::vector<std::string> params = raw_param_names(lambda.ast->node("args"));
+                    for (size_t i = 0; i < params.size() && i < node.children.size(); ++i) returned.captured[params[i]] = node.children[i].type;
+                    returned_lambdas_[&expr] = std::move(returned);
+                }
+                return result;
             }
             std::optional<ResolvedType> lt = lookup_local(fname);
             if (!lt.has_value()) lt = module_variable_type(fname);
