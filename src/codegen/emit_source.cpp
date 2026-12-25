@@ -3305,7 +3305,10 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 Led yielded =
                     led(node.children[0], Lifetime::Block, [&] { return emit_stored_value_expr(node.children[0]); });
                 const std::optional<ResolvedType>& slot = node.children[0].annotations.slot;
-                yielded.text = generator_into_slot(yielded.text, node.children[0], slot);
+                if (slot.has_value() && yielded.text != "nullptr") {
+                    yielded.text = stored_in(node.children[0], yielded.text, slot,
+                                             cpp_storage_type(*slot, own_.dotted_name, &ctx_));
+                }
                 if (yielded.text == "nullptr" && slot.has_value()) yielded.text = none_literal_for(*slot);
                 if (protected_yield_depth_ > 0) yielded.text = "NatPy::rt::natpy_protected_yield(" + yielded.text + ")";
                 write_led(out, indent, yielded.prelude,
@@ -6219,6 +6222,21 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         out << ind(indent) << "}\n";
     }
 
+    // `text`, `value` as emit_stored_value_expr renders it, for a slot of type `slot` whose C++ type is `slot_cpp`: one
+    // implicit conversion takes it there. `braced`: as an element of a braced list, which takes no narrowing one.
+    std::string stored_in(const TypedNode& value, const std::string& text, const std::optional<ResolvedType>& slot,
+                          const std::string& slot_cpp, bool braced = false) const {
+        const std::string at = generator_into_slot(text, value, slot);
+        if (braced && slot_cpp == "double" && value.kind != TypedNodeKind::Constant &&
+            is_python_int_operand(value.type)) {
+            return "static_cast<double>(" + at + ")";
+        }
+        // An argument's own steps end at its slot (upcast_into_marked_slot).
+        const natpy::ir::ConversionChain& steps = value.annotations.conversions;
+        if (braced && (steps.boxes() || steps.has(ConversionKind::NullableUpcast))) return at;
+        return upcast_ref_into_nullable(at, value.type, slot_cpp, already_at_slot_type(value));
+    }
+
     // The C++ expression a `return <retval>` yields, spelled for this function's return type.
     std::string render_return_value(const TypedNode& retval) {
         // The None of the function's own nullable storage; a nested `def` has no resolved type of its own.
@@ -6239,12 +6257,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             // return type actually names.
             return generator_as("_Generator", emit_stored_value_expr(retval), is_place(retval));
         } else {
-            const std::string text =
-                into_number(current_return_cpp_type_,
-                            generator_into_slot(emit_stored_value_expr(retval), retval, current_return_type_));
-            return upcast_ref_into_nullable(text, retval.type,
-                                            current_return_cpp_type_,
-                                            already_at_slot_type(retval));
+            return stored_in(retval, into_number(current_return_cpp_type_, emit_stored_value_expr(retval)),
+                             current_return_type_, current_return_cpp_type_);
         }
     }
 
@@ -7824,7 +7838,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // targets are never nullable Callables, so `target_nullable` alone keeps
     // them correctly unwrapped.
     bool free_function_needs_callable_adapter(const ResolvedFunction& fn, bool target_nullable) {
-        return target_nullable || !takes_stored_types(fn);
+        return target_nullable || fn.is_generator || !takes_stored_types(fn);  // a generator's result is wrapped
     }
     // Whether `fn` takes every parameter as a Callable passes it.
     bool takes_stored_types(const ResolvedFunction& fn) {
@@ -7938,10 +7952,11 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         std::string fn_type = "NatPy::rt::Function<" + ret_type + "(" + type_list + ")>";
         // Made from the function itself, the value compares equal to it (function.h) and calls it directly.
         if (passed == fn.params.size() && fn.type_params.empty() && !has_keyword_only_params(fn.params) &&
-            takes_stored_types(fn)) {
+            takes_stored_types(fn) && !fn.is_generator) {
             return fn_type + "(" + call_prefix + ")";
         }
         std::string body = call_prefix + "(" + joined_args + ")";
+        if (fn.is_generator) body = generator_as("_Iterator", body, /*place=*/false);
         body = fn.returns_none ? (body + ";") : ("return " + body + ";");
         return fn_type + "([](" + param_list + ") -> " + ret_type + " { " + body + " })";
     }
@@ -8499,6 +8514,22 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                              ? "static_cast<" + ret_type + " (*)(" + type_list + ")>(" + member_ptr + ")"
                              : "static_cast<" + ret_type + " (" + qualified_class + "::*)(" + type_list + ")>(" +
                                    member_ptr + ")";
+        }
+        if (m->is_generator) {  // its raw handle becomes the iterator the callable returns
+            const bool member = !m->is_static && !m->is_classmethod;
+            std::string params =
+                member ? (ci->is_value_type ? qualified_class + "& __self" : qualified_class + "* __self") : "";
+            std::string passed;
+            for (size_t i = 0; i < sig.params.size(); ++i) {
+                const std::string name = "__a" + std::to_string(i);
+                params += (params.empty() ? "" : ", ") +
+                          param_signature_cpp_type(sig.params[i], own_.dotted_name, &ctx_) + " " + name;
+                passed += (passed.empty() ? "" : ", ") + name;
+            }
+            const std::string call =
+                (member ? std::string("__self") + (ci->is_value_type ? "." : "->") : qualified_class + "::") +
+                cpp_name + "(" + passed + ")";
+            member_ptr = "[](" + params + ") { return " + generator_as("_Iterator", call, /*place=*/false) + "; }";
         }
         // A refcount-elided (Borrowed) receiver is a bare `Class*`; the callable outlives the borrow, so it
         // holds an owning handle, the type `recv_type` names.
@@ -10684,11 +10715,13 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                                     const std::vector<std::pair<const TypedNode*, bool>>& collected) {
         std::string inner = "NatPy::builtins::list<NatPy::rt::Ref<NatPy::rt::object>>";
         std::string elem_type = "NatPy::rt::Ref<NatPy::rt::object>";
+        std::optional<ResolvedType> item;
         if (param != nullptr) {
             if (param->variadic_element_type.has_value()) {
                 const ResolvedType& elem_source =
                     concrete_element_type.has_value() ? *concrete_element_type : *param->variadic_element_type;
                 elem_type = cpp_storage_type(elem_source, own_.dotted_name, &ctx_);
+                item = elem_source;
                 inner = render_class_name(param->type.id) + "<" + elem_type + ">";
             } else {
                 inner = bare_reference_inner_type(param->type, own_.dotted_name, &ctx_);
@@ -10702,7 +10735,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             if (n == nullptr) return "{}";
             if (is_bare_self_or_cls_name(*n)) return render_raw_arg(*n);
             if (is_none_literal(*n->ast)) return elem_type + "{}";
-            return upcast_into_marked_slot(generator_into_slot(emit_expr(*n), *n, std::nullopt), *n);
+            return upcast_into_marked_slot(stored_in(*n, emit_expr(*n), item, elem_type, /*braced=*/true), *n);
         };
         // A plain element's value is known at this call site, but a spread's
         // isn't -- its element *count* is only known at runtime (it's an
@@ -11748,8 +11781,10 @@ private:
                         // argument needs the explicit Ref<Base> step spelled
                         // out.
                         if (it->second->type.has_value()) {
-                            kw_text = maybe_upcast_arg(kw_text, *it->second->type, params[i].type,
-                                                        already_at_slot_type(*it->second));
+                            const std::string slot_cpp = cpp_storage_type(params[i].type, own_.dotted_name, &ctx_);
+                            kw_text = maybe_upcast_arg(
+                                stored_in(*it->second, kw_text, params[i].type, slot_cpp, /*braced=*/true),
+                                *it->second->type, params[i].type, already_at_slot_type(*it->second));
                         }
                     }
                     field_inits += kw_text;

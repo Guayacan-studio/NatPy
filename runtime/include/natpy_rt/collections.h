@@ -35,18 +35,17 @@ namespace rt {
 // A bound method (`c.method`, emit_source.cpp's emit_bound_method) as a callable: the receiver, called through a
 // method known at compile time, so it is one word for a `Ref` receiver and fits a std::function's inline buffer.
 // `Recv` is an owning `Ref<Class>`, a `@value_type` copy, or the raw `Class*` of a callable that stays within the
-// frame of the method that made it.
+// frame of the method that made it. `Method` is a member function, or a closure without captures that takes the
+// receiver first (a generator method, whose raw handle it wraps).
 template <auto Method, typename Recv, typename R, typename... Args>
 struct BoundMethod {
     mutable Recv recv;  // a `@value_type` method is not const
 
     R operator()(Args... args) const {
-        if constexpr (std::is_pointer_v<Recv>) {
-            return (recv->*Method)(std::forward<Args>(args)...);
-        } else if constexpr (is_ref<Recv>::value) {
-            return (recv.operator->()->*Method)(std::forward<Args>(args)...);
+        if constexpr (is_ref<Recv>::value) {
+            return std::invoke(Method, recv.operator->(), std::forward<Args>(args)...);
         } else {
-            return (recv.*Method)(std::forward<Args>(args)...);
+            return std::invoke(Method, recv, std::forward<Args>(args)...);
         }
     }
 };
@@ -58,7 +57,7 @@ struct BoundMethod {
 // A `@staticmethod`/`@classmethod` is a plain C++ function, the same callable through any receiver.
 template <uint64_t NameHash, auto Method, typename Recv, typename R, typename... Args>
 Function<R(Args...)> natpy_make_bound_method(Recv recv) {
-    if constexpr (!std::is_member_function_pointer_v<decltype(Method)>) {
+    if constexpr (std::is_invocable_v<decltype(Method), Args...>) {
         return Function<R(Args...)>(Method);
     } else {
         NatpyCallableIdentity id;
