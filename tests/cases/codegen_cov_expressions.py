@@ -423,8 +423,20 @@ def test_containers() -> None:
     ]
 
 
+def bound_among_items(xs: list[int]) -> str:
+    kept = [sum((y := x + 1) for x in xs if x), len(xs)]
+    twice = [max((y := x * 2) for x in xs), kept[0], min((y := x * 3) for x in xs)]
+    joined: Callable[[], list[int]] = lambda: [(z := x + 1) for x in xs] + [(z := x + 2) for x in xs]
+    return f"{kept[0]} {kept[1]} {twice[0]} {twice[1]} {twice[2]} {joined()}"
+
+
+def test_walrus_among_items() -> None:
+    assert bound_among_items([3, 1, 2]) == "9 3 6 9 3 [4, 2, 3, 5, 3, 4]"
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_logic, test_logic.__name__)
     registry.add_test_method(test_values, test_values.__name__)
     registry.add_test_method(test_numbers_and_text, test_numbers_and_text.__name__)
     registry.add_test_method(test_containers, test_containers.__name__)
+    registry.add_test_method(test_walrus_among_items, test_walrus_among_items.__name__)

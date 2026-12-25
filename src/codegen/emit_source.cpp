@@ -3173,6 +3173,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         const std::string& e = lt->id.args[0].name;
         const std::string elem = e == "float" ? "double" : e == "bool" ? "bool" : "int64_t";
         emit_line_directive(out, stmt.span);
+        hoist_statement_walrus_targets(out, indent, stmt);
         const std::string lb = "__lb_" + cpp_safe_identifier(l);
         const std::string ln = "__ln_" + cpp_safe_identifier(l);
         out << ind(indent) << "std::array<" << elem << ", " << display.children.size() << "> __st_"
@@ -13356,6 +13357,12 @@ private:
                                              node.type.has_value() && node.type->id.args.size() == 1
                                                  ? &node.type->id.args[0]
                                                  : nullptr);
+                    // A generator expression's items go straight in, as Python feeds them; a list display is built first.
+                    if (src.kind == TypedNodeKind::ListComp && src.ast->kind() == "GeneratorExp" &&
+                        src.annotations.conversions.empty() &&
+                        literal_element_type(comprehension_element_type(src)) == elem) {
+                        return emit_set_in_loops(node, container_t + "<" + elem + ">", src, elem);
+                    }
                     return filled(node, container_t + "<" + elem + ">", [&](std::ostream& out, const std::string& result) {
                         const std::string insert = result + "->insert_item";
                         if (of_tuple || of_range) {
@@ -14860,13 +14867,16 @@ private:
         return target->second.name;
     }
 
-    // A comprehension's value; `add` writes one item's statements.
-    std::string build_in_loops(const TypedNode& node, const std::string& container,
-                               const std::function<void(std::ostream&, int, const std::string&)>& add, bool reserves = false) {
+    // `node`'s value, a new `container` of the items of the comprehension `items` (`node` itself, or its argument);
+    // `add` writes one item's statements.
+    std::string build_in_loops(const TypedNode& node, const std::string& container, const TypedNode& items,
+                               const std::function<void(std::ostream&, int, const std::string&)>& add,
+                               bool reserves = false) {
         return filled(node, container, [&](std::ostream& out, const std::string& result) {
             size_t child_idx = 0;
-            emit_comprehension_loops(out, node, node.ast->list("generators"), 0, child_idx, 0,
-                                     [&](std::ostream& o, int at) { add(o, at, result); }, reserves ? result.c_str() : nullptr);
+            emit_comprehension_loops(
+                out, items, items.ast->list("generators"), 0, child_idx, 0,
+                [&](std::ostream& o, int at) { add(o, at, result); }, reserves ? result.c_str() : nullptr);
         });
     }
 
@@ -14880,7 +14890,7 @@ private:
         const bool one_per_iteration =
             generators.size() == 1 && generators[0].is_node() && generators[0].as_node().list("ifs").empty();
         return build_in_loops(
-            node, list_t,
+            node, list_t, node,
             [&](std::ostream& o, int at, const std::string& result) {
                 const std::string item =
                     lead(o, at, elt, Lifetime::Block, [&] { return emit_literal_element(elt, elem); });
@@ -15075,10 +15085,15 @@ private:
     std::string emit_set_comp(const TypedNode& node) {
         std::string set_object_t = qualified_generic_class_name("set", ctx_) + "<NatPy::rt::Ref<NatPy::rt::object>>";
         if (node.children.empty()) return "NatPy::rt::natpy_make_init<" + set_object_t + ">()";
-        const TypedNode& elt = node.children.back();
-        std::string elem = literal_element_type(comprehension_element_type(node));
-        std::string set_t = qualified_generic_class_name("set", ctx_) + "<" + elem + ">";
-        return build_in_loops(node, set_t, [&](std::ostream& o, int at, const std::string& result) {
+        const std::string elem = literal_element_type(comprehension_element_type(node));
+        return emit_set_in_loops(node, qualified_generic_class_name("set", ctx_) + "<" + elem + ">", node, elem);
+    }
+
+    // `node`'s value, a new `container` (a set or a frozenset of `elem`) of the items of the comprehension `items`.
+    std::string emit_set_in_loops(const TypedNode& node, const std::string& container, const TypedNode& items,
+                                  const std::string& elem) {
+        const TypedNode& elt = items.children.back();
+        return build_in_loops(node, container, items, [&](std::ostream& o, int at, const std::string& result) {
             const std::string item = lead(o, at, elt, Lifetime::Block, [&] { return emit_literal_element(elt, elem); });
             o << ind(at) << result << "->insert_item(" << item << ");\n";
         });
@@ -15095,7 +15110,7 @@ private:
         const std::string key_t = literal_element_type(comprehension_slot_type(node, 0, 2, key));
         const std::string val_t = literal_element_type(comprehension_slot_type(node, 1, 2, value));
         std::string dict_t = qualified_generic_class_name("dict", ctx_) + "<" + key_t + ", " + val_t + ">";
-        return build_in_loops(node, dict_t, [&](std::ostream& o, int at, const std::string& result) {
+        return build_in_loops(node, dict_t, node, [&](std::ostream& o, int at, const std::string& result) {
             const std::string k = lead(o, at, key, Lifetime::Block, [&] { return emit_literal_element(key, key_t); });
             // The value's own statements may run before the store when they cannot tell the key from what it was.
             const std::string v = evaluation_order().facts(key, {}).inert()
@@ -15172,6 +15187,7 @@ private:
                 const TypedNode& result = node.children[0];
                 // A walrus binds a local of the lambda's own, whatever an enclosing name of the same spelling is.
                 std::ostringstream locals;
+                std::set<std::string> bound;
                 std::vector<const TypedNode*> parts{&result};
                 while (!parts.empty()) {
                     const TypedNode& part = *parts.back();
@@ -15181,6 +15197,7 @@ private:
                     const AstNode* target = part.kind == TypedNodeKind::NamedExpr ? part.ast->child("target") : nullptr;
                     if (target == nullptr || !part.type.has_value()) continue;
                     const std::string name = target->string_field("id").value_or("");
+                    if (!bound.insert(name).second) continue;
                     walrus_assignment_names_.insert(name);
                     declare_unassigned_local(locals, 1, name, cpp_storage_type(*part.type, own_.dotted_name, &ctx_));
                 }
