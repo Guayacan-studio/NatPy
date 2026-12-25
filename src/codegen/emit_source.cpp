@@ -9267,7 +9267,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             const std::string coerced = boolop_coerce_operand(text, operand, result_type);
             if (stands_as(operand, result_type) || coerced.starts_with(storage_type + "(")) return coerced;
             // `unsigned long long` and `int*` are no names to construct with.
-            const bool named = storage_type.find_first_of(" *") == std::string::npos;
+            const bool named = !result_type.is_native_cpp || storage_type.find_first_of(" *") == std::string::npos;
             return named ? storage_type + "(" + coerced + ")" : "static_cast<" + storage_type + ">(" + coerced + ")";
         };
         // The first operand is always evaluated; the others only while no earlier one decided, each inside the arm that
