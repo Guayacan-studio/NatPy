@@ -61,6 +61,22 @@ def calls_of_a_nested_def(xs: list[int], m: dict[str, int]) -> None:
     loose(1)
 
 
+def named_after_it_was_rebound() -> None:
+    def g(a: int = 1) -> int:
+        return a
+
+    g = lambda a: a
+    g()  # ERR nested def 'g' is rebound in its scope, so a call cannot bind keywords or take defaults through its name (control-flow.md §2a)
+
+
+def binds_what_no_function_has() -> None:
+    def g() -> None:
+        nonlocal nowhere
+        nowhere = 2
+
+    g()
+
+
 def rebound_defs(n: int, taken: int) -> None:
     def taken() -> int:  # ERR nested def 'taken' rebinds 'taken', which holds a 'int' here -- a local keeps one type; rename one of them
         return 1
@@ -125,6 +141,10 @@ def calls_of_values(f: Callable[[int, str], int], g: Callable[[int], int], h: Ca
     f("a", "b")  # ERR incompatible type: 'str' is not assignable to 'int'
     g(*xs)  # ERR cannot spread '*' argument into this call: only a trailing '*args' parameter collects a '*expr' whose length is not known at  # ERR cannot spread '*' arguments into a 'Callable[[int], int]' value: it takes a fixed number of positional arguments
     g(a=1)  # ERR a 'Callable[[int], int]' value takes positional arguments only
+
+
+def yields_without_a_type():
+    yield from ()
 
 
 def walruses[T](t: T, u: T | None, o: object, i: int) -> None:

@@ -45,13 +45,22 @@ class Box[T]:
         return self.v
 
 
-def gen(n: int) -> Iterator[int]:
-    yield n
-
-
 class GivesList:
     def __iter__(self) -> list[int]:
         return [1]
+
+
+class HoldsNone:
+    n: None
+
+
+class OnlyItems:
+    def __getitem__(self, i: int) -> int:
+        return i
+
+
+def gen(n: int) -> Iterator[int]:
+    yield n
 
 
 def unpacked_values(u: tuple[()], q: tuple[int, int] | None, n: int) -> None:
@@ -73,15 +82,6 @@ def unpacked_into_a_none(t: tuple[int, int]) -> None:
     a, b = t  # ERR incompatible type: 'int' is not assignable to 'None'
     c = HoldsNone()
     c.n, b = t  # ERR incompatible type: 'int' is not assignable to 'None'
-
-
-class HoldsNone:
-    n: None
-
-
-class OnlyItems:
-    def __getitem__(self, i: int) -> int:
-        return i
 
 
 def no_iterables(t: type, g: GivesList, i: OnlyItems, r: range | None, o: object) -> None:
@@ -154,6 +154,29 @@ def loops_into_narrower_slots[T](a: Iterable[C], b: T, c: C, n: None, u: T | Non
         pass
 
 
+class BareIterator:
+    def __iter__(self) -> Iterator:
+        return self  # ERR incompatible type: 'BareIterator' is not assignable to '_Iterator'
+
+
+def bare_iterators(b: BareIterator) -> None:
+    for a in b:  # ERR 'BareIterator' object is not iterable: its '__iter__' does not return an 'Iterator[T]'
+        pass
+
+
+def tuples_of_none[T](t: tuple[None, None], x: T, xs: list[T], n: int, m: None, o: object | None, i: object) -> None:
+    for x in xs:
+        pass
+    for m in t:
+        pass
+    for o in t:
+        pass
+    for i in t:
+        pass
+    for n in t:  # ERR the loop stores '_NoneType' into 'n', which already holds 'int' -- use another name
+        pass
+
+
 def yields_from_nothing() -> int:
     yield from ()
 
@@ -163,6 +186,12 @@ def displays_that_say_nothing() -> None:
         pass
     for b in (None, None):
         print(b)
+    for c in (tuple(), gen(1)):
+        print(c)
+    for d in ({}, gen(1)):
+        print(d)
+    for e in ({}, tuple()):  # ERR incompatible type: 'tuple[dict, _VarTuple]' is not assignable to 'tuple[_VarTuple[object], _VarTuple[object]]'
+        print(e)
 
 
 def __main__() -> int:

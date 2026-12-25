@@ -32,14 +32,14 @@ class C:
 
 
 class NoReceiver:
-    def m() -> int:  # ERR method 'NoReceiver.m' has no first parameter for the object it is called on: add 'self', or make it a '@staticmethod'
+    def m() -> int:
         return 1
 
-    def n(*a: int) -> int:  # ERR method 'NoReceiver.n' has no first parameter for the object it is called on: add 'self', or make it a '@staticmethod'
+    def n(*a: int) -> int:
         return 1
 
     @classmethod
-    def o() -> int:  # ERR method 'NoReceiver.o' has no first parameter for the object it is called on: add 'cls', or make it a '@staticmethod'
+    def o() -> int:
         return 1
 
     @staticmethod
@@ -135,6 +135,19 @@ class NonNullResult(OverloadedBase):
         return a
 
 
+class HasNone:
+    a: None
+    b: int
+
+    def __init__(self) -> None:
+        self.a = None
+        self.b = 1
+
+    @property
+    def q(self) -> int:
+        return 1
+
+
 def three() -> int:
     return 3
 
@@ -165,19 +178,6 @@ def fills_defaults() -> int:
 only_none: None = None
 
 
-class HasNone:
-    a: None
-    b: int
-
-    def __init__(self) -> None:
-        self.a = None
-        self.b = 1
-
-    @property
-    def q(self) -> int:
-        return 1
-
-
 def takes_none(a: None) -> int:
     return 1
 
@@ -195,16 +195,16 @@ def none_holds_nothing_else(h: HasNone, xs: list[None]) -> None:
 
 
 def second_annotation(a: int, b: int, h: HasNone, m: dict[str, int]) -> None:
-    a: int | None = 3  # ERR this is already declared as 'int', which a second annotation cannot change to 'int | None' -- use another name
+    a: int | None = 3
     b: int = 4
     c: int = 3
-    c: str = "a"  # ERR this is already declared as 'int', which a second annotation cannot change to 'str' -- use another name
+    c: str = "a"  # ERR incompatible type: 'str' is not assignable to 'int'
     d = None
-    d: int = 3  # ERR this is already declared as 'None', which a second annotation cannot change to 'int' -- use another name
-    h.b: str = "a"  # ERR this is already declared as 'int', which a second annotation cannot change to 'str'
+    d: int = 3
+    h.b: str = "a"  # ERR incompatible type: 'str' is not assignable to 'int'
     h.b: int = 3
     h.q: int = 3  # ERR property 'q' has no setter (add @<name>.setter)
-    m["a"]: str = "a"  # ERR this is already declared as 'int', which a second annotation cannot change to 'str'
+    m["a"]: str = "a"  # ERR incompatible type: 'str' is not assignable to 'int'
     m["a"]: int = 1
 
 

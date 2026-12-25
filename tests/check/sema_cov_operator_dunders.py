@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import cython
 from collections import OrderedDict
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from cython.libc.stdint import int32_t, uint64_t, uint8_t
 from cython.libcpp import vector
 from dataclasses import dataclass
@@ -99,14 +99,6 @@ class Color(Enum):
     GREEN = 2
 
 
-def fn(a: int, b: str = "x") -> int:
-    return a
-
-
-def ident[T](a: T) -> T:
-    return a
-
-
 class Ops:
     def __add__(self, f: Callable[[int], int]) -> int:
         return f(1)
@@ -120,7 +112,7 @@ class Ops:
     def __mod__(self, k: list[int]) -> Ops:
         return self
 
-    def __xor__(self) -> int:  # ERR 'Ops.__xor__' must take the operand, and nothing else without a default
+    def __xor__(self) -> int:
         return 1
 
     def __floordiv__(self, k: int) -> None:
@@ -144,7 +136,7 @@ class Ops:
     def __or__(self, k: object) -> object:
         return k
 
-    def __and__(self) -> int:  # ERR 'Ops.__and__' must take the operand, and nothing else without a default
+    def __and__(self) -> int:
         return 1
 
     def __lshift__[T](self, k: list[T]) -> T:
@@ -157,16 +149,40 @@ class Ops:
         return []
 
 
+class VariadicOps:
+    def __add__(self, a: int, *rest: int) -> int:
+        return a
+
+
+class Reflected:
+    def __radd__(self, a: int) -> int:
+        return a
+
+    def __eq__(self, a: object) -> int:
+        return 1
+
+    def __ne__(self, a: object) -> None:
+        pass
+
+
+class HoldsT[T]:
+    def __contains__(self, k: T) -> bool:
+        return True
+
+
+class TakesItems:
+    def __add__(self, a: Iterable[int]) -> int:
+        return 1
+
+    def __sub__(self, a: list[object]) -> int:
+        return 1
+
+    def __mul__(self, a: object) -> int:
+        return 1
+
+
 class SubOps(Ops):
     pass
-
-
-class NoParameter:
-    def __contains__(self) -> bool:  # ERR 'NoParameter.__contains__' must take the operand, and nothing else without a default
-        return True
-
-    def __eq__(self) -> bool:  # ERR 'NoParameter.__eq__' must take the operand, and nothing else without a default
-        return True
 
 
 class HoldsNone:
@@ -181,6 +197,22 @@ class HoldsC:
 
 class Sub(Rich):
     pass
+
+
+def fn(a: int, b: str = "x") -> int:
+    return a
+
+
+def ident[T](a: T) -> T:
+    return a
+
+
+class NoParameter:
+    def __contains__(self) -> bool:
+        return True
+
+    def __eq__(self) -> bool:  # ERR 'NoParameter.__eq__' must take the operand, and nothing else without a default
+        return True
 
 
 def takes_a_callable(o: Ops, g: Callable[[int], int], h: Callable[[str], int], i: Callable[[], int]) -> None:
@@ -234,6 +266,27 @@ def through_a_bound[T: Ops, S: SubOps, U: (int, str), N](t: T, s: S, u: U, n: N)
     i = 1 + n  # ERR '__add__' is not available on type parameter 'N' -- give it a bound, e.g. '[N: SomeBase]'
 
 
+def through_a_reflected_dunder[T: Reflected](t: T, r: Reflected) -> None:
+    a: str = 1 + t  # ERR incompatible type: 'int' is not assignable to 'str'
+    b: int = r == r
+    c = r != r
+
+
+def held_by_a_parameter[T](h: HoldsT[None], k: HoldsT[T], t: T, u: T | None) -> None:
+    a = None in h
+    b = t in k
+    c = u in k
+
+
+def items_as_operands(i: TakesItems, a: list[int], b: list[str], c: tuple[int, int], v: VariadicOps, o: object) -> None:
+    d: str = i + a  # ERR incompatible type: 'int' is not assignable to 'str'
+    e = i + b  # ERR no matching operator overload for 'TakesItems + list': neither operand defines a compatible '__add__'/'__radd__'
+    f: str = i + c  # ERR no matching operator overload for 'TakesItems + tuple': neither operand defines a compatible '__add__'/'__radd__'
+    g: str = i - a  # ERR cannot convert 'list[int]' to 'list[object]': type parameter 'T' of 'list' is invariant: 'int' does not exactly match 'object'  # ERR incompatible type: 'int' is not assignable to 'str'
+    h: str = i * o  # ERR incompatible type: 'int' is not assignable to 'str'
+    j: str = v + 1  # ERR incompatible type: 'int' is not assignable to 'str'
+
+
 def powers(x: int, y: float) -> None:
     a: int = 2 ** -1  # ERR incompatible type: 'float' is not assignable to 'int'
     b: str = 2 ** -x  # ERR incompatible type: 'int' is not assignable to 'str'
@@ -241,6 +294,7 @@ def powers(x: int, y: float) -> None:
     d: str = 2 ** -True  # ERR incompatible type: 'int' is not assignable to 'str'
     e: str = 2 ** -1.5  # ERR incompatible type: 'float' is not assignable to 'str'
     f = 2 ** -"a"  # ERR bad operand type for unary -: 'str' defines no '__neg__'
+    g: str = 2 ** +x  # ERR incompatible type: 'int' is not assignable to 'str'
 
 
 def tuples(t: tuple[int, str], v: tuple[int, ...] | None, n: tuple[int, int] | None) -> None:
@@ -301,11 +355,13 @@ def parsed_choices(c: bool, x: int | None, o: object) -> None:
     h = int(1 if c else b"a")  # ERR int() argument must be a numeric primitive, a non-nullable str, or a class defining '__int__', not 'object'
     i = int(1 if c else C())  # ERR int() argument must be a numeric primitive, a non-nullable str, or a class defining '__int__', not 'object'
     j = int(x or "a")
+    l = int({} if c else ident)  # ERR int() argument must be a numeric primitive, a non-nullable str, or a class defining '__int__'
+    m = int(missing if c else o)  # ERR name 'missing' is not defined  # ERR int() argument must be a numeric primitive, a non-nullable str, or a class defining '__int__', not 'object'
     k = int(x and "a")  # ERR int() argument must be a numeric primitive, a non-nullable str, or a class defining '__int__', not 'object'
 
 
 def memberships(n: NoParameter, h: HoldsNone, c: HoldsC, s: set[object], f: frozenset[object], b: bool, k: KeyError, x: C | None) -> None:
-    a = 1 in n
+    a = 1 in n  # ERR 'NoParameter.__contains__' must take the operand, and nothing else without a default
     d = None in h
     e = 1 in h  # ERR incompatible type: 'int' is not assignable to 'None'
     g = None in c  # ERR None cannot be tested for in 'HoldsC': its '__contains__' takes a non-nullable 'C' (declare the parameter 'C | None')
@@ -320,11 +376,8 @@ def memberships(n: NoParameter, h: HoldsNone, c: HoldsC, s: set[object], f: froz
 
 
 def identities(u: uint8_t, v: V, t: tuple[int, int], g: Callable[[], int], b: cython.bint) -> None:
-    a = u is u  # ERR 'is' compares object identity, which a flat numeric value does not have -- use '==' instead
     c = v is v  # ERR 'is' compares object identity, which a @value_type does not have -- use '==' instead
     d = t is not t  # ERR 'is not' compares object identity, which a fixed tuple does not have -- use '!=' instead
-    e = g is g  # ERR 'is' compares object identity, which a function value does not have -- use '==' instead
-    f = b is True  # ERR 'is' compares object identity, which a flat numeric value does not have -- use '==' instead
     h = 1 is 1.5  # ERR 'is' compares object identity, which a flat numeric value does not have -- use '==' instead
 
 

@@ -6,7 +6,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterable, Iterator
 from cython.libc.stdint import uint8_t
 from enum import Enum
-from typing import Callable, ClassVar, overload
+from typing import Callable, ClassVar, Protocol, overload
 
 
 class C:
@@ -54,20 +54,12 @@ class Shape(ABC):
     def area(self) -> float: ...
 
 
+class HasM(Protocol):
+    def m(self, a: int = 1) -> int: ...
+
+
 class Err(Exception):
     pass
-
-
-def fn(a: int, b: str = "x") -> int:
-    return a
-
-
-def ident[T](a: T) -> T:
-    return a
-
-
-def gen(n: int) -> Iterator[int]:
-    yield n
 
 
 class Tagged[T, U]:
@@ -132,6 +124,22 @@ class Deep9(Deep8):
 
 class Deep10(Deep9):
     pass
+
+
+def fn(a: int, b: str = "x") -> int:
+    return a
+
+
+def none_fn(a: int) -> None:
+    pass
+
+
+def ident[T](a: T) -> T:
+    return a
+
+
+def gen(n: int) -> Iterator[int]:
+    yield n
 
 
 @overload
@@ -206,6 +214,14 @@ def of_boxes[U, T: Box[U]](a: list[T], b: U) -> T:
     return missing  # ERR name 'missing' is not defined
 
 
+def of_exceptions[T: Err](a: list[T]) -> T:
+    return a[0]
+
+
+def of_protocols[T: HasM](a: list[T]) -> T:
+    return a[0]
+
+
 def of_shapes[T: Shape](a: list[T]) -> T:
     return a[0]
 
@@ -250,6 +266,25 @@ def containers_as_arguments(own: _Iterable[int], deep: Deep10, r: range, t: tupl
     h: str = items(())  # ERR incompatible type: 'object' is not assignable to 'str'
 
 
+def bare(f: Callable, a: list[int]) -> None:
+    b: int = mapped(f, a)  # ERR incompatible type: 'Callable' is not assignable to 'Callable[[int], U]'  # ERR incompatible type: 'list[object]' is not assignable to 'int'
+    c: int = one(f)  # ERR incompatible type: 'Callable' is not assignable to 'int'
+    d: int = quieted(f, 1)
+
+
+def quieted[T](f: Callable, a: T) -> T:
+    return a
+
+
+def noisy[T](f: Callable[[int], T | None], a: T) -> T:
+    return a
+
+
+def results_of_none() -> None:
+    a: int = mapped(none_fn, [1])  # ERR incompatible type: 'list[_NoneType]' is not assignable to 'int'
+    b: int = noisy(none_fn, "a")  # ERR incompatible type: 'str' is not assignable to 'int'
+
+
 def bounds_that_conflict(k: Sink[C], l: Sink[D], s: Source[C], t: Source[D], c: list[C], d: list[D]) -> None:
     a: int = into(k, t)  # ERR incompatible type: 'C' is not assignable to 'int'
     b: int = into(l, s)  # ERR type parameter 'T' has conflicting inferred types 'C' and 'D'  # ERR type parameter 'T' has conflicting inferred types 'C' and 'D'
@@ -268,6 +303,8 @@ def empty_displays_as_arguments() -> None:
     b: int = of_boxes([], 1)  # ERR incompatible type: 'Box[object]' is not assignable to 'int'
     c: int = of_shapes([])  # ERR incompatible type: 'Shape' is not assignable to 'int'
     d: int = of_enums([])  # ERR argument of type 'object' cannot bind 'of_enums', declared 'Enum': only a class declared 'class X(Enum)' is accepted here  # ERR incompatible type: 'object' is not assignable to 'int'
+    k: int = of_exceptions([])  # ERR incompatible type: 'Err' is not assignable to 'int'
+    l: int = of_protocols([])  # ERR type argument 'object' does not satisfy the bound 'HasM' of type parameter 'T' of 'of_protocols': it has no 'm'  # ERR incompatible type: 'object' is not assignable to 'int'
     e: str = of_numbers([])  # ERR incompatible type: 'int' is not assignable to 'str'
     f: str = of_numbers([1, 2.5])  # ERR incompatible type: 'float' is not assignable to 'str'
     g: str = of_numbers([1, "a"])  # ERR type argument 'object' is not a member of the constraint set of type parameter 'T' of 'of_numbers' -- must be one of (int, float)  # ERR incompatible type: 'object' is not assignable to 'str'

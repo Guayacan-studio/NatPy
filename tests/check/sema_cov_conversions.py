@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from enum import IntEnum
 from typing import Callable, ClassVar, NoReturn, cast, final
 
@@ -207,6 +207,18 @@ def casts(a: Iterable[Sealed[D]], b: C) -> None:
     n = cast(Rich, b)  # ERR cast from 'C' to 'Rich': unrelated types -- neither is a sound variance conversion or a subtype of the other
 
 
+def bare_callables(a: list[Callable], b: list[Callable[[int], int]], c: Callable) -> None:
+    i: Iterable[Callable[[int], int]] = a  # ERR cannot convert 'list[Callable]' to '_Iterable[Callable[[int], int]]': type parameter 'T' of '_Iterable': 'Callable' has no
+    j: Iterable[Callable] = b  # ERR cannot convert 'list[Callable[[int], int]]' to '_Iterable[Callable]': type parameter 'T' of '_Iterable': 'Callable[[int], int]'
+    k: Iterable[Callable] = a
+    m: Callable[[int], int] = c  # ERR incompatible type: 'Callable' is not assignable to 'Callable[[int], int]'
+
+
+def nested_conditionals(a: Source[int, D], b: Source[str, D], c: bool, d: bool) -> None:
+    i: Source[object, C] = a if c else (b if d else a)
+    j: Iterable[object] = [1] if c else ([C()] if d else (1, 2))
+
+
 def what_an_or_leaves_untyped(n: int, c: C | None, p: tuple[int, int]) -> None:
     a = n or []  # ERR cannot infer element type of empty list literal '[]' -- add an explicit annotation, e.g. 'x: list[int] = []'
     b = n or set()  # ERR cannot infer the type arguments of 'set()' -- write them, e.g. 'set[object]()', or annotate the variable
@@ -218,6 +230,20 @@ def what_an_or_leaves_untyped(n: int, c: C | None, p: tuple[int, int]) -> None:
     i = None or fail()
     j = c or fail()
     j.m()
+
+
+def joined_operands(
+    p: tuple[C, D], q: tuple[int, int] | None, f: tuple[float, ...], n: Sequence[int], s: set[int], m: Mapping[str, int], c: bool, d: bool
+) -> None:
+    a: int = p and [1] and p  # ERR incompatible type: 'tuple[C, D]' is not assignable to 'int'
+    b: int = q and f and f  # ERR value may be None: 'object | None' assigned to a non-nullable target of type 'int' (narrow it with 'is not None' first, or  # ERR incompatible type: 'tuple[int, int]' is not assignable to 'int'
+    e: int = (1, 2) or ["a"] or n  # ERR incompatible type: 'str' is not assignable to 'int'  # ERR incompatible type: 'tuple[int, int]' is not assignable to 'int'
+    g: int = ([[]] or (None,)) if c else 1.5  # ERR incompatible type: 'list[list]' is not assignable to 'int'
+    h: Iterable[C] = s if c else ([2.5] if d else [1])  # ERR incompatible type: 'float' is not assignable to 'C'  # ERR incompatible type: 'int' is not assignable to 'C'  # ERR cannot convert 'set[int]' to '_Iterable[C]': type parameter 'T' of '_Iterable': value type 'int' cannot be narrowed to 'C' --  # ERR incompatible type: 'float' is not assignable to 'C'  # ERR incompatible type: 'int' is not assignable to 'C'  # ERR incompatible type: 'float' is not assignable to 'C'  # ERR incompatible type: 'int' is not assignable to 'C'
+    i: Iterable[object] = 1 if c else (m if d else C())  # ERR incompatible type: 'int' is not assignable to '_Iterable[object]'
+    j: Sequence[float] = ([] if d else (1, None)) if c else (1, None)  # ERR incompatible type: 'tuple[int | None, int | None]' is not assignable to '_Sequence[float]'
+    k: int = f or (1, 2)  # ERR incompatible type: '_VarTuple[float]' is not assignable to 'int'
+    o: int = f or (1, None)  # ERR incompatible type: '_VarTuple[float]' is not assignable to 'int'
 
 
 def what_a_conditional_leaves_untyped(n: int) -> None:

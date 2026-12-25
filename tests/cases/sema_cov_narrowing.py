@@ -343,8 +343,78 @@ def rebound_in_loops(o: object, c: C | None, xs: list[int] | None, s: str | None
     return out + str(xs) + s
 
 
+class Tail:
+    n: C | None = None
+
+
+total: int = 0
+
+
+def rebound_by_everything(xs: list[int] | None, t: Tail, d: dict[str, int], n: int) -> int:
+    if xs is None:
+        xs = []
+    if t.n is None:
+        t.n = C(1)
+    for i in range(n):
+        global total
+        total += i
+        e = {**d, "k": i}
+        t.n = C(len(e))
+        xs = [i]
+    return len(xs) + total
+
+
+def test_rebound_by_everything() -> None:
+    assert rebound_by_everything(None, Tail(), {"a": 1}, 3) == 4
+
+
 def test_rebound_in_loops() -> None:
     assert rebound_in_loops(C(), D(), None, None, 2) == "525354[4, 1]4"
+
+
+def left_of[T](o: object, t: type[T]) -> str:
+    if isinstance(o, t):
+        pass
+    elif isinstance(o, C):
+        pass
+    else:
+        return "other"
+    return "one"
+
+
+def number_or_text(o: object) -> str:
+    if isinstance(o, (int, float)):
+        o = 3
+        o = "a"
+        return str(o)
+    return "none"
+
+
+def test_joined_branches() -> None:
+    assert left_of(D(), D) == "one"
+    assert left_of(C(), D) == "one"
+    assert left_of(3, D) == "other"
+    assert number_or_text(1) == "a"
+
+
+class Louder(HasX):
+    def m(self) -> str:
+        return "louder"
+
+
+class Loudest(Louder, HasM):
+    def m(self) -> str:
+        return "loudest"
+
+
+def declared_by_both(o: HasM) -> str:
+    if isinstance(o, Louder):
+        return o.m()
+    return ""
+
+
+def test_a_member_both_classes_have() -> None:
+    assert declared_by_both(Loudest()) == "loudest"
 
 
 def three_tests(n: int, b: bool) -> str:
@@ -376,5 +446,8 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_members_of_a_tested_class, test_members_of_a_tested_class.__name__)
     registry.add_test_method(test_facts_of_two_branches, test_facts_of_two_branches.__name__)
     registry.add_test_method(test_a_class_of_another_parameter, test_a_class_of_another_parameter.__name__)
+    registry.add_test_method(test_rebound_by_everything, test_rebound_by_everything.__name__)
     registry.add_test_method(test_rebound_in_loops, test_rebound_in_loops.__name__)
+    registry.add_test_method(test_joined_branches, test_joined_branches.__name__)
+    registry.add_test_method(test_a_member_both_classes_have, test_a_member_both_classes_have.__name__)
     registry.add_test_method(test_three_operands, test_three_operands.__name__)
