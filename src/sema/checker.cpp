@@ -20642,6 +20642,11 @@ private:
                     return std::nullopt;
                 }
             }
+            if (!base_type.has_value() && (attr == "__name__" || attr == "__qualname__" || attr == "__module__" || attr == "__doc__")) {
+                diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                          "'" + attr + "' of a function is a 'str', which is not callable", expr.span());
+                return std::nullopt;
+            }
             if (m == nullptr) {
                 // No method named `attr` -- fall back to a Callable-typed
                 // *field* of that name (e.g. `_Property[I, V, S]`'s `fget`/`fset`/
