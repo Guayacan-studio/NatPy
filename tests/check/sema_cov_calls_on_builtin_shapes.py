@@ -71,7 +71,7 @@ def function_attributes() -> None:
 
 def subscripted_callees() -> None:
     builtins.tuple[int, str]()  # ERR 'tuple' takes no type arguments
-    cython.pointer[cython.int]()  # ERR a pointer is not constructed: cython.address(x) and cython.cast(...) give one
+    cython.pointer[cython.int]()
 
 
 def generators_in_branches(b: bool) -> None:

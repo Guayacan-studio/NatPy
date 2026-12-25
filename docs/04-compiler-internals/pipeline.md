@@ -901,6 +901,9 @@ a reader never sees a partial file and a lost race only costs a later miss.
   roots, so they hold no checkout path either. A build with debug
   information (`-g`, `/Z7`, `/Zi`) keeps its paths as they are, since its
   objects record them.
+  Only a path that is an argument itself or follows a flag that takes one
+  (`-I`, `/Fo`, ...) is mapped: the value of a `-D` may end up in the object,
+  so it stays part of the key.
 - **Shared PCH** (Clang). The PCH is compiled with the runtime's include
   directories only (the prelude reads nothing else) and stored in the cache
   under the key of its inputs: the wrapper text, the compiler, the runtime

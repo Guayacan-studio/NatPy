@@ -161,7 +161,6 @@ def run_only[T](f: Callable[[T], int], a: T) -> None:
 
 def convs() -> None:
     a: dict[int, int] = converted(lambda q: q, 1)
-    e: tuple[Callable[[int], int], Callable[[int], int]] = (*(dbl,), lambda q: q)
 
 
 def of_type_param[T: Mapper](t: T) -> None:

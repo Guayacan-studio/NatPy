@@ -179,9 +179,6 @@ class IO[T](Reader[T], Writer[T]):
     def tell(self) -> int: ...
 
     @abstractmethod
-    def _check_closed(self) -> None: ...
-
-    @abstractmethod
     def flush(self) -> None: ...
 
     @abstractmethod
@@ -205,8 +202,7 @@ class IOBase[T](IO[T]):
     file objects: `__enter__` returns `self`; `__exit__` closes the stream
     and never suppresses an exception (`return False`, matching CPython's
     real `IOBase.__exit__` exactly). Implemented once here, concretely
-    (not abstract) -- every concrete leaf class already provides `close()`,
-    so this dispatches to whichever one actually got constructed via
+    (not abstract) -- so this dispatches to whichever one actually got constructed via
     ordinary virtual `close()` dispatch, with no need for each of
     `FileIO`/`BufferedReader`/`BufferedWriter`/`BufferedRandom`/`BytesIO`/
     `TextIOWrapper`/`StringIO` to redeclare it.
@@ -227,6 +223,19 @@ class IOBase[T](IO[T]):
     only member holds the concrete object in its own variable and enters
     it bare (`b = BytesIO(); with b: ...; b.getvalue()`), same as real
     CPython code that already has a reference to the resource."""
+
+    _closed: bool = False
+
+    def _check_closed(self) -> None:
+        if self._closed:
+            raise ValueError("I/O operation on closed file.")
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    def close(self) -> None:
+        self._closed = True
 
     def __enter__(self) -> IOBase[T]:
         return self
@@ -270,90 +279,51 @@ class IOBase[T](IO[T]):
             self.write(line)
 
 
-class RawIOBase(IOBase[bytes]):
+class _ByteStream(IOBase[bytes]):
+    """What every binary stream does with lines."""
+
+    def readline(self, size: int = -1) -> bytes:
+        self._check_closed()
+        result: bytearray = bytearray()
+        while size < 0 or len(result) < size:
+            chunk: bytes = self.read(1)
+            if len(chunk) == 0:
+                break
+            result.append(chunk[0])
+            if chunk[0] == 10:  # b"\n"
+                break
+        return bytes(result)
+
+    def readlines(self, hint: int = -1) -> list[bytes]:
+        lines: list[bytes] = []
+        total: int = 0
+        while True:
+            line: bytes = self.readline()
+            if len(line) == 0:
+                break
+            lines.append(line)
+            total += len(line)
+            if 0 < hint <= total:
+                break
+        return lines
+
+    def __iter__(self) -> Iterator[bytes]:
+        """Lines, as CPython's file objects iterate."""
+        while True:
+            line: bytes = self.readline()
+            if len(line) == 0:
+                break
+            yield line
+
+
+class RawIOBase(_ByteStream):
     """Abstract base for unbuffered binary streams. `FileIO` is the one
     concrete implementation in this module."""
 
-    def readline(self, size: int = -1) -> bytes:
-        self._check_closed()
-        result: bytearray = bytearray()
-        while size < 0 or len(result) < size:
-            chunk: bytes = self.read(1)
-            if len(chunk) == 0:
-                break
-            result.append(chunk[0])
-            if chunk[0] == 10:  # b"\n"
-                break
-        return bytes(result)
-
-    def readlines(self, hint: int = -1) -> list[bytes]:
-        lines: list[bytes] = []
-        total: int = 0
-        while True:
-            line: bytes = self.readline()
-            if len(line) == 0:
-                break
-            lines.append(line)
-            total += len(line)
-            if hint >= 0 and total >= hint:
-                break
-        return lines
-
-    def __iter__(self) -> Iterator[bytes]:
-        """Lines, as CPython's file objects iterate."""
-        while True:
-            line: bytes = self.readline()
-            if len(line) == 0:
-                break
-            yield line
-
-    # No `truncate()` default here (unlike BufferedIOBase's own, needed by
-    # `BufferedReader`): `FileIO` is the *only* concrete class under this
-    # base, and it always overrides `truncate()` with a real implementation
-    # below -- an inherited default here would be permanently unreachable
-    # dead code, not a fallback anything could actually hit.
-
-
-class BufferedIOBase(IOBase[bytes]):
+class BufferedIOBase(_ByteStream):
     """Abstract base for (possibly buffered) binary streams.
     `BufferedReader`/`BufferedWriter`/`BufferedRandom`/`BytesIO` all
     derive from this."""
-
-    # Duplicated from RawIOBase rather than shared: the two are siblings,
-    # both extending IOBase[bytes] directly, so single inheritance leaves
-    # no shared concrete ancestor to hang this on.
-    def readline(self, size: int = -1) -> bytes:
-        self._check_closed()
-        result: bytearray = bytearray()
-        while size < 0 or len(result) < size:
-            chunk: bytes = self.read(1)
-            if len(chunk) == 0:
-                break
-            result.append(chunk[0])
-            if chunk[0] == 10:  # b"\n"
-                break
-        return bytes(result)
-
-    def readlines(self, hint: int = -1) -> list[bytes]:
-        lines: list[bytes] = []
-        total: int = 0
-        while True:
-            line: bytes = self.readline()
-            if len(line) == 0:
-                break
-            lines.append(line)
-            total += len(line)
-            if hint >= 0 and total >= hint:
-                break
-        return lines
-
-    def __iter__(self) -> Iterator[bytes]:
-        """Lines, as CPython's file objects iterate."""
-        while True:
-            line: bytes = self.readline()
-            if len(line) == 0:
-                break
-            yield line
 
     def truncate(self, size: int | None = None) -> int:
         # Real CPython raises `io.UnsupportedOperation("truncate")` for a
@@ -372,18 +342,6 @@ class TextIOBase(IOBase[str]):
     """Abstract base for text streams. `TextIOWrapper`/`StringIO` derive
     from this."""
 
-    def readline(self, size: int = -1) -> str:
-        self._check_closed()
-        chars: list[str] = []
-        while size < 0 or len(chars) < size:
-            ch: str = self.read(1)
-            if len(ch) == 0:
-                break
-            chars.append(ch)
-            if ch == "\n":
-                break
-        return "".join(chars)
-
     def readlines(self, hint: int = -1) -> list[str]:
         lines: list[str] = []
         total: int = 0
@@ -393,7 +351,7 @@ class TextIOBase(IOBase[str]):
                 break
             lines.append(line)
             total += len(line)
-            if hint >= 0 and total >= hint:
+            if 0 < hint <= total:
                 break
         return lines
 
@@ -593,7 +551,7 @@ def _os_linesep() -> str:
 
 def _is_utf8_sig(name: str) -> bool:
     key: str = name.lower().replace("_", "-")
-    return key == "utf-8-sig" or key == "utf8-sig"
+    return key == "utf-8-sig"
 
 
 # `stdin`/`stdout`/`stderr` are object-like macros in every generated TU
@@ -651,23 +609,13 @@ class FileIO(RawIOBase):
     `fopen`-style mode string (`"rb"`, `"wb"`, `"r+b"`, `"ab"`, ...)."""
 
     _fp: int
-    _closed: bool
     _readable: bool
     _writable: bool
 
     def __init__(self, path: str, mode: str = "rb") -> None:
         self._fp = _open_or_raise(path, mode)
-        self._closed = False
         self._readable = _mode_readable(mode)
         self._writable = _mode_writable(mode)
-
-    def _check_closed(self) -> None:
-        if self._closed:
-            raise ValueError("I/O operation on closed file.")
-
-    @property
-    def closed(self) -> bool:
-        return self._closed
 
     def close(self) -> None:
         if not self._closed:
@@ -756,20 +704,10 @@ class _StdStream(RawIOBase):
 
     _fp: int
     _which: int
-    _closed: bool
 
     def __init__(self, which: int) -> None:
         self._which = which
         self._fp = _c_std_fp(which)
-        self._closed = False
-
-    def _check_closed(self) -> None:
-        if self._closed:
-            raise ValueError("I/O operation on closed file.")
-
-    @property
-    def closed(self) -> bool:
-        return self._closed
 
     def close(self) -> None:
         # Never fclose a process-owned stream; just flush.
@@ -843,38 +781,60 @@ class _StdStream(RawIOBase):
 # NatPy-level buffering layer to add on top of the wrapped raw stream's
 # own `read`/`write`/`seek`/`tell`.
 
-class BufferedReader(BufferedIOBase):
-    """A real, read-only binary stream wrapping a `RawIOBase` (typically a
-    `FileIO(path, "rb")`). `readline` reads ahead in blocks, so a file iterates by lines without a raw read per
-    byte; `tell`/`seek` account for the bytes read ahead and not yet handed out."""
+class _OverRaw(BufferedIOBase):
+    """What the three wrappers of a raw stream hand on to it."""
 
     _raw: RawIOBase
-    _closed: bool
-    # `_ahead[_ahead_pos:]` came from `_raw` but has not been handed out: the stream is that far behind `_raw`.
-    _ahead: bytes
-    _ahead_pos: int
 
     def __init__(self, raw: RawIOBase) -> None:
         self._raw = raw
-        self._closed = False
-        self._ahead = b""
-        self._ahead_pos = 0
-
-    def _check_closed(self) -> None:
-        if self._closed:
-            raise ValueError("I/O operation on closed file.")
-
-    def _buffered(self) -> int:
-        return len(self._ahead) - self._ahead_pos
-
-    @property
-    def closed(self) -> bool:
-        return self._closed
 
     def close(self) -> None:
         if not self._closed:
             self._raw.close()
             self._closed = True
+
+    def tell(self) -> int:
+        self._check_closed()
+        return self._raw.tell()
+
+    def seek(self, pos: int, whence: int = 0) -> int:
+        self._check_closed()
+        return self._raw.seek(pos, whence)
+
+    def write(self, data: bytes) -> int:
+        self._check_closed()
+        return self._raw.write(data)
+
+    def flush(self) -> None:
+        self._check_closed()
+        self._raw.flush()
+
+    def seekable(self) -> bool:
+        self._check_closed()
+        return self._raw.seekable()
+
+    def fileno(self) -> int:
+        self._check_closed()
+        return self._raw.fileno()
+
+
+class BufferedReader(_OverRaw):
+    """A real, read-only binary stream wrapping a `RawIOBase` (typically a
+    `FileIO(path, "rb")`). `readline` reads ahead in blocks, so a file iterates by lines without a raw read per
+    byte; `tell`/`seek` account for the bytes read ahead and not yet handed out."""
+
+    # `_ahead[_ahead_pos:]` came from `_raw` but has not been handed out: the stream is that far behind `_raw`.
+    _ahead: bytes
+    _ahead_pos: int
+
+    def __init__(self, raw: RawIOBase) -> None:
+        super().__init__(raw)
+        self._ahead = b""
+        self._ahead_pos = 0
+
+    def _buffered(self) -> int:
+        return len(self._ahead) - self._ahead_pos
 
     def tell(self) -> int:
         self._check_closed()
@@ -932,10 +892,6 @@ class BufferedReader(BufferedIOBase):
         # `io.UnsupportedOperation("write")`.
         raise UnsupportedOperation("write")
 
-    def flush(self) -> None:
-        self._check_closed()
-        self._raw.flush()
-
     def readable(self) -> bool:
         self._check_closed()
         return True
@@ -944,60 +900,16 @@ class BufferedReader(BufferedIOBase):
         self._check_closed()
         return False
 
-    def seekable(self) -> bool:
-        self._check_closed()
-        return True
 
-    def fileno(self) -> int:
-        self._check_closed()
-        return self._raw.fileno()
-
-
-class BufferedWriter(BufferedIOBase):
+class BufferedWriter(_OverRaw):
     """A real, write-only binary stream wrapping a `RawIOBase` (typically a
     `FileIO(path, "wb")`)."""
-
-    _raw: RawIOBase
-    _closed: bool
-
-    def __init__(self, raw: RawIOBase) -> None:
-        self._raw = raw
-        self._closed = False
-
-    def _check_closed(self) -> None:
-        if self._closed:
-            raise ValueError("I/O operation on closed file.")
-
-    @property
-    def closed(self) -> bool:
-        return self._closed
-
-    def close(self) -> None:
-        if not self._closed:
-            self._raw.close()
-            self._closed = True
-
-    def tell(self) -> int:
-        self._check_closed()
-        return self._raw.tell()
-
-    def seek(self, pos: int, whence: int = 0) -> int:
-        self._check_closed()
-        return self._raw.seek(pos, whence)
 
     def read(self, size: int = -1) -> bytes:
         # Matches real CPython exactly: `io.BufferedWriter.read()` raises
         # `io.UnsupportedOperation("read")`.
         raise UnsupportedOperation("read")
 
-    def write(self, data: bytes) -> int:
-        self._check_closed()
-        return self._raw.write(data)
-
-    def flush(self) -> None:
-        self._check_closed()
-        self._raw.flush()
-
     def readable(self) -> bool:
         self._check_closed()
         return False
@@ -1006,62 +918,18 @@ class BufferedWriter(BufferedIOBase):
         self._check_closed()
         return True
 
-    def seekable(self) -> bool:
-        self._check_closed()
-        return True
-
-    def fileno(self) -> int:
-        self._check_closed()
-        return self._raw.fileno()
-
     def truncate(self, size: int | None = None) -> int:
         self._check_closed()
         return self._raw.truncate(size)
 
 
-class BufferedRandom(BufferedIOBase):
+class BufferedRandom(_OverRaw):
     """A real, read+write binary stream wrapping a `RawIOBase` (typically a
     `FileIO(path, "r+b")`)."""
-
-    _raw: RawIOBase
-    _closed: bool
-
-    def __init__(self, raw: RawIOBase) -> None:
-        self._raw = raw
-        self._closed = False
-
-    def _check_closed(self) -> None:
-        if self._closed:
-            raise ValueError("I/O operation on closed file.")
-
-    @property
-    def closed(self) -> bool:
-        return self._closed
-
-    def close(self) -> None:
-        if not self._closed:
-            self._raw.close()
-            self._closed = True
-
-    def tell(self) -> int:
-        self._check_closed()
-        return self._raw.tell()
-
-    def seek(self, pos: int, whence: int = 0) -> int:
-        self._check_closed()
-        return self._raw.seek(pos, whence)
 
     def read(self, size: int = -1) -> bytes:
         self._check_closed()
         return self._raw.read(size)
-
-    def write(self, data: bytes) -> int:
-        self._check_closed()
-        return self._raw.write(data)
-
-    def flush(self) -> None:
-        self._check_closed()
-        self._raw.flush()
 
     def readable(self) -> bool:
         self._check_closed()
@@ -1070,14 +938,6 @@ class BufferedRandom(BufferedIOBase):
     def writable(self) -> bool:
         self._check_closed()
         return True
-
-    def seekable(self) -> bool:
-        self._check_closed()
-        return True
-
-    def fileno(self) -> int:
-        self._check_closed()
-        return self._raw.fileno()
 
     def truncate(self, size: int | None = None) -> int:
         self._check_closed()
@@ -1091,26 +951,10 @@ class BytesIO(BufferedIOBase):
 
     _buf: bytearray
     _pos: int
-    _closed: bool
 
     def __init__(self, initial_bytes: bytes | None = None) -> None:
-        self._buf = bytearray()
-        if initial_bytes is not None:
-            for b in initial_bytes:
-                self._buf.append(b)
+        self._buf = bytearray(b"" if initial_bytes is None else initial_bytes)
         self._pos = 0
-        self._closed = False
-
-    def _check_closed(self) -> None:
-        if self._closed:
-            raise ValueError("I/O operation on closed file.")
-
-    @property
-    def closed(self) -> bool:
-        return self._closed
-
-    def close(self) -> None:
-        self._closed = True
 
     def tell(self) -> int:
         self._check_closed()
@@ -1135,22 +979,14 @@ class BytesIO(BufferedIOBase):
     def write(self, data: bytes) -> int:
         self._check_closed()
         n: int = len(data)
-        # Seeking past the end and then writing pads the gap with zero
-        # bytes, matching real CPython's BytesIO behavior.
-        if self._pos > len(self._buf):
-            pad: int = self._pos - len(self._buf)
-            i: int = 0
-            while i < pad:
-                self._buf.append(0)
-                i += 1
-        i = 0
-        while i < n:
-            if self._pos < len(self._buf):
-                self._buf[self._pos] = data[i]
-            else:
-                self._buf.append(data[i])
-            self._pos += 1
-            i += 1
+        if self._pos == len(self._buf):
+            self._buf += data
+        elif n > 0:
+            # Writing past the end pads the gap with zero bytes, as CPython's does.
+            if self._pos > len(self._buf):
+                self._buf += bytes(self._pos - len(self._buf))
+            self._buf[self._pos:self._pos + n] = data
+        self._pos += n
         return n
 
     def read(self, size: int = -1) -> bytes:
@@ -1161,14 +997,11 @@ class BytesIO(BufferedIOBase):
             end = buf_len
         else:
             end = self._pos + size
-        result: bytearray = bytearray()
-        if self._pos < end:
-            i: int = self._pos
-            while i < end:
-                result.append(self._buf[i])
-                i += 1
-            self._pos = end
-        return bytes(result)
+        if self._pos >= end:
+            return b""
+        result: bytes = bytes(self._buf[self._pos:end])
+        self._pos = end
+        return result
 
     def readline(self, size: int = -1) -> bytes:
         """Up to and including the next `b"\\n"`, found in one scan (BufferedIOBase's generic version reads a byte
@@ -1213,13 +1046,7 @@ class BytesIO(BufferedIOBase):
             new_size = self._pos
         if new_size < 0:
             raise ValueError(f"negative size value {new_size}")
-        if new_size < len(self._buf):
-            new_buf: bytearray = bytearray()
-            i: int = 0
-            while i < new_size:
-                new_buf.append(self._buf[i])
-                i += 1
-            self._buf = new_buf
+        del self._buf[new_size:]
         return new_size
 
 
@@ -1251,7 +1078,6 @@ class TextIOWrapper(TextIOBase):
     counts the consumed text's encoded bytes."""
 
     _buffer: BufferedIOBase
-    _closed: bool
     _encoding: str
     _errors: str
     _bom: bool
@@ -1281,7 +1107,6 @@ class TextIOWrapper(TextIOBase):
         write_through: bool = False,
     ) -> None:
         self._buffer = buffer
-        self._closed = False
         self._encoding = "utf-8"
         if encoding is not None:
             self._encoding = encoding
@@ -1328,14 +1153,6 @@ class TextIOWrapper(TextIOBase):
     @property
     def errors(self) -> str:
         return self._errors
-
-    def _check_closed(self) -> None:
-        if self._closed:
-            raise ValueError("I/O operation on closed file.")
-
-    @property
-    def closed(self) -> bool:
-        return self._closed
 
     def close(self) -> None:
         if not self._closed:
@@ -1487,14 +1304,12 @@ class StringIO(TextIOBase):
 
     _buf: str
     _pos: int
-    _closed: bool
     _tail: list[str]
     _tail_len: int
 
     def __init__(self, initial_value: str = "") -> None:
         self._buf = initial_value
         self._pos = 0
-        self._closed = False
         self._tail = []
         self._tail_len = 0
 
@@ -1505,17 +1320,6 @@ class StringIO(TextIOBase):
             self._buf = "".join(self._tail)
             self._tail.clear()
             self._tail_len = 0
-
-    def _check_closed(self) -> None:
-        if self._closed:
-            raise ValueError("I/O operation on closed file.")
-
-    @property
-    def closed(self) -> bool:
-        return self._closed
-
-    def close(self) -> None:
-        self._closed = True
 
     def tell(self) -> int:
         self._check_closed()
@@ -1551,6 +1355,8 @@ class StringIO(TextIOBase):
             self._tail_len += n
             self._pos += n
             return n
+        if n == 0:
+            return 0
         self._settle()
         if self._pos >= buf_len:
             # Seeking past the end and then writing pads the gap with NUL

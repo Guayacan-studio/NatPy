@@ -99,7 +99,7 @@ public:
 
     void node(const AstNode& n) {
         natpy::frontend::visit_name_bindings(n, /*nested=*/false, [&](NameBinding kind, const std::string& name) {
-            if (kind == NameBinding::Global) {
+            if (kind == NameBinding::Global || kind == NameBinding::Nonlocal) {
                 declared_outer_.insert(name);
             } else if (kind != NameBinding::ComprehensionTarget && seen_.insert(name).second) {
                 names.push_back(name);
@@ -347,11 +347,12 @@ private:
             return false;
         }
         const TypedNode* tn = typed(call);
-        if (!tn->annotations.callee.has_value() ||
+        if (tn == nullptr || !tn->annotations.callee.has_value() ||
             tn->annotations.callee->kind != natpy::ir::CalleeRef::Kind::Function) {
             return false;
         }
-        return function_of(*shared_.interfaces, tn->annotations.callee->key).is_noreturn;
+        const ResolvedFunction* rf = find_function(*shared_.interfaces, tn->annotations.callee->key);
+        return rf != nullptr && rf->is_noreturn;
     }
 
     void add_name(const std::string& n) {
@@ -368,9 +369,10 @@ private:
         return s;
     }
 
+    // Null for code the checker dropped (the arm of a conditional that is never evaluated).
     const TypedNode* typed(const AstNode& n) const {
         auto it = types_.find(&n);
-        return it->second;
+        return it == types_.end() ? nullptr : it->second;
     }
 
     bool shadowed(const std::string& n) const {
@@ -592,7 +594,7 @@ private:
         if (k == "IfExp") {
             const AstNode& test = e.node("test");
             auto [t, f] = cond(test, s);
-            if (const TypedNode* tn = typed(e); tn->annotations.dead_branch.has_value()) {
+            if (const TypedNode* tn = typed(e); tn != nullptr && tn->annotations.dead_branch.has_value()) {
                 (*tn->annotations.dead_branch ? t : f).reach = false;
             }
             expr_child(e, "body", t);
@@ -622,7 +624,7 @@ private:
             throw_point(s);
             return;
         }
-        if (k == "Yield") {
+        if (k == "Yield" || k == "YieldFrom") {
             expr_child(e, "value", s);
             throw_point(s);
             return;
@@ -638,7 +640,7 @@ private:
                 return;
             }
             stmt(*n, s);
-            if (const TypedNode* tn = typed(*n); tn->annotations.static_tail_unreachable) {
+            if (const TypedNode* tn = typed(*n); tn != nullptr && tn->annotations.static_tail_unreachable) {
                 s.reach = false;  // the checker drops the rest of the block
             }
         }
@@ -786,17 +788,23 @@ private:
             Analyzer nested(shared_, std::vector<std::string>(ps.begin(), ps.end()), node_list(n.list("body")));
             nested.run();
             // A nested def returning a value must not fall off its end either (check_definite_assignment).
-            const AstNode* returns = n.child("returns");
-            if (nested.end_reachable() && !natpy::frontend::is_none_literal(*returns)) {
+            const AstNode* returns = n.child("returns");  // none: it returns nothing
+            if (nested.end_reachable() && returns != nullptr && !is_none_annotation(*returns)) {
                 shared_.missing_returns.push_back(&n);
             }
         }
     }
 
+    static bool is_none_annotation(const AstNode& a) {
+        if (natpy::frontend::is_none_literal(a)) return true;
+        const AstValue* v = a.kind() == "Constant" ? a.get("value") : nullptr;
+        return v != nullptr && v->is_string() && v->as_string() == "None";
+    }
+
     void if_stmt(const AstNode& n, State& s) {
         const AstNode& test = n.node("test");
         auto [t, f] = cond(test, s);
-        if (const TypedNode* tn = typed(n); tn->annotations.dead_branch.has_value()) {
+        if (const TypedNode* tn = typed(n); tn != nullptr && tn->annotations.dead_branch.has_value()) {
             (*tn->annotations.dead_branch ? t : f).reach = false;
         }
         stmts(n.list("body"), t);
@@ -807,7 +815,6 @@ private:
 
     // The loop-header state only shrinks (must) / grows (may) across passes, so a loop's passes converge; findings from
     // earlier passes are a subset of the last pass's.
-
     void while_stmt(const AstNode& n, State& s) {
         const AstNode& test = n.node("test");
         const std::optional<bool> st = static_truth(test);
@@ -951,7 +958,6 @@ private:
     }
 };
 
-// A method of a `Protocol` class: a contract whose members only state signatures (generics.md §3).
 }  // namespace
 
 void collect_scope_bindings(const AstNode& stmt, std::unordered_set<std::string>& out) {

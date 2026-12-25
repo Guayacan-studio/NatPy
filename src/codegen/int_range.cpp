@@ -35,8 +35,9 @@ IntRange around(IntRange a, IntRange b) { return {std::min(a.lo, b.lo), std::max
 
 // A call of the builtin `name`, not of something else the program calls so.
 bool calls_builtin(const TypedNode& n, const char* name) {
-    const AstNode& func = n.ast->node("func");
-    return func.kind() == "Name" && func.string_field("id").value_or("") == name && !n.annotations.callee_name_rebound;
+    const AstNode* func = n.ast->child("func");
+    return func != nullptr && func->kind() == "Name" && func->string_field("id").value_or("") == name &&
+           !n.annotations.callee_name_rebound && n.children.size() == 1;
 }
 
 }  // namespace
@@ -72,7 +73,7 @@ IntRange int_range(const TypedNode& n, const KnownInts& known) {
     switch (n.kind) {
         case TypedNodeKind::Constant: {
             const AstValue* v = n.ast->get("value");
-            return v->is_int() ? IntRange{v->as_int(), v->as_int()} : any;
+            return v != nullptr && v->is_int() && !v->is_bool() ? IntRange{v->as_int(), v->as_int()} : any;
         }
         case TypedNodeKind::Name: {
             auto it = known.find(n.ast->string_field("id").value_or(""));
@@ -84,21 +85,22 @@ IntRange int_range(const TypedNode& n, const KnownInts& known) {
             if (calls_builtin(n, "ord")) return {0, 0x10FFFF};
             return any;
         }
-        case TypedNodeKind::IfExp: return around(int_range(n.children[1], known), int_range(n.children[2], known));
+        case TypedNodeKind::IfExp:
+            return n.children.size() == 3 ? around(int_range(n.children[1], known), int_range(n.children[2], known)) : any;
         case TypedNodeKind::UnaryOp: {
-            const AstNode& op = n.ast->node("op");
-            if (op.kind() != "USub") return any;
+            const AstNode* op = n.ast->child("op");
+            if (op == nullptr || op->kind() != "USub" || n.children.size() != 1) return any;
             return int_range_of("Sub", {0, 0}, int_range(n.children[0], known)).value_or(any);
         }
         case TypedNodeKind::BinOp: {
-            const AstNode& op = n.ast->node("op");
-            if (n.annotations.resolved_dunder.has_value() || !is_python_int_operand(n.children[0].type) ||
-                !is_python_int_operand(n.children[1].type)) {
+            const AstNode* op = n.ast->child("op");
+            if (op == nullptr || n.children.size() != 2 || n.annotations.resolved_dunder.has_value() ||
+                !is_python_int_operand(n.children[0].type) || !is_python_int_operand(n.children[1].type)) {
                 return any;
             }
             const IntRange l = int_range(n.children[0], known);
             const IntRange r = int_range(n.children[1], known);
-            const std::string& kind = op.kind();
+            const std::string& kind = op->kind();
             if (kind == "Mod" && r.lo > 0) return {0, r.hi - 1};
             if (kind == "FloorDiv" && r.lo > 0) return {l.lo < 0 ? l.lo : 0, l.hi < 0 ? -1 : l.hi / r.lo};
             if (kind == "BitAnd" && (l.lo >= 0 || r.lo >= 0)) {
@@ -114,6 +116,7 @@ IntRange int_range(const TypedNode& n, const KnownInts& known) {
 
 IntRange range_variable(const TypedNode& range_call, int64_t step, const KnownInts& known) {
     const std::vector<TypedNode>& args = range_call.children;
+    if (args.empty()) return {};
     const IntRange start = args.size() == 1 ? IntRange{0, 0} : int_range(args[0], known);
     const IntRange stop = int_range(args.size() == 1 ? args[0] : args[1], known);
     if (step > 0) return {start.lo, stop.hi == kMin ? kMin : std::max(start.lo, stop.hi - 1)};

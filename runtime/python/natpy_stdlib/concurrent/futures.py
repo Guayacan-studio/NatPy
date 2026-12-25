@@ -120,14 +120,15 @@ class Future[R]:
         self._wait_done(timeout)
         if not self._failed():
             return None
-        __emit_cpp__("""
-        try {
-            NatPy::rt::natpy_rt_future_rethrow(this->_s);
-        } catch (...) {
-            return NatPy::rt::natpy_translate_foreign();
-        }
-        """)
-        return None
+        return __emit_cpp__[Exception | None]("""[&]() -> NatPy::rt::NullableRef<NatPy::rt::Exception> {
+            NatPy::rt::NullableRef<NatPy::rt::Exception> raised;
+            try {
+                NatPy::rt::natpy_rt_future_rethrow(this->_s);
+            } catch (...) {
+                raised = NatPy::rt::natpy_translate_foreign();
+            }
+            return raised;
+        }()""")
 
 
 def _result_iterator[R](fs: list[Future[R]], deadline: float | None) -> Iterator[R]:

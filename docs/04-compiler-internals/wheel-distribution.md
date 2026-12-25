@@ -398,7 +398,7 @@ After `uv sync --locked --group natpy --extra ps5` (Windows):
 │   ├── otherlib-2.3.0+o0.natpylib/   otherlib-2.3.0+o3-lto.natpylib/
 │   └── natpy_stdlib-0.9.0+o0.natpylib/   natpy_stdlib-0.9.0+o3-lto.natpylib/
 ├── Lib/site-packages/*.dist-info                # uv's bookkeeping only
-└── pyvenv.cfg                                   # makes bootstrap_home_prefix skip the copy
+└── pyvenv.cfg                                   # makes home_prefix skip the copy
 ```
 
 `natpy --variant ps5-release` then searches `.venv/lib/natpy/bundles/ps5/` (§6).
@@ -979,7 +979,8 @@ index (§9) is then written again from every release. Details are in
   target-agnostic C++; it could ship as one `py3-none-any` payload without a
   per-target slot, selected by no extra.
 - **A Linux (manylinux) compiler wheel.** The compiler wheel needs a Linux
-  builder and a baseline libc/libstdc++ policy.
+  builder and a baseline libc/libstdc++ policy; glibc 2.29 is the oldest it
+  can name ([project-layout.md §4](project-layout.md)).
 - **Publishing applications.** A binary variant is archived by CI today; a
   wheel carrying an executable (to install games or tools with `uv tool`) has
   no design.

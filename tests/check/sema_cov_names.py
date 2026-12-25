@@ -4,6 +4,7 @@ from __future__ import annotations
 import cython
 import math
 from enum import Enum, IntEnum, StrEnum
+from functools import lru_cache
 from typing import Callable, ClassVar, Final, overload
 
 
@@ -54,10 +55,6 @@ class Mode(StrEnum):
 
 class Err(Exception):
     pass
-
-
-def fn(a: int, b: str = "x") -> int:
-    return a
 
 
 class Statics:
@@ -111,6 +108,23 @@ class Above:
         return a
 
 
+class GenericDefaults[T]:
+    f: int = 3
+    k: ClassVar[int] = 1
+
+
+class OwnFlag(Exception):
+    __suppress_context__: str = "a"
+
+
+class Constants:
+    limit: Final[int] = 3
+
+
+def fn(a: int, b: str = "x") -> int:
+    return a
+
+
 class Below(Above):
     def reads(self) -> None:
         a = super().p
@@ -134,11 +148,6 @@ class NoBase:
     def reads(self) -> None:
         a = super().p  # ERR 'super().p' names no property or method of a base class: write 'self.p'
         super().p = 1  # ERR 'super().p' cannot be assigned: write 'self.p = ...'
-
-
-class GenericDefaults[T]:
-    f: int = 3
-    k: ClassVar[int] = 1
 
 
 eval: int = 3
@@ -185,6 +194,57 @@ def class_attributes(t: type[Above], n: int) -> None:
     g = GenericDefaults[int].k
     h = Above.nope  # ERR type object 'Above' has no attribute 'nope'
     Above.f = 3  # ERR 'Above.f' is an instance attribute: assigning it on the class is not supported -- declare it 'f: ClassVar[T] = ...' for state the
+
+
+def shadowed_primitive(int: C) -> None:
+    a = int.x
+    b = int.nope  # ERR 'C' object has no attribute 'nope'
+
+
+@lru_cache
+def cached(a: int) -> int:
+    return a
+
+
+def cached_functions() -> None:
+    a = cached.cache_info  # ERR 'function' object has no attribute 'cache_info' as a value: call it
+    b = cached.cache_clear  # ERR 'function' object has no attribute 'cache_clear' as a value: call it
+    c = cached.nope  # ERR 'function' object has no attribute 'nope'
+
+
+chosen: type[Above] = Above
+
+
+def through_a_class_variable() -> None:
+    chosen.k = 3  # ERR assign the class variable through the class that declares it ('Above.k = ...'): CPython would give 'Above' a separate attribute
+    a = chosen.f  # ERR 'Above.f' is an instance field with no class-body value: read it from an instance, or declare a class variable ('f: ClassVar[T] =
+
+
+def defaults_read_attributes(a: int = C().x, b: int = C().nope, c: int = 1) -> int:  # ERR 'C' object has no attribute 'nope'
+    return a
+
+
+class Instances:
+    x: int = 1
+
+    @classmethod
+    def reads(cls) -> int:
+        a = cls.x  # ERR cannot read instance attribute 'x' through 'cls' in a classmethod -- there is no instance to read it from
+        return Instances().x
+
+
+def own_flag(e: OwnFlag) -> None:
+    a: int = e.__suppress_context__  # ERR incompatible type: 'str' is not assignable to 'int'
+
+
+def classes_as_iterables(o: object, k: KeyError) -> None:
+    a = list(KeyError)  # ERR 'type' object is not iterable
+    b = sorted(type(k))  # ERR incompatible type: 'type' is not assignable to '_Iterable[T]'
+    for c in o.__class__:  # ERR 'type' object is not iterable
+        pass
+    for d in type(k):  # ERR 'type' object is not iterable
+        pass
+    e = C.__nope__
 
 
 def primitive_types() -> None:
@@ -273,10 +333,6 @@ def shadowed_modules(math: C) -> None:
 def nested_modules() -> None:
     f = lambda eval: eval + 1
     a = eval + "a"  # ERR no matching operator overload for 'int + str': neither operand defines a compatible '__add__'/'__radd__'
-
-
-class Constants:
-    limit: Final[int] = 3
 
 
 def constants_are_not_assigned(k: Constants) -> None:

@@ -88,11 +88,11 @@ bool empty_state_is_unsafe(const ResolvedType& t, const std::map<std::string, Re
     }
     // A value type, member-wise empty: unsafe exactly when one of its own members, or of its bases', is. No value type
     // holds itself, so the recursion ends.
-    const auto chain = class_chain(interfaces, *ci).value();
-    return std::any_of(chain.begin(), chain.end(), [&](const ClassInterface* c) {
-        return std::any_of(c->fields.begin(), c->fields.end(),
-                           [&](const ResolvedField& f) { return empty_state_is_unsafe(f.type, interfaces); });
-    });
+    const auto chain = class_chain(interfaces, *ci);
+    return chain.has_value() && std::any_of(chain->begin(), chain->end(), [&](const ClassInterface* c) {
+               return std::any_of(c->fields.begin(), c->fields.end(),
+                                  [&](const ResolvedField& f) { return empty_state_is_unsafe(f.type, interfaces); });
+           });
 }
 
 // A `@property` whose setter does nothing but assign straight through to one
@@ -107,6 +107,7 @@ std::optional<std::string> simple_setter_backing_field(const ClassInterface& ci,
             continue;
         }
         auto bit = typed.functions.find(ci.name + "." + ci.methods[*p.setter].name);
+        if (bit == typed.functions.end()) return std::nullopt;
         const std::vector<TypedNode>& stmts = bit->second.body.children;
         if (stmts.size() != 1 || stmts[0].ast->kind() != "Assign") {
             return std::nullopt;
@@ -298,7 +299,7 @@ private:
                 collect_loads(value.as_node(), receiver, loads, members, is_callee);
             } else if (value.is_list()) {
                 for (const natpy::frontend::AstValue& v : value.as_list()) {
-                    collect_loads(v.as_node(), receiver, loads, members);
+                    if (v.is_node()) collect_loads(v.as_node(), receiver, loads, members);
                 }
             }
         }
@@ -412,6 +413,7 @@ bool check_definite_field_init(const TypedModule& typed,
                 continue;
             }
             auto sit = typed.functions.find(class_name + "." + ci.methods[*p.setter].name);
+            if (sit == typed.functions.end()) continue;
             for (const TypedNode& st : sit->second.body.children) {
                 collect_self_field_stores(*st.ast, sit->second.receiver_name, opaque_setter_fields);
             }
@@ -454,7 +456,7 @@ bool check_definite_field_init(const TypedModule& typed,
         in_set[cfg.entry].assign(n, false);
 
         bool changed = true;
-        for (int round = 0; changed; ++round) {
+        while (changed) {
             changed = false;
             for (size_t b = 0; b < cfg.blocks.size(); ++b) {
                 std::vector<bool> cur;

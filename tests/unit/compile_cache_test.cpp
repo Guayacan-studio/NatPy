@@ -78,6 +78,20 @@ void test_path_map() {
     NATPY_CHECK_EQ(relative.key("/usr/one/m.h"), "/usr/one/m.h");
     NATPY_CHECK(relative.local("{out}/m.cpp") == std::optional<std::string>("/ws/one/m.cpp"));
 
+    // Only a path natpy or a path-taking flag puts there: a value the object may hold keeps its spelling, so two
+    // directories have two keys.
+    const cache::PathMap metal({{"out", "/ws/metal"}, {"out", "metal"}}, {"/b/lib-1.0+o0.natpylib/include"}, true);
+    for (const std::string value : {"-DBACKEND=metal", "BACKEND=metal", "-DX=/ws/metal", "-DX=\"/ws/metal/a\"", "-Dmetal",
+                                    "-DX=/b/lib-1.0+o0.natpylib/include", "-fdebug-prefix-map=/ws/metal=.", "-framework"}) {
+        NATPY_CHECK_EQ(metal.key(value), value);
+    }
+    NATPY_CHECK_EQ(metal.key("metal"), "{out}");
+    NATPY_CHECK_EQ(metal.key("metal/m.cpp"), "{out}/m.cpp");
+    NATPY_CHECK_EQ(metal.key("metallic/m.cpp"), "metallic/m.cpp");
+    NATPY_CHECK_EQ(metal.key("-I/ws/metal"), "-I{out}");
+    NATPY_CHECK_EQ(metal.key("/Fometal/m.obj"), "/Fo{out}/m.obj");
+    NATPY_CHECK_EQ(metal.key("-I/c/other-2.0+o0.natpylib/include"), "-I/c/other+o0.natpylib/include");
+
     // A root without a directory (no shared PCH) names nothing, and a bundle given without its include/ is one too.
     const cache::PathMap odd({{"pch", ""}}, {"b-1+o0.natpylib", "/x/c.natpylib.old/include"}, true);
     NATPY_CHECK_EQ(odd.key("b-1+o0.natpylib/x.h"), "{b+o0.natpylib}/x.h");

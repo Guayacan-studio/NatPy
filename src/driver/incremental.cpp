@@ -263,9 +263,9 @@ std::vector<std::string> link_inputs(const std::vector<std::string>& argv) {
             inputs.push_back(token);
         } else if (takes("/LIBPATH:") || takes("-LIBPATH:") || takes("-L")) {
             search_dirs.push_back(value);
-        } else if (takes("-l:")) {
-            libraries.push_back({value});
-        } else if (takes("-l")) {
+        } else if (takes("-l") && value.starts_with(':')) {
+            libraries.push_back({value.substr(1)});
+        } else if (!value.empty()) {
             // `<name>.lib` is what the MSVC-ABI Clang driver (clang-cl) looks for.
             const std::string unix_name = "lib" + value;
             libraries.push_back(

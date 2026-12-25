@@ -369,7 +369,7 @@ class array[T: (int, float)](MutableSequence[T]):
         initializer: bytes | bytearray | Iterable[T] | None = None,
     ) -> None:
         if len(typecode) != 1:
-            raise TypeError("array() argument 1 must be a unicode character, not str")
+            raise TypeError(f"array() argument 1 must be a unicode character, not a string of length {len(typecode)}")
         code: int = ord(typecode)
         size: int = __emit_cpp__[int]("natpy_tc_size(code)")
         if size == 0:
@@ -614,7 +614,7 @@ class array[T: (int, float)](MutableSequence[T]):
 
     def __iadd__(self, other: array[T]) -> array[T]:
         if other._tc != self._tc:
-            raise TypeError("bad argument type for built-in operation")
+            raise TypeError("can only extend with array of same kind")
         self._append_array(other)
         return self
 

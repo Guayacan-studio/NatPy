@@ -3,7 +3,7 @@
 namespace natpy::frontend {
 
 std::optional<GlueCall> glue_call(const AstNode& call) {
-    if (callee_without_type_args(call).string_field("id") != "__emit_cpp__") return std::nullopt;
+    if (call.kind() != "Call" || callee_without_type_args(call).string_field("id") != "__emit_cpp__") return std::nullopt;
     GlueCall out;
     const std::vector<AstValue>& args = call.list("args");
     if (!args.empty()) out.text = args[0].as_node().string_field("value").value_or("");

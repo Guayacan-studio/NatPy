@@ -1,0 +1,218 @@
+# natpy-test: kind=case expect=run
+# summary: Valid programs whose types come from a corner: empty containers next to each other, isinstance() of functions and of calls, values of a bounded type parameter
+# exercises: 02-runtime-library/collections.md, 01-type-system/runtime-type-info.md
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from enum import Enum
+
+from test_registry import ITestRegistry
+
+
+def no_items() -> set[int]:
+    return set([])
+
+
+def how_many(items: set[int]) -> int:
+    return len(items)
+
+
+def test_empty_containers() -> None:
+    assert frozenset() == frozenset([]) and set([]) == set() and frozenset([]) == frozenset(())
+    assert set() == set() and [] == [] and dict() == {} and [] + [] == [] and frozenset() | frozenset() == frozenset()
+    assert len(frozenset([])) == 0 and how_many(set([])) == 0 and no_items() == set()
+    a: set[int] = set([])
+    a.add(1)
+    b = set([])
+    assert a == {1} and len(b) == 0 and set([]) != {1}
+
+
+class Counter:
+    n: int = 0
+
+    def bump(self) -> None:
+        self.n += 1
+
+    def __call__(self) -> int:
+        return self.n
+
+
+def one() -> int:
+    return 1
+
+
+def is_function(f: Callable[[], int]) -> str:
+    return f"{isinstance(f, Callable)} {isinstance(f, (int, Callable))} {isinstance(f, int)} {isinstance(f, object)}"
+
+
+def test_isinstance_of_functions_and_calls() -> None:
+    c = Counter()
+    assert not isinstance(c.bump(), int) and c.n == 1
+    if isinstance(c.bump(), (int, str)):
+        c.n = 10
+    assert c() == 2
+    assert is_function(one) == "True True False True" and is_function(lambda: 2) == "True True False True"
+    assert isinstance(one, Callable) and isinstance(lambda: 1, Callable) and not isinstance(None, Callable)
+    assert isinstance(c, Callable) and not isinstance(1, Callable) and not isinstance("a", Callable)
+
+
+class A:
+    x: int = 1
+
+    def me(self) -> str:
+        return "A"
+
+
+class D(A):
+    y: int = 2
+
+    def me(self) -> str:
+        return "D"
+
+    def d(self) -> str:
+        return "d"
+
+
+class E(D):
+    pass
+
+
+def shown(d: D) -> int:
+    return d.y
+
+
+def tested[T: A](x: T) -> str:
+    if isinstance(x, D):
+        d: D = x
+        xs: list[D] = [x]
+        return f"{x.y} {x.d()} {d.y} {shown(x)} {len(xs)} {x.me()}"
+    return x.me()
+
+
+def same[T: A](x: T, y: T) -> T:
+    if not isinstance(x, D):
+        return y
+    x.y = 5
+    y = x
+    both: list[T] = [x, y]
+    return both[1]
+
+
+def maybe[T: A](x: T | None) -> str:
+    if isinstance(x, D):
+        return x.d()
+    return "none" if x is None else x.me()
+
+
+def narrowed[T: A](x: T) -> D | None:
+    return x if isinstance(x, D) else None
+
+
+def total[T: A](xs: list[T]) -> int:
+    return sum(x.y for x in xs if isinstance(x, D)) + len([x for x in xs if isinstance(x, D) and x.y == 2])
+
+
+class Holder[T: A]:
+    v: T
+
+    def __init__(self, v: T) -> None:
+        self.v = v
+
+    def go(self) -> str:
+        if isinstance(self.v, D):
+            e: D = self.v
+            return self.v.d() + e.d()
+        return "-"
+
+
+def test_isinstance_of_a_bounded_parameter() -> None:
+    assert (tested(A()), tested(D()), tested(E())) == ("A", "2 d 2 2 1 D", "2 d 2 2 1 D")
+    assert same(A(), D()).me() == "D" and same(D(), D()).me() == "D"
+    assert (maybe(A()), maybe(D())) == ("A", "d")
+    assert narrowed(A()) is None and narrowed(D()) is not None
+    assert total([A(), D()]) == 3 and total([D(), D()]) == 6
+    assert Holder(D()).go() == "dd" and Holder(A()).go() == "-"
+
+
+class Letters:
+    def __iter__(self) -> Iterator[str]:
+        yield "a"
+        yield "b"
+
+
+def summed[T: Iterable[int]](x: T) -> int:
+    n = 0
+    for q in x:
+        n += q
+    return n + sum(q for q in x)
+
+
+def joined[T: Letters](x: T) -> str:
+    return "".join([q for q in x]) + "".join(q.upper() for q in x)
+
+
+def entries[T: Mapping[str, int]](x: T) -> str:
+    s = ""
+    for k in x:
+        s += k + str(x[k])
+    return s
+
+
+def items[T: Sequence[str]](x: T) -> str:
+    return x[0] + str([q for q in x])
+
+
+def test_loops_over_a_bounded_parameter() -> None:
+    assert summed([1, 2]) == 6 and summed({5}) == 10
+    assert joined(Letters()) == "abAB" and entries({"k": 1}) == "k1"
+    assert items(["x", "y"]) == "x['x', 'y']"
+
+
+class Box[T]:
+    v: T
+
+    def __init__(self, v: T) -> None:
+        self.v = v
+
+    def __neg__(self) -> T:
+        return self.v
+
+    def __invert__(self) -> str:
+        return "inv"
+
+
+class IntBox(Box[int]):
+    pass
+
+
+def negated[Q: IntBox](q: Q) -> int:
+    a: str = ~q
+    b = -q
+    return b + len(a) + -q
+
+
+def opposite[Q: float](q: Q) -> Q:
+    return -q
+
+
+def test_unary_operators_of_a_bounded_parameter() -> None:
+    assert negated(IntBox(5)) == 13 and opposite(2.5) == -2.5
+
+
+class Color(Enum):
+    RED = 1
+
+
+def test_calls() -> None:
+    assert Color(value=1) is Color.RED
+    nested = list(list(list(list(list(list(list(list(list([1])))))))))
+    assert nested == [1]
+
+
+def test_discovery(registry: ITestRegistry) -> None:
+    registry.add_test_method(test_empty_containers, test_empty_containers.__name__)
+    registry.add_test_method(test_isinstance_of_functions_and_calls, test_isinstance_of_functions_and_calls.__name__)
+    registry.add_test_method(test_isinstance_of_a_bounded_parameter, test_isinstance_of_a_bounded_parameter.__name__)
+    registry.add_test_method(test_loops_over_a_bounded_parameter, test_loops_over_a_bounded_parameter.__name__)
+    registry.add_test_method(test_unary_operators_of_a_bounded_parameter, test_unary_operators_of_a_bounded_parameter.__name__)
+    registry.add_test_method(test_calls, test_calls.__name__)

@@ -213,6 +213,9 @@ void test_link_inputs() {
     fs::create_directories(empty_dir);
     NATPY_CHECK(incremental::link_inputs({"clang++", "-L", empty_dir, "-L", lib_dir.string(), "-l", "foo", "-lnone"}) ==
                 std::vector<std::string>{(lib_dir / "libfoo.a").string()});
+    // `:<file>` names the file itself, attached to its flag or not.
+    NATPY_CHECK(incremental::link_inputs({"clang++", "-L" + lib_dir.string(), "-l", ":bar.a", "-l:", "-l", ":"}) ==
+                std::vector<std::string>{(lib_dir / "bar.a").string()});
     NATPY_CHECK(incremental::link_inputs({"link", "-LIBPATH:" + lib_dir.string(), "natpy.lib", "-l"}) ==
                 std::vector<std::string>{(lib_dir / "natpy.lib").string()});
     // MSVC: a bare `.lib` name is found in a /LIBPATH: directory.

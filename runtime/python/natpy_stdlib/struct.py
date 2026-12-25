@@ -146,30 +146,20 @@ def _size_of(code: str) -> int:
         return 2
     if code == "i" or code == "I" or code == "l" or code == "L" or code == "f":
         return 4
-    if code == "q" or code == "Q" or code == "d":
-        return 8
-    raise error("bad char in struct format")
+    return 8  # q, Q and d: _tokens admits no other
 
 
 def _byte_order_little(fmt: str) -> bool:
-    if len(fmt) == 0:
-        return _native_little_endian()
-    c: str = fmt[0]
-    if c == "<":
-        return True
-    if c == ">" or c == "!":
-        return False
     # '=', '@', and "no prefix at all" all mean native byte order here --
     # see module docstring's "Scope" section.
+    order: str = fmt[:1]
+    if order in ("<", ">", "!"):
+        return order == "<"
     return _native_little_endian()
 
 
 def _format_body(fmt: str) -> str:
-    if len(fmt) > 0:
-        c: str = fmt[0]
-        if c == "<" or c == ">" or c == "!" or c == "=" or c == "@":
-            return fmt[1:]
-    return fmt
+    return fmt[1:] if fmt[:1] in ("<", ">", "!", "=", "@") else fmt
 
 
 def _tokens(body: str) -> list[tuple[int, str]]:
@@ -254,13 +244,9 @@ def _item_count(tokens: list[tuple[int, str]]) -> int:
 
 
 def _int_operand(value: object, code: str, size: int) -> int:
-    n: int = 0
-    if isinstance(value, bool):
-        n = 1 if value else 0
-    elif isinstance(value, int):
-        n = value
-    else:
+    if not isinstance(value, int):
         raise error("required argument is not an integer")
+    n: int = value
     is_signed: bool = code in _SIGNED_CODES
     if size == 8:
         if n < 0 and not is_signed:
@@ -277,8 +263,6 @@ def _int_operand(value: object, code: str, size: int) -> int:
 def _float_operand(value: object) -> float:
     if isinstance(value, float):
         return value
-    if isinstance(value, bool):
-        return 1.0 if value else 0.0
     if isinstance(value, int):
         return float(value)
     raise error("required argument is not a float")
@@ -309,22 +293,13 @@ def pack(fmt: str, *values: object) -> bytes:
         raise error(f"pack expected {expected} items for packing (got {n_values})")
     for count, code in tokens:
         if code == "x":
-            i: int = 0
-            while i < count:
-                buf.append(0)
-                i += 1
+            buf += bytes(count)
         elif code == "s":
-            sval: bytes = _bytes_operand(values[value_index])
+            buf += _bytes_operand(values[value_index])[:count].ljust(count, b"\x00")
             value_index += 1
-            n_s: int = len(sval)
-            i = 0
-            while i < count:
-                buf.append(sval[i] if i < n_s else 0)
-                i += 1
         else:
             size: int = _size_of(code)
-            i = 0
-            while i < count:
+            for _ in range(count):
                 v: object = values[value_index]
                 value_index += 1
                 if code == "f":
@@ -338,7 +313,6 @@ def pack(fmt: str, *values: object) -> bytes:
                     buf.append(1 if v else 0)
                 else:
                     _pack_uint(buf, _int_operand(v, code, size), size, little)
-                i += 1
     return bytes(buf)
 
 
@@ -370,17 +344,11 @@ def unpack_from(fmt: str, buffer: bytes | bytearray, offset: int = 0) -> tuple[o
         if code == "x":
             pos += count
         elif code == "s":
-            sval: bytearray = bytearray()
-            i: int = 0
-            while i < count:
-                sval.append(buffer[pos + i])
-                i += 1
-            result.append(bytes(sval))
+            result.append(bytes(buffer[pos:pos + count]))
             pos += count
         else:
             width: int = _size_of(code)
-            i = 0
-            while i < count:
+            for _ in range(count):
                 if code == "f":
                     bits32: int = _unpack_uint(buffer, pos, 4, little, False)
                     result.append(_bits_to_float(bits32))
@@ -393,7 +361,6 @@ def unpack_from(fmt: str, buffer: bytes | bytearray, offset: int = 0) -> tuple[o
                     is_signed: bool = code in _SIGNED_CODES
                     result.append(_unpack_uint(buffer, pos, width, little, is_signed))
                 pos += width
-                i += 1
     return tuple(result)
 
 

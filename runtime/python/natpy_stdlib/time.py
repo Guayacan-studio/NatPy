@@ -175,13 +175,8 @@ def _c_fill_tm(secs: float, local: int, out: _Tm) -> None:
 
 
 def _to_struct_time(secs: float | None, local: int) -> struct_time:
-    s: float
-    if secs is not None:
-        s = secs
-    else:
-        s = time()
     box: _Tm = _Tm()
-    _c_fill_tm(s, local, box)
+    _c_fill_tm(time() if secs is None else secs, local, box)
     if not box.ok:
         raise OSError("time value out of range")
     return struct_time(box.year, box.mon, box.mday, box.hour, box.minute,
@@ -214,12 +209,7 @@ def _c_strftime(fmt: str, t: struct_time) -> str:
 
 
 def strftime(format: str, t: struct_time | None = None) -> str:
-    st: struct_time
-    if t is not None:
-        st = t
-    else:
-        st = localtime(None)
-    return _c_strftime(format, st)
+    return _c_strftime(format, localtime() if t is None else t)
 
 
 _WDAY_ABBR: list[str] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
@@ -227,33 +217,14 @@ _MON_ABBR: list[str] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
                         "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
 
-def _pad0(n: int) -> str:
-    if n < 10:
-        return "0" + str(n)
-    return str(n)
-
-
-def _pad_sp(n: int) -> str:
-    if n < 10:
-        return " " + str(n)
-    return str(n)
-
-
 def asctime(t: struct_time | None = None) -> str:
-    st: struct_time
-    if t is not None:
-        st = t
-    else:
-        st = localtime(None)
-    wd: str = "???"
-    if st.tm_wday >= 0 and st.tm_wday < 7:
-        wd = _WDAY_ABBR[st.tm_wday]
-    mo: str = "???"
-    if st.tm_mon >= 1 and st.tm_mon <= 12:
-        mo = _MON_ABBR[st.tm_mon - 1]
-    return (wd + " " + mo + " " + _pad_sp(st.tm_mday) + " "
-            + _pad0(st.tm_hour) + ":" + _pad0(st.tm_min) + ":"
-            + _pad0(st.tm_sec) + " " + str(st.tm_year))
+    st: struct_time = localtime() if t is None else t
+    if st.tm_mon < 1 or st.tm_mon > 12:
+        raise ValueError("month out of range")
+    if st.tm_wday < 0:
+        raise ValueError("day of week out of range")
+    return "%s %s%3d %02d:%02d:%02d %d" % (_WDAY_ABBR[st.tm_wday % 7], _MON_ABBR[st.tm_mon - 1], st.tm_mday,
+                                           st.tm_hour, st.tm_min, st.tm_sec, st.tm_year)
 
 
 def ctime(secs: float | None = None) -> str:

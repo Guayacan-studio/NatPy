@@ -33,6 +33,11 @@ from directives import STAGES, Fixture, has_directive_header, parse_case_file, p
 from scheduler import Job, Scheduler, default_memory_budget_mb, machine_cpus  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "tools"))
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+
 import coverage_measure  # noqa: E402
 
 HARNESS_DIR = Path(__file__).resolve().parent
@@ -978,6 +983,23 @@ def _default_compile_cache() -> Path:
     return Path(os.environ.get("NATPY_COMPILE_CACHE") or Path.home() / ".cache" / "natpy" / "compile-cache")
 
 
+def _share_compile_cache(path: Path, limit_mb: int):
+    """Holds a shared lock beside the cache until this process ends, and empties the cache only when no other run
+    holds one: a precompiled header must not disappear under a compile. Windows has no such lock and no shared runs."""
+    if fcntl is None:
+        _limit_compile_cache(path, limit_mb)
+        return None
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock = open(path.parent / (path.name + ".lock"), "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _limit_compile_cache(path, limit_mb)
+    except OSError:
+        pass
+    fcntl.flock(lock, fcntl.LOCK_SH)
+    return lock
+
+
 def _limit_compile_cache(path: Path, limit_mb: int) -> None:
     """Empties the compile cache when it holds more than `limit_mb`. The cache keeps no access record to evict by (a
     file's times decide nothing, AGENTS.md rule 11), so it is emptied whole and refills with what this run compiles."""
@@ -1089,7 +1111,7 @@ def main() -> int:
         args.compile_cache = None
     else:
         args.compile_cache = Path(args.compile_cache) if args.compile_cache else _default_compile_cache()
-        _limit_compile_cache(args.compile_cache, args.compile_cache_limit)
+        args.compile_cache_lock = _share_compile_cache(args.compile_cache, args.compile_cache_limit)
 
     args.program_coverage = coverage_measure.Counts() if args.coverage_out else None
     if args.program_coverage is not None:

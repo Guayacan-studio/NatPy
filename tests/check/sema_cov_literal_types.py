@@ -9,6 +9,10 @@ def no_float(x: Literal[1.5]) -> int:  # ERR unsupported Literal: its values mus
     return 1
 
 
+def no_value(x: Literal[()]) -> int:  # ERR an empty 'Literal[()]' names no type: list its values
+    return 1
+
+
 def two_types(x: Literal[1, "a"]) -> int:  # ERR unsupported Literal: its values must be
     return 1
 
