@@ -8386,28 +8386,6 @@ private:
         return class_derives_from(derived, base, visited);
     }
 
-    // A handful of container/primitive builtins (`list`, `dict`, `set`,
-    // `frozenset`, `str`, `object`, the seven runtime exceptions, ...) are
-    // spelled with an empty `TypeId::module` everywhere in this checker
-    // (types.h: "not owned by any NatPy module"), even though they have a
-    // real, ordinary `ClassInterface` recorded under the `builtins` module
-    // (natpy_stdlib/builtins.py) -- find_class_interface's own module-match
-    // branches don't know this convention (an empty module short-circuits to
-    // nullptr there, matching how most of this checker instead special-cases
-    // these types by bare name rather than walking their ClassInterface).
-    // find_base_instantiation below needs the real ClassInterface (to walk
-    // `list`'s own `_Sequence[T]`/`_Container[T]` bases, generic-variance.md's
-    // `list[TD]` -> `Iterable[object]` motivating case), so this tries the
-    // `builtins`-qualified id first.
-    const ClassInterface* find_class_interface_or_builtin(const TypeId& id) {
-        if (id.module.empty()) {
-            TypeId qualified = id;
-            qualified.module = "builtins";
-            if (const ClassInterface* ci = find_class_interface(qualified)) return ci;
-        }
-        return find_class_interface(id);
-    }
-
     // Finds the transitively-resolved base-chain entry of `derived` that
     // names the same generic class as `(base_module, base_name)` -- e.g.
     // `Cats(_Iterable[Cat])`'s direct `_Iterable<Cat>` base, or `list<TD>`'s
@@ -8430,7 +8408,7 @@ private:
         std::string key = canonical_type_id(derived);
         if (visited.count(key) != 0) return std::nullopt;
         visited.insert(key);
-        const ClassInterface* ci = find_class_interface_or_builtin(derived);
+        const ClassInterface* ci = find_class_interface(derived);
         if (ci == nullptr) return std::nullopt;
         std::map<std::string, TypeId> subst;
         for (size_t i = 0; i < ci->type_params.size() && i < derived.args.size(); ++i) {
@@ -8490,14 +8468,12 @@ private:
     // one-line structural check, cheaper to restate than to widen that
     // header's surface for.
     static bool is_bare_object_id(const TypeId& id) {
-        return id.module.empty() && id.name == "object" && id.args.empty() && !id.nullable;
+        return id.module.empty() && id.name == "object" && !id.nullable;
     }
 
-    // The ClassLookup variance.h's plan_conversion/walk_type need: identical
-    // to find_class_interface_or_builtin, just adapted to that header's
-    // callback shape.
+    // find_class_interface as variance.h's plan_conversion/walk_type take it.
     ClassLookup variance_lookup() {
-        return [this](const TypeId& id) -> const ClassInterface* { return find_class_interface_or_builtin(id); };
+        return [this](const TypeId& id) -> const ClassInterface* { return find_class_interface(id); };
     }
 
     // plan_conversion's own bound-based type-param licensing (variance.h,
@@ -8526,8 +8502,7 @@ private:
     // direction) and only falls back to a generic "cannot convert" leaf
     // message when the class chain has nothing left to decompose (`to_id`
     // isn't generic here, or `from_id` has no nominal path to it at all).
-    std::string describe_variance_mismatch(const TypeId& from, const TypeId& to, int depth = 0) {
-        if (depth > 32) return "the mismatch nests too deeply to describe in detail";
+    std::string describe_variance_mismatch(const TypeId& from, const TypeId& to) {
         if (from.nullable && !to.nullable) {
             return "a nullable '" + type_identity_display(type_from_id(from)) +
                    "' cannot narrow to the non-nullable '" + type_identity_display(type_from_id(to)) + "'";
@@ -8540,65 +8515,56 @@ private:
             return "a '-> None' result is None, which the non-nullable '" + type_identity_display(type_from_id(to_id)) +
                    "' cannot hold (write '" + type_identity_display(type_from_id(to_id)) + " | None' to allow it)";
         }
-        if (to_id.module.empty() && to_id.name == "Callable" && from_id.module.empty() && from_id.name == "Callable" &&
-            from_id.args.size() != to_id.args.size() && !from_id.args.empty() && !to_id.args.empty()) {
-            size_t have = from_id.args.size() - 1;
-            size_t want = to_id.args.size() - 1;
-            return "it takes " + std::to_string(have) + " parameter" + (have == 1 ? "" : "s") + ", the slot passes " +
-                   std::to_string(want) + (have > want ? " (wrap it in a lambda to pass fewer)" : "");
-        }
-        if (to_id.module.empty() && to_id.name == "Callable" && from_id.module.empty() && from_id.name == "Callable" &&
-            from_id.args.size() == to_id.args.size() && !to_id.args.empty()) {
-            ClassLookup lookup = variance_lookup();
-            if (!plan_conversion(from_id.args.back(), to_id.args.back(), lookup).has_value()) {
-                return "its result: " + describe_variance_mismatch(from_id.args.back(), to_id.args.back(), depth + 1);
+        ClassLookup lookup = variance_lookup();
+        const TypeParamBoundLookup bounds = variance_bound_lookup();
+        if (to_id.module.empty() && to_id.name == "Callable" && from_id.module.empty() && from_id.name == "Callable") {
+            if (from_id.args.size() != to_id.args.size()) {
+                size_t have = from_id.args.size() - 1;
+                size_t want = to_id.args.size() - 1;
+                return "it takes " + std::to_string(have) + " parameter" + (have == 1 ? "" : "s") + ", the slot passes " +
+                       std::to_string(want) + (have > want ? " (wrap it in a lambda to pass fewer)" : "");
             }
-            for (size_t i = 0; i + 1 < to_id.args.size(); ++i) {
-                if (!plan_conversion(to_id.args[i], from_id.args[i], lookup).has_value()) {
-                    return "parameter " + std::to_string(i + 1) + ": " +
-                           describe_variance_mismatch(to_id.args[i], from_id.args[i], depth + 1);
-                }
+            if (!plan_conversion(from_id.args.back(), to_id.args.back(), lookup, bounds).has_value()) {
+                return "its result: " + describe_variance_mismatch(from_id.args.back(), to_id.args.back());
             }
+            size_t i = 0;  // the result converts, so some parameter does not
+            while (plan_conversion(to_id.args[i], from_id.args[i], lookup, bounds).has_value()) ++i;
+            return "parameter " + std::to_string(i + 1) + ": " + describe_variance_mismatch(to_id.args[i], from_id.args[i]);
         }
         if (value_type_narrowed_to_non_object_reference(from_id, to_id)) {
             return "value type '" + type_identity_display(type_from_id(from_id)) +
                    "' cannot be narrowed to '" + type_identity_display(type_from_id(to_id)) +
                    "' -- only 'object' is a valid erasure target for a value type";
         }
-        if (to_id.args.empty() || is_bare_object_id(to_id)) {
+        if (to_id.args.empty()) {
             return "'" + type_identity_display(type_from_id(from_id)) + "' does not convert to '" +
                    type_identity_display(type_from_id(to_id)) + "'";
         }
-        const ClassInterface* iface = find_class_interface_or_builtin(to_id);
+        const ClassInterface* iface = find_class_interface(to_id);
         std::optional<TypeId> matching = find_base_instantiation(from_id, to_id.module, to_id.name);
-        if (iface == nullptr || iface->type_params.size() != to_id.args.size() || !matching.has_value() ||
-            matching->args.size() != to_id.args.size()) {
+        if (iface == nullptr || !matching.has_value() || matching->args.size() != to_id.args.size()) {
             return "'" + type_identity_display(type_from_id(from_id)) + "' has no nominal path to '" +
                    type_identity_display(type_from_id(to_id)) + "'";
         }
-        ClassLookup lookup = variance_lookup();
-        for (size_t i = 0; i < iface->type_params.size(); ++i) {
-            if (matching->args[i] == to_id.args[i]) continue;
-            Variance v = iface->type_params[i].variance;
-            if (v == Variance::Bivariant) continue;  // no observer -- never the slot actually responsible
-            if (v == Variance::Invariant) {
-                return "type parameter '" + iface->type_params[i].name + "' of '" + iface->name +
-                       "' is invariant: '" + type_id_display(matching->args[i], true) + "' does not exactly match '" +
-                       type_id_display(to_id.args[i], true) + "'";
-            }
-            const TypeId& slot_from = v == Variance::Covariant ? matching->args[i] : to_id.args[i];
-            const TypeId& slot_to = v == Variance::Covariant ? to_id.args[i] : matching->args[i];
-            // This particular slot might itself be perfectly sound (e.g. `Pair[K, V]` differing
-            // only at `K`, with `V` the actually-unsound one) -- plan_conversion is the same
-            // oracle maybe_mark_variance_conversion's own caller already used to know the WHOLE
-            // conversion fails, so only recurse into (and report) a slot that is itself unsound;
-            // otherwise keep scanning for the real culprit.
-            if (plan_conversion(slot_from, slot_to, lookup, variance_bound_lookup()).has_value()) continue;
-            return "type parameter '" + iface->type_params[i].name + "' of '" + iface->name +
-                   "': " + describe_variance_mismatch(slot_from, slot_to, depth + 1);
+        // The first slot that does not convert (there is one: the whole does not), by plan_conversion's own rules.
+        const auto converts = [&](size_t i) {
+            const Variance v = iface->type_params[i].variance;
+            if (matching->args[i] == to_id.args[i] || v == Variance::Bivariant) return true;
+            if (v == Variance::Invariant) return false;
+            const TypeId& from_slot = v == Variance::Covariant ? matching->args[i] : to_id.args[i];
+            const TypeId& to_slot = v == Variance::Covariant ? to_id.args[i] : matching->args[i];
+            return plan_conversion(from_slot, to_slot, lookup, bounds).has_value();
+        };
+        size_t i = 0;
+        while (converts(i)) ++i;
+        const ResolvedTypeParam& tp = iface->type_params[i];
+        const std::string slot = "type parameter '" + tp.name + "' of '" + iface->name + "'";
+        if (tp.variance == Variance::Invariant) {
+            return slot + " is invariant: '" + type_id_display(matching->args[i], true) + "' does not exactly match '" +
+                   type_id_display(to_id.args[i], true) + "'";
         }
-        return "'" + type_identity_display(type_from_id(from_id)) + "' does not convert to '" +
-               type_identity_display(type_from_id(to_id)) + "'";
+        return slot + ": " + (tp.variance == Variance::Covariant ? describe_variance_mismatch(matching->args[i], to_id.args[i])
+                                                                 : describe_variance_mismatch(to_id.args[i], matching->args[i]));
     }
 
     // Detects a sound covariant/contravariant instantiation coercion
@@ -8664,9 +8630,16 @@ private:
 
     void maybe_mark_variance_conversion(TypedNode& value_node, const ResolvedType& target_type) {
         if (!value_node.type.has_value()) return;
-        if (is_range_type(*value_node.type) && !value_node.type->nullable) {
+        if (is_range_type(*value_node.type)) {
             if (std::optional<ResolvedType> view = range_conversion_target(target_type)) {
-                value_node.annotations.conversions.set(ConversionKind::Tuple, *view);
+                if (!value_node.type->nullable) {
+                    value_node.annotations.conversions.set(ConversionKind::Tuple, *view);
+                } else if (target_type.nullable) {
+                    diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                              "a 'range | None' does not convert to '" + shown_type(target_type) +
+                                                  "': narrow it with 'is not None' first",
+                                              value_node.span);
+                }
                 return;
             }
         }
@@ -8778,8 +8751,8 @@ private:
         }
         if (*matching == want) return;  // already an exact match
         if (matching->args.size() != want.args.size()) return;   // same class name always agrees in arity; safety only
-        const ClassInterface* iface = find_class_interface_or_builtin(want);
-        if (iface == nullptr || iface->type_params.size() != want.args.size()) return;
+        const ClassInterface* iface = find_class_interface(want);
+        if (iface == nullptr) return;
 
         // The full recursive soundness question (audit #6: type-argument- and
         // nullability-aware, unlike the old name-only class_derives_from; #9: a contravariant
@@ -8842,10 +8815,8 @@ private:
         // codegen would otherwise hit a `static_assert` deep inside a nested `natpy_variance_convert`
         // call instead of a named checker diagnostic.
         for (const TypeId& nested_id : natpy::sema::needs_view_for(*plan)) {
-            const ClassInterface* nested_iface = find_class_interface_or_builtin(nested_id);
-            if (nested_iface == nullptr) continue;  // structurally unreachable; safety only
             if (std::optional<std::string> reason =
-                    natpy::sema::view_ineligibility_reason(*nested_iface, lookup)) {
+                    natpy::sema::view_ineligibility_reason(*find_class_interface(nested_id), lookup)) {
                 diagnostics_.emplace_back(
                     Severity::Error, Stage::Check,
                     "cannot convert '" + shown_type(*value_node.type) + "' to '" +
@@ -8874,7 +8845,7 @@ private:
     // every possible concrete substitution, not merely "unlicensed pending more information", and
     // the checker can reject it outright rather than deferring to the C++ backend.
     bool value_type_narrowed_to_non_object_reference(const TypeId& from_id, const TypeId& to_id) {
-        if (to_id.module.empty() && to_id.name == "object" && to_id.args.empty() && !to_id.nullable) return false;
+        if (is_bare_object_id(to_id)) return false;
         const ResolvedType from_type = type_from_id(from_id);
         if (from_type.category != TypeCategory::Value) return false;
         const ResolvedType to_type = type_from_id(to_id);
@@ -8902,10 +8873,12 @@ private:
     // "which direction" question to ask in the first place).
     void check_cast_relatedness(TypedNode& value_node, const ResolvedType& target, const SourceSpan& span) {
         if (!value_node.type.has_value()) return;
-        const ResolvedType& have = *value_node.type;
+        ResolvedType have = *value_node.type;
+        // A generator's type is its element's.
+        if (have.is_generator) have = type_from_id(TypeId{"builtins", "_Iterator", {have.id}});
         auto is_class_like = [](const ResolvedType& t) {
             return (t.category == TypeCategory::Reference || t.category == TypeCategory::Interface) &&
-                   !t.is_type_param && !t.is_generator && !t.is_native_cpp;
+                   !t.is_type_param;
         };
         if (!is_class_like(have) || !is_class_like(target)) return;
         if (is_bare_object_id(have.id) || is_bare_object_id(target.id)) return;
@@ -8917,9 +8890,8 @@ private:
         if (widen.has_value()) {
             if (!widen->needs_runtime_work) return;  // identity or a plain upcast: nothing to mark
             for (const TypeId& nested_id : natpy::sema::needs_view_for(*widen)) {
-                const ClassInterface* nested_iface = find_class_interface_or_builtin(nested_id);
-                if (nested_iface == nullptr) continue;
-                if (std::optional<std::string> reason = natpy::sema::view_ineligibility_reason(*nested_iface, lookup)) {
+                if (std::optional<std::string> reason =
+                        natpy::sema::view_ineligibility_reason(*find_class_interface(nested_id), lookup)) {
                     diagnostics_.emplace_back(
                         Severity::Error, Stage::Check,
                         "cast from '" + type_identity_display(have) + "' to '" + type_identity_display(target) +
@@ -8945,7 +8917,7 @@ private:
             // conversion above).
             std::optional<TypeId> matching = find_base_instantiation(have.id, target.id.module, target.id.name);
             if (!matching.has_value()) return;  // structurally unreachable given plan_conversion succeeded
-            const ClassInterface* iface = find_class_interface_or_builtin(target.id);
+            const ClassInterface* iface = find_class_interface(target.id);
             ResolvedType from_type;
             from_type.id = *matching;
             from_type.category = iface != nullptr ? iface->category : have.category;
@@ -8972,8 +8944,7 @@ private:
     // own content-equality/dataclass-equality `operator==` families handle
     // them and are unaffected by this path.
     bool is_identity_comparable_ref(const ResolvedType& t) {
-        if (t.category == TypeCategory::Value || t.nullable) return false;
-        if (t.id.name.empty()) return false;
+        if (t.category == TypeCategory::Value) return false;
         if (t.id.module.empty() && t.id.name == "object") return true;
         if (t.id.module == "builtins" && t.id.name == "str") return false;
         // A bare `type` annotation resolves with an *empty* module
@@ -9152,8 +9123,7 @@ private:
         for (const TypedNode* child : children) {
             ResolvedType t = *child->type;
             if (is_fixed(t)) {
-                const ResolvedType vt = type_from_id(var_tuple_id);
-                t = vt;
+                t = type_from_id(var_tuple_id);
             }
             t.set_nullable(false);
             if (!acc.has_value()) {
@@ -9161,18 +9131,11 @@ private:
             } else if (!(acc->id == t.id)) {
                 if (!is_class_like_type(*acc) || !is_class_like_type(t)) return std::nullopt;
                 TypeId common = nearest_common_class(acc->id, t.id);
-                if (common.module.empty() && common.name == "object") return std::nullopt;
+                if (is_object_id(common)) return std::nullopt;
                 acc = type_from_id(common);
-                if (!acc.has_value()) return std::nullopt;
             }
         }
-        if (!acc.has_value() || acc->id.args.size() != 1) return std::nullopt;
-        TypeId as_var_tuple{"builtins", "_VarTuple", {acc->id.args[0]}};
-        if (!(acc->id.module == "builtins" && acc->id.name == "_VarTuple") &&
-            !class_derives_from(as_var_tuple, acc->id)) {
-            return std::nullopt;
-        }
-        return place(*acc);
+        return acc->id.args.size() == 1 ? std::optional<ResolvedType>(place(*acc)) : std::nullopt;
     }
 
     // The value-preserving result type of a `BoolOp` (`a or b`, `a and b or c`, ...) chain:
@@ -9194,7 +9157,6 @@ private:
     // last is only ever returned when it tests falsy, and a nullable operand's None is one
     // possible falsy value -- so nullability propagates from *every* operand.
     std::optional<ResolvedType> boolop_value_result_type(std::vector<TypedNode>& children, bool is_or) {
-        if (children.size() < 2) return std::nullopt;
         auto operand_nullable = [](const TypedNode& c) { return c.type->nullable || c.type->is_none_marker; };
         auto result_nullability = [&]() {
             if (is_or) return operand_nullable(children.back());
@@ -9219,9 +9181,8 @@ private:
         }
         // An empty `[]`/`{}` fallback has no element evidence of its own: it is retargeted to the merged type afterwards.
         auto is_empty_literal = [&](const TypedNode& c) {
-            if (c.kind == TypedNodeKind::Call && c.type.has_value() && awaits_type_args(c.type->id)) return true;  // `set()`
-            return c.children.empty() && (c.kind == TypedNodeKind::ListExpr || c.kind == TypedNodeKind::SetExpr ||
-                                          c.kind == TypedNodeKind::DictExpr);
+            if (c.kind == TypedNodeKind::Call && awaits_type_args(c.type->id)) return true;  // `set()`
+            return c.children.empty() && (c.kind == TypedNodeKind::ListExpr || c.kind == TypedNodeKind::DictExpr);
         };
         bool has_other = std::any_of(children.begin(), children.end(),
                                      [&](const TypedNode& c) { return !is_empty_literal(c); });
@@ -9244,13 +9205,13 @@ private:
                 continue;
             }
             if (base->category == t.category && base->id.module == t.id.module && base->id.name == t.id.name &&
-                base->id.args == t.id.args && base->is_type_param == t.is_type_param) {
+                base->id.args == t.id.args) {
                 base_node = nullptr;
                 continue;
             }
             if (std::optional<NativeNumericJoin> nj =
                     native_numeric_join(*base, base_node != nullptr ? base_node->ast : nullptr, t, child.ast)) {
-                if (nj->adopt_side == 0 && base_node != nullptr) mark_native_literal(*base_node, nj->type);
+                if (nj->adopt_side == 0) mark_native_literal(*base_node, nj->type);
                 if (nj->adopt_side == 1) mark_native_literal(child, nj->type);
                 base = nj->type;
                 base_node = nullptr;
@@ -9294,19 +9255,17 @@ private:
         // A plain non-nullable `bool` result is left on the old bool-typed codegen path
         // (emit_boolop): it already produces the identical value more cheaply, with zero
         // behavior change for the overwhelmingly common `if a and b:` / flag-combination case.
-        bool plain_bool = base->category == TypeCategory::Value && base->id.module.empty() && base->id.name == "bool" &&
-                          !base->is_native_cpp;
+        bool plain_bool = base->category == TypeCategory::Value && base->id.module.empty() && base->id.name == "bool";
         if (plain_bool && !result.nullable) return std::nullopt;
         return result;
     }
 
-    // `n or []`, `n` an int: an empty display takes its element types from the whole, which only a class it is an
-    // instance of can give it.
-    void reject_unplaceable_display(const TypedNode& part, const std::optional<ResolvedType>& whole) {
-        if (!is_empty_display(part) || !whole.has_value() || whole->is_none_marker || !part.type.has_value()) return;
-        const bool same = whole->id.module == part.type->id.module && whole->id.name == part.type->id.name;
-        if (same || is_object_id(whole->id) || class_derives_from(part.type->id, whole->id)) return;
-        check_empty_container_literal_inference(*part.ast, std::nullopt);
+    // `n or []`, `n or set()`, `n` an int: what is empty takes its element types from the whole, which only a class it is
+    // an instance of can give it.
+    void reject_unplaceable_display(TypedNode& part, const std::optional<ResolvedType>& whole) {
+        if (!whole.has_value() || whole->is_none_marker || !part.type.has_value() || !awaits_type_args(part.type->id)) return;
+        if (is_object_id(whole->id) || class_derives_from(part.type->id, whole->id)) return;
+        check_open_display(part);
     }
 
     // ---- control-flow type narrowing (nullability.md §4) --------------------
@@ -11875,7 +11834,7 @@ private:
             const AstNode& boolop_op = expr.node("op");
             bool boolop_is_or = boolop_op.kind() == "Or";
             std::optional<ResolvedType> boolop_value_type = boolop_value_result_type(node.children, boolop_is_or);
-            for (const TypedNode& child : node.children) reject_unplaceable_display(child, boolop_value_type);
+            for (TypedNode& child : node.children) reject_unplaceable_display(child, boolop_value_type);
             if (boolop_is_or && node.children.size() == 2 && node.children[1].annotations.never_returns &&
                 boolop_value_type.has_value()) {
                 node.type = boolop_value_type;
@@ -22675,7 +22634,9 @@ private:
             body_idx < node.children.size() && orelse_idx < node.children.size()
                 ? merge_ifexp_branch_types(body_type, orelse_type, node.children[body_idx], node.children[orelse_idx])
                 : merge_ifexp_branch_types(body_type, orelse_type);
-        for (const TypedNode& child : node.children) reject_unplaceable_display(child, merged);
+        for (size_t i : {body_idx, orelse_idx}) {
+            if (i < node.children.size()) reject_unplaceable_display(node.children[i], merged);
+        }
         // Retarget whichever branch is a still-generic empty container literal (see
         // retarget_empty_container_literal's own comment) now that the ternary's real merged
         // type is known -- a no-op for every branch that already inferred a concrete type on
