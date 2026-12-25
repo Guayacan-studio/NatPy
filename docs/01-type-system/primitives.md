@@ -488,6 +488,9 @@ chain rooted at it (`b.items.data()` on a `@value_type` parameter `b`). A
 pointer `.data()` returns there points into that copy, valid until the function
 returns.
 
+Every method takes exactly the arguments listed here, by position; `it + i` exists on a `vector_iterator` only, as in
+C++, where the iterators of a hash container just step.
+
 ### 3.2 Methods of `cython.libcpp.unordered_map[K, V]` and `cython.libcpp.unordered_map_iterator[K, V]`
 
 - `cython.libcpp.unordered_map[K, V].insert(self, k: K, v: V) -> None`
@@ -499,7 +502,6 @@ returns.
 - `cython.libcpp.unordered_map[K, V].__setitem__(self, k: K, v: V) -> None`
 - `cython.libcpp.unordered_map[K, V].begin(self) -> cython.libcpp.unordered_map_iterator[K, V]`
 - `cython.libcpp.unordered_map[K, V].end(self) -> cython.libcpp.unordered_map_iterator[K, V]`
-- `cython.libcpp.unordered_map_iterator[K, V].__add__(self, i: int) -> cython.libcpp.unordered_map_iterator[K, V]`
 - `cython.libcpp.unordered_map_iterator[K, V].first(self) -> K`
 - `cython.libcpp.unordered_map_iterator[K, V].second(self) -> V`
 
@@ -537,7 +539,6 @@ float val = it->second;
 - `cython.libcpp.unordered_set[K].clear(self) -> None`
 - `cython.libcpp.unordered_set[K].begin(self) -> cython.libcpp.unordered_set_iterator[K]`
 - `cython.libcpp.unordered_set[K].end(self) -> cython.libcpp.unordered_set_iterator[K]`
-- `cython.libcpp.unordered_set_iterator[K].__add__(self, i: int) -> cython.libcpp.unordered_set_iterator[K]`
 
 ```python
 # Python (NatPy source)
@@ -694,10 +695,8 @@ expression (the object the method is called on).
 | `cython.libcpp.vector_iterator[T].__add__(self, i: int) -> cython.libcpp.vector_iterator[T]` | `it + i` |
 | `cython.libcpp.unordered_map[K, V].__getitem__(self, k: K) -> V` | `m[k]` |
 | `cython.libcpp.unordered_map[K, V].__setitem__(self, k: K, v: V) -> None` | `m[k] = v` |
-| `cython.libcpp.unordered_map_iterator[K, V].__add__(self, i: int) -> cython.libcpp.unordered_map_iterator[K, V]` | `it + i` |
 | `cython.libcpp.unordered_map_iterator[K, V].first(self) -> K` | `it->first` |
 | `cython.libcpp.unordered_map_iterator[K, V].second(self) -> V` | `it->second` |
-| `cython.libcpp.unordered_set_iterator[K].__add__(self, i: int) -> cython.libcpp.unordered_set_iterator[K]` | `it + i` |
 
 ## 5. `-fnative-numbers`: Python numbers computed as native ones
 

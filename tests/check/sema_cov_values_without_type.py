@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import os.path
 import cython
 from abc import ABC, abstractmethod
 from array import array
@@ -430,7 +431,7 @@ def x_str_object(x: object) -> None:
 
 
 def module_called() -> None:
-    y = math(1)  # ERR 'math' is a module, which cannot be called
+    y = os.path(1)  # ERR 'os.path' is a module, which cannot be called
 
 
 def __main__() -> int:
