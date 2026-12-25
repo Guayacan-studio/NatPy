@@ -2,23 +2,23 @@
 # Written by `scons coverage_baseline mode=testing coverage=1`.
 # platform: testing-macos-desktop-clang-coverage arm64
 # lines conditions  file
-    43        161  src/analysis/cfg.cpp
+    13        105  src/analysis/cfg.cpp
      0          0  src/analysis/cfg.h
-     8         33  src/analysis/conversion_verify.cpp
-   112        157  src/analysis/definite_assign.cpp
-    46         75  src/analysis/definite_init.cpp
+     8         31  src/analysis/conversion_verify.cpp
+    40         89  src/analysis/definite_assign.cpp
+    46         65  src/analysis/definite_init.cpp
      0          4  src/analysis/escape.cpp
      0          0  src/analysis/escape.h
      2          8  src/analysis/liveness.cpp
      0          0  src/analysis/liveness.h
-    81        266  src/analysis/noexcept_inference.cpp
-     0         27  src/analysis/operand_use.cpp
+    70        229  src/analysis/noexcept_inference.cpp
+     0         21  src/analysis/operand_use.cpp
      0         14  src/analysis/ownership_verify.cpp
-   103        734  src/analysis/refcount_elision.cpp
+    99        653  src/analysis/refcount_elision.cpp
      0          0  src/analysis/refcount_elision.h
      4          6  src/analysis/ssa.cpp
      1          0  src/analysis/ssa.h
-    63        275  src/analysis/store_effects.cpp
+    45        226  src/analysis/store_effects.cpp
     49         78  src/backend/cxx_invoke.cpp
      0          0  src/backend/cxx_invoke.h
    101         78  src/backend/process.cpp
@@ -31,22 +31,22 @@
      0          0  src/cli/terminal.h
      0         72  src/codegen/cpp_text.cpp
      7          3  src/codegen/emit_bootstrap.cpp
-   445        549  src/codegen/emit_header.cpp
+    65        308  src/codegen/emit_header.cpp
      0          0  src/codegen/emit_library_entry.cpp
      0          0  src/codegen/emit_runtime_owner.cpp
-   801       2367  src/codegen/emit_source.cpp
-     4        139  src/codegen/evaluation_order.cpp
+   222       1867  src/codegen/emit_source.cpp
+     4        115  src/codegen/evaluation_order.cpp
      0          0  src/codegen/evaluation_order.h
     30         79  src/codegen/header_deps.cpp
-     4         26  src/codegen/int_range.cpp
-    20         94  src/codegen/local_decl_plan.cpp
-     0         39  src/codegen/noexcept_check.cpp
-   180        424  src/codegen/type_mapping.cpp
-     3          0  src/codegen/type_mapping.h
+     4         21  src/codegen/int_range.cpp
+    13         65  src/codegen/local_decl_plan.cpp
+     0         36  src/codegen/noexcept_check.cpp
+    35        187  src/codegen/type_mapping.cpp
+     0          0  src/codegen/type_mapping.h
      7          4  src/codegen/writer.cpp
      2          2  src/diagnostics/diagnostic.h
     19         13  src/diagnostics/render.cpp
-     6         10  src/discovery/module_map.cpp
+     4          9  src/discovery/module_map.cpp
     12         36  src/driver/bundle_search.cpp
      0          0  src/driver/bundle_search.h
     12         25  src/driver/compile_cache.cpp
@@ -54,37 +54,38 @@
      0          2  src/driver/file_groups.h
     32         49  src/driver/flavor.cpp
      0         10  src/driver/glob.h
-    13         56  src/driver/incremental.cpp
+     9         56  src/driver/incremental.cpp
      0          0  src/driver/long_path.h
      3         44  src/driver/native_build.h
      2          8  src/driver/pch_freshness.h
     14          3  src/driver/thread_pool_impl.h
-    20         13  src/frontend/ast.cpp
-    20          4  src/frontend/ast.h
+    20         14  src/frontend/ast.cpp
+     2          4  src/frontend/ast.h
      6         53  src/frontend/canonical_markers.cpp
-     2         26  src/frontend/desugar_enum_cls.cpp
-     6         21  src/frontend/desugar_literal.cpp
-     0         14  src/frontend/desugar_method_alias.cpp
+     2         23  src/frontend/desugar_enum_cls.cpp
+     6         19  src/frontend/desugar_literal.cpp
+     0         13  src/frontend/desugar_method_alias.cpp
      7         22  src/frontend/desugar_tstring.cpp
      3         20  src/frontend/desugar_with.cpp
      0          1  src/frontend/desugar_yield_from.cpp
+     0         10  src/frontend/glue_call.cpp
     39         47  src/frontend/json.cpp
      2          2  src/frontend/json.h
-    61        262  src/frontend/outline.cpp
+    49        193  src/frontend/outline.cpp
      1          0  src/frontend/outline.h
     15          9  src/frontend/parser.cpp
-   158         63  src/frontend/parser_native.cpp
+   151         62  src/frontend/parser_native.cpp
      3          2  src/frontend/parser_subprocess.cpp
      1          0  src/frontend/parser_subprocess.h
      0          1  src/frontend/unsupported_syntax.cpp
-    38         40  src/graph/conditional_imports.cpp
+    38         39  src/graph/conditional_imports.cpp
      5          7  src/graph/import_graph.cpp
      3          0  src/graph/import_graph.h
-     0         18  src/graph/module_refs.cpp
+     0         17  src/graph/module_refs.cpp
     12         12  src/ir/conversion.cpp
      0          1  src/ir/conversion.h
-     0          5  src/ir/typed_ir.h
-    48         22  src/main.cpp
+     0          4  src/ir/typed_ir.h
+    26         22  src/main.cpp
      4         31  src/package/pep.cpp
      0          0  src/package/pep.h
      0          2  src/package/sha256.cpp
@@ -101,18 +102,18 @@
      0          5  src/project/recipe_file.cpp
      7          4  src/sema/binding.cpp
      0          1  src/sema/binding.h
-   947       3546  src/sema/checker.cpp
-   165        165  src/sema/decorators.cpp
-     4         33  src/sema/generic_dispatch.cpp
-     0         14  src/sema/instantiation_growth.cpp
-   256        503  src/sema/interface.cpp
+   711       3222  src/sema/checker.cpp
+    24        126  src/sema/decorators.cpp
+     4         31  src/sema/generic_dispatch.cpp
+     0         11  src/sema/instantiation_growth.cpp
+    83        420  src/sema/interface.cpp
      0          0  src/sema/interface.h
-    60         38  src/sema/interface_io.cpp
-     2          8  src/sema/override_binding.cpp
+    51         36  src/sema/interface_io.cpp
+     2          7  src/sema/override_binding.cpp
      2          7  src/sema/protocol_tests.cpp
      0          7  src/sema/redefinitions.cpp
-    10         41  src/sema/settle_conversions.cpp
-   137        171  src/sema/types.cpp
+    10         35  src/sema/settle_conversions.cpp
+    28        127  src/sema/types.cpp
      0          0  src/sema/types.h
-    73        135  src/sema/validate.cpp
-    54         95  src/sema/variance.cpp
+    27        101  src/sema/validate.cpp
+    51         92  src/sema/variance.cpp
