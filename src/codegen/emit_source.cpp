@@ -3439,7 +3439,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         auto sit = bit->second.find(index);
         if (sit == bit->second.end()) return;
         for (const natpy::codegen::PlannedLocalDecl& d : sit->second) {
-            if (is_declared(d.name)) continue;
+            // A local bound only in an arm that never runs has no type, and nothing emitted names it.
+            if (is_declared(d.name) || !d.type.has_value()) continue;
             declare_unassigned_local(out, indent, d.name, storage_of(d.type));
         }
     }
@@ -9002,7 +9003,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         auto call = [&](const std::string& self_text, std::string other_text) {
             if (is_none_literal(*other_node.ast)) other_text = "NatPy::rt::natpy_none";
             std::string arg = copy_unstable_aggregate_arg(other_text, other_node, site, d.param_type, d.param_passing);
-            std::string recv = self_text == "this" ? "this->" : self_text + "->";
+            std::string recv = self_text == "this" ? "this->" : self_text + (self_is_value ? "." : "->");
             return recv + cpp_method_name(d.dunder, self_is_value) + "(" + arg + ")";
         };
         if (!d.reflected) return call(lhs, rhs);
