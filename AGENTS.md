@@ -380,7 +380,7 @@ For a quick lookup while implementing, jump to `99-codegen-reference/mapping-tab
    *content* recorded when the artifact was built with the current one; when a
    downstream tool validates by mtime itself, configure it to validate content
    (Clang: `-fpch-validate-input-files-content`). Leaving a file untouched
-   when its bytes are unchanged (`write_if_changed`) is fine: it avoids
+   when its bytes are unchanged (`update_file`) is fine: it avoids
    touching, it does not decide anything.
 12. **Narrow strings are UTF-8 on every platform** -- arguments, paths,
    environment values, diagnostics, JSON. On Windows `natpy.exe` and the C++

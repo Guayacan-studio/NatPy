@@ -62,14 +62,14 @@ namespace {
 // Looks up `module::name` in the .cpp emitter's local alias table
 // (AnnotationContext::import_aliases, set only by emit_source.cpp's own
 // SourceEmitter). Returns the local `using` alias (e.g. "str" for
-// "builtins::str"), or nullopt when ctx has no alias table (header emission)
+// "builtins::str"), or nullopt when there is no alias table (header emission)
 // or the symbol isn't in it.
 std::optional<std::string> local_import_alias(const std::string& module, const std::string& name,
                                               const AnnotationContext* ctx) {
-    if (ctx == nullptr || ctx->import_aliases == nullptr) return std::nullopt;
+    if (ctx->import_aliases == nullptr) return std::nullopt;
     auto it = ctx->import_aliases->find(module + "::" + name);
     if (it == ctx->import_aliases->end()) return std::nullopt;
-    if (ctx->used_import_aliases != nullptr) ctx->used_import_aliases->insert(it->second);
+    ctx->used_import_aliases->insert(it->second);
     return it->second;
 }
 
@@ -84,7 +84,7 @@ std::vector<std::string> split_dotted(const std::string& dotted_name) {
             current += c;
         }
     }
-    if (!current.empty()) parts.push_back(current);
+    parts.push_back(current);
     return parts;
 }
 
@@ -268,12 +268,6 @@ std::string qualified_class_name(const TypeId& id, const std::string& current_mo
     if (std::optional<std::string> alias = local_import_alias(id.module, id.name, ctx)) return *alias;
     // `str` has a member function named `bytes`, which would hide the class inside `str`'s own body.
     if (id.module == "builtins" && id.name == "bytes") return "NatPy::builtins::bytes";
-    // A builtin class (`list`, `dict`, ...) whose bare name this module rebinds with a variable or function of its
-    // own (`list: int = 3`): the bare spelling would name that declaration.
-    if (id.module.empty() && ctx != nullptr && ctx->own_interface.classes.count(id.name) == 0 &&
-        (ctx->own_interface.variables.count(id.name) != 0 || ctx->own_interface.functions.count(id.name) != 0)) {
-        return "NatPy::builtins::" + id.name;
-    }
     if (id.module.empty() || id.module == current_module) {
         return id.name;
     }
@@ -282,30 +276,23 @@ std::string qualified_class_name(const TypeId& id, const std::string& current_mo
 
 namespace {
 
-// The category of a *nested* generic-argument TypeId (a list/dict element type), which carries none: `ctx` looks its
-// class up; without one, everything but a primitive counts as a Reference.
 // An `IntEnum`/`StrEnum` erases to its underlying primitive at the C++ level
 // (value-vs-reference.md §7): no struct is emitted for either, so every
 // spelling of one -- a field, a parameter, a return, a nested generic argument
 // (`dict[MyInt, bool]` -> `dict<int64_t, bool>`) -- must render as `int`/`str`
 // instead. Returns nullopt for anything else, including a plain `Enum`, which
 // keeps its own flat struct.
-//
-// Needs `ctx` to resolve the class; with none, the TypeId falls through
-// unchanged and emits the enum's own (never-declared) C++ name, which the C++
-// compiler rejects outright. That loud failure is deliberate -- a miss can
-// never silently compile into the wrong type.
 std::optional<TypeId> erased_enum_underlying(const TypeId& id, const AnnotationContext* ctx) {
     if (id.is_type_param) return std::nullopt;
     // The bare `IntEnum`/`StrEnum` base used as a type: no class declares it
     // (sema/types.cpp's marker), so it never resolves below -- but it names
-    // exactly the erased family, so it erases the same way and needs no ctx.
+    // exactly the erased family, so it erases the same way.
     if (id.module.empty() && (id.name == "IntEnum" || id.name == "StrEnum")) {
         TypeId out = id.name == "IntEnum" ? TypeId{"", "int", {}} : TypeId{"builtins", "str", {}};
         out.nullable = id.nullable;
         return out;
     }
-    const natpy::sema::ClassInterface* ci = ctx != nullptr ? find_class_interface(id, *ctx) : nullptr;
+    const natpy::sema::ClassInterface* ci = find_class_interface(id, *ctx);
     if (ci == nullptr || !natpy::sema::is_erased_enum_kind(ci->enum_kind)) return std::nullopt;
     TypeId out = ci->enum_kind == natpy::sema::EnumKind::IntEnum ? TypeId{"", "int", {}}
                                                                  : TypeId{"builtins", "str", {}};
@@ -327,11 +314,10 @@ TypeId erase_enums_in(const TypeId& id, const AnnotationContext* ctx) {
 // none (the overwhelmingly common case, so callers pay one lookup and return).
 // The category is re-derived from the underlying primitive, since a StrEnum's
 // own nominal Value category is not what `Ref<str>` storage needs.
-std::optional<ResolvedType> erase_enum_resolved_type(const ResolvedType& type, const AnnotationContext* ctx);
 TypeCategory guess_category_of(const TypeId& id, const AnnotationContext* ctx);
 
 std::optional<ResolvedType> erase_enum_resolved_type(const ResolvedType& type, const AnnotationContext* ctx) {
-    if (ctx == nullptr || type.is_type_param || type.is_native_cpp) return std::nullopt;
+    if (type.is_type_param || type.is_native_cpp) return std::nullopt;
     TypeId erased = erase_enums_in(type.id, ctx);
     if (canonical_type_id(erased) == canonical_type_id(type.id)) return std::nullopt;
     ResolvedType out = type;
@@ -340,9 +326,10 @@ std::optional<ResolvedType> erase_enum_resolved_type(const ResolvedType& type, c
     return out;
 }
 
+// The category of a *nested* generic-argument TypeId (a list/dict element type), which carries none.
 TypeCategory guess_category_of(const TypeId& id, const AnnotationContext* ctx) {
     if (id.module.empty() && (id.name == "int" || id.name == "float" || id.name == "bool")) return TypeCategory::Value;
-    if (const natpy::sema::ClassInterface* ci = ctx != nullptr ? find_class_interface(id, *ctx) : nullptr) {
+    if (const natpy::sema::ClassInterface* ci = find_class_interface(id, *ctx)) {
         // An erased enum carries its underlying primitive's category, not
         // is_value_type's answer: a StrEnum is a `Ref<str>` (Reference)
         // even though every enum is nominally a value type.
@@ -398,20 +385,10 @@ std::string bare_inner_from_type_id(const TypeId& id, TypeCategory category, con
     // `type(x)`/`.__class__` value-producing sites (type_value_type_for)
     // spell it `{"builtins", "type", {}}` -- both name the same runtime
     // singleton, so both are matched here.
-    if ((id.module.empty() || id.module == "builtins") && id.name == "type" && id.args.empty()) {
-        return "NatPy::rt::type";
-    }
-    // The concrete, parametrized `type[C]` value (checker.cpp's
-    // type_value_type_for -- a bare class name, or a `type[C]`-annotated
-    // variable) -- unlike the flat/erased `type` above (zero args, matched
-    // just above and resolved directly to `NatPy::rt::type`), `type` itself
-    // is not a class template, so a non-empty `id.args` here must NOT be
-    // rendered as `NatPy::rt::type<...>` (an undefined template
-    // instantiation). Instead it names the concrete nested `<Class>::type`
-    // descriptor (emit_header.cpp's emit_type_descriptor) -- the type a
-    // `type[C]`-typed variable's C++ storage must carry so its property data
-    // members are reachable.
-    if (id.module == "builtins" && id.name == "type" && id.args.size() == 1) {
+    if (is_builtins_module(id.module) && id.name == "type") {
+        if (id.args.empty()) return "NatPy::rt::type";
+        // `type[C]` names the nested `<Class>::type_npy7` descriptor (emit_header.cpp's emit_type_descriptor): a
+        // variable of it must reach its property data members.
         const TypeId& cls_id = id.args[0];
         // `type[T]` for a bracketed type parameter: `T::type_npy7` is a
         // dependent name that does not exist -- at every call site `T` is
@@ -419,8 +396,8 @@ std::string bare_inner_from_type_id(const TypeId& id, TypeCategory category, con
         // like an ordinary bare `x: T` parameter. Spell it as plain `T` so the parameter still
         // takes part in template argument deduction.
         if (cls_id.is_type_param) return cls_id.name + "__desc";
-        // `int`, `float` and `bool` have no class of their own: their value is the plain `type`.
-        if (cls_id.module.empty() && natpy::sema::is_builtin_primitive_name(cls_id.name)) return "NatPy::rt::type";
+        // A type of the language itself (`int`, `tuple`) has no class: its value is the plain `type`.
+        if (cls_id.module.empty()) return "NatPy::rt::type";
         return (mentions_type_param(cls_id) ? "typename " : "") + qualified_class_name(cls_id, current_module, ctx) +
                render_generic_args(cls_id, current_module, ctx) + "::type_npy7";
     }
@@ -475,25 +452,14 @@ namespace {
 // (mapping-tables.md's Callable routing; TypeId::args flattens to
 // [ArgTypeIds..., ReturnTypeId] -- see sema/types.cpp's resolve_subscript).
 std::string std_function_type(const TypeId& id, const std::string& current_module, const AnnotationContext* ctx) {
-    std::string ret_t = "void";
     std::string joined;
-    if (!id.args.empty()) {
-        const TypeId& ret_id = id.args.back();
-        // `-> None` (e.g. `Callable[[I, S], None]`, the shape of _Property[I, V, S]'s
-        // `fset`/`fdel` fields): TypeId carries no "none marker" of its own
-        // (nested_resolved_type always sets is_none_marker=false), so it must
-        // be recognized by identity here, exactly like an ordinary function's
-        // `returns_none` is checked separately from its ResolvedType.
-        bool ret_is_none = is_core_type(ret_id, "None");
-        // `ctx` threaded through (like std_tuple_type) so guess_category_of
-        // can see a `@value_type` arg -- without it a value-type parameter
-        // (`Callable[[Vector2I], None]`) is mis-categorized Reference and
-        // rendered `Ref<Vector2I>`, which no `void(Vector2I)` function matches.
-        ret_t = ret_is_none ? "void" : cpp_storage_type(nested_resolved_type(ret_id, ctx), current_module, ctx);
-        for (size_t i = 0; i + 1 < id.args.size(); ++i) {
-            if (i != 0) joined += ", ";
-            joined += cpp_storage_type(nested_resolved_type(id.args[i], ctx), current_module, ctx);
-        }
+    const TypeId& ret_id = id.args.back();
+    // `-> None` (`Callable[[I, S], None]`): a TypeId carries no "none marker" of its own, so it is known by identity.
+    const std::string ret_t =
+        is_core_type(ret_id, "None") ? "void" : cpp_storage_type(nested_resolved_type(ret_id, ctx), current_module, ctx);
+    for (size_t i = 0; i + 1 < id.args.size(); ++i) {
+        if (i != 0) joined += ", ";
+        joined += cpp_storage_type(nested_resolved_type(id.args[i], ctx), current_module, ctx);
     }
     return "NatPy::rt::Function<" + ret_t + "(" + joined + ")>";
 }
@@ -517,35 +483,17 @@ std::string std_tuple_type(const TypeId& id, const std::string& current_module, 
 std::string cpp_native_storage_type(const ResolvedType& type, const std::string& current_module,
                                     const AnnotationContext* ctx) {
     const TypeId& id = type.id;
-    // Use the sema table for all virtual module type lookups.
     const sema::NativeTypeInfo* nti = sema::find_native_type(id.module, id.name);
-    if (nti == nullptr) return "NatPy::rt::object";
-
     // pointer[T] -> T*
     if (nti->kind == sema::NativeKind::Pointer) {
-        if (!id.args.empty()) {
-            return cpp_storage_type(nested_resolved_type(id.args[0], ctx), current_module, ctx) + "*";
-        }
-        return "void*";
+        if (id.args.empty()) return "void*";
+        return cpp_storage_type(nested_resolved_type(id.args[0], ctx), current_module, ctx) + "*";
     }
-    // libcpp containers and iterators: render args in template brackets
+    // A container, or `std::vector::iterator` of one: the arguments go to the container.
     if (nti->is_template()) {
-        auto render_args = [&]() -> std::string {
-            if (id.args.empty()) return "";
-            std::string joined;
-            for (size_t i = 0; i < id.args.size(); ++i) {
-                if (i != 0) joined += ", ";
-                joined += cpp_storage_type(nested_resolved_type(id.args[i], ctx), current_module, ctx);
-            }
-            return "<" + joined + ">";
-        };
-        std::string args = render_args();
-        if (id.name == "vector") return "std::vector" + args;
-        if (id.name == "vector_iterator") return "std::vector" + args + "::iterator";
-        if (id.name == "unordered_map") return "std::unordered_map" + args;
-        if (id.name == "unordered_map_iterator") return "std::unordered_map" + args + "::iterator";
-        if (id.name == "unordered_set") return "std::unordered_set" + args;
-        if (id.name == "unordered_set_iterator") return "std::unordered_set" + args + "::iterator";
+        const std::string args = render_generic_args(id, current_module, ctx);
+        const size_t member = nti->kind == sema::NativeKind::Iterator ? nti->cpp_type.rfind("::") : nti->cpp_type.size();
+        return nti->cpp_type.substr(0, member) + args + nti->cpp_type.substr(member);
     }
     // All other primitives (cython.int, cython.libc.stdint.uint8_t, etc.)
     return nti->cpp_type;
@@ -626,7 +574,6 @@ std::string cpp_storage_type(const ResolvedType& type, const std::string& curren
 
 std::string bare_reference_inner_type(const ResolvedType& type, const std::string& current_module,
                                       const AnnotationContext* ctx) {
-    if (type.is_type_param) return type.id.name;
     return bare_inner_from_type_id(type.id, type.category, current_module, ctx);
 }
 
@@ -657,32 +604,13 @@ std::string cpp_param_type(const ResolvedType& type, const std::string& current_
     if (std::optional<ResolvedType> erased = erase_enum_resolved_type(type, ctx)) {
         return cpp_param_type(*erased, current_module, ctx);
     }
-    if (type.is_generator) return cpp_storage_type(type, current_module, ctx);  // Generator<T> is move-only; pass as-is
     if (type.is_type_param) return cpp_storage_type(type, current_module, ctx);  // see cpp_storage_type's matching comment
-    if (type.is_native_cpp || is_native_cpp_module(type.id.module)) {
-        // cython.*/cython.libcpp.* types (e.g. vector[T]) aren't NatPy-declared
-        // classes -- qualified_class_name below would mis-namespace them (see
-        // cpp_storage_type's matching is_native_cpp branch). passing() still
-        // reports ConstRef for these (Value category, non-builtin-primitive
-        // name), so this must win over the switch below. A numeric scalar and a pointer pass by value.
-        if (!native_scalar_cpp_type(type).empty() || (type.id.module == "cython" && type.id.name == "pointer")) return cpp_storage_type(type, current_module, ctx);
-        return "const " + cpp_storage_type(type, current_module, ctx) + "&";
+    // A numeric scalar and a pointer, the types of the `cython` module itself, pass by value.
+    if (type.is_native_cpp && (!native_scalar_cpp_type(type).empty() || type.id.module == "cython")) {
+        return cpp_storage_type(type, current_module, ctx);
     }
-    switch (type.passing()) {
-        case ParamPassing::ByValue:
-            return cpp_storage_type(type, current_module, ctx);
-        case ParamPassing::OptionalValue:
-            return cpp_storage_type(type, current_module, ctx);
-        case ParamPassing::Ref:
-            return cpp_storage_type(type, current_module, ctx);
-        case ParamPassing::NullableRef:
-            return cpp_storage_type(type, current_module, ctx);
-        case ParamPassing::ConstRef: {
-            std::string bare = qualified_class_name(type.id, current_module, ctx) + render_generic_args(type.id, current_module, ctx);
-            return "const " + bare + "&";
-        }
-    }
-    return cpp_storage_type(type, current_module, ctx);
+    if (type.passing() != ParamPassing::ConstRef) return cpp_storage_type(type, current_module, ctx);
+    return "const " + cpp_storage_type(type, current_module, ctx) + "&";
 }
 
 namespace {
@@ -701,15 +629,10 @@ const natpy::sema::ClassInterface* find_class_interface_anywhere(const std::stri
     return nullptr;
 }
 
-// The module that declares the class named `name` here, and its name there; nullopt when this module names none.
-std::optional<natpy::sema::SymbolEntry> resolve_class_name(const std::string& name, const AnnotationContext& ctx) {
+// The module that declares the class named `name` here, and its name there.
+natpy::sema::SymbolEntry resolve_class_name(const std::string& name, const AnnotationContext& ctx) {
     const ResolvedInterface& own = ctx.own_interface;
-    const auto found = own.symbol_table.find(name);
-    if (found == own.symbol_table.end()) {
-        if (find_class_interface_anywhere("builtins", name, ctx) == nullptr) return std::nullopt;
-        return natpy::sema::SymbolEntry{"builtins", name};
-    }
-    const natpy::sema::SymbolEntry& entry = found->second;
+    const natpy::sema::SymbolEntry& entry = own.symbol_table.at(name);  // every module imports builtins' classes
     // Anything else of this module that takes a builtin class's name (`list: int = 3`) is not a class: a type
     // spelled `list[...]` still names the builtin one (CPython evaluates annotations lazily).
     if (entry.module == own.dotted_name && own.classes.count(entry.name) == 0)
@@ -720,9 +643,7 @@ std::optional<natpy::sema::SymbolEntry> resolve_class_name(const std::string& na
 }  // namespace
 
 std::string qualified_generic_class_name(const std::string& name, const AnnotationContext& ctx) {
-    const std::optional<natpy::sema::SymbolEntry> found = resolve_class_name(name, ctx);
-    if (!found.has_value()) return name;
-    const natpy::sema::SymbolEntry& origin = *found;
+    const natpy::sema::SymbolEntry origin = resolve_class_name(name, ctx);
     if (origin.module == ctx.own_interface.dotted_name) return origin.name;
     if (std::optional<std::string> alias = local_import_alias(origin.module, origin.name, &ctx)) {
         return *alias;
@@ -836,14 +757,13 @@ bool is_exception_derived_class(const natpy::sema::ClassInterface& ci, const Ann
 }
 
 bool exception_ctor_is_builtin(const natpy::sema::ClassInterface& ci, const AnnotationContext& ctx) {
-    const natpy::sema::ClassInterface* c = &ci;
-    while (c != nullptr) {
-        if (c->dataclass.present || c->bases.empty()) return false;
-        for (const natpy::sema::ResolvedFunction& m : c->methods) {
-            if (m.name == "__init__") return false;
-        }
-        if (is_builtin_exception_id(c->bases[0].id)) return true;
-        c = find_class_interface_anywhere(c->bases[0].id.module, c->bases[0].id.name, ctx);
+    const natpy::sema::ClassLookup lookup = [&](const TypeId& id) { return find_class_interface(id, ctx); };
+    for (const TypeId& id : natpy::sema::class_mro(ci.id, lookup)) {
+        if (is_builtin_exception_id(id)) return true;
+        const natpy::sema::ClassInterface& c = *lookup(id);
+        const bool declares_init = std::any_of(c.methods.begin(), c.methods.end(),
+                                               [](const natpy::sema::ResolvedFunction& m) { return m.name == "__init__"; });
+        if (c.dataclass.present || declares_init) return false;
     }
     return false;
 }
@@ -1020,8 +940,8 @@ std::string render_native_numeric_literal(const natpy::frontend::AstValue& value
         if (text.find_first_of(".e") == std::string::npos) text += ".0";
         return text + "f";
     }
-    // A plain literal in its range is an `int` already.
-    if (is_int && cpp_type == "int" && value.as_int() >= 0 && value.as_int() <= std::numeric_limits<int32_t>::max()) {
+    // The checker let through only what the slot holds, and a literal has no sign.
+    if (is_int && cpp_type == "int") {
         return std::to_string(value.as_int());
     }
     if (is_int) return "static_cast<" + cpp_type + ">(" + render_int_literal(value.as_int()) + ")";
@@ -1061,14 +981,12 @@ const std::map<std::string, std::string>& constexpr_unaryop_tokens() {
 // set/...) is Reference category or heap-allocated through `Ref<T>`/
 // `StringStorage` even when Value category, so none of it is eligible.
 bool is_constexpr_scalar_final_type(const ResolvedType& type) {
-    return type.is_final && type.category == TypeCategory::Value && !type.nullable && !type.is_type_param &&
-           !type.is_generator && type.id.module.empty() &&
-           (type.id.name == "int" || type.id.name == "float" || type.id.name == "bool");
+    return type.is_final && type.category == TypeCategory::Value && !type.nullable && type.id.module.empty();
 }
 
 // A leaf type of a constexpr tuple, or a nested tuple of them (never nullable).
 bool is_constexpr_tuple_type_id(const TypeId& id) {
-    if (id.nullable || id.is_type_param || !id.module.empty()) return false;
+    if (id.nullable || !id.module.empty()) return false;
     if (id.name == "int" || id.name == "float" || id.name == "bool") return id.args.empty();
     if (id.name != "tuple" || id.args.empty()) return false;
     for (const TypeId& arg : id.args) {
@@ -1093,9 +1011,7 @@ std::string constexpr_tuple_type_text(const TypeId& id) {
 // A `Final` fixed-length tuple whose elements are int/float/bool or such tuples: a literal type, so a
 // constant initializer makes it a real `constexpr`.
 bool is_constexpr_tuple_final_type(const ResolvedType& type) {
-    if (!type.is_final || type.nullable || type.is_generator) return false;
-    if (type.id.name != "tuple") return false;
-    return is_constexpr_tuple_type_id(type.id);
+    return type.is_final && !type.nullable && type.id.name == "tuple" && is_constexpr_tuple_type_id(type.id);
 }
 
 // The value of a constant initializer.
@@ -1125,20 +1041,19 @@ struct ConstexprFoldContext {
 
 // A fixed-length `Final` tuple's declared arity (its length is static whatever its elements are).
 std::optional<int64_t> final_tuple_arity(const ResolvedType& type) {
-    if (!type.is_final || type.nullable || !type.id.module.empty() || type.id.name != "tuple") return std::nullopt;
+    if (!type.is_final || type.nullable || !is_core_type(type.id, "tuple")) return std::nullopt;
     return static_cast<int64_t>(type.id.args.size());
 }
 
 // The arity of the `Final` tuple that `name` is in module `module`, through whatever re-exports it.
 std::optional<int64_t> final_tuple_arity_of(const ConstexprFoldContext& fold, const std::string& module,
                                             const std::string& name) {
-    const auto m = fold.all.find(module);
-    if (m == fold.all.end()) return std::nullopt;
-    if (auto var = m->second.variables.find(name); var != m->second.variables.end())
+    const ResolvedInterface& declaring = fold.all.at(module);
+    if (auto var = declaring.variables.find(name); var != declaring.variables.end())
         return final_tuple_arity(var->second);
-    const auto entry = m->second.symbol_table.find(name);
-    if (entry == m->second.symbol_table.end() || entry->second.module == module) return std::nullopt;
-    return final_tuple_arity_of(fold, entry->second.module, entry->second.name);
+    const natpy::sema::SymbolEntry& entry = declaring.symbol_table.at(name);
+    if (entry.module == module) return std::nullopt;
+    return final_tuple_arity_of(fold, entry.module, entry.name);
 }
 
 // `len(NAME)` / `len(mod.NAME)` of a `Final` fixed tuple, when `len` is the builtin: its arity.
@@ -1146,7 +1061,6 @@ std::optional<int64_t> constexpr_len_arity(const AstNode& call, const ConstexprF
     const AstNode& func = call.node("func");
     if (func.kind() != "Name" || func.string_field("id").value_or("") != "len") return std::nullopt;
     if (fold.iface.symbol_table.count("len") != 0) return std::nullopt;  // not the implicit builtin
-    if (call.list("args").size() != 1 || !call.list("keywords").empty()) return std::nullopt;
     const AstNode& arg = call.list("args")[0].as_node();
     if (arg.kind() == "Name")
         return final_tuple_arity_of(fold, fold.iface.dotted_name, arg.string_field("id").value_or(""));
@@ -1161,21 +1075,12 @@ std::optional<int64_t> exact(const char* op, int64_t l, int64_t r) {
     return v.has_value() ? std::optional<int64_t>(v->lo) : std::nullopt;
 }
 
-// `base ** exp`, or nullopt when it leaves int64_t.
+// `base ** exp`, or nullopt when it leaves int64_t, as any base but 0, 1 and -1 does within 63 steps.
 std::optional<int64_t> exact_power(int64_t base, int64_t exp) {
-    int64_t result = 1;
-    while (true) {
-        if (exp % 2 != 0) {
-            const std::optional<int64_t> next = exact("Mult", result, base);
-            if (!next.has_value()) return std::nullopt;
-            result = *next;
-        }
-        exp /= 2;
-        if (exp == 0) return result;
-        const std::optional<int64_t> square = exact("Mult", base, base);
-        if (!square.has_value()) return std::nullopt;
-        base = *square;
-    }
+    if (exp > 2 && base >= -1 && base <= 1) exp = 2 - exp % 2;
+    std::optional<int64_t> result = 1;
+    for (; exp > 0 && result.has_value(); --exp) result = exact("Mult", *result, base);
+    return result;
 }
 
 std::optional<int64_t> int_binop(const std::string& op, int64_t l, int64_t r) {
@@ -1198,7 +1103,7 @@ std::optional<ConstValue> constant_value(const AstNode& node, const ConstexprFol
         const AstValue& v = *node.get("value");
         if (v.is_bool()) return ConstValue::of_bool(v.as_bool());
         if (v.is_int()) return ConstValue::of_int(v.as_int());
-        if (v.is_double() && std::isfinite(v.as_double())) return ConstValue::of_float(v.as_double());
+        if (v.is_double()) return ConstValue::of_float(v.as_double());
         return std::nullopt;
     }
     if (kind == "Name") {
@@ -1326,9 +1231,7 @@ std::vector<ConstexprFinalDecl> constexpr_final_module_decls(
         if (stmt.kind() != "AnnAssign") continue;
         const AstNode& target = stmt.node("target");
         const std::string name = target.string_field("id").value_or("");
-        const auto variable = iface.variables.find(name);
-        if (variable == iface.variables.end()) continue;  // an attribute, or no variable's declaration
-        const ResolvedType& type = variable->second;
+        const ResolvedType& type = iface.variables.at(name);
         const AstNode* value = stmt.child("value");
         if (value == nullptr) continue;
         if (is_constexpr_scalar_final_type(type)) {
@@ -1355,17 +1258,13 @@ std::set<std::string> constexpr_eligible_final_module_vars(
     return names;
 }
 
-std::optional<std::string> render_foreign_name(const std::string& name, const std::string& module,
-                                               const AnnotationContext& ctx) {
-    const auto declared = ctx.all_interfaces.find(module);
-    if (declared == ctx.all_interfaces.end()) return std::nullopt;
-    const ResolvedInterface& iface = declared->second;
+std::string render_foreign_name(const std::string& name, const std::string& module, const AnnotationContext& ctx) {
+    const ResolvedInterface& iface = ctx.all_interfaces.at(module);
     if (auto text = iface.constexpr_final_var_text.find(name); text != iface.constexpr_final_var_text.end())
         return text->second;
     if (iface.variables.count(name) != 0) return module_namespace(module) + "::" + cpp_safe_identifier(name);
-    const auto entry = iface.symbol_table.find(name);
-    if (entry == iface.symbol_table.end() || entry->second.module == module) return std::nullopt;
-    return render_foreign_name(entry->second.name, entry->second.module, ctx);
+    const natpy::sema::SymbolEntry& entry = iface.symbol_table.at(name);
+    return render_foreign_name(entry.name, entry.module, ctx);
 }
 
 bool has_keyword_only_params(const std::vector<natpy::sema::ResolvedParam>& params) {

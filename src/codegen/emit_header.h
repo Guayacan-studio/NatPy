@@ -35,12 +35,11 @@ namespace natpy::codegen {
 // for the generic class/function bodies spliced in here -- see cli.md's
 // `--no-line-directives`. Default true; the driver passes
 // `!config.no_line_directives`.
-// `out_cpp_definitions`, when non-null, receives the per-class `type`
+// `out_cpp_definitions` receives the per-class `type`
 // descriptor definitions (each non-generic class's `type::type()` constructor
 // and its `s__class__()` singleton body) that this header then declares
 // without defining. The caller must splice that text into the same module's
-// generated `.cpp` (emit_source's `type_descriptor_definitions` parameter);
-// passing null keeps every definition inline in the header instead. Moving
+// generated `.cpp` (emit_source's `type_descriptor_definitions` parameter). Moving
 // them out is what stops a consumer TU from instantiating `natpy_make_ref<type>`
 // -- and the whole SGCL allocator template chain behind it -- once per class
 // of every module it `#include`s, used or not. Generic classes are exempt:
@@ -49,13 +48,12 @@ namespace natpy::codegen {
 // definition lands in the module's .cpp is marked with its `NATPY_API_<lib>` macro, which the header defines
 // (library_api_prologue, shared-libraries.md I7). Empty leaves the header free of export macros.
 // `forward_decl_imports` (`-fforward-decl-imports`) lets the header forward-declare an imported class it only
-// declares references to instead of including the importing module's header (header_deps.h); it needs
-// `out_cpp_definitions`, the out-of-line constructor and destructor of a class holding such a reference landing there.
+// declares references to instead of including the importing module's header (header_deps.h); the out-of-line constructor
+// and destructor of a class holding such a reference land in `out_cpp_definitions`.
 std::string emit_header(const natpy::sema::ResolvedInterface& iface, const natpy::frontend::ModuleOutline& outline,
                          const std::map<std::string, natpy::sema::ResolvedInterface>& all_interfaces,
-                         const natpy::ir::TypedModule& typed, bool emit_line_directives = true,
-                         std::string* out_cpp_definitions = nullptr, const std::string& library_name = "",
-                         bool forward_decl_imports = false);
+                         const natpy::ir::TypedModule& typed, bool emit_line_directives,
+                         std::string* out_cpp_definitions, const std::string& library_name, bool forward_decl_imports);
 
 // ---------------------------------------------------------------------- //
 // Shared helpers -- reused by emit_source.cpp (S6b) so header declarations
@@ -162,7 +160,7 @@ struct CovariantSlot {
     std::vector<InheritedSlot> forwards;  // the slots that get a forwarder
 };
 CovariantSlot covariant_slot(const natpy::sema::ClassInterface& owner, const natpy::sema::ResolvedFunction& m,
-                              const AnnotationContext& ctx, const std::string& current_module, int budget = 64);
+                              const AnnotationContext& ctx, const std::string& current_module);
 // The virtual function through which an instance reaches the static or class method `m` of its own class
 // (ResolvedFunction::has_static_slot), `declaring` being the class that declares `m`.
 std::string static_slot_cpp_name(const natpy::sema::ClassInterface& declaring, const natpy::sema::ResolvedFunction& m);
@@ -231,7 +229,7 @@ bool is_borrowed_param(const natpy::sema::ResolvedParam& p);
 // parameter's C++ ABI type must be nullable even when its NatPy-level type
 // is a non-nullable `list[int]`-shaped reference type.
 std::string param_signature_cpp_type(const natpy::sema::ResolvedParam& p, const std::string& current_module,
-                                      const AnnotationContext* ctx = nullptr);
+                                      const AnnotationContext* ctx);
 
 // The C++ return type to render for `fn` -- `Generator<T>` (T =
 // `fn.element_type`, control-flow.md §3) when `fn.is_generator`; otherwise
@@ -242,7 +240,7 @@ std::string param_signature_cpp_type(const natpy::sema::ResolvedParam& p, const 
 // emitter's local aliases; the header emitter leaves it null so declarations
 // stay fully-qualified.
 std::string render_return_type(const natpy::sema::ResolvedFunction& fn, const std::string& current_module,
-                               const AnnotationContext* ctx = nullptr);
+                               const AnnotationContext* ctx);
 
 // Renders the synthesized keyword-only-parameter bundle struct declaration
 // for `params` (see type_mapping.h's "Keyword-only parameter struct/bitfield
@@ -256,7 +254,7 @@ std::string render_return_type(const natpy::sema::ResolvedFunction& fn, const st
 // a class body).
 std::string render_kwonly_struct_decl(const std::vector<natpy::sema::ResolvedParam>& params,
                                       const std::string& owner_name, const std::string& current_module,
-                                      const std::string& indent, const AnnotationContext* ctx = nullptr,
+                                      const std::string& indent, const AnnotationContext* ctx,
                                       const std::vector<natpy::sema::ResolvedTypeParam>& owner_type_params = {},
                                       bool nested_in_generic_class = false);
 

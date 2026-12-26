@@ -90,7 +90,6 @@ NATPY_SOURCES = [
     "src/analysis/operand_use.cpp",
     "src/analysis/ownership_verify.cpp",
     "src/diagnostics/render.cpp",
-    "src/codegen/writer.cpp",
     "src/codegen/type_mapping.cpp",
     "src/codegen/emit_header.cpp",
     "src/codegen/header_deps.cpp",
@@ -1329,7 +1328,7 @@ def main() -> None:
     json_test = _compile_and_link_cpp_test("json_test", json_sources)
     vcxproj_test = _compile_and_link_cpp_test(
         "vcxproj_test",
-        [_src("backend", "vcxproj.cpp"), _src("codegen", "writer.cpp")] + cxx_invoke_sources + process_sources + json_sources,
+        [_src("backend", "vcxproj.cpp")] + cxx_invoke_sources + process_sources + json_sources,
     )
     cli_args_test = _compile_and_link_cpp_test("cli_args_test", cli_sources)
     backend_process_test = _compile_and_link_cpp_test("backend_process_test", process_sources + cxx_invoke_sources)

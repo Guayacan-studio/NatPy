@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "a default that a call of another module leaves out, by what it is and what holds it: a constant, a negative number, a string, bytes, () and an enum member, in a slot of its own type, of `object`, of an interface or of a type parameter's items; a constructor call whose arguments are such defaults of the constructor's own parameters; generic methods and keyword-only parameters; and the same defaults of a class's attributes and a dataclass's fields"
+exercises = ["03-semantics/functions-and-calls.md §2, §6", "01-type-system/dataclasses.md"]

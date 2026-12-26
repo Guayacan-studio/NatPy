@@ -834,7 +834,8 @@ subclass of the class `L` that declares `__add__` declares `__radd__`, `L` gets 
 that makes the test, and two virtual functions the subclass overrides: which class declares the dunder
 (`__radd____natpy_decl_L`), and the dunder called with an `L` on the left (`__radd____natpy_from_L`). Every other `+` calls
 `__add__` directly. The reflected dunder must return what `L.__add__` does, or a subclass of it (a compile error
-otherwise); one whose parameter does not take an `L` is not asked. A class of another library keeps the operators it was
+otherwise). It may have further parameters with defaults or be overloaded, when the first signature that takes an `L`
+runs; one that takes no `L`, or has type parameters of its own, is not asked. A class of another library keeps the operators it was
 compiled with. `a += b` where only a subclass declares `__iadd__` is a compile error at the assignment.
 
 ## 5b. Compiler-native interfaces: `Iterable[T]`/`Sequence[T]`/`Mapping[K,V]`

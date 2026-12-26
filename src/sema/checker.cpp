@@ -6540,6 +6540,7 @@ private:
     // render_default_display cover.
     struct ExplicitDefaultFill {
         const AstNode* expr;
+        std::string module;  // that declares the parameter
         std::string name;
         ResolvedType type;
         natpy::diagnostics::SourceSpan span;
@@ -6573,10 +6574,22 @@ private:
         return false;
     }
 
-    static bool default_renders_from_syntax(const AstNode& d) {
+    // Whether `name`, as `module` reads it, is a variable, and no function or class.
+    bool names_a_variable(const std::string& name, const std::string& module) {
+        const ResolvedInterface& reader = module == own_.dotted_name ? own_ : imports_.at(module);
+        const auto entry = reader.symbol_table.find(name);
+        if (entry == reader.symbol_table.end()) return false;  // a builtin function
+        const auto& [origin, declared] = entry->second;
+        return (origin == own_.dotted_name ? own_ : imports_.at(origin)).variables.count(declared) != 0;
+    }
+
+    bool default_renders_from_syntax(const AstNode& d, const std::string& module) {
         const std::string& k = d.kind();
         // Of the attributes, only a member of the parameter's enum is not read from a cell.
-        if (is_syntax_literal_default(d) || k == "Name" || k == "Attribute") return true;
+        if (is_syntax_literal_default(d) || k == "Attribute") return true;
+        // A function or class a generic parameter defaults to is wrapped for the type arguments, which only its typed
+        // tree says.
+        if (k == "Name") return names_a_variable(natpy::analysis::name_read(&d), module);
         if (k != "Call") return false;
         const std::vector<AstValue>& args = d.list("args");
         return d.node("func").kind() == "Name" &&
@@ -6603,7 +6616,7 @@ private:
                 continue;
             }
             explicit_default_fills_.push_back(
-                {p.default_expr, p.name, p.type, span, !p.default_cell.empty() || p.should_hoist_default});
+                {p.default_expr, p.default_module, p.name, p.type, span, !p.default_cell.empty() || p.should_hoist_default});
         }
     }
 
@@ -6626,7 +6639,7 @@ private:
                                           !(typed->second.value.type.has_value() &&
                                               mentions_type_param(typed->second.value.type->id));
             if (is_none_literal(*p.expr) || spelled_as_typed) continue;
-            if (default_renders_from_syntax(*p.expr)) continue;
+            if (default_renders_from_syntax(*p.expr, p.module)) continue;
             diagnostics_.emplace_back(
                 Severity::Error, Stage::Check,
                 "unsupported default value expression: the default of parameter '" + p.name +

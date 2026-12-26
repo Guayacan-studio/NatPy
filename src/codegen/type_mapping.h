@@ -454,9 +454,8 @@ struct HomogeneousTupleShape {
 std::optional<HomogeneousTupleShape> constexpr_homogeneous_tuple_shape(const natpy::sema::ResolvedType& type);
 
 // How this module spells `name` as `module` reads it, following its imports: the text of a `Final` constant
-// (ResolvedInterface::constexpr_final_var_text), or the qualified name of a variable. nullopt when it is neither.
-std::optional<std::string> render_foreign_name(const std::string& name, const std::string& module,
-                                               const AnnotationContext& ctx);
+// (ResolvedInterface::constexpr_final_var_text), or the qualified name of any other variable.
+std::string render_foreign_name(const std::string& name, const std::string& module, const AnnotationContext& ctx);
 
 // --- Keyword-only parameter struct/bitfield lowering ---------------------
 // docs/03-semantics/functions-and-calls.md's keyword-only-parameter section:
