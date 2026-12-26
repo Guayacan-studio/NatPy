@@ -1374,8 +1374,8 @@ struct FrozenRegions {
         return is_builtin_value(type(sequence), {"list"}) && hoistable_list(name, region);
     }
 
-    // `name` is a parameter or is bound in this function: no other function can bind it, a `global` one aside.
-    bool frame_name(const std::string& name) const { return own_names.count(name) != 0; }
+    // `name` is a parameter or local of this function: no other function can bind it.
+    bool frame_name(const std::string& name) const { return own_names.count(name) != 0 && !shared(name); }
 
     // `t` (a bare name) is no parameter, whose previous value is the argument, and is bound by this one statement in the
     // whole function and declared there in the emitted C++, so it holds no value from before that statement.

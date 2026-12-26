@@ -582,7 +582,26 @@ def alias_left_out(x: int | str, b: Box) -> int:
     return b.n
 
 
+def replace_pair() -> int:
+    global pair_of_module
+    pair_of_module = (Box(8), Box(9))
+    return 0
+
+
+def global_tuple() -> int:
+    """The call replaces the tuple while the loop still reads its element."""
+    global pair_of_module
+    s = 0
+    for i in range(2):
+        b = pair_of_module[i]
+        s += replace_pair()
+        s += b.n
+    pair_of_module = (Box(70), Box(80))
+    return s
+
+
 def test_elements() -> None:
+    assert global_tuple() == 79
     assert global_loop_target(shared_of_module) == 6
     assert nested_parameter_target() == 6
     assert nested_parameter_list([1, 2]) == 50 + 3

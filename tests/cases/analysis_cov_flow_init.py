@@ -156,6 +156,33 @@ class StaticInit:
         p.n += 1
 
 
+def pair() -> tuple[P, P]:
+    return P(5), P(6)
+
+
+class IdleHandlers:
+    """The bodies cannot raise, so nothing comes through the handlers, which say nothing of what is assigned."""
+    a: P
+    n: int
+
+    def __init__(self, n: int) -> None:
+        self.a = P(1)
+        self.n = 1
+        x = P(2)
+        try:
+            m = n
+        except ValueError:
+            x, y = pair()
+            self.a = x
+        finally:
+            self.n += self.a.n
+        try:
+            m = n
+        except ValueError:
+            self.n = 0
+        self.n += self.a.n
+
+
 def test_initialized_fields() -> None:
     t = ListTarget(P(1), P(2))
     assert (t.a.n, t.b.n, t.d.n, [x.n for x in t.c]) == (1, 2, 1, [2, 2])
@@ -175,6 +202,7 @@ def test_initialized_fields() -> None:
         assert False
     except ValueError as e:
         assert str(e) == "no"
+    assert IdleHandlers(4).n == 3
     p = P(1)
     assert StaticInit(p).b == 3 and p.n == 2
 

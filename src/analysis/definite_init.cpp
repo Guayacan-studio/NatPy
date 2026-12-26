@@ -392,15 +392,12 @@ bool check_definite_field_init(const TypedModule& typed,
         while (changed) {
             changed = false;
             for (size_t b = 0; b < cfg.blocks.size(); ++b) {
-                std::vector<bool> cur;
-                if (cfg.blocks[b].pred.empty()) {
-                    cur.assign(n, false);  // the entry, or unreachable: nothing is known
-                } else {
-                    cur = all_set;
-                    for (uint32_t p : cfg.blocks[b].pred) {
-                        for (size_t i = 0; i < n; ++i) {
-                            cur[i] = cur[i] && out_set[p][i];
-                        }
+                // No path comes through a block without predecessors (the handler of a `try` that cannot raise), so it
+                // takes nothing from what follows it.
+                std::vector<bool> cur(n, b != cfg.entry);
+                for (uint32_t p : cfg.blocks[b].pred) {
+                    for (size_t i = 0; i < n; ++i) {
+                        cur[i] = cur[i] && out_set[p][i];
                     }
                 }
                 if (cur != in_set[b]) {
