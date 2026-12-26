@@ -2,12 +2,12 @@
 # `scons coverage_baseline mode=testing coverage=1`, or an artifact of a CI run (testing.md section 11).
 # platforms: macos-arm64 windows-x64 linux-x64
 # figure of: macos-arm64 windows-x64 linux-x64
-# total compiler: lines 504 of 67375, conditions 3326 of 28863, unreachable 0, elsewhere 11
-# total runtime: lines 373 of 7780, conditions 268 of 1907, unreachable 0, elsewhere 43
-# total stdlib: lines 121 of 8366, conditions 96 of 2324, unreachable 0, elsewhere 2
+# total compiler: lines 469 of 67553, conditions 2708 of 28350, unreachable 0, elsewhere 11
+# total runtime: lines 374 of 7862, conditions 277 of 1938, unreachable 0, elsewhere 43
+# total stdlib: lines 122 of 8349, conditions 96 of 2321, unreachable 0, elsewhere 2
 # lines conditions  file
      1          0  runtime/include/natpy_rt/atexit_native.h
-    45         42  runtime/include/natpy_rt/collections.h
+    51         51  runtime/include/natpy_rt/collections.h
      3          1  runtime/include/natpy_rt/copy.h
      2          3  runtime/include/natpy_rt/detail/foreign_impl.h
     11          3  runtime/include/natpy_rt/detail/object_gc.h
@@ -18,7 +18,7 @@
      1          1  runtime/include/natpy_rt/detail/variance.h
      0          5  runtime/include/natpy_rt/dunder_concepts.h
     14          9  runtime/include/natpy_rt/exceptions.h
-    22         17  runtime/include/natpy_rt/format_spec.h
+    17         17  runtime/include/natpy_rt/format_spec.h
      2          0  runtime/include/natpy_rt/function.h
      3          5  runtime/include/natpy_rt/generator.h
      0          2  runtime/include/natpy_rt/io_native.h
@@ -43,7 +43,7 @@
     21         17  runtime/include/natpy_rt/type_info.h
      3         10  runtime/include/natpy_rt/zlib.h
      0          1  runtime/python/natpy_stdlib/array.py
-     3          5  runtime/python/natpy_stdlib/builtins.py
+     4          5  runtime/python/natpy_stdlib/builtins.py
      1          0  runtime/python/natpy_stdlib/copy.py
      0          1  runtime/python/natpy_stdlib/csv.py
      4          0  runtime/python/natpy_stdlib/dataclasses.py
@@ -59,32 +59,34 @@
      9          9  runtime/python/natpy_stdlib/threading.py
      1          0  runtime/python/natpy_stdlib/typing.py
      1          2  runtime/python/natpy_stdlib/zlib.py
-    11         98  src/analysis/cfg.cpp
-     8         25  src/analysis/conversion_verify.cpp
+    11         91  src/analysis/cfg.cpp
+     8         24  src/analysis/conversion_verify.cpp
     18         31  src/analysis/definite_assign.cpp
-    13         24  src/analysis/definite_init.cpp
+    12         22  src/analysis/definite_init.cpp
      0          3  src/analysis/escape.cpp
      0         10  src/analysis/interface_lookup.h
      2          8  src/analysis/liveness.cpp
-    10         35  src/analysis/noexcept_inference.cpp
-     0         14  src/analysis/operand_use.cpp
-     0         14  src/analysis/ownership_verify.cpp
-    72        561  src/analysis/refcount_elision.cpp
+    10         36  src/analysis/noexcept_inference.cpp
+     0         12  src/analysis/operand_use.cpp
+     0         13  src/analysis/ownership_verify.cpp
+     0          2  src/analysis/queries.h
+    56        396  src/analysis/refcount_elision.cpp
      4          5  src/analysis/ssa.cpp
      1          0  src/analysis/ssa.h
-     5         50  src/analysis/store_effects.cpp
+     5         51  src/analysis/store_effects.cpp
     26         54  src/backend/process.cpp
     15          9  src/cli/terminal.cpp
      0         14  src/codegen/cpp_text.cpp
      7          3  src/codegen/emit_bootstrap.cpp
-    55        243  src/codegen/emit_header.cpp
-   181       1688  src/codegen/emit_source.cpp
-     4        106  src/codegen/evaluation_order.cpp
+    55        244  src/codegen/emit_header.cpp
+   157       1224  src/codegen/emit_source.cpp
+     4         92  src/codegen/evaluation_order.cpp
     30         78  src/codegen/header_deps.cpp
-     2         12  src/codegen/int_range.cpp
-    13         61  src/codegen/local_decl_plan.cpp
+     2         10  src/codegen/int_range.cpp
+    13         58  src/codegen/local_decl_plan.cpp
      0          1  src/codegen/noexcept_check.cpp
-     8         51  src/codegen/type_mapping.cpp
+     8         45  src/codegen/type_mapping.cpp
+     0          4  src/codegen/type_mapping.h
      4          3  src/codegen/writer.cpp
      1          0  src/diagnostics/diagnostic.h
      0          1  src/driver/compile_cache.cpp
@@ -103,9 +105,9 @@
      1          0  src/package/pep.h
      0          2  src/package/zip_writer.cpp
      1          2  src/project/pyproject.h
-     2         77  src/sema/checker.cpp
+     8        116  src/sema/checker.cpp
      0          2  src/sema/interface.cpp
      1          0  src/sema/interface_io.cpp
-     0          4  src/sema/settle_conversions.cpp
+     0          5  src/sema/settle_conversions.cpp
      0          2  src/sema/types.cpp
      0          1  src/sema/variance.cpp
