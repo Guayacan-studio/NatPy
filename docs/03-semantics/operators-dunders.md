@@ -760,6 +760,7 @@ ordinary call's argument is (value-vs-reference.md §4a).
 
 **A None operand of an arithmetic or bitwise operator.** `a + None` calls a `__add__` whose parameter admits None
 (`other: A | None`), and `None + a` such a `__radd__`; any other is a compile error.
+Any expression whose type is None is such an operand -- a variable, what a `-> None` call returns -- and is still evaluated.
 
 **Against None.** `x == None` calls the class's `__eq__` when its parameter admits None
 (`other: object | None`), and is what `x is None` answers otherwise: an `__eq__(self, other:

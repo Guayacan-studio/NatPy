@@ -13,7 +13,7 @@ from test_registry import ITestRegistry
 LOG: list[str] = []
 
 
-def note(*items: object) -> None:
+def note(*items: object | None) -> None:
     LOG.append(" ".join([str(x) for x in items]))
 
 

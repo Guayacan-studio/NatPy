@@ -4308,7 +4308,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (is_tuple_slice) {
             idx = tuple_slice_arg(target_typed.children[1]);
         } else {
-            idx = emit_expr(target_typed.children[1]);
+            idx = emit_dict_key(target_typed.children[1]);
         }
         std::string stored = value_text;
         if (ci != nullptr) {
@@ -9010,6 +9010,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             // helpers above, `__contains__` is a real method whose declared parameter is a
             // `Ref<...>` with no implicit conversion from a bare pointer, so this needs
             // `lhs_ref` rather than `lhs`.
+            if (is_none_literal(*lhs_node.ast)) lhs_ref = "NatPy::rt::natpy_none";
             std::string needle = copy_unstable_dunder_arg(lhs_ref, lhs_node, node, container_t, "__contains__", 0);
             return negate(rhs + (is_value(container_t) ? "." : "->") + "__contains__(" + needle + ")");
         }
@@ -9457,7 +9458,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return "std::tuple_cat(" + comma_list(pieces) + ")";
     }
 
-    // `d[key]`: a bare `self` is the raw `this` pointer, and a None literal has no type to convert from.
+    // The key of `x[key]`: a bare `self` is the raw `this` pointer, and a None literal has no type to convert from.
     std::string emit_dict_key(const TypedNode& key) {
         if (is_bare_self_or_cls_name(key)) return render_raw_arg(key);
         if (is_none_literal(*key.ast)) return "NatPy::rt::natpy_none";
@@ -9612,7 +9613,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (slice_ast.kind() == "Tuple") {
             idx = tuple_slice_arg(node.children[1]);
         } else {
-            idx = emit_expr(node.children[1]);
+            idx = emit_dict_key(node.children[1]);
         }
         // Native C++ subscript read (cython.libcpp.vector/unordered_map):
         // mirrors the Attribute-call branch's identical is_native_cpp check
