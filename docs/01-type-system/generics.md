@@ -201,6 +201,10 @@ error: incompatible type: 'T' is not assignable to 'int'
 error: incompatible type: 'int' is not assignable to 'T'
 ```
 
+The last one holds whatever the bound is: inside `def f[T: Shape](x: T) -> T`, a `Shape()` or a `Circle()` is no `T`,
+which the caller may have bound to another class. A bound that nothing derives from (an enum, a `@final` class) is the one
+class `T` can be, so its values are.
+
 An operator resolved through a bound or a constraint set keeps its result a
 `T` when the operator returns its own operand type (the usual arithmetic
 shape, `__add__(self, other: Self) -> Self`), so `a + (b - a) * t` stays a
@@ -269,6 +273,16 @@ Python's meaning) and a comparison with another type (a class has it as a member
 The body reaches such a member through a runtime helper that each instantiation resolves, since a number computes where a
 class has a member to call: `natpy_bound_truediv`/`floordiv`/`mod`/`pow`, `natpy_bound_lt`/`le`/`gt`/`ge` for an ordering
 against another type, and `natpy_bound_getitem`.
+
+On a number, `natpy_member_access` gives a `NatpyNumberMembers`, whose members are the dunders a number has: `x.__lt__(3)`
+works for `T = int` as for a class. An operator that the Protocol declares to return a `float`
+gives one for an `int` too (nullability.md §4.1), and a number whose operator gives a `float` does not satisfy a Protocol
+that declares an `int`:
+
+```
+error: type argument 'float' does not satisfy the bound 'Mods' of type parameter
+       'T' of 'mods': its '__mod__' gives a 'float', where the Protocol declares 'int'
+```
 
 A third bound flavor exists that has no PEP 695 spelling at all: a bare plain
 `Enum` *parameter annotation* desugars to an implicit type parameter bounded by

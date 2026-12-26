@@ -7000,11 +7000,11 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 return text;
             }
             case TypedNodeKind::BinOp:
-                return emit_binop(node);
+                return as_declared_float(node, node.children, emit_binop(node));
             case TypedNodeKind::BoolOp:
                 return emit_boolop(node);
             case TypedNodeKind::UnaryOp:
-                return emit_unaryop(node);
+                return as_declared_float(node, node.children, emit_unaryop(node));
             case TypedNodeKind::Compare:
                 return emit_compare(node);
             case TypedNodeKind::Call: {
@@ -8163,6 +8163,15 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (own == 0 || !is_python_float_or_int(lhs_node.type) || !is_python_float_or_int(rhs_node.type)) return;
         if (number_precedence(lhs_node) >= own) lhs = strip_one_paren_if_full(lhs);
         if (number_precedence(rhs_node) > own) rhs = strip_one_paren_if_full(rhs);
+    }
+
+    // `text`, an operator or dunder of one of `operands`, as the `float` a Protocol bound declares it to give: an `int`
+    // type argument gives an int64_t (NatpyNumberMembers).
+    std::string as_declared_float(const TypedNode& node, const std::vector<TypedNode>& operands, const std::string& text) const {
+        const bool by_shape = is_value(node.type) && is_core_type(node.type->id, "float") && !node.type->nullable &&
+                              std::any_of(operands.begin(), operands.end(),
+                                          [&](const TypedNode& c) { return reaches_member_by_shape(c.type); });
+        return by_shape ? "static_cast<double>(" + text + ")" : text;
     }
 
     std::string emit_binop(const TypedNode& node, const TypedNode* lhs_override = nullptr) {
@@ -10644,7 +10653,14 @@ private:
             if (!call.annotations.constructs_class) return "{}";
             if (none) return "NatPy::rt::natpy_none";
         }
-        return p.should_hoist_default ? std::string("nullptr") : render_default_value_expr(p, own_.dotted_name, &ctx_);
+        const std::string value =
+            p.should_hoist_default ? std::string("nullptr") : render_default_value_expr(p, own_.dotted_name, &ctx_);
+        // Its C++ type is one of those that tell the overloads apart.
+        if (!call.annotations.selected_overload.has_value() || mentions_type_param(p.type.id)) return value;
+        const bool handle = is_borrowed_param(p) || p.should_hoist_default;
+        const std::string slot = handle ? param_signature_cpp_type(p, own_.dotted_name, &ctx_)
+                                        : cpp_storage_type(p.type, own_.dotted_name, &ctx_);
+        return "static_cast<" + slot + ">(" + value + ")";
     }
 
     // `kwonly_struct_type`: non-empty when the callee bundles its keyword-only parameters (kwonly_call_struct_type, above),
@@ -12809,8 +12825,10 @@ private:
             const ClassInterface* ci = find_class_interface(recv_type, ctx_);
             if (ci == nullptr) {
                 const bool bound = node.annotations.callee.has_value();  // by a type parameter's bound
-                return (bound ? receiver_text : emit_receiver_expr(node.children[0])) + "->" + attr + "(" +
-                       (bound ? render_type_param_call_args(node, by_ast) : render_raw_args(node, by_ast)) + ")";
+                const std::string call =
+                    (bound ? receiver_text : emit_receiver_expr(node.children[0])) + "->" + attr + "(" +
+                    (bound ? render_type_param_call_args(node, by_ast) : render_raw_args(node, by_ast)) + ")";
+                return attr.starts_with("__") ? as_declared_float(node, node.children, call) : call;
             }
             const ResolvedFunction* m = bound_signature(find_method_recursive(*ci, attr, ctx_), node);
             std::string cpp_name =

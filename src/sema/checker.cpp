@@ -2264,9 +2264,15 @@ private:
     // by a `None` element. nullopt when no element has a usable type of its own.
     std::optional<TypeId> joined_element_type_id(std::vector<TypedNode>::const_iterator begin,
                                                  std::vector<TypedNode>::const_iterator end) {
+        // `*[]` adds no element: it says nothing about the type of the others.
+        const auto adds_nothing = [](const TypedNode& c) {
+            return c.kind == TypedNodeKind::Unpack && !c.children.empty() && is_empty_display(c.children[0]);
+        };
+        const bool all_empty = std::all_of(begin, end, adds_nothing);
         bool any_none = false;
         std::optional<ResolvedType> joined;
         for (auto it = begin; it != end; ++it) {
+            if (!all_empty && adds_nothing(*it)) continue;
             for (const ResolvedType& t : display_element_types(*it)) {
                 if (t.is_none_marker) {
                     any_none = true;
@@ -2623,6 +2629,7 @@ private:
             var.id = TypeId{"builtins", "_VarTuple", {*elem}};
             var.category = TypeCategory::Reference;
             node.type = var;
+            mark_display_elements_into(node.children.begin(), node.children.end(), *elem);
             return;
         }
         std::vector<TypeId> args;
@@ -4070,15 +4077,14 @@ private:
         diagnostics_.emplace_back(Severity::Error, Stage::Check, message, span);
     }
 
-    // Like class_type_id_by_name, but also recognizes the builtin runtime-
-    // library exception names (Exception/KeyError/TypeError -- see
-    // sema/types.cpp's matching resolve_name case) that aren't own-module
-    // classes or import aliases and so wouldn't otherwise resolve.
+    // The class an `except` clause or an isinstance() names: the program's own of that name, else the runtime's exception
+    // (sema/types.cpp's resolve_name), which has no ClassInterface.
     std::optional<TypeId> exception_type_id_by_name(const std::string& name) {
+        if (const std::optional<TypeId> cls = class_type_id_by_name(name)) return cls;
         // `except BaseException` catches the runtime root (exceptions.md §1).
         if (name == "BaseException") return TypeId{"", "Exception", {}};
         if (is_builtin_exception_name(name)) return TypeId{"", name, {}};
-        return class_type_id_by_name(name);
+        return std::nullopt;
     }
 
     // The class an `except` tuple element names: a bare exception name or a qualified one.
@@ -4539,6 +4545,26 @@ private:
         return std::nullopt;
     }
 
+    // The arithmetic dunder that the Protocol declares to return an `int` and that gives a `float` on a number `arg`.
+    std::optional<std::string> number_gives_float(const TypeId& arg, const ClassInterface& proto) {
+        static const std::set<std::string> kArithmetic = {"__add__", "__sub__", "__mul__", "__floordiv__", "__mod__",
+                                                          "__pow__", "__neg__", "__pos__", "__abs__"};
+        if (!is_numeric_primitive(type_from_id(arg))) return std::nullopt;
+        const auto is_number = [](const ResolvedType& t, const char* name) { return t.id.module.empty() && t.id.name == name; };
+        for (const TypeId& id : class_mro(proto.id, [&](const TypeId& c) { return find_class_interface(c); })) {
+            const ClassInterface* const cls = find_class_interface(id);
+            if (cls == nullptr) continue;
+            for (const ResolvedFunction& m : cls->methods) {
+                if (!is_number(m.return_type, "int")) continue;
+                const bool floats = arg.name == "float" || std::any_of(m.params.begin(), m.params.end(), [&](const ResolvedParam& p) {
+                    return is_number(p.type, "float");
+                });
+                if (m.name == "__truediv__" || (floats && kArithmetic.count(m.name) != 0)) return m.name;
+            }
+        }
+        return std::nullopt;
+    }
+
     // How a value of type `have` becomes one of the generic class `bound` that `have` does not derive from as it is: a
     // fixed tuple becomes a `tuple[T, ...]`, and a `range` or a `list[Dog]` a `Sequence[Animal]` through a view. nullopt
     // where `have` needs no conversion, or has none.
@@ -4606,7 +4632,12 @@ private:
             return assignability_mismatch(have, *tp.bound).has_value() ? std::optional(message) : std::nullopt;
         }
         std::optional<std::string> missing = protocol_conformance_missing(arg, *proto);
-        if (!missing.has_value()) return std::nullopt;
+        if (!missing.has_value()) {
+            const std::optional<std::string> wider = number_gives_float(arg, *proto);
+            if (!wider.has_value()) return std::nullopt;
+            return "type argument '" + arg.name + "' does not satisfy the bound '" + proto->name + "' of type parameter '" +
+                   tp.name + "' of '" + owner + "': its '" + *wider + "' gives a 'float', where the Protocol declares 'int'";
+        }
         const ClassInterface* ci = find_class_interface(arg);
         const bool property = ci != nullptr && find_property_in_class_or_bases(*ci, *missing) != nullptr;
         return "type argument '" + arg.name + "' does not satisfy the bound '" + proto->name + "' of type parameter '" +
@@ -5261,16 +5292,27 @@ private:
     // A type parameter of the body being checked that nothing says more about: its values are only `object`s and its own.
     bool is_opaque_type_param(const TypeId& id) {
         const auto info = id.is_type_param ? type_param_info_.find(id.name) : type_param_info_.end();
-        return info != type_param_info_.end() && !info->second->bound.has_value() && !info->second->bound_name.has_value() &&
-               info->second->constraints.empty();
+        return info != type_param_info_.end() && info->second->constraints.empty() &&
+               (info->second->bound.has_value() ? is_object_id(info->second->bound->id) : !info->second->bound_name.has_value());
+    }
+
+    // One whose arguments nothing lists: a value of its bound's class is no value of it either.
+    bool is_unlisted_type_param(const TypeId& id) {
+        const auto info = id.is_type_param ? type_param_info_.find(id.name) : type_param_info_.end();
+        return info != type_param_info_.end() && info->second->constraints.empty() &&
+               (info->second->bound.has_value() || !info->second->bound_name.has_value());
     }
 
     // Why `part`, of type `have`, is no value of the body's own `T` that `want` is; a `T` a test narrowed still is one.
     std::optional<std::string> type_param_mismatch(const TypedNode& part, const ResolvedType& have, const ResolvedType& want) {
-        if (!is_opaque_type_param(want.id) || have.is_type_param || have.is_none_marker || have.is_generator ||
+        if (!is_unlisted_type_param(want.id) || have.is_type_param || have.is_none_marker || have.is_generator ||
             is_object_id(have.id)) {
             return std::nullopt;
         }
+        // A bound that nothing derives from leaves `T` one class to be.
+        const std::optional<ResolvedType>& bound = type_param_info_.at(want.id.name)->bound;
+        const ClassInterface* only = bound.has_value() && have.id == bound->id ? find_class_interface(have.id) : nullptr;
+        if (only != nullptr && (only->is_final || only->enum_kind != EnumKind::None)) return std::nullopt;
         return "'" + type_identity_display(have) + "' is not assignable to '" + type_identity_display(want) + "'";
     }
 
@@ -9583,7 +9625,7 @@ private:
             return TypeId{"", cls_name, {}};
         }
         static const std::set<std::string> kBareContainerNames = {"list", "dict", "set", "frozenset"};
-        if (kBareContainerNames.count(cls_name) != 0) return std::nullopt;
+        if (kBareContainerNames.count(cls_name) != 0 && names_builtin_class(cls_name)) return std::nullopt;
         std::optional<TypeId> cls = class_type_id_by_name(cls_name);
         // The runtime's own exception classes have no ClassInterface either.
         if (!cls.has_value() && !builtin_name_rebound_by_module(cls_name)) {
@@ -14317,6 +14359,21 @@ private:
         });
     }
 
+    // Builds each of `args` whose type is open (`[]`, `set()`, `(None, 1)`) as the type the others fill it in with.
+    void build_open_operands(std::vector<TypedNode>& args) {
+        std::optional<TypeId> whole;
+        for (const TypedNode& a : args) {
+            if (!a.type.has_value() || a.type->is_none_marker || a.type->is_generator) return;
+            whole = whole.has_value() ? merge_open_types(*whole, slot_id(*a.type)) : slot_id(*a.type);
+            if (!whole.has_value()) return;
+        }
+        if (is_open_type(*whole)) return;
+        const ResolvedType want = type_from_id(*whole);
+        for (TypedNode& a : args) {
+            if (is_open_type(a.type->id)) place_part(a, want);
+        }
+    }
+
     // The nearest class the values of `args` share, when it orders them, which each is then converted to.
     std::optional<ResolvedType> common_ordered_class(std::vector<TypedNode>& args) {
         std::optional<ResolvedType> common;
@@ -18854,19 +18911,28 @@ private:
                 // anything else concrete -> false (no method named
                 // `__call__` can ever appear at runtime that the static type
                 // doesn't already declare). A statically `object`-typed
-                // argument is genuinely undecidable and a compile error,
-                // mirroring isinstance's own "not meaningful, diagnosed at
-                // check time" precedent for other ill-formed static queries.
+                // argument, a type parameter's value and one of a class that
+                // a derived one gives a `__call__` are genuinely undecidable
+                // and a compile error, as isinstance() against `Callable` is
+                // (check_function_isinstance).
                 TypedNode arg = type_expr(*pos_ast[0]);
                 std::optional<bool> result;
+                std::string undecided = "an 'object'-typed value has no generic runtime callable check";
                 if (const std::optional<ResolvedType> value = arm_value_type(arg); value.has_value()) {
                     const ResolvedType& t = *value;
                     if ((t.id.module.empty() && t.id.name == "Callable") || (t.id.module == "builtins" && t.id.name == "type")) {
                         result = true;
-                    } else if (t.id.module.empty() && t.id.name == "object") {
+                    } else if (is_object_id(t.id)) {
                         result = std::nullopt;
+                    } else if (t.is_type_param) {
+                        undecided = "a value of type parameter '" + t.id.name + "' may be of either kind";
                     } else if (const ClassInterface* ci = find_class_interface(t.id)) {
                         result = find_method_in_class_or_bases(*ci, "__call__") != nullptr;
+                        if (!*result && ci->redefined_below.count("__call__") != 0) {
+                            result.reset();
+                            undecided = "a class derived from '" + type_identity_display(t) +
+                                        "' defines '__call__': test for that class with isinstance()";
+                        }
                     } else {
                         result = false;
                     }
@@ -18880,8 +18946,7 @@ private:
                 if (!result.has_value()) {
                     diagnostics_.emplace_back(
                         Severity::Error, Stage::Check,
-                        "callable() argument's static type must be concrete enough to decide -- an 'object'-typed "
-                        "value has no generic runtime callable check",
+                        "callable() argument's static type must be concrete enough to decide -- " + undecided,
                         expr.span());
                     node.annotations.constant_bool = false;
                 } else {
@@ -19555,6 +19620,7 @@ private:
                 std::vector<TypedNode> args;
                 args.reserve(pos_ast.size());
                 for (const AstNode* a : pos_ast) args.push_back(type_number_operand(*a));
+                build_open_operands(args);
                 bool any_float = false;
                 bool all_numeric = true;
                 bool all_same = true;

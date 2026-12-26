@@ -49,10 +49,15 @@ class type;
 /// observable (shared-libraries.md I2).
 NATPY_RT_API NatPy::rt::Ref<type> __type();
 
-// `x` of a type parameter that may stand for a handle or a value type, as what `->` reaches a member through.
+// The dunders of a number, called by name on a value of a type parameter (format_spec.h).
+template <typename T>
+struct NatpyNumberMembers;
+
+// `x` of a type parameter that may stand for a handle, a value type or a number, as what `->` reaches a member through.
 template <typename T>
 decltype(auto) natpy_member_access(const T& x) {
     if constexpr (requires { x.operator->(); }) return (x);
+    else if constexpr (std::is_arithmetic_v<T>) return NatpyNumberMembers<T>{x};
     else return std::addressof(x);
 }
 // `x[i]` of a type parameter whose Protocol declares `__getitem__`.
