@@ -19543,6 +19543,15 @@ private:
                 std::vector<TypedNode> args;
                 args.reserve(pos_ast.size());
                 for (const AstNode* a : pos_ast) args.push_back(type_number_operand(*a));
+                // `max(xs, [])`: what is empty is built as the others are.
+                for (const TypedNode& a : args) {
+                    if (!a.type.has_value() || awaits_type_args(a.type->id)) continue;
+                    for (TypedNode& b : args) {
+                        if (b.type.has_value() && b.type->id.name == a.type->id.name && awaits_type_args(b.type->id)) {
+                            retarget_value_to_target(b, without_none(*a.type));
+                        }
+                    }
+                }
                 bool any_float = false;
                 bool all_numeric = true;
                 bool all_same = true;

@@ -78,6 +78,11 @@ def ordered_beside_none(a: Ordered) -> None:
     None > a  # ERR '>' not supported between 'None' and 'Ordered'
 
 
+def rebound_displays(xs: list[int]) -> None:
+    y = (set(), 1)  # ERR cannot infer the type arguments of 'set()'
+    y = (set(xs), 1)
+
+
 def instantiations_of_a_value_type() -> None:
     s: Tag[int] = Tag[object]()  # ERR each instantiation of the @value_type 'Tag' is a type of its own
 

@@ -68,6 +68,12 @@ def of_an_enum[K: Enum](k: K) -> None:
     [1, 2][k]  # ERR subscript key of type 'K' is neither 'int' nor a 'SupportsIndex'/'slice'
 
 
+def defaults_of_a_lambda_called_in_place(n: int) -> None:
+    (lambda a=+1: a)()  # ERR a lambda parameter cannot have a default value
+    (lambda a=-n: a)()  # ERR a lambda parameter cannot have a default value
+    (lambda a=(1,): a)()  # ERR a lambda parameter cannot have a default value
+
+
 def none_for_an_object(f: Callable[[object], str]) -> None:
     def g(o: object) -> str:
         return str(o)

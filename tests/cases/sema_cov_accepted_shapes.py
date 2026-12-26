@@ -633,6 +633,9 @@ def test_displays_of_no_type_joined() -> None:
 def test_lambdas_and_next_of_none() -> None:
     more = lambda x: x + 1
     assert more(1) == 2 and not isinstance(more, int) and isinstance(more, (int, Callable)) and isinstance(more, object)
+    assert (lambda a=-1: a)() == -1 and (lambda a=(): len(a))() == 0
+    ones = [1]
+    assert max(ones, []) == [1] and min([], ones) == [] and max(set(ones), set()) == {1} and max([], []) == []
     empty: list[int] = []
     assert next((None for _ in [1]), 3) is None and next((None for _ in empty), 3) == 3
 
