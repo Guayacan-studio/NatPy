@@ -262,6 +262,52 @@ void test_views_and_dynamic_targets() {
     L10 deep;
     NATPY_CHECK(NatPy::rt::natpy_try_cast_dynamic(as_object(&deep), natpy_type_info<L9>()) ==
                 static_cast<L9*>(&deep));
+    v.target = as_object(&deep);
+    NATPY_CHECK(NatPy::rt::natpy_try_cast_dynamic(o, natpy_type_info<L9>()) == static_cast<L9*>(&deep));
+
+    // Binding a view publishes nothing, so it still does not answer for its own class.
+    NatPy::rt::natpy_bind_type(&v);
+    NATPY_CHECK((natpy_type_info<View>()->flags.load() & NatPy::rt::NATPY_TI_UNBOUND) == 0);
+    NATPY_CHECK(natpy_try_cast<View>(o) == nullptr);
+    NatPy::rt::natpy_bind_type(&deep);  // bound already: nothing to do
+    NATPY_CHECK(NatPy::rt::ti_detail::retry_target(as_object(&deep), natpy_type_info<L10>()) == as_object(&deep));
+
+    // A view of nothing but itself is no other class's instance, and a chain of views is followed only so far.
+    v.target = o;
+    NATPY_CHECK(!natpy_isa<B>(o) && !natpy_exact_is<B>(o));
+    NATPY_CHECK(NatPy::rt::natpy_try_cast_dynamic(o, natpy_type_info<B>()) == nullptr);
+    NATPY_CHECK(NatPy::rt::natpy_exact_type_info(o) == natpy_type_info<View>());
+    View chain[9];
+    chain[0].target = as_object(&target);
+    for (int i = 1; i < 9; ++i) chain[i].target = as_object(&chain[i - 1]);
+    NATPY_CHECK(natpy_isa<B>(as_object(&chain[3])) && !natpy_isa<B>(as_object(&chain[8])));
+    NATPY_CHECK(NatPy::rt::natpy_try_cast_dynamic(as_object(&chain[8]), natpy_type_info<B>()) == nullptr);
+    NATPY_CHECK(natpy_exact_is<B>(as_object(&chain[8])));
+}
+
+// `object` itself: a class like any other for a lookup.
+void test_plain_object() {
+    object plain;
+    NATPY_CHECK(natpy_try_cast<object>(&plain) == &plain);
+    NATPY_CHECK(natpy_try_cast<A>(&plain) == nullptr);
+    NATPY_CHECK(plain.__natpy_ti__(NatPy::rt::NATPY_TI_OP_BIND) == natpy_type_info<object>());
+    NATPY_CHECK((natpy_type_info<object>()->flags.load() & NatPy::rt::NATPY_TI_UNBOUND) == 0);
+}
+
+// The same class as another image describes it: one id, a TypeInfo of its own.
+class Imported : public A {
+public:
+    const NatPy::rt::TypeInfo* __natpy_ti__(unsigned, NatPy::rt::NatpyDynTarget*) const noexcept override {
+        static constinit NatPy::rt::natpy_type_storage<A> copy{};
+        return &copy.info;
+    }
+};
+void test_class_of_another_image() {
+    A here;
+    Imported there;
+    B derived;
+    NATPY_CHECK(!NatPy::rt::natpy_right_class_derives(as_object(&here), as_object(&there)));
+    NATPY_CHECK(NatPy::rt::natpy_right_class_derives(as_object(&there), as_object(&derived)));
 }
 
 void test_stateless_over_primary_base() {
@@ -361,6 +407,8 @@ int main() {
     test_colliding_slots();
     test_deep_primary_chain();
     test_views_and_dynamic_targets();
+    test_plain_object();
+    test_class_of_another_image();
     test_stateless_over_primary_base();
     test_concurrent_first_use_binds_once();
     test_a_binder_waits_for_the_thread_that_binds();

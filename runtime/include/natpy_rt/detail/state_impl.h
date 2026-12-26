@@ -20,6 +20,8 @@
 
 #if defined(__APPLE__)
 #include <crt_externs.h>
+#elif !defined(_WIN32)
+#include <fstream>
 #endif
 
 #include "../natpy.h"
@@ -151,37 +153,15 @@ const std::vector<std::string>& _argv_effective() {
     static auto* const fallback = new std::vector<std::string>([] {
         std::vector<std::string> out;
 #if defined(_WIN32)
-        for (int i = 0; i < __argc && __argv; ++i) {
-            out.emplace_back(__argv[i] ? __argv[i] : "");
-        }
+        if (__argv != nullptr) out.assign(__argv, __argv + __argc);  // null in a program with a wide entry point
 #elif defined(__APPLE__)
-        int n = *_NSGetArgc();
-        char** a = *_NSGetArgv();
-        for (int i = 0; i < n && a; ++i) {
-            out.emplace_back(a[i] ? a[i] : "");
-        }
+        char** const args = *_NSGetArgv();
+        out.assign(args, args + *_NSGetArgc());
 #else
-        std::FILE* f = std::fopen("/proc/self/cmdline", "rb");
-        if (f) {
-            std::string cur;
-            int c;
-            while ((c = std::fgetc(f)) != EOF) {
-                if (c == 0) {
-                    out.push_back(cur);
-                    cur.clear();
-                } else {
-                    cur.push_back(static_cast<char>(c));
-                }
-            }
-            if (!cur.empty()) {
-                out.push_back(cur);
-            }
-            std::fclose(f);
-        }
+        std::ifstream args("/proc/self/cmdline", std::ios::binary);
+        for (std::string arg; std::getline(args, arg, '\0');) out.push_back(arg);
 #endif
-        if (out.empty()) {
-            out.emplace_back("");
-        }
+        if (out.empty()) out.emplace_back();
         return out;
     }());
     return *fallback;
@@ -524,24 +504,13 @@ void natpy_rt_register_type(const TypeInfo& ti) noexcept {
     }
 }
 
+#if defined(NATPY_RT_NO_GC)
 namespace ref_list_detail {
 
 namespace {
-// Under the collector no list uses a RefSlotVector.
-void* allocate_slots(size_t n) {
-#if defined(NATPY_RT_NO_GC)
-    return small_alloc::allocate(n * sizeof(void*));
-#else
-    return ::operator new(n * sizeof(void*));
-#endif
-}
+void* allocate_slots(size_t n) { return small_alloc::allocate(n * sizeof(void*)); }
 void free_slots(void** slots, size_t n) noexcept {
-    if (slots == nullptr) return;
-#if defined(NATPY_RT_NO_GC)
-    small_alloc::deallocate(slots, n * sizeof(void*));
-#else
-    ::operator delete(slots);
-#endif
+    if (slots != nullptr) small_alloc::deallocate(slots, n * sizeof(void*));
 }
 }  // namespace
 
@@ -617,6 +586,7 @@ void RefSlotVector::release() noexcept {
 }
 
 }  // namespace ref_list_detail
+#endif
 
 void natpy_rt_bind_type(TypeInfo& ti, NatpyDisplayEntry* deep, NatpySecondaryEntry* secondary,
                         const NatpyBindPlan& plan, const int32_t* display_deltas,

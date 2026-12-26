@@ -329,7 +329,6 @@ void natpy_float_shortest_digits(F v, std::string& digits, int& decpt) {
     }
     int exp10 = 0;
     std::from_chars(s.data() + e + 1 + (s[e + 1] == '+' ? 1 : 0), s.data() + s.size(), exp10);
-    while (digits.size() > 1 && digits.back() == '0') digits.pop_back();
     decpt = exp10 + 1;
 }
 
