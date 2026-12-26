@@ -1404,7 +1404,8 @@ void test_windows_edges(const fs::path& work) {
     NATPY_REQUIRE(!ec);
     ProcessOptions lookup;
     // The inherited PATH stays: the copy may need the toolchain's DLLs.
-    lookup.env = {{"Path", deep.string() + ";" + tool.parent_path().string() + ";" + env_or_marker("PATH")}, {"PATHS", "x"}};
+    const std::string directories = deep.string() + ";" + tool.parent_path().string() + ";" + env_or_marker("PATH");
+    lookup.env = {{"Path", directories}, {"PATHS", "x"}};
     NATPY_CHECK_EQ(run_process({"natpy-found", kChildFlag, "exit", "6"}, lookup).exit_code, 6);
 
     const std::string path = env_or_marker("PATH");

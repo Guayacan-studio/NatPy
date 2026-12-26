@@ -81,7 +81,7 @@ void test_files(const fs::path& root) {
     NATPY_CHECK_EQ(os::utime_(file.c_str(), 1, 5.0, 1000.5), 0);
     NATPY_CHECK(stat(file, mode, mtime) == 0 && mtime == 1000.5);
 #if defined(_WIN32)
-    NATPY_CHECK(os::utime_(file.c_str(), 1, -1e12, -1e12) == -1 && errno == EINVAL);  // no FILETIME has it
+    NATPY_CHECK(os::utime_(file.c_str(), 1, -1e11, -1e11) == -1 && errno == EINVAL);  // before 1601
 #endif
     int64_t seconds = 0;
     long nanoseconds = 0;
@@ -184,9 +184,13 @@ void test_win32_errors() {
 
 void test_processes([[maybe_unused]] const char* self) {
 #if defined(_WIN32)
-    const intptr_t child = ::_spawnl(_P_NOWAIT, self, "child", "wait", nullptr);
-    NATPY_REQUIRE(child != -1);
-    HANDLE const process = reinterpret_cast<HANDLE>(child);
+    std::string command = "\"" + fs::absolute(self).string() + "\" wait";
+    STARTUPINFOA startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION child{};
+    NATPY_REQUIRE(::CreateProcessA(nullptr, command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &child));
+    ::CloseHandle(child.hThread);
+    HANDLE const process = child.hProcess;
     const int64_t pid = static_cast<int64_t>(::GetProcessId(process));
     NATPY_CHECK_EQ(os::kill_(pid, 9), 0);
     ::WaitForSingleObject(process, INFINITE);

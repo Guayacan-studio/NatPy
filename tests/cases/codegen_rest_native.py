@@ -13,8 +13,8 @@ from cython import cast, pointer
 from natpy import __cpp_include__, __emit_cpp__, __instantiate__, value_type
 
 __cpp_include__("", cpp_only=False)
-__cpp_include__("cmath", undef_capture={"M_E": float, "NAN": None, "HUGE_VAL": bool}, cpp_only=False)
-__cpp_include__("<climits>", undef_capture={"INT_MAX": int, "M_E": None}, cpp_only=False)
+__cpp_include__("cmath", undef_capture={"FP_ILOGB0": float, "NAN": None, "HUGE_VAL": bool}, cpp_only=False)
+__cpp_include__("<climits>", undef_capture={"INT_MAX": int, "FP_ILOGB0": None}, cpp_only=False)
 
 INT_MAX: int = 5
 
