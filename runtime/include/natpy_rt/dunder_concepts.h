@@ -307,6 +307,48 @@ bool operator>=(const Ref<T>& lhs, const Ref<T>& rhs) {
         }
     }
 }
+// `x < 3` in a generic body, where `x` is of a type parameter: codegen calls the dunder by name only where it knows the
+// class. The other way round, `3 < x` is `x.__gt__(3)`.
+template <typename T, typename U>
+    requires (!std::same_as<U, Ref<T>>) && requires(T& t, const U& u) { { t.operator<(u) } -> std::same_as<bool>; }
+bool operator<(const Ref<T>& lhs, const U& rhs) {
+    return lhs->operator<(rhs);
+}
+template <typename T, typename U>
+    requires (!std::same_as<U, Ref<T>>) && requires(T& t, const U& u) { { t.operator<=(u) } -> std::same_as<bool>; }
+bool operator<=(const Ref<T>& lhs, const U& rhs) {
+    return lhs->operator<=(rhs);
+}
+template <typename T, typename U>
+    requires (!std::same_as<U, Ref<T>>) && requires(T& t, const U& u) { { t.operator>(u) } -> std::same_as<bool>; }
+bool operator>(const Ref<T>& lhs, const U& rhs) {
+    return lhs->operator>(rhs);
+}
+template <typename T, typename U>
+    requires (!std::same_as<U, Ref<T>>) && requires(T& t, const U& u) { { t.operator>=(u) } -> std::same_as<bool>; }
+bool operator>=(const Ref<T>& lhs, const U& rhs) {
+    return lhs->operator>=(rhs);
+}
+template <typename U, typename T>
+    requires std::is_arithmetic_v<U> && requires(T& t, U u) { { t.operator>(u) } -> std::same_as<bool>; }
+bool operator<(U lhs, const Ref<T>& rhs) {
+    return rhs->operator>(lhs);
+}
+template <typename U, typename T>
+    requires std::is_arithmetic_v<U> && requires(T& t, U u) { { t.operator>=(u) } -> std::same_as<bool>; }
+bool operator<=(U lhs, const Ref<T>& rhs) {
+    return rhs->operator>=(lhs);
+}
+template <typename U, typename T>
+    requires std::is_arithmetic_v<U> && requires(T& t, U u) { { t.operator<(u) } -> std::same_as<bool>; }
+bool operator>(U lhs, const Ref<T>& rhs) {
+    return rhs->operator<(lhs);
+}
+template <typename U, typename T>
+    requires std::is_arithmetic_v<U> && requires(T& t, U u) { { t.operator<=(u) } -> std::same_as<bool>; }
+bool operator>=(U lhs, const Ref<T>& rhs) {
+    return rhs->operator<=(lhs);
+}
 
 // Unary `__neg__`/`__invert__`/`__pos__` dispatch for reference types
 // (operators-dunders.md §1, dunder-methods.md §3/§6): checker.cpp's

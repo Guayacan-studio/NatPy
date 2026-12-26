@@ -54,10 +54,15 @@ NATPY_RT_API NatPy::rt::Ref<type> __type();
 // `__name__`/`__module__` are always compile-time string-literal constants
 // (every constructor call below passes a narrow literal), so a
 // non-owning `string_view` is safe for the descriptor's whole lifetime.
-// `x` of a type parameter that may stand for a handle or a value type, as what `->` reaches a member through.
+// The dunders of a number, called by name on a value of a type parameter (format_spec.h).
+template <typename T>
+struct NatpyNumberMembers;
+
+// `x` of a type parameter that may stand for a handle, a value type or a number, as what `->` reaches a member through.
 template <typename T>
 decltype(auto) natpy_member_access(const T& x) {
     if constexpr (requires { x.operator->(); }) return (x);
+    else if constexpr (std::is_arithmetic_v<T>) return NatpyNumberMembers<T>{x};
     else return std::addressof(x);
 }
 

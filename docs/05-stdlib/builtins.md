@@ -217,6 +217,7 @@ Behavioral notes:
   with no `__lt__` is rejected instead of ordered by address. Tuples and lists
   order by their elements, an `IntEnum`/`StrEnum` member as its `int`/`str`.
   `default=None` is a compile-time error: the result type is the element's.
+- **An empty `[]` among the operands** is built as the others are: `max([], [1])` compares two `list[int]`.
 - **None has no order.** `sorted`, `min`, `max` and a tuple or list `<` that
   reach a None raise CPython's `TypeError`.
 - **`min`/`max` over a mix of `int` and `float` return a `float` -- a design decision.** With two or more

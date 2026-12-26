@@ -84,21 +84,28 @@ namespace {
 // no matter how the bound relates to the argument. The bound is dropped for
 // those (the C++ side has no descriptor-to-class mapping to constrain
 // through); checker.cpp still enforces it at the call site.
-// The C++ requires-expression a Protocol bound lowers to: one line per member
-// that has an operator spelling (`__lt__` -> `a < b`). Members with no
-// operator form are left out -- see the call site.
-std::string protocol_requires_expression(const natpy::sema::ClassInterface& proto, const std::string& param) {
+// The C++ requires-expression a Protocol bound lowers to: one line per member that has an operator spelling
+// (`__lt__` -> `a < b`), over the operand the member declares: another value of the parameter, or a number. Any other
+// member is left out -- see the call site -- and so is `%`, which C++ has not for a `double`.
+std::string protocol_requires_expression(const natpy::sema::ClassInterface& proto, const std::string& param,
+                                         const AnnotationContext& ctx) {
     static const std::map<std::string, std::string> kBinaryOps = {
         {"__lt__", "<"},  {"__le__", "<="}, {"__gt__", ">"},  {"__ge__", ">="},
         {"__eq__", "=="}, {"__ne__", "!="}, {"__add__", "+"}, {"__sub__", "-"},
-        {"__mul__", "*"}, {"__mod__", "%"}, {"__and__", "&"}, {"__or__", "|"},
+        {"__mul__", "*"}, {"__and__", "&"}, {"__or__", "|"},
         {"__xor__", "^"},
     };
     std::vector<std::string> checks;
     for (const natpy::sema::ResolvedFunction& m : proto.methods) {
         auto it = kBinaryOps.find(m.name);
         if (it == kBinaryOps.end()) continue;
-        checks.push_back("{ a " + it->second + " b };");
+        const ResolvedType& other = m.params.at(0).type;
+        const bool number = is_core_type(other.id, "int") || is_core_type(other.id, "float") || is_core_type(other.id, "bool");
+        if (number && !other.nullable) {
+            checks.push_back("{ a " + it->second + " std::declval<" + cpp_storage_type(other, ctx.own_interface.dotted_name, &ctx) + ">() };");
+        } else if (is_core_type(other.id, "object") || other.id == proto.id) {
+            checks.push_back("{ a " + it->second + " b };");
+        }
     }
     if (checks.empty()) return "";
     std::string out = "requires(const " + param + "& a, const " + param + "& b) { ";
@@ -149,7 +156,7 @@ std::string render_requires_clause(const std::vector<natpy::sema::ResolvedTypePa
             // primary, and better, diagnostic; this is a backstop, so a
             // protocol whose members have no operator form simply emits
             // nothing rather than an approximation.
-            std::string expr = protocol_requires_expression(*bound_ci, tp.name);
+            std::string expr = protocol_requires_expression(*bound_ci, tp.name, ctx);
             if (!expr.empty()) parts.push_back(expr);
             continue;
         }

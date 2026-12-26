@@ -201,6 +201,9 @@ error: incompatible type: 'T' is not assignable to 'int'
 error: incompatible type: 'int' is not assignable to 'T'
 ```
 
+The last one holds whatever the bound is: inside `def f[T: Shape](x: T) -> T`, a `Shape()` or a `Circle()` is no `T`,
+which the caller may have bound to another class.
+
 An operator resolved through a bound or a constraint set keeps its result a
 `T` when the operator returns its own operand type (the usual arithmetic
 shape, `__add__(self, other: Self) -> Self`), so `a + (b - a) * t` stays a
@@ -253,9 +256,20 @@ A protocol is a contract, not a class: it emits no instances (`Sortable()` is
 a compile error). A class may name it as a base, and one that has the members of a `@runtime_checkable` protocol is given
 it ([runtime-type-info.md §5b](runtime-type-info.md)). Codegen turns an operator-shaped
 protocol bound into a C++ requires-expression as a backstop —
-`requires(const T& a, const T& b) { { a < b }; }` — behind NatPy's own check,
-which is the primary diagnostic; a protocol member with no operator form
-contributes nothing to that clause.
+`requires(const T& a, const T& b) { { a < b }; }`, or `a < std::declval<int64_t>()`
+for an `__lt__(self, o: int)` — behind NatPy's own check, which is the primary
+diagnostic; a protocol member with no operator form, or with an operand of another
+class, contributes nothing to that clause.
+
+On a number, `natpy_member_access` gives a `NatpyNumberMembers`, whose members are the dunders a number has: `x % 3`,
+`x / 2` and `x.__lt__(3)` work for `T = int` as for a class. An operator that the Protocol declares to return a `float`
+gives one for an `int` too (nullability.md §4.1), and a number whose operator gives a `float` does not satisfy a Protocol
+that declares an `int`:
+
+```
+error: type argument 'float' does not satisfy the bound 'Mods' of type parameter
+       'T' of 'mods': its '__mod__' gives a 'float', where the Protocol declares 'int'
+```
 
 A third bound flavor exists that has no PEP 695 spelling at all: a bare plain
 `Enum` *parameter annotation* desugars to an implicit type parameter bounded by

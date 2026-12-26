@@ -197,7 +197,10 @@ Steps:
    to skip a positional argument, so such a middle slot is emitted with the
    very default the declaration carries (the rendered default value, a hoisted
    default's `nullptr` sentinel, or a dataclass field's
-   `Class::__natpy_default_<field>()` helper). The one exception is a generic
+   `Class::__natpy_default_<field>()` helper). Where the callee has overloads
+   (§11, a union parameter's included), the default is written as the slot's
+   own type, `static_cast<int64_t>(...)`, which is what tells C++ which one is
+   called. The one exception is a generic
    callee's `None`-defaulted parameter whose type mentions an otherwise
    undeduced type parameter (`sorted`'s `key`), which is passed as `{}` so C++
    template argument deduction skips it.
