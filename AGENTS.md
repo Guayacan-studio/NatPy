@@ -378,10 +378,10 @@ For a quick lookup while implementing, jump to `99-codegen-reference/mapping-tab
    edit can leave an older one behind. A freshness decision (the PCH, a cache
    entry, a bundle, a generated file) compares a fingerprint of the inputs'
    *content* recorded when the artifact was built with the current one; when a
-   downstream tool validates by mtime itself, configure it to validate content
-   (Clang: `-fpch-validate-input-files-content`). Leaving a file untouched
-   when its bytes are unchanged (`update_file`) is fine: it avoids
-   touching, it does not decide anything.
+   downstream tool validates by mtime itself, keep mtimes out of its check and
+   rely on the fingerprint (Clang: a PCH built with `-fno-pch-timestamp`).
+   Leaving a file untouched when its bytes are unchanged (`update_file`)
+   is fine: it avoids touching, it does not decide anything.
 12. **Narrow strings are UTF-8 on every platform** -- arguments, paths,
    environment values, diagnostics, JSON. On Windows `natpy.exe` and the C++
    unit tests embed `src/natpy.manifest` (UTF-8 as the active code page, from
@@ -470,9 +470,10 @@ compile-flag fingerprint (`// flags: <hash>`). Whether a PCH built earlier is
 reused is decided by content, never by mtime (`pch_fingerprint`,
 `src/driver/pch_freshness.h`): a hash of the wrapper text, the compiler and
 every runtime (`natpy_rt/`) and SGCL header is recorded next to the PCH
-(`<pch>.fingerprint`) and compared on the next run, and Clang is passed
-`-fpch-validate-input-files-content` so that it too compares content, because a
-checkout that rewrites unchanged headers changes their mtimes. The natpy version
+(`<pch>.fingerprint`) and compared on the next run, and Clang's PCH is
+built with `-Xclang -fno-pch-timestamp`, because a checkout that rewrites unchanged
+headers changes their mtimes; Clang then compares sizes only, so the fingerprint is the
+one guard against an edit that keeps a header's size. The natpy version
 is not an input (the wrapper does not name it; the PCH's command line is
 fingerprinted instead), so a release that compiles the same PCH reuses it. The PCH
 therefore regenerates when a header's content, the compiler or
