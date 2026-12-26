@@ -1450,7 +1450,7 @@ private:
                 if (!same_syntax(*p.default_expr, *bp.default_expr)) {
                     problem = "changes the default of '" + p.name + "' from the one '" + owner_name + "." + m.name +
                               "' declares";
-                } else if (!p.default_cell.empty() && p.type.category != TypeCategory::Value &&
+                } else if (!p.default_cell.empty() && p.default_type_args.empty() && p.type.category != TypeCategory::Value &&
                            natpy::sema::default_is_evaluated_once(*p.default_expr, own_, imports_)) {
                     problem = "re-evaluates the default of '" + p.name + "' that '" + owner_name + "." + m.name +
                               "' declares, giving each method its own '" + type_identity_display(p.type) + "' object";
@@ -6548,52 +6548,23 @@ private:
         bool spelled_by_name = false;
     };
     std::vector<ExplicitDefaultFill> explicit_default_fills_;
-    // The `()` defaults of `Iterable[T] | None` parameters of this module: the call cannot spell them, and `nullptr`,
-    // which stands for any other default of a type parameter's items, is the None the parameter also takes.
-    std::set<const AstNode*> unspellable_defaults_;
 
-    bool is_unspellable_default(const AstNode& d, const ResolvedType& slot) {
-        return d.kind() == "Tuple" && slot.nullable && slot.category != TypeCategory::Value && mentions_type_param(slot.id);
-    }
-
-    static bool is_numeric_constant_node(const AstNode& n) {
-        if (n.kind() != "Constant") return false;
-        const AstValue* v = n.get("value");
-        return v->is_int() || v->is_double();
-    }
-
-    static bool is_syntax_literal_default(const AstNode& n) {
-        const std::string& k = n.kind();
-        if (k == "Constant") return true;
-        if (k == "UnaryOp") {
-            const AstNode& op = n.node("op");
-            const AstNode& operand = n.node("operand");
-            return op.kind() == "USub" && is_numeric_constant_node(operand);
-        }
-        if (k == "Tuple") return n.list("elts").empty();
-        return false;
-    }
-
-    // Whether `name`, as `module` reads it, is a variable, and no function or class.
+    // Whether `name`, as another module reads it, is a variable, and no function or class.
     bool names_a_variable(const std::string& name, const std::string& module) {
-        const ResolvedInterface& reader = module == own_.dotted_name ? own_ : imports_.at(module);
-        const auto entry = reader.symbol_table.find(name);
-        if (entry == reader.symbol_table.end()) return false;  // a builtin function
-        const auto& [origin, declared] = entry->second;
-        return (origin == own_.dotted_name ? own_ : imports_.at(origin)).variables.count(declared) != 0;
+        const auto& [origin, declared] = imports_.at(module).symbol_table.at(name);
+        return imports_.at(origin).variables.count(declared) != 0;
     }
 
-    bool default_renders_from_syntax(const AstNode& d, const std::string& module) {
+    // Whether this module can write the default `d` of a slot of type `slot`, declared in `module`, another one, from its
+    // syntax (emit_header.cpp's render_default_value_expr).
+    bool default_renders_from_syntax(const AstNode& d, const ResolvedType& slot, const std::string& module) {
         const std::string& k = d.kind();
-        // Of the attributes, only a member of the parameter's enum is not read from a cell.
-        if (is_syntax_literal_default(d) || k == "Attribute") return true;
-        // A function or class a generic parameter defaults to is wrapped for the type arguments, which only its typed
-        // tree says.
+        if (k == "Constant" || (k == "Tuple" && d.list("elts").empty())) return true;
+        if (k == "UnaryOp") return d.node("op").kind() == "USub" && d.node("operand").kind() == "Constant";
         if (k == "Name") return names_a_variable(natpy::analysis::name_read(&d), module);
-        if (k != "Call") return false;
-        const std::vector<AstValue>& args = d.list("args");
-        return d.node("func").kind() == "Name" &&
-               std::all_of(args.begin(), args.end(), [](const AstValue& a) { return is_syntax_literal_default(a.as_node()); });
+        // Of the attributes, a member of the slot's enum.
+        const ClassInterface* ci = k == "Attribute" ? find_class_interface(slot.id) : nullptr;
+        return ci != nullptr && ci->enum_kind != EnumKind::None;
     }
 
     // `protocol`: the Protocol that bounds the receiver's type parameter. The class behind it has defaults of its own.
@@ -6623,29 +6594,15 @@ private:
     // After every default has its typed tree: a fill of another module's default must be renderable from syntax.
     void check_explicit_default_fills(const TypedModule& mod) {
         for (const ExplicitDefaultFill& fill : explicit_default_fills_) {
-            const ExplicitDefaultFill& p = fill;
-            if (p.spelled_by_name) continue;
-            if (unspellable_defaults_.count(p.expr) != 0 || is_unspellable_default(*p.expr, p.type)) {
-                diagnostics_.emplace_back(Severity::Error, Stage::Check,
-                                          "unsupported default value expression: parameter '" + p.name +
-                                              "' accepts None and the type of its default depends on a type parameter, so "
-                                              "it cannot be filled in at this call -- pass the argument explicitly",
-                                          fill.span);
+            if (fill.spelled_by_name || is_none_literal(*fill.expr) || mod.default_values.count(fill.expr) != 0 ||
+                default_renders_from_syntax(*fill.expr, fill.type, fill.module)) {
                 continue;
             }
-            auto typed = mod.default_values.find(p.expr);
-            // A tree in terms of the callee's type parameters means nothing at the call.
-            const bool spelled_as_typed = typed != mod.default_values.end() &&
-                                          !(typed->second.value.type.has_value() &&
-                                              mentions_type_param(typed->second.value.type->id));
-            if (is_none_literal(*p.expr) || spelled_as_typed) continue;
-            if (default_renders_from_syntax(*p.expr, p.module)) continue;
             diagnostics_.emplace_back(
                 Severity::Error, Stage::Check,
-                "unsupported default value expression: the default of parameter '" + p.name +
-                    "' " + (typed == mod.default_values.end() ? "is defined in another module" : "depends on a type parameter") +
-                    " and is too complex to be filled in at this call -- pass the argument explicitly, or give the "
-                    "parameter a literal default",
+                "unsupported default value expression: the default of parameter '" + fill.name +
+                    "' is defined in another module and is too complex to be filled in at this call -- pass the argument "
+                    "explicitly, or give the parameter a literal default",
                 fill.span);
         }
     }
@@ -6669,7 +6626,6 @@ private:
 
     void check_default_value(const AstNode& expr, const ResolvedType& target, const SourceSpan& span, TypedModule& mod) {
         if (is_none_literal(expr) || mod.default_values.count(&expr) != 0) return;
-        if (is_unspellable_default(expr, target)) unspellable_defaults_.insert(&expr);
         if (const AstNode* walrus = find_walrus(expr)) {
             diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                       "unsupported default value expression: an assignment expression (':=') has "
@@ -6678,7 +6634,8 @@ private:
             return;
         }
         expect_lambdas(expr, target);
-        TypedNode value = type_expr(expr);
+        std::optional<TypedNode> adapter = try_type_callable_value_adapter(expr, target);
+        TypedNode value = adapter.has_value() ? std::move(*adapter) : type_expr(expr);
         check_assignment_compatibility(target, false, span, value.type);
         maybe_mark_box(value, target);
         retarget_value_to_target(value, target);
@@ -6687,18 +6644,17 @@ private:
     }
 
     void check_parameter_defaults(const ResolvedFunction& fn, TypedModule& mod) {
-        bool owns_active_type_params = !fn.type_params.empty();
-        if (owns_active_type_params) {
-            resolver_.set_active_type_params(type_param_names(fn.type_params));
-            add_type_param_info(fn.type_params);
-        }
+        // A method's class has its own in scope already.
+        const std::vector<std::string> outer(resolver_.active_type_params().begin(), resolver_.active_type_params().end());
+        std::vector<std::string> scope = type_param_names(fn.type_params);
+        scope.insert(scope.end(), outer.begin(), outer.end());
+        resolver_.set_active_type_params(std::move(scope));
+        add_type_param_info(fn.type_params);
         for (const ResolvedParam& p : fn.params) {
             if (p.default_expr != nullptr) check_default_value(*p.default_expr, p.type, p.span, mod);
         }
-        if (owns_active_type_params) {
-            resolver_.clear_active_type_params();
-            remove_type_param_info(fn.type_params);
-        }
+        resolver_.set_active_type_params(outer);
+        remove_type_param_info(fn.type_params);
     }
 
     void check_function_defaults(const ResolvedFunction& fn, TypedModule& mod) {
@@ -12436,7 +12392,8 @@ private:
     // overload the surrounding Callable slot names exactly). An instance method has no bound `self`.
     std::optional<ResolvedType> type_of_class_method_value(const AstNode& expr, TypedNode& node,
                                                            const ClassInterface& cci, const TypeId& class_id,
-                                                           const std::string& attr, const ResolvedFunction& m) {
+                                                           const std::string& attr, const ResolvedFunction& declared) {
+        const ResolvedFunction m = shares_type_param_name(declared) ? rename_type_params_apart(declared) : declared;
         if (!m.is_static && !m.is_classmethod) {
             diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                       "'" + class_id.name + "." + attr +
@@ -14470,7 +14427,8 @@ private:
     // `obj->__contains__(x)`: the left operand converts to that method's own
     // parameter type exactly like a call argument (boxing into `object`).
     natpy::ir::Flow contains_operand_flow(TypedNode& lhs_node, const std::optional<ResolvedType>& rt) {
-        if (!rt.has_value() || rt->category == TypeCategory::Value) return {};
+        if (!rt.has_value()) return {};
+        if (rt->category == TypeCategory::Value && (rt->id.module.empty() || rt->id.module == "builtins")) return {};
         bool builtin_fast_path = (rt->id.module.empty() || rt->id.module == "builtins") &&
                                  (rt->id.name == "list" || rt->id.name == "dict" || rt->id.name == "set" ||
                                   rt->id.name == "frozenset" || rt->id.name == "str" || rt->id.name == "_VarTuple" ||
@@ -14545,6 +14503,7 @@ private:
             const std::string& name = reflected != 0 ? it->second.second : it->second.first;
             const ResolvedFunction* m = find_binary_dunder(*ci, self.type->id, name, *other.type);
             if (m == nullptr) continue;
+            pair = ComparePair{};
             pair.rule = ComparePair::Rule::Dunder;
             pair.dunder = name;
             pair.reflected = reflected != 0;
@@ -14553,7 +14512,7 @@ private:
             (reflected != 0 ? pair.left : pair.right) = operand_flow(other, pair.param_type);
             return;
         }
-        if (lci != nullptr || rci != nullptr) {
+        if (pair.rule == ComparePair::Rule::Operands && (lci != nullptr || rci != nullptr)) {
             const bool declares = (lci != nullptr && find_method_in_class_or_bases(*lci, it->second.first) != nullptr) ||
                                   (rci != nullptr && find_method_in_class_or_bases(*rci, it->second.second) != nullptr);
             if (declares) {
@@ -14607,7 +14566,8 @@ private:
         return false;
     }
 
-    // `x == None`: the class's `__eq__` when its parameter admits None, else the answer `x is None` gives.
+    // `x == None`: the class's `__eq__` when its parameter admits None, else the answer `x is None` gives. `x != None` asks
+    // its `__ne__` first.
     void resolve_none_equality(const TypedNode& lhs, const TypedNode& rhs, const std::string& opkind, ComparePair& pair) {
         if (opkind != "Eq" && opkind != "NotEq") return;
         auto is_none = [](const TypedNode& n) { return is_none_literal(*n.ast); };
@@ -14618,13 +14578,18 @@ private:
         const TypedNode& self = reflected ? rhs : lhs;
         if (!self.type.has_value() || self.type->is_type_param || self.type->is_none_marker) return;
         const ClassInterface* ci = find_class_interface(self.type->id);
-        const ResolvedFunction* m = ci != nullptr ? find_method_in_class_or_bases(*ci, "__eq__") : nullptr;
-        if (m == nullptr || !takes_one_operand(*m) || !m->params[0].type.nullable) return;
-        pair.rule = ComparePair::Rule::Dunder;
-        pair.dunder = "__eq__";
-        pair.reflected = reflected;
-        pair.param_type = substitute_via_declaring_class(m->params[0].type, *ci, self.type->id, "__eq__");
-        pair.param_passing = m->params[0].passing;
+        if (ci == nullptr) return;
+        for (const char* dunder : {"__ne__", "__eq__"}) {
+            const ResolvedFunction* m = find_method_in_class_or_bases(*ci, dunder);
+            if (m == nullptr || !takes_one_operand(*m) || !m->params[0].type.nullable) continue;
+            if (opkind == "Eq" && m->name == "__ne__") continue;
+            pair.rule = ComparePair::Rule::Dunder;
+            pair.dunder = dunder;
+            pair.reflected = reflected;
+            pair.param_type = substitute_via_declaring_class(m->params[0].type, *ci, self.type->id, dunder);
+            pair.param_passing = m->params[0].passing;
+            return;
+        }
     }
 
     // Types a (possibly chained) `Compare` node: `a OP0 b OP1 c ...`. Each
@@ -14838,7 +14803,9 @@ private:
                 pair.left = contains_operand_flow(node.children[i], rt);
             }
             resolve_none_equality(node.children[i], node.children[i + 1], opkind, pair);
-            if (pair.rule == ComparePair::Rule::Operands) {
+            // An `object` beside a class: its dunder decides an ordering that takes one.
+            const bool at_object = pair.rule == ComparePair::Rule::CommonClass && natpy::analysis::is_core_type(pair.left.slot, "object");
+            if (pair.rule == ComparePair::Rule::Operands || at_object) {
                 resolve_compare_dunder(node.children[i], node.children[i + 1], opkind, expr.span(), pair);
             }
             node.annotations.compare_pairs.push_back(std::move(pair));
@@ -21519,21 +21486,26 @@ private:
     }
 
     // What an adapter calls for the method value `a` in a slot of `arity` parameters: the method itself where the slot
-    // has none for its defaulted ones (`f: Callable[[str], int | None] = d.get`). Null where `a` fits as it is.
+    // has none for its defaulted ones (`f: Callable[[str], int | None] = d.get`), or where it has type parameters, which each
+    // call binds. Null where `a` fits as it is.
     std::shared_ptr<const AstNode> method_value_callee(const AstNode& a, size_t arity) {
         const AstNode* receiver = a.kind() == "Attribute" ? a.child("value") : nullptr;
         const AstNode* root = receiver;
         while (root != nullptr && root->kind() == "Attribute") root = &root->node("value");
         const bool orders = order_keys_.count(&a) != 0;
+        const bool of_class = root != nullptr && root->kind() == "Name" && !reads_object(*receiver);
         // Evaluated again by each call, so it must be a value nothing rebinds meanwhile.
-        if (root == nullptr || !(root->kind() == "Name" || is_constant_display(*root)) || (!orders && root != receiver)) return nullptr;
+        if (root == nullptr || !(root->kind() == "Name" || is_constant_display(*root)) || (!orders && !of_class && root != receiver)) return nullptr;
         const size_t mark = diagnostics_.size();
         const std::optional<ResolvedType> type = type_expr(*receiver).type;
         diagnostics_.erase(diagnostics_.begin() + static_cast<std::ptrdiff_t>(mark), diagnostics_.end());
         if (!type.has_value() || type->nullable || type->is_type_param || type->is_generator) return nullptr;
-        const ClassInterface* ci = find_class_interface(type->id);
+        // A class is a `type[C]`.
+        const ClassInterface* ci = find_class_interface(of_class && !type->id.args.empty() ? type->id.args[0] : type->id);
         const ResolvedFunction* m = ci != nullptr ? find_method_in_class_or_bases(*ci, a.string_field("attr").value_or("")) : nullptr;
-        if (m == nullptr || !m->overloads.empty() || m->is_static || m->params.size() <= arity) return nullptr;
+        if (m == nullptr || !m->overloads.empty() || m->params.size() < arity) return nullptr;
+        const bool bound = m->is_static || m->is_classmethod || !of_class;
+        if (!bound || (m->type_params.empty() && (m->is_static || of_class || m->params.size() == arity))) return nullptr;
         for (size_t i = 0; i < m->params.size(); ++i) {
             if (m->params[i].kind == natpy::frontend::ParamKind::VarArg || m->params[i].kind == natpy::frontend::ParamKind::KwArg ||
                 (i >= arity && !m->params[i].has_default)) {

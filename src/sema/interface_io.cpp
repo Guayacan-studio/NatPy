@@ -91,7 +91,8 @@ namespace {
 //  42: dropped ResolvedFunction::super_init_call and ResolvedField::should_hoist_default.
 //  43: ResolvedFunction::is_stub (a `super()` call of an abstract method runs its body, or has none to run).
 //  44: DecoratorCustomArg::default_expr is written as any other default, and GenericAliasInfo::value always.
-constexpr uint64_t kNtpiFormatVersion = 44;
+//  45: ResolvedParam::default_type_args; a default that depends on a type parameter has a cell too.
+constexpr uint64_t kNtpiFormatVersion = 45;
 
 // A netstring-token writer: every atomic value is emitted as
 // "<byte-length>:<bytes>", so no delimiter character anywhere in a name,
@@ -431,6 +432,7 @@ void write_param(Writer& w, const ResolvedParam& p) {
     if (p.default_expr != nullptr) write_ast_node(w, *p.default_expr);
     w.str(p.default_cell);  // format 30+
     w.str(p.default_module);
+    w.vec(p.default_type_args, [](Writer& w2, const ResolvedType& t) { write_resolved_type(w2, t); });  // format 45+
 }
 
 ResolvedParam read_param(Reader& r) {
@@ -449,6 +451,7 @@ ResolvedParam read_param(Reader& r) {
     }
     p.default_cell = r.str();  // format 30+
     p.default_module = r.str();
+    p.default_type_args = r.vec<ResolvedType>([](Reader& r2) { return read_resolved_type(r2); });  // format 45+
     return p;
 }
 

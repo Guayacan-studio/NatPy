@@ -1,7 +1,7 @@
 # natpy-test: kind=case expect=run
-# summary: value types over a base: fields declared again, constructors inherited or written, generic ones, operators;
-#   enums with generic and keyword-only methods
-# exercises: 01-type-system/value-vs-reference.md §2
+# summary: value types over a base: fields declared again, constructors inherited or written, generic ones, operators, item
+#   reads, stores, deletions and membership; enums with generic and keyword-only methods
+# exercises: 01-type-system/value-vs-reference.md §2, 03-semantics/operators-dunders.md §6
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
@@ -172,5 +172,126 @@ def test_x1() -> None:
     )
 
 
+@value_type
+class Grid:
+    cells: list[int]
+    w: int
+
+    def __init__(self, w: int, cells: list[int]) -> None:
+        self.w = w
+        self.cells = cells
+
+    def __getitem__(self, k: tuple[int, int]) -> int:
+        return self.cells[k[0] * self.w + k[1]]
+
+    def __setitem__(self, k: tuple[int, int], v: int) -> None:
+        self.cells[k[0] * self.w + k[1]] = v
+
+    def __delitem__(self, k: tuple[int, int]) -> None:
+        del self.cells[k[0] * self.w + k[1]]
+
+    def __contains__(self, v: int) -> bool:
+        return v in self.cells
+
+    def __len__(self) -> int:
+        return len(self.cells)
+
+    def bump(self) -> None:
+        self[0, 0] = self[0, 0] + 1
+        self[0, 1] += 5
+        del self[1, 1]
+
+
+@value_type
+class Only:
+    d: dict[str, object]
+
+    def __init__(self, d: dict[str, object]) -> None:
+        self.d = d
+
+    def __setitem__(self, k: str, v: object) -> None:
+        self.d[k] = v
+
+    def __contains__(self, k: object) -> bool:
+        return k in self.d
+
+
+@value_type
+class Gen[T]:
+    xs: list[T]
+
+    def __init__(self, xs: list[T]) -> None:
+        self.xs = xs
+
+    def __getitem__(self, i: int) -> T:
+        return self.xs[i]
+
+    def __setitem__(self, i: int, v: T) -> None:
+        self.xs[i] = v
+
+    def __delitem__(self, i: int) -> None:
+        del self.xs[i]
+
+    def __contains__(self, v: T) -> bool:
+        return v in self.xs
+
+
+@value_type
+class Both:
+    xs: list[int]
+
+    def __init__(self, xs: list[int]) -> None:
+        self.xs = xs
+
+    def __getitem__(self, i: int | slice) -> int:
+        return self.xs[i] if isinstance(i, int) else len(self.xs[i])
+
+    def __setitem__(self, i: int | str, v: int) -> None:
+        self.xs[i if isinstance(i, int) else len(i)] = v
+
+
+class Holder:
+    g: Grid
+
+    def __init__(self, g: Grid) -> None:
+        self.g = g
+
+
+def make(g: Grid) -> Grid:
+    return g
+
+
+def test_value_items() -> None:
+    g = Grid(2, [1, 2, 3, 4])
+    g[0, 1] = 7
+    g[1, 0] += 10
+    h = Holder(g)
+    h.g[1, 1] = 9
+    make(g)[0, 0] = 5
+    assert show(g.cells, 7 in g, 8 not in g, len(g)) == ("[5, 7, 13, 9] True True 4")
+    g.bump()
+    del h.g[0, 0]
+    assert show(g.cells, g[0, 1]) == ("[12, 13] 13")
+    o = Only({})
+    o["a"] = 1
+    o["b"] = "x"
+    assert show("a" in o, "z" in o, 3 in o, sorted(o.d)) == ("True False False ['a', 'b']")
+    x = Gen(["a", "b", "c"])
+    x[0] = "q"
+    del x[1]
+    x[1] += "!"
+    assert show(x.xs, "q" in x, x[1]) == ("['q', 'c!'] True c!")
+    b = Both([1, 2, 3])
+    b[0] = 4
+    b["ab"] = 9
+    b[1] += 1
+    assert show(b.xs, b[0:2], b[2]) == ("[4, 3, 9] 2 9")
+    gs = [g, Grid(1, [0])]
+    gs[1][0, 0] = 3
+    gs[1][0, 0] *= 5
+    assert show(gs[1].cells, 15 in gs[1]) == ("[15] True")
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_x1, test_x1.__name__)
+    registry.add_test_method(test_value_items, test_value_items.__name__)

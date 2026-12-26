@@ -363,6 +363,38 @@ struct layout {
 // agree: identity is the id, never the address).
 [[noreturn]] inline void natpy_format_unsupported(const std::string& type_name);  // format_spec.h
 
+// The operand of a comparison dunder whose parameter admits None and names a base of the operand's class
+// (`other: object | None`): C++ does not chain Ref<T> -> Ref<U> -> NullableRef<U>.
+template <typename T>
+struct NatpyNullableOperand {
+    const Ref<T>& ref;
+    template <typename U>
+        requires std::is_convertible_v<Ref<T>, Ref<U>>
+    operator NullableRef<U>() const {
+        return NullableRef<U>(Ref<U>(ref));
+    }
+};
+// `self.operator OP(other)`, the class's own comparison dunder; no candidate where it takes no such operand.
+#define NATPY_RT_CALL_COMPARISON(NAME, OP)                                              \
+    template <typename T, typename U>                                                  \
+        requires requires(T& t, const Ref<U>& o) { t.operator OP(o); }                 \
+    NATPY_RT_FORCE_INLINE decltype(auto) NAME(T& self, const Ref<U>& other) {          \
+        return self.operator OP(other);                                                \
+    }                                                                                  \
+    template <typename T, typename U>                                                  \
+        requires(!requires(T& t, const Ref<U>& o) { t.operator OP(o); } &&             \
+                 requires(T& t, NatpyNullableOperand<U> o) { t.operator OP(o); })      \
+    NATPY_RT_FORCE_INLINE decltype(auto) NAME(T& self, const Ref<U>& other) {          \
+        return self.operator OP(NatpyNullableOperand<U>{other});                       \
+    }
+NATPY_RT_CALL_COMPARISON(natpy_call_eq, ==)
+NATPY_RT_CALL_COMPARISON(natpy_call_ne, !=)
+NATPY_RT_CALL_COMPARISON(natpy_call_lt, <)
+NATPY_RT_CALL_COMPARISON(natpy_call_le, <=)
+NATPY_RT_CALL_COMPARISON(natpy_call_gt, >)
+NATPY_RT_CALL_COMPARISON(natpy_call_ge, >=)
+#undef NATPY_RT_CALL_COMPARISON
+
 namespace ti_detail {
 // `D`'s NatpyDynOps entries: its own hooks when `D` itself declares them (`using natpy_own_dyn = D;`: a box, a variance
 // view), else the dunder-or-default helpers every compiled class used (repr.h, format_spec.h, collections.h).
@@ -407,7 +439,7 @@ struct dyn_entries {
         else return natpy_dynamic_eq_of(d(self), other);
     }
     static constexpr bool eq_is_identity =
-        !own && !requires(D& x, const Ref<D>& o) { { x.operator==(o) } -> std::convertible_to<bool>; };
+        !own && !requires(D& x, const Ref<D>& o) { { natpy_call_eq(x, o) } -> std::convertible_to<bool>; };
     static size_t hash(void* self) {
         if constexpr (own) return d(self)->natpy_own_hash();
         else return natpy_dynamic_hash_of(d(self));
@@ -444,33 +476,33 @@ struct dyn_compare {
         P* const o = natpy_try_cast<P>(other);
         return o == nullptr ? -1 : static_cast<int>(op(*self, natpy_self_ref(o)));
     }
-#define NATPY_RT_DYN_COMPARE(BIT, OP)                                                                                 \
-    if (op == BIT) {                                                                                                  \
-        if constexpr (requires(D& x, const Ref<D>& o) { { x.operator OP(o) } -> std::same_as<bool>; }) {              \
-            const auto run = [](D& x, const auto& o) { return x.operator OP(o); };                                    \
-            if constexpr (requires { param_of(&D::operator OP); }) {                                                  \
-                return call(self, other, [] { return &D::operator OP; }, run);                                        \
-            } else {                                                                                                  \
-                return call(self, other, [] { return static_cast<bool (D::*)(Ref<D>)>(nullptr); }, run);              \
-            }                                                                                                         \
-        }                                                                                                             \
-        return -1;                                                                                                    \
+#define NATPY_RT_DYN_COMPARE(BIT, OP, CALL)                                                                            \
+    if (op == BIT) {                                                                                                   \
+        if constexpr (requires(D& x, const Ref<D>& o) { { CALL(x, o) } -> std::same_as<bool>; }) {                     \
+            const auto run = [](D& x, const auto& o) { return CALL(x, o); };                                           \
+            if constexpr (requires { param_of(&D::operator OP); }) {                                                   \
+                return call(self, other, [] { return &D::operator OP; }, run);                                         \
+            } else {                                                                                                   \
+                return call(self, other, [] { return static_cast<bool (D::*)(Ref<D>)>(nullptr); }, run);               \
+            }                                                                                                          \
+        }                                                                                                              \
+        return -1;                                                                                                     \
     }
     static int entry(void* p, object* other, unsigned op) {
         D* const self = static_cast<D*>(p);
-        NATPY_RT_DYN_COMPARE(NATPY_BELOW_EQ, ==)
-        NATPY_RT_DYN_COMPARE(NATPY_BELOW_NE, !=)
-        NATPY_RT_DYN_COMPARE(NATPY_BELOW_LT, <)
-        NATPY_RT_DYN_COMPARE(NATPY_BELOW_LE, <=)
-        NATPY_RT_DYN_COMPARE(NATPY_BELOW_GT, >)
-        NATPY_RT_DYN_COMPARE(NATPY_BELOW_GE, >=)
+        NATPY_RT_DYN_COMPARE(NATPY_BELOW_EQ, ==, natpy_call_eq)
+        NATPY_RT_DYN_COMPARE(NATPY_BELOW_NE, !=, natpy_call_ne)
+        NATPY_RT_DYN_COMPARE(NATPY_BELOW_LT, <, natpy_call_lt)
+        NATPY_RT_DYN_COMPARE(NATPY_BELOW_LE, <=, natpy_call_le)
+        NATPY_RT_DYN_COMPARE(NATPY_BELOW_GT, >, natpy_call_gt)
+        NATPY_RT_DYN_COMPARE(NATPY_BELOW_GE, >=, natpy_call_ge)
         return -1;
     }
 #undef NATPY_RT_DYN_COMPARE
 };
 template <class D>
 consteval auto compare_of() -> decltype(NatpyDynOps::compare) {
-    if constexpr (requires { D::natpy_redefined_below; } || requires(D& x, const Ref<D>& o) { x.operator!=(o); }) {
+    if constexpr (requires { D::natpy_redefined_below; } || requires(D& x, const Ref<D>& o) { natpy_call_ne(x, o); }) {
         return &dyn_compare<D>::entry;
     } else {
         return nullptr;

@@ -191,15 +191,16 @@ std::string covariant_call_name(const natpy::sema::ClassInterface& recv, const s
 // inner type names use the .cpp emitter's local aliases (`Ref<str>` over
 // `Ref<NatPy::builtins::str>`); the header emitter leaves it null so its
 // declarations stay fully-qualified.
-// `at_call`: written at a call that leaves `p` out, whose type is the one the receiver gives it.
 std::string render_default_value_expr(const natpy::sema::ResolvedParam& p, const std::string& current_module,
-                                      const AnnotationContext* ctx, bool at_call = false);
+                                      const AnnotationContext* ctx);
 
 // The once-evaluated default cells (ResolvedParam::default_cell, functions-and-calls.md §6) that `fn` -- with its
-// overloads -- declares in this module: one parameter per cell, the first variant that names it.
+// overloads -- declares in this module: one parameter per cell, the first variant that names it. `templates`: the
+// function templates of the defaults that depend on a type parameter, instead of the ones evaluated once.
 std::vector<const natpy::sema::ResolvedParam*> own_default_cells(const natpy::sema::ResolvedFunction& fn,
-                                                                 const std::string& current_module);
-// Declares each of those cells' accessor (`T& <cell>();`), defined in the module's .cpp.
+                                                                 const std::string& current_module, bool templates = false);
+// Declares each of those cells' accessor (`T& <cell>();`), defined in the module's .cpp, and each function template,
+// defined at the end of the header.
 void emit_default_cell_decls(std::ostream& out, const natpy::sema::ResolvedFunction& fn, const AnnotationContext& ctx);
 
 // A dataclass field's default comes from its class's `static __natpy_default_<field>()`

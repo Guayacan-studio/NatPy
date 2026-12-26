@@ -250,32 +250,36 @@ inline std::string object::natpy_default_repr_utf8() {
 // Comparison overloads for mixed NullableRef<T> and Ref<T> operands, plus
 // both-sides-NullableRef<T> (needed e.g. by a dataclass's auto-generated
 // `__eq__` comparing a `SomeInterface | None` field).
+// `x == None` and `x != None`, which a class answers whose `__eq__`/`__ne__` takes None (dunder_concepts.h).
+template <typename T>
+bool natpy_equals_none(const Ref<T>& x);
+template <typename T>
+bool natpy_differs_from_none(const Ref<T>& x);
 template <typename T>
 bool operator==(const NullableRef<T>& lhs, const Ref<T>& rhs) {
-    if (lhs.is_none()) return false;
-    return lhs.unwrap() == rhs;
+    return lhs.is_none() ? natpy_equals_none(rhs) : lhs.unwrap() == rhs;
 }
 template <typename T>
 bool operator==(const Ref<T>& lhs, const NullableRef<T>& rhs) {
-    return !rhs.is_none() && lhs == rhs.unwrap_unchecked();
+    return rhs.is_none() ? natpy_equals_none(lhs) : lhs == rhs.unwrap_unchecked();
 }
 template <typename T>
 bool operator==(const NullableRef<T>& lhs, const NullableRef<T>& rhs) {
-    if (lhs.is_none() || rhs.is_none()) return lhs.is_none() && rhs.is_none();
-    return lhs.unwrap() == rhs.unwrap();
+    if (lhs.is_none()) return rhs.is_none() || natpy_equals_none(rhs.unwrap());
+    return lhs.unwrap() == rhs;
 }
 template <typename T>
 bool operator!=(const NullableRef<T>& lhs, const Ref<T>& rhs) {
-    return lhs.is_none() || lhs.unwrap_unchecked() != rhs;
+    return lhs.is_none() ? natpy_differs_from_none(rhs) : lhs.unwrap_unchecked() != rhs;
 }
 template <typename T>
 bool operator!=(const Ref<T>& lhs, const NullableRef<T>& rhs) {
-    return rhs.is_none() || lhs != rhs.unwrap_unchecked();
+    return rhs.is_none() ? natpy_differs_from_none(lhs) : lhs != rhs.unwrap_unchecked();
 }
 template <typename T>
 bool operator!=(const NullableRef<T>& lhs, const NullableRef<T>& rhs) {
-    if (lhs.is_none() || rhs.is_none()) return lhs.is_none() != rhs.is_none();
-    return lhs.unwrap_unchecked() != rhs.unwrap_unchecked();
+    if (lhs.is_none()) return !rhs.is_none() && natpy_differs_from_none(rhs.unwrap());
+    return lhs.unwrap_unchecked() != rhs;
 }
 
 // Traits distinguishing reference handles (plain and nullable) from value

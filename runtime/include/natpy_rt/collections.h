@@ -382,7 +382,8 @@ struct PythonEquator {
     // None; two non-None handles recurse through the overloads above.
     template <typename T>
     bool operator()(const NullableRef<T>& lhs, const NullableRef<T>& rhs) const {
-        if (lhs.is_none() || rhs.is_none()) return lhs.is_none() && rhs.is_none();
+        if (lhs.is_none()) return rhs.is_none() || natpy_equals_none(rhs.unwrap());
+        if (rhs.is_none()) return natpy_equals_none(lhs.unwrap());
         return (*this)(lhs.unwrap(), rhs.unwrap());
     }
 
@@ -594,6 +595,10 @@ template <typename X>
 struct natpy_ref_pointee<Ref<X>> {
     using type = X;
 };
+template <typename X>
+struct natpy_ref_pointee<NullableRef<X>> {
+    using type = X;
+};
 template <typename T>
 struct natpy_dunder_eq_target {
     using type = T;
@@ -608,11 +613,14 @@ struct natpy_dunder_eq_target<T> {
 template <typename T>
 bool natpy_dynamic_eq_of(T* self, object* other) {
     if constexpr (NatpyHasDunderEq<T>) {
+        if constexpr (NatpyEqTakesNone<T>) {
+            if (other == nullptr) return self->operator==(nullptr);
+        }
         auto* o = natpy_try_cast<typename natpy_dunder_eq_target<T>::type>(other);
         if (o == nullptr && self->natpy_is_tuple() && other != nullptr && other->natpy_is_tuple()) {
             return natpy_tuple_objects_eq(self, other);
         }
-        return o != nullptr && self->operator==(natpy_self_ref(o));
+        return o != nullptr && natpy_call_eq(*self, natpy_self_ref(o));
     } else {
         return self->NatPy::rt::object::natpy_default_eq(other);
     }
