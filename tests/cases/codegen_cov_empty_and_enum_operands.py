@@ -50,6 +50,9 @@ def test_containers_of_nothing() -> None:
     print(set(()) == set(), set(()) <= set(), frozenset(()) == frozenset(), set() == set(()), list(()) == list(), dict(()) == {}, set(()) == {1})
     numbers, seen = [1], {1}
     print(numbers + list(()), list(()) + numbers, len(seen | set(())), len(set(()) | seen), len(seen - set(())), len(seen & frozenset(())))
+    print({1: 2} | dict(()), dict(()) | {1: 2}, len(seen | frozenset(())), list(()) + list(()) == [])
+    pairs: set[tuple[int, int]] = {(1, 2)}
+    print(len(pairs | set(())), set([]) == set(), set([1]) == set())
 
 
 def codes(extra: list[int]) -> int:
@@ -67,7 +70,7 @@ def test_enum_items() -> None:
 
 
 def callables(c: Callable[[], int] | None, v: Caller | None, t: type[Plain] | None, p: Plain | None) -> None:
-    print(callable(c), callable(v), callable(t), callable(p), callable(type(p)), callable(Plain), callable(p) or c is None)
+    print(callable(c), callable(v), callable(t), callable(p), callable(type(p)), callable(Plain), callable(p) or c is None, callable([1]))
 
 
 def test_callable_of_none() -> None:
@@ -100,8 +103,12 @@ def alike(xs: Sequence[int]) -> str:
     return f"{xs == (1, 2)} {(1, 2) == xs} {xs != (1, 2)} {xs == (1, 2, 3)}"
 
 
+def alike_or_none(xs: Sequence[int] | None) -> bool:
+    return xs == (1, 2)
+
+
 def test_sequence_and_tuple() -> None:
-    print(alike([1, 2]), alike((1, 2)), alike(tuple([1, 2])))
+    print(alike([1, 2]), alike((1, 2)), alike(tuple([1, 2])), alike_or_none((1, 2)), alike_or_none(None), alike_or_none([1]))
 
 
 def firsts[A, B](pairs: list[tuple[A, B]]) -> list[A]:

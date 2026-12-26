@@ -104,6 +104,11 @@ def test_dict_of_generated_pairs() -> None:
     print(sorted(dict((w, i) for i, w in enumerate(words)).items()), len(dict((i, w) for w in words for i in range(2))))
 
 
+def test_mixed_items() -> None:
+    held: list[object] = [1, (1, 2), "a"]
+    print((1, 2) in held, held.index((1, 2)), held.count((2, 1)), [1, 2, 1].index(1, 1, 99), (1, 2) in [(2, 1), (1, 2)])
+
+
 def test_plain_items() -> None:
     bits, words, maybe = [True, False], ["a", "b"], [1, None, 2]
     print(False in bits, bits.index(False), bits.count(True), "b" in words, words.index("b"), None in maybe, maybe.index(None))
@@ -119,4 +124,5 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_comparisons, test_comparisons.__name__)
     registry.add_test_method(test_searches_for_an_item_of_the_list, test_searches_for_an_item_of_the_list.__name__)
     registry.add_test_method(test_dict_of_generated_pairs, test_dict_of_generated_pairs.__name__)
+    registry.add_test_method(test_mixed_items, test_mixed_items.__name__)
     registry.add_test_method(test_plain_items, test_plain_items.__name__)

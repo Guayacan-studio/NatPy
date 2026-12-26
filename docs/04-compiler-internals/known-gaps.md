@@ -236,12 +236,12 @@ items' own effects interleave with the method's. `set(...)`, `frozenset(...)`, `
 
 **Workaround**: write the loop (`for h in xs: s.add(h)`).
 
-## 20. `keys()` and `items()` are lists, not set-like views
+## 20. `keys()` and `items()` are iterators, not set-like views
 
-`d.keys() == {1}` is a compile error, and `a.keys() == b.keys()` compares two lists, so it depends on the order in which
-the two dicts hold their keys.
+`d.keys() == {1}` and `a.keys() == b.keys()` are compile errors, and so is `len(d.keys())`. A view kept in a variable
+(`ks = d.keys()`) can be read once, and compares by identity.
 
-**Workaround**: `set(d.keys()) == {1}`, `set(a.keys()) == set(b.keys())`.
+**Workaround**: `set(d.keys()) == {1}`, `set(a.keys()) == set(b.keys())`, `len(d)`.
 
 ## 21. A key whose `__hash__` or `__eq__` changes the dict or set it is looked up in
 

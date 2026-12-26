@@ -13802,10 +13802,10 @@ private:
         }
         // `s | set(())`, `xs + list(())`: what is empty is built as the other operand is.
         for (auto [empty, other] : {std::pair<TypedNode*, TypedNode*>{&ln, &rn}, {&rn, &ln}}) {
-            if (!other->type.has_value() || other->type->is_generator || awaits_type_args(other->type->id)) continue;
-            if (built_from_nothing(*empty) && empty->type->id.module == other->type->id.module &&
-                (empty->type->id.name == other->type->id.name || (empty->type->id.args.size() < 2 && other->type->id.args.size() == 1 && is_set_class(empty->type->id) && is_set_class(other->type->id)))) {
-                empty->type->id.args = other->type->id.args;
+            if (!built_from_nothing(*empty) || !other->type.has_value() || awaits_type_args(other->type->id)) continue;
+            const TypeId& of = other->type->id;
+            if (empty->type->id.name == of.name || (is_set_class(empty->type->id) && is_set_class(of))) {
+                empty->type->id.args = of.args;
                 build_nothing_of(*empty);
             }
         }
@@ -14616,18 +14616,21 @@ private:
     // semantics: `a < b < c` means `a < b and b < c`, each operand
     // evaluated once). `node.annotations.compare_pairs[i]` holds how
     // pair i is decided and its operands' conversions, which emit_compare applies per pair.
-    // `s == d.keys()`: a list here (collections.md), which equals no set, where CPython's view is compared as a set.
+    // The method of a `d.keys()` or `d.items()`, an iterator here, which equals nothing but itself; "" for anything else.
+    static std::string view_method(const TypedNode& n) {
+        const AstNode* f = n.kind == TypedNodeKind::Call ? n.ast->child("func") : nullptr;
+        if (f == nullptr || f->kind() != "Attribute" || !n.type.has_value() || n.type->id.name != "_Iterator") return "";
+        const std::string method = f->string_field("attr").value_or("");
+        return method == "keys" || method == "items" ? method : "";
+    }
+    // `s == d.keys()`, `a.keys() == b.keys()`: CPython compares the views as sets.
     void reject_view_against_set(const TypedNode& l, const TypedNode& r, const std::string& opkind, const SourceSpan& span) {
-        for (const auto& [set, view] : {std::pair<const TypedNode*, const TypedNode*>{&l, &r}, {&r, &l}}) {
-            if (!set->type.has_value() || set->type->is_generator || !is_set_class(set->type->id)) continue;
-            const AstNode* f = view->kind == TypedNodeKind::Call ? view->ast->child("func") : nullptr;
-            const std::string method = f != nullptr && f->kind() == "Attribute" ? f->string_field("attr").value_or("") : "";
-            if ((method != "keys" && method != "items") || view->children.empty() || !view->children[0].type.has_value()) continue;
-            const TypeId& of = view->children[0].type->id;
-            if (of.module != "builtins" || (of.name != "dict" && of.name != "_OrderedDict")) continue;
+        for (const auto& [view, other] : {std::pair<const TypedNode*, const TypedNode*>{&l, &r}, {&r, &l}}) {
+            const std::string method = view_method(*view);
+            if (method.empty() || !other->type.has_value() || (!is_set_class(other->type->id) && view_method(*other).empty())) continue;
             diagnostics_.emplace_back(Severity::Error, Stage::Check,
-                                      "'" + python_symbol_for_compare(opkind) + "' of a set and '" + method +
-                                          "()', which is a list here: compare with 'set(d." + method + "())'",
+                                      "'" + python_symbol_for_compare(opkind) + "' of '" + method +
+                                          "()', which is an iterator here: compare 'set(d." + method + "())'",
                                       span);
             return;
         }
