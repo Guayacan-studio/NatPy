@@ -14679,7 +14679,7 @@ private:
             const bool value = bound != nullptr && bound->is_value_type;
             const bool provided = type_param_provides(t, own) || type_param_provides(t, reflected) ||
                                   (!value && type_param_provides(t, "__lt__"));
-            if (!provided) diagnose_unbounded_type_param_member(t, own, expr.span());
+            if (!provided) diagnose_unbounded_type_param_member(t, value ? own : "__lt__", expr.span());
             return;
         }
 
