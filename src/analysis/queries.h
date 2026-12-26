@@ -76,4 +76,17 @@ inline bool is_generator(const std::optional<sema::ResolvedType>& t) {
     return t.has_value() && t->is_generator;
 }
 
+// --- Stores ---
+// Calls `visit` with each name, attribute and subscript the assignment or `for` target `t` stores to, left to right.
+template <typename Visit>
+void for_each_stored(const frontend::AstNode& t, Visit&& visit) {
+    if (t.kind() == "Tuple" || t.kind() == "List") {
+        for (const frontend::AstNode& e : t.nodes("elts")) for_each_stored(e, visit);
+    } else if (t.kind() == "Starred") {
+        for_each_stored(t.node("value"), visit);
+    } else {
+        visit(t);
+    }
+}
+
 }  // namespace natpy::analysis

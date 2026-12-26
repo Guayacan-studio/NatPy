@@ -18,7 +18,7 @@ EscapeResult compute_escape(const FunctionCfg& cfg, const SsaResult& ssa) {
     std::vector<SsaValueId> worklist;
 
     auto mark = [&](SsaValueId v) {
-        if (v != kNoValue && v < ssa.values.size() && result.escaping.insert(v).second) {
+        if (result.escaping.insert(v).second) {
             worklist.push_back(v);
         }
     };
@@ -41,7 +41,8 @@ EscapeResult compute_escape(const FunctionCfg& cfg, const SsaResult& ssa) {
         for (const Event& e : b.events) {
             if (e.kind == Event::Kind::Read) {
                 auto rit = ssa.read_value.find(&e);
-                const SsaValueId rv = rit == ssa.read_value.end() ? kNoValue : rit->second;
+                if (rit == ssa.read_value.end()) break;  // nothing reaches this block
+                const SsaValueId rv = rit->second;
                 switch (e.role) {
                     case ReadRole::AssignRHS:
                         if (saw_def) {
@@ -70,14 +71,7 @@ EscapeResult compute_escape(const FunctionCfg& cfg, const SsaResult& ssa) {
                         break;
                 }
             } else {  // Def -- the target of the pending assignment(s)
-                auto dit = ssa.def_value_id.find(&e);
-                if (dit != ssa.def_value_id.end()) {
-                    for (SsaValueId src : pending_rhs) {
-                        if (src != kNoValue) {
-                            sources_of[dit->second].push_back(src);
-                        }
-                    }
-                }
+                for (SsaValueId src : pending_rhs) sources_of[ssa.def_value_id.at(&e)].push_back(src);
                 saw_def = true;
             }
         }
