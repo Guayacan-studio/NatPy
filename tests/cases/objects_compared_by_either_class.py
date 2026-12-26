@@ -44,6 +44,16 @@ class Dog(Animal):
     pass
 
 
+class AtMost(V):
+    def __le__(self, o: V) -> bool:
+        return self.x <= o.x
+
+
+class AtLeast:
+    def __ge__(self, o: object) -> bool:
+        return True
+
+
 def order(a: object, b: object) -> str:
     try:
         return f"{a < b} {a > b}"
@@ -64,6 +74,15 @@ def same(a: object, b: object) -> str:
 
 def swap[T](a: T, b: T) -> tuple[T, T]:
     return b, a
+
+
+def test_objects_that_differ() -> None:
+    assert below(AtMost(1), AtMost(2)) == "True" and below(AtMost(3), AtMost(2)) == "False"
+    assert below(1, AtLeast()) == "True"
+    a: list[Animal] = [Dog()]
+    assert same([Dog()], a) == "False False True" and same([1, 2], [1.0]) == "False False True"
+    assert same([(1, "a")], [(1.0, "b")]) == "False False True" and same([(1, "a")], [(1.0, "a")]) == "True True False"
+    assert same({1: 2}, {"a": 2}) == "False False True"
 
 
 def test_sorting_beside_a_function_named_swap() -> None:
@@ -95,5 +114,6 @@ def test_objects_compared() -> None:
 
 
 def test_discovery(registry: ITestRegistry) -> None:
+    registry.add_test_method(test_objects_that_differ, test_objects_that_differ.__name__)
     registry.add_test_method(test_objects_compared, test_objects_compared.__name__)
     registry.add_test_method(test_sorting_beside_a_function_named_swap, test_sorting_beside_a_function_named_swap.__name__)

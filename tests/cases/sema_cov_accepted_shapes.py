@@ -500,6 +500,22 @@ def picked_nullable_result(k: int) -> Callable[[int], object | None] | None:
     return None if k == 0 else held_of if k == 1 else nothing_of if k == 2 else (lambda n: None)
 
 
+def counted(n: int) -> Iterator[int]:
+    for i in range(n):
+        yield i
+
+
+def test_cast_generators_and_empty_displays_read() -> None:
+    held = typing.cast(object, counted(3))
+    assert held is not None and list(typing.cast(Iterable[int], counted(3))) == [0, 1, 2]
+    assert next(None for _ in [1]) is None and next((None for _ in [1]), None) is None and len([][:1]) == 0
+    try:
+        [][0]
+    except IndexError:
+        return
+    assert False
+
+
 def test_none_beside_a_converted_function() -> None:
     out: list[str] = []
     for k in range(4):
@@ -569,3 +585,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_none_given_to_a_lambda, test_none_given_to_a_lambda.__name__)
     registry.add_test_method(test_none_beside_a_converted_function, test_none_beside_a_converted_function.__name__)
     registry.add_test_method(test_views_inside_tuples_and_none_added, test_views_inside_tuples_and_none_added.__name__)
+    registry.add_test_method(test_cast_generators_and_empty_displays_read, test_cast_generators_and_empty_displays_read.__name__)

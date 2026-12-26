@@ -3647,7 +3647,7 @@ private:
             if (!sequence.has_value()) return;
             want = TypeId{"", "tuple", std::vector<TypeId>(node.type->id.args.size(), sequence->id.args[0])};
         }
-        if (node.type->id.args.size() != want.args.size() || contains_out_of_scope_type_param(want)) return;
+        if (node.type->id.args.size() != want.args.size()) return;
         size_t at = 0;
         for (TypedNode& child : node.children) {
             if (child.kind == TypedNodeKind::Unpack) {
@@ -21278,8 +21278,7 @@ private:
         if (base_type->id.module == "builtins" && (base_type->id.name == "list" || base_type->id.name == "_VarTuple")) {
             check_native_index_key(node, is_slice_key);
             if (is_slice_key) return base_type;
-            if (!base_type->id.args.empty()) return type_from_id(base_type->id.args[0]);
-            return std::nullopt;
+            return type_from_id(base_type->id.args[0]);
         }
         if (base_type->id.module == "builtins" && base_type->id.name == "dict") {
             if (base_type->id.args.size() >= 2) {

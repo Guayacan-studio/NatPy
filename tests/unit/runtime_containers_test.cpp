@@ -424,6 +424,8 @@ void test_searches() {
     NATPY_CHECK(!rt::natpy_objects_eq(nothing.get(), any.get()) && !rt::natpy_objects_eq(number.get(), nullptr));
     NATPY_CHECK(rt::natpy_objects_eq(nothing.get(), nothing.get()) && !rt::natpy_objects_eq(nullptr, any.get()));
     NATPY_CHECK_EQ(rt::natpy_unheld_eq(any.get(), nullptr), -1);
+    NATPY_CHECK_EQ(rt::natpy_unheld_eq(node.get(), nullptr), 0);
+    NATPY_CHECK_EQ(rt::natpy_unheld_eq(node.get(), any.get()), -1);
 }
 
 void test_update_pairs() {

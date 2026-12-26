@@ -594,8 +594,9 @@ inline bool natpy_sequence_objects_eq(object* a, object* b) {
     if (a->__natpy_ti__()->origin != b->__natpy_ti__()->origin) return false;
     NatpySequenceCollect x;
     NatpySequenceCollect y;
-    return a->natpy_dynamic_items(x) == NatpyItems::Sequence && b->natpy_dynamic_items(y) == NatpyItems::Sequence &&
-           NatpySequenceCollect::same(x.items, y.items);
+    if (a->natpy_dynamic_items(x) != NatpyItems::Sequence) return false;
+    b->natpy_dynamic_items(y);
+    return NatpySequenceCollect::same(x.items, y.items);
 }
 
 template <typename T>

@@ -869,11 +869,10 @@ inline bool natpy_objects_eq(object* lhs, object* rhs) {
     rhs->__natpy_ti__(NATPY_TI_OP_NONE, &r);
     return r.ops != l.ops && !r.ops->eq_is_identity && r.ops->eq(r.self, lhs);
 }
-// Whether an item of a sequence that is read in place equals `other`: 0 or 1, -1 when answering runs code that may change the
-// sequence, so that the item has to be held first.
+// Whether an item of a sequence that is read in place, and is not `other` itself, equals it: 0, or -1 when answering runs
+// code that may change the sequence, so that the item has to be held first.
 inline int natpy_unheld_eq(object* item, object* other) {
     NatpyDynTarget t;
-    if (item == other) return 1;
     item->__natpy_ti__(NATPY_TI_OP_NONE, &t);
     if (!t.ops->eq_is_identity) return -1;
     if (other == nullptr) return 0;

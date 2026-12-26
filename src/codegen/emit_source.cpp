@@ -4500,8 +4500,10 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 value_text = self_is_value ? "(*this)" : "NatPy::rt::natpy_self_ref(this)";
             }
             value_text = copy_unstable_dunder_arg(value_text, node.children[1], node, target_type, *inplace_dunder, 0);
-            const ResolvedFunction* called = find_method(find_class_interface(target_type, ctx_), *inplace_dunder, ctx_);
-            if (value_text == "nullptr" && called != nullptr) value_text = none_literal_for(called->params.at(0).type);
+            if (value_text == "nullptr") {
+                const ResolvedFunction* called = find_method(find_class_interface(target_type, ctx_), *inplace_dunder, ctx_);
+                value_text = none_literal_for(called->params.at(0).type);
+            }
             rhs_expr = target_text + "->" + *inplace_dunder + "(" + value_text + ")";
         } else {
             // No in-place dunder (or the target isn't a class at all) --
