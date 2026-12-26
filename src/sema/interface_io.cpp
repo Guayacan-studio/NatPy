@@ -334,8 +334,8 @@ ResolvedTypeParam read_type_param(Reader& r) {
 
 // A parameter default is a raw AstNode* into the producing module's outline, so the
 // wire carries a deep copy: a call that skips an earlier defaulted parameter has the
-// consumer render the callee's default expression at the call site (checker.cpp
-// note_explicit_default_fills). Spans are dropped; the copy is owned for the process
+// consumer render the callee's default expression at the call site where it has no cell (interface.cpp's
+// default_is_spelled_inline). Spans are dropped; the copy is owned for the process
 // lifetime like the other synthesized default nodes (interface.cpp make_default_*).
 enum class AstTag : uint64_t { Null, Bool, Int, Double, String, Bytes, Node, List };
 

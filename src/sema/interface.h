@@ -742,6 +742,9 @@ std::vector<ResolvedParam> dataclass_init_params(const std::vector<ResolvedField
 // either (`object()`'s empty constructor).
 std::optional<std::vector<ResolvedParam>> constructor_params(const ClassInterface& ci, const ClassLookup& find_class);
 
+// Whether the first `__init__` of `ci`'s chain is a builtin exception's, which takes any arguments.
+bool exception_ctor_is_builtin(const ClassInterface& ci, const ClassLookup& find_class);
+
 // Whether `@dataclass` gives `ci` itself the dunder `name` -- `__eq__` (eq=True), `__hash__`
 // (dataclass_hash_action other than Inherit), `__lt__`/`__le__`/`__gt__`/`__ge__`
 // (order=True). Codegen emits these (emit_header.cpp); they are not in `ci.methods`, so a

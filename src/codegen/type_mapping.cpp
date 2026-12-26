@@ -742,14 +742,11 @@ bool is_builtin_list_type(const TypeId& id) {
 }
 
 namespace {
-bool is_builtin_exception_id(const TypeId& id) {
-    return id.module.empty() && natpy::sema::is_builtin_exception_name(id.name);
-}
 }  // namespace
 
 bool is_exception_derived_class(const natpy::sema::ClassInterface& ci, const AnnotationContext& ctx) {
     for (const natpy::sema::ResolvedBase& b : ci.bases) {
-        if (is_builtin_exception_id(b.id)) return true;
+        if (natpy::sema::is_builtin_exception_id(b.id)) return true;
         const natpy::sema::ClassInterface* bci = find_class_interface_anywhere(b.id.module, b.id.name, ctx);
         if (bci != nullptr && is_exception_derived_class(*bci, ctx)) return true;
     }
@@ -757,15 +754,7 @@ bool is_exception_derived_class(const natpy::sema::ClassInterface& ci, const Ann
 }
 
 bool exception_ctor_is_builtin(const natpy::sema::ClassInterface& ci, const AnnotationContext& ctx) {
-    const natpy::sema::ClassLookup lookup = [&](const TypeId& id) { return find_class_interface(id, ctx); };
-    for (const TypeId& id : natpy::sema::class_mro(ci.id, lookup)) {
-        if (is_builtin_exception_id(id)) return true;
-        const natpy::sema::ClassInterface& c = *lookup(id);
-        const bool declares_init = std::any_of(c.methods.begin(), c.methods.end(),
-                                               [](const natpy::sema::ResolvedFunction& m) { return m.name == "__init__"; });
-        if (c.dataclass.present || declares_init) return false;
-    }
-    return false;
+    return natpy::sema::exception_ctor_is_builtin(ci, [&](const TypeId& id) { return find_class_interface(id, ctx); });
 }
 
 bool dataclass_init_is_method(const natpy::sema::ClassInterface& ci, const AnnotationContext& ctx) {

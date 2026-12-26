@@ -167,6 +167,18 @@ class Arms[T]:
         return f"{s if isinstance(s, int) else s.n} {z}"
 
 
+@value_type
+@dataclass
+class Duo[P, Q]:
+    a: P | None
+    b: Q | None
+    n: int = 0
+
+
+def duo[P, Q](p: P, q: Q, d: Duo[P, Q] = Duo(None, None, 6), z: int = 0) -> str:
+    return f"{p} {q} {d.n} {z}"
+
+
 def test_skipped_defaults() -> None:
     u: Arms[int] = Arms()
     assert show(u.m(), u.m(z=1), u.m(Sized(4)), u.m(5), u.k(), u.k(z=1), u.k(Sized(4))) == (
@@ -199,6 +211,7 @@ def test_skipped_defaults() -> None:
     assert show(clash(g, 5), clash2(G([1.5]), 2.5)) == (
         "1 1.5 31 5 42 9 51 11 62 8 7 [1.5] [2.5] 3[1.5] 2.5 42 9 51 11 62 9 7"
     )
+    assert show(duo(1, "a"), duo("b", 2.5, z=3), duo(1, 2, Duo(1, 2), 4)) == ("1 a 6 0 b 2.5 6 3 1 2 0 4")
     gs: G[str] = I("up")
     assert show(gs.m(z=1), gs.m()) == ("Iup 4 1 Iup 4 0")
 

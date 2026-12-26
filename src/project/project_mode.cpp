@@ -9,6 +9,7 @@
 #include "project_mode.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -1051,7 +1052,7 @@ int ProjectRun::emit_visual_studio() {
             regen.given.erase("color");
             const fs::path regen_rsp = dir / "natpy" / (config + ".regen.rsp");
             if (!driver::update_file(regen_rsp, cli::format_response_file(cli::to_argv(regen)))) {
-                failure = "cannot write " + utf8(regen_rsp);
+                failure = "cannot write " + utf8(regen_rsp) + ": " + std::generic_category().message(errno);
             }
 
             const auto set = [&child](const char* option) { child.given.insert(option); };

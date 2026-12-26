@@ -650,7 +650,6 @@ public:
             }
         }
         check_default_values(mod);
-        check_explicit_default_fills(mod);
         mod.protocol_tests = std::move(protocol_tests_);
         complete_displays(mod.top_level);
         for (auto& [name, fn] : mod.functions) complete_displays(fn.body);
@@ -6641,76 +6640,24 @@ private:
     // A default value is an expression evaluated in module scope, typed against its declared slot exactly like a
     // `return` value, so literals/ternaries/constructor calls inside it retarget against the slot's type as they
     // do at every other use site. A `None` default has nothing to retarget and is rendered by the header emitter.
-    // A default a call site fills explicitly (a skipped middle default before a later keyword, a
-    // keyword-only slot left unset, a slot ahead of `*args`, a `super().__init__` gap) is rendered into the
-    // caller's C++. Its own module's typed tree covers any shape; another module's default is rendered from
-    // syntax alone, so it must be one of the shapes emit_header.cpp's render_default_literal /
-    // render_default_display cover.
-    struct ExplicitDefaultFill {
-        const AstNode* expr;
-        std::string module;  // that declares the parameter
-        std::string name;
-        ResolvedType type;
-        natpy::diagnostics::SourceSpan span;
-        // The call names the default's once-evaluated cell, or passes the `nullptr` its callee replaces, whatever its shape.
-        bool spelled_by_name = false;
-    };
-    std::vector<ExplicitDefaultFill> explicit_default_fills_;
+    // A call that skips a default to pass a later argument needs no tree of it: whatever is no literal, name or enum member
+    // has a cell (interface.cpp's assign_default_cells), and those are written from their syntax.
 
-    // Whether `name`, as another module reads it, is a variable, and no function or class.
-    bool names_a_variable(const std::string& name, const std::string& module) {
-        const auto& [origin, declared] = imports_.at(module).symbol_table.at(name);
-        return imports_.at(origin).variables.count(declared) != 0;
-    }
-
-    // Whether this module can write the default `d` of a slot of type `slot`, declared in `module`, another one, from its
-    // syntax (emit_header.cpp's render_default_value_expr).
-    bool default_renders_from_syntax(const AstNode& d, const ResolvedType& slot, const std::string& module) {
-        const std::string& k = d.kind();
-        if (is_syntax_literal_default(d)) return true;
-        if (k == "Name") return names_a_variable(natpy::analysis::name_read(&d), module);
-        // Of the attributes, a member of the slot's enum.
-        const ClassInterface* ci = k == "Attribute" ? find_class_interface(slot.id) : nullptr;
-        return ci != nullptr && ci->enum_kind != EnumKind::None;
-    }
-
-    // `protocol`: the Protocol that bounds the receiver's type parameter. The class behind it has defaults of its own.
-    void note_explicit_default_fills(const ResolvedFunction& fn, const BindingPlan& plan,
-                                     const natpy::diagnostics::SourceSpan& span, const ClassInterface* protocol) {
-        const size_t emitted = plan.emitted_count();
-        for (size_t i = 0; i < fn.params.size(); ++i) {
+    // `protocol` bounds the receiver's type parameter; the class behind it has defaults of its own, which a call that skips
+    // one cannot spell.
+    void check_skipped_protocol_defaults(const ResolvedFunction& fn, const BindingPlan& plan,
+                                         const natpy::diagnostics::SourceSpan& span, const ClassInterface& protocol) {
+        for (size_t i = 0; i < plan.emitted_count(); ++i) {
             const ResolvedParam& p = fn.params[i];
-            if (p.default_expr == nullptr || p.dataclass_default_owner.has_value() ||
-                plan.args_in_param_order[i] != nullptr) {
+            if (p.default_expr == nullptr || plan.args_in_param_order[i] != nullptr ||
+                p.kind == natpy::frontend::ParamKind::KeywordOnly) {
                 continue;
             }
-            if (i >= emitted) continue;
-            if (protocol != nullptr && p.kind != natpy::frontend::ParamKind::KeywordOnly) {
-                diagnostics_.emplace_back(Severity::Error, Stage::Check,
-                                          "this call leaves out parameter '" + p.name + "' of '" + protocol->name + "." + fn.name +
-                                              "' ahead of another argument: its default is the one of the class that has the "
-                                              "method, not the Protocol's -- pass it explicitly",
-                                          span);
-                continue;
-            }
-            explicit_default_fills_.push_back(
-                {p.default_expr, p.default_module, p.name, p.type, span, !p.default_cell.empty() || p.should_hoist_default});
-        }
-    }
-
-    // After every default has its typed tree: a fill of another module's default must be renderable from syntax.
-    void check_explicit_default_fills(const TypedModule& mod) {
-        for (const ExplicitDefaultFill& fill : explicit_default_fills_) {
-            if (fill.spelled_by_name || is_none_literal(*fill.expr) || mod.default_values.count(fill.expr) != 0 ||
-                default_renders_from_syntax(*fill.expr, fill.type, fill.module)) {
-                continue;
-            }
-            diagnostics_.emplace_back(
-                Severity::Error, Stage::Check,
-                "unsupported default value expression: the default of parameter '" + fill.name +
-                    "' is defined in another module and is too complex to be filled in at this call -- pass the argument "
-                    "explicitly, or give the parameter a literal default",
-                fill.span);
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "this call leaves out parameter '" + p.name + "' of '" + protocol.name + "." + fn.name +
+                                          "' ahead of another argument: its default is the one of the class that has the "
+                                          "method, not the Protocol's -- pass it explicitly",
+                                      span);
         }
     }
 
@@ -6842,6 +6789,16 @@ private:
                 diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                           "'" + cls_name + "' cannot declare methods: an IntEnum/StrEnum member is a "
                                           "plain int/str -- write a function that takes the member",
+                                          v.span());
+                return;
+            }
+        }
+        if (ci.enum_kind == EnumKind::Plain) {
+            for (const AstNode& v : class_def.nodes("body")) {
+                if (v.string_field("name") != "__init__") continue;
+                diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                          "enum class '" + cls_name + "' cannot declare '__init__': its members are constants, "
+                                          "which nothing constructs -- compute what depends on the member in a method",
                                           v.span());
                 return;
             }
@@ -13309,6 +13266,9 @@ private:
     static bool is_fixed_tuple_type(const ResolvedType& t) { return t.id.module.empty() && t.id.name == "tuple"; }
 
     bool types_compatible_for_dunder(const ResolvedType& want, const ResolvedType& have) {
+        if (have.is_type_param && !want.is_type_param) {
+            if (const ResolvedType* bound = class_bound(have)) return types_compatible_for_dunder(want, *bound);
+        }
         if (is_numeric_primitive(want) && is_numeric_primitive(have)) {
             // int/bool promote to float and bool to int -- never the reverse, which C++ would
             // silently truncate where CPython runs the dunder on the float.
@@ -13317,7 +13277,7 @@ private:
         }
         if (is_var_tuple_type(want) && is_fixed_tuple_type(have)) return true;
         if (same_type_identity(want, have)) return true;  // place_operands judges its type arguments
-        if (is_object_id(want.id)) return want.nullable || !(have.nullable || have.is_none_marker);
+        if (is_object_id(want.id) || have.is_none_marker) return want.nullable || !(have.nullable || have.is_none_marker);
         // A native scalar operand slot converts implicitly as an argument does (primitives.md §2.2):
         // a floating one from any number, an integer one from integers only.
         if (!native_scalar_cpp(want).empty() && !have.nullable &&
@@ -13725,7 +13685,9 @@ private:
                 return bound.return_type;
             }
         }
-        if (const ClassInterface* rci = find_class_interface(rt->id)) {
+        // The reflected dunder is for an operand of another type, which two values of one class are never.
+        const bool same_value_class = rt->category == TypeCategory::Value && lt->id == rt->id;
+        if (const ClassInterface* rci = same_value_class ? nullptr : find_class_interface(rt->id)) {
             if (const ResolvedFunction* m = find_binary_dunder(*rci, rt->id, rdunder, *lt)) {
                 ann.resolved_dunder = rdunder;
                 ann.dunder_reflected = true;
@@ -16041,7 +16003,7 @@ private:
         ir_plan.kwarg_spreads = plan.kwarg_spreads;
         node.annotations.call_binding = ir_plan;
         const bool structural = receiver_ci != nullptr && receiver_ci->is_protocol && receiver_id->is_type_param;
-        note_explicit_default_fills(fn, plan, call_expr.span(), structural ? receiver_ci : nullptr);
+        if (structural) check_skipped_protocol_defaults(fn, plan, call_expr.span(), *receiver_ci);
 
         // Built once and reused by all three "find the already-typed child
         // for this arg AST node" loops below (positional/keyword params,
@@ -17047,7 +17009,8 @@ private:
         // like any other `__init__`, as in CPython.
         const ResolvedFunction* init = find_method_in_class_or_bases(*ci, "__init__");
         const ClassInterface* dataclass_owner = dataclass_ctor_owner(*ci);
-        if (dataclass_owner != nullptr) init = nullptr;
+        const ClassLookup class_lookup = [this](const TypeId& id) { return find_class_interface(id); };
+        if (dataclass_owner != nullptr || natpy::sema::exception_ctor_is_builtin(*ci, class_lookup)) init = nullptr;
         if (init != nullptr) {
             note_callee(node, *ci, init, /*static_dispatch=*/true);
         } else if (ci->enum_kind == EnumKind::None && !ci->is_interface) {
@@ -20109,7 +20072,10 @@ private:
                 }
                 if (base_ci != nullptr) {
                     ChainMethodLookup chain_lookup = find_method_with_chain_subst(*base_ci, *base_tid, attr);
-                    if (chain_lookup.method != nullptr) {
+                    const bool builtin_init =
+                        attr == "__init__" &&
+                        natpy::sema::exception_ctor_is_builtin(*base_ci, [this](const TypeId& id) { return find_class_interface(id); });
+                    if (chain_lookup.method != nullptr && !builtin_init) {
                         node.children.push_back(type_expr(base));
                         reject_super_stub(*chain_lookup.method, attr + "()", expr.span());
                         note_callee(node, *base_ci, chain_lookup.method, /*static_dispatch=*/true);

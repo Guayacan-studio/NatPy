@@ -597,10 +597,21 @@ std::optional<std::pair<const ClassInterface*, const ResolvedFunction*>> nearest
     return std::nullopt;
 }
 
-// Rules A and B of modules.md §5: a value type inherits only from value types, and overrides none of its base's methods.
+// Rules A and B of modules.md §5: a value type inherits only from value types, and overrides none of its base's methods;
+// and only a value type inherits from one, whose struct has no object to share its identity.
 void check_value_type_bases(const ClassDecl& cls, const ClassInterface& ci, const ClassLookup& lookup,
                             DiagnosticSink& diagnostics) {
-    if (!cls.is_value_type) return;  // an enum is a value type too, over a base of its own kind
+    if (!cls.is_value_type) {
+        for (const ResolvedBase& b : ci.bases) {
+            const ClassInterface* base = lookup(b.id);
+            if (ci.is_value_type || base == nullptr || !base->is_value_type || base->enum_kind != EnumKind::None) continue;
+            diagnostics.emplace_back(Severity::Error, Stage::Resolve,
+                                     "class '" + cls.name + "' cannot inherit from value type '" +
+                                         type_id_display(b.id, /*with_nullable=*/false) + "' -- make it a @value_type too",
+                                     cls.span);
+        }
+        return;  // an enum is a value type too, over a base of its own kind
+    }
     for (const ResolvedBase& b : ci.bases) {
         const ClassInterface* base = lookup(b.id);
         if (base == nullptr) continue;  // `object`, an enum's or an exception's marker
