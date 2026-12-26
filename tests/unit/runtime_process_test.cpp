@@ -116,9 +116,11 @@ void test_only_the_last_shutdown_ends_the_process() {
     NatPy::rt::atexit_rt::add([] { throw 1; });  // keeps no other callback from running
     NatPy::rt::natpy_rt_process_shutdown();
     NATPY_CHECK_EQ(ran, 0);
+    NATPY_CHECK(!NatPy::rt::natpy_rt_process_executors_closed() && !NatPy::rt::natpy_rt_process_finalizing());
     NatPy::rt::natpy_rt_process_shutdown();
     NATPY_CHECK_EQ(ran, 1);
     NATPY_CHECK(finished);
+    NATPY_CHECK(NatPy::rt::natpy_rt_process_executors_closed() && NatPy::rt::natpy_rt_process_finalizing());
     // Unmatched by an init: a no-op.
     NatPy::rt::natpy_rt_process_shutdown();
     NATPY_CHECK_EQ(ran, 1);
