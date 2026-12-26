@@ -1,410 +1,213 @@
 # What each platform saw of every item that one of them leaves uncovered. Written with baseline.txt.
 # `l` lines, `c` conditions; then the state on each platform; then a hash of each item's text.
 # platforms: macos-arm64 windows-x64 linux-x64
-runtime/include/natpy_rt/atexit_native.h
-  l 000 36e448
 runtime/include/natpy_rt/collections.h
-  l 000 2c0622 6cd243 11c8d2 41e803 5db018 da4d6b bfc459 c13e4c 28abeb 72b89b 9ea98e bdc8a8 a3d02a a35adf
-  l 000 471142 3553fe 4221ae 378442 6fe716 40bce2 1fa326 8aa7cb 865e07 c13e4c ae6ce9 8d7dad bf4b3c 4a5dbe
-  l 000 1f9f6d 363e8c 40e69a a72baf 628c81 2c119f 290498 ac5c45 9b4ca5 eb2757 cc1d49 0fff76 a64650 32b829
-  l 000 9cbc60 440890 8b328f efb32b de4433 9e1845 e5518b b8e593 161de8
-  l 100 143948 4c723e fa29f8 4dbbe4 048a93 3fa4ae d9b01b debaa6 0f3c92 c4c77f 8928a1 af44c8 aa3dec a53c19
-  l 100 36d5ae 874086 ea6b6a 35869c 8231c2 1303a1 7d1246 832abb de947e 6fe5b1 c90bd5 266556 ee885e 6ba83a
-  l 100 a1b859 ab02de 5bb6ff b5f34c 6beeb5 5899f7 25d42a 4b246c 9ee929 f27a00 ef7c2b 6beeb5 d94ca4 b6e9eb
-  l 100 73db41 2fb3fd 2f4c94 990be5 debaa6 65ea63 fa7c6a 6beeb5 64b6b1 a94baa
-  c 000 d38578 44c294 20b0e8 a2eb6c 8b64ac 2b4a0c 4c4e56 2867d6 b15df3 3ae3c6
-  c 0b0 613950 50c660 e9cb41
-  c 0f0 4312d4 caa815 1c646d
-  c 0t0 828e7e 75d356
-  c fff 8b6c2e f8c8b8 c418db 402957 c27a0f 576899 0fe909 c93869 1f5421 863c66 7303ba 781500 7d82bf 863c66
-  c fff 7303ba bfd682 f2ac23 d5674f 6bd83b af7738 3bc6ef 451369 1b7cd5
-  c ggg 105761 de0b76 8a87b6
-  c ttt 4cc18b c0f139 5adbdf 4e4d03 ddac7e 1e56d6 8c99c3 3e9a36 cf6494 099198
-  c xgg 25770d faf7c1 c6df70
-runtime/include/natpy_rt/copy.h
-  l 000 e9bfb6 14c78e ca0b18
-  c ttt e358c2
+  l 00? c6e12e 380e05 0c1522 6856f7
+  l 100 8231c2 1303a1 832abb 6fe5b1 c90bd5 266556 6ba83a b5f34c 25d42a 4b246c 9ee929 f27a00 ef7c2b 2fb3fd
+  l 100 2f4c94 990be5 65ea63 fa7c6a 64b6b1 a94baa
+  l 10? 1e5180 a8bd2b ef3353 debaa6 6beeb5
+  l 110 d9b01b debaa6 6beeb5
+  c gg? a4e725 b16e1e
+  c xgg faf7c1 c6df70
 runtime/include/natpy_rt/detail/foreign_impl.h
-  l -0- da4da2 5dfd1d
-  l 10- 3ba468
-  c -f- 6b5596
-  c ff- e74555 276d2b
+  l --? 4baba1 651a45 eec318 38ef40 0232eb efa8aa 0a866d 53d794 9955cc 6eaa5b
+  c --? a1b5e5
 runtime/include/natpy_rt/detail/late_init.h
   l 100 615a03 401937 1c1b98
-runtime/include/natpy_rt/detail/object_gc.h
-  l 000 9d0f74 2b88e3 5426ef fd4b90 fd55ee 68e584 ebce61 9e1f8c f36fe9 bdf783 ad2eec
-  l 100 8928a1
-  c fff 231e27 54c0f2 5351a3
-runtime/include/natpy_rt/detail/object_refcount.h
-  l 000 9d0f74 059750 deea45 2be822 4c5598 8924f0 e9bb1f 3370c0 2b88e3 5426ef fd4b90 fd55ee 68e584 ebce61
-  l 000 9e1f8c f36fe9 bdf783
-  l 100 8928a1
-  c fff 231e27 54c0f2 5351a3
-  c ttt e9c958 e9c958 fabae0 e9c958 fabae0 5950fb
-runtime/include/natpy_rt/detail/ref_list_storage.h
-  l 000 fa438a e06a19 81faa5 b276a3 41419e
-  l 100 c9b49a 7f9913 d5b5f9 da2ac8 7cec06
-  c ttt 4c29fb 89047c
-  c xgg 52002c
-runtime/include/natpy_rt/detail/small_alloc.h
-  l 000 aee4cd fb94b7
-  l 001 e644d1
-  l 110 d08dea
-  c fff 762d57
 runtime/include/natpy_rt/detail/state_impl.h
-  l --0 db37bc 0a016c 9846f8 638225 922e4a a1c120 a3fb58 973fac 8b372b b0d5c7 f3caf3 6eaa5b d3ea47 baa4ce
-  l --0 d67ce3 05addb 39bee3
-  l -0- cc388a 5dc82e 2c5085
-  l 0-- 4dc3bf bb16c6 d6d099 3f1076 99d0d6
-  l 000 37e53d bac1cd 47c883 34d4bb f6664b 7770ab 2ccdc7 7131f4 493b7a 74d62e 6d84c6 4a82e7 9b276c d1a5e2
-  l 000 bef0af 7bbc83 de0d40 edb665 915fa8 3dcd96 edfd9d 5f97b3 fba099 4f8a2e a9fd50 fa6720 845d0e fea597
-  l 000 134cf2 0efd05 a8f248 b0e2dd 51ab9d 6c10ad ce2a42 487708 1336cd f4c88a 7d1377 542d2d d0a95b a8f248
-  l 000 755387 fd735b 682032 7f81a1 908e71 0aefa6 b794e8 97c05f cc1d49
-  c --0 122fac d6ec38 b3c7cd 5ac02c
-  c -0- 268d65 a78316 894fc3
-  c 0-- 4b2c77 d9213b f608ce
-  c 000 ab0624 f78436 34941d
-  c fff 27c17c 515c1d 604218 932d5f 9353dd
-  c ttt d3ed1d e575ae 8983fb 54d561 647209 1c456c 8a168c
+  l --? 00380b 1891d2 1d4705 498eb1 553bf0 1baf1f fae394 e3e17c 553bf0 1baf1f
+  l 0-- 9178a8
+  l 000 8031c1
+  l 111 a81a4d~
+  c --? 51d396
+  c -t- 220638
+  c btt 1c456c~
+  c fff bd0daf!
 runtime/include/natpy_rt/detail/variance.h
-  l 000 bad3b5
   l 100 76df35 b49118 80de60 20aea6 97776f
-  c fff 486441
 runtime/include/natpy_rt/dunder_concepts.h
-  l 100 714144 e1de65 156f9d e48894 468362 8ea1db 79cc41 dd3cdb 580340 6a35df cdca9a 9d6503 5e66dc 0bef2c
-  l 100 251d00 e706f8 18bfd4 f30e19 17974c d6d752 9c941e c83957 ecc7a8
-  l 101 ed7c8f 9c91f5
-  c 000 8bb1eb
-  c 0b0 afd28e
-  c 0t0 3a07c2
-  c f0f c3eee6
-  c fff b13e6a fe48b3
-  c xgg dd7dc4 84ab22 60e600 a8cbc3 e4c1f7
+  l 100 6a35df cdca9a 0bef2c 251d00 18bfd4 f30e19
+  c xgg 84ab22 60e600 a8cbc3
 runtime/include/natpy_rt/exceptions.h
-  l 000 f05ca9 abd356 955765 3f24d2 c43474 0d3ad9 051220 bb3dfc a22c9b 0f9eb3 dad0ad d16877 f69864 b73bce
-  l 100 2e074f 7f72e7 7de878 fc14c1 fd3b7e 1d6a84 22dd66 6beeb5 5de30f 213b06 51a171
-  l 110 234f98 927a2d
-  c fff 8e4f00 ced54c
-  c ttt abc624 6fc11a f74e11 3c0b8f 499196 409c6f c27f6c
+  l 100 2e074f 7de878 fc14c1 fd3b7e
 runtime/include/natpy_rt/format_spec.h
-  l 000 43f8e6 ed11fc a39c8f 230860 fc51ee 91ea5f 888b87 fc5b4d 20bdbd 400767 bc4de8 ed4a70 414f65 3b7a51
-  l 000 032147 4f0bdd 1040a1
-  l 100 c9e0ec 72c7d3 92e5b5 a3cbd5 3f4ea2 8928a1 8928a1
-  c 000 2ee182 7e7128
-  c fff 96f279 d3d9a9 47d4dc 252e2f 1c28a0 a4a443 3b2a2d ce0d49
-  c ttt c842d1 da1318 a41655 25cb3e 23724d f0d4ac f0d4ac
+  l 00? 5d43b7
+  l 100 72c7d3 92e5b5 a3cbd5
+  c ff? 723e59
 runtime/include/natpy_rt/function.h
   l -00 aca19a
-  l 000 cfcf39
-runtime/include/natpy_rt/generator.h
-  l 000 d16877 5762d8 67f133
-  c fff f9bda9 569a14
-  c ttt c41f54 89047c 1931be
 runtime/include/natpy_rt/io_native.h
-  c ttt a28a3c c9f1c1
-runtime/include/natpy_rt/json_native.h
-  l 000 cc27e9 bc7227 671f15 d43a08 78ddc4 68c612 e8d442 5d974a 3325c8 e13559 ca6672 440424 a478f2
-  c fff 7499d5 9d6ac1
-  c ttt cbeaca 4bade9 fe1608 9298f1 8a288d 50f0f5
-runtime/include/natpy_rt/locale_native.h
-  l -0- e65fcc 65855b 02398e 8294f8 90a71a fb22b2 e59d6d 5f97b3
-  l 101 eb55c7 9186a9
-  c -0- b8e2b2 d4a93d
-runtime/include/natpy_rt/loops.h
-  c 000 940f5e 547ddd 3abe87
-  c fff 122c21 4eba0e e0bfcb 52573f abf60f 6ecc0c 10151f abf60f 225902 2a81bf
-  c ttt 180127
-runtime/include/natpy_rt/math_native.h
-  c fff acadc4 d8db74
+  l 010 562c79
+  l 101 63b076
 runtime/include/natpy_rt/numeric.h
-  l 000 e429e5 45358f 69b076 2843e4 5e06b9 17c272 15fd7d 712855 563a44 35b84d fc9835
   l 100 ff2355 8c0508 11a557
-  c fff 8d8821 420bea
-  c ttt 0f80a3 4a27d8 96d6a9 f8cd65 20284d
 runtime/include/natpy_rt/object.h
-  l 000 552058 a1166e e36f16 b2c4f6 af536f
-  l 100 0697d7 638f2f 1d4394 676095 2506b3 0f4978
-  c fff 468f87 5c348a ddd54a
-  c ttt e96977 a82686
+  l 100 0697d7 638f2f 1d4394 676095 2506b3
+  c 0b0 87f39b
   c xgg d4801c
 runtime/include/natpy_rt/os_error.h
   l 101 f37a42
   c bfb d5c8fe
 runtime/include/natpy_rt/os_native.h
-  l -0- 26607f 4bd19c f3c48f c7196a 27a2b4 d54fb8 825cc6 5f5d88 07f1f2 7aa778 1fe5ae 162969 c1052d 129679
-  l -0- ef3353 581daa 01c77f ef3353 87d61c 0de30b 0545e9 b71de4 ef3353 8f0563 819e0e 4de230 d7a464 42a642
-  l -0- ef3353 f5cf95
-  l 0-0 792cde f200b4
-  l 000 451ad0 e23704 216b8e 3d8f6c 9186a9 b09ecd 269c47 5c92d6 3d8f6c 9186a9 597180 257c56 093107 bb5926
-  l 000 a5a64a
-  l 010 a26fe4 9186a9
-  l 101 8be406 cc64fa c2cf13 9186a9 db3756 9186a9
-  c --f fee9a3
-  c -0- 3ec97a 4f568a 0d1352 f6850b b5ebfd 0d1352 70e420 6f68ae 151999
-  c -f- 4d4c2b 2e8680 1b2253 151999
-  c -t- fd8975 0d7357 5dddef 66aeda b97484 21539e 51d5c8
-  c 0-0 7bb60a
-  c f-- dde850
-  c f-f 4071be
-  c fff d7a311 2bc030
-  c t-t 6d644f 2f5743
-runtime/include/natpy_rt/pin.h
-  l 000 93f27b 9186a9
+  l --? d87926 6c6350 3a565d 550eb1 89dcbe b198e9 17c55d
+  l -0- 70fd42 c0025a 5de02d 49a0bb 726cee 71149c 28986d 489876
+  l -0? e435cd
+  l -10 ef3353 85ebc6
+  l 000 46d642 e7470b 50e7e2 c158ca 8fb9ae 79767d 0c33f7 e7470b 605385 e7470b 3b68c5 e7470b e0ec01 e7470b
+  l 000 6cd34f
+  l 010 ff3b2f c648f6 9063e4 822643 e469bc 0bc722 e469bc 7d03ff e469bc b4458d 4b506a 355dab e6441d 3b19c4
+  l 010 186092 17e534 8f9da9 6fa2fa f6687f 88b485 4c8a73 4bd19c 87d61c 0de30b 0545e9 b71de4 229c5e a08cd3
+  l 01? ef3353 85ebc6
+  l 101 7d8b8a 310e60 101c8a 8be406 cc64fa e7470b 2d5804 b0307f 2d5804 cf8ee9 2d5804 12e156 8e0bcc 55bc34
+  l 101 d6d52e 489883 d4fab3 581690 ade42e e27553 222c32 065451 8b29aa 5ca224 be28d8
+  c --? fee9a3
+  c btb 8ada05
+  c xtx 6f68ae
 runtime/include/natpy_rt/repr.h
-  l 000 20b17c 875502 9c2af5 aaf57e 008855 840fc7 ec5ebc 81d19e 3dbec7 9251ba f0f220 eca16a 991698 224bfc
-  l 000 2053a3 df3467 6eaa5b 805f84 aea661 cd784a
-  l 100 7f7bdc 75fb74 463e67 d9e4a7 75fb74 709d53 5a28bd 2b77f9 dc76bc 2053a3 df3467 be7f5a 2053a3 df3467
-  l 100 adf298 813f91
-  l 101 8840e2
-  c fff 218726 bb305e bb305e 8b4c5c bb305e 68f878 4fa38a 3cae2e c539f1
-  c ggg 05318c
-  c ttt dc0463 5330cb 174bde
-runtime/include/natpy_rt/return_slot.h
-  l 000 78d6d1
+  l 100 709d53 5a28bd 2b77f9 dc76bc 2053a3 df3467 be7f5a
+  l 10? 8840e2 2053a3 df3467
+  l 110 2053a3 df3467
 runtime/include/natpy_rt/string.h
-  l 000 d605df 98c4cf 27f50c 84ef13
-  c fff b7e9c7 b7e9c7 7f33d2 43db3a 46bbfa
-  c ttt c4680b
-runtime/include/natpy_rt/sys_native.h
-  l 000 d82a27 a3421b
-  c fff 6e232b ad64e6
-runtime/include/natpy_rt/text_scan.h
-  c ttt fe343a e7c582 aebb13
-runtime/include/natpy_rt/threading.h
-  l 000 0aadc0 3aae22 5e2104
-  c 000 58bc72 e2a364
-  c fff c74b96 da9173 86418a
-  c ttt 0bd86a fc0a20 c5ecd8 f6eee1 ca9c20
+  l 10? 711f32 562c99
+  c bt? 559696
+  c fff 46bbfa!
 runtime/include/natpy_rt/time_native.h
-  c -f- 91113b 0bff6c 155b82 728c51
+  l 010 79960f 3d14e6
+  l 101 d0e6ea 38c09f
 runtime/include/natpy_rt/traceback_native.h
-  l 000 226b3a 9cff04 63271a 9664c2 b1201c 952ff9 053448 cd58a2 6eaa5b
-  c fff aa4a68
-  c ttt 75b54c 64fbfa 07d6b9 09f4b8
+  l 000 053448
 runtime/include/natpy_rt/tuple.h
-  l 000 15e3ec 5a782c 1899d3 d7ea49 6ce163 6ce163 f18e1a
-  l 100 1ba83e fad55f 3bae49 e062d8 753f68 157004 3816f8 742c79
-  c fff 0e8391 0e8391 259dbf
-  c ttt c632c9 2b126e f58bc4
+  l 00? 2ed29c 4bfb03
+  l 100 fad55f 3bae49 e062d8 753f68 157004 3816f8
+  c 00? 65fbb0
+  c tt? 5b30f6
 runtime/include/natpy_rt/type_id.h
-  l 000 bfb1de 2b5f86 97a029 0ea8d2 2021c4 9e4461 76404d 9eed4d 6c2106 81b9d3 0e9c47 73b282 133648
-  l 100 324e26 0950dd e78102 b38424 c6bc45 24f2ea e388c2 0b4829 c1f804 4eb772 2f9e3c
-  c ttt 32dc6b
+  l 100 4eb772
+  l 101 0950dd
+  l 110 133648
 runtime/include/natpy_rt/type_info.h
-  l 000 21df53 e2a68a 6c49ca 5d16d9 8bcee2 d8d797 f0080a f5cc72 2bcf3a 128a56 7b1023 6bcdd8 779200 21f84d
-  l 000 798068 ee1fa7 89db13 a0714e 2a2944 daf711 339e19
-  l 100 d2d478 7ee089 1f2fe4 5561d5
-  c 000 e852d1 2be22c
-  c fff 7e7128 7325f6 919332 920af1 96d938 ba8f87
-  c ttt d7eaca 341382 d7eaca 770d12 46fdb1 bc04e0 bf2d24 2e9f93 f917a6
+  l 00? 222cd0 08e9b4 372a4f 426b35
+  c ff? e09bf4
+  c tt? a4cc00
 runtime/include/natpy_rt/zlib.h
-  l 000 6e6a87 37af1e d9b01b
-  c fff 27e0cf 089bab 7da8a8 c6f218 3b8edb 11e465 089bab 8b833d 6da146 bc3cf4
-runtime/python/natpy_stdlib/array.py
-  c ttt b34979
+  l 000 6e6a87!
+  l 00? 37af1e! d9b01b!
+  l 110 37af1e d9b01b
+  c fff 11e465! 8b833d! bc3cf4!
 runtime/python/natpy_stdlib/builtins.py
-  l 000 08a9f6 2586c5 f0ef8a 950b7f
-  l 100 7b7159 ecfb79 7b7159 2586c5
+  l 100 7b7159 ecfb79
   l 101 338e2b
   c bfb b65b0d
-  c fff fa55f7 fa55f7 aa7d27
-  c ttt 12e3d7 50d12b
   c xgg 6fab99
 runtime/python/natpy_stdlib/copy.py
-  l 000 d6f581
+  l 000 d6f581!
 runtime/python/natpy_stdlib/csv.py
   c ttt ae5ab3
 runtime/python/natpy_stdlib/dataclasses.py
-  l 000 a05073 9c2226 4d9856 17a827
+  l 000 a05073! 9c2226! 4d9856! 17a827!
 runtime/python/natpy_stdlib/io.py
-  l 101 7e8468 a78b7d 90aad3 b4e37c d2532f 6da056 74b67e 725da8 ecd3b3 dc7c75 5e23af 85d242 ab2f84 268963
-  l 101 8a152c 1f1ae7 5ae9be 7fb4dd 388aaa 2d65be 8f2856 57e573 57c226 774753 669b43 daf361 4ce269 84a689
-  c b0b 82418a e4cbd2 d54896 026440
+  l 101 7e8468 a78b7d 90aad3 b4e37c 725da8 ecd3b3 5e23af 85d242 ab2f84 268963 8a152c 1f1ae7 7fb4dd 388aaa
+  l 101 8f2856 57c226 84a689
+  l 10? d2532f 6da056 74b67e dc7c75 5ae9be 2d65be 57e573 774753 669b43 daf361 4ce269
+  c b0? 82418a 026440
+  c b0b e4cbd2 d54896
   c btb e4cbd2 2b5203
 runtime/python/natpy_stdlib/locale.py
-  l 000 9bdefe c21ad9 41a2ac
-  l 101 132607 c65649 fb3de8 c74933 6ad622
+  l 010 41a2ac
+  l 101 c65649 6ad622
   c bfb 38b483
-  c btb a3dc20 5411d3 51b2fd
-  c f0f c51c16 16d067
-  c fff 85ef3f 3afa23
+  c btb c51c16 51b2fd
+  c ftf 16d067
 runtime/python/natpy_stdlib/logging.py
-  l 101 1a9773
+  l 10? 1a9773
   c btb 634719
-  c ttt 45a736
-runtime/python/natpy_stdlib/math.py
-  c ttt c24bd5
 runtime/python/natpy_stdlib/os.py
-  l 000 9ce129 8ea783 8b9e7e
-  l 101 2d218f 7c5360 69fbf4 8d2005 5a23ed 9c06ae 7a4001 3e11a1 cf1122 b754d9 0d842d 149d51 6304bf 7ddbcf
-  l 101 ecac2f 20fb82 07b9f6 4ed59c d41406 9c856b 2c5189 b1be56 cc3617 dbae69 367d55 af994b 9d22d7 50eddd
-  l 101 7e88c6 912d58 5bc68d fbb14c 54afa2 1534f8 cc5414 49c2f6 77fdce f8f06a ef4c06 50c0f5 2fe23b 2d3c58
+  l 001 8ea783
+  l 101 2d218f 7c5360 69fbf4 8d2005 5a23ed 9c06ae 7a4001 9ce129 3e11a1 cf1122 b754d9 0d842d 149d51 6304bf
+  l 101 7ddbcf ecac2f 20fb82 07b9f6 4ed59c 2c5189 b1be56 cc3617 dbae69 367d55 af994b 9d22d7 50eddd 7e88c6
+  l 101 912d58 5bc68d fbb14c 54afa2 8b9e7e 1534f8 cc5414 49c2f6 77fdce f8f06a ef4c06 50c0f5 2fe23b 2d3c58
   l 101 f98289 8ffae6 43c549 b6b196 ecc130 eb7e9b ea6334 050f3e
+  l 10? d41406 9c856b
   c b0b 7dec00 a66a1c 12ff9b 1a0d06 edc442 8ccc00 0eff6a cce309 927b8e 9d9512
-  c bfb 2501a5 2035a9 c1e2c3 73a048 1fd9a8 50b967 9a5d6f 73a048 9ad4d0 79a6b5 79a6b5 c987ba fe7b66 6aa41d
-  c bfb fed845 7091a9 54dea6 50b967 85194a 169296
-  c btb a1ea02 b35bd8 923401 923401 7d0230 cf34f4 39de5e e85fa8 9f1e10
-  c fff 094933 58f494 3ab8e7 290aec
-  c ttt 911479 6bb08c
+  c bfb 2501a5 2035a9 c1e2c3 094933 58f494 73a048 1fd9a8 50b967 9a5d6f 73a048 9ad4d0 79a6b5 79a6b5 c987ba
+  c bfb 290aec fe7b66 6aa41d fed845 7091a9 54dea6 50b967 85194a 169296
+  c bt? 923401
+  c btb a1ea02 b35bd8 923401 7d0230 cf34f4 39de5e e85fa8 9f1e10
+  c ffb 3ab8e7
 runtime/python/natpy_stdlib/os/path.py
-  l 0-0 adade1 3266d3 22d1b1 c97556 1cfabb 5d7766 17ca7a fc31f1 c0a253 8a9f87 8ad72e be4d36 428816 5b56a5
-  l 0-0 599a70 b7857d 355886 a93f62 86a75c 8d7cec 998621 f0c458 5e6754 240b54 b58c63 89b95f 04637b 098b3d
-  l 0-0 7e6dd5 839e96 9324f5 7e6b9f a873b3 c9a5a4 9104fe 87d8f8 da6c45 9d0de7 3ca3cb c45749 d5b7ea 0e17cb
-  l 0-0 82da56 4d67ed 5ab3cc a1460a 657b0f 70415e 9a4b4c 9c1eef f5e709 54e394 bd5f43 a4579e 9a4b4c 9c1eef
-  l 0-0 f5e709 c949b3 a315b5 7c809b 75c9ae 7e7d82 19d83f 7b4436 2cd8a3 01d168 7c3c4d 683baf 39c555 bc4d5b
-  l 0-0 62ec4b 241fa9 99c756 d8e8fc 9e580c 8d8e74 4f2f14 d335f1 af8478 5e4345 a3cfb5 211928 5a7fc2 bd7188
-  l 0-0 bc7a0f 30d1c9 37a3ac 465e7a 47602c 475967 391e31 61fa54
-  c 0-0 d188ae c122cb 5e8fd7 7bd8c3 c1763d c0a1bb d0c313 8a4d1b 606371 eea8d5 12d8a1 6dd365 acbb24 aabf33
-  c 0-0 014660 a83eea ead230 369c88 2699ed 00c968 a3dc1c 238419 06d7f2 5be99d cdadf1 3d1896 47a6a1 c69a98
-  c 0-0 51939c bc5af4 dea6ae 703163 3ca44a 47cc05 24ddc3 1c2afa db527a 378814 84f235 286f59 95337a 0fb937
-  c 0-0 9b1349 023b02 7ca9fb 57b098 d8c0f9
-  c f-f d188ae d188ae d188ae d188ae d188ae d188ae d188ae d188ae d188ae d188ae c8e61f 5402ca 7f4718
-  c t-t f01273 ba2111
+  l 010 22d1b1 1a3807 17ca7a fc31f1 c0a253 8a9f87 8ad72e be4d36 428816 5b56a5 599a70 b7857d 355886 a93f62
+  l 010 86a75c bd7188 bc7a0f 30d1c9 37a3ac 465e7a 47602c 475967 391e31 61fa54
+  l 10? c97556 7f53c3 8ffd68 aae428 5f86a7 955c73 5dd2ff d657fa 8a777c 827ccb 60b10e 3b1a8d c92a29 bb9691
+  l 10? f83aa9 807a0d 0272b4 8b7b92 afb910 715003 271435 a117c6 dc2e19 6d363a e5a728 54b229 47dcd1 c54453
+  l 10? ce5e64 afd4be bc3bc6 0863d0 a2a3cd 2b7a80 7686e7 3b1a8d 4e2891 f83aa9 11d41d f24001 b93d01 3ffc3c
+  l 10? 77fd73 9e48fc 1d8a23 0b5f84 3123c8 371615 792bd6 9910d9 415045 ddd960 ce096a a85daa e6160c 10cfec
+  l 10? 0e6d32 2dd3d8 d14e8a 77da0a a151ca cc11d6 24e902 0e1123 04fbd4 6aaabc 9de273 42b6ef faab47 08dbbd
+  l 10? b5a854 971d67 a65825 a1b0ab d424bc 651a02 8fcca5 d35386 39f052 087356 8d0611 055000 4d31ca c0b9d9
+  l 10? f76283 138186 10ee3a a8ace4 7d0851 8ddbba 60bbbf 7ad4a5 5ae1ed 81c510 ae5840 b76033 284a0a fde8f5
+  l 10? f3c41a f56484 2420ea b71bcf ef0889 308e3d 3126ae 649c6e 2431ee 3cdf0c 36e2df 408af7 87d021 2d2b50
+  l 10? ac4cfc aae1e5 11c8aa 8fff42 8b2102 91d7c8 b88a82 6e6d23 60c91e b39705 faec24 e8fe89 cae5d7 bb93d5
+  l 10? 916ff1 d6f2f5 eaf3c0 d35386 bc2d36 cedfbe 0b3de9 699d85 8152d9 075156 13fadc 423093 11d0a2 bdd3e6
+  l 10? 61ab49 5b865b 7cb069 9b6898 18f9af 641d1d edcd3a 0768a6 45a77b 0768a6 fe4502 e0c547 62a109 a7186c
+  l 10? dafa6e
+  c 0b0 f5acf7 5247b6 0fb937 9b1349 023b02 7ca9fb d8c0f9
+  c 0t0 57b098
+  c b0? 855756 f4c8fa 6ecb07 a2fac4 17e5d3 dd480d b1b23f ae2f35 a90d61 2c987a b5e5dd a2fac4 17e5d3 cf1a0f
+  c b0? 41f391 12b448 0f9051 d114af cfb8c7 18bbbc 1fa017 95337a c85682 f01273 4941af f4b1e3 bbc967 ba6a6b
+  c b0? d8405b 18c2ab f8acaa b3c5ec 63870a bf58ed da7344 cfb07d ace866 db6620 a05d61 37de07 df3cd1 887f68
+  c b0? e8040a f83bc0 e842ab d0a239
+  c bf? 83a93e 3b6e02
+  c bt? de8b68
+  c ftf d188ae d188ae d188ae d188ae d188ae d188ae d188ae d188ae d188ae d188ae d188ae c8e61f 5402ca 7f4718
 runtime/python/natpy_stdlib/pathlib.py
   l 101 0b197b 0467fe c44382 7fbc41 6120e3 f9280c 3afe5a 4641b1 c845b4 2705cc 5feb5c 16dd6e 6d02b7 3916c1
-  l 101 791756 00bec0 21bb74 74074f ea5172 2b7537 64b6b1 c2de34 38e293 802288 5096a0 09c3a8 1ae20e 0bcdd7
-  l 101 ddaf1d ee616e ee616e 21a49b 6e904d 260a9c 5ca9bb 242cf6 320937 db4db1 5b2227 e9e425 cb8635 f6692c
-  l 101 737ba1 d7d38e cd67f2 7f0b7b 71d827 8beb29 8b8fc3 e246a2 cbed02 398c63 c3f90f 5106ed d2db02 3d2617
-  l 101 c882c1 83c5da 647d6c
+  l 101 791756 00bec0 21bb74 74074f ea5172 2b7537 c2de34 38e293 802288 5096a0 09c3a8 1ae20e 0bcdd7 ddaf1d
+  l 101 ee616e ee616e 21a49b 6e904d 260a9c 5ca9bb 242cf6 320937 db4db1 5b2227 e9e425 cb8635 f6692c 737ba1
+  l 101 d7d38e cd67f2 7f0b7b 71d827 8beb29 8b8fc3 e246a2 cbed02 398c63 c3f90f 5106ed d2db02 3d2617 c882c1
+  l 101 83c5da 647d6c
   c b0b c580cb 1f733a 92610e 6a6fbc 973ced 9de340 fe0d5d 67f76f 5eda94 a626f5 f23f29 196f27 3578bf
   c bfb 9f970a e31873 1bba42 5fdc9d ac0efb 9ea22d 7372f8 b62927 b8b9e0 4378db 7396f3 153381 153381 7f870c
   c bfb b722b3 ce89fa
-  c btb b9e329 b9e329 b3c5ec 2359e5 410b4c
+  c bt? b3c5ec
+  c btb b9e329 b9e329 2359e5 410b4c
   c btt 391f31
-  c f0f cbb592
-  c ftf da10a9 703750
+  c ftf cbb592 da10a9 703750
+runtime/python/natpy_stdlib/platform.py
+  l --? 1a77c8 3cbe78
 runtime/python/natpy_stdlib/shutil.py
-  l 000 0aa340
-  l 010 b121e8 b7dcaf 513a10 11670e 6c87cd 788be5 a7a8b1 354826 1953e5 da4956 91f70b d2bf7b 58cb07
-  l 101 7d9b2a 98902d 3004bc 09db1c 5c478f 53a979 dfa6a5 f74acf b84506 b09d10 eb0152 da0b38 48652c c27038
-  l 101 1f9f18
+  l 010 f643c7 b7dcaf 513a10 11670e 6c87cd 788be5 a7a8b1 354826 1953e5 da4956 91f70b d2bf7b 58cb07
+  l 101 b63205 98902d 3004bc 09db1c 5c478f 53a979 dfa6a5 f74acf b84506 b09d10 eb0152 da0b38 48652c 0aa340
+  l 101 c27038 1f9f18
   c 0b0 342f2e 0421b7 45a420 db559e 5b6dc5
-  c b0b 3eb286 1727c7 4fd7bf
+  c b0b 1727c7 4fd7bf 52c3f0
   c bfb 4fd7bf a95310 b0edf6 50edbd 06192f b6ecc1
   c btb 52e5d9 43d896 9de340 69e615
   c ftf 7f4718
-  c t0b 52c3f0
-  c t0t 9ef49e
   c tft 77573a
-runtime/python/natpy_stdlib/sys.py
-  l 000 07cb2a
-  c fff 119146
 runtime/python/natpy_stdlib/tempfile.py
-  l 000 a27886 e25419
-  l 010 f93082 d9bdf8
-  l 101 c1b3e3
-  c 0f0 a84dbb
+  l 000 a27886!
+  l 101 e25419
+  l 10? c1b3e3
+  c tft a84dbb
 runtime/python/natpy_stdlib/threading.py
-  l 000 010bf8 715b89 1369bc 3d5415 41dc65 bb7d64 0c5e9a 486e55 9290fd
-  c fff 7ad3a2 3d4904 fdf05a 963cad 33bae4
-  c ttt 781b5a 0bbe4a 1a63c1 1ca0db
+  l 000 41dc65! bb7d64! 0c5e9a! 486e55~ 9290fd!
+  l 111 9e53e6~
+  c fff 963cad~ 33bae4!
 runtime/python/natpy_stdlib/typing.py
-  l 000 e4affb
+  l 000 9142d2
 runtime/python/natpy_stdlib/zlib.py
-  l 000 8fc7bf
-  c fff b96d72
-  c ttt a17d08
-src/analysis/cfg.cpp
-  l 000 affe0e 4f471e 4b0c6c cc1d49 83775a cc1d49 bf9e1b cc1d49 23b4e1 8f53c2 f208db
-  c 000 128534
-  c fff cffc40 4758ab 6e40fe 44209c 7c3885 0984d8 6f6d8b 762169 11cc12 912f2d 3b2563 dd7413 f80585 c59b68
-  c fff 01acb5 0b3d77 d7c5f0 ce6ad6 3de2c8 08cbf6 326fea 0360c7 0fcaed 5a3308 326fea d8f17b 130caf 9c3a65
-  c ttt cddc54 aea5cc 27efac 6fe824 86e6d3 6727d1 e875a3 df47eb 80e90a 726e2a f34d89 bd345c 9be2d8 a3eae7
-  c ttt a3eae7 76a35c bd345c ab6e2b ab504e a1927b 69ba4e fbc27b fbc27b 862dfe 586052 ffb471 974794 059745
-  c ttt 5596d9 101c40 4a8c56 d65b90 fa48e3 fa48e3 cd8133 514d9d e54135 c29e11 f56a85 1c0053 d1ece0 ce9a18
-  c ttt a95661 08d898 4af222 e1b392 29c46c 677b38 5d3ffb c34ed3 8571cb ed2585 65924a ed2585 6882be 6882be
-  c ttt 1fe4c3 1f34c0 d20e69 3803f8 a3a90f 5ef22c
-src/analysis/conversion_verify.cpp
-  l 000 4e5370 12d722 aff21c 8cd369 cc1d49 5a9445 8cd369 cc1d49
-  c 000 bef313
-  c fff 05e57c f6fe8b cc7557 ec759b 5da009 5faa30 97347a 477408 8b1b3e
-  c ftf 21b7d7
-  c ttt 3d0dda eaae89 18bfb1 7e9575 63ebd2 daa1c4 ac3752 d7f3ca 4e789d ee39a9 d85b6a 4ceb34 5b9cf8 0e3f73
+  l 000 8fc7bf!
+  c bbt a17d08
+  c fff b96d72!
+  c tt? a17d08!
 src/analysis/definite_assign.cpp
-  l 000 39928a 427cf9 892ac3 803290 b78f24 cc1d49 b78f24 cc1d49 b78f24 cc1d49 7ea12d b69e42 0a6fca dbe3c9
-  l 000 060ca8 99e351 4d0cac e3fc48
-  c 000 d0f4dc c16933
-  c fff 429c2a 716e36 537233 2bef72 fd746b 477681 ef1fda d5834a d5834a d5834a 87f6b6 d9562c 8bc35a 8d9646
-  c fff 7529a5 2ff2bb 20afba b623e2
-  c ttt 18f76a d7caf0 2f17f7 62a70a 10abcf 6afb61 f0bf03 814642 86fc68 19630b 35b2de
-src/analysis/definite_init.cpp
-  l 000 338bd0 1b4d69 cc1d49 1b4d69 cc1d49 613507 4231fd 53eb4e d602bf 6eaa5b 0e6157 8f53c2
-  c 000 e495e4 47c20b d6e2b9 b9f85f
-  c fff 97c97d 177444 302736 29493b 647dee a44380 90da63 29493b 647dee d1abb3 fcd490 9c7214 cd0c5d
-  c ttt a73117 cb1917 d2ad06 06f0ed 4f1933
-src/analysis/escape.cpp
-  c ftf afcbf1
-  c ttt b803c7 010984 d0fcfa
-src/analysis/interface_lookup.h
-  c fff 9c15bb f465a6 67f3f0 aa3765
-  c ttt 57843e 6034ea 655625 7c5a3a 4ed003 b18811
-src/analysis/liveness.cpp
-  l 000 7cda95 378fb4
-  c fff 5ce01a
-  c ttt 39c08b 7322f9 4bb3b7 ff1210 b29975 254531 4d520a
+  c ff? 68dca6 50e64b
+  c tt? 4189c1 748998 20d349
 src/analysis/noexcept_inference.cpp
-  l 000 1c88b6 820c1c cc1d49 0baaa5 a7331b cc1d49 a766e9 15ed1c 9953fd ae78d3
-  c fff 0452d1 0d79a8 77aedf a7cccb 03e33c 78ed94 3b5d1b d4be82 0676fd b2e9c0 b83461 dae650 769b60 10669d
-  c fff 3435b3 fb1dac 98bd30
-  c ttt bd0390 4ba600 6c02b9 4c088c c767fc 6af26a 1dea0d 0a9c8c 4ba3e8 d3a631 24edab a5433b 6fa162 1d95b5
-  c ttt 692a10 9f5f24 848a38 ea932c 3f42c8
-src/analysis/operand_use.cpp
-  c fff b86a78 71ad8d e83719 86c87a
-  c ttt a7f492 de6ef7 74e98f 28abc1 924620 2cb66e 15a2ef 6f7f93
-src/analysis/ownership_verify.cpp
-  c fff 3fd209 24cc8b 529978
-  c ttt cbf4f0 53e4f8 b60171 a7f678 3b5d94 bbc6f6 297f60 e62af1 5ca93b b0c3af
-src/analysis/queries.h
-  c ttt 7c3894 d897ce
-src/analysis/refcount_elision.cpp
-  l 000 9f69e5 8f53c2 675b4b 8f53c2 d9294b d9b01b a75cf7 b827cc d9b01b a28da6 d9b01b 180ebe 5ef0c8 f9d9de
-  l 000 16765c 7eddec 9d27cd d9d853 c061fa cc1d49 138d37 dc68ba c44381 6f0e03 a99743 cc1d49 537a84 98cdb4
-  l 000 1a35c7 6eaa5b f973bb d9b01b f9545e 2e7909 d9b01b 8223a8 8a8aac cc1d49 eafd49 9955cc de9edd 9955cc
-  l 000 323dc9 1bcfac f7bcc6 5e2dad cdbf9f 4a7b9e a203d2 21caaa 195ee4 630571 0504f9 45f904 7c4884 74ec20
-  l 101 af744f
-  c 000 393be4 e294b3 9645d2 d3562d 7b0f2e aea370 6746c3 f3350b 513af4 c40a3e e9c1d8 4d5b89 6f27bd f70ced
-  c 000 b10a73 e91c20
-  c fff 94efad 045f4e 57ccfd ca2ddd 0a67e5 d369a1 3e98c3 c23a62 ad8054 f4ab75 8632cf 611ac1 492759 ab44de
-  c fff 7b3f96 239e24 6b33ec a2605f 789828 275060 74cc38 42a3ec 2b3b7c b7d9c5 848c3d 96834e c5f452 24b1c5
-  c fff afb7ef 3b573c 0ad5b1 537f7e c70a99 84c512 9ceea8 9abe3a 65d73e 6077a4 f2508b ad323a 310a0c ae0f24
-  c fff 118a28 9fb46c eae74b e331b9 12b463 b6b2ea e7cbc9 5d0aa6 8c038a d9e90f 78893e c6db9d cdb5be 6b2196
-  c fff 8a3256 c05381 3cdd0d 6deccb c286a6 9f9f1c c6f956 bda52e d77c08 0b7db1 9fe191 ec63f2 452a4c 9bbbdb
-  c fff 3867cc 7137ce 3dd27e d85f03 775e57 45cb31 e53ee6 21ff4e bedfab f1eb6f b777d6 f8d148 d649f6 8bdf3d
-  c fff bea852 7c1293 e95f1d dfda2c 302b7a acaae0 9bcb21 63ae77 138ffb 86aa93 56e572 804eca e3abab 5f0e49
-  c fff e3dd52 11f705 c892c6 394493 db3e10 59d6a0 545fb2 152b67 280ab8 dea5bb bea526 943d00 6d00b7 7664a2
-  c fff a191b2 865d45 b5cba8 191324 eec91a 26f33a 54989c e45d65 d35a0d b29269 7932ab d78b0f bc1ce2 8e2119
-  c fff d722e9 bb41b4 2125b9 467ee8 6b01b0 05d420 36b7b6 a4eb24 56898f 13bad9 f5765e 3fb646 2c56f4 cb9ace
-  c fff 7bb7de 3592b3 9b8295 443ab0 480760 142e16 1e3edb 80e376 5211c3 1dada0 d6bf49 55789c a1fb9c 267521
-  c fff 641d50 56ddcb ee1e64 2fe6c0 440722 5e158d dc5713 91538b 65c0dd dbf1a5 3bfbdb c61f57 3f0b85 4ca680
-  c fff a38144 8367b9 adfe7e 89c819 f88d85 70f55b 023d85 f7b9b4 a75438 f68c1f 85e426 ab5a4b 7059e6 77b847
-  c fff 10b5c1 d4e7e7 e54904 80f227 5bffa7 159f15 3c5fbd 5b7bd8 5e34e9 e0d325 cf900f 9525d0 0e440c 43bc55
-  c fff eb8f7a 1566a6 fdb903 dcdc4a 43bc83 f0a19b 867382 29d717 72a2b3 8cd4ee 023c9f 19e430 8a91d3 523a5c
-  c fff 3e126d 215c54 e3a868 3f5ce1 e3b632 7dc141 e6e302 0b5d22 d8b7c9 b9481d
-  c ttt fa48cf 708444 3f2dc0 3de929 4b799c 158cca 332ddf 7b0987 310e5c 446634 f5a7e7 7c4f84 16a160 6d8136
-  c ttt 7c6d4b ac7ca7 e7a180 93f63b e37290 6b97ec 6c84ff cbada6 d4f2bf c6bd33 c63146 9bc2d0 40f43b 6fea53
-  c ttt a19174 240797 db967e 59a101 69ad8a b07f7a 735d3f d0c975 8a5a5d ca593a 90487c 8ab966 b29c06 203daf
-  c ttt 8a5a5d 8a5a5d abfa0d 54746a 9ac6c1 d6df9b 8b7af1 d56b6f a8e45e 2a0b35 3fb9c5 ae718e c68b7c bafd96
-  c ttt 8e4d06 ae0a26 5290c6 a6b225 00141c 2525c6 7aa9d9 2eb3ca a2d950 71b54d 8e9d0a 94dba2 b7d270 a33950
-  c ttt ace3ec 43231b 507bcc f9abfc 1ff306 ee092d b1bbfd cfb6b0 749974 b1bbfd cfb6b0 ef2648 0975fc 18579a
-  c ttt 3bbae2 23ae30 855976 68367f cb1c39 619d2b 2cdd09 b72999 fd3645 822bfa d1e048 45e4b9 a9164f 3856a1
-  c ttt 7f4d4e 59096a b82054 8a1db2 70fb91 05c519 ea3222 a82d50 9e6071 ebb4fa 10bfc5 37b4d2 f32138 395b7e
-  c ttt d60a0f c1e09d 0fd58f cc622e e557a3 5c5723 45e4b9 eff09f 1094dd fccbb3 266687 ddb938 683e39 753768
-  c ttt 014ed3 790193 fe344e 024337 5d4595 177330 24613a a3cfe3 80e2ba e9fb39 66a743 a3eaf2 424bcf 940357
-  c ttt 2ab51a 50b956 455862 5f1737 add2ce a0ec81 40c22c 229c1e db9c1f 1e68e8 06357b 27efac bc9fc7 642a22
-  c ttt f6547e fe63d3 abeefd 676de8 f1856e a25fe3
-src/analysis/ssa.cpp
-  l 000 a57781 4dca13 395780 cc1d49
-  c fff 94e64c 5de528
-  c ttt 0a7574 eb2dc7 b8b7fa
-src/analysis/ssa.h
-  l 000 1d75a9
+  c fff 1d8c07 78ed94 e6e7f5 dae650
+  c ttt 77a982
 src/analysis/store_effects.cpp
-  l 000 cc1d49 a05265 aa12a3 4b9bb1 4ef34d
-  c fff 94f0ba b7987b b80613 e9343b 866dbe 403dba 710e6f 0676fd 895353 07b67f 8d452e 491d22 a823f5 538012
-  c fff f285fb 116a6c a5e240 55dfb1 e4bbb7 b0c527 68133a f33e58 3435b3 85276c cfe05f ee709c 6fc73e 5fc7ec
-  c fff a64529
-  c ttt 3068cb 0d0080 f81bea 840e9c d5656d 822456 debe87 c0a368 b3b489 c6d1d1 04229e 3db9d2 3db9d2 1cabd5
-  c ttt 25120d 21a07f d5a93e 3be402 9828bb c3c852 eb7b4a 4232bc
+  c fff 840f88 55dfb1
+  c ttt 395d43 7fa47a
 src/backend/cxx_invoke.cpp
   l 101 bde624 84fefc 3972d9 43f58c 1e185a 6ccddc f0c9e4 8dd563 a6796f ac2af8 e28a49 d2fa21 b25936 6d1765
   l 101 471333 73b016 46559d 23e7a5 a5c13e 0e7a32 8fabe6 e05e8b 18297b
@@ -412,212 +215,50 @@ src/backend/cxx_invoke.cpp
   c bfb 0c21cc 2947f0 bf2b00 cc185d 6c44cd cade14 9eae03 e10eb2 689d86
   c btb b47f60 6bba60 d6aeaa aa3c9d cdb235 b3681d 5890be ef91d1 2fcb7a 0dea25
 src/backend/process.cpp
-  l --0 9f3c53 a098b0
-  l -0- 552a84 0a52d2 459d68 84f636 718d85 35fcde fdaa8d 17a1d2 75e398 b8286b d9b01b 0d9e29 5c4f26 adec78
-  l -0- f2992a a098b0 4dc80f 83977a d31047 48dd10 975450 358739 9c535b
+  l --? 079fd2 7c39bf 7a0d85 5a20aa 3858a4 0f0f37 ad2637
+  l -0- d31047! 48dd10
   l 0-0 305e69
-  c --f 35cfcf
-  c --t cf4e64 324270
-  c -0- 732e14 b83f16
-  c -f- 5c21f8 da7873 9f8692 732e14 790d21 0900f0 48907a d76297 757962 57840c 7decd5 de0b09 bc5de5 717ab4
-  c -f- 929c8e aa8ac3 d65c02 13a96a b72ca9 e3dd08 a31732 0f583d 5ade69 1cb5ca d3e3ea
-  c -t- 9cab37 158488 9aa7a3 fc491d af7821 109049 aeabb1 fb3d0f 656ab8 3a400f ad9fcd ea966d 578722 578722
-  c -t- e0c59a 6b5b4c e55e24 93ee94 fd6476 bc7dcb b609c6 b79a6a 44e5f1 33fefe
-  c bfb 4d9728 6aa703 9ac339 57599f
+  c --? 712832
+  c -f- 5ade69!
+  c -t- e0c59a
+  c bf? 57599f
+  c bfb 4d9728 6aa703 9ac339
   c btb 35e7d3 7aef00 c5ef3f
 src/backend/vcxproj.cpp
   c btb 07c257
 src/cli/terminal.cpp
-  l -0- 4c5315 f3f9d1 35d3ef 8489cd a1737e a9d254 ddf726 064b33 fae246 50c219 9622ed a089c7 7a4ac4 c0d7be
-  l -0- 6eaa5b
-  c -0- 0976f8 900f97 cfb936
-  c -f- 5ad698 3a8996 f92095 cb230d
-  c -t- 4e25ae 79e7e4
-src/codegen/cpp_text.cpp
-  c fff 1cfe8c 42a82c fcf117
-  c ttt 230c43 18be5d ae17be 83baa0 873952 1e1c2c 114c63 cdcd67 d750d5 5f3fbb b68ba6
-src/codegen/emit_bootstrap.cpp
-  l 000 6c055f e2c3e7 5591de 1d5933 a0173f 59cdf3 8d165d
-  c fff 0faf0a 0974a7 091870
+  l -0- 7a4ac4 c0d7be
+  c -t- 0976f8 cfb936
 src/codegen/emit_header.cpp
-  l 000 b60558 7f1546 4a9d6e 168191 6bf8e7 e2d883 a8a1e7 9955cc 0caf21 9955cc 8f3f29 955766 4be61d 6ccddc
-  l 000 6eaa5b 338bd0 06a479 201a20 48ffe8 b93f19 0456b0 5f2662 8f53c2 8359a0 905baa 12cde2 05bf3b 5fbd32
-  l 000 de786c bb4bf5 c8da2b e66342 6cecc6 6ac768 b295d1 890284 95cd1d 18f3a7 ba0c05 5ee0c4 9b5e14 6d796a
-  l 000 85be17 6c7d53 664f77 8f53c2 2831e8 f96f57 7c19c4 5d34df 4ff8e4 654cc7 3bf231 062c23 930b29
-  c 000 184b19 1ae8ec 70996a 4393d1 62950a 608a70 cb7109 e823b2 925ccf d10e6a 8cb464 d9786d
-  c fff 57a3a9 f5b9db c3054d fb83e3 d07f28 d094b4 4330a3 41dd8c 4c8ab9 a0ffdd d5ac45 d21c6f 8b9dc5 c5d7bb
-  c fff b5e48e 3f4059 f3ade2 4a6642 1f7ca9 58ecb7 4ee345 85df5f 5d5d00 c378d8 b62455 ee8766 719630 0713e1
-  c fff 4b75cc 9a80e9 91f781 c4f5e6 b137ab 037316 ddb676 af5ce5 f80d50 366fc9 1cea33 f87107 c908e7 9260e4
-  c fff e26c74 3b1b66 be4b59 faeadc 220536 7e3646 04c6df 181878 79b866 400347 2c7a44 c790d1 42c660 4e7391
-  c fff a0d9bc e329db 979d81 ca605d 638412 b72eb6 a12375 680900 a7649c e6d074 2d25f2 26873d beeb8d b118f7
-  c fff 8d832d 8e3f3c b118f7 b118f7 3c134c db5495 a7f8a9 0ae9fc 231f52 84a9be 3090b9 248dca 4d5777 91fb83
-  c fff 41db28 7cae3b f9568b 4d0186 14f2f4 4e3947 bae8a0 24843a 50035d db5495 a7f8a9 c12916 9d40cc 511d59
-  c fff 4fda0b ef2488 e60c01 1b15c3 afc550 d80ac0 48f46f 606af7 c71efb 6b48b9 8d9342 8d9342
+  c fff 1bd26e e41e1e 58ecb7 c2bfa0
   c ftf c5fcee 01ed74
-  c ttt 10ece8 7ee43e 29917f dfa5fa 9537e0 34abb2 e549f3 fcee96 a7fa5a a24cbd 132882 3fcded 4a703d efb33b
-  c ttt 6fdbb1 c6ae33 815c83 bc68b5 a3aafe 8ffccd 323fa4 3add4f 0f2af4 d6a70a a8f79a 3fd4a9 1aa0c7 181941
-  c ttt b379fe f646aa d834c3 55bc8f 9f4988 1ae8ec 70996a c91121 6a96aa b4f7d8 dd0e2c a8607c ae0d13 7821a3
-  c ttt 40fc16 fabbcf 408389 bb848d 10b6c6 574380 ac62a5 8dd446 bc0a37 9f415e 2003c2 7aa0f8 1a3efa 151636
-  c ttt 3fcded de6203 5372be dfe643 d4e752 632a06 21d804 da88f1 21d804 da88f1 b4107e 974533 b4107e 974533
-  c ttt 904c64 4e92e7 1d55cc ee42df d13498 aa7476 5038b5 043ea4 6532f1 0643f4 d43ed2 98111e 11702c ea97d1
-  c ttt 694b3b 08ee81 b13d3d 3399e7 4149f4 a24cbd a24cbd 8c48f4 e1e459 777023 266d9a c483b5 702973 7863d8
-  c ttt 219577 1221b3 c1798c e72e76 69e778 2e0291 6056b8 a99e50 f03d87 1b4ba8 51398f 2fcccb 01651a f373a0
-  c ttt a31a9a ada4eb 51e7d3 152a18 49a239 e187dc 5edfe0 8e9522 06cbbc c2d4a1
+  c ttt a1ebc9
 src/codegen/emit_source.cpp
-  l 000 a43edd d9b01b 18d91b 062d05 6d796a f2cbe0 38ff1c 9e8e58 5d34df 12cf72 4ce3af ead5e4 da6fa5 87a349
-  l 000 abe727 26e62c 7a8cfe b74b17 12d722 12d722 12d722 12d722 70e24e 361022 1676d4 d9b01b 20d329 d9b01b
-  l 000 89c3f4 3621a1 cc1d49 8c95f9 0802a6 2120e9 d9b01b 74d968 3438be 3090d3 49e830 ff0a36 49e830 6cc7fb
-  l 000 3a63e1 4567e5 6eaa5b 16aacc 6f75a7 8f53c2 2b1d91 49e830 3cbe6b ef43bf 269688 d6636c 6ca37a 6275ef
-  l 000 176232 1b9afc 7107c5 9fbde9 58ebbf 6c6f14 8b665e 27527a c2a07f e0757b e68013 3b49ef 0d2299 c0e113
-  l 000 af1e57 7a8e41 ef9ef5 863683 91e609 8a9895 31b341 a56b2f dfbbf2 1ee12a f9d9de 694c9f 278226 22078b
-  l 000 ea69e2 583dc6 be9e57 ed2c51 c94f61 0b270b 21dccc 941673 07b0e5 e6c1b6 d4eb2f 82234c 7e460e ac2ea6
-  l 000 191328 de073f 1e12b8 3b00c6 028760 11746c 77f474 87e63f a2cf5e 88ae84 c06fc2 f15b50 49e830 c84646
-  l 000 1ee12a 31b341 f46a0f b603cf e0b091 36babb 150d25 a3bd74 3e1ff0 3e805e 031201 258309 4a8fcd 367c9e
-  l 000 8dbcb1 3bb2ea d920d6 716ee7 66787e 8818b3 1cd92d a7e3d6 79bb60 903523 325b40 f0d726 1ee12a 414616
-  l 000 8e578a 97d809 dc6040 1d36d0 d28448 812b2d cf90f8 04926d f06d97 cc1d49 ce2f07 83fce0 bf767c 06ff8f
-  l 000 40050f d1ea46 c99beb
-  l 101 cd5ae6
-  c 000 d9786d 3a877d 75794a 291285 6fa241 5f87d5 986ccd df5b02 6b2a5b eba0d9 65f788 b392b1 42565b df9cd8
-  c 000 c7b880 658c9c 90ecb9 1694de 339679 fbe544 8be851 8cf4e4 9441e5 2ba14d 80bfb3 74f1fb 07b589 a5b97b
-  c 000 d5dba2 2cd61f e23700 a2b1c4 bf1c29 5e1fac 27b33e 93a029 002b81 cc1e14 a6eb5b 45307a cd149e 2036ec
-  c 000 ef96b7 d1f5c5
-  c fff 00246a cea585 ead719 5a64d5 5e27b4 bf88b2 06ff32 2c065f 3d8a7a 5fd58a 3fb2a0 d9a54d 6fae24 d3f483
-  c fff 4be9c5 c3933d 860e0e 4ebb8a c376eb d14f13 ef7371 59e090 88dc76 a765f4 a63852 72ff36 fe7d7f 1c2861
-  c fff f9a872 097d1d cc9483 215163 feac2a acd9bb 2c2f2b cf62d3 d9012c b916b2 10845b 4cd3d7 cb6740 be9d60
-  c fff 9118b9 a99929 49f4bc 5d74a6 b62455 3c7fc4 1a0501 8ca109 1a0501 5b6ecb 64de3a 2c1744 97ee7b 95c7ac
-  c fff 104df8 3a548d 9d5d63 ed78cc a0a089 dd0fa1 802b37 006028 1b4708 2d1de7 9fdb8c 4c1a0d 4cae85 324497
-  c fff e129d0 1c5e45 898341 960562 c5dd4f 0704da 1f690a 481863 17e9e2 7c6537 fd6949 6f149b 33768b ccc13e
-  c fff 289b44 50c1bf 1c1762 a5a2b7 dd6022 387a2f 0e19af 289c2a 0152a6 e27c34 74af89 06813d 256753 bf1d85
-  c fff 191f91 6132f2 659dcd 10f7cf d7b0a0 36df67 bfcd53 6c466f 20a615 e56c93 84fbd2 137009 f217ff 34e4f6
-  c fff 3f7a6f faf09d fad3cb c7ff74 d6a02f dafe21 b12864 67b2c6 f0043f 979cf4 dd73a3 feaee3 ca2f12 67a0e5
-  c fff 012478 ab50f4 a63c62 ff277a eda9ac 9363ff 462a03 b9d4c7 7efe80 6336ed 372e6b 939ca7 43e53e 36de55
-  c fff cddc35 abfd7e 509754 dbdcb0 78e5eb db22ce dd0eaa 56b18c 33f8d1 644eb8 859dc7 70149f b820b8 59ed1c
-  c fff fef093 f98ae4 891af6 848ab4 2cb50d 114024 f919e5 cfa935 0f6b12 02e535 1d0fb4 3b26df 561775 cd92e2
-  c fff eaf482 cef677 b061d4 afc926 0b7e4e 1632e7 d8c11e 95ab7d a7eb75 a7eb75 d60bdc 93ddb0 c2873e 42d962
-  c fff 395a84 216cf5 ecfb4f 321813 971bfb 5f7f94 d60bdc 93ddb0 0b4c2e f05ce6 4bcc4e d7b82b 7973fd d33633
-  c fff a4860f d3935e da4839 e53ee6 21ff4e 6e6f3c cdd5e8 362894 df35e4 9e2307 4e40aa 708987 aaf860 a4c7ea
-  c fff c4bf1f 8630bf 9ed1a9 7d1aff 9ed1a9 a315d0 ebf7ca 2f65f8 4fd4c6 c64385 89bcdb c2b52c f3e869 883a24
-  c fff d6b288 8b85d5 1c04c2 77d4dd 58d778 c82176 a1f4d4 d8043f 081a25 5f6a20 032ad1 7ef1a9 5c4039 48f927
-  c fff 4b2257 4f052f c793f6 202ecf 10c767 b68c66 8768be 0c2d21 6380ed 4e8a17 0afe80 a7c623 7376f6 8b4795
-  c fff 0a22b9 1ce20a 88dab8 bab193 5409ea 059168 399552 7f0db3 aa7c00 6cd0fa e6f41e 847e3f e16c05 354932
-  c fff 09fe4d b89e18 6a3a21 630a82 184411 2a8aff 8247fc d7fafc fe6520 49352e 2db213 1bc7b7 1fa065 89857b
-  c fff bad0ff ccd595 dda861 a211aa ca29e1 86f783 22f790 50e19c d885f0 2741aa b3317c 46475b 81f313 b9d9d3
-  c fff 68fb93 300192 2a1b0b 96d9ce 9f8d1b 46475b 81f313 c228e8 c4e91d a7aae1 e9e6bb bfa2a1 66117b 00c99e
-  c fff 9c781f 064ab3 1831bf 509047 c41637 0f7729 1ce22c 0170c0 242050 d7d22a b75dd1 ede346 718bed 5cddf2
-  c fff 9d2890 84da05 7cf24e 2c9726 8e6731 1d8a55 e9adb1 e4cc8b 483838 3bac17 a62b3d 0f1f5c 33bfc5 7173ac
-  c fff 72eb48 ca5cc8 6f185c 68f229 1a8008 53f58b 0737ba 717adf e9312d 366c39 3fbb5c d25b6c 4f3b6f 352fe8
-  c fff 584fb6 9bfc54 e41ae4 cfdaac b99873 b5a7fa 7fddf0 14f236 6336ed 47fbd2 51bc57 7e822e 9f9a4e 563dda
-  c fff 09a38f 640dbe 1a43d9 aa65ac 1a548f 5d8305 c57b80 9b304d bdee0d 7cc35c 53801c 4208b5 9f8b0e 900824
-  c fff 9ae729 6dbae8 ba785b f4db7b 88e00c 0d1fb7 60cdfc ba0842 a8a3d8 740b1d 80bac5 412dec a42515 b2ab9b
-  c fff b52f8c 5ea1d9 c0bac9 eda1ea 26200b c6c912 44d487 f0e40f 302e5f 7a9976 1b6343 153ac7 1e2042 a68772
-  c fff 41868f 44299a 24bf37 4e7545 3fe1bd 2b5b4c 9f604f d73e55 ef4309 0afe80 1eed42 857a76 ab732f e1a128
-  c fff d47356 6fa90b 6fef65 3e20d0 8bde47 3016df b2621c bc7d20 ada1a6 e54a33 8f86ea 4e4efd 234e5c 6dab53
-  c fff c1ea1e 304f92 f140d8 3e3227 55d9fe e25add 364a41 85ca11 725d2f a211aa 99cb2f 26200b 167bf9 d1ca70
-  c fff 1c499c 2225e5 f9a7c8 a973c4 6d85d8 b53261 569e3c 6c9ccc 275682 7a8a8f 04e02a 622d3b a6d400 eb732e
-  c fff ec0703 cdb752 58f68c 8c6193 1ad6e7 824e08 5c08d4 9ec2d5 b72fd6 e816da c431ac 560040 27d525 8d6497
-  c fff 1cd841 710844 04cdf9 a3efdf 68d789 df8e3e 824608 1ff3ab 88c159 747b25 8973ad bbb0c4 c65883 80a64f
-  c fff d13c64 bb8538 ba2cb1 b4ce99 d9703f 180dba 694115 354c7f 694115 d9703f 180dba 354c7f 694115
-  c ftf a9f1f4 884a3f 48f246 21b7d7
-  c ttt 168a5a 10a12c b12c66 3d6b2c ebb83c 06d3b0 6c31db 5b9e20 9ec095 82b7e3 1c87a0 57d904 41a155 eb190f
-  c ttt 11fc7b e7ce3e 91ff29 866278 5fbc22 e187dc 8cb464 d00097 7af34b f740d7 18c1a2 631929 b31860 0ee9db
-  c ttt 4c3fdf 77cc88 c64941 74f00b 23ff6c 76a856 861520 5a6a4a 77fe1f 7bd5dd 1e85b0 ba61ed bd1761 7aea87
-  c ttt 66dbd0 4d1b8a 2fcc53 eccdaf 4d7004 df3ab3 16d1a4 553500 0b291a c471bf adf4cc 4d1b8a 25c1bb f54979
-  c ttt 8daf11 a24cbd 534679 a0cce9 324497 4bc791 ae61b3 f56083 09c756 951d72 481aab 1b8ff0 7a8a6a 566c7e
-  c ttt 87fdfc b52ab4 fe3aa4 d6a404 85d869 395d73 18ce28 6f2d8f 759dcc 6f2d8f 0717b0 98b812 c1767f 8f14e7
-  c ttt 11a29d 5f5801 5304f7 856662 55e379 a855cf cacedb 2f1601 5aac57 69eec6 477d04 2629e5 afdab3 11f895
-  c ttt b57568 74200e df8845 bcc9c7 be1c66 0633b8 af180b 367972 610236 beb88e 4fc973 14f82e d7abad dc4478
-  c ttt bd8b09 183b4a ca475d 2fc61b 31a389 583396 c22596 509628 99020d e16d5c a6340e 00b9bd 7aad4e 59c89a
-  c ttt f740ee a2cc2b d3b90f 8a1fcc 716e36 a32a4e 17ef8d e4f8f6 51658a c3d531 300817 82c322 65e77c 65fd0a
-  c ttt 74e275 0b8ed4 83d5a0 cc7e09 e7d012 0942ae 43c2c7 dc8c5e f48923 a873d7 44a3b5 dc962e f92c0b 7b41c7
-  c ttt c5b515 3f4a44 30f7b5 adacb7 766673 9b8489 f3a813 9c5d22 a23f77 7d83f5 6a20cc c6fc79 8ffa50 a2a58e
-  c ttt f6c3c7 0d401c 5c5b45 647e64 b57568 509b2f e94ce3 ef1ec0 bcb1d5 ef9e10 c1f288 365757 81416e 18ace3
-  c ttt e2fc23 e8c52d 33e802 45d362 8cd5b7 d376fc 900170 79ca60 497655 77d970 ddbce3 9b5c80 5fa9ee 7c54a7
-  c ttt 9a8452 b93e1c 65a3f1 d9c06f 964596 0256fa 495933 e090c2 fb6812 32907c eb090c 279a33 66e6dc b4b53c
-  c ttt 8db9e3 ac0366 6f2de5 2ed363 9cfddf 60f802 0ceea9 bd3bb8 c0af97 c0af97 59ea34 b76479 518853 ab240f
-  c ttt d4f235 8a2c46 7138d9 06c3c6 b2b7fa 7cc303 66be4d 655c11 27d387 53c13c 1cc95a 80b98f 58c3b9 6bc3ce
-  c ttt 681ef1 04174a b52f04 d0cc8d 9d6d53 89ef47 b759ef baa1fb cb9c5c 6a14ee cac6f1 d1dd4b b6813b 1d12db
-  c ttt a79efa a7d1b6 2c6a5d a5964d a5d7de 81f6e3 df388b 3f8d8d acb2b6 f0891a 3d750c 808987 3be7cd 704851
-  c ttt fa1eaa 65cda0 8209c4 a3b9d0 61d9b2 67ea5e f58d89 48d353 0309ca ba97b7 6add54 747760 e2a401 c259c1
-  c ttt 2ccd4e 2aef53 3b0c50 2c065c 24080f b2d624 ee18bb c066a4 d9670f 3519d6 cfc46b f9eef0 b8a57b 54af59
-  c ttt 80cc83 60c455 c39a8a 9b3b81 e64a42 f6dcb7 87fae7 3fe05a 645eb7 c33c6b e67063 900170 11106b 5e0996
-  c ttt cb3ea4 56a0a0 be8514 6a96aa 9358da 3124a1 ec1d42 05f56b 840553 0e2fa7 b0e711 7b7743 5e99b3 d97cd9
-  c ttt c6c9f9 1e3425 d0149b 39b2d5 a582dc cdfd2f 4828a2 518827 711238 4151e0 1b0155 103113 4bc61c 103113
-  c ttt 4bb80e 5119fb d21f1f 363b90 7e02c2 f9f805 fbb1be 480c9c 7324d1 515e2f eb3605 74a831 1f3d10 e3d31e
-  c ttt 0e4998 c096f7 8ef29f 542dcb a1c06a f8416d d536d2 efc42b c2618d 1320a4 3087d1 153d75 2f8c8b 4d6af1
-  c ttt f116fe bacbde 80aacb 37bed4 f60d60 956729 832d61 e64377 bd4c84 b374e3 daa05a bad244 f1c949 7a8946
-  c ttt 132dbc 579cbf 972e7d 048a29 a5ea06 31b1a8 fb6194 57715e b2b34a e4e32a 0e672c 301965 6b6ded 6669b2
-  c ttt d2b91f 9a6f92 ffd77f 05f024 ff1a02 66a283 ce7384 e0185c c0645c cc95ba 35229b 256483 8fdbb3 449325
-  c ttt c78911 13a4e5 9e5695 73fa29 06d97d 65fd0a cfa2d1 fa44d6 c45773 4df12e 1e081e ae47d8 0f1fe8 876d5e
-  c ttt 29af24 40a84d 876d5e 43c2c7 dc8c5e f48923 85816a 440511 c539c8 1ffd17 589e67 143183 ddd8f5 6d6324
-  c ttt 8426ef af7ec0 476492 6ec787 3561a1 a499ec 81d9dc c9e1c3 b16404 c5524d 0ac806 46ecdf 1651aa 2a29eb
-  c ttt 59108d b16404 bb658a 24eb64 2b8d6f 785af9 576d11 861d38 30b359 9d2418 45cb18 546051 c879df 545552
-  c ttt 044d15 bca36e cd782c 54ada5 130885 17db19 c13f15 767012 0c9452 e0b188 95e1aa c12f37 44c9d2 aa7862
-  c ttt 257e3e ddd516 24eb64 3a8920 663aed dff08a a32993 9b5db4 240f4e 1885e7 b88747 71064a a9b641 99b55e
-  c ttt ddecfe 57a96d fa8c11 8b7a33 61b284 0ecc29 a0678f d27f3c f3f7cb 6fa734 a4c937 ac08e5 ee18bb 48a75e
-  c ttt c597a0 6a9408 1cabe1 38cade ffc946 8009d7 4a34a3 fd5863 792f4e 4ab7c0 9112cb 8a85cc 694e9f 3f3fd3
-  c ttt 3dcbf9 3a7403 f202df 73b225 d6a738 6e4bdb dece47 0e135a e1e601 8bbe4f fe8d6d e7a4ff a24337 3ff6af
-  c ttt 3b094a 399853 0c11b8 3a39a3 5f598f 7314dc 952432 3c8d8d 0164bd 4f3199 2ab87a 4e376b 68ef8e 2f9b62
-  c ttt 59f859 4a647b c92d41 61e243 d444a2 2e7ceb 12df7f be36f1 d31787 93042c af2aae f9eef0 c3ffbf 0e3672
-  c ttt 1bac08 c92d41 61e243 a3c010 56a0a0 a3f1c0 9e7706 08656e 0f6ab1 c4c3be ee7b9a bf8815 1a8a7b eb953d
-  c ttt c92d41 61e243 500f54 c08957 93a029 836e55 ca08eb 209f9d 8f1528 21b627 6aaa72 66e84a 65f571 ff93c5
-  c ttt a01178 f2b14d fe5bb6 15e399 95b1cb b17af1 be3d39 78da93 56ab88 600fd3 8bc4a4 3f5403 543648 c477a5
-  c ttt e21c1d 6a73aa dcfb22 b7b0cd 01e531 f0544c d88728 f0544c d88728 c6d7ae b9ecb0 33b78d e78a6f e6a08b
-  c ttt 1cabe1 64a1c5 dcab7f cd23ef feeb7b 6f23db 196a80 baf6bc 2d2676 d40e89 fd9112 6bee2b e5456e fd0b1e
-  c ttt cd8a94 ef3860 129474 702504 8c6f1e 0abb0a 247add 2e41e2 50c2bd 432558 31165f ce7278 caf006 ccb90a
-  c ttt 72cac2 5654a3 ff95d0 b2b7fa 9a127f cda487 be55af 7987d7 cd2020 9f4024 4d27ff 1e9780 39e744 26a919
-  c ttt a4e1c3 92a620 112e12 d71a6d 908c18 ae58a5 a12727 908c18 ae58a5 b660c0 b25d5e 7b0987 7b0987 e52237
-  c ttt a641df 27efac 7c6f99 8a7c76 73f9bb
+  l 000 d2b0f1 f2cbe0 38ff1c 9e8e58 12d722 12d722 12d722 12d722 297e90 ef43bf 269688 d6636c 7b44a4 9fcfb4
+  l 000 21b0d3 7107c5 9fbde9 58ebbf 6c6f14 8b665e 27527a 5b6011 6fd970 6594f3 934cea a85bc1 e8224a a4e441
+  l 000 133b36 a42b48 c99beb
+  l 00? 8f53c2
+  l 110 8f53c2
+  c 000 291285 c7b880 90ecb9 1694de 80480b
+  c bbt 655c11
+  c ff? cf4ec8 33c7ba 1616b1 c2e38c 5c391e f17b8e
+  c fff 5572d8 5fd58a d9a54d 3a877d b62455 4cae85 1c5e45 b337de 9ed1a9 7104d8 8768be 0c2d21 6380ed 4e8a17
+  c fff f4a851 c202eb 12381a 57b21f d7d22a ca5cc8 196066 5ea1d9 b7a54c 364a41 1fe37b de5701 9bb3d1 d10aea
+  c fff 209f07
+  c ftf 884a3f 48f246 21b7d7
+  c tt? 72ccf3 2fdcb0 655c11 b571e7 3384e2 8d4354
+  c ttt 61906d 805248 75794a c1767f 8f14e7 11a29d a24a13 e7f67b 300817 82c322 cbf263 79a41c a0f99c cd116a
+  c ttt b87440 56085b 288c69 d83d7c 622d7c 56e998 d1dd4b b6813b c33c6b b55191 875c63 94a81a 535148 f9f805
+  c ttt f8416d 87e636 c20361 c0645c 8c4e26 7d5ee3 30b359 9d2418 781490 bb69e8 b7fd93 63729c 9e61cc 39e744
 src/codegen/evaluation_order.cpp
-  l 000 bcade7 d9b01b db4ac5 d9b01b
-  c 000 a2e914
-  c fff 37833c 3eca0d 44b87d c8ebd2 953367 043cca 102b3a 5a0ee8 e776da 270493 86f969 92817b a39aa1 75a25d
-  c fff 7ef43a a0f194 a49af4 5c494b 94b4d0 43f83e b91e5b 3b8e14 1d3baf 5a9320 90bb89 32c98c 917418 c85026
-  c fff 7ae8ea e7f954 a60abd ce9e6d 1fb953 7f8e6f 79c51e 93fd9c 2e061e 6019cd 1412f1 9f3b2a 4a9a78
-  c ttt bb4295 39df82 3c5ed6 0c5869 8743c6 193da0 787ae2 276108 a2006b a05db9 c7156b c5d836 fadcb4 f93ded
-  c ttt 071522 0bb134 ac8131 ac43c5 3c8794 8e8354 1a6deb 7472c5 93be6d 2df776 2734ca 517fd0 4af222 ee757a
-  c ttt ec2e9f b55c04 ec2e9f b55c04 b11ea7 47931d 23e7f1 24781f 893d6b ada92e 3e22e2 585134 3fd242 ae51e2
-  c ttt 8606d4 016480 2d333e d12245 0eebc3 3061f7 ea8e97 8f13c1
+  c fff b489bb 1412f1 83d90b
+  c ttt fa2bb1
 src/codegen/header_deps.cpp
-  l 000 a19dbf ccb324 8f53c2 99d686 9f6194 a903d3 39ef31 794ead eaefbd f015d9 37f49a 8f53c2 6eaa5b 8e859b
-  l 000 3e956d 8f53c2 a83659 2eada2 8f53c2 b955e6 e7d88a 8f53c2 7d3fc1 7dc984 4858f7 cf3bfa d9b01b 2a1bad
-  l 000 52b009 d6219b
-  c 000 7f4649 a4d069 9613ee
-  c fff 4fdaa7 c42522 ee0b97 5eb4c8 bbdf92 473487 644b51 1de179 abaa73 7fb3bb de6237 613ded 2cdf9f d8e320
-  c fff 3d8cbf f10576 a369f9 994ddd 229465 0804e7 88a43a 5d7e43 26cf93 d6e6e8 5ed250 90739a 907dac 9a2e78
-  c fff 3afb74 c8d007 455b59 70e842 59e98d 83797b 032398 449f75 b3045f
-  c ttt 38b981 d4a6c2 e76a93 9f3375 064395 a1650f 1cef01 4d9100 b3df77 c0b29d edee4d b17a57 55f123 f37279
-  c ttt 1f95ea b6050c 0c334b 9fcf03 0b96cc d695f3 0da088 7ea166 f2ad78 c19b16 826463 36e01f 755c41 d0a375
-  c ttt 48dff4 511716 73e4bd 362ee6 a0e331 92322a 8e0cce 446900 79d7cb f4019c
-src/codegen/int_range.cpp
-  l 000 eab6bb e6b835
-  c fff 24d44a 10d37d 4a1cf4 69c3d2 cbb3fa b8ebc2
-  c ttt 87e2c6 85e0e9 d91370 f20873
-src/codegen/local_decl_plan.cpp
-  l 000 452c6b aaf813 cc1d49 cc1d49 cc1d49 17b3a1 fd6e4b afe9e6 ba2cce 1fbeab 2d549f 338bd0 49e830
-  c 000 808fe6 f9a2ae 909590 846fa7
-  c fff b2b666 0cae13 cfb79d c7f4ab 1041b2 c36818 e471c7 8225b6 1c8111 b2b666 2dac43 393cae 16bf68 65a4da
-  c fff 04e9dc 918525 310952 1bd9c8
-  c ttt eb835d 37a973 c36524 630530 939dd3 d9d49e 78e175 46369c 4374b1 46369c 406301 d4c45a 0a0331 86f717
-  c ttt 2cdccb d4c45a 93d4d2 ab1a63 d147ac c8c4e2 bf10de 34792a 8b8b06 cffc5e 107b0b bdd168 ecf1e9 70d50e
-  c ttt c63f91 448971 f7bfa0 7ee7c5 f7bfa0 0957af e4915e eb835d
-src/codegen/noexcept_check.cpp
-  c ttt f3898f
+  c ttt a0e331
 src/codegen/type_mapping.cpp
-  l 000 f57658 5723a6 30a5e5 6db41f 7667a0 514a91 309e89 0e30d9
-  c 000 0fd029
-  c fff d33efd 1b624a a04bb1 4610f0 c97012 f84721 9b2107 d62cdc 1de97b 5ecefa 05c268 0b8296 6303c7 105f41
-  c fff 930875 eecf70 26492e d7763c f1f185 fee331 2a1a1e ad65e8 c1df50 6a79bd c95737 45da2f 0e9e5d
-  c ftf 44073f
-  c ttt 3c2ee9 cf4011 dd9cc2 b9f996 8eede0 f394c7 e0e810 d28fac b8c9d3 f6b2bf a1849e 4de73b db42bc 1a2cf4
-  c ttt 56b95f a30a44 937fcc
+  c ttt 6beb36
 src/codegen/type_mapping.h
-  c ttt 9bf5f3 bfd596 c7df64 fb26c8
-src/codegen/writer.cpp
-  l 000 99979b ebc98d 9723ab fc3226
-  c fff 8a445a d33bfa
-  c ttt 12d5a7
-src/diagnostics/diagnostic.h
-  l 000 31f32c
+  c ttt fb26c8
 src/diagnostics/render.cpp
   c bfb 0aa012
 src/driver/atomic_file.h
@@ -627,64 +268,54 @@ src/driver/atomic_file.h
 src/driver/backend_build.cpp
   l 101 f26ce8 419356 5b3cae 9b3670 dd63a7 c7c3a6 3292ef 935ca3 5a6e76 71fbd0 88423e f6d564 afe149 f6d8cb
   l 101 d9b01b 2ab6d6 44584d 8d1309 ae8b3d cc1d49 b2ecf0 e085c4 cc1d49 bd1be6 56095a 9c6223 607ea6 86f647
-  l 101 67c1e2 f972c7 60b18a 9fb701 b3ed7a 75dcf2 2938a5 d9b01b f7db40 fec16b d6219b ff910a f66348 46ef3c
-  l 101 7d32ae 80edbe 392b7f 465644 b86d1f d9b01b 4ddf4e d9b01b db0929 a6ae17 38e4a4 d9b01b 8e5583 957c2c
-  l 101 6596ae 8e216f 77720a d66efd
+  l 101 67c1e2 f972c7 60b18a 9fb701 b3ed7a 75dcf2 2938a5 d9b01b f7db40 fec16b ff910a f66348 46ef3c 7d32ae
+  l 101 80edbe 392b7f 465644 b86d1f d9b01b 4ddf4e db0929 a6ae17 38e4a4 8e5583 957c2c 6596ae 8e216f 77720a
+  l 101 d66efd
+  l 10? d6219b d9b01b d9b01b
   c b0b a2b8f7 18e4a9 827b19 df377f 3e9d63 ad360a 2b2fab 027515 5638dc af70e4 e9cace f23eeb 1eb3ba 3e2210
   c b0b 31b629
+  c bf? e26b3d 11cad2
   c bfb d7ab1f b7e599 20187c 5aac93 e79c8f 7bb759 bfcd9f 576ccb d3f429 c05bde 44660b 8464cb 69f9a8 2675ce
   c bfb 99bee7 3c1f45 7eda93 28b8d4 0ba9a1 23232f ba0a53 7e8e08 27b8cb ca10d9 b8be24 4f97a9 08936f 02901a
   c bfb cb0ea3 b6e2d0 d06e8b 0628c1 77a8ba c19f42 eaf954 50fde9 562678 ac40c0 0122ef ea49e0 5d6ed8 4a43ad
-  c bfb 9f6c8d f41676 1ff450 e63521 259140 5bf51e 3145da 11cad2 f130d2 894696 022e49 e26b3d 024829 e0e26e
-  c bfb 11cad2
+  c bfb 9f6c8d f41676 1ff450 e63521 259140 5bf51e 3145da 11cad2 f130d2 894696 022e49 024829 e0e26e
   c bff 421ba0
   c btb f82215 c7abaf 4440d0 92b59e 3c39ad ec42ef 68a3ae eaf5a4 418fa3 3e8883 418fa3 0351bd df714c 4ba47c
   c btb 898aff 0f1bf4 79698a 4c46e0 3f9709 515756 a32649 b33a01 9e455f 61e700 2891d9 88b867 d502f3 7984b7
   c btb fc7721 c5466c
+src/driver/backend_settings.cpp
+  l --? 60b7ea b0ec9a
 src/driver/bundle_writer.cpp
   l 101 77d12a d447cb c11117 770345 973fd4 94338e 156f90 3f7450 625e8d 85092e f5aabf 8a653c 03fb2c
   c b0b 161995
   c bfb 78331d 67d5ac e6f4d3 f1df06 3902dc 08fe2a 491432
   c btb b7e9dd b4af3e
-src/driver/compile_cache.cpp
-  c ttt efa580
 src/driver/driver.cpp
-  l 000 91519c 8c4ca2 9d12ec
-  l 101 2499cf 8ea06b 31892d 72324c f68e72 d6219b 28e2a7 6f9e31 291755 d6219b 431cf1 8c227b 32b5f5 11e2ae
-  l 101 243d5c 428e20 d6219b
+  l 000 91519c! 8c4ca2! 9d12ec!
+  l 101 2499cf 8ea06b 31892d 72324c f68e72 d6219b 28e2a7 6f9e31 431cf1 8c227b 32b5f5 11e2ae 243d5c 428e20
+  l 10? 291755 d6219b d6219b
   c bfb a31d58 57382e 4f9a5d e9fcf4 857887
 src/driver/flavor.cpp
-  l -0- 400088 d14e08 4786dd
+  l --? c87846 7b9c72 72492e
+  l -0- 400088
   l 101 d26c28 d4be17 dbec62 870c43
-  c -f- 4eeacf
   c -t- de089c
   c bfb 6254d3
 src/driver/glob.h
   c btb 6e79d7 202a3b
 src/driver/incremental.cpp
   l 010 fad23e
-src/driver/long_path.h
-  c -f- 88fc71 84978d 61dc6c f283ef
+src/driver/install_layout.cpp
+  l --? 291789 2747b7
 src/driver/pch_freshness.h
   c bfb 4cdc1e
   c btb e25627
-src/driver/request_checks.cpp
-  c -f- 089116
 src/driver/thread_pool_impl.h
-  l 000 a2eac1 feba2c
-  c fff 9eede6 a6e7fb
+  c fff 81dfc3!
 src/driver/vs_project.cpp
   c bfb cd54a3
-src/frontend/ast.cpp
-  c ttt 33071d 6ce6ff 87a5b7
-src/frontend/ast.h
-  l 000 6721e4
-src/frontend/canonical_markers.cpp
-  c ttt e0b5ec
-src/frontend/outline.cpp
-  c fff ef1e5b
-  c ttt 204f44
 src/frontend/parser.cpp
+  l --? c3ee6c
   l 101 87a9ec e20778 79c251
 src/frontend/parser_native.cpp
   c -f- f7f814 f7f814 f7f814 f7f814
@@ -695,35 +326,28 @@ src/frontend/parser_subprocess.cpp
   c bfb 39f5ac 926033
 src/frontend/parser_subprocess.h
   l 101 ca1530
-src/graph/module_refs.cpp
-  c 000 4557ab d31306
-  c fff 484b89 0254d2 cabdc3 339cd0 c2265e c53df1 167380 2676de
-  c ttt daec8c
-src/ir/typed_ir.h
-  c ttt cb9d0c 157a63 893416
 src/main.cpp
-  l 101 fadca1 4583aa 75b7b8 36c962 1412e6
-src/package/pep.h
-  l 000 4be3f2
+  l --? a76768 36228f
+  l 101 fadca1 4583aa 36c962 1412e6
+  l 10? 75b7b8
 src/package/wheel.cpp
   c btb 7a44d3
 src/package/zip_writer.cpp
-  l 001 9674a0 5dd01c
-  l 101 685152 5d68f8 16c1e8 e1ea64 2ad913
-  c bfb e2f552 6b7772 0b703d 141a91
+  l 101 e1ea64 2ad913
+  c bfb e2f552 0b703d 141a91
   c btb d1309a
-  c ffb 849688
-  c fff 89e82a 023aaf
+  c ffb c98e62
 src/project/build_environment.cpp
-  l 101 348d09 abd4eb 818230 6801c0 c0a3bc 8c6e9a 926436 27017f 6801c0 39f9e4 14b460 df24ec b18215 f8f646
-  l 101 f9c9cf
+  l 101 348d09 abd4eb 818230 6801c0 c0a3bc 8c6e9a 926436 27017f 39f9e4 14b460 df24ec b18215 f8f646 f9c9cf
+  l 10? 6801c0
   c b0b 1302ab 44c7a2 cf31d3
   c bfb be7469 b44a2f 4d7752 1686b1 94b94a 897d8a 80fa99 83e328
   c btb bfd64f d9e76e f90425
 src/project/files.h
   c bfb 4c4185
 src/project/git_version.cpp
-  l 101 f17836 1e3a9b 49e830 3d60e9 43448b 49e830
+  l 101 f17836 1e3a9b 3d60e9 43448b
+  l 10? 49e830 49e830
   c bfb 280131 9de7ef bd7707 94a23a f0bbf3 196f5d
   c btb 0ca774 a4b361
 src/project/project_mode.cpp
@@ -732,34 +356,23 @@ src/project/project_mode.cpp
 src/project/project_wheels.cpp
   c bfb ae995a
 src/project/pyproject.cpp
-  l 101 4c1aae 4a4519 2047e3 8f53c2 fe0c5c e27762 3d0f00 49e830
+  l --? f9ba4b dd19b1 b7d5bb b55567 6e9759 1e7c6d
+  l 101 4c1aae 4a4519 2047e3 fe0c5c e27762 3d0f00
+  l 10? 8f53c2 49e830
+  c --? ffabed 1ef620
   c bfb a20e98
-src/project/pyproject.h
-  l 000 f3d4df
-  c ggg bba0e7 943b29
 src/project/umbrella_marker.cpp
   l 101 fb723e 800ebf 49e830
   c bfb 9cc323
 src/sema/checker.cpp
-  l 000 224fb7 338bd0 481440 feb62d fba4fa b45139 557573 83e738
-  c 000 1f2d63 d550ef
-  c fff 7a9c88 15ebdf 46566e ce7832 4cd00d 92bfbe 0277a0 67c443 a280a2 1da912 db4b31 d7cd15 5b1a8f e7b987
-  c fff f8f2b7 ae882a f3b56d 6eadd7 060639 349d54 99a50c 9ad60a 5ed5cc d7f74d c798ef e461be 0654f7 fa999a
-  c fff c8f4cf 8cf175 16dead 5093ee b6649f 26b334 dfdd48 05af72 417b44 21098b a9503e d77dd7 6bd4fa 277bd4
-  c fff 4d20fe 03a0a4 03f159
-  c ttt 6f88ba d2c290 833887 d07c12 35e7b4 8d9733 d814d9 f94fd4 e646f5 d68d5d 0a5b6d 7b1e1e b4a533 1e9780
-  c ttt b2c5ae 470b23 0c5c54 1c2b46 ed7d89 3e68b9 9e4666 5a704d b3f923 2e174e c3efb6 a46e5a 580dbf b424a1
-  c ttt 938e61 7e4479 794f9b 070f64 0bc810 cd8061 f2df92 8dbed8 d2b24d 903d5f 680518 676401 df0188 34b167
-  c ttt f572a3 914457 11228d d647b0 b6ebbd d3c3d0 54e2b9 a9e16d 263942 d8218e d66a8f 681301 93020c 1df747
-  c ttt 7dc458 82d920 4c9d52 4b1e3f 337c84 21581a fe40d4 c6de33 7536de 6a25e3 64c54a 4a32fd d8dc89
-src/sema/interface.cpp
-  c fff 493309
-  c ttt b20d64
+  l 00? 714811 fb70bd 6d796a
+  c 00? f2495b
+  c bbf d583ed
+  c bbt 75475a cefacd
+  c ff? 7ebc67 14a59f 840354
+  c tt? f9f5e0 0c9bbb f4df74 524fbf
 src/sema/interface_io.cpp
   l 000 ff59c0
 src/sema/settle_conversions.cpp
-  c ttt 58f39b 49eb67 620716 778882 b0aaeb
-src/sema/types.cpp
-  c fff 8adbb7 d6788c
-src/sema/variance.cpp
-  c ttt 796599
+  c tt? c797cc
+  c ttt 778882 b0aaeb
