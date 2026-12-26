@@ -662,7 +662,7 @@ void test_visual_studio() {
     write(root.path() / "file", "");
     EXPECT(run(plain, {"--emit-vcxproj", (root.path() / "file").string()}), 1, "failed (exit 1)");
     fs::create_directories(root.path() / "vs3" / "natpy" / "default.regen.rsp");
-    EXPECT(run(plain, {"--emit-vcxproj", (root.path() / "vs3").string()}), 1, "cannot write ");
+    EXPECT(run(plain, {"--emit-vcxproj", (root.path() / "vs3").string()}), 1, "default.regen.rsp: ");  // and why
     fs::create_directories(root.path() / "vs4" / "plain.vcxproj");
     EXPECT(run(plain, {"--emit-vcxproj", (root.path() / "vs4").string()}), 1, "failed (exit 1)");
     const fs::path needy = project(root, "needy", base + "windows-toolchain = \"msvc\"\n", "dependencies = [\"dep\"]\n");

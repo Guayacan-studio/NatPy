@@ -124,14 +124,15 @@ public:
         std::vector<bool> brace_in_parens;
         size_t stmt_start = 0;
         int paren = 0;
-        bool desynced = false;      // glue whose `#if` branches each open or close a brace
+        bool desynced = false;      // glue whose `#if` branches each open or close a brace or a parenthesis
         int undeclared_scopes = 0;  // scopes on the stack that are not a namespace or a plain `class` body
         for (size_t i = 0; i < n; ++i) {
             const char c = clean_[i];
             if (c == '(') {
                 ++paren;
             } else if (c == ')') {
-                --paren;
+                if (paren == 0) desynced = true;
+                else --paren;
             } else if (c == ';') {
                 if (paren == 0) {
                     analyze(stmt_start, i, undeclared_scopes == 0);
@@ -162,11 +163,15 @@ public:
                 if (!in_parens) stmt_start = i + 1;
             }
         }
-        if (desynced || !stack.empty()) {
+        desynced_ = desynced || !stack.empty() || paren != 0;
+        if (desynced_) {
             for (auto& [m, audit] : result_) audit.all_declaration_only = false;
         }
         return result_;
     }
+
+    // Whether glue made statements run together, one of which may name a module the audit does not.
+    bool desynced() const { return desynced_; }
 
 private:
     enum class ScopeKind { Namespace, Class, Other };
@@ -223,6 +228,7 @@ private:
     std::string clean_;
     const NamespaceMap& map_;
     std::map<std::string, ModuleAudit> result_;
+    bool desynced_ = false;
 };
 
 // ---------------------------------------------------------------------------------------------------------------- //
@@ -290,7 +296,8 @@ public:
 
     void function_by_key(const std::string& key) {
         const size_t sep = key.find("::");
-        const auto& [module, iface] = *all_.find(key.substr(0, sep));
+        const std::string module = key.substr(0, sep);
+        const ResolvedInterface& iface = all_.at(module);
         const std::string qname = key.substr(sep + 2);
         const size_t dot = qname.find('.');
         if (dot == std::string::npos) {
@@ -557,7 +564,8 @@ HeaderIncludes finalize_header_includes(const HeaderDepsPlan& plan, const std::s
         return result;
     }
     const NamespaceMap map = build_namespace_map(all_interfaces, iface.dotted_name);
-    const std::map<std::string, ModuleAudit> audit = HeaderAuditor(header_body, map).run();
+    HeaderAuditor auditor(header_body, map);
+    const std::map<std::string, ModuleAudit> audit = auditor.run();
 
     std::set<std::string> full(plan.forced_full.begin(), plan.forced_full.end());
     full.erase(iface.dotted_name);
@@ -577,7 +585,7 @@ HeaderIncludes finalize_header_includes(const HeaderDepsPlan& plan, const std::s
         }
     }
     for (const std::string& m : imports) {
-        if (always_full(m)) full.insert(m);
+        if (always_full(m) || auditor.desynced()) full.insert(m);
     }
     for (const std::string& m : imports) {
         if (full.erase(m) != 0) result.full_modules.push_back(m);

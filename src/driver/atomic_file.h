@@ -3,6 +3,7 @@
 #pragma once
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -55,14 +56,16 @@ inline bool rename_over(const std::filesystem::path& from, const std::filesystem
 }
 
 // Creates `path` whole: `fill` writes the temporary file it is given, which is then renamed over `path`. False when
-// `fill` or the rename fails, with nothing left behind.
+// `fill` or the rename fails, with nothing left behind and `errno` saying why.
 template <typename Fill>
 bool place_atomically(const std::filesystem::path& path, Fill fill) {
     std::error_code ec;
     std::filesystem::create_directories(extended_path(path.parent_path()), ec);
     const std::filesystem::path temp = temporary_beside(path);
     if (fill(temp) && rename_over(temp, path)) return true;
+    const int why = errno;
     std::filesystem::remove(extended_path(temp), ec);
+    errno = why;
     return false;
 }
 

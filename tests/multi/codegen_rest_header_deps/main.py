@@ -3,6 +3,8 @@ from __future__ import annotations
 from closed import Closed
 from lib import Item, Limits, Oops
 from opened import Open
+from parted import Later, Parted
+from shut import After, Shut
 
 from plain import Holder, both, none, NOTHING
 
@@ -19,6 +21,10 @@ def __main__() -> int:
         h.pick("a").n,
         both(1, h.i),
         o is not None and o.code,
-    ) == (5, 8, 2147483647, 3, 3, 4)
+        Shut(Item(1)).get(),
+        After(Item(7)).i.n,
+        Parted(Item(1)).get(),
+        Later(Item(8)).i.n,
+    ) == (5, 8, 2147483647, 3, 3, 4, 6, 7, 7, 8)
     assert h.n is None and NOTHING is None
     return 0
