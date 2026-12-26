@@ -561,7 +561,10 @@ void test_objects_and_handles() {
     NATPY_CHECK(rt::natpy_convert_elem<NullableRef<Node>>(nullptr).is_none());
     int64_t number = 5;
     NATPY_CHECK(run([](const int64_t* p) { return &rt::natpy_unwrap(*p); }, &number) == &number);
-    NATPY_CHECK(rt::natpy_member_access(node).operator->() == node.get() && rt::natpy_member_access(number) == &number);
+    NATPY_CHECK(rt::natpy_member_access(node).operator->() == node.get());
+    NATPY_CHECK(rt::natpy_member_access(number)->__mod__(int64_t{2}) == number % 2);
+    const std::tuple<int64_t> value{number};
+    NATPY_CHECK(rt::natpy_member_access(value) == &value);
 
     // cast() to a value that may be boxed as a view of it.
     const auto span = [](const auto& v) { return rt::natpy_cast_object_or_view<Span, SpanView>(v); };
