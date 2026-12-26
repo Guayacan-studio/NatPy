@@ -73,6 +73,7 @@ struct NatpyDynOps {
     // class outside the hierarchies that dispatch comparisons (classes-inheritance.md §5e).
     int (*compare)(void* self, object* other, unsigned op);
     bool eq_is_identity;  // `==` is `object`'s own, which runs none of the user's code
+    bool eq_takes_any;    // `==` answers for every object, so the other operand's class is not asked
 };
 
 struct alignas(64) TypeInfo {
@@ -395,6 +396,9 @@ NATPY_RT_CALL_COMPARISON(natpy_call_gt, >)
 NATPY_RT_CALL_COMPARISON(natpy_call_ge, >=)
 #undef NATPY_RT_CALL_COMPARISON
 
+template <typename T>
+struct natpy_dunder_eq_target;  // the class its `__eq__` takes (collections.h)
+
 namespace ti_detail {
 // `D`'s NatpyDynOps entries: its own hooks when `D` itself declares them (`using natpy_own_dyn = D;`: a box, a variance
 // view), else the dunder-or-default helpers every compiled class used (repr.h, format_spec.h, collections.h).
@@ -440,6 +444,10 @@ struct dyn_entries {
     }
     static constexpr bool eq_is_identity =
         !own && !requires(D& x, const Ref<D>& o) { { natpy_call_eq(x, o) } -> std::convertible_to<bool>; };
+    static consteval bool eq_takes_any() {
+        if constexpr (own || eq_is_identity) return false;
+        else return std::is_same_v<typename natpy_dunder_eq_target<D>::type, object>;
+    }
     static size_t hash(void* self) {
         if constexpr (own) return d(self)->natpy_own_hash();
         else return natpy_dynamic_hash_of(d(self));
@@ -502,7 +510,7 @@ struct dyn_compare {
 };
 template <class D>
 consteval auto compare_of() -> decltype(NatpyDynOps::compare) {
-    if constexpr (requires { D::natpy_redefined_below; } || requires(D& x, const Ref<D>& o) { natpy_call_ne(x, o); }) {
+    if constexpr (requires { D::natpy_redefined_below; } || requires { D::natpy_orders; } || requires(D& x, const Ref<D>& o) { natpy_call_ne(x, o); }) {
         return &dyn_compare<D>::entry;
     } else {
         return nullptr;
@@ -527,7 +535,7 @@ const NatpyDynOps* dyn_ops_table() noexcept {
     static constexpr NatpyDynOps ops{&dyn_entries<D>::cls, &dyn_entries<D>::repr, &dyn_entries<D>::str,
                                      &dyn_entries<D>::format, &dyn_entries<D>::eq, &dyn_entries<D>::hash,
                                      truthy_of<D>(), items_of<D>(), compare_of<D>(),
-                                     dyn_entries<D>::eq_is_identity};
+                                     dyn_entries<D>::eq_is_identity, dyn_entries<D>::eq_takes_any()};
     return &ops;
 }
 
@@ -849,12 +857,28 @@ inline bool object::natpy_dynamic_eq(object* other) {
     __natpy_ti__(NATPY_TI_OP_NONE, &t);
     return t.ops->eq(t.self, other);
 }
+// Python's `lhs == rhs` of two objects: the right one's class is asked where the left one's has no answer.
+inline bool natpy_objects_eq(object* lhs, object* rhs) {
+    if (lhs == rhs) return true;
+    if (lhs == nullptr || rhs == nullptr) return false;
+    NatpyDynTarget l;
+    NatpyDynTarget r;
+    lhs->__natpy_ti__(NATPY_TI_OP_NONE, &l);
+    if (l.ops->eq(l.self, rhs)) return true;
+    if (l.ops->eq_takes_any) return false;
+    rhs->__natpy_ti__(NATPY_TI_OP_NONE, &r);
+    return r.ops != l.ops && !r.ops->eq_is_identity && r.ops->eq(r.self, lhs);
+}
 // Whether an item of a sequence that is read in place equals `other`: 0 or 1, -1 when answering runs code that may change the
 // sequence, so that the item has to be held first.
 inline int natpy_unheld_eq(object* item, object* other) {
     NatpyDynTarget t;
+    if (item == other) return 1;
     item->__natpy_ti__(NATPY_TI_OP_NONE, &t);
-    return t.ops->eq_is_identity ? static_cast<int>(t.ops->eq(t.self, other)) : -1;
+    if (!t.ops->eq_is_identity) return -1;
+    if (other == nullptr) return 0;
+    other->__natpy_ti__(NATPY_TI_OP_NONE, &t);
+    return t.ops->eq_is_identity ? 0 : -1;
 }
 // The comparison dunder `op` of `o`'s own class: 0 or 1, -1 when it declares none that takes `other`.
 inline int natpy_own_compare(object* o, object* other, unsigned op) {

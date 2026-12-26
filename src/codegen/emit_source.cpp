@@ -4500,6 +4500,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 value_text = self_is_value ? "(*this)" : "NatPy::rt::natpy_self_ref(this)";
             }
             value_text = copy_unstable_dunder_arg(value_text, node.children[1], node, target_type, *inplace_dunder, 0);
+            const ResolvedFunction* called = find_method(find_class_interface(target_type, ctx_), *inplace_dunder, ctx_);
+            if (value_text == "nullptr" && called != nullptr) value_text = none_literal_for(called->params.at(0).type);
             rhs_expr = target_text + "->" + *inplace_dunder + "(" + value_text + ")";
         } else {
             // No in-place dunder (or the target isn't a class at all) --
@@ -6274,9 +6276,12 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             const TypeId& elem = to.id.args[0];
             ResolvedType uniform = from;
             uniform.id.args.assign(from.id.args.size(), elem);
-            // `natpy_from_fixed` converts plain elements itself.
+            // `natpy_from_fixed` converts plain elements itself, but knows no view of another instantiation.
+            const auto lookup = [this](const TypeId& id) { return find_class_interface(id, ctx_); };
             const bool nested = std::any_of(from.id.args.begin(), from.id.args.end(), [&](const TypeId& a) {
-                return is_core_type(a, "tuple") && !is_core_type(elem, "object");
+                if (is_core_type(a, "tuple")) return !is_core_type(elem, "object");
+                const std::optional<TypeId> base = natpy::sema::find_base_instantiation(lookup, a, elem.module, elem.name);
+                return base.has_value() && base->args != elem.args;
             });
             return var_tuple_from_fixed(nested ? convert_tuple(text, place, held, uniform) : text,
                                         ResolvedType{TypeId{"builtins", "_VarTuple", {elem}}, TypeCategory::Reference});

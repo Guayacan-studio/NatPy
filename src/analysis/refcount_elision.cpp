@@ -1860,7 +1860,12 @@ struct FrozenRegions {
             ++c.depth;
             const AffinePtr inner = affine(e.node("operand"), c, t);
             --c.depth;
-            if (inner == nullptr || e.node("op").kind() != "USub") return nullptr;
+            const std::string& op = e.node("op").kind();
+            if (inner != nullptr && op == "UAdd") {
+                text = t;
+                return inner;
+            }
+            if (inner == nullptr || op != "USub") return nullptr;
             text = "(-" + t + ")";
             return affine_node(Op::Neg, inner);
         }

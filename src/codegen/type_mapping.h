@@ -53,6 +53,8 @@ std::pair<std::string, std::string> class_public_name(const std::string& module,
 // none of which are in either set), so it is safe to route every emission
 // site through it unconditionally.
 std::string cpp_safe_identifier(const std::string& name);
+// Whether C++ itself, or a macro, takes `name`: no class or type parameter can have it (validate.cpp).
+bool is_reserved_in_cpp(const std::string& name);
 
 // "a.b.c" -> "a/b/c" (module_map.h's own convention, mirrored here so
 // codegen doesn't need to depend on discovery/module_map.h).

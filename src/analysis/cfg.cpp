@@ -42,13 +42,6 @@ bool is_ref_type(const ResolvedType& t) {
     return t.category == TypeCategory::Reference || t.category == TypeCategory::Interface;
 }
 
-// An expression kind whose evaluation can raise, for the pass that runs before S5.7 has a verdict (CfgOptions).
-bool kind_may_throw(const std::string& k) {
-    return k == "Call" || k == "Subscript" || k == "Attribute" || k == "BinOp" || k == "Compare" ||
-           k == "ListComp" || k == "SetComp" || k == "DictComp" || k == "GeneratorExp" ||
-           k == "FormattedValue" || k == "JoinedStr";
-}
-
 // Does this subtree open its own scope we must not descend into for the
 // enclosing function's control flow (a nested def / lambda body)? Their
 // captures matter to escape analysis, handled separately.
@@ -196,8 +189,8 @@ struct TryCtx {
 class Builder {
 public:
     Builder(const TypedFunctionBody& body, const ResolvedFunction* rf, std::string receiver_name,
-            const std::unordered_map<const AstNode*, TypedNode*>& types, const CfgOptions& options)
-        : body_(body), rf_(rf), receiver_name_(std::move(receiver_name)), types_(types), options_(options) {}
+            const std::unordered_map<const AstNode*, TypedNode*>& types)
+        : body_(body), rf_(rf), receiver_name_(std::move(receiver_name)), types_(types) {}
 
     FunctionCfg build() {
         cfg_.qualified_name = body_.qualified_name;
@@ -228,7 +221,6 @@ private:
     const ResolvedFunction* rf_;
     std::string receiver_name_;
     const std::unordered_map<const AstNode*, TypedNode*>& types_;
-    CfgOptions options_;
 
     FunctionCfg cfg_;
     uint32_t entry_ = 0;
@@ -379,10 +371,9 @@ private:
         return t == nullptr || t->annotations.may_throw.value_or(true);
     }
 
-    // The exception edges of the statement being built, from `b`. The pass that runs before S5.7 takes each
-    // expression's kind instead (emit_reads).
+    // The exception edges of the statement being built, from `b`.
     void wire_statement(uint32_t b) {
-        if (!options_.track_receiver_fields && may_throw(*statement_)) wire_exception_edges(b);
+        if (may_throw(*statement_)) wire_exception_edges(b);
     }
 
     // `__emit_cpp__("...")`: its C++ reads the names it mentions, or the arguments it is given, after anything written above
@@ -422,7 +413,6 @@ private:
             if (std::string id = name_read(expr); is_ref_name(id)) emit_read(b, expr, id, role);
             return;
         }
-        if (options_.track_receiver_fields && kind_may_throw(k)) wire_exception_edges(b);
 
         // A display's `*src`/`**src` unpacking entry only iterates `src`
         // (collections.md §10) -- it is not itself stored, so it is a Plain
@@ -493,7 +483,6 @@ private:
             for (const AstNode& kv : expr->nodes("keywords")) {
                 emit_call_arg(kv.node("value"), arg_role);
             }
-            emit_receiver_member_read(b, func, ReadRole::MethodReceiver);
             return;
         }
         if (k == "IfExp") {
@@ -523,7 +512,6 @@ private:
                 return;
             }
             emit_reads(b, expr->child("value"), ReadRole::AttrBase);
-            if (expr->node("ctx").kind() == "Load") emit_receiver_member_read(b, *expr, ReadRole::AttrBase);
             return;
         }
         if (k == "Subscript") {
@@ -630,16 +618,6 @@ private:
         return b;
     }
 
-    // Pushes an event of `n`, `<receiver>.<attr>`, named so (CfgOptions::track_receiver_fields); no other node has one.
-    void emit_receiver_field(uint32_t b, Event::Kind kind, const AstNode& n, ReadRole role = ReadRole::Plain) {
-        if (!options_.track_receiver_fields || n.kind() != "Attribute" || !is_name(&n.node("value"), receiver_name_)) return;
-        const std::string var = receiver_name_ + "." + n.string_field("attr").value_or("");
-        cfg_.blocks[b].events.push_back({kind, &n, var, nullptr, role});
-    }
-    void emit_receiver_member_read(uint32_t b, const AstNode& n, ReadRole role) {
-        emit_receiver_field(b, Event::Kind::Read, n, role);
-    }
-
     // The stores of the statement being built into `target`, left to right: a name is defined (from `value`, unless it
     // is one element of an unpacking), and a store through a base reads the base and may raise, the names before it
     // already bound. Returns the block that later events belong to.
@@ -650,7 +628,6 @@ private:
             } else {
                 wire_statement(b);
                 emit_reads(b, &t, ReadRole::Plain);
-                emit_receiver_field(b, Event::Kind::Def, t);
             }
         });
         return b;
@@ -720,10 +697,8 @@ private:
         if (k == "AugAssign") {
             const AstNode& target = s.node("target");
             emit_reads(cur, &target, ReadRole::Plain);
-            emit_receiver_member_read(cur, target, ReadRole::AttrBase);
             emit_reads(cur, s.child("value"), ReadRole::Plain);
             if (target.kind() == "Name") return emit_def(cur, name_read(&target), nullptr, &target);
-            emit_receiver_field(cur, Event::Kind::Def, target);
             return cur;
         }
         if (k == "Return") {
@@ -999,9 +974,8 @@ std::unordered_set<const AstNode*> closures_within_frame(const TypedFunctionBody
 
 FunctionCfg build_function_cfg(const TypedFunctionBody& body, const ResolvedFunction* rf,
                                const std::string& receiver_name,
-                               const std::unordered_map<const AstNode*, TypedNode*>& types,
-                               const CfgOptions& options) {
-    Builder builder(body, rf, receiver_name, types, options);
+                               const std::unordered_map<const AstNode*, TypedNode*>& types) {
+    Builder builder(body, rf, receiver_name, types);
     return builder.build();
 }
 

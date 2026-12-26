@@ -93,17 +93,6 @@ struct BasicBlock {
 
 struct LivenessResult;
 
-// Opt-in extras a consumer other than the refcount-elision pass can ask the
-// builder for. Every option defaults off.
-struct CfgOptions {
-    // For the definite-field-initialization analysis over `__init__` (definite_init.h): also emit an event named
-    // "<receiver>.<attr>" for every store to `<receiver>.<attr>` (a Def) and every load of it (a Read: a field or
-    // property read, or the `<receiver>.<m>` of a method call, recorded after the call's arguments). The names
-    // are not in ref_names, so SSA/liveness/escape do not see them. That pass runs before S5.7 has said which
-    // statements may raise, so exception edges then follow the kinds of a statement's expressions.
-    bool track_receiver_fields = false;
-};
-
 struct FunctionCfg {
     std::string qualified_name;
     std::vector<BasicBlock> blocks;
@@ -135,8 +124,7 @@ FunctionCfg build_function_cfg(const natpy::ir::TypedFunctionBody& body,
                                const natpy::sema::ResolvedFunction* rf,
                                const std::string& receiver_name,
                                const std::unordered_map<const natpy::frontend::AstNode*,
-                                                        natpy::ir::TypedNode*>& types,
-                               const CfgOptions& options = {});
+                                                        natpy::ir::TypedNode*>& types);
 
 // The lambdas, nested `def`s and bound-method reads of `body` that never outlive the call of `body` that creates
 // them, by AST node (refcount-elision.md "Escape helper"). Anything not proven is left out.

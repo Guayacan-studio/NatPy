@@ -419,8 +419,17 @@ def test_items_of_no_type() -> None:
     assert [len(z) for z in ([] for _ in range(2))] == [0, 0]
 
 
+def first_item[T](xs: tuple[T, ...]) -> T:
+    return xs[0]
+
+
+def second_item[T, U](p: tuple[T, U, U]) -> U:
+    return p[1]
+
+
 def test_none_beside_a_spread() -> None:
     a = (1, 2)
+    assert first_item((None, *a)) is None and second_item((None, *a)) == 1 and first_item(([], *([1], [2]))) == []
     t: tuple[int | None, ...] = (None, *a)
     s: tuple[str | None, ...] = (None, *("x", "y"), "z")
     whole: tuple[int | None, int, str] | None = (None, *(1, "b")) if len(a) == 2 else None
@@ -436,7 +445,14 @@ class Held:
         self.v = v
 
 
+def held_or_not(maybe: Held | None, sure: Held) -> list[int]:
+    first = lambda o: 0 if o is None else o.v
+    then_none = lambda o: 0 if o is None else o.v
+    return [first(sure), first(None), first(maybe), then_none(maybe), then_none(None)]
+
+
 def test_none_given_to_a_lambda() -> None:
+    assert held_or_not(Held(1), Held(2)) == [2, 0, 1, 1, 0] and held_or_not(None, Held(2)) == [2, 0, 0, 0, 0]
     a_held = Held(5)
     b_held: Held | None = Held(6)
     either = lambda o, d: o.v if o is not None else d
@@ -498,6 +514,41 @@ def test_none_beside_a_converted_function() -> None:
     assert log_of_nothing == [5]
 
 
+class Beast:
+    def name(self) -> str:
+        return "beast"
+
+
+class Cat(Beast):
+    pass
+
+
+def beasts(xs: tuple[Iterable[Beast], ...]) -> list[str]:
+    return [a.name() for x in xs for a in x]
+
+
+class Total:
+    n: int
+
+    def __init__(self) -> None:
+        self.n = 1
+
+    def __iadd__(self, o: int | None) -> Total:
+        self.n += o if o is not None else 100
+        return self
+
+
+def test_views_inside_tuples_and_none_added() -> None:
+    cats = [Cat()]
+    pair = (cats, cats)
+    two: tuple[Sequence[Beast], Iterable[Beast]] = pair
+    assert beasts((cats, cats)) == beasts(pair) == ["beast", "beast"] and two[0][0].name() == "beast"
+    total = Total()
+    total += None
+    total += 2
+    assert total.n == 103
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_empty_containers, test_empty_containers.__name__)
     registry.add_test_method(test_isinstance_of_functions_and_calls, test_isinstance_of_functions_and_calls.__name__)
@@ -517,3 +568,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_none_beside_a_spread, test_none_beside_a_spread.__name__)
     registry.add_test_method(test_none_given_to_a_lambda, test_none_given_to_a_lambda.__name__)
     registry.add_test_method(test_none_beside_a_converted_function, test_none_beside_a_converted_function.__name__)
+    registry.add_test_method(test_views_inside_tuples_and_none_added, test_views_inside_tuples_and_none_added.__name__)

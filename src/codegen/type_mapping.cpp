@@ -105,7 +105,7 @@ static_assert(std::is_sorted(std::begin(kReservedMacros), std::end(kReservedMacr
 
 }  // namespace
 
-std::string cpp_safe_identifier(const std::string& name) {
+bool is_reserved_in_cpp(const std::string& name) {
     static const std::set<std::string> cpp_keywords = {
         "alignas", "alignof", "and", "and_eq", "asm", "auto", "bitand", "bitor", "bool",
         "break", "case", "catch", "char", "char8_t", "char16_t", "char32_t", "class",
@@ -155,13 +155,15 @@ std::string cpp_safe_identifier(const std::string& name) {
     };
     // Macro families every C++ library or SDK release adds to (tools/gen_reserved_macros.py leaves them out).
     const auto in_macro_family = [&](std::string_view prefix) { return name.compare(0, prefix.size(), prefix) == 0; };
-    if (cpp_keywords.count(name) || c_type_names.count(name) || in_macro_family("_LIBCPP_") ||
-        in_macro_family("__libcpp_") || in_macro_family("_GLIBCXX_") || in_macro_family("__glibcxx_") ||
-        in_macro_family("MAC_OS_") ||
-        std::binary_search(std::begin(kReservedMacros), std::end(kReservedMacros), std::string_view(name))) {
-        return name + "_npy7";
-    }
-    return name;
+    return cpp_keywords.count(name) || c_type_names.count(name) || in_macro_family("_LIBCPP_") ||
+           in_macro_family("__libcpp_") || in_macro_family("_GLIBCXX_") || in_macro_family("__glibcxx_") ||
+           in_macro_family("MAC_OS_") ||
+           std::binary_search(std::begin(kReservedMacros), std::end(kReservedMacros), std::string_view(name));
+}
+
+std::string cpp_safe_identifier(const std::string& name) {
+    // The C++ library calls `swap` unqualified on a program's own types, and would find the program's.
+    return is_reserved_in_cpp(name) || name == "swap" ? name + "_npy7" : name;
 }
 
 std::string module_path_slashes(const std::string& dotted_name) {

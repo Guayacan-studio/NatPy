@@ -977,7 +977,7 @@ void validate_dataclasses(const ModuleOutline& outline, const ResolvedInterface&
 void check_cpp_reserved_names(const ModuleOutline& outline, DiagnosticSink& diagnostics) {
     auto check_type_params = [&](const std::vector<TypeParamInfo>& params, const SourceSpan& span) {
         for (const TypeParamInfo& tp : params) {
-            if (natpy::codegen::cpp_safe_identifier(tp.name) == tp.name) continue;
+            if (!natpy::codegen::is_reserved_in_cpp(tp.name)) continue;
             diagnostics.emplace_back(Severity::Error, Stage::Resolve,
                                      "type parameter '" + tp.name +
                                          "' is a reserved word in C++, which NatPy compiles to; rename it",
@@ -985,7 +985,7 @@ void check_cpp_reserved_names(const ModuleOutline& outline, DiagnosticSink& diag
         }
     };
     for (const ClassDecl& cls : outline.classes) {
-        if (natpy::codegen::cpp_safe_identifier(cls.name) != cls.name) {
+        if (natpy::codegen::is_reserved_in_cpp(cls.name)) {
             diagnostics.emplace_back(Severity::Error, Stage::Resolve,
                                      "class '" + cls.name +
                                          "' is named like a reserved word in C++, which NatPy compiles to; rename it",

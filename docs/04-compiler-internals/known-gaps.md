@@ -277,26 +277,6 @@ either: its members are compared by value.
 
 **Workaround**: `any(w == x for x in xs)`.
 
-## 24. A constructor that swallows the exception of a field's value
-
-```python
-class Parsed:
-    value: Token  # any class: a field that cannot be None
-
-    def __init__(self, text: str) -> None:
-        try:
-            self.value = parse(text)  # raises before the store
-        except ValueError:
-            pass
-```
-
-The check that `__init__` assigns every field (classes-inheritance.md §4b) takes the store as done on the way into the
-handler, so the class is accepted and `Parsed("?").value` reads an empty reference: the program crashes where CPython
-raises `AttributeError`. The check would need to know the calls that never return and the `with` blocks that cannot
-swallow, or it would also reject constructors that are right.
-
-**Workaround**: assign the field in the handler too, let the exception through, or declare it `Token | None`.
-
 ## See also
 
 - [`cpp-glue.md`](cpp-glue.md) — the `__emit_cpp__`/`__cpp_include__`

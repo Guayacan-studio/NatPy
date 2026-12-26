@@ -282,10 +282,17 @@ std::optional<bool> static_truth(const AstNode& e) {
     return std::nullopt;
 }
 
+// The members of the receiver that the walk of a constructor follows beside its locals (unassigned_fields).
+struct ReceiverFields {
+    const std::string& receiver;
+    const std::map<std::string, std::string>& field_of;  // by the member a store names: a property's is its backing field
+    const MemberReader& on_read;
+};
+
 class Analyzer {
 public:
-    Analyzer(Shared& shared, const std::vector<std::string>& params, NodeList body)
-        : shared_(shared), types_(*shared.types), body_(std::move(body)), params_(params) {
+    Analyzer(Shared& shared, const std::vector<std::string>& params, NodeList body, const ReceiverFields* fields = nullptr)
+        : shared_(shared), types_(*shared.types), body_(std::move(body)), params_(params), fields_(fields) {
         Binder b;
         for (const AstNode* n : body_) b.node(*n);
         for (const std::string& p : params_) {
@@ -294,16 +301,25 @@ public:
         for (const std::string& n : b.local_names()) {
             add_name(n);
         }
+        if (fields_ == nullptr) return;
+        for (const auto& [member, field] : fields_->field_of) add_name(field_name(field));
     }
 
     void run() {
         State s = fresh();
+        exit_ = s;
         s.reach = true;
         for (const std::string& p : params_) {
             assign(p, s);
         }
         stmts(body_, s);
         end_reachable_ = s.reach;
+        join_into(exit_, s);
+    }
+
+    // Whether every path that returns normally assigned the field.
+    bool assigned_at_exit(const std::string& field) const {
+        return !exit_.reach || exit_.must.test(names_.at(field_name(field)));
     }
 
     // Whether control can fall off the end of the body (an implicit `return None`). An `__emit_cpp__` block
@@ -317,6 +333,8 @@ private:
     const TypeMap& types_;
     NodeList body_;
     std::vector<std::string> params_;
+    const ReceiverFields* fields_;
+    State exit_;
     std::unordered_map<std::string, size_t> names_;
     std::vector<State*> sinks_;
     std::vector<FinFrame*> fins_;
@@ -342,6 +360,23 @@ private:
             const size_t i = names_.size();
             names_.emplace(n, i);
         }
+    }
+
+    static std::string field_name(const std::string& field) { return "." + field; }  // no local is named so
+
+    // The member that `n` names if it is `<receiver>.<member>` in the walk of a constructor.
+    std::optional<std::string> receiver_member(const AstNode& n) const {
+        if (fields_ == nullptr || n.kind() != "Attribute" || !is_name(&n.node("value"), fields_->receiver)) return std::nullopt;
+        return n.string_field("attr");
+    }
+    void read_member(const AstNode& n, bool called, const State& s) {
+        if (!receiver_member(n).has_value()) return;
+        fields_->on_read(n, called, [&](const std::string& field) { return s.must.test(names_.at(field_name(field))); });
+    }
+    // Where a constructor's fields are concerned, a `try` that stores one before anything in it can raise has stored it for
+    // its handlers: each expression that may raise is a throw point, and entering the `try` is none.
+    void may_raise(const State& s) {
+        if (fields_ != nullptr) throw_point(s);
     }
 
     State fresh() const {
@@ -431,6 +466,7 @@ private:
             }
         }
         if (key == kKeyReturn) {
+            join_into(exit_, s);
             return;
         }
         const int idx = loop_of(key);
@@ -447,6 +483,11 @@ private:
                 assign(name_read(&stored), s);
             } else {
                 expr(stored, s);  // attribute/subscript store: the base is read
+                if (!facts(stored).field_access) may_raise(s);
+                const std::optional<std::string> member = receiver_member(stored);
+                if (!member.has_value()) return;
+                const auto field = fields_->field_of.find(*member);
+                if (field != fields_->field_of.end()) assign(field_name(field->second), s);
             }
         });
     }
@@ -572,11 +613,13 @@ private:
             return;
         }
         if (k == "Call") {
-            expr_child(e, "func", s);
+            const bool on_receiver = receiver_member(e.node("func")).has_value();
+            if (!on_receiver) expr_child(e, "func", s);
             for (const AstNode& a : e.nodes("args")) expr(a, s);
             for (const AstNode& kv : e.nodes("keywords")) {
                 expr_child(kv, "value", s);
             }
+            if (on_receiver) read_member(e.node("func"), /*called=*/true, s);
             throw_point(s);
             return;
         }
@@ -586,6 +629,12 @@ private:
             return;
         }
         for_each_child(e, [&](const AstNode& c) { expr(c, s); });
+        if (k == "Attribute") {
+            if (e.node("ctx").kind() == "Load") read_member(e, /*called=*/false, s);
+            if (!facts(e).field_access) may_raise(s);
+        } else if (k == "Subscript" || k == "BinOp" || k == "UnaryOp" || k == "Compare" || k == "JoinedStr") {
+            may_raise(s);
+        }
     }
 
     // ---- statements --------------------------------------------------------
@@ -672,7 +721,9 @@ private:
         } else if (k == "AugAssign") {
             const AstNode& t = n.node("target");
             expr(t, s);  // reads the target's current value
+            read_member(t, /*called=*/false, s);
             expr_child(n, "value", s);
+            may_raise(s);
             assign_target(t, s);
         } else if (k == "AnnAssign") {
             // A bare `x: T` binds nothing.
@@ -835,11 +886,11 @@ private:
         // An exception may leave before the first call, so the try-entry
         // state reaches its handlers and its finally.
         if (!handlers.empty()) {
-            join_into(handler_in, s);
+            if (fields_ == nullptr) join_into(handler_in, s);
             sinks_.push_back(&handler_in);
         }
         if (has_finally) {
-            join_into(fin_exc, s);
+            if (fields_ == nullptr) join_into(fin_exc, s);
             sinks_.push_back(&fin_exc);
         }
 
@@ -899,6 +950,25 @@ void collect_scope_bindings(const AstNode& stmt, std::unordered_set<std::string>
     Binder b;
     b.node(stmt);
     out.insert(b.names.begin(), b.names.end());
+}
+
+std::set<std::string> unassigned_fields(const TypedFunctionBody& body, const std::map<std::string, ResolvedInterface>& interfaces,
+                                        const std::map<std::string, std::string>& field_of, const MemberReader& on_read) {
+    TypeMap types;
+    index_typed_nodes(body.body, types);
+    Shared shared;
+    shared.types = &types;
+    shared.interfaces = &interfaces;
+    NodeList statements;
+    for (const TypedNode& c : body.body.children) statements.push_back(c.ast);
+    const ReceiverFields fields{body.receiver_name, field_of, on_read};
+    Analyzer analyzer(shared, {}, std::move(statements), &fields);
+    analyzer.run();
+    std::set<std::string> out;
+    for (const auto& [member, field] : field_of) {
+        if (!analyzer.assigned_at_exit(field)) out.insert(field);
+    }
+    return out;
 }
 
 bool check_definite_assignment(TypedModule& typed, const std::map<std::string, ResolvedInterface>& interfaces,

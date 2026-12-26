@@ -781,28 +781,29 @@ private:
             if (!partial_none_frames_.empty()) partial_none_frames_.back().changed = true;
         }
     }
-    // `mk = lambda n: [n]` called with an int and a str: the list has no one element type.
-    void report_mixed_lambda_display(const AstNode& lambda, const AstNode& node, const std::vector<std::string>& params) {
-        const std::string& kind = node.kind();
-        if (kind == "Lambda") return;
-        auto check = [&](const AstValue& item) {
-            if (!item.is_node() || item.as_node().kind() != "Name") return;  // `**src` has no key
-            const auto param = std::find(params.begin(), params.end(), get_id(item.as_node()));
-            if (param == params.end() || mixed_lambda_params_.count({&lambda, size_t(param - params.begin())}) == 0) return;
+    // `mk = lambda n: [n]` called with an int and a str, `[y for y in n]` with their lists: the display in the typed `node`,
+    // of the body of `lambda`, has no one element type. `param`: the parameter whose type the calls do not agree on.
+    void report_mixed_lambda_display(const TypedNode& node, const std::string& param) {
+        if (node.kind == TypedNodeKind::Lambda) return;
+        static const std::map<std::string, std::vector<const char*>> kItems = {
+            {"List", {"elts"}}, {"Set", {"elts"}}, {"Dict", {"keys", "values"}},
+            {"ListComp", {"elt"}}, {"SetComp", {"elt"}}, {"DictComp", {"key", "value"}}};
+        const auto items = node.ast != nullptr ? kItems.find(node.ast->kind()) : kItems.end();
+        for (const TypedNode& c : node.children) {
+            report_mixed_lambda_display(c, param);
+            if (items == kItems.end() || c.type.has_value() || is_function_value(c)) continue;
+            const bool item = std::any_of(items->second.begin(), items->second.end(), [&](const char* field) {
+                if (const AstNode* only = node.ast->child(field)) return only == c.ast;
+                const auto all = node.ast->nodes(field);
+                return std::any_of(all.begin(), all.end(), [&](const AstNode& e) { return &e == c.ast; });
+            });
+            if (!item) continue;
             diagnostics_.emplace_back(Severity::Error, Stage::Check,
-                                      "the calls of this lambda give '" + *param + "' values of different types, so a "
-                                      "display holding it has no element type: use a generic function (`def f[T](" + *param +
+                                      "the calls of this lambda give '" + param + "' values of different types, so this "
+                                      "display has no element type: use a generic function (`def f[T](" + param +
                                           ": T)`) or a lambda per type",
-                                      item.as_node().span());
-        };
-        if (kind == "List" || kind == "Set") {
-            for (const AstValue& e : node.list("elts")) check(e);
-        } else if (kind == "Dict") {
-            for (const char* side : {"keys", "values"}) {
-                for (const AstValue& e : node.list(side)) check(e);
-            }
+                                      c.span);
         }
-        for_each_child(node, [&](const AstNode& c) { report_mixed_lambda_display(lambda, c, params); });
     }
     // The parameters of such lambdas that one call gives a T and another a `T | None` or None: C++ declares them `T | None`.
     std::set<std::pair<const AstNode*, size_t>> nullable_lambda_params_;
@@ -811,16 +812,17 @@ private:
     std::optional<ResolvedType> place_lambda_argument(const AstNode& lambda, size_t i, TypedNode& arg,
                                                       const std::optional<ResolvedType>& type) {
         if (!type.has_value() || partial_none_frames_.empty()) return type;  // module code is walked once
-        const bool none = arg.type.has_value() && arg.type->is_none_marker;
+        const bool none = arg.type->is_none_marker;
         std::vector<std::optional<ResolvedType>>& params = called_lambda_params_[&lambda];
+        params.resize(std::max(params.size(), i + 1));
         const std::pair<const AstNode*, size_t> param{&lambda, i};
         if (mixed_lambda_params_.count(param) != 0) return type;
-        if (i >= params.size() || !params[i].has_value()) {
+        if (!params[i].has_value()) {
             if (none) none_lambda_params_.insert(param);
             return type;
         }
         if (none && none_lambda_params_.count(param) != 0) return type;
-        if (!none && !awaits_type_args(type->id) && none_lambda_params_.erase(param) != 0) {
+        if (!none && none_lambda_params_.erase(param) != 0) {
             params[i] = type;
             nullable_lambda_params_.insert(param);
             partial_none_frames_.back().changed = true;
@@ -829,11 +831,11 @@ private:
         ResolvedType wide = known;
         wide.set_nullable(true);
         ResolvedType given = none ? wide : *type;
-        const bool differs = none ? !known.nullable : type->nullable != known.nullable;
+        const bool differs = none || type->nullable != known.nullable;
         given.set_nullable(true);
         if (given.id != wide.id) return type;
         if (differs && nullable_lambda_params_.insert(param).second) partial_none_frames_.back().changed = true;
-        if (nullable_lambda_params_.count(param) == 0 && !none) return type;
+        if (nullable_lambda_params_.count(param) == 0) return type;
         known = wide;
         if (none) {
             arg.annotations.slot = known;
@@ -1244,7 +1246,7 @@ private:
                 continue;
             }
             names.insert(a.name);
-            if (natpy::codegen::cpp_safe_identifier(a.name) != a.name) {
+            if (natpy::codegen::is_reserved_in_cpp(a.name)) {
                 error("__emit_cpp__() argument '" + a.name + "' is a reserved word or a macro in C++; give it another name", *a.value);
             }
             const size_t reported = diagnostics_.size();
@@ -3672,13 +3674,14 @@ private:
         return true;
     }
 
-    // Whether an item of the fixed tuple `have` cannot become the `Callable` or the instantiation of its own class that the
-    // fixed tuple `want` holds: an object with `__call__` is adapted where it stands, not inside a tuple that exists, and
-    // `list[int]` is no `list[str]`.
+    // Whether an item of the fixed tuple `have` cannot become the one the fixed tuple `want` holds: one that may be None
+    // where that is not, or a `Callable` or another instantiation of its class. An object with `__call__` is adapted where it
+    // stands, not inside a tuple that exists, and `list[int]` is no `list[str]`.
     bool tuple_item_cannot_convert(const TypeId& have, const TypeId& want) {
         for (size_t i = 0; i < have.args.size(); ++i) {
             const TypeId& h = have.args[i];
             const TypeId& w = want.args[i];
+            if (h.nullable && !w.nullable) return true;
             if (is_fixed_tuple_id(h) && is_fixed_tuple_id(w)) {
                 if (tuple_item_cannot_convert(h, w)) return true;
                 continue;
@@ -4569,9 +4572,13 @@ private:
         if (arg.is_type_param) return param_bound_violation(owner, tp, arg, *proto);
         if (!proto->is_protocol) {
             const ResolvedType have = type_from_id(arg);
-            if (!assignability_mismatch(have, *tp.bound).has_value()) return std::nullopt;
-            return "type argument '" + type_id_display(arg, true) + "' does not satisfy the bound '" + proto->name +
-                   "' of type parameter '" + tp.name + "' of '" + owner + "'";
+            const std::string message = "type argument '" + type_id_display(arg, true) + "' does not satisfy the bound '" +
+                                        proto->name + "' of type parameter '" + tp.name + "' of '" + owner + "'";
+            // Each is a value of its own shape, which only a slot of the class converts.
+            if (is_fixed_tuple_type(have) || is_range_type(have)) {
+                return message + ": it becomes one only where a parameter or a variable is declared as '" + shown_type(*tp.bound) + "'";
+            }
+            return assignability_mismatch(have, *tp.bound).has_value() ? std::optional(message) : std::nullopt;
         }
         std::optional<std::string> missing = protocol_conformance_missing(arg, *proto);
         if (!missing.has_value()) return std::nullopt;
@@ -6063,8 +6070,7 @@ private:
         }
         if (diagnostics_.size() != diagnostics_mark) return;
         if (value_node.type.has_value() && !value_node.type->is_generator && is_fixed_tuple_type(*value_node.type) &&
-            is_fixed_tuple_type(target_type) &&
-            fixed_tuple_needs_conversion(value_node.type->id, target_type.id)) {
+            is_fixed_tuple_type(target_type)) {
             if (tuple_item_cannot_convert(value_node.type->id, target_type.id)) {
                 diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                           "incompatible type: '" + type_identity_display(*value_node.type) +
@@ -6072,9 +6078,11 @@ private:
                                           value_node.span);
                 return;
             }
-            ResolvedType tuple = target_type;
-            tuple.set_nullable(value_node.type->nullable && target_type.nullable);
-            value_node.annotations.conversions.set(ConversionKind::Tuple, tuple);
+            if (fixed_tuple_needs_conversion(value_node.type->id, target_type.id)) {
+                ResolvedType tuple = target_type;
+                tuple.set_nullable(value_node.type->nullable && target_type.nullable);
+                value_node.annotations.conversions.set(ConversionKind::Tuple, tuple);
+            }
         }
         if (value_node.type.has_value() && !value_node.type->is_generator && value_node.type->nullable &&
             target_type.nullable && is_fixed_tuple_type(*value_node.type) && !is_fixed_tuple_type(target_type)) {
@@ -6217,6 +6225,8 @@ private:
         } else if (const ClassInterface* ci = callable && type.has_value() ? find_class_interface(type->id) : nullptr;
                    ci != nullptr && find_method_in_class_or_bases(*ci, "__call__") != nullptr) {
             why = type->nullable ? "test it with 'is not None'" : "bind it to a name first";
+        } else if (ci != nullptr && ci->redefined_below.count("__call__") != 0) {
+            why = "only a class derived from it defines '__call__': name that class";
         } else {
             return;
         }
@@ -6352,7 +6362,8 @@ private:
             std::string name;
             if (names_callable_class(target)) {
                 const ClassInterface* ci = find_class_interface(t.id);
-                return ci != nullptr && find_method_in_class_or_bases(*ci, "__call__") != nullptr;
+                if (ci == nullptr || find_method_in_class_or_bases(*ci, "__call__") != nullptr) return ci != nullptr;
+                return ci->redefined_below.count("__call__") != 0 ? std::nullopt : std::optional<bool>(false);
             }
             if (is_range_type(t) || is_fixed_tuple_type(t)) {
                 const std::vector<TypeId> ids = isinstance_targets(target);
@@ -15039,6 +15050,11 @@ private:
                 TypedNode& right_side = node.children[i + 1];
                 if (awaits_type_args(left_side.type->id)) retarget_value_to_target(left_side, without_none(*right_side.type));
                 if (awaits_type_args(right_side.type->id)) retarget_value_to_target(right_side, without_none(*left_side.type));
+                // `sized == []`: a base of the display's class does not say.
+                const TypeId left = left_side.type->id;
+                const TypeId right = right_side.type->id;
+                if (left.name != right.name && class_derives_from(left, right)) settle_empty_display(left_side);
+                if (left.name != right.name && class_derives_from(right, left)) settle_empty_display(right_side);
                 cur = left_side.type;
                 rt = right_side.type;
             }
@@ -22356,9 +22372,13 @@ private:
         NarrowFacts outer_facts = narrow_env_;
         ++narrow_effects_;  // the body runs later
         narrow_env_ = closure_entry_facts(own_set);
-        if (typed_by_calls) report_mixed_lambda_display(expr, body, own_names);
         if (target_return_type.has_value()) expect_lambdas(body, *target_return_type);
         node.children.push_back(type_expr(body));
+        for (size_t i = 0; typed_by_calls && i < own_names.size(); ++i) {
+            if (mixed_lambda_params_.count({&expr, i}) == 0) continue;
+            report_mixed_lambda_display(node.children.back(), own_names[i]);
+            break;
+        }
         // Same funnel a `def`'s `return` statement already uses (maybe_mark_box,
         // which itself calls maybe_mark_variance_conversion): a lambda's implicit,
         // single-expression body is its whole return value, and when it flows into
