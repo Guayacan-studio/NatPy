@@ -1071,10 +1071,6 @@ public:
     std::string local_storage_of(const std::optional<ResolvedType>& t) {
         return is_forwarded_result(t) ? "NatPy::rt::natpy_stored_result_t<" + storage_of(t) + ">" : storage_of(t);
     }
-    // The storage of the items a loop reads: an empty display's have the type parameter of its own class.
-    std::string item_storage(const ResolvedType& t) {
-        return t.is_type_param && ctx_.active_type_params.count(t.id.name) == 0 ? "auto" : storage_of(t);
-    }
     std::string storage_of(const std::optional<ResolvedType>& t) {
         return cpp_storage_type(required(t, "type of a value it stores"), own_.dotted_name, &ctx_);
     }
@@ -5752,7 +5748,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // `Mapping[K, V]` (iterates keys, so `T = K = args[0]`).
         const TypeId& iter_type = required(iter_node.type, "type of an iterable").id;
         if (iter_node.annotations.iteration_element_type.has_value()) {
-            elem_cpp_type = item_storage(*iter_node.annotations.iteration_element_type);
+            elem_cpp_type = storage_of(iter_node.annotations.iteration_element_type);
         } else if (!iter_type.args.empty() && !iter_type.args[0].is_type_param) {
             elem_cpp_type = cpp_storage_type(classify_nested_type_id(iter_type.args[0], ctx_), own_.dotted_name, &ctx_);
         }
@@ -10256,10 +10252,12 @@ private:
             return value.annotations.conversions.target(ConversionKind::Variance);
         }
         if (value.kind != TypedNodeKind::IfExp && value.kind != TypedNodeKind::BoolOp) return nullptr;
+        const ResolvedType* found = nullptr;  // the nullable one, if an arm has it
         for (size_t i = value.kind == TypedNodeKind::IfExp ? 1 : 0; i < value.children.size(); ++i) {
-            if (const ResolvedType* t = converted_slot_type(value.children[i])) return t;
+            const ResolvedType* t = converted_slot_type(value.children[i]);
+            if (found == nullptr || (t != nullptr && t->nullable)) found = t;
         }
-        return nullptr;
+        return found;
     }
     // `text`, the emitted `value`, brought to the class of the nullable slot the checker found it flows into.
     std::string upcast_into_marked_slot(const std::string& text, const TypedNode& value) const {
@@ -13486,7 +13484,7 @@ private:
         // which this abstract interface does not provide.
         const TypeId& iter_type = type_or_unknown(iter_typed.type).id;
         if (iter_typed.annotations.iteration_element_type.has_value()) {
-            elem_cpp_type = item_storage(*iter_typed.annotations.iteration_element_type);
+            elem_cpp_type = storage_of(iter_typed.annotations.iteration_element_type);
         } else if (!iter_type.args.empty() && !iter_type.args[0].is_type_param) {
             elem_cpp_type = cpp_storage_type(classify_nested_type_id(iter_type.args[0], ctx_), own_.dotted_name, &ctx_);
         }
@@ -13956,7 +13954,11 @@ private:
         pop_scope();
 
         std::vector<std::string> params;
-        for (const std::string& p : param_names) params.push_back("auto " + cpp_safe_identifier(p));
+        for (const std::string& p : param_names) {
+            const auto nullable = node.annotations.nullable_lambda_params.find(p);
+            params.push_back((nullable == node.annotations.nullable_lambda_params.end() ? "auto" : storage_of(nullable->second)) +
+                             " " + cpp_safe_identifier(p));
+        }
         // Capture by value: every fixture's closures only read the captured
         // outer names (never mutate them after capture), so a by-value
         // capture observationally matches Python's closure-over-a-binding
@@ -14028,7 +14030,8 @@ private:
         // `std::function`; nullable, the optional of it, whose empty value a `None` branch is.
         if (is_core_type(node.type, "Callable")) {
             const ResolvedType* converted = converted_slot_type(node);
-            const ResolvedType& result = converted != nullptr ? *converted : *node.type;
+            ResolvedType result = converted != nullptr ? *converted : *node.type;
+            if (node.type->nullable) result.set_nullable(true);  // an arm's own conversion knows nothing of the None one
             std::string cpp_type = cpp_storage_type(result, own_.dotted_name, &ctx_);
             if (result.nullable) {
                 // A None arm that is not the literal is an expression with effects, evaluated before its empty value.

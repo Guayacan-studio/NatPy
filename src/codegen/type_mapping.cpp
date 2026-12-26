@@ -629,26 +629,11 @@ const natpy::sema::ClassInterface* find_class_interface_anywhere(const std::stri
     return nullptr;
 }
 
-// The module that declares the class named `name` here, and its name there.
-natpy::sema::SymbolEntry resolve_class_name(const std::string& name, const AnnotationContext& ctx) {
-    const ResolvedInterface& own = ctx.own_interface;
-    const natpy::sema::SymbolEntry& entry = own.symbol_table.at(name);  // every module imports builtins' classes
-    // Anything else of this module that takes a builtin class's name (`list: int = 3`) is not a class: a type
-    // spelled `list[...]` still names the builtin one (CPython evaluates annotations lazily).
-    if (entry.module == own.dotted_name && own.classes.count(entry.name) == 0)
-        return natpy::sema::SymbolEntry{"builtins", name};
-    return entry;
-}
-
 }  // namespace
 
 std::string qualified_generic_class_name(const std::string& name, const AnnotationContext& ctx) {
-    const natpy::sema::SymbolEntry origin = resolve_class_name(name, ctx);
-    if (origin.module == ctx.own_interface.dotted_name) return origin.name;
-    if (std::optional<std::string> alias = local_import_alias(origin.module, origin.name, &ctx)) {
-        return *alias;
-    }
-    return module_namespace(origin.module) + "::" + origin.name;
+    if (is_builtins_module(ctx.own_interface.dotted_name)) return name;
+    return local_import_alias("builtins", name, &ctx).value_or(module_namespace("builtins") + "::" + name);
 }
 
 const natpy::sema::ClassInterface* find_class_interface(const TypeId& id, const AnnotationContext& ctx) {

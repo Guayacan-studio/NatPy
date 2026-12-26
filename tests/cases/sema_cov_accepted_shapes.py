@@ -383,6 +383,121 @@ def test_values_of_no_order_or_type() -> None:
     assert list(until(1)) == [1] and list(until(2)) == []
 
 
+def in_loops(n: int, xs: list[int]) -> list[object]:
+    """What nothing types holds objects."""
+    out: list[object] = []
+    for i in xs:
+        if i in [y for y in []] or i in {y: y for y in []} or i in {y for y in []} or i in ([] if n else []):
+            out.append(i)
+    while n in [y for y in []]:
+        n -= 1
+    for x in (y for y in []):
+        out.append(x)
+    for x2 in [] if n else []:
+        out.append(x2)
+    for x3 in [y for y in []]:
+        out.append(x3)
+    for a, b in []:
+        out.append(a)
+    for a2, (b2, *c2) in []:
+        out.append(c2)
+    for x4 in [[y for y in []]]:
+        out.append(len(x4))
+    for x5 in [{}]:
+        out.append(len(x5))
+    for x6, y6 in [([], 1)]:
+        out.append(y6)
+    for x7 in [][:1]:
+        out.append(x7)
+    [y for y in []].append(1)
+    return out
+
+
+def test_items_of_no_type() -> None:
+    assert in_loops(1, [1, 2]) == [0, 0, 1]
+    assert [z for z in ([] if len("a") else [])] == [] and [z for z in [[]]] == [[]] and sorted([y for y in []]) == []
+    assert [len(z) for z in ([] for _ in range(2))] == [0, 0]
+
+
+def test_none_beside_a_spread() -> None:
+    a = (1, 2)
+    t: tuple[int | None, ...] = (None, *a)
+    s: tuple[str | None, ...] = (None, *("x", "y"), "z")
+    whole: tuple[int | None, int, str] | None = (None, *(1, "b")) if len(a) == 2 else None
+    lists: tuple[list[int], ...] = ([], *([1], [2]))
+    assert t == (None, 1, 2) and s == (None, "x", "y", "z") and whole == (None, 1, "b") and len(lists) == 3
+    assert [str(i) for i in (None, *(1, "b"))] == ["None", "1", "b"]
+
+
+class Held:
+    v: int
+
+    def __init__(self, v: int) -> None:
+        self.v = v
+
+
+def test_none_given_to_a_lambda() -> None:
+    a_held = Held(5)
+    b_held: Held | None = Held(6)
+    either = lambda o, d: o.v if o is not None else d
+    assert [either(b_held, 1), either(None, 1), either(a_held, 2)] == [6, 1, 5]
+    first = lambda o: 0 if o is None else o.v
+    assert [first(None), first(a_held), first(None), first(b_held)] == [0, 5, 0, 6]
+    number = lambda k: -1 if k is None else k + 1
+    assert [number(None), number(3), number(None)] == [-1, 4, -1]
+    size = lambda x: 0 if x is None else x.count(1)
+    assert [size(None), size([1, 1])] == [0, 2]
+    held = lambda s: [s]
+    assert [str(held("a")), str(held(None))] == ["['a']", "[None]"]
+    shown = lambda s: str(s)
+    assert [shown(None), shown(1), shown("x"), shown(None)] == ["None", "1", "x", "None"]
+    len = lambda n: n * 2
+    assert len(4) == 8
+    nothing = lambda x: x is None
+    assert nothing(None) and (lambda x=None: x is None)() and (lambda y: y is None)(None)
+
+
+def one_more(x: int) -> int:
+    return x + 1
+
+
+def held_of(x: int) -> Held:
+    return Held(x)
+
+
+def nothing_of(x: int) -> None:
+    log_of_nothing.append(x)
+
+
+log_of_nothing: list[int] = []
+
+
+def picked(k: int, c: Callable[[int], int] | None) -> Callable[[int], object] | None:
+    return c if k == 0 else one_more if k == 1 else None
+
+
+def picked_or_builtin(k: int) -> Callable[[int], object] | None:
+    return None if k == 0 else one_more if k == 1 else abs
+
+
+def picked_nullable_result(k: int) -> Callable[[int], object | None] | None:
+    return None if k == 0 else held_of if k == 1 else nothing_of if k == 2 else (lambda n: None)
+
+
+def test_none_beside_a_converted_function() -> None:
+    out: list[str] = []
+    for k in range(4):
+        for c in (None, one_more):
+            f = picked(k, c)
+            out.append("-" if f is None else str(f(3)))
+        b = picked_or_builtin(k)
+        out.append("-" if b is None else str(b(-3)))
+        r = picked_nullable_result(k)
+        out.append("-" if r is None else str(r(5) is None))
+    assert out == ["-", "4", "-", "-", "4", "4", "-2", "False", "-", "-", "3", "True", "-", "-", "3", "True"]
+    assert log_of_nothing == [5]
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_empty_containers, test_empty_containers.__name__)
     registry.add_test_method(test_isinstance_of_functions_and_calls, test_isinstance_of_functions_and_calls.__name__)
@@ -398,3 +513,7 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_a_tested_value_in_displays, test_a_tested_value_in_displays.__name__)
     registry.add_test_method(test_functions_by_other_names, test_functions_by_other_names.__name__)
     registry.add_test_method(test_values_of_no_order_or_type, test_values_of_no_order_or_type.__name__)
+    registry.add_test_method(test_items_of_no_type, test_items_of_no_type.__name__)
+    registry.add_test_method(test_none_beside_a_spread, test_none_beside_a_spread.__name__)
+    registry.add_test_method(test_none_given_to_a_lambda, test_none_given_to_a_lambda.__name__)
+    registry.add_test_method(test_none_beside_a_converted_function, test_none_beside_a_converted_function.__name__)

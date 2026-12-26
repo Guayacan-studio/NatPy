@@ -10,7 +10,7 @@ def gen(n: int) -> Iterator[int]:
 
 def subscripted(b: bool) -> None:
     ({} if b else {}).get(1)
-    ([] if b else [])[0]  # ERR 'list' object is not subscriptable
+    ([] if b else [])[0]
 
 
 def beside_a_generator(b: bool) -> None:

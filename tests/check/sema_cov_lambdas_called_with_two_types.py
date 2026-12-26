@@ -27,9 +27,13 @@ def a_dict() -> None:
 
 
 def none_beside_a_number() -> None:
-    mk = lambda n: [n]  # ERR the calls of this lambda give 'n' values of different types
+    mk = lambda n: [n]
     mk(1)
     mk(None)
+    both = lambda n: [n]  # ERR the calls of this lambda give 'n' values of different types
+    both(None)
+    both(1)
+    both("a")
 
 
 def a_generator_beside_a_number() -> None:

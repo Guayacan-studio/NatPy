@@ -339,3 +339,9 @@ def calls_through_modules() -> None:
     print(typing.cast(int))  # ERR missing required argument 'val' of 'cast'
     print(list(builtins.zip()))  # ERR zip() takes one to five iterables (0 given)
     print((lambda s=(1, 2): s)())  # ERR unsupported default value expression
+
+
+def generators_into_lambdas() -> None:
+    f = lambda g: list(g)
+    f(missing(x) for x in [1])  # ERR name 'missing' is not defined
+    f(x.nope for x in [1])  # ERR 'int' object has no attribute 'nope'
