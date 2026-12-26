@@ -6256,6 +6256,16 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (is_fixed_tuple(from) && !is_core_type(to.id, "object")) {
             return convert_tuple(text, place, from, to);
         }
+        // An upcast that may be None, a view and a function of another signature are the runtime's to choose.
+        const auto handle = [](const ResolvedType& t) { return t.category != TypeCategory::Value && !is_fixed_tuple(t); };
+        if (handle(from) && handle(to) && !is_type_param(from) && !is_type_param(to) &&
+            (from.nullable || !from.id.args.empty() || !to.id.args.empty())) {
+            const auto lookup = [this](const TypeId& id) { return find_class_interface(id, ctx_); };
+            const std::optional<TypeId> base = natpy::sema::find_base_instantiation(lookup, from.id, to.id.module, to.id.name);
+            ResolvedType held = base.has_value() ? classify_nested_type_id(*base, ctx_) : from;
+            held.set_nullable(from.nullable);
+            return wrap_variance_view(text, {ConversionKind::Variance, to, held});
+        }
         ResolvedType result = to;
         if (!from.nullable) result.set_nullable(false);
         return apply_steps(natpy::sema::conversion_steps(from, result), nullptr, from, text, place);
@@ -8649,7 +8659,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 // `.has_value()`/`.is_none()` spelling is available: route
                 // through `NatPy::rt::is_none`, whose non-nullable overload
                 // folds to `false` for the instantiations where it should.
-                if (is_type_param(operand_type)) {
+                if (!operand_type.has_value() || is_type_param(operand_type)) {  // a lambda's `auto` parameter, too
                     std::string check = "NatPy::rt::natpy_is_none(" + operand_text + ")";
                     return opkind == "IsNot" ? ("!" + check) : check;
                 }
@@ -9491,9 +9501,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         const ClassInterface* have_ci = find_class_interface(have.id, ctx_);
         if (fixed && target.args.empty()) {
             if (have.id.module == "builtins" && have.id.name == "_VarTuple") {
-                return "true";
+                return have.nullable ? "(" + ptr + " != nullptr)" : "true";
             }
-            if (!object && !have_ci->is_interface) return "false";
+            if (have_ci != nullptr && !have_ci->is_interface) return "false";
             return "(" + ptr + " != nullptr && " + ptr + "->natpy_is_tuple())";
         }
         if (fixed || (homogeneous && object)) {
@@ -9530,8 +9540,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         const ClassInterface& ci = class_of(target);
         if (target.args.empty() && !ci.type_params.empty()) {
             if (have.id.name != target.name && (natpy::analysis::is_builtin_named(target, {"list", "dict"}) ||
-                                                !natpy::analysis::is_builtin_named(have.id, {"set", "frozenset"}))) {
-                return "false";
+                                                !natpy::analysis::is_builtin_named(have.id, {"set", "frozenset", "_BaseSet"}))) {
+                const bool ordered = target.name == "dict" && natpy::analysis::is_builtin_named(have.id, {"_OrderedDict"});
+                return ordered ? "(" + ptr + " != nullptr)" : "false";
             }
             cls.id.args = have.id.args;
         }
@@ -11465,6 +11476,13 @@ private:
                     return "((void)(" + operand_text + "), true)";  // everything is one, None too
                 }
                 if (is_none(operand_type)) return decided(false);
+                // A `range` or a fixed tuple, whose C++ type is no class.
+                const auto lookup = [this](const TypeId& id) { return find_class_interface(id, ctx_); };
+                if (operand_type->id.name == "range" || is_fixed_tuple(operand_type)) {
+                    return decided(std::any_of(named.begin(), named.end(), [&](const TypeId& t) {
+                        return natpy::sema::sequence_value_is(operand_type->id, t, lookup);
+                    }));
+                }
                 // `isinstance(self, Derived)`/`isinstance(cls, Derived)`:
                 // the operand is the implicit receiver, which resolves to
                 // the bare C++ `this` pointer (resolved_name's own
@@ -12254,18 +12272,7 @@ private:
 
             // A nested `def` call bound by parameter, an omitted one passing the default the `def` evaluated.
             // Any other Callable local (a std::function value) takes positional arguments in source order.
-            std::string args_raw;
-            if (node.annotations.local_def_args.has_value()) {
-                std::vector<std::string> raw;
-                for (const auto& [pname, index] : *node.annotations.local_def_args) {
-                    raw.push_back(index.has_value() ? render_raw_arg(node.children.at(*index))
-                                                    : "*" + nested_def_default_name(
-                                                                node.annotations.nested_def_id.value_or(0), pname));
-                }
-                args_raw = comma_list(raw);
-            } else {
-                args_raw = render_raw_args(node, by_ast);
-            }
+            const std::string args_raw = render_value_call_args(node, by_ast);
             std::string callee_text = resolved_name(fname);
             if (node.annotations.callee_narrowed_from.has_value()) {
                 callee_text = narrowed_unwrap_expr(callee_text, *node.annotations.callee_narrowed_from);
@@ -12509,8 +12516,8 @@ private:
                                             render_generic_args(cid, own_.dotted_name, &ctx_));
             }
 
-            // `Class.static_or_classmethod(...)` -- no receiver child.
-            if (base->kind() == "Name" && !has_receiver) {
+            // `Class.static_or_classmethod(...)` -- no receiver child, as a native container's variable is.
+            if (base->kind() == "Name" && !has_receiver && (node.children.empty() || node.children[0].ast != base)) {
                 const TypeId cid = class_id_for_name(name_read(base));
                 // The name may be a module variable's, the receiver of a native method.
                 if (find_class_interface(cid, ctx_) != nullptr) return static_call(cid, render_class_name(cid));
@@ -12632,8 +12639,9 @@ private:
         // An arbitrary callable expression (e.g. an IIFE, `(lambda: ...)()`)
         // -- type_of_call's fallback pushes it as children[0] + positional args.
         const std::string callee_text = emit_expr(node.children[0]);
+        if (node.annotations.local_def_args.has_value()) return "(" + callee_text + ")(" + render_value_call_args(node, by_ast) + ")";
         std::vector<std::string> args;
-        for (size_t i = 1; i < node.children.size(); ++i) args.push_back(emit_expr(node.children[i]));
+        for (size_t i = 1; i < node.children.size(); ++i) args.push_back(render_raw_arg(node.children[i]));
         return "(" + callee_text + ")(" + comma_list(args) + ")";
     }
 
@@ -12665,12 +12673,27 @@ private:
         return comma_list(args);
     }
 
+    // The arguments of a call of a nested `def`, a lambda or another Callable value: by parameter where the checker bound
+    // them (TypedAnnotations::local_def_args), else in source order.
+    std::string render_value_call_args(const TypedNode& call, const std::map<const AstNode*, const TypedNode*>& by_ast) {
+        if (!call.annotations.local_def_args.has_value()) return render_raw_args(call, by_ast);
+        std::vector<std::string> args;
+        for (const auto& [param, index] : *call.annotations.local_def_args) {
+            args.push_back(index.has_value() ? render_raw_arg(call.children.at(*index))
+                                             : "*" + nested_def_default_name(call.annotations.nested_def_id.value_or(0), param));
+        }
+        return comma_list(args);
+    }
+
     std::string render_raw_arg(const TypedNode& arg_node) {
         if (is_bare_self_or_cls_name(arg_node)) {
             return (is_value(arg_node.type)) ? "(*this)" : "NatPy::rt::natpy_self_ref(this)";
         }
         // Converts to either nullable storage, where `nullptr` is no std::optional.
-        if (is_none_literal(*arg_node.ast)) return "NatPy::rt::natpy_none";
+        if (is_none_literal(*arg_node.ast)) {
+            const std::optional<ResolvedType>& slot = arg_node.annotations.slot;
+            return slot.has_value() && is_core_type(slot->id, "object") ? void_result_value("0") : "NatPy::rt::natpy_none";
+        }
         return upcast_into_marked_slot(emit_expr(arg_node), arg_node);
     }
 
@@ -13698,7 +13721,9 @@ private:
                                          ? node.annotations.intrinsic_adapter_ast.get()
                                          : node.ast;
         std::vector<std::string> param_names;
+        for (const auto& [name, type] : node.annotations.nested_def_params) param_names.push_back(name);  // called where it stands
         for (const char* positional : {"posonlyargs", "args"}) {
+            if (!node.annotations.nested_def_params.empty()) break;
             for (const AstNode& v : lambda_ast->node("args").nodes(positional)) {
                 param_names.push_back(v.string_field("arg").value_or("p"));
             }
@@ -13787,9 +13812,12 @@ private:
                 if (!is_fixed_tuple(w) || tuple_reaches_only_by_element(have.args[i], want.args[i])) return true;
                 continue;
             }
-            const bool handle = h.category != TypeCategory::Value;
-            if (is_core_type(w.id, "object") && !handle) return true;
-            if (handle && w.nullable && !h.nullable) return true;
+            if (h.category == TypeCategory::Value) {
+                if (is_core_type(w.id, "object")) return true;
+                continue;
+            }
+            const auto lookup = [this](const TypeId& id) { return find_class_interface(id, ctx_); };
+            if (natpy::sema::tuple_handle_converts(have.args[i], want.args[i], lookup)) return true;
         }
         return false;
     }

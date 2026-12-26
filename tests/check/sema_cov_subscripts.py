@@ -170,7 +170,7 @@ def x_at_int_1_list_c(x: list[C]) -> None:
 
 
 def del_x_at_a_cython_int(x: cython.int) -> None:
-    del x["a"]  # ERR 'cython.int' is indexed with an integer, not 'str'
+    del x["a"]  # ERR 'cython.int' is indexed with an integer, not 'str'  # ERR cannot delete subscript: class 'cython.int' does not define '__delitem__'
 
 
 def math_at_int_1() -> None:
@@ -212,7 +212,7 @@ def color_at_0_1() -> None:
 
 
 def del_x_at_a_t[T](x: T) -> None:
-    del x["a"]
+    del x["a"]  # ERR '__delitem__' is not available on type parameter 'T'
 
 
 def x_at_0_1_rich(x: Rich) -> None:
@@ -228,7 +228,7 @@ def raise_err_from_box_at_int() -> None:
 
 
 def del_x_at_a_tuple_int_str(x: tuple[int, str]) -> None:
-    del x["a"]  # ERR tuple indices must be integers, not 'str'  # ERR cannot delete subscript: class 'tuple' does not define '__delitem__'
+    del x["a"]  # ERR tuple indices must be integers, not 'str'  # ERR cannot delete subscript: class 'tuple[int, str]' does not define '__delitem__'
 
 
 def ident_1() -> None:

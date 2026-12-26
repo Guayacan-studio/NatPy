@@ -653,6 +653,8 @@ Its cases, in the order they're tried:
 4. **`std::optional<V> -> NullableRef<object>`**: `nullopt` maps to `None`
    directly (never boxed); a present value is boxed **on demand**, never
    eagerly for a whole container.
+   A `std::optional<Function<...>>` target takes a `Function` or an optional
+   one of another signature the same way.
 5. **`Ref<Y> -> NullableRef<X>`** (a nullable lift, possibly combined with an
    upcast): routed through `Ref<X>` first (an upcast when `X != Y`, identity
    when `X == Y`) so the same recursive machinery realizes both at once;

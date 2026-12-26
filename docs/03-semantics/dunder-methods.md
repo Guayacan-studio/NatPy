@@ -290,7 +290,7 @@ Subscript deletion is legal only where `__delitem__` is declared — there is
 no default per-container removal behavior synthesized for types that don't
 declare one (mirroring `__getitem__`/`__setitem__`, which are likewise
 opt-in per class). A `del x[k]` on a type without it (`str`, `set`, `range`,
-`bytes`, a user class) is a compile error (`cannot delete subscript: class 'X'
+`bytes`, a `cython.libcpp` container, an unbounded type parameter, a user class) is a compile error (`cannot delete subscript: class 'X'
 does not define '__delitem__'`), never a silent no-op; likewise a store
 `x[k] = v` / `x[k] op= v` on a type without `__setitem__` is `'X' object does
 not support item assignment`.
