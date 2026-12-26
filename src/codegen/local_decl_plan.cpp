@@ -763,16 +763,16 @@ private:
             pos = *loop;
         }
 
+        std::optional<ResolvedType> type;
+        if (auto ann = annotated_.find(name); ann != annotated_.end()) type = ann->second->annotations.declared_type;
+        if (!type.has_value()) type = binding_type(name, web);
+        if (!type.has_value()) return;  // bound only where nothing runs, so S6b writes neither the binding nor a read
+
         std::vector<PlannedLocalDecl>& at = plan.before_stmt[pos.block][static_cast<size_t>(pos.index)];
         for (const PlannedLocalDecl& d : at) {
             if (d.name == name) return;
         }
-        PlannedLocalDecl decl;
-        decl.name = name;
-        auto ann = annotated_.find(name);
-        if (ann != annotated_.end()) decl.type = ann->second->annotations.declared_type;
-        if (!decl.type.has_value()) decl.type = binding_type(name, web);
-        at.push_back(std::move(decl));
+        at.push_back({name, *type});
     }
 
     // Records every `name: T` AnnAssign (with or without a value) directly in this function's own statements.
