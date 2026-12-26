@@ -12516,8 +12516,8 @@ private:
                                             render_generic_args(cid, own_.dotted_name, &ctx_));
             }
 
-            // `Class.static_or_classmethod(...)` -- no receiver child.
-            if (base->kind() == "Name" && !has_receiver) {
+            // `Class.static_or_classmethod(...)` -- no receiver child, as a native container's variable is.
+            if (base->kind() == "Name" && !has_receiver && (node.children.empty() || node.children[0].ast != base)) {
                 const TypeId cid = class_id_for_name(name_read(base));
                 if (!cid.name.empty()) return static_call(cid, render_class_name(cid));
 
