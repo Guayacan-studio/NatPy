@@ -431,7 +431,13 @@ void test_searches() {
     NATPY_CHECK(rt::natpy_objects_eq(number.get(), any.get()) && rt::natpy_objects_eq(any.get(), nothing.get()));
     NATPY_CHECK(!rt::natpy_objects_eq(nothing.get(), any.get()) && !rt::natpy_objects_eq(number.get(), nullptr));
     NATPY_CHECK(rt::natpy_objects_eq(nothing.get(), nothing.get()) && !rt::natpy_objects_eq(nullptr, any.get()));
-    NATPY_CHECK_EQ(rt::natpy_unheld_eq(any.get(), nullptr), -1);
+    NATPY_CHECK_EQ(rt::natpy_unheld_eq(any.get(), nullptr), 0);  // its `__eq__` takes no None
+    NATPY_CHECK_EQ(rt::natpy_unheld_eq(nullptr, number.get()), 0);
+    NATPY_CHECK_EQ(rt::natpy_unheld_eq(nullptr, nullptr), 1);
+    NATPY_CHECK_EQ(rt::natpy_unheld_eq(number.get(), natpy_box(1.0).get()), 1);
+    NATPY_CHECK_EQ(rt::natpy_unheld_eq(number.get(), natpy_box(int64_t{2}).get()), 0);
+    NATPY_CHECK_EQ(rt::natpy_unheld_eq(number.get(), node.get()), 0);
+    NATPY_CHECK_EQ(rt::natpy_unheld_eq(number.get(), any.get()), -1);
     NATPY_CHECK_EQ(rt::natpy_unheld_eq(node.get(), nullptr), 0);
     NATPY_CHECK_EQ(rt::natpy_unheld_eq(node.get(), any.get()), -1);
 }
