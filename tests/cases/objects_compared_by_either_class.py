@@ -76,6 +76,41 @@ def swap[T](a: T, b: T) -> tuple[T, T]:
     return b, a
 
 
+class Admits:
+    v: int
+
+    def __init__(self, v: int) -> None:
+        self.v = v
+
+    def __lt__(self, o: Admits | None) -> bool:
+        return o is None or self.v < o.v
+
+    def __gt__(self, o: Admits | None) -> bool:
+        return o is not None and self.v > o.v
+
+    def __ge__(self, o: str | None) -> bool:
+        return o is None
+
+    def __add__(self, o: int | None) -> int:
+        return self.v + (o if o is not None else 100)
+
+    def __radd__(self, o: int | None) -> int:
+        return self.v + (o if o is not None else 1000)
+
+    def __mul__(self, o: Admits | None) -> int:
+        return self.v if o is None else self.v * o.v
+
+    def __truediv__(self, o: float | None) -> float:
+        return 0.5 if o is None else o
+
+
+def test_none_as_an_operand() -> None:
+    a = Admits(2)
+    n: Admits | None = None
+    assert a < None and a < n and not (a > None) and not (None < a) and None > a and a >= None
+    assert a + None == 102 and None + a == 1002 and a + 1 == 3 and a * None == 2 and a * a == 4 and a / None == 0.5
+
+
 def test_objects_that_differ() -> None:
     assert below(AtMost(1), AtMost(2)) == "True" and below(AtMost(3), AtMost(2)) == "False"
     assert below(1, AtLeast()) == "True"
@@ -117,3 +152,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_objects_that_differ, test_objects_that_differ.__name__)
     registry.add_test_method(test_objects_compared, test_objects_compared.__name__)
     registry.add_test_method(test_sorting_beside_a_function_named_swap, test_sorting_beside_a_function_named_swap.__name__)
+    registry.add_test_method(test_none_as_an_operand, test_none_as_an_operand.__name__)

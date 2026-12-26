@@ -650,6 +650,7 @@ std::string invariance_hint(const TypeId& have, const TypeId& want, const ClassL
     const std::optional<TypeId> matching = find_base_instantiation(lookup, have, want.module, want.name);
     const ClassInterface* ci = lookup(want);
     if (!matching.has_value() || ci == nullptr) return "";
+    if (matching->args.size() != want.args.size()) return "";  // `class Numbers(Iterable)`, which has its own diagnostic
     for (size_t i = 0; i < want.args.size(); ++i) {
         if (matching->args[i] == want.args[i] || ci->type_params[i].variance != Variance::Invariant) continue;
         return " -- type parameter '" + ci->type_params[i].name + "' of '" + ci->name + "' is invariant";

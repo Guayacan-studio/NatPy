@@ -3331,7 +3331,8 @@ private:
         if (node.type->id.module != "builtins" || (node.type->id.name != "set" && node.type->id.name != "frozenset")) {
             return;
         }
-        const ResolvedType& src = node.children[0].type.value();  // a set of what has no type has none either
+        if (!node.children[0].type.has_value()) return;  // has its own diagnostic
+        const ResolvedType& src = *node.children[0].type;
         if (src.nullable || src.is_generator) return;
         if (want.is_type_param || want.id.module != node.type->id.module || want.id.name != node.type->id.name) return;
         if (want.id.args.empty()) return;  // beside a bare `set()`
@@ -6844,6 +6845,21 @@ private:
         mod.default_values.emplace(&expr, TypedDefault{std::move(value)});
     }
 
+    // CPython evaluates a default outside the function's own type parameters: naming one there is a NameError.
+    void reject_own_type_params(const AstNode& node, const ResolvedFunction& fn) {
+        if (node.kind() == "Name") {
+            const std::string name = get_id(node);
+            const auto own = [&](const ResolvedTypeParam& tp) { return tp.name == name; };
+            if (std::any_of(fn.type_params.begin(), fn.type_params.end(), own)) {
+                diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                          "a default value cannot name '" + name + "', a type parameter of '" + fn.name +
+                                              "': the default is evaluated outside it",
+                                          node.span());
+            }
+        }
+        for_each_child(node, [&](const AstNode& c) { reject_own_type_params(c, fn); });
+    }
+
     void check_parameter_defaults(const ResolvedFunction& fn, TypedModule& mod) {
         // A method's class has its own in scope already.
         const std::vector<std::string> outer(resolver_.active_type_params().begin(), resolver_.active_type_params().end());
@@ -6852,7 +6868,10 @@ private:
         resolver_.set_active_type_params(std::move(scope));
         add_type_param_info(fn.type_params);
         for (const ResolvedParam& p : fn.params) {
-            if (p.default_expr != nullptr) check_default_value(*p.default_expr, p.type, p.span, mod);
+            if (p.default_expr == nullptr) continue;
+            const size_t mark = diagnostics_.size();
+            reject_own_type_params(*p.default_expr, fn);
+            if (diagnostics_.size() == mark) check_default_value(*p.default_expr, p.type, p.span, mod);
         }
         resolver_.set_active_type_params(outer);
         remove_type_param_info(fn.type_params);
@@ -8652,6 +8671,7 @@ private:
             return "'" + type_identity_display(type_from_id(from_id)) + "' has no nominal path to '" +
                    type_identity_display(type_from_id(to_id)) + "'";
         }
+        if (iface->is_value_type) return "each instantiation of the @value_type '" + iface->name + "' is a type of its own";
         // The first slot that does not convert (there is one: the whole does not), by plan_conversion's own rules.
         const auto converts = [&](size_t i) {
             const Variance v = iface->type_params[i].variance;
@@ -11017,7 +11037,7 @@ private:
     // as an assigned value does.
     void convert_unpacked_element(TypedNode& target_node, const std::optional<ResolvedType>& slot,
                                   const std::optional<ResolvedType>& elem_type) {
-        if (!slot.has_value()) return;
+        if (!slot.has_value() || !elem_type.has_value()) return;  // a value of no type has its own diagnostic
         if (slot->is_none_marker && target_node.kind == TypedNodeKind::Name && awaits_first_value(get_id(*target_node.ast))) return;
         if (elem_type->is_none_marker) {
             target_node.annotations.unpacked_from = elem_type;
@@ -13492,6 +13512,7 @@ private:
             }
             const ResolvedType want =
                 declared.is_type_param ? substitute_via_declaring_class(declared, ci, receiver_id, name) : declared;
+            if (other.is_none_marker && want.nullable) return m;
             return types_compatible_for_dunder(want, other) ? m : nullptr;
         }
         for (const ResolvedFunction& ov : m->overloads) {
@@ -14098,7 +14119,7 @@ private:
         if ((opkind != "Add" && opkind != "Mult") || !lt.has_value() || !rt.has_value()) return std::nullopt;
         auto fixed = [&](size_t i) {
             const std::optional<ResolvedType>& t = node.children[i].type;
-            return is_fixed_tuple_type(*t) && !t->nullable && !t->is_generator;
+            return t.has_value() && is_fixed_tuple_type(*t) && !t->nullable && !t->is_generator;
         };
         for (const TypedNode& operand : node.children) {
             if (operand.kind == TypedNodeKind::TupleExpr && !display_has_unpack(operand) &&
@@ -14789,7 +14810,7 @@ private:
         if (pair.rule == ComparePair::Rule::Operands && (lci != nullptr || rci != nullptr)) {
             const bool declares = (lci != nullptr && find_method_in_class_or_bases(*lci, it->second.first) != nullptr) ||
                                   (rci != nullptr && find_method_in_class_or_bases(*rci, it->second.second) != nullptr);
-            if (declares) {
+            if (declares && !lhs.type->is_none_marker && !rhs.type->is_none_marker) {
                 diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                           "'" + python_symbol_for_compare(opkind) + "' not supported between '" +
                                               type_identity_display(*lhs.type) + "' and '" +
@@ -15075,6 +15096,15 @@ private:
             if (resolve_valued_compare(node.children[i], node.children[i + 1], opkind, pair)) {
                 const bool negated = opkind == "NotEq" && pair.dunder == "__eq__";
                 if (ops.size() == 1 && !negated) valued = pair.result;
+                node.annotations.compare_pairs.push_back(std::move(pair));
+                cur = rt;
+                continue;
+            }
+            // `a < None`: only a dunder whose parameter admits None takes it.
+            const bool with_none = by_value && opkind != "Eq" && opkind != "NotEq" && cur.has_value() && rt.has_value() &&
+                                   cur->is_none_marker != rt->is_none_marker;
+            if (with_none) resolve_compare_dunder(node.children[i], node.children[i + 1], opkind, expr.span(), pair);
+            if (pair.rule == ComparePair::Rule::Dunder) {
                 node.annotations.compare_pairs.push_back(std::move(pair));
                 cur = rt;
                 continue;
@@ -21278,6 +21308,7 @@ private:
         if (base_type->id.module == "builtins" && (base_type->id.name == "list" || base_type->id.name == "_VarTuple")) {
             check_native_index_key(node, is_slice_key);
             if (is_slice_key) return base_type;
+            if (base_type->id.args.empty()) return std::nullopt;  // `[missing]`, whose item has its own diagnostic
             return type_from_id(base_type->id.args[0]);
         }
         if (base_type->id.module == "builtins" && base_type->id.name == "dict") {
@@ -22352,7 +22383,7 @@ private:
         }
         for (size_t i = 0; i < own_names.size(); ++i) {
             declare_local(own_names[i], types_match_arity ? param_types[i] : std::nullopt);
-            if (types_match_arity && nullable_lambda_params_.count({&expr, i}) != 0) {
+            if (types_match_arity && param_types[i].has_value() && nullable_lambda_params_.count({&expr, i}) != 0) {
                 node.annotations.nullable_lambda_params.emplace(own_names[i], *param_types[i]);
             }
         }

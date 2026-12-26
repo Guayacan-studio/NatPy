@@ -8304,8 +8304,11 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         const std::string& opkind = node.ast->node("op").kind();
         const bool reflected = node.annotations.dunder_reflected;
         std::string& other = reflected ? lhs : rhs;
-        other = copy_unstable_dunder_arg(other, reflected ? lhs_node : rhs_node, node,
-                                         (reflected ? rhs_node : lhs_node).type, dunder, 0);
+        const TypedNode& argument = reflected ? lhs_node : rhs_node;
+        if (other == "nullptr" && argument.annotations.slot.has_value()) {
+            other = storage_of(argument.annotations.slot) + "()";  // no operator deduces its parameter from a `nullptr`
+        }
+        other = copy_unstable_dunder_arg(other, argument, node, (reflected ? rhs_node : lhs_node).type, dunder, 0);
         // C++ has no operator of Python's meaning for these, and an operator takes no template arguments.
         static const std::set<std::string> kNamedOnly = {"Div", "FloorDiv", "Mod", "Pow", "MatMult"};
         if (kNamedOnly.count(opkind) != 0 || node.annotations.explicit_call_type_args.has_value() ||
