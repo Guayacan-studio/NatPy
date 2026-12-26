@@ -409,8 +409,9 @@ private:
         const natpy::sema::ResolvedType& t = *it->second->type;
         if (t.is_none_marker) return true;
         if (t.is_type_param || is_core_type(t.id, "object")) return false;
-        const natpy::sema::ClassInterface* const ci = t.id.module == "builtins" ? nullptr : find_class(*shared_.interfaces, t.id);
-        return ci == nullptr || std::none_of(std::begin(kTruthDunders), std::end(kTruthDunders), [&](const char* dunder) {
+        const natpy::sema::ClassInterface* const ci = find_class(*shared_.interfaces, t.id);
+        if (ci == nullptr || (t.id.module == "builtins" && (ci->is_final || ci->is_value_type))) return true;  // `list`, `range`
+        return std::none_of(std::begin(kTruthDunders), std::end(kTruthDunders), [&](const char* dunder) {
                    return chain_declares(*shared_.interfaces, *ci, dunder) || natpy::sema::may_be_redefined_below(*ci, dunder);
                });
     }

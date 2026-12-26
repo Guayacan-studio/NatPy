@@ -96,6 +96,64 @@ def ab[T: Abs](x: T) -> float:
     return x.__abs__()
 
 
+class Scaled:
+    x: float
+    def __init__(self, x: float) -> None:
+        self.x = x
+    def __mul__(self, n: int) -> float:
+        return self.x * n
+    def __rmul__(self, n: int) -> str:
+        return "r" + str(n)
+
+
+class First(IntEnum):
+    A = 1
+    B = 2
+
+
+class Second(IntEnum):
+    X = 5
+
+
+def repeats[N: int](n: N, ys: list[int]) -> None:
+    xs = [0] * n
+    xs.append(1)
+    zs = n * ["a"]
+    es = ys * n
+    s = "ab" * n
+    b = b"x" * n
+    assert sum(xs) == 1 and len(xs) == 3 and zs == ["a", "a"] and es == [3, 3] and s == "abab" and b == b"xx"
+
+
+def scale[N: int](n: N) -> float:
+    return Scaled(2.5) * n
+
+
+def scale2[N: (int, bool)](n: N) -> float:
+    return Scaled(2.5) * n + 1.0
+
+
+def rscale[N: int](n: N) -> str:
+    return n * Scaled(2.0)
+
+
+def unannotated[N: int](n: N) -> None:
+    v = Scaled(4.5) * n
+    assert v == 9.0 and n * Scaled(1.0) == "r2"
+
+
+def lab[T: (First, Second)](x: T) -> T:
+    return x
+
+
+def lab2[U: (First, Second)](x: U) -> U:
+    return lab(x)
+
+
+def grid[E: First](e: E) -> list[int]:
+    return [7] * e
+
+
 class TakesNone:
     def __eq__(self, o: object | None) -> bool:
         return o is None
@@ -113,6 +171,13 @@ def test_indexes_and_operands() -> None:
     assert t.get(L.B) == "q" and t.neg(L.B) == -3
     assert total([1, 2]) == 3 and viaint(4) == 8 and one(5) == 10 and reps(3) == 6
     assert ch(2) == "c99"
+
+
+def test_operands_of_a_class() -> None:
+    repeats(2, [3])
+    unannotated(2)
+    assert scale(3) == 7.5 and scale2(3) == 8.5 and rscale(4) == "r4" and grid(First.B) == [7, 7]
+    assert lab2(First.A) == 1 and lab2(Second.X) == 5
 
 
 def test_membership() -> None:
@@ -138,3 +203,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_indexes_and_operands, test_indexes_and_operands.__name__)
     registry.add_test_method(test_membership, test_membership.__name__)
     registry.add_test_method(test_sought_in_objects, test_sought_in_objects.__name__)
+    registry.add_test_method(test_operands_of_a_class, test_operands_of_a_class.__name__)

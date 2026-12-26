@@ -4675,13 +4675,12 @@ private:
     std::optional<std::string> own_param_violation(const std::string& owner, const ResolvedTypeParam& tp, const TypeId& arg) {
         const ResolvedTypeParam* own = arg.is_type_param ? type_param_info(arg.name) : nullptr;
         if (own == nullptr || tp.constraints.empty() || opaque_body_depth_ > 0) return std::nullopt;
+        const auto in_set = [&](const ResolvedType& arm) {
+            return std::any_of(tp.constraints.begin(), tp.constraints.end(), [&](const ResolvedType& c) { return c.id == arm.id; });
+        };
         const std::vector<ResolvedType> arms = declared_arms(*own);
-        const bool admitted = !arms.empty() && std::all_of(arms.begin(), arms.end(), [&](const ResolvedType& arm) {
-            return std::any_of(tp.constraints.begin(), tp.constraints.end(), [&](const ResolvedType& c) {
-                return c.id == arm.id;
-            });
-        });
-        if (admitted) return std::nullopt;
+        const bool as_written = !own->constraints.empty() && std::all_of(own->constraints.begin(), own->constraints.end(), in_set);
+        if (as_written || (!arms.empty() && std::all_of(arms.begin(), arms.end(), in_set))) return std::nullopt;
         std::string allowed;
         for (const ResolvedType& c : tp.constraints) allowed += (allowed.empty() ? "" : ", ") + type_identity_display(c);
         return "type argument '" + arg.name + "' may be a type outside the constraint set of type parameter '" + tp.name +
@@ -13555,6 +13554,14 @@ private:
     bool types_compatible_for_dunder(const ResolvedType& want, const ResolvedType& have) {
         if (have.is_type_param && !want.is_type_param) {
             if (const ResolvedType* bound = class_bound(have, /*or_value_type=*/true)) return types_compatible_for_dunder(want, *bound);
+            // `[0] * n`: every number that `n` may be has to be an operand of the class.
+            const ResolvedTypeParam* const tp = type_param_info(have.id.name);
+            const std::vector<ResolvedType> arms = tp != nullptr ? declared_arms(*tp) : std::vector<ResolvedType>{};
+            if (!arms.empty() && std::all_of(arms.begin(), arms.end(), [&](const ResolvedType& arm) {
+                    return is_numeric_primitive(arm) && types_compatible_for_dunder(want, arm);
+                })) {
+                return true;
+            }
         }
         if (is_numeric_primitive(want) && is_numeric_primitive(have)) {
             // int/bool promote to float and bool to int -- never the reverse, which C++ would
@@ -14005,11 +14012,7 @@ private:
                 // arithmetic shape) keeps the result a `T`; anything else
                 // takes the declared return type. A primitive arm declares no
                 // interface at all, so there is nothing to read: `T` it is.
-                if (decl_ci == nullptr) {
-                    // `[0] * n` is the sequence it repeats.
-                    const ResolvedType& other = &param_side == &*lt ? *rt : *lt;
-                    return opkind == "Mult" && find_class_interface(other.id) != nullptr ? other : param_side;
-                }
+                if (decl_ci == nullptr) return param_side;
                 const ResolvedFunction* m = find_method_in_class_or_bases(*decl_ci, used);
                 if (!m->overloads.empty()) {
                     // The overload is chosen per C++ instantiation, so no single result type exists here.
