@@ -97,21 +97,7 @@ class Template:
 
 
 def _template_from_parts(parts: list[object]) -> Template:
-    result: Template = Template()
-    strings: list[str] = []
-    interpolations: list[Interpolation] = []
-    pending: str = ""
-    for part in parts:
-        if isinstance(part, str):
-            pending = pending + part
-        elif isinstance(part, Interpolation):
-            strings.append(pending)
-            interpolations.append(part)
-            pending = ""
-    strings.append(pending)
-    result.strings = tuple(strings)
-    result.interpolations = tuple(interpolations)
-    return result
+    return Template(*parts)
 
 
 def convert(obj: object | None, conversion: str | None) -> object | None:

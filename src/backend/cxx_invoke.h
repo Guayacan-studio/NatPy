@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -106,7 +107,6 @@ struct CxxInvokeRequest {
                                                 // for another language ever reaches this compile
     std::vector<std::string> ldflags;           // --ldflags, already whitespace-split by CLI
     std::vector<std::string> include_dirs;      // -I directories (<runtime/include>, maybe more)
-    std::vector<std::string> quote_include_dirs; // -iquote directories (<out_dir>, searched for #include "..." only)
     std::vector<std::string> source_files;      // every emitted <module>.cpp + the bootstrap .cpp
     std::string output;                         // -o final artifact path
     bool verbose = false;                       // -v/--verbose: log every external command this module spawns
@@ -156,12 +156,31 @@ enum class CompilerType {
     MSVC,     // cl.exe / link.exe / lib.exe (native MSVC). clang-cl is a Clang with `msvc_target` set.
 };
 
+/// A ccache new enough (4.8) to take its configuration on its own command line, which is how natpy keeps it deciding by
+/// content alone whatever the user's ccache.conf says; an older one is not used at all (`exe` empty).
+struct CacheTool {
+    std::string exe;
+    int major = 0;
+    int minor = 0;
+};
+
+/// The kinds of host natpy builds on; any other POSIX system is treated as Linux.
+enum class HostPlatform { MacOS, Linux, Windows };
+#if defined(_WIN32)
+inline constexpr HostPlatform kHostPlatform = HostPlatform::Windows;
+#elif defined(__APPLE__)
+inline constexpr HostPlatform kHostPlatform = HostPlatform::MacOS;
+#else
+inline constexpr HostPlatform kHostPlatform = HostPlatform::Linux;
+#endif
+
 /// Resolve the compiler path: return `request.cxx` if non-empty, else
 /// autodetect per platform (macOS=/usr/bin/clang++, Linux=clang++ on PATH,
 /// Windows=LLVM-mingw clang++ on PATH). Does NOT spawn. Returns the path
 /// and whether it appears to exist (best-effort std::filesystem check).
 /// Exported so the driver can surface "toolchain not found" before spawn.
 struct ResolvedToolchain {
+    HostPlatform host = kHostPlatform;  // where the compiler runs
     std::string cxx_path;
     bool found = false;
     std::string how;  // "user-supplied" | "autodetect:<platform>"
@@ -173,10 +192,9 @@ struct ResolvedToolchain {
     /// On an ELF host, whether this Clang ThinLTO link runs ld.lld, whose LTO cache option differs from the LLVMgold
     /// plugin's of GNU ld and gold. Probed (`-###`) only for such a link with an LTO cache; false otherwise.
     bool links_with_lld = false;
-    /// Cache wrapper (ccache) detected in PATH; empty when no cache tool is
-    /// available.  When non-empty, build_cxx_argv() prepends this as argv[0]
-    /// and the real compiler as argv[1].
-    std::string cache_wrapper;
+    /// The ccache natpy wraps compiles with (build_cxx_argv puts it before the compiler); `exe` empty when there is
+    /// none it can use.
+    CacheTool cache;
     /// A Clang driving the MSVC target (`--windows-toolchain clang-cl`): GNU-style command lines with
     /// kClangMsvcTarget, the MSVC ABI's file names and the dynamic CRT. See uses_msvc_abi.
     bool msvc_target = false;
@@ -184,7 +202,32 @@ struct ResolvedToolchain {
     /// the compiler's bitcode); empty = create_static_archive's own search.
     std::string ar_path;
 };
-ResolvedToolchain resolve_toolchain(const CxxInvokeRequest& req);
+
+/// Where natpy runs, which decides how a toolchain is found and which linker a Clang drives. An input, so that every
+/// platform's decisions can be tested on any host.
+struct ToolchainHost {
+    HostPlatform platform = kHostPlatform;
+    std::function<std::optional<std::string>(const char*)> env;  // an environment variable; nullopt when unset
+};
+ToolchainHost this_host();
+
+ResolvedToolchain resolve_toolchain(const CxxInvokeRequest& req, const ToolchainHost& host = this_host());
+
+CacheTool find_cache_tool(const ToolchainHost& host);
+
+/// Whether ccache can run a compile with these arguments. On Windows, one before 4.12 gets them through the ANSI code page
+/// (it declares no UTF-8 one) and fails on a non-ASCII one -- a path under a directory named outside ASCII -- so such a
+/// compile runs the compiler directly.
+bool cache_wrapper_takes(const std::vector<std::string>& argv, HostPlatform host, const CacheTool& tool);
+
+/// What vswhere says about `property` of the newest Visual Studio with `component`; empty without one.
+std::string ask_vswhere(const ToolchainHost& host, const std::string& component, const std::string& property,
+                        bool verbose);
+
+/// The LLVM `bin` directory of the clang-cl toolchain (cli.md `--windows-toolchain`): the Clang tools of the Visual Studio
+/// whose environment is active (`VCINSTALLDIR`, set by vcvars), else those of the newest Visual Studio with the "C++
+/// Clang Compiler for Windows" component, found through vswhere; empty when neither has one.
+std::string clang_msvc_bin_dir(const ToolchainHost& host, bool verbose);
 
 /// Whether the toolchain takes `cl.exe`'s command-line syntax (`/Fo`, `/Yc`+`/Yu`, `/link`): native MSVC only.
 inline bool uses_cl_syntax(const ResolvedToolchain& rt) { return rt.compiler_type == CompilerType::MSVC; }
@@ -217,17 +260,20 @@ std::vector<std::string> build_cxx_argv(const CxxInvokeRequest& req,
 /// returns the merged result. This is the one entry point the driver calls.
 CxxInvokeResult invoke_backend(const CxxInvokeRequest& req);
 
-/// The compiler's path and the version banner it prints, which identify it in an incremental build's keys (an
-/// upgraded compiler at the same path prints a different banner).
-std::string compiler_identity(const ResolvedToolchain& rt);
+/// The version banner the compiler prints, which tells an upgraded compiler from the one that was at the same path.
+std::string compiler_banner(const ResolvedToolchain& rt);
 
 /// Result of an archiver invocation, mirroring CxxInvokeResult's shape.
 struct ArchiveResult {
     bool ok = false;
     int exit_code = 0;
     std::string combined_output;
-    std::string error_message;  // populated on a pre-spawn failure (archiver not found)
 };
+
+/// The command create_static_archive runs.
+std::vector<std::string> archive_command(const std::vector<std::string>& object_files, const std::string& output,
+                                         CompilerType compiler_type, const std::string& ar_override,
+                                         const ToolchainHost& host);
 
 /// Produces a real static archive at `output` from `object_files` via the
 /// platform archiver (`ar` on POSIX/macOS, `llvm-ar` on the LLVM-mingw

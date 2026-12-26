@@ -53,9 +53,6 @@ struct ResolvedParam {
     // S6 renders it; S4 only needs it to validate (Ref<T> defaults to None)
     // and to know a default is present for signature emission.
     const natpy::frontend::AstNode* default_expr = nullptr;
-    // Set by deserialize_interface on a parameter that has a default whose expression could not cross the
-    // `.ntpi` boundary; a call that would have to fill it in is a diagnostic. Not part of the wire format.
-    bool default_elided = false;
     // The parameter's own annotation AST: the target `default_expr` is typed against and emitted for.
     const natpy::frontend::AstNode* annotation = nullptr;
     natpy::diagnostics::SourceSpan span;
@@ -163,6 +160,7 @@ struct ResolvedFunction {
     bool uses_cls_value = false;
     bool is_overload = false;
     bool is_abstract = false;
+    bool is_stub = false;      // abstract, with a body of nothing but `...`, `pass` or a docstring: C++ has none for it
     bool is_inline = false;    // @__inline__ (see docs/04-compiler-internals/cpp-glue.md)
     // What `@__noexcept__` says (outline.h's NoexceptSpec); the facts below are S5.7's
     // (noexcept-inference.md) and every one is folded into FP_iface.
@@ -202,16 +200,9 @@ struct ResolvedFunction {
     // annotation resolved to, for anything that wants the "as annotated"
     // shape) and `co_yield`/`co_return` statement lowering.
     bool is_generator = false;
-    // Only meaningful when is_generator: the resolved element type T for
-    // the synthesized `Generator<T>` (control-flow.md §3) -- the first type
-    // argument of an `-> Iterator[T]` / `-> Generator[T, None, None]`-shaped
-    // return annotation, resolved with full category information (unlike
-    // TypeId::args, which only carries bare type identity, not
-    // Value/Reference/Interface category -- see interface.cpp's
-    // resolve_generator_element_type). Falls back to `object` (Reference
-    // category) when the annotation isn't one of those two recognized
-    // generator-shaped subscripts, or is absent -- best-effort, matching
-    // this pass's general "never crash on odd input" policy.
+    // Only meaningful when is_generator: the type T of what it yields, for `Generator<T>` (control-flow.md §3), with the
+    // category a TypeId argument of the return type lacks. `object` where the declared return names none
+    // (interface.cpp's set_element_type).
     std::optional<ResolvedType> element_type;
     // PEP 695 bracketed type parameters, resolved from
     // frontend::FunctionSig::type_params (see interface.cpp's
@@ -705,7 +696,7 @@ bool dataclass_init_is_method(const ClassInterface& ci, const ClassLookup& find_
 // Whether the @value_type `ci`, instantiated with `args` (empty for a non-generic one), is a C++
 // standard-layout type: all of its fields are declared in one class of its @value_type hierarchy,
 // no field stores a fixed tuple of two or more slots inline (a `std::tuple` of several slots never is
-// standard-layout), and every @value_type stored inline in a field (directly, as `T | None` or in a
+// standard-layout), none is a `Callable` (libstdc++'s `std::function` is not), and every @value_type stored inline in a field (directly, as `T | None` or in a
 // tuple) is one too. A field typed by a type parameter with no argument counts as standard-layout.
 bool value_type_is_standard_layout(const ClassInterface& ci, const std::vector<TypeId>& args,
                                    const ClassLookup& find_class);

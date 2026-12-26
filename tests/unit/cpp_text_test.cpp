@@ -22,6 +22,18 @@ void test_blanking() {
     // A digit separator opens no literal; an encoding prefix does.
     NATPY_CHECK_EQ(blank_comments_and_literals("1'000 + u8'{'"), std::string("1'000 + u8' '"));
     NATPY_CHECK_EQ(blank_comments_and_literals("\"a\\\"{\" + b"), std::string("\"    \" + b"));
+    for (const char* prefix : {"u8", "u", "U", "L"}) {
+        NATPY_CHECK_EQ(blank_comments_and_literals(prefix + std::string("'{' + ") + prefix + "R\"(})\""),
+                       prefix + std::string("' ' + ") + prefix + "R\"   \"");
+    }
+    NATPY_CHECK_EQ(blank_comments_and_literals("'{' + MACRO_R\"{\""), std::string("' ' + MACRO_R\" \""));
+    // What the text ends inside of is blank to the end.
+    NATPY_CHECK_EQ(blank_comments_and_literals("a /* {\n{"), std::string("a     \n "));
+    NATPY_CHECK_EQ(blank_comments_and_literals("a // {"), std::string("a     "));
+    NATPY_CHECK_EQ(blank_comments_and_literals("\"{"), std::string("\" "));
+    NATPY_CHECK_EQ(blank_comments_and_literals("\"{\\"), std::string("\"  "));
+    NATPY_CHECK_EQ(blank_comments_and_literals("R\"{"), std::string("R\"{"));
+    NATPY_CHECK_EQ(blank_comments_and_literals("R\"({"), std::string("R\" {"));
 }
 
 void test_outermost_lambdas_lose_the_default() {
@@ -59,6 +71,15 @@ void test_nested_lambdas_keep_the_default() {
 void test_brackets_that_open_no_lambda() {
     NATPY_CHECK_EQ(strip_capture_default("a[0] + b()[1] + c.operator[](2) + \"s\"[0]"),
                    std::string("a[0] + b()[1] + c.operator[](2) + \"s\"[0]"));
+    NATPY_CHECK_EQ(strip_capture_default("m[0][&x] + 'c'[&x] + co[&x]"), std::string("m[0][&x] + 'c'[&x] + co[&x]"));
+    for (const char* keyword : {"return ", "co_return ", "co_yield ", "throw "}) {
+        NATPY_CHECK_EQ(strip_capture_default(keyword + std::string("[&] { return 1; }()")),
+                       keyword + std::string("[] { return 1; }()"));
+    }
+    // Brackets that close nothing, and a lambda the text ends inside of.
+    NATPY_CHECK_EQ(strip_capture_default(") } [&] { return 1; }()"), std::string(") } [] { return 1; }()"));
+    NATPY_CHECK_EQ(strip_capture_default("f(["), std::string("f(["));
+    NATPY_CHECK_EQ(strip_capture_default("f([&"), std::string("f([&"));
     NATPY_CHECK_EQ(strip_capture_default("x > [&] { return 1; }()"), std::string("x > [] { return 1; }()"));
 }
 
@@ -97,6 +118,12 @@ void test_redundant_parens() {
     dropped("if ((i < n) && (p(i) || (c == t(\"_\"))))", "if (i < n && (p(i) || c == t(\"_\")))");
     dropped("f((x * y), (f<A, B>(z) == 1))", "f(x * y, f<A, B>(z) == 1)");
     dropped("g((m::text(lines)).get())", "g(m::text(lines).get())");
+    dropped("co_return (a + b);", "co_return a + b;");
+    dropped("x =\n(a + b);", "x =\n(a + b);");
+    dropped("f(\n(a + b));", "f(\na + b);");
+    dropped("f((p->q > r), (a->operator()(b) + 1));", "f(p->q > r, a->operator()(b) + 1);");
+    dropped("f((a < (b)))) * c", "f(a < (b))) * c");
+    dropped(") f((a + b));", ") f(a + b);");
     dropped("while (!(ok(x)) || (a && b))", "while (!ok(x) || (a && b))");
     dropped("int64_t n = ((a + b));", "int64_t n = a + b;");
     dropped("this->s = (t + \"x, y\"_s);", "this->s = t + \"x, y\"_s;");
@@ -105,6 +132,9 @@ void test_redundant_parens() {
              "auto s = \"( (a) )\"; // (a) (b)", "return (a = b);", "x = (a & b) == c;", "a && (b || c)", "a || (b && c)",
              "#define M(x) f((x))", "(*p).x", "f((a > b) ? c : d) * (e)", "T (*)(int)", "return ([&] { return 1; }());",
              "((a ? b : c) ? d : e)", "x = (-a).b();", "return (args && ...);", "return a->operator==(b);", "a.operator!(b);",
+             "f(())", "(a; b)", "x = (a\n+ b);", "f((my_operator + b) * c)", "f((operators(1) + b) * c)", "f((operator+ b))",
+             "f((a <b))", "x = (a +(b));", "x = (a +b);", "x = (a +", "co_return (a, b);",
+             "(a) (b)", "!(a + b)", "return (a) + b;", "f((p->q > r) * s)",
              "return !(a->operator<(b) || a->same(b));", "c && (a->operator<<(b) || d)", "x = (a < b;",
          }) {
         if (std::string(kept) == "f((a > b) ? c : d) * (e)") {
@@ -116,6 +146,7 @@ void test_redundant_parens() {
     using natpy::codegen::marked_glue;
     dropped("x = " + marked_glue("c && (a||b)") + ";", "x = c && (a||b);");
     dropped("return (" + marked_glue("f((a), (b))") + ");", "return f((a), (b));");
+    dropped("return (" + marked_glue("a, b") + ") + c;", "return (a, b) + c;");
     dropped("f((" + marked_glue("a, b") + "), (c));", "f((a, b), c);");
 }
 
@@ -126,9 +157,40 @@ void test_line_directives() {
                    std::string("a\n#line 7 \"m.py\"\nb\nc\nd\n#line 9\ne\n#line 9 \"m/__init__.cpp\"\n}\nf\n"));
 }
 
+void test_line_directive_forms() {
+    using natpy::codegen::escape_line_directive_path;
+    using natpy::codegen::resolve_line_directive_resets;
+    NATPY_CHECK_EQ(escape_line_directive_path("C:\\a \"b\".py"), std::string("C:\\\\a \\\"b\\\".py"));
+    // Glue's own `#line 5`, which names no file, is a line like any other; the last line may have no end.
+    NATPY_CHECK_EQ(resolve_line_directive_resets("a\n#line 5\nb", "m.cpp"), std::string("a\n#line 5\nb"));
+}
+
+void test_this_as_a_local() {
+    using natpy::codegen::with_this;
+    NATPY_CHECK_EQ(with_this("(*this)[0] + this->x + f(this) + g(*this) + h<T>(*this) + g((*this)) + this", "o"),
+                   std::string("o[0] + o.x + f(&o) + g(o) + h<T>(o) + g(o) + &o"));
+    NATPY_CHECK_EQ(with_this("(*this_) + athis + this1 + (*this + 1) + [] {}(*this)", "o"),
+                   std::string("(*this_) + athis + this1 + (o + 1) + [] {}(o)"));
+}
+
+void test_module_names() {
+    using natpy::codegen::shorten_module_names;
+    const std::string text =
+        "NatPy::m::a();\n\n\n\nnamespace NatPy::k {\n"
+        "NatPy::m::a(NatPy::other::b, x::NatPy::m::c, MyNatPy::m::d, NatPy::m, \"NatPy::m::e\");\n"
+        "#define X NatPy::m::a \\\n  NatPy::m::b\nNatPy::m::c();\n}  // namespace NatPy::k\nNatPy::m::a();";
+    NATPY_CHECK_EQ(shorten_module_names(text, {"m"}),
+                   std::string("NatPy::m::a();\n\nnamespace NatPy::k {\n"
+                               "m::a(NatPy::other::b, x::NatPy::m::c, MyNatPy::m::d, NatPy::m, \"NatPy::m::e\");\n"
+                               "#define X NatPy::m::a \\\n  NatPy::m::b\nm::c();\n}  // namespace NatPy::k\nNatPy::m::a();"));
+}
+
 }  // namespace
 
 int main() {
+    test_line_directive_forms();
+    test_this_as_a_local();
+    test_module_names();
     test_redundant_parens();
     test_line_directives();
     test_blanking();

@@ -20,6 +20,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -36,7 +37,6 @@ using natpy::diagnostics::Severity;
 using natpy::driver::BundleCandidate;
 using natpy::driver::SearchRequest;
 using natpy::driver::SearchResult;
-using natpy::driver::flavor_from_bundle_dirname;
 using natpy::driver::parse_bundle_dirname;
 using natpy::driver::scan_bundle_dir;
 using natpy::driver::select_bundles;
@@ -178,7 +178,6 @@ void test_dirnames() {
         NATPY_CHECK_EQ(parts->name, "natpy_stdlib");
         NATPY_CHECK_EQ(parts->version, "1.1.post88+geb61997");
         NATPY_CHECK_EQ(parts->flavor, "o0");
-        NATPY_CHECK_EQ(flavor_from_bundle_dirname("natpy_stdlib-1.1.post88+geb61997+o0.natpylib"), "o0");
     }
     {
         const auto parts = parse_bundle_dirname("natpy_stdlib-1.1.post88+geb61997+o0-asan.natpylib");
@@ -186,7 +185,6 @@ void test_dirnames() {
         NATPY_CHECK_EQ(parts->name, "natpy_stdlib");
         NATPY_CHECK_EQ(parts->version, "1.1.post88+geb61997");
         NATPY_CHECK_EQ(parts->flavor, "o0-asan");
-        NATPY_CHECK_EQ(flavor_from_bundle_dirname("natpy_stdlib-1.1.post88+geb61997+o0-asan.natpylib"), "o0-asan");
     }
 
     // A version may hold '-' (the raw `git describe` string some builds still use): the name ends at the first one.
@@ -204,7 +202,25 @@ void test_dirnames() {
     NATPY_CHECK(!parse_bundle_dirname("mylib+o0.natpylib").has_value());
     NATPY_CHECK(!parse_bundle_dirname("-1.2.0+o0.natpylib").has_value());
     NATPY_CHECK(!parse_bundle_dirname("mylib-1.2.0+.natpylib").has_value());
-    NATPY_CHECK_EQ(flavor_from_bundle_dirname("notes.txt"), "");
+    NATPY_CHECK(!parse_bundle_dirname("mylib-+o0.natpylib").has_value());
+    NATPY_CHECK(!parse_bundle_dirname(".natpylib").has_value());
+}
+
+// A manifest that identifies nothing, in a directory whose name does not either, and one that is not an object.
+void test_unidentified_bundles() {
+    Scratch scratch;
+    const std::string dir = scratch.dir("anonymous");
+    write_file(fs::path(dir) / "anonymous.natpylib" / "natpylib-manifest.json", "{}");
+    write_file(fs::path(dir) / "flavorless.natpylib" / "natpylib-manifest.json", "{\"name\": \"x\"}");
+    write_file(fs::path(dir) / "list-1.0+o0.natpylib" / "natpylib-manifest.json", "[]");
+    natpy::diagnostics::DiagnosticSink diagnostics;
+    NATPY_CHECK(scan_bundle_dir(dir, diagnostics).empty());
+    NATPY_REQUIRE(diagnostics.size() == 3);
+    for (const auto& diagnostic : diagnostics) {
+        const bool object = diagnostic.message.find("list-1.0") == std::string::npos;
+        NATPY_CHECK(diagnostic.message.find(object ? "names no library or flavor" : "is not a JSON object") !=
+                    std::string::npos);
+    }
 }
 
 void test_scan() {
@@ -532,28 +548,48 @@ void test_dependencies_and_order() {
             BundleCandidate candidate;
             candidate.name = name;
             candidate.dir = name + ".natpylib";
-            for (const std::string& dependency : dependencies) candidate.dependencies.push_back({dependency, "1"});
+            for (const std::string& dependency : dependencies) candidate.dependencies.push_back({dependency, "1", ""});
             return candidate;
         };
         std::string error;
         const auto ordered = topo_order({bundle("c", {"b"}), bundle("b", {"a", "outside"}), bundle("a", {}),
-                                         bundle("d", {})}, &error);
+                                         bundle("d", {})}, error);
         NATPY_REQUIRE(ordered.has_value());
         NATPY_CHECK_EQ(names_of(*ordered), "c,b,a,d");
 
         const auto cyclic = topo_order({bundle("b", {"c"}), bundle("c", {"a"}), bundle("a", {"b"}), bundle("z", {"a"})},
-                                       &error);
+                                       error);
         NATPY_CHECK(!cyclic.has_value());
         NATPY_CHECK_EQ(error, "library bundles depend on each other in a cycle: a -> b -> c -> a");
 
-        const auto self = topo_order({bundle("loop", {"loop"})}, &error);
+        const auto self = topo_order({bundle("loop", {"loop"})}, error);
         NATPY_CHECK(!self.has_value());
         NATPY_CHECK_EQ(error, "library bundles depend on each other in a cycle: loop -> loop");
 
-        // No `error` out-parameter is fine.
-        NATPY_CHECK(!topo_order({bundle("a", {"a"})}).has_value());
-        NATPY_CHECK(topo_order({}).has_value());
+        // A bundle that only depends on a cycle, and one the cycle depends on, are not named.
+        NATPY_CHECK(!topo_order({bundle("p", {"q"}), bundle("q", {"p", "leaf"}), bundle("leaf", {}), bundle("a", {"p"})},
+                                error).has_value());
+        NATPY_CHECK_EQ(error, "library bundles depend on each other in a cycle: p -> q -> p");
+        NATPY_CHECK(topo_order({}, error).has_value());
     }
+}
+
+// Every flavor carries the same interfaces: a build that links nothing takes the smallest id when its own is missing.
+void test_interface_only_flavor() {
+    Scratch scratch;
+    const std::string first = scratch.dir("first");
+    const std::string second = scratch.dir("second");
+    add_bundle(first, "lib", "1.0", "o3");
+    add_bundle(second, "lib", "1.0", "o1");
+    add_bundle(second, "lib", "1.0", "o2");
+    SearchRequest request = request_for(first);
+    request.search_dirs.push_back(second);
+    NATPY_CHECK(expect_diagnostic(select_bundles(request), Severity::Error,
+                                  "not found in " + first + " (available: o3), " + second + " (available: o1, o2)"));
+    request.interface_only = true;
+    const SearchResult result = select_bundles(request);
+    NATPY_REQUIRE(result.searched.size() == 1);
+    NATPY_CHECK_EQ(result.searched[0].flavor, "o1");
 }
 
 void test_stdlib() {
@@ -731,6 +767,20 @@ void test_stdlib() {
         NATPY_CHECK(same_result.ok());
         NATPY_CHECK(same_result.diagnostics.empty());
     }
+    // Versions that are no versions at all are compared as text.
+    {
+        const std::string odd = scratch.dir("odd_version");
+        add_bundle(odd, "natpy_stdlib", "nightly", "o0");
+        SearchRequest request = request_with(odd, "", "");
+        NATPY_CHECK(!select_bundles(request).ok());
+        request.compiler_version = "unknown";
+        NATPY_CHECK(!select_bundles(request).ok());
+        // A version against one that is none ("unknown" maps to 0+unknown).
+        request.compiler_version = "nightly";
+        request.search_dirs = {scratch.dir("numbered")};
+        add_bundle(request.search_dirs[0], "natpy_stdlib", "1.0", "o0");
+        NATPY_CHECK(!select_bundles(request).ok());
+    }
     // Two stdlib versions in the search directories are a stale install.
     {
         const std::string stale = scratch.dir("stale_stdlib");
@@ -739,6 +789,14 @@ void test_stdlib() {
         const SearchResult result = select_bundles(request_with(stale, "", fixed));
         NATPY_CHECK(!result.ok());
         NATPY_CHECK(expect_diagnostic(result, Severity::Error, "stale install"));
+    }
+    // What the driver tried is listed where there is nothing, and a bundle of another library is no stdlib.
+    {
+        SearchRequest request = request_with(empty, "", scratch.dir("others"));
+        add_bundle(request.fixed_stdlib_dir, "zlib", "1.0", "o0");
+        request.search_dirs.clear();
+        request.stdlib_candidates = {"/a/stdlib", "/b/stdlib"};
+        NATPY_CHECK(expect_diagnostic(select_bundles(request), Severity::Error, "(looked in: /a/stdlib, /b/stdlib)"));
     }
     // Two bundles of one flavor in the fixed directory are ambiguous.
     {
@@ -780,11 +838,6 @@ void test_compiler_version_warning() {
     const SearchResult raw_result = select_bundles(raw);
     NATPY_CHECK(raw_result.ok());
     NATPY_CHECK(raw_result.diagnostics.empty());
-
-    // Nothing is compared without a compiler version.
-    raw.compiler_version.clear();
-    raw.search_dirs = {dir};
-    NATPY_CHECK(select_bundles(raw).diagnostics.empty());
 }
 
 // ---- src/driver/native_build.h: how a build's native sources and a bundle's link share are decided ----
@@ -1040,9 +1093,10 @@ void test_exported_compile_settings() {
         if (it == environment.end()) return std::nullopt;
         return it->second;
     };
-    const auto collect = [&](const std::vector<BundleCompileExports>& bundles, std::string* error = nullptr) {
+    const auto collect = [&](const std::vector<BundleCompileExports>& bundles, std::string& error) {
         return natpy::driver::collect_exported_compile_settings(bundles, lookup, error);
     };
+    std::string error;
 
     // Library order is dependents first: the bundle that builds on the others is listed before them, the stdlib last.
     const BundleCompileExports app_lib{"app_lib", {"-DAPP_LIB=1"}, {"LEVEL=3", "ONLY_APP"}, {"${INC}/app"}};
@@ -1051,45 +1105,42 @@ void test_exported_compile_settings() {
 
     // ccflags: dependencies first; the identical list of the bundle above it is not applied twice, and no single
     // token is ever de-duplicated.
-    const std::optional<ExportedCompileSettings> all = collect({app_lib, mid, base});
+    const std::optional<ExportedCompileSettings> all = collect({app_lib, mid, base}, error);
     NATPY_REQUIRE(all.has_value());
     NATPY_CHECK_EQ(all->ccflags, (Tokens{"-isysroot", "/opt/sdk", "-DAPP_LIB=1"}));
     // defines: merged by name, a dependent replacing the dependency in place; first-seen order otherwise.
     NATPY_CHECK_EQ(all->defines, (Tokens{"LEVEL=3", "MID", "ONLY_APP"}));
     // include directories: dependencies first, exact duplicates removed.
     NATPY_CHECK_EQ(all->include_dirs, (Tokens{"/opt/inc/base", "/opt/inc/shared", "/opt/inc/mid", "/opt/inc/app"}));
-    NATPY_CHECK(!all->empty());
-    const std::optional<ExportedCompileSettings> none = collect({});
+    const std::optional<ExportedCompileSettings> none = collect({BundleCompileExports{"plain", {}, {}, {}}}, error);
     NATPY_REQUIRE(none.has_value());
-    NATPY_CHECK(none->empty());
-    NATPY_CHECK(collect({BundleCompileExports{"plain", {}, {}, {}}})->empty());
+    NATPY_CHECK(none->ccflags.empty() && none->defines.empty() && none->include_dirs.empty());
     const std::optional<ExportedCompileSettings> pairs =
-        collect({BundleCompileExports{"x", {"-arch", "arm64"}, {}, {}}, BundleCompileExports{"y", {"-arch", "x86_64"}, {}, {}}});
+        collect({BundleCompileExports{"x", {"-arch", "arm64"}, {}, {}}, BundleCompileExports{"y", {"-arch", "x86_64"}, {}, {}}}, error);
     NATPY_REQUIRE(pairs.has_value());
     NATPY_CHECK_EQ(pairs->ccflags, (Tokens{"-arch", "x86_64", "-arch", "arm64"}));  // y is a dependency of x
 
     // An empty expansion is dropped; a default stands in for an unset or empty variable.
     const std::optional<ExportedCompileSettings> optional_inc = collect(
-        {BundleCompileExports{"opt", {"${EMPTY}", "-I${MISSING:-/usr/local/include}"}, {}, {"${EMPTY}", "${EMPTY:-/fallback}"}}});
+        {BundleCompileExports{"opt", {"${EMPTY}", "-I${MISSING:-/usr/local/include}"}, {}, {"${EMPTY}", "${EMPTY:-/fallback}"}}}, error);
     NATPY_REQUIRE(optional_inc.has_value());
     NATPY_CHECK_EQ(optional_inc->ccflags, (Tokens{"-I/usr/local/include"}));
     NATPY_CHECK_EQ(optional_inc->include_dirs, (Tokens{"/fallback"}));
 
     // An undefined variable names the bundle and the variable; so does a malformed reference.
-    std::string error;
-    NATPY_CHECK(!collect({BundleCompileExports{"needs_sdk", {"-isysroot", "${NO_SUCH_SDK}"}, {}, {}}}, &error).has_value());
+    NATPY_CHECK(!collect({BundleCompileExports{"needs_sdk", {"-isysroot", "${NO_SUCH_SDK}"}, {}, {}}}, error).has_value());
     NATPY_CHECK(error.find("library bundle 'needs_sdk'") != std::string::npos);
     NATPY_CHECK(error.find("NO_SUCH_SDK") != std::string::npos);
     error.clear();
-    NATPY_CHECK(!collect({BundleCompileExports{"inc", {}, {}, {"${NO_SUCH_INC}/include"}}}, &error).has_value());
+    NATPY_CHECK(!collect({BundleCompileExports{"inc", {}, {}, {"${NO_SUCH_INC}/include"}}}, error).has_value());
     NATPY_CHECK(error.find("'inc'") != std::string::npos && error.find("NO_SUCH_INC") != std::string::npos);
     error.clear();
-    NATPY_CHECK(!collect({BundleCompileExports{"def", {}, {"V=${NO_SUCH_VALUE}"}, {}}}, &error).has_value());
+    NATPY_CHECK(!collect({BundleCompileExports{"def", {}, {"V=${NO_SUCH_VALUE}"}, {}}}, error).has_value());
     NATPY_CHECK(error.find("NO_SUCH_VALUE") != std::string::npos);
-    NATPY_CHECK(!collect({BundleCompileExports{"bad", {"${SDK"}, {}, {}}}, &error).has_value());
+    NATPY_CHECK(!collect({BundleCompileExports{"bad", {"${SDK"}, {}, {}}}, error).has_value());
     // A define whose name is no identifier once expanded is refused.
     error.clear();
-    NATPY_CHECK(!collect({BundleCompileExports{"name", {}, {"${SDK}=1"}, {}}}, &error).has_value());
+    NATPY_CHECK(!collect({BundleCompileExports{"name", {}, {"${SDK}=1"}, {}}}, error).has_value());
     NATPY_CHECK(error.find("not NAME or NAME=VALUE") != std::string::npos);
 
     // Composition: exported flags before the build's own ccflags, exported defines merged under the build's -D.
@@ -1326,7 +1377,7 @@ void test_shared_linkage() {
     }
     // Only a shared bundle's compat names its linkage, so a static manifest is unchanged.
     NATPY_CHECK(compat_to_json(BundleCompat{}).find("linkage") == std::string::npos);
-    NATPY_CHECK(compat_from_json(nullptr).shared == false);
+    NATPY_CHECK(compat_from_json({}).shared == false);
 
     NATPY_CHECK(object_format_for("macos-universal") == ObjectFormat::MachO);
     NATPY_CHECK(object_format_for("ios-arm64") == ObjectFormat::MachO);
@@ -1389,7 +1440,7 @@ void test_shared_linkage() {
     NATPY_CHECK(shared_build_compile_settings(ObjectFormat::Elf, "mylib", false).ccflags ==
                 std::vector<std::string>{"-fPIC"});
     NATPY_CHECK(shared_build_compile_settings(ObjectFormat::Elf, "mylib", false).defines.empty());
-    NATPY_CHECK(shared_build_compile_settings(ObjectFormat::MachO, "mylib", true).empty());
+    NATPY_CHECK(shared_build_compile_settings(ObjectFormat::MachO, "mylib", true).defines.empty());
     NATPY_CHECK((shared_build_compile_settings(ObjectFormat::Coff, "natpy_stdlib", true).defines ==
                  std::vector<std::string>{"NATPY_BUILDING_natpy_stdlib", "NATPY_RT_BUILDING"}));
     NATPY_CHECK((shared_slot_defines(ObjectFormat::Coff, "natpy_stdlib", true) ==
@@ -1410,11 +1461,11 @@ void test_shared_linkage() {
     // Deployment: library order, one copy of a file two libraries share, a clash of two sources under one name.
     std::pair<std::string, std::string> collision;
     const auto plan = plan_deployment({{"a", {"liba.so", "same.dat"}}, {"b", {"libb.so"}}, {"a", {"same.dat"}}},
-                                      &collision);
+                                      collision);
     NATPY_REQUIRE(plan.has_value());
     NATPY_CHECK_EQ(plan->size(), std::size_t{3});
     NATPY_CHECK_EQ((*plan)[2].name, std::string("libb.so"));
-    NATPY_CHECK(!plan_deployment({{"a", {"x.dll"}}, {"b", {"x.dll"}}}, &collision).has_value());
+    NATPY_CHECK(!plan_deployment({{"a", {"x.dll"}}, {"b", {"x.dll"}}}, collision).has_value());
     NATPY_CHECK_EQ(collision.second, (std::filesystem::path("b") / "x.dll").string());
 
     // iOS-family shared libraries are frameworks (shared-libraries.md §3e).
@@ -1649,14 +1700,125 @@ void test_pch_freshness() {
 
 }  // namespace
 
+// The rest of the per-target decisions: every spelling a target, a flag or a path may have.
+void test_target_spellings() {
+    using natpy::backend::SourceLanguage;
+    using namespace natpy::driver;
+    CompileFlags flags{{"cxx"}, {"c"}, {"m"}, {"mm"}};
+    const std::tuple<SourceLanguage, const char*, const char*> languages[] = {{SourceLanguage::Cxx, "cxx", "C++"},
+                                                                              {SourceLanguage::C, "c", "C"},
+                                                                              {SourceLanguage::ObjC, "m", "Objective-C"},
+                                                                              {SourceLanguage::ObjCxx, "mm", "Objective-C++"}};
+    for (const auto& [language, flag, label] : languages) {
+        NATPY_CHECK_EQ(flags.for_language(language), Tokens{flag});
+        NATPY_CHECK_EQ(std::string(language_label(language)), std::string(label));
+    }
+
+    for (const char* target : {"x86_64-darwin", "tvos-arm64", "watchos-arm64", "visionos-arm64", "xros-arm64"}) {
+        NATPY_CHECK(object_format_for(target) == ObjectFormat::MachO);
+    }
+    for (const char* target : {"i686-win32", "x86_64-cygwin", "gdk-x64"}) {
+        NATPY_CHECK(object_format_for(target) == ObjectFormat::Coff);
+    }
+    const std::pair<const char*, const char*> platforms[] = {{"tvos-arm64", "AppleTVOS"},
+                                                             {"tvos-simulator", "AppleTVSimulator"},
+                                                             {"watchos-arm64", "WatchOS"},
+                                                             {"watchos-simulator", "WatchSimulator"},
+                                                             {"visionos-arm64", "XROS"},
+                                                             {"xros-simulator", "XRSimulator"},
+                                                             {"ios-arm64", "iPhoneOS"}};
+    for (const auto& [target, platform] : platforms) NATPY_CHECK_EQ(apple_supported_platform(target), std::string(platform));
+
+    // The deployment target, the last one named; a flag without a version, or cut short, names none.
+    NATPY_CHECK(apple_minimum_os_version({"--target", "arm64-apple-ios15.0", "-mios-version-min=16.1"}) ==
+                std::optional<std::string>("16.1"));
+    NATPY_CHECK(!apple_minimum_os_version({"-mios-version-min=", "-mfpu=x", "-target", "arm64-apple-ios"}).has_value());
+    NATPY_CHECK(!apple_minimum_os_version({"-target"}).has_value());
+    NATPY_CHECK(framework_info_plist("A", "b", "1", "15", "iPhoneOS").find("<string>A</string>") != std::string::npos);
+    NATPY_CHECK(framework_info_plist("A<&>", "b", "1", "15", "iPhoneOS").find("A&lt;&amp;&gt;") != std::string::npos);
+
+    NATPY_CHECK(shared_build_compile_settings(ObjectFormat::Coff, "", false).defines.empty());
+    NATPY_CHECK_EQ(shared_library_names_for_output(ObjectFormat::Coff, false, "bin/x.dll").link, std::string("x.dll.a"));
+    NATPY_CHECK_EQ(shared_program_link_flags(ObjectFormat::MachO)[0], std::string("-Wl,-rpath,@loader_path"));
+    NATPY_CHECK_EQ(shared_program_link_flags(ObjectFormat::MachO, true)[0],
+                   std::string("-Wl,-rpath,@executable_path/Frameworks"));
+
+    NATPY_CHECK(is_variable_name("aZ_9") && !is_variable_name("9a") && !is_variable_name("a{") && !is_variable_name(""));
+    NATPY_CHECK(!process_environment("NATPY_TEST_UNSET_VARIABLE").has_value());
+    NATPY_CHECK(process_environment("PATH").has_value());
+    const std::pair<const char*, bool> literal[] = {{"z:/x", true},    {"{:/x", false},  {"a:x", false}, {"a:\\x", true},
+                                                    {"\\\\s\\x", true}, {"\\\\\\x", false}, {"\\xy", false}, {"//x", false},
+                                                    {"/usr/", false},  {"/usr/x", true}, {"/", false},   {"", false},
+                                                    {"-I /usr/x", true}};
+    for (const auto& [value, expected] : literal) NATPY_CHECK_EQ(looks_like_literal_absolute_path(value), expected);
+    NATPY_CHECK(!is_relative_literal_include_dir("") && !is_relative_literal_include_dir("\\x"));
+    NATPY_CHECK(!is_gnu_library_name("libx.lib") && !is_gnu_library_name("xlib.a") && is_gnu_library_name("libx.a"));
+
+    // A shared library is linked by its path, a framework by the binary inside it.
+    Tokens link;
+    NATPY_CHECK(bundle_link_arguments("s", "/d", {"libs.dll.a", "S.framework"}, {}, false, process_environment, link, true).ok);
+    NATPY_CHECK_EQ(link, (Tokens{(fs::path("/d") / "libs.dll.a").string(), (fs::path("/d") / "S.framework" / "S").string()}));
+}
+
+// Every kind of pattern over a small tree (glob.h).
+void test_globs() {
+    using natpy::driver::expand_glob;
+    using natpy::driver::wildcard_match;
+    Scratch scratch;
+    const fs::path base = scratch.dir("tree");
+    for (const char* file : {"a.py", "b.py", "notes.txt", "sub/c.py", "sub/deep/d.py", "sub.d/e.py"}) {
+        write_file(base / file, "");
+    }
+    const auto found = [&](const std::string& pattern) {
+        Tokens names;
+        for (const fs::path& path : expand_glob(base, pattern)) {
+            names.push_back(path.lexically_relative(base).generic_string());
+        }
+        return names;
+    };
+    NATPY_CHECK_EQ(found("*.py"), (Tokens{"a.py", "b.py"}));
+    NATPY_CHECK_EQ(found("?.py"), (Tokens{"a.py", "b.py"}));
+    NATPY_CHECK_EQ(found("./a.py"), Tokens{"a.py"});
+    NATPY_CHECK_EQ(found("**/*.py"), (Tokens{"a.py", "b.py", "sub.d/e.py", "sub/c.py", "sub/deep/d.py"}));
+    NATPY_CHECK_EQ(found("sub/**"), (Tokens{"sub/c.py", "sub/deep/d.py"}));
+    NATPY_CHECK_EQ(found("sub*/*.py"), (Tokens{"sub.d/e.py", "sub/c.py"}));
+    NATPY_CHECK_EQ(found("*"), (Tokens{"a.py", "b.py", "notes.txt"}));
+    for (const char* nothing : {"", ".", "sub", "sub/", "none.py", "none/*.py", "a.py/*", "a.py/x", "*/none", "a.p"}) {
+        NATPY_CHECK_EQ(found(nothing), Tokens{});
+    }
+    NATPY_CHECK_EQ(expand_glob("/nowhere", (base / "a.py").string()).size(), std::size_t{1});
+#if !defined(_WIN32)
+    // `**` never follows a link, so a cycle of them ends.
+    fs::create_directory_symlink(base, base / "sub" / "loop");
+    NATPY_CHECK_EQ(found("sub/**"), (Tokens{"sub/c.py", "sub/deep/d.py"}));
+    NATPY_CHECK_EQ(found("sub/**/e.py"), Tokens{});
+#endif
+    const std::tuple<const char*, const char*, bool> matches[] = {
+        {"a*b*c", "a__b__c", true}, {"a*b", "a__", false}, {"a", "ab", false}, {"ab", "a", false}, {"a**", "a", true},
+        {"", "", true},             {"*", "", true},       {"?", "", false}};
+    for (const auto& [pattern, name, expected] : matches) NATPY_CHECK_EQ(wildcard_match(pattern, name), expected);
+    NATPY_CHECK_EQ(natpy::driver::glob_normalized("a/b/").generic_string(), std::string("a/b"));
+    NATPY_CHECK_EQ(natpy::driver::glob_normalized("/").generic_string(), std::string("/"));
+    NATPY_CHECK_EQ(natpy::driver::glob_normalized("").generic_string(), std::string());
+
+    // A group without a glob cannot ask for LTO in a build without it either.
+    natpy::cli::FileGroup group;
+    group.lto = true;
+    NATPY_CHECK(natpy::driver::expand_file_groups({group}, base, {}, false).error.find("--group-lto") != std::string::npos);
+}
+
 int main() {
     test_dirnames();
     test_scan();
+    test_unidentified_bundles();
     test_flavor_selection();
     test_explicit_libs_and_stale_installs();
     test_search_directory_order();
     test_dependencies_and_order();
+    test_interface_only_flavor();
     test_stdlib();
+    test_target_spellings();
+    test_globs();
     test_compiler_version_warning();
     test_compile_flags_per_language();
     test_file_groups();

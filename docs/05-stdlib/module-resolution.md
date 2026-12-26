@@ -91,7 +91,7 @@ has the wanted bundle wins):
    virtual environment (the prefix holds a `pyvenv.cfg`);
 4. the fixed directory: `<prefix>/lib/natpy/stdlib/` for an installed natpy,
    `<exe>/../stdlib/bundles/` in an SCons dev tree
-   (`resolve_stdlib_bundle_root`, `src/driver/driver.cpp`).
+   (`stdlib_locations`, `src/driver/install_layout.cpp`).
 
 The install prefix is recognized by `include/natpy_rt/object.h`
 ([project-layout.md §4a](../04-compiler-internals/project-layout.md)). A stdlib
@@ -193,8 +193,8 @@ directory (modules.md §1) — no file literally named `string.h`/`math.h`
 exists under the bundle's `include/` to begin with, so `-I` can't shadow the
 real `<string.h>`/`<math.h>` for libc++'s angle-bracket includes the way a
 flat layout would have. This is also why the project's own emitted output
-tree (`out_dir`) is on the same plain list — see driver.cpp's
-`req.include_dirs` construction.
+tree (`out_dir`) is on the same plain list — see
+`src/driver/backend_settings.cpp`.
 
 There is no source fallback: a build whose stdlib bundle or flavor is
 missing fails with the error in §2.1 rather than recompiling the stdlib in

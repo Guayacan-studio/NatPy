@@ -199,11 +199,6 @@ std::vector<Function<void()>>& slots() {
     static auto* const v = new std::vector<Function<void()>>();
     return *v;
 }
-
-bool& already_ran() {
-    static bool v = false;
-    return v;
-}
 }  // namespace atexit_rt
 
 // --- threading ---

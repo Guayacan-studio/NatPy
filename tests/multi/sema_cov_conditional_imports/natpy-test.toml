@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "conditional import conditions of every operator, over constants read through packages, chains of re-exports and the stdlib"
+exercises = ["modules.md"]

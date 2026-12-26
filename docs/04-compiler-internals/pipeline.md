@@ -443,6 +443,13 @@ typed IR:
   (`src/analysis/definite_assign.{h,cpp}`), independent of
   `-fno-refcount-opt`. A failure stops the run before S6.
 
+They start by checking natpy itself, on every run: each typed node has its
+syntax and the number of children its kind promises (`verify_shape`,
+`src/analysis/shape_verify.{h,cpp}`; `TypedNodeKind` in `src/ir/typed_ir.h`).
+The passes and codegen after it read children by position and do not test
+again for one that every node of the kind has. A type may still be missing:
+an annotation, a bare function name or code that never runs has none.
+
 With `NATPY_VERIFY_IR` set ([cli.md](cli.md)) a third check follows: every
 value's conversions end at its slot's type
 ([conversion-ir.md §4](conversion-ir.md)). It judges natpy, not the program: a
@@ -473,7 +480,7 @@ whole-program escape fixpoint then sets `ParamOwnership::Borrowed` on
 `ResolvedInterface` in place. A no-op under `-fno-refcount-opt`; never fails
 (any function it cannot analyze is left exactly as S5 produced it). The
 interprocedural borrowed-parameter summary is a genuine cross-module input:
-it is folded into the global configuration hash via `NATPY_REFCOUNT_OPT_VER`,
+it is
 serialized into `.ntpi` (exact-match format version, `kNtpiFormatVersion` in
 `sema/interface_io.cpp`), and folded into
 `fp_iface` — the driver recomputes `fp_iface` in import-wave order right
@@ -901,6 +908,9 @@ a reader never sees a partial file and a lost race only costs a later miss.
   roots, so they hold no checkout path either. A build with debug
   information (`-g`, `/Z7`, `/Zi`) keeps its paths as they are, since its
   objects record them.
+  Only a path that is an argument itself or follows a flag that takes one
+  (`-I`, `/Fo`, ...) is mapped: the value of a `-D` may end up in the object,
+  so it stays part of the key.
 - **Shared PCH** (Clang). The PCH is compiled with the runtime's include
   directories only (the prelude reads nothing else) and stored in the cache
   under the key of its inputs: the wrapper text, the compiler, the runtime

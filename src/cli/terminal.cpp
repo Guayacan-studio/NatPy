@@ -1,8 +1,9 @@
 // terminal.cpp -- see terminal.h.
 #include "terminal.h"
 
-#include <cctype>
+#include <algorithm>
 #include <cstdlib>
+#include <regex>
 #include <string>
 #include <string_view>
 
@@ -29,16 +30,16 @@ bool set_and_not(const std::optional<std::string>& value, std::string_view off) 
 }
 
 const char* sgr(Tone tone) {
-    switch (tone) {
-        case Tone::Error: return "\x1b[1;31m";
-        case Tone::Warning: return "\x1b[1;33m";
-        case Tone::Note: return "\x1b[1;36m";
-        case Tone::Location: return "\x1b[1m";
-        case Tone::Stage: return "\x1b[36m";
-        case Tone::Ok: return "\x1b[32m";
-        case Tone::Dim: return "\x1b[2m";
-    }
-    return "";
+    static const char* const codes[] = {
+        "\x1b[1;31m",  // Error
+        "\x1b[1;33m",  // Warning
+        "\x1b[1;36m",  // Note
+        "\x1b[1m",     // Location
+        "\x1b[36m",    // Stage
+        "\x1b[32m",    // Ok
+        "\x1b[2m",     // Dim
+    };
+    return codes[static_cast<int>(tone)];
 }
 
 bool starts_with(std::string_view text, std::string_view prefix) {
@@ -49,10 +50,10 @@ bool contains(std::string_view text, std::string_view part) { return text.find(p
 
 // The stage tag a log message starts with (`S7:`, `S4-S5.5:`, `S5.4b:`), or 0 when it has none.
 std::size_t stage_tag_length(std::string_view message) {
-    if (message.size() < 3 || message[0] != 'S' || std::isdigit(static_cast<unsigned char>(message[1])) == 0) return 0;
-    const std::size_t colon = message.find(':');
-    if (colon == std::string_view::npos || message.find(' ') < colon) return 0;
-    return colon + 1;
+    static const std::regex tag("S[0-9][^: ]*:");
+    std::cmatch found;
+    std::regex_search(message.data(), message.data() + message.size(), found, tag, std::regex_constants::match_continuous);
+    return static_cast<std::size_t>(found.length());
 }
 
 std::string from_u8(std::u8string_view text) { return std::string(text.begin(), text.end()); }
@@ -97,23 +98,22 @@ std::string Style::paint(std::string_view text, Tone tone) const {
 }
 
 std::string Style::icon(Icon icon) const {
-    if (!enabled_) return {};
-    switch (icon) {
-        case Icon::Error: return from_u8(u8"\U0000274C ");
-        case Icon::Warning: return from_u8(u8"\U000026A0\U0000FE0F ");
-        case Icon::Note: return from_u8(u8"\U0001F4A1 ");
-        case Icon::Parse: return from_u8(u8"\U0001F4C4 ");
-        case Icon::Graph: return from_u8(u8"\U0001F517 ");
-        case Icon::Check: return from_u8(u8"\U0001F50D ");
-        case Icon::Elide: return from_u8(u8"\U0001F9F9 ");
-        case Icon::Emit: return from_u8(u8"\U0000270D\U0000FE0F ");
-        case Icon::Compile: return from_u8(u8"\U0001F528 ");
-        case Icon::Link: return from_u8(u8"\U0001F4E6 ");
-        case Icon::Ok: return from_u8(u8"\U00002705 ");
-        case Icon::UpToDate: return from_u8(u8"\U000023ED\U0000FE0F ");
-        case Icon::Timer: return from_u8(u8"\U000023F1\U0000FE0F ");
-    }
-    return {};
+    static const std::u8string_view icons[] = {
+        u8"\U0000274C ",             // Error
+        u8"\U000026A0\U0000FE0F ",  // Warning
+        u8"\U0001F4A1 ",             // Note
+        u8"\U0001F4C4 ",             // Parse
+        u8"\U0001F517 ",             // Graph
+        u8"\U0001F50D ",             // Check
+        u8"\U0001F9F9 ",             // Elide
+        u8"\U0000270D\U0000FE0F ",  // Emit
+        u8"\U0001F528 ",             // Compile
+        u8"\U0001F4E6 ",             // Link
+        u8"\U00002705 ",             // Ok
+        u8"\U000023ED\U0000FE0F ",  // UpToDate
+        u8"\U000023F1\U0000FE0F ",  // Timer
+    };
+    return enabled_ ? from_u8(icons[static_cast<int>(icon)]) : std::string();
 }
 
 void init_terminal(ColorMode mode) {
@@ -152,9 +152,9 @@ const Style& terminal_style() { return g_style; }
 
 std::string decorate_log_line(std::string_view message, const Style& style) {
     if (!style.enabled()) return "[natpy] " + std::string(message);
-    const std::size_t indent = message.find_first_not_of(' ');
-    const std::string_view body = indent == std::string_view::npos ? message : message.substr(indent);
-    const std::string spaces(indent == std::string_view::npos ? 0 : indent, ' ');
+    const std::size_t indent = std::min(message.find_first_not_of(' '), message.size());
+    const std::string_view body = message.substr(indent);
+    const std::string spaces(indent, ' ');
     const std::string prefix = style.paint("[natpy]", Tone::Dim) + " " + spaces;
 
     // Commands, their directory and environment, and recipes name user paths and values: never classified.
@@ -189,8 +189,7 @@ std::string decorate_log_line(std::string_view message, const Style& style) {
         icon = contains(rest, "link") || contains(rest, "archiv") || contains(rest, "bundle") ? Icon::Link
                                                                                                 : Icon::Compile;
     }
-    const bool ok = icon == Icon::UpToDate || (rest.size() >= 3 && rest.substr(rest.size() - 3) == " ok") ||
-                    contains(rest, " ok ");
+    const bool ok = icon == Icon::UpToDate || contains(std::string(rest) + " ", " ok ");
     return prefix + style.icon(icon) + style.paint(stage, Tone::Stage) +
            (ok ? style.paint(rest, Tone::Ok) : std::string(rest));
 }

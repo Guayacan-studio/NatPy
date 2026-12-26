@@ -57,7 +57,6 @@ struct ExportedCompileSettings {
     std::vector<std::string> defines;       // "NAME" / "NAME=V", merged by name; the consumer's -D wins over all
     std::vector<std::string> include_dirs;  // after every bundle's include/ dir, before the consumer's --include-dir
 
-    bool empty() const { return ccflags.empty() && defines.empty() && include_dirs.empty(); }
 };
 
 /// `defines` with the entries of `overrides` applied in order, each replacing a same-name entry in place (cli::add_define).
@@ -83,17 +82,10 @@ struct CompileFlags {
     std::vector<std::string> objcxx;
 
     const std::vector<std::string>& for_language(backend::SourceLanguage language) const {
-        switch (language) {
-            case backend::SourceLanguage::C:
-                return c;
-            case backend::SourceLanguage::ObjC:
-                return objc;
-            case backend::SourceLanguage::ObjCxx:
-                return objcxx;
-            case backend::SourceLanguage::Cxx:
-                break;
-        }
-        return cxx;
+        return language == backend::SourceLanguage::C        ? c
+               : language == backend::SourceLanguage::ObjC   ? objc
+               : language == backend::SourceLanguage::ObjCxx ? objcxx
+                                                             : cxx;
     }
 };
 
@@ -148,17 +140,10 @@ inline std::string extra_object_path(const std::string& out_dir, std::size_t ind
 
 /// Human name of a source language, for messages.
 inline const char* language_label(backend::SourceLanguage language) {
-    switch (language) {
-        case backend::SourceLanguage::C:
-            return "C";
-        case backend::SourceLanguage::ObjC:
-            return "Objective-C";
-        case backend::SourceLanguage::ObjCxx:
-            return "Objective-C++";
-        case backend::SourceLanguage::Cxx:
-            break;
-    }
-    return "C++";
+    return language == backend::SourceLanguage::C        ? "C"
+           : language == backend::SourceLanguage::ObjC   ? "Objective-C"
+           : language == backend::SourceLanguage::ObjCxx ? "Objective-C++"
+                                                         : "C++";
 }
 
 // --------------------------------------------------------------------------------------------------------------
@@ -275,12 +260,11 @@ inline std::string framework_info_plist(const std::string& name, const std::stri
 
 /// The CFBundleSupportedPlatforms entry of an Apple embedded target label.
 inline std::string apple_supported_platform(std::string_view target) {
-    const bool simulator = target.find("simulator") != std::string_view::npos;
-    if (target.find("tvos") != std::string_view::npos) return simulator ? "AppleTVSimulator" : "AppleTVOS";
-    if (target.find("watchos") != std::string_view::npos) return simulator ? "WatchSimulator" : "WatchOS";
-    if (target.find("visionos") != std::string_view::npos || target.find("xros") != std::string_view::npos) {
-        return simulator ? "XRSimulator" : "XROS";
-    }
+    const auto names = [&](std::string_view os) { return target.find(os) != std::string_view::npos; };
+    const bool simulator = names("simulator");
+    if (names("tvos")) return simulator ? "AppleTVSimulator" : "AppleTVOS";
+    if (names("watchos")) return simulator ? "WatchSimulator" : "WatchOS";
+    if (names("visionos") || names("xros")) return simulator ? "XRSimulator" : "XROS";
     return simulator ? "iPhoneSimulator" : "iPhoneOS";
 }
 
@@ -307,16 +291,12 @@ struct SharedLibraryNames {
 inline SharedLibraryNames shared_library_names(ObjectFormat format, bool msvc, const std::string& name,
                                                bool framework = false) {
     if (framework) return {name + ".framework", name + ".framework", ""};
-    switch (format) {
-        case ObjectFormat::Coff:
-            if (msvc) return {name + ".dll", name + ".lib", name + ".pdb"};
-            return {"lib" + name + ".dll", "lib" + name + ".dll.a", ""};
-        case ObjectFormat::MachO:
-            return {"lib" + name + ".dylib", "lib" + name + ".dylib", ""};
-        case ObjectFormat::Elf:
-            break;
+    if (format == ObjectFormat::Coff) {
+        if (msvc) return {name + ".dll", name + ".lib", name + ".pdb"};
+        return {"lib" + name + ".dll", "lib" + name + ".dll.a", ""};
     }
-    return {"lib" + name + ".so", "lib" + name + ".so", ""};
+    const std::string file = "lib" + name + (format == ObjectFormat::MachO ? ".dylib" : ".so");
+    return {file, file, ""};
 }
 
 /// The files of a shared library linked to the file `dso` a user named (`-o`): its import library and program
@@ -338,22 +318,18 @@ inline SharedLibraryNames shared_library_names_for_output(ObjectFormat format, b
 /// and forwarded with `-Wl,` to lld-link by clang-cl's driver.
 inline std::vector<std::string> shared_library_link_flags(ObjectFormat format, bool msvc, const std::string& dir,
                                                           const SharedLibraryNames& names, bool cl_syntax = true) {
-    switch (format) {
-        case ObjectFormat::Coff:
-            if (msvc && cl_syntax) return {"/IMPLIB:" + dir + "/" + names.link, "/PDB:" + dir + "/" + names.debug};
-            if (msvc) return {"-Wl,/IMPLIB:" + dir + "/" + names.link, "-Wl,/PDB:" + dir + "/" + names.debug};
-            return {"-Wl,--out-implib," + dir + "/" + names.link};
-        case ObjectFormat::MachO:
-            if (is_framework_name(names.dso)) {
-                // Embedded in an app's Frameworks/ beside the frameworks it needs; an app finds it there too.
-                const std::string stem = names.dso.substr(0, names.dso.size() - std::string_view(".framework").size());
-                return {"-Wl,-install_name,@rpath/" + names.dso + "/" + stem, "-Wl,-headerpad_max_install_names",
-                        "-Wl,-rpath,@loader_path/..", "-Wl,-rpath,@executable_path/Frameworks"};
-            }
-            return {"-Wl,-install_name,@rpath/" + names.dso, "-Wl,-headerpad_max_install_names",
-                    "-Wl,-rpath,@loader_path"};
-        case ObjectFormat::Elf:
-            break;
+    if (format == ObjectFormat::Coff) {
+        if (!msvc) return {"-Wl,--out-implib," + dir + "/" + names.link};
+        const std::string prefix = cl_syntax ? "" : "-Wl,";
+        return {prefix + "/IMPLIB:" + dir + "/" + names.link, prefix + "/PDB:" + dir + "/" + names.debug};
+    }
+    if (is_framework_name(names.dso)) {
+        // Embedded in an app's Frameworks/ beside the frameworks it needs; an app finds it there too.
+        return {"-Wl,-install_name,@rpath/" + std::filesystem::path(framework_binary(names.dso)).generic_string(), "-Wl,-headerpad_max_install_names",
+                "-Wl,-rpath,@loader_path/..", "-Wl,-rpath,@executable_path/Frameworks"};
+    }
+    if (format == ObjectFormat::MachO) {
+        return {"-Wl,-install_name,@rpath/" + names.dso, "-Wl,-headerpad_max_install_names", "-Wl,-rpath,@loader_path"};
     }
     return {"-Wl,-soname," + names.dso, "-Wl,-z,nodelete", "-Wl,-rpath,$ORIGIN"};
 }
@@ -373,17 +349,11 @@ inline std::vector<std::string> host_language_flags(bool msvc, bool msvc_target 
 /// symbols exported, so the loader merges the program's weak typeinfo with the libraries' copies -- ld64's LTO
 /// otherwise internalizes it and an exception from a library misses the program's handlers.
 inline std::vector<std::string> shared_program_link_flags(ObjectFormat format, bool apple_embedded = false) {
-    switch (format) {
-        case ObjectFormat::Coff:
-            return {};
-        case ObjectFormat::MachO:
-            // An app's frameworks sit in its Frameworks/ directory (shared-libraries.md §3e).
-            if (apple_embedded) return {"-Wl,-rpath,@executable_path/Frameworks", "-Wl,-export_dynamic"};
-            return {"-Wl,-rpath,@loader_path", "-Wl,-export_dynamic"};
-        case ObjectFormat::Elf:
-            break;
-    }
-    return {"-Wl,-rpath,$ORIGIN", "-Wl,--export-dynamic"};
+    if (format == ObjectFormat::Coff) return {};
+    if (format == ObjectFormat::Elf) return {"-Wl,-rpath,$ORIGIN", "-Wl,--export-dynamic"};
+    // An app's frameworks sit in its Frameworks/ directory (shared-libraries.md §3e).
+    return {apple_embedded ? "-Wl,-rpath,@executable_path/Frameworks" : "-Wl,-rpath,@loader_path",
+            "-Wl,-export_dynamic"};
 }
 
 /// True for a name that stays in the directory it is joined to: not empty, `.` or `..`, and without a separator, a
@@ -403,7 +373,7 @@ struct DeployedFile {
 /// different sources under one name cannot both be deployed: nullopt, with both in `collision`.
 inline std::optional<std::vector<DeployedFile>> plan_deployment(
     const std::vector<std::pair<std::string, std::vector<std::string>>>& files,
-    std::pair<std::string, std::string>* collision) {
+    std::pair<std::string, std::string>& collision) {
     std::vector<DeployedFile> plan;
     for (const auto& [dir, names] : files) {
         for (const std::string& name : names) {
@@ -413,7 +383,7 @@ inline std::optional<std::vector<DeployedFile>> plan_deployment(
             if (same == plan.end()) {
                 plan.push_back({source, name});
             } else if (same->source != source) {
-                if (collision != nullptr) *collision = {same->source, source};
+                collision = {same->source, source};
                 return std::nullopt;
             }
         }
@@ -618,14 +588,14 @@ struct BundleCompileExports {
 ///                 come in pairs, so single tokens are never de-duplicated); an empty expansion is dropped;
 ///   defines       merged by name, a later (more dependent) definition replacing the earlier in place;
 ///   include_dirs  in that order, exact duplicates removed.
-/// A variable that is not defined (and has no default) fails with `*error` naming the bundle and the variable; so
+/// A variable that is not defined (and has no default) fails with `error` naming the bundle and the variable; so
 /// does a define that is not NAME or NAME=VALUE once expanded.
 inline std::optional<ExportedCompileSettings> collect_exported_compile_settings(
-    const std::vector<BundleCompileExports>& bundles, const EnvLookup& lookup, std::string* error) {
+    const std::vector<BundleCompileExports>& bundles, const EnvLookup& lookup, std::string& error) {
     ExportedCompileSettings settings;
     std::vector<std::vector<std::string>> applied_ccflags;
     const auto fail = [&](const std::string& bundle, const std::string& message) {
-        if (error != nullptr) *error = "library bundle '" + bundle + "': " + message;
+        error = "library bundle '" + bundle + "': " + message;
         return std::optional<ExportedCompileSettings>();
     };
     const auto expand_all = [&](const std::vector<std::string>& raw, std::vector<std::string>& expanded,
@@ -798,9 +768,9 @@ inline std::vector<std::vector<std::string>> partition_archive_members(const std
     std::vector<std::vector<std::string>> groups;
     std::uintmax_t group_bytes = 0;
     for (std::size_t i = 0; i < objects.size(); ++i) {
-        const std::uintmax_t size = i < sizes.size() ? sizes[i] : 0;
+        const std::uintmax_t size = sizes[i];
         const bool fits = max_bytes == 0 || (size <= max_bytes && group_bytes <= max_bytes - size);
-        if (groups.empty() || (!fits && !groups.back().empty())) {
+        if (groups.empty() || !fits) {
             groups.emplace_back();
             group_bytes = 0;
         }
@@ -815,22 +785,18 @@ inline std::vector<std::vector<std::string>> partition_archive_members(const std
 /// is not split is named as it always was and a GNU part is still `-l<name>_2`.
 inline std::string archive_part_name(const std::string& first_name, std::size_t index) {
     if (index == 0) return first_name;
-    const std::size_t dot = first_name.rfind('.');
-    const std::string stem = dot == std::string::npos ? first_name : first_name.substr(0, dot);
-    const std::string extension = dot == std::string::npos ? std::string() : first_name.substr(dot);
-    return stem + "_" + std::to_string(index + 1) + extension;
+    const std::filesystem::path name(first_name);
+    return name.stem().string() + "_" + std::to_string(index + 1) + name.extension().string();
 }
 
 /// The object-byte limit of one part of a bundle's own archive: `override_value` when it is a positive decimal
 /// number (`NATPY_ARCHIVE_SPLIT_BYTES`, test-only, applies to every archiver), otherwise
 /// kMsvcArchiveMaxObjectBytes for `lib.exe` and no limit (0) for `ar`/`llvm-ar`, whose archives have 64-bit offsets.
 inline std::uintmax_t archive_split_limit(bool msvc, const char* override_value) {
-    if (override_value != nullptr && *override_value != '\0') {
+    if (override_value != nullptr) {
         char* end = nullptr;
-        const unsigned long long value = std::strtoull(override_value, &end, 10);
-        if (end != nullptr && *end == '\0' && value > 0 && override_value[0] != '-') {
-            return static_cast<std::uintmax_t>(value);
-        }
+        const long long value = std::strtoll(override_value, &end, 10);
+        if (*end == '\0' && value > 0) return static_cast<std::uintmax_t>(value);
     }
     return msvc ? kMsvcArchiveMaxObjectBytes : 0;
 }

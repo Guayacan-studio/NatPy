@@ -38,7 +38,7 @@ class Error(OSError):
     """Raised by the operations of this module for a failure that is not a plain OS error."""
 
     def __init__(self, msg: str) -> None:
-        super().__init__(None, msg)
+        super().__init__(msg)
 
 
 class SameFileError(Error):
@@ -136,12 +136,8 @@ def rmtree(path: PathLike, ignore_errors: bool = False) -> None:
     root: str = os.fspath(path)
     if islink(root):
         if ignore_errors:
-            try:
-                os.unlink(root)
-            except OSError:
-                pass
             return
-        raise OSError(20, "Cannot call rmtree on a symbolic link", root)
+        raise OSError("Cannot call rmtree on a symbolic link")
     _remove_tree(root, ignore_errors)
 
 
@@ -174,6 +170,8 @@ def move(src: PathLike, dst: PathLike) -> str:
         return real_dst
     except OSError:
         if isdir(source):
+            if (abspath(real_dst) + "/").startswith(abspath(source) + "/"):
+                raise Error("Cannot move a directory '" + source + "' into itself '" + target + "'.")
             copytree(source, real_dst)
             rmtree(source)
         else:
@@ -200,7 +198,7 @@ def which(cmd: str, mode: int = 1, path: str | None = None) -> str | None:
             for ext in exts:
                 if ext != "":
                     candidates.append(cmd + ext)
-    if dirname(cmd) != "" or (windows and ("\\" in cmd)):
+    if dirname(cmd) != "":
         for candidate in candidates:
             if isfile(candidate):
                 return candidate

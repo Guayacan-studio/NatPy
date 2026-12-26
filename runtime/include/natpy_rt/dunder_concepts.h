@@ -203,15 +203,18 @@ bool operator<(const Ref<T>& lhs, const Ref<T>& rhs) {
     }
     if constexpr (NatpyHasDunderLt<T>) {
         return lhs->operator<(rhs);
-    } else if constexpr (NatpyHasDunderGt<T>) {
-        return rhs->operator>(lhs);
     } else {
-        if constexpr ((natpy_below<T>() & (NATPY_BELOW_LT | NATPY_BELOW_GT)) != 0) {
-            int answer = natpy_own_compare(lhs.get(), rhs.get(), NATPY_BELOW_LT);
-            if (answer < 0) answer = natpy_own_compare(rhs.get(), lhs.get(), NATPY_BELOW_GT);
-            if (answer >= 0) return answer != 0;
+        if constexpr ((natpy_below<T>() & NATPY_BELOW_LT) != 0) {
+            if (const int answer = natpy_own_compare(lhs.get(), rhs.get(), NATPY_BELOW_LT); answer >= 0) return answer != 0;
         }
-        return natpy_dynamic_order(lhs.get(), rhs.get(), "<");
+        if constexpr (NatpyHasDunderGt<T>) {
+            return rhs->operator>(lhs);
+        } else {
+            if constexpr ((natpy_below<T>() & NATPY_BELOW_GT) != 0) {
+                if (const int answer = natpy_own_compare(rhs.get(), lhs.get(), NATPY_BELOW_GT); answer >= 0) return answer != 0;
+            }
+            return natpy_dynamic_order(lhs.get(), rhs.get(), "<");
+        }
     }
 }
 template <typename T>
@@ -221,15 +224,18 @@ bool operator<=(const Ref<T>& lhs, const Ref<T>& rhs) {
     }
     if constexpr (NatpyHasDunderLe<T>) {
         return lhs->operator<=(rhs);
-    } else if constexpr (NatpyHasDunderGe<T>) {
-        return rhs->operator>=(lhs);
     } else {
-        if constexpr ((natpy_below<T>() & (NATPY_BELOW_LE | NATPY_BELOW_GE)) != 0) {
-            int answer = natpy_own_compare(lhs.get(), rhs.get(), NATPY_BELOW_LE);
-            if (answer < 0) answer = natpy_own_compare(rhs.get(), lhs.get(), NATPY_BELOW_GE);
-            if (answer >= 0) return answer != 0;
+        if constexpr ((natpy_below<T>() & NATPY_BELOW_LE) != 0) {
+            if (const int answer = natpy_own_compare(lhs.get(), rhs.get(), NATPY_BELOW_LE); answer >= 0) return answer != 0;
         }
-        return natpy_dynamic_order(lhs.get(), rhs.get(), "<=");
+        if constexpr (NatpyHasDunderGe<T>) {
+            return rhs->operator>=(lhs);
+        } else {
+            if constexpr ((natpy_below<T>() & NATPY_BELOW_GE) != 0) {
+                if (const int answer = natpy_own_compare(rhs.get(), lhs.get(), NATPY_BELOW_GE); answer >= 0) return answer != 0;
+            }
+            return natpy_dynamic_order(lhs.get(), rhs.get(), "<=");
+        }
     }
 }
 template <typename T>
@@ -239,15 +245,18 @@ bool operator>(const Ref<T>& lhs, const Ref<T>& rhs) {
     }
     if constexpr (NatpyHasDunderGt<T>) {
         return lhs->operator>(rhs);
-    } else if constexpr (NatpyHasDunderLt<T>) {
-        return rhs->operator<(lhs);
     } else {
-        if constexpr ((natpy_below<T>() & (NATPY_BELOW_GT | NATPY_BELOW_LT)) != 0) {
-            int answer = natpy_own_compare(lhs.get(), rhs.get(), NATPY_BELOW_GT);
-            if (answer < 0) answer = natpy_own_compare(rhs.get(), lhs.get(), NATPY_BELOW_LT);
-            if (answer >= 0) return answer != 0;
+        if constexpr ((natpy_below<T>() & NATPY_BELOW_GT) != 0) {
+            if (const int answer = natpy_own_compare(lhs.get(), rhs.get(), NATPY_BELOW_GT); answer >= 0) return answer != 0;
         }
-        return natpy_dynamic_order(lhs.get(), rhs.get(), ">");
+        if constexpr (NatpyHasDunderLt<T>) {
+            return rhs->operator<(lhs);
+        } else {
+            if constexpr ((natpy_below<T>() & NATPY_BELOW_LT) != 0) {
+                if (const int answer = natpy_own_compare(rhs.get(), lhs.get(), NATPY_BELOW_LT); answer >= 0) return answer != 0;
+            }
+            return natpy_dynamic_order(lhs.get(), rhs.get(), ">");
+        }
     }
 }
 template <typename T>
@@ -257,15 +266,18 @@ bool operator>=(const Ref<T>& lhs, const Ref<T>& rhs) {
     }
     if constexpr (NatpyHasDunderGe<T>) {
         return lhs->operator>=(rhs);
-    } else if constexpr (NatpyHasDunderLe<T>) {
-        return rhs->operator<=(lhs);
     } else {
-        if constexpr ((natpy_below<T>() & (NATPY_BELOW_GE | NATPY_BELOW_LE)) != 0) {
-            int answer = natpy_own_compare(lhs.get(), rhs.get(), NATPY_BELOW_GE);
-            if (answer < 0) answer = natpy_own_compare(rhs.get(), lhs.get(), NATPY_BELOW_LE);
-            if (answer >= 0) return answer != 0;
+        if constexpr ((natpy_below<T>() & NATPY_BELOW_GE) != 0) {
+            if (const int answer = natpy_own_compare(lhs.get(), rhs.get(), NATPY_BELOW_GE); answer >= 0) return answer != 0;
         }
-        return natpy_dynamic_order(lhs.get(), rhs.get(), ">=");
+        if constexpr (NatpyHasDunderLe<T>) {
+            return rhs->operator<=(lhs);
+        } else {
+            if constexpr ((natpy_below<T>() & NATPY_BELOW_LE) != 0) {
+                if (const int answer = natpy_own_compare(rhs.get(), lhs.get(), NATPY_BELOW_LE); answer >= 0) return answer != 0;
+            }
+            return natpy_dynamic_order(lhs.get(), rhs.get(), ">=");
+        }
     }
 }
 
@@ -380,11 +392,13 @@ template <typename F>
 constexpr bool natpy_truthy(F*) {
     return true;
 }
-// A callable reached through a type parameter: always truthy unless empty (None).
-template <typename R, typename... Args>
-bool natpy_truthy(const std::function<R(Args...)>& f) {
-    return static_cast<bool>(f);
+// A `cython.pointer[T]`: true unless null, as in C.
+template <typename T>
+    requires(!std::is_function_v<T>)
+constexpr bool natpy_truthy(T* p) {
+    return p != nullptr;
 }
+// A callable reached through a type parameter: always truthy unless empty (None).
 template <typename R, typename... Args>
 bool natpy_truthy(const Function<R(Args...)>& f) {
     return static_cast<bool>(f);

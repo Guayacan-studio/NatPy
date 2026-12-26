@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "../backend/cxx_invoke.h"
 #include "args.h"
 
 namespace natpy::cli {
@@ -112,7 +113,6 @@ struct Config {
   bool list_variants = false;               // --list-variants
 
   std::string version;                // Build-time natpy version (e.g. `git describe --tags`, dirty-suffixed)
-  std::string global_config_hash;     // Hash of version + config flags
 };
 
 /// The build-time natpy version string (`git describe --tags`, `-dirty`-suffixed; "unknown" without git).
@@ -120,8 +120,8 @@ struct Config {
 std::string compiler_version();
 
 /// Build a Config from parsed arguments: copies every field, folds the sanitizer selection into the compiler
-/// and linker flags, stamps `version` and computes `global_config_hash`. A project's pyproject.toml is not read
+/// and linker flags (spelled for the toolchain of `host`) and stamps `version`. A project's pyproject.toml is not read
 /// here -- project mode resolves a variant into a ParsedArgs of its own first (src/project/pyproject.h).
-Config build_config(const ParsedArgs& args);
+Config build_config(const ParsedArgs& args, backend::HostPlatform host = backend::kHostPlatform);
 
 }  // namespace natpy::cli

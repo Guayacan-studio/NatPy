@@ -72,6 +72,7 @@ struct NatpyDynOps {
     // Its comparison dunder `op` (a NATPY_BELOW_* bit): 0 or 1, -1 when it declares none that takes `other`. Null for a
     // class outside the hierarchies that dispatch comparisons (classes-inheritance.md §5e).
     int (*compare)(void* self, object* other, unsigned op);
+    bool eq_is_identity;  // `==` is `object`'s own, which runs none of the user's code
 };
 
 struct alignas(64) TypeInfo {
@@ -405,6 +406,8 @@ struct dyn_entries {
         if constexpr (own) return d(self)->natpy_own_eq(other);
         else return natpy_dynamic_eq_of(d(self), other);
     }
+    static constexpr bool eq_is_identity =
+        !own && !requires(D& x, const Ref<D>& o) { { x.operator==(o) } -> std::convertible_to<bool>; };
     static size_t hash(void* self) {
         if constexpr (own) return d(self)->natpy_own_hash();
         else return natpy_dynamic_hash_of(d(self));
@@ -493,7 +496,8 @@ template <class D>
 const NatpyDynOps* dyn_ops_table() noexcept {
     static constexpr NatpyDynOps ops{&dyn_entries<D>::cls, &dyn_entries<D>::repr, &dyn_entries<D>::str,
                                      &dyn_entries<D>::format, &dyn_entries<D>::eq, &dyn_entries<D>::hash,
-                                     truthy_of<D>(), items_of<D>(), compare_of<D>()};
+                                     truthy_of<D>(), items_of<D>(), compare_of<D>(),
+                                     dyn_entries<D>::eq_is_identity};
     return &ops;
 }
 
@@ -814,6 +818,13 @@ inline bool object::natpy_dynamic_eq(object* other) {
     NatpyDynTarget t;
     __natpy_ti__(NATPY_TI_OP_NONE, &t);
     return t.ops->eq(t.self, other);
+}
+// Whether an item of a sequence that is read in place equals `other`: 0 or 1, -1 when answering runs code that may change the
+// sequence, so that the item has to be held first.
+inline int natpy_unheld_eq(object* item, object* other) {
+    NatpyDynTarget t;
+    item->__natpy_ti__(NATPY_TI_OP_NONE, &t);
+    return t.ops->eq_is_identity ? static_cast<int>(t.ops->eq(t.self, other)) : -1;
 }
 // The comparison dunder `op` of `o`'s own class: 0 or 1, -1 when it declares none that takes `other`.
 inline int natpy_own_compare(object* o, object* other, unsigned op) {

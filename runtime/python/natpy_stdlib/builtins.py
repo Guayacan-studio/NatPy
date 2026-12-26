@@ -1088,7 +1088,7 @@ class str(_Sequence[str], _PathLike):
                     j += 1
                     if term != "}" and term != ":":
                         raise ValueError("expected ':' after conversion specifier")
-                elif j >= n:
+                else:
                     raise ValueError("unmatched '{' in format spec")
             spec: str = ""
             if term == ":":
@@ -1382,12 +1382,6 @@ class _str_iterator(_Iterator[str]):
         return NatPy::rt::natpy_make_ref<str>(std::string(bytes.substr(static_cast<size_t>(this->_byte_pos), cp_len)));
         """)
 
-    def __repr__(self) -> str:
-        return __emit_cpp__[str]("NatPy::rt::natpy_make_ref<str>(std::string(this->_source->bytes()))")
-
-    def __str__(self) -> str:
-        return __emit_cpp__[str]("this->_source")
-
 
 class _str_reverse_iterator(_Iterator[str]):
     # Walks codepoint boundaries back-to-front. `_start`/`_end` bracket the
@@ -1437,12 +1431,6 @@ class _str_reverse_iterator(_Iterator[str]):
         size_t len = static_cast<size_t>(this->_end - this->_start);
         return NatPy::rt::natpy_make_ref<str>(std::string(bytes.substr(start, len)));
         """)
-
-    def __repr__(self) -> str:
-        return __emit_cpp__[str]("NatPy::rt::natpy_make_ref<str>(std::string(this->_source->bytes()))")
-
-    def __str__(self) -> str:
-        return __emit_cpp__[str]("this->_source")
 
 
 class _Mapping[K, V](_Collection[K]):
@@ -2132,17 +2120,7 @@ class list[T](_MutableSequence[T]):
     # §6) already use, so this is consistent with `x in some_list`'s
     # existing per-element equality rule.
     def __eq__(self, other: list[T]) -> bool:
-        n: int = len(self)
-        if n != len(other):
-            return False
-        i: int = 0
-        while i < n:
-            found: bool = False
-            __emit_cpp__("found = NatPy::rt::PythonEquator{}(this->getitem(i), other->getitem(i));")
-            if not found:
-                return False
-            i = i + 1
-        return True
+        return __emit_cpp__[bool]("NatPy::rt::natpy_seq_equal(this, other)")
 
     # Lexicographic: the first pair of unequal elements decides, by its own `<`.
     def __lt__(self, other: list[T]) -> bool:
@@ -2196,15 +2174,16 @@ class list[T](_MutableSequence[T]):
     def index[U](self, value: U, start: int = 0, stop: int | None = None) -> int:
         found: int = __emit_cpp__[int]("""[&]() -> int64_t {
             NatPy::rt::NormalizedRange r = NatPy::rt::natpy_normalize_slice(NatPy::rt::Slice(start, stop), static_cast<int64_t>(this->_storage.size()));
-            int64_t i = NatPy::rt::natpy_scan_index<T>(this->begin() + r.start, this->begin() + std::max(r.start, r.stop), value);
-            return i < 0 ? -1 : r.start + i;
+            // One past the end is no bound: an item's `__eq__` may make the list longer.
+            const bool open = !stop.has_value() || *stop > static_cast<int64_t>(this->_storage.size());
+            return NatPy::rt::natpy_scan_index<T>(this, value, r.start, open ? INT64_MAX : r.stop);
         }()""")
         if found < 0:
             raise ValueError("list.index(x): x not in list")
         return found
 
     def count[U](self, value: U) -> int:
-        return __emit_cpp__[int]("NatPy::rt::natpy_scan_count<T>(this->begin(), this->end(), value)")
+        return __emit_cpp__[int]("NatPy::rt::natpy_scan_count<T>(this, value)")
 
     def sort[U = T](self, *, key: Callable[[T], U] | None = None, reverse: bool = False) -> None:
         # `reverse=True` keeps equal elements in their original order (CPython's reverse, sort, reverse): a stable
@@ -2321,10 +2300,11 @@ class list[T](_MutableSequence[T]):
             __emit_cpp__("this->_storage.push_back(value);")
 
     def remove[U](self, value: U) -> None:
-        found: int = __emit_cpp__[int]("NatPy::rt::natpy_scan_index<T>(this->begin(), this->end(), value)")
+        found: int = __emit_cpp__[int]("NatPy::rt::natpy_scan_index<T>(this, value)")
         if found < 0:
             raise ValueError("list.remove(x): x not in list")
-        __emit_cpp__("this->_storage.erase(this->_storage.begin() + found);")
+        # The item's own `__eq__` may have shortened the list since.
+        __emit_cpp__("if (found < static_cast<int64_t>(this->_storage.size())) this->_storage.erase(this->_storage.begin() + found);")
 
     @__noexcept__
     def clear(self) -> None:
@@ -2596,15 +2576,14 @@ class _VarTuple[T](_Sequence[T]):
     def index[U](self, value: U, start: int = 0, stop: int | None = None) -> int:
         found: int = __emit_cpp__[int]("""[&]() -> int64_t {
             NatPy::rt::NormalizedRange r = NatPy::rt::natpy_normalize_slice(NatPy::rt::Slice(start, stop), static_cast<int64_t>(this->_storage.size()));
-            int64_t i = NatPy::rt::natpy_scan_index<T>(this->begin() + r.start, this->begin() + std::max(r.start, r.stop), value);
-            return i < 0 ? -1 : r.start + i;
+            return NatPy::rt::natpy_scan_index<T>(this, value, r.start, r.stop);
         }()""")
         if found < 0:
             raise ValueError("tuple.index(x): x not in tuple")
         return found
 
     def count[U](self, value: U) -> int:
-        return __emit_cpp__[int]("NatPy::rt::natpy_scan_count<T>(this->begin(), this->end(), value)")
+        return __emit_cpp__[int]("NatPy::rt::natpy_scan_count<T>(this, value)")
 
 
 class _var_tuple_iterator[T](_Iterator[T]):
@@ -2937,6 +2916,9 @@ class _OrderedDict[K, V](_MutableMapping[K, V]):
 
     __emit_cpp__("""
     public: template <typename X> bool natpy_contains(const X& x) { return this->_data->natpy_contains(x); }
+    public: bool natpy_dynamic_percent_mapping(const std::string& key, NatPy::rt::NatpyPercentArg& out) override {
+        return this->_data->natpy_dynamic_percent_mapping(key, out);
+    }
     public: NatPy::rt::NatpyItems natpy_put_items(NatPy::rt::NatpyItemSink& sink) const {
         for (const K& key : *this->_keys) {
             NatPy::rt::natpy_put_item(sink, key);
@@ -3044,17 +3026,7 @@ class _OrderedDict[K, V](_MutableMapping[K, V]):
         __emit_cpp__("const NatPy::rt::NatpyReprGuard guard(this);")
         if __emit_cpp__[bool]("guard.inside_itself()"):
             return "..."
-        parts: list[str] = ["OrderedDict({"]
-        first: bool = True
-        for k in self._keys:
-            if not first:
-                parts.append(", ")
-            first = False
-            parts.append(repr(k))
-            parts.append(": ")
-            parts.append(repr(self._data[k]))
-        parts.append("})")
-        return "".join(parts)
+        return "OrderedDict({" + ", ".join([f"{k!r}: {self._data[k]!r}" for k in self._keys]) + "})"
 
     def __iter__(self) -> _Iterator[K]:
         return self._keys.__iter__()
@@ -3178,15 +3150,7 @@ class _BaseSet[T](_Set[T]):
     # `{1, 2}` -- the element list both reprs wrap (`set()` / `frozenset({...})`).
     @final
     def _repr_elements(self) -> str:
-        parts: list[str] = ["{"]
-        first: bool = True
-        for item in self:
-            if not first:
-                parts.append(", ")
-            first = False
-            parts.append(repr(item))
-        parts.append("}")
-        return "".join(parts)
+        return "{" + ", ".join([repr(item) for item in self]) + "}"
 
     def isdisjoint(self, other: _Iterable[T]) -> bool:
         for item in other:
@@ -4751,7 +4715,8 @@ class bytearray(_ByteSeq, _MutableSequence[int]):
         found: int = self._search(value, 0, None, 0)
         if found < 0:
             raise ValueError("value not found in bytearray")
-        __emit_cpp__("this->_storage.erase(this->_storage.begin() + found);")
+        # The item's own `__eq__` may have shortened the list since.
+        __emit_cpp__("if (found < static_cast<int64_t>(this->_storage.size())) this->_storage.erase(this->_storage.begin() + found);")
 
     @__noexcept__
     def reverse(self) -> None:
@@ -5318,22 +5283,15 @@ class _int_ops:
         const bool big = byteorder->bytes() == "big";
         const size_t n = in.size();
         auto at = [&](size_t k) { return in[big ? k : n - 1 - k]; };
-        const bool negative = is_signed && n > 0 && (at(0) & 0x80) != 0;
+        const bool negative = is_signed && n != 0 && (at(0) & 0x80) != 0;
         uint64_t magnitude = 0;
         for (size_t k = 0; k < n && fits; ++k) {
             const uint8_t b = negative ? static_cast<uint8_t>(~at(k)) : at(k);
             if (magnitude >> 56 != 0) fits = false;
             magnitude = (magnitude << 8) | b;
         }
-        if (fits) {
-            if (negative) {
-                fits = magnitude <= static_cast<uint64_t>(INT64_MAX);
-                if (fits) value = -static_cast<int64_t>(magnitude) - 1;
-            } else {
-                fits = magnitude <= static_cast<uint64_t>(INT64_MAX);
-                if (fits) value = static_cast<int64_t>(magnitude);
-            }
-        }
+        fits = fits && magnitude <= static_cast<uint64_t>(INT64_MAX);
+        value = static_cast<int64_t>(negative ? ~magnitude : magnitude);
         """)
         if not fits:
             raise OverflowError("int too big to convert")
@@ -5391,127 +5349,112 @@ def enumerate[T](items: _Iterable[T], start: int = 0) -> _Iterable[tuple[int, T]
 def zip[A, B](a: _Iterable[A], b: _Iterable[B], strict: bool = False) -> _Iterable[tuple[A, B]]:
     a_iter = a.__iter__()
     b_iter = b.__iter__()
-    while True:
-        if not a_iter.__next__():
-            if strict and b_iter.__next__():
-                raise ValueError("zip() argument 2 is longer than argument 1")
-            break
+    while a_iter.__next__():
         a_val = a_iter.__value__()
         if not b_iter.__next__():
-            if strict:
-                raise ValueError("zip() argument 2 is shorter than argument 1")
-            break
-        b_val = b_iter.__value__()
-        yield a_val, b_val
+            _zip_shorter(strict, 2)
+            return
+        yield a_val, b_iter.__value__()
+    if strict:
+        _zip_longer(b_iter.__next__(), 2)
 
 
 # `zip` of another number of iterables: a call of `zip` names the one of its arity (checker.cpp's zip_of_arity).
+def _zip_shorter(strict: bool, at: int) -> None:
+    if strict:
+        raise ValueError(f"zip() argument {at} is shorter than argument" + (" 1" if at == 2 else f"s 1-{at - 1}"))
+
+
+def _zip_longer(more: bool, at: int) -> None:
+    if more:
+        raise ValueError(f"zip() argument {at} is longer than argument" + (" 1" if at == 2 else f"s 1-{at - 1}"))
+
+
 def _zip1[A](a: _Iterable[A], strict: bool = False) -> _Iterable[tuple[A]]:
     a_iter = a.__iter__()
-    while True:
-        if not a_iter.__next__():
-            break
-        a_val = a_iter.__value__()
-        yield (a_val,)
+    while a_iter.__next__():
+        yield (a_iter.__value__(),)
 
 
-def _zip3[A, B, C](a: _Iterable[A], b: _Iterable[B], c: _Iterable[C], strict: bool = False) -> _Iterable[tuple[A, B, C]]:
+def _zip3[A, B, C](
+    a: _Iterable[A], b: _Iterable[B], c: _Iterable[C], strict: bool = False
+) -> _Iterable[tuple[A, B, C]]:
     a_iter = a.__iter__()
     b_iter = b.__iter__()
     c_iter = c.__iter__()
-    while True:
-        if not a_iter.__next__():
-            if strict and b_iter.__next__():
-                raise ValueError("zip() argument 2 is longer than argument 1")
-            if strict and c_iter.__next__():
-                raise ValueError("zip() argument 3 is longer than arguments 1-2")
-            break
+    while a_iter.__next__():
         a_val = a_iter.__value__()
         if not b_iter.__next__():
-            if strict:
-                raise ValueError("zip() argument 2 is shorter than argument 1")
-            break
+            _zip_shorter(strict, 2)
+            return
         b_val = b_iter.__value__()
         if not c_iter.__next__():
-            if strict:
-                raise ValueError("zip() argument 3 is shorter than arguments 1-2")
-            break
-        c_val = c_iter.__value__()
-        yield a_val, b_val, c_val
+            _zip_shorter(strict, 3)
+            return
+        yield a_val, b_val, c_iter.__value__()
+    if strict:
+        _zip_longer(b_iter.__next__(), 2)
+        _zip_longer(c_iter.__next__(), 3)
 
 
-def _zip4[A, B, C, D](a: _Iterable[A], b: _Iterable[B], c: _Iterable[C], d: _Iterable[D], strict: bool = False) -> _Iterable[tuple[A, B, C, D]]:
+def _zip4[A, B, C, D](
+    a: _Iterable[A], b: _Iterable[B], c: _Iterable[C], d: _Iterable[D], strict: bool = False
+) -> _Iterable[tuple[A, B, C, D]]:
     a_iter = a.__iter__()
     b_iter = b.__iter__()
     c_iter = c.__iter__()
     d_iter = d.__iter__()
-    while True:
-        if not a_iter.__next__():
-            if strict and b_iter.__next__():
-                raise ValueError("zip() argument 2 is longer than argument 1")
-            if strict and c_iter.__next__():
-                raise ValueError("zip() argument 3 is longer than arguments 1-2")
-            if strict and d_iter.__next__():
-                raise ValueError("zip() argument 4 is longer than arguments 1-3")
-            break
+    while a_iter.__next__():
         a_val = a_iter.__value__()
         if not b_iter.__next__():
-            if strict:
-                raise ValueError("zip() argument 2 is shorter than argument 1")
-            break
+            _zip_shorter(strict, 2)
+            return
         b_val = b_iter.__value__()
         if not c_iter.__next__():
-            if strict:
-                raise ValueError("zip() argument 3 is shorter than arguments 1-2")
-            break
+            _zip_shorter(strict, 3)
+            return
         c_val = c_iter.__value__()
         if not d_iter.__next__():
-            if strict:
-                raise ValueError("zip() argument 4 is shorter than arguments 1-3")
-            break
-        d_val = d_iter.__value__()
-        yield a_val, b_val, c_val, d_val
+            _zip_shorter(strict, 4)
+            return
+        yield a_val, b_val, c_val, d_iter.__value__()
+    if strict:
+        _zip_longer(b_iter.__next__(), 2)
+        _zip_longer(c_iter.__next__(), 3)
+        _zip_longer(d_iter.__next__(), 4)
 
 
-def _zip5[A, B, C, D, E](a: _Iterable[A], b: _Iterable[B], c: _Iterable[C], d: _Iterable[D], e: _Iterable[E], strict: bool = False) -> _Iterable[tuple[A, B, C, D, E]]:
+def _zip5[A, B, C, D, E](
+    a: _Iterable[A], b: _Iterable[B], c: _Iterable[C], d: _Iterable[D], e: _Iterable[E], strict: bool = False
+) -> _Iterable[tuple[A, B, C, D, E]]:
     a_iter = a.__iter__()
     b_iter = b.__iter__()
     c_iter = c.__iter__()
     d_iter = d.__iter__()
     e_iter = e.__iter__()
-    while True:
-        if not a_iter.__next__():
-            if strict and b_iter.__next__():
-                raise ValueError("zip() argument 2 is longer than argument 1")
-            if strict and c_iter.__next__():
-                raise ValueError("zip() argument 3 is longer than arguments 1-2")
-            if strict and d_iter.__next__():
-                raise ValueError("zip() argument 4 is longer than arguments 1-3")
-            if strict and e_iter.__next__():
-                raise ValueError("zip() argument 5 is longer than arguments 1-4")
-            break
+    while a_iter.__next__():
         a_val = a_iter.__value__()
         if not b_iter.__next__():
-            if strict:
-                raise ValueError("zip() argument 2 is shorter than argument 1")
-            break
+            _zip_shorter(strict, 2)
+            return
         b_val = b_iter.__value__()
         if not c_iter.__next__():
-            if strict:
-                raise ValueError("zip() argument 3 is shorter than arguments 1-2")
-            break
+            _zip_shorter(strict, 3)
+            return
         c_val = c_iter.__value__()
         if not d_iter.__next__():
-            if strict:
-                raise ValueError("zip() argument 4 is shorter than arguments 1-3")
-            break
+            _zip_shorter(strict, 4)
+            return
         d_val = d_iter.__value__()
         if not e_iter.__next__():
-            if strict:
-                raise ValueError("zip() argument 5 is shorter than arguments 1-4")
-            break
-        e_val = e_iter.__value__()
-        yield a_val, b_val, c_val, d_val, e_val
+            _zip_shorter(strict, 5)
+            return
+        yield a_val, b_val, c_val, d_val, e_iter.__value__()
+    if strict:
+        _zip_longer(b_iter.__next__(), 2)
+        _zip_longer(c_iter.__next__(), 3)
+        _zip_longer(d_iter.__next__(), 4)
+        _zip_longer(e_iter.__next__(), 5)
 
 
 def map[T, U](fn: Callable[[T], U], items: _Iterable[T]) -> _Iterable[U]:
@@ -5663,34 +5606,11 @@ def hex(n: int) -> str:
 # escaping every non-ASCII codepoint -- no new C++ primitive needed now
 # that ord()/chr() exist to decode/re-encode individual codepoints.
 
-def _zero_padded_hex(n: int, width: int) -> str:
-    digits: str = "0123456789abcdef"
-    result: str = ""
-    i: int = 0
-    while i < width:
-        result = digits[n % 16] + result
-        n = n // 16
-        i += 1
-    return result
-
-
 def format[T](value: T, format_spec: str = "") -> str:
     # The mini-language itself lives in natpy_rt/format_spec.h.
     return __emit_cpp__[str]("NatPy::rt::natpy_format(value, format_spec->bytes())")
 
 
 def ascii(x: object | None) -> str:
-    r: str = repr(x)
-    result: str = ""
-    for ch in r:
-        if ch.isascii():
-            result = result + ch
-        else:
-            cp: int = ord(ch)
-            if cp <= 0xff:
-                result = result + "\\x" + _zero_padded_hex(cp, 2)
-            elif cp <= 0xffff:
-                result = result + "\\u" + _zero_padded_hex(cp, 4)
-            else:
-                result = result + "\\U" + _zero_padded_hex(cp, 8)
-    return result
+    shown: str = repr(x)
+    return __emit_cpp__[str]("NatPy::rt::natpy_make_ref<str>(NatPy::rt::natpy_ascii_escape_utf8(shown->bytes()))")

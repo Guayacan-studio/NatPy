@@ -29,44 +29,32 @@ deviations that follows from that are listed here in full and mirrored in
 
 ## Deliberate deviations from CPython
 
-1. **Message ``%``-formatting is a hand-rolled positional scanner, not
-   ``str.__mod__``.** ``logger.info("%s=%d", name, n)`` collects the extra
-   arguments as ``list[object]`` (`known-gaps.md` gap 1 -- homogeneous as
-   ``object``, so it collects fine; only the per-argument *static* type is
-   lost, which is acceptable here since every value is only ever
-   ``str()``/``repr()``-d). ``LogRecord.getMessage`` walks the message
-   character by character and substitutes ``%s`` (``str``), ``%r``
-   (``repr``), ``%d``/``%i`` (integer, truncating a float toward zero),
-   ``%x`` (lowercase hex of an ``int``), ``%f`` (falls back to ``str`` --
-   *no* fixed 6-digit precision), and ``%%``. **Not supported:**
-   ``%(name)s`` mapping form in a *message*, and every width / precision /
-   flag specifier (``%-8s``, ``%5.2f``) -- a width/flag run is skipped and
-   ignored, never applied. ``str.format`` / ``$``-style messages are not
+1. **A message formats with ``str.__mod__``**, as CPython's does: every
+   conversion, flag, width and precision, and the ``%(key)s`` form when the
+   only argument is a mapping. The extra arguments are collected as
+   ``list[object | None]``. ``str.format`` / ``$``-style messages are not
    supported (there is no ``style=`` on the logging calls).
 
 2. **``Formatter`` supports ``style='%'`` only**, over a *closed* set of
-   ``LogRecord`` fields. ``Formatter()`` with no ``fmt`` yields just
+   ``LogRecord`` fields (``LogRecord._field`` below): ``name``,
+   ``levelname``, ``levelno``, ``message``, ``msg``, ``asctime``,
+   ``created``, ``msecs``, ``relativeCreated``, ``process``,
+   ``processName``, ``thread``, ``threadName``, ``filename``, ``module``,
+   ``funcName``, ``lineno``, ``pathname``. The format is applied with
+   ``str.__mod__`` too, so widths and precisions work, an unknown field
+   raises CPython's ``ValueError``, and a format without any field is
+   refused by ``__init__``. ``Formatter()`` with no ``fmt`` or an empty one yields just
    ``"%(message)s"`` (CPython's ``PercentStyle.default_format``), NOT the
-   richer ``levelname:name:message`` form -- that string is
-   ``BASIC_FORMAT``, which only ``basicConfig`` uses by default. The
-   closed field set (`_record_field` below): ``name``, ``levelname``,
-   ``levelno``, ``message``, ``msg``, ``asctime``, ``created``, ``msecs``,
-   ``relativeCreated``, ``process``, ``processName``, ``thread``,
-   ``threadName``, ``filename``, ``module``, ``funcName``, ``lineno``,
-   ``pathname``. An unknown key raises ``ValueError`` (CPython raises
-   ``KeyError``). ``{``- and ``$``-style formatting raise ``ValueError``
-   from ``__init__``. Width / precision specifiers on a ``%(key)…s`` run
-   are skipped and ignored (same as deviation 1). ``datefmt`` goes through
-   ``time.strftime``; the default is ``"%Y-%m-%d %H:%M:%S"`` plus
-   ``",<msecs as 3 digits>"``.
+   richer ``BASIC_FORMAT``, which only ``basicConfig`` uses by default.
+   ``{``- and ``$``-style formatting raise ``ValueError`` from
+   ``__init__``. ``datefmt`` goes through ``time.strftime``; the default is
+   ``"%Y-%m-%d %H:%M:%S"`` plus ``",<msecs as 3 digits>"``.
 
 3. **No stack introspection.** NatPy has no frame objects, so
    ``filename`` / ``module`` / ``funcName`` / ``pathname`` are the fixed
    sentinel ``"<unknown>"`` and ``lineno`` is ``0``. ``process`` is a real
    ``os.getpid()``. ``thread`` is ``0`` and ``threadName`` is
-   ``"MainThread"`` -- ``threading`` is not a hard dependency of this
-   module (it lands separately); if a real thread id is wanted later,
-   swap ``_thread_ident()`` for a ``threading.get_ident()`` call.
+   ``"MainThread"`` -- ``threading`` is not a dependency of this module.
 
 4. **``exception(msg, exc=None)`` takes an explicit exception.** CPython's
    ``exception`` reads ``sys.exc_info()``, which does not exist here. Pass
@@ -102,7 +90,11 @@ deviations that follows from that are listed here in full and mirrored in
    ``str`` directly, exactly like CPython -- ``_check_level`` normalizes
    it (``ValueError`` on an unknown name).
 
-9. **``RotatingFileHandler`` / ``BaseRotatingHandler`` live in ``logging``
+9. **``Handler.handleError`` reports an exception of ``emit`` to
+   ``sys.stderr``** without a call stack, and there is no
+   ``raiseExceptions`` switch: a subclass overrides ``handleError``.
+
+10. **``RotatingFileHandler`` / ``BaseRotatingHandler`` live in ``logging``
    itself**, not a ``logging.handlers`` submodule (there is no submodule
    here). The hierarchy matches CPython:
    ``RotatingFileHandler(BaseRotatingHandler(FileHandler))``.
@@ -130,9 +122,12 @@ from __future__ import annotations
 
 import io
 import os
+import os.path
 import sys
 import time
+import traceback
 
+from natpy import __emit_cpp__
 from typing import cast
 
 
@@ -182,10 +177,7 @@ def getLevelName(level: object) -> object:
     if isinstance(level, bool):
         return "Level " + str(level)
     if isinstance(level, int):
-        li: int = cast(int, level)
-        if li in _levelToName:
-            return _levelToName[li]
-        return "Level " + str(li)
+        return _level_text(cast(int, level))
     if isinstance(level, str):
         ls: str = cast(str, level)
         if ls in _nameToLevel:
@@ -200,19 +192,7 @@ def addLevelName(level: int, levelName: str) -> None:
 
 
 def getLevelNamesMapping() -> dict[str, int]:
-    out: dict[str, int] = {}
-    for k in _nameToLevel:
-        out[k] = _nameToLevel[k]
-    return out
-
-
-def _name_to_level_or_raise(name: str) -> int:
-    """The string -> number half of CPython's ``_checkLevel``. Callers pass
-    a level directly (a number or a name) to the level-setting API and let
-    ``_check_level`` normalize it; this is that helper's name branch."""
-    if name not in _nameToLevel:
-        raise ValueError("Unknown level: " + name)
-    return _nameToLevel[name]
+    return _nameToLevel.copy()
 
 
 def _check_level(level: object) -> int:
@@ -222,106 +202,11 @@ def _check_level(level: object) -> int:
     ``basicConfig(level=)`` / ``Handler(level=)`` / ``Logger.log`` /
     ``disable``) accepts either spelling and routes it through here."""
     if isinstance(level, str):
-        return _name_to_level_or_raise(cast(str, level))
+        name: str = cast(str, level)
+        if name not in _nameToLevel:
+            raise ValueError("Unknown level: " + repr(name))
+        return _nameToLevel[name]
     return cast(int, level)
-
-
-# --- % substitution scanners ----------------------------------------
-
-def _skip_format_flags(fmt: str, start: int) -> int:
-    """Advance past a printf flag/width/precision run (`-`, `+`, ` `, `#`,
-    digits, `.`) and return the index of the conversion letter. The run is
-    ignored, never applied (deviations 1 and 2)."""
-    j: int = start
-    n: int = len(fmt)
-    while j < n and fmt[j] in "-+ #0123456789.":
-        j += 1
-    return j
-
-
-def _to_int_text(value: object) -> str:
-    """`%d`/`%i`: render an integer, truncating a float toward zero the way
-    CPython's own `%d` does (`str()` then cut at the dot)."""
-    s: str = str(value)
-    dot: int = s.find(".")
-    if dot >= 0:
-        return s[0:dot]
-    e: int = s.find("e")
-    if e >= 0:
-        return s[0:e]
-    return s
-
-
-def _to_hex_text(value: object) -> str:
-    n: int = cast(int, value)
-    neg: bool = n < 0
-    if neg:
-        n = -n
-    digits: str = "0123456789abcdef"
-    if n == 0:
-        return "0"
-    out: str = ""
-    while n > 0:
-        out = digits[n & 0xF] + out
-        n = n >> 4
-    if neg:
-        return "-" + out
-    return out
-
-
-def _percent_format(fmt: str, args: list[object | None]) -> str:
-    """Minimal positional ``%``-substitution (deviation 1). Only used when
-    a log call actually passed extra arguments."""
-    out: str = ""
-    i: int = 0
-    ai: int = 0
-    n: int = len(fmt)
-    while i < n:
-        ch: str = fmt[i]
-        if ch != "%":
-            out = out + ch
-            i += 1
-            continue
-        if i + 1 >= n:
-            out = out + "%"
-            i += 1
-            continue
-        if fmt[i + 1] == "%":
-            out = out + "%"
-            i += 2
-            continue
-        conv_at: int = _skip_format_flags(fmt, i + 1)
-        if conv_at >= n:
-            out = out + fmt[i:n]
-            break
-        spec: str = fmt[conv_at]
-        if spec == "%":
-            out = out + "%"
-            i = conv_at + 1
-            continue
-        if ai >= len(args):
-            raise TypeError("not enough arguments for format string")
-        val: object | None = args[ai]
-        ai += 1
-        if spec == "s":
-            out = out + str(val)
-        elif spec == "r":
-            out = out + repr(val)
-        elif spec == "d" or spec == "i":
-            if val is None:
-                raise TypeError("%d format: a real number is required, not NoneType")
-            out = out + _to_int_text(val)
-        elif spec == "x":
-            if val is None:
-                raise TypeError("%x format: an integer is required, not NoneType")
-            out = out + _to_hex_text(val)
-        elif spec == "f":
-            out = out + str(val)
-        else:
-            ai -= 1
-            out = out + "%" + spec
-        i = conv_at + 1
-    return out
 
 
 # --- LogRecord ------------------------------------------------------
@@ -368,7 +253,7 @@ class LogRecord:
         self.relativeCreated = (self.created - _startTime) * 1000.0
         self.process = os.getpid()
         self.processName = "MainProcess"
-        self.thread = _thread_ident()
+        self.thread = 0
         self.threadName = "MainThread"
         self.filename = "<unknown>"
         self.module = "<unknown>"
@@ -382,12 +267,57 @@ class LogRecord:
     def getMessage(self) -> str:
         if len(self.args) == 0:
             return self.msg
-        return _percent_format(self.msg, self.args)
+        if len(self.args) == 1 and "%(" in self.msg and not isinstance(self.args[0], tuple):
+            return self.msg % self.args[0]
+        return self.msg % tuple(self.args)
 
+    def _field(self, key: str) -> object:
+        """The value `%(key)s` names in a `Formatter`'s format."""
+        if key == "name":
+            return self.name
+        if key == "levelname":
+            return self.levelname
+        if key == "levelno":
+            return self.levelno
+        if key == "message":
+            return self.message
+        if key == "msg":
+            return self.msg
+        if key == "asctime":
+            return self.asctime
+        if key == "created":
+            return self.created
+        if key == "msecs":
+            return self.msecs
+        if key == "relativeCreated":
+            return self.relativeCreated
+        if key == "process":
+            return self.process
+        if key == "processName":
+            return self.processName
+        if key == "thread":
+            return self.thread
+        if key == "threadName":
+            return self.threadName
+        if key == "filename":
+            return self.filename
+        if key == "module":
+            return self.module
+        if key == "funcName":
+            return self.funcName
+        if key == "lineno":
+            return self.lineno
+        if key == "pathname":
+            return self.pathname
+        raise ValueError("Formatting field not found in record: " + repr(key))
 
-def _thread_ident() -> int:
-    """`threading` is not a dependency of this module (deviation 3)."""
-    return 0
+    # `fmt % record` looks each `%(key)` up here, so a format reads only the fields it names (strings.md §8).
+    __emit_cpp__("""
+    public: bool natpy_dynamic_percent_mapping(const std::string& key, NatPy::rt::NatpyPercentArg& out) override {
+        out = NatPy::rt::natpy_percent_arg(this->_field(NatPy::rt::natpy_make_ref<NatPy::builtins::str>(key)));
+        return true;
+    }
+    """)
 
 
 def _level_text(level: int) -> str:
@@ -414,15 +344,12 @@ class Filter:
             return True
         if self.name == record.name:
             return True
-        if not record.name.startswith(self.name):
-            return False
-        return len(record.name) > self.nlen and record.name[self.nlen] == "."
+        return record.name.startswith(self.name) and record.name[self.nlen] == "."
 
 
 class _Filterer:
     """Shared ``filters`` list for ``Logger`` and ``Handler`` (CPython's
-    ``Filterer``). Membership is by object identity -- no ``list.__eq__``
-    on the element type is required."""
+    ``Filterer``)."""
 
     filters: list[Filter]
 
@@ -430,17 +357,12 @@ class _Filterer:
         self.filters = []
 
     def addFilter(self, filt: Filter) -> None:
-        for f in self.filters:
-            if f is filt:
-                return
-        self.filters.append(filt)
+        if filt not in self.filters:
+            self.filters.append(filt)
 
     def removeFilter(self, filt: Filter) -> None:
-        keep: list[Filter] = []
-        for f in self.filters:
-            if f is not filt:
-                keep.append(f)
-        self.filters = keep
+        if filt in self.filters:
+            self.filters.remove(filt)
 
     def filter(self, record: LogRecord) -> bool:
         for f in self.filters:
@@ -455,16 +377,8 @@ class _Filterer:
 # `PercentStyle.default_format`. `basicConfig`'s own default is the
 # richer `BASIC_FORMAT` below (also CPython's `logging.BASIC_FORMAT`).
 _DEFAULT_FORMAT: str = "%(message)s"
-_BASIC_FORMAT: str = "%(levelname)s:%(name)s:%(message)s"
 BASIC_FORMAT: str = "%(levelname)s:%(name)s:%(message)s"
 _DEFAULT_TIME_FORMAT: str = "%Y-%m-%d %H:%M:%S"
-
-
-def _pad3(n: int) -> str:
-    s: str = str(n)
-    while len(s) < 3:
-        s = "0" + s
-    return s
 
 
 class Formatter:
@@ -483,10 +397,12 @@ class Formatter:
         self._fmt = _DEFAULT_FORMAT
         self.datefmt = datefmt
         self._style = style
-        if fmt is not None:
+        if fmt:
             self._fmt = fmt
         if style != "%":
             raise ValueError("Style must be '%' (only '%' is supported)")
+        if "%(" not in self._fmt:
+            raise ValueError("Invalid format '%s' for '%%' style" % self._fmt)
 
     def usesTime(self) -> bool:
         return self._fmt.find("%(asctime)") >= 0
@@ -497,18 +413,13 @@ class Formatter:
             if len(datefmt) > 0:
                 return time.strftime(datefmt, lt)
         base: str = time.strftime(_DEFAULT_TIME_FORMAT, lt)
-        return base + "," + _pad3(int(record.msecs))
+        return "%s,%03d" % (base, record.msecs)
 
     def formatMessage(self, record: LogRecord) -> str:
-        return _format_mapping(self._fmt, record)
+        return self._fmt % record
 
     def formatException(self, exc: Exception) -> str:
-        """No traceback objects in NatPy, and the stored message text of a
-        built-in exception is not reachable from NatPy source (``str()`` on
-        any exception renders the generic ``object`` repr -- a pre-existing
-        limitation, see ``io``'s own note). So this appends ``str(exc)``
-        verbatim: ``"<ValueError object at 0x...>"``-shaped, not the
-        message. Deviation 4."""
+        """The exception's text: NatPy has no traceback objects (deviation 4)."""
         return str(exc)
 
     def format(self, record: LogRecord) -> str:
@@ -522,83 +433,6 @@ class Formatter:
                 s = s + "\n"
             s = s + self.formatException(ex)
         return s
-
-
-def _record_field(record: LogRecord, key: str) -> str:
-    if key == "name":
-        return record.name
-    if key == "levelname":
-        return record.levelname
-    if key == "levelno":
-        return str(record.levelno)
-    if key == "message":
-        return record.message
-    if key == "msg":
-        return record.msg
-    if key == "asctime":
-        return record.asctime
-    if key == "created":
-        return str(record.created)
-    if key == "msecs":
-        return str(record.msecs)
-    if key == "relativeCreated":
-        return str(record.relativeCreated)
-    if key == "process":
-        return str(record.process)
-    if key == "processName":
-        return record.processName
-    if key == "thread":
-        return str(record.thread)
-    if key == "threadName":
-        return record.threadName
-    if key == "filename":
-        return record.filename
-    if key == "module":
-        return record.module
-    if key == "funcName":
-        return record.funcName
-    if key == "lineno":
-        return str(record.lineno)
-    if key == "pathname":
-        return record.pathname
-    raise ValueError("Unknown LogRecord field in format string: " + key)
-
-
-def _format_mapping(fmt: str, record: LogRecord) -> str:
-    """Hand-rolled ``%(key)s`` / ``%(key)d`` scanner over the closed field
-    set. Width / precision runs are skipped and ignored (deviation 2)."""
-    out: str = ""
-    i: int = 0
-    n: int = len(fmt)
-    while i < n:
-        ch: str = fmt[i]
-        if ch != "%":
-            out = out + ch
-            i += 1
-            continue
-        if i + 1 < n and fmt[i + 1] == "%":
-            out = out + "%"
-            i += 2
-            continue
-        if i + 1 < n and fmt[i + 1] == "(":
-            close: int = fmt.find(")", i + 2)
-            if close < 0:
-                raise ValueError("incomplete format key in: " + fmt)
-            key: str = fmt[i + 2:close]
-            conv_at: int = _skip_format_flags(fmt, close + 1)
-            if conv_at >= n:
-                raise ValueError("incomplete format in: " + fmt)
-            conv: str = fmt[conv_at]
-            raw: str = _record_field(record, key)
-            if conv == "d" or conv == "i":
-                out = out + _to_int_text(raw)
-            else:
-                out = out + raw
-            i = conv_at + 1
-            continue
-        out = out + "%"
-        i += 1
-    return out
 
 
 # --- Handlers --------------------------------------------------
@@ -642,6 +476,15 @@ class Handler(_Filterer):
             self.emit(record)
             self.release()
         return rv
+
+    def handleError(self, record: LogRecord) -> None:
+        """Reports the exception an ``emit`` handles to ``sys.stderr``, so that a wrong log call does not stop the
+        program. Override it to do something else."""
+        try:
+            sys.stderr.write("--- Logging error ---\n" + traceback.format_exc()
+                             + f"Message: {record.msg!r}\nArguments: {tuple(record.args)!r}\n")
+        except OSError:
+            pass
 
     def acquire(self) -> None:
         pass
@@ -692,9 +535,11 @@ class StreamHandler(Handler):
         self._resolve_stream().flush()
 
     def emit(self, record: LogRecord) -> None:
-        msg: str = self.format(record)
-        self._resolve_stream().write(msg + self.terminator)
-        self.flush()
+        try:
+            self._resolve_stream().write(self.format(record) + self.terminator)
+            self.flush()
+        except Exception:
+            self.handleError(record)
 
     def setStream(self, stream: io.TextIOBase) -> None:
         self.flush()
@@ -710,27 +555,10 @@ class NullHandler(Handler):
     def handle(self, record: LogRecord) -> bool:
         return True
 
-    def createLock(self) -> None:
-        pass
-
-
-def _bin_mode(m: str) -> str:
-    if m == "a" or m == "ab":
-        return "ab"
-    if m == "w" or m == "wb":
-        return "wb"
-    if m == "r" or m == "rb":
-        return "rb"
-    if m == "x" or m == "xb":
-        return "xb"
-    return m
-
 
 class FileHandler(StreamHandler):
-    """Appends to a file. ``io.open`` does not exist -- the stream is
-    composed as ``TextIOWrapper(BufferedWriter(FileIO(path, mode)))``,
-    matching CPython's own layering. ``delay=True`` defers the open to the
-    first ``emit``."""
+    """Appends to a file. ``delay=True`` defers the open to the first
+    ``emit``."""
 
     baseFilename: str
     mode: str
@@ -755,9 +583,7 @@ class FileHandler(StreamHandler):
             self._fh_stream = self._open()
 
     def _open(self) -> io.TextIOWrapper:
-        raw: io.FileIO = io.FileIO(self.baseFilename, _bin_mode(self.mode))
-        buf: io.BufferedWriter = io.BufferedWriter(raw)
-        return io.TextIOWrapper(buf)
+        return io.open(self.baseFilename, self.mode, encoding=self.encoding)
 
     def _ensure_open(self) -> io.TextIOWrapper:
         existing: io.TextIOWrapper | None = self._fh_stream
@@ -786,17 +612,16 @@ class FileHandler(StreamHandler):
         stream.flush()
 
     def emit(self, record: LogRecord) -> None:
-        self._emit_to_file(record)
+        try:
+            self._emit_to_file(record)
+        except Exception:
+            self.handleError(record)
 
 
 class BaseRotatingHandler(FileHandler):
     """Base for rotating handlers: ``emit`` checks ``shouldRollover`` and
     calls ``doRollover`` before writing. The base hooks are inert -- a
     subclass (``RotatingFileHandler``) supplies the real rollover policy."""
-
-    def __init__(self, filename: str, mode: str = "a", encoding: str | None = None,
-                 delay: bool = False) -> None:
-        super().__init__(filename, mode, encoding, delay)
 
     def shouldRollover(self, record: LogRecord) -> bool:
         return False
@@ -808,9 +633,12 @@ class BaseRotatingHandler(FileHandler):
         return default_name
 
     def emit(self, record: LogRecord) -> None:
-        if self.shouldRollover(record):
-            self.doRollover()
-        self._emit_to_file(record)
+        try:
+            if self.shouldRollover(record):
+                self.doRollover()
+            self._emit_to_file(record)
+        except Exception:
+            self.handleError(record)
 
 
 class RotatingFileHandler(BaseRotatingHandler):
@@ -835,14 +663,10 @@ class RotatingFileHandler(BaseRotatingHandler):
     def shouldRollover(self, record: LogRecord) -> bool:
         if self.maxBytes <= 0:
             return False
-        stream: io.TextIOWrapper = self._ensure_open()
-        stream.flush()
-        msg: str = self.format(record) + self.terminator
-        current: int = _path_size(self.baseFilename)
-        return (current + len(msg)) >= self.maxBytes
-
-    def rotation_filename(self, default_name: str) -> str:
-        return default_name
+        # The size of the open file: another process may have renamed or removed the name.
+        size: int = self._ensure_open().seek(0, 2)
+        # An empty file is never rolled over, however long the record is.
+        return size > 0 and size + len(self.format(record)) + len(self.terminator) >= self.maxBytes
 
     def doRollover(self) -> None:
         open_stream: io.TextIOWrapper | None = self._fh_stream
@@ -851,36 +675,14 @@ class RotatingFileHandler(BaseRotatingHandler):
             open_stream.close()
             self._fh_stream = None
         if self.backupCount > 0:
-            i: int = self.backupCount - 1
-            while i >= 1:
-                sfn: str = self.baseFilename + "." + str(i)
-                dfn: str = self.baseFilename + "." + str(i + 1)
-                if _path_exists(sfn):
-                    if _path_exists(dfn):
-                        os.remove(dfn)
-                    os.rename(sfn, dfn)
-                i -= 1
-            first: str = self.baseFilename + ".1"
-            if _path_exists(first):
-                os.remove(first)
-            if _path_exists(self.baseFilename):
-                os.rename(self.baseFilename, first)
+            for i in range(self.backupCount - 1, 0, -1):
+                sfn: str = self.rotation_filename("%s.%d" % (self.baseFilename, i))
+                dfn: str = self.rotation_filename("%s.%d" % (self.baseFilename, i + 1))
+                if os.path.exists(sfn):
+                    os.replace(sfn, dfn)
+            if os.path.exists(self.baseFilename):
+                os.replace(self.baseFilename, self.rotation_filename(self.baseFilename + ".1"))
         self._fh_stream = self._open()
-
-
-def _path_exists(path: str) -> bool:
-    try:
-        os.stat(path)
-        return True
-    except OSError:
-        return False
-
-
-def _path_size(path: str) -> int:
-    try:
-        return os.stat(path).st_size
-    except OSError:
-        return 0
 
 
 # --- Logger / Manager -------------------------------------------
@@ -931,17 +733,12 @@ class Logger(_Filterer):
         return getLogger(self.name + "." + suffix)
 
     def addHandler(self, hdlr: Handler) -> None:
-        for h in self.handlers:
-            if h is hdlr:
-                return
-        self.handlers.append(hdlr)
+        if hdlr not in self.handlers:
+            self.handlers.append(hdlr)
 
     def removeHandler(self, hdlr: Handler) -> None:
-        keep: list[Handler] = []
-        for h in self.handlers:
-            if h is not hdlr:
-                keep.append(h)
-        self.handlers = keep
+        if hdlr in self.handlers:
+            self.handlers.remove(hdlr)
 
     def hasHandlers(self) -> bool:
         c: Logger | None = self
@@ -1025,9 +822,6 @@ class PlaceHolder:
         self.children = [alogger]
 
     def append(self, alogger: Logger) -> None:
-        for c in self.children:
-            if c is alogger:
-                return
         self.children.append(alogger)
 
 
@@ -1052,15 +846,11 @@ class Manager:
         if name in self.loggerDict:
             return self.loggerDict[name]
         rv: Logger = Logger(name)
+        self.loggerDict[name] = rv
         if name in self.placeholders:
-            ph: PlaceHolder = self.placeholders[name]
-            self.loggerDict[name] = rv
+            self._fixupChildren(self.placeholders[name], rv)
             del self.placeholders[name]
-            self._fixupChildren(ph, rv)
-            self._fixupParents(rv)
-        else:
-            self.loggerDict[name] = rv
-            self._fixupParents(rv)
+        self._fixupParents(rv)
         return rv
 
     def _fixupParents(self, alogger: Logger) -> None:
@@ -1085,8 +875,8 @@ class Manager:
         name: str = alogger.name
         namelen: int = len(name)
         for c in ph.children:
-            parent: Logger | None = c.parent
-            if parent is not None and parent.name[0:namelen] != name:
+            parent: Logger = cast(Logger, c.parent)
+            if parent.name[0:namelen] != name:
                 alogger.parent = parent
                 c.parent = alogger
 
@@ -1138,10 +928,6 @@ class LoggerAdapter:
     def getEffectiveLevel(self) -> int:
         return self.logger.getEffectiveLevel()
 
-    def addHandler(self, hdlr: Handler) -> None:
-        self.logger.addHandler(hdlr)
-
-
 # --- Module state -------------------------------------------
 
 class _StderrHandler(StreamHandler):
@@ -1175,38 +961,6 @@ def getLogger(name: str | None = None) -> Logger:
     return _manager.getLogger(name)
 
 
-def _basic_config_impl(level: object | None, format: str | None, datefmt: str | None,
-                       style: str, stream: io.TextIOBase | None, filename: str | None,
-                       filemode: str, handlers: list[Handler] | None,
-                       force: bool) -> None:
-    if force:
-        for h in _root.handlers:
-            h.close()
-        cleared: list[Handler] = []
-        _root.handlers = cleared
-    if len(_root.handlers) == 0:
-        chosen: list[Handler] = []
-        if handlers is not None:
-            for h in handlers:
-                chosen.append(h)
-        elif filename is not None:
-            chosen.append(FileHandler(filename, filemode))
-        elif stream is not None:
-            chosen.append(StreamHandler(stream))
-        else:
-            chosen.append(StreamHandler(sys.stderr))
-        fmt_str: str = _BASIC_FORMAT
-        if format is not None:
-            fmt_str = format
-        the_formatter: Formatter = Formatter(fmt_str, datefmt, style)
-        for h in chosen:
-            if h.formatter is None:
-                h.setFormatter(the_formatter)
-            _root.addHandler(h)
-        if level is not None:
-            _root.setLevel(level)
-
-
 def basicConfig(*, level: object | None = None, format: str | None = None,
                 datefmt: str | None = None, style: str = "%",
                 stream: io.TextIOBase | None = None, filename: str | None = None,
@@ -1214,8 +968,26 @@ def basicConfig(*, level: object | None = None, format: str | None = None,
                 force: bool = False) -> None:
     """Configure the root logger with one handler and a ``Formatter``.
     Idempotent unless ``force=True``. Keyword-only, matching CPython."""
-    _basic_config_impl(level, format, datefmt, style, stream, filename,
-                       filemode, handlers, force)
+    if force:
+        for old in _root.handlers:
+            old.close()
+        _root.handlers = []
+    if len(_root.handlers) > 0:
+        return
+    chosen: list[Handler] = []
+    if handlers is not None:
+        chosen = handlers
+    elif filename is not None:
+        chosen.append(FileHandler(filename, filemode))
+    else:
+        chosen.append(StreamHandler(stream))
+    the_formatter: Formatter = Formatter(BASIC_FORMAT if format is None else format, datefmt, style)
+    for h in chosen:
+        if h.formatter is None:
+            h.setFormatter(the_formatter)
+        _root.addHandler(h)
+    if level is not None:
+        _root.setLevel(level)
 
 
 def disable(level: object = 50) -> None:
@@ -1224,7 +996,7 @@ def disable(level: object = 50) -> None:
 
 def _ensure_root_configured() -> None:
     if len(_root.handlers) == 0:
-        _basic_config_impl(None, None, None, "%", None, None, "a", None, False)
+        basicConfig()
 
 
 def debug(msg: str, *args: object | None) -> None:

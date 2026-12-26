@@ -70,6 +70,13 @@ std::string sanitizer_token(const std::string& sanitizer);
 // `<digits>.<digits>.<digits>` token, whatever the words around it.
 int parse_msvc_banner_version(const std::string& banner);
 
+// The compiler family and major version `<cxx> --version` prints; an empty family when it is none natpy knows.
+ToolchainIdentity parse_version_banner(const std::string& banner);
+
+// The MSVC STL version in what clang-cl's driver lists for a compile (`-###`): the cc1 command names the Visual Studio
+// it found (`-fms-compatibility-version=19.51.36257` -> 1951); 0 when it found none.
+int parse_msvc_compatibility_version(const std::string& listing);
+
 // Parses the family/major out of `<cxx> --version` (the banner of `cl` for MSVC), and for clang-cl the MSVC STL
 // version its driver derives (`-###`); empty family when the compiler cannot be run.
 ToolchainIdentity detect_toolchain_identity(const backend::ResolvedToolchain& rt);
@@ -80,8 +87,8 @@ BundleTraits traits_from_config(const cli::Config& config);
 
 std::string compat_to_json(const BundleCompat& compat);
 std::string traits_to_json(const BundleTraits& traits);
-BundleCompat compat_from_json(const frontend::json::JsonValue* value);
-BundleTraits traits_from_json(const frontend::json::JsonValue* value);
+BundleCompat compat_from_json(const frontend::json::JsonValue& value);
+BundleTraits traits_from_json(const frontend::json::JsonValue& value);
 
 // nullopt when `bundle` can link into a build described by `consumer`; otherwise the first violated rule.
 //   linkage:    must be equal: every bundle of a link has the build's linkage (shared-libraries.md I4).

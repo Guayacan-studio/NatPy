@@ -180,6 +180,7 @@ std::vector<NamespaceChain> find_chains(const std::string& clean, size_t from, s
     std::vector<NamespaceChain> out;
     size_t pos = from;
     static const std::string kPrefix = "NatPy::";
+    static const std::string kOpens = "namespace ";
     while ((pos = clean.find(kPrefix, pos)) != std::string::npos && pos < to) {
         if (pos > 0 && (is_ident_char(clean[pos - 1]) || clean[pos - 1] == ':')) {
             pos += kPrefix.size();
@@ -200,8 +201,10 @@ std::vector<NamespaceChain> find_chains(const std::string& clean, size_t from, s
                 break;
             }
         }
-        // The longest prefix of the chain that names a module.
-        for (size_t k = parts.size(); k >= 1; --k) {
+        // The longest prefix of the chain that names a module. The last part is a symbol of it, even one with the name of
+        // a submodule, except in `namespace NatPy::m {`.
+        const bool opens = pos >= kOpens.size() && clean.compare(pos - kOpens.size(), kOpens.size(), kOpens) == 0;
+        for (size_t k = parts.size() + (opens ? 1 : 0); k-- > 1;) {
             std::string ns = "NatPy";
             for (size_t p = 0; p < k; ++p) ns += "::" + parts[p];
             auto it = map.find(ns);
@@ -507,8 +510,7 @@ class Planner {
 public:
     Planner(const ResolvedInterface& iface, const natpy::frontend::ModuleOutline& outline,
             const natpy::ir::TypedModule& typed, const AllInterfaces& all)
-        : iface_(iface), typed_(typed),
-          ctx_{&outline, &iface, &all, {}, nullptr, nullptr, true},
+        : iface_(iface), typed_(typed), ctx_{outline, iface, all, {}, nullptr, nullptr, true},
           closure_(ctx_, iface.dotted_name, all) {}
 
     HeaderDepsPlan run() {
@@ -745,7 +747,7 @@ std::vector<std::string> plan_source_includes(const natpy::ir::TypedModule& type
                                                const AllInterfaces& all_interfaces, const std::string& source_body,
                                                bool enabled) {
     if (!enabled) return {};
-    AnnotationContext ctx{&outline, &iface, &all_interfaces, {}, nullptr, nullptr, true};
+    AnnotationContext ctx{outline, iface, all_interfaces, {}, nullptr, nullptr, true};
     const std::string& own = iface.dotted_name;
     TypeClosure closure(ctx, own, all_interfaces);
 

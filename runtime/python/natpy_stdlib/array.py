@@ -271,27 +271,28 @@ class array[T: (int, float)](MutableSequence[T]):
 
     // Element-wise ordering, as for a list: the first differing pair decides, else the lengths.
     // op: 0 <, 1 <=, 2 >, 3 >=.
-    public: bool natpy_order(const NatPy::rt::Ref<array<T>>& other, int op) const {
-        int64_t la = this->natpy_len();
-        int64_t lb = other->natpy_len();
-        int64_t n = la < lb ? la : lb;
+    // `==` and the orderings (0 `<`, 1 `<=`, 2 `>`, 3 `>=`) against an array of any item type.
+    public: template <typename U> bool natpy_equals(const NatPy::rt::Ref<array<U>>& other) const {
+        const int64_t n = this->natpy_len();
+        if (n != other->natpy_len()) return false;
         for (int64_t i = 0; i < n; ++i) {
-            T a = this->natpy_load(i);
-            T b = other->natpy_load(i);
-            if (!(a == b)) {
-                switch (op) {
-                    case 0: return a < b;
-                    case 1: return a <= b;
-                    case 2: return a > b;
-                    default: return a >= b;
-                }
-            }
+            if (!NatPy::rt::natpy_value_equal(this->natpy_load(i), other->natpy_load(i))) return false;
         }
+        return true;
+    }
+    public: template <typename U> bool natpy_order(int op, const NatPy::rt::Ref<array<U>>& other) const {
+        const int64_t la = this->natpy_len();
+        const int64_t lb = other->natpy_len();
+        int c = 0;  // 2: a NaN decides, and every ordering is False
+        for (int64_t i = 0; c == 0 && i < std::min(la, lb); ++i) {
+            c = NatPy::rt::natpy_value_compare(this->natpy_load(i), other->natpy_load(i));
+        }
+        if (c == 0) c = la < lb ? -1 : la > lb ? 1 : 0;
         switch (op) {
-            case 0: return la < lb;
-            case 1: return la <= lb;
-            case 2: return la > lb;
-            default: return la >= lb;
+            case 0: return c == -1;
+            case 1: return c == -1 || c == 0;
+            case 2: return c == 1;
+            default: return c == 1 || c == 0;
         }
     }
 
@@ -369,7 +370,7 @@ class array[T: (int, float)](MutableSequence[T]):
         initializer: bytes | bytearray | Iterable[T] | None = None,
     ) -> None:
         if len(typecode) != 1:
-            raise TypeError("array() argument 1 must be a unicode character, not str")
+            raise TypeError(f"array() argument 1 must be a unicode character, not a string of length {len(typecode)}")
         code: int = ord(typecode)
         size: int = __emit_cpp__[int]("natpy_tc_size(code)")
         if size == 0:
@@ -614,7 +615,7 @@ class array[T: (int, float)](MutableSequence[T]):
 
     def __iadd__(self, other: array[T]) -> array[T]:
         if other._tc != self._tc:
-            raise TypeError("bad argument type for built-in operation")
+            raise TypeError("can only extend with array of same kind")
         self._append_array(other)
         return self
 
@@ -645,26 +646,19 @@ class array[T: (int, float)](MutableSequence[T]):
 
     # Element-wise, across typecodes too (`array('i', [1]) == array('l', [1])`).
     def __eq__(self, other: array[T]) -> bool:
-        return __emit_cpp__[bool]("""[&]() -> bool {
-            int64_t n = this->natpy_len();
-            if (n != other->natpy_len()) return false;
-            for (int64_t i = 0; i < n; ++i) {
-                if (!(this->natpy_load(i) == other->natpy_load(i))) return false;
-            }
-            return true;
-        }()""")
+        return __emit_cpp__[bool]("this->natpy_equals(other)")
 
     def __lt__(self, other: array[T]) -> bool:
-        return __emit_cpp__[bool]("this->natpy_order(other, 0)")
+        return __emit_cpp__[bool]("this->natpy_order(0, other)")
 
     def __le__(self, other: array[T]) -> bool:
-        return __emit_cpp__[bool]("this->natpy_order(other, 1)")
+        return __emit_cpp__[bool]("this->natpy_order(1, other)")
 
     def __gt__(self, other: array[T]) -> bool:
-        return __emit_cpp__[bool]("this->natpy_order(other, 2)")
+        return __emit_cpp__[bool]("this->natpy_order(2, other)")
 
     def __ge__(self, other: array[T]) -> bool:
-        return __emit_cpp__[bool]("this->natpy_order(other, 3)")
+        return __emit_cpp__[bool]("this->natpy_order(3, other)")
 
     def __repr__(self) -> str:
         if len(self) == 0:

@@ -65,10 +65,9 @@ Rules:
   C++ type, so the compiler emits an explicit cast to the *first* accepting
   overload's exact type to keep the call unambiguous:
   `mtd(None)` -> `mtd(static_cast<NullableRef<ICat>>(nullptr))`.
-- **Defaults**: a union parameter's default belongs to *one* expansion only -- the arm its own
-  literal belongs to (`x: int | str = "a"` keeps it on the `str` arm; an `int` literal on `int`, a
-  `bool` on `bool`/`int`/`float` in that order, `bytes` on `bytes`), or the *first* arm for any
-  default that is not a literal. A call omitting the argument binds that expansion, and C++ never
+- **Defaults**: a union parameter's default belongs to *one* expansion only -- the arm of the default's
+  own type (`x: int | str = "a"` keeps it on the `str` arm, `x: str | int = LIMIT` on `int`, `x: str |
+  list[int] = []` on the list), else the first arm that takes it (`True` on `int`). A call omitting the argument binds that expansion, and C++ never
   sees two equally viable defaulted overloads; the other arms take the argument as required. A
   `None` default is the one value every arm can share (`int | Iterable[int] | str | None = None`,
   as `bytes.__init__`).

@@ -390,11 +390,13 @@ inline constexpr bool slot_convertible_v = Kind == VarianceKind::Covariant  ? va
 // parameter) so the generated trait's own `static constexpr` array member
 // can be named directly at the call site, with no separate array-size
 // template parameter to keep in sync.
-template <auto const& Slots, typename FromTuple, typename ToTuple>
-inline constexpr bool all_slots_convertible_v = []<std::size_t... I>(std::index_sequence<I...>) {
-    return (... && variance_detail::slot_convertible_v<Slots[I], std::tuple_element_t<I, FromTuple>,
-                                                         std::tuple_element_t<I, ToTuple>>);
-}(std::make_index_sequence<std::tuple_size_v<FromTuple>>{});
+template <auto const& Slots, typename FromTuple, typename ToTuple,
+          typename = std::make_index_sequence<std::tuple_size_v<FromTuple>>>
+inline constexpr bool all_slots_convertible_v = false;
+template <auto const& Slots, typename FromTuple, typename ToTuple, std::size_t... I>
+inline constexpr bool all_slots_convertible_v<Slots, FromTuple, ToTuple, std::index_sequence<I...>> =
+    (... && variance_detail::slot_convertible_v<Slots[I], std::tuple_element_t<I, FromTuple>,
+                                                 std::tuple_element_t<I, ToTuple>>);
 
 } // namespace rt
 } // namespace NatPy

@@ -73,7 +73,6 @@ inline bool is_module_reference_name(const std::string& local) { return local.fi
 struct ImportDecl {
     ImportKind kind = ImportKind::Import;
     std::string module;                        // dotted target module name ("a.b.c")
-    int level = 0;                              // relative-import dot count; 0 = absolute
     std::optional<std::string> module_alias;    // `import a.b.c as x`
     std::vector<ImportedSymbol> symbols;        // populated for FromImport only
     // True only for the S2.5 synthesized `from builtins import <name>` edge
@@ -176,9 +175,9 @@ struct FunctionSig {
     // where super() lands depends on the MRO of the instance's class, which S4 checks per subclass.
     std::vector<std::string> super_calls;
     bool is_overload = false;    // @overload
-    // An `@overload` stub whose body is more than a docstring and `...`/`pass`: that overload's own body, run
-    // instead of the implementation's for the calls bound to it (functions-and-calls.md §11a). Allowed only on an
-    // overload whose parameters name a `cython.*` type (interface.cpp's resolve_overload).
+    // The body is more than a docstring and `...`/`pass`. An `@overload` stub's own body is run instead of the
+    // implementation's for the calls bound to it (functions-and-calls.md §11a), allowed only on an overload whose
+    // parameters name a `cython.*` type (interface.cpp's resolve_overload); an abstract method's, by `super()`.
     bool has_own_body = false;
     bool is_abstract = false;    // @abstractmethod (used for interface-shape detection)
     bool is_final = false;       // @final (typing.final) -- no subclass may override this method
@@ -475,7 +474,6 @@ struct ModuleOutline {
     ModuleOutline(const ModuleOutline&) = delete;
     ModuleOutline& operator=(const ModuleOutline&) = delete;
     ModuleOutline(ModuleOutline&&) = default;
-    ModuleOutline& operator=(ModuleOutline&&) = default;
 
     std::string dotted_name;
     AstNode ast;  // owns the tree every TypeExpr/AstNode* below points into

@@ -88,9 +88,12 @@ struct a standard layout (`value_type_is_standard_layout`, [primitives.md
 §4.1](primitives.md), which also gates `cython.offsetof`): not when a base and a
 subclass both declare fields, as `Point2D`/`Point3D` do, and not when a field
 stores a fixed tuple of two or more slots (`pair: tuple[int, int]` is a
-`std::tuple<int64_t, int64_t>`, which no C++ library lays out as standard-layout).
+`std::tuple<int64_t, int64_t>`, which no C++ library lays out as standard-layout) or a `Callable`.
 Such a struct is otherwise an ordinary value type -- flat, copied, compared,
 hashed and printed like any other; `!is_polymorphic_v` is asserted always.
+
+A value type cannot hold itself -- in a field, a `T | None`, a tuple, its base or a value type it holds -- because the
+instance would have no finite size: a compile error. A `list` of it, or a class with a field of it, holds a reference.
 
 A value type's methods are `const` members: they run on the value read-only.
 Assigning, augmenting or deleting `self.<field>` anywhere but `__init__` is a
@@ -218,6 +221,9 @@ field of an object or of another value (`h.p.x += 1`), an element of a `list` or
 which reaches the element in its container, `natpy_slot`, instead of a copy). Any other expression -- a call, a
 property, a class's own `__getitem__` -- hands out a copy, and assigning a field of it is a compile error. A copy is a
 value of its own: `p = ps[0]` followed by `p.x = 1` leaves `ps` alone, where CPython's `p` is the element.
+
+A value type cannot hold a value of its own type, directly, through another value type, as `V | None` or in a fixed-length
+tuple (a compile error): it would have no finite size. A `list[V]` field may.
 
 ## 3. Nullable value types — `std::optional<T>`
 
@@ -714,14 +720,14 @@ There are special cases that are optimized on lowering:
 2. `IntEnum` and `StrEnum` do not use this struct at all -- they erase to
    `int64_t`/`Ref<str>`; see point 6.
 3. Won't implement: `enum.Flag`, declaration using functional syntax, `enum.IntFlag`, `enum.EnumCheck`, `@~enum.property`, `@verify`, `@global_enum`, `@enum.member`, `@enum.nonmember`, syntax like this: `class MyIntEnum(int, Enum)` or `class MyIntEnum(str, Enum)` (however error message indicating suggestion to use IntEnum/StrEnum instead).
-4. A negative member value (`A = -5`) is accepted like any other int literal.
+4. A negative member value (`A = -5`) is accepted like any other int literal. A member written with an annotation
+   (`A: int = 5`) is an error: its type is the enum.
 5. **`enum.auto()` is implemented**, resolved entirely at compile time
    (`sema/interface.cpp`'s enum-member resolution recognizes the literal,
    no-arg `auto()` call shape on a member's right-hand side and substitutes
    CPython's own default `_generate_next_value_` result before any codegen
-   ever sees it — a running `previous value + 1` counter starting at 1 for
-   `Enum`/`IntEnum`, continuing correctly after an explicit int literal
-   member too; the lowercased member name for `StrEnum`). `auto` itself has
+   ever sees it — one more than the highest int member so far, or 1, for
+   `Enum`/`IntEnum`; the lowercased member name for `StrEnum`). `auto` itself has
    no real declaration in `natpy_stdlib/enum.py` — it is a reserved C++
    keyword, so unlike `Enum`/`IntEnum`/`StrEnum` it cannot even exist as a
    real (never-instantiated) stub class the way those three do; `enum`'s

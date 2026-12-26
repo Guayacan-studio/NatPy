@@ -33,14 +33,15 @@ constexpr bool is_plain(unsigned char c, bool ascii) noexcept {
 }
 
 // `is_plain` of every byte, in bit 0, and with `ascii` in bit 1.
-inline constexpr std::array<uint8_t, 256> kPlain = [] {
+constexpr std::array<uint8_t, 256> plain_table() noexcept {
     std::array<uint8_t, 256> table{};
     for (int c = 0; c < 256; ++c) {
         const auto byte = static_cast<unsigned char>(c);
         table[static_cast<size_t>(c)] = static_cast<uint8_t>(is_plain(byte, false) | is_plain(byte, true) << 1);
     }
     return table;
-}();
+}
+inline constexpr std::array<uint8_t, 256> kPlain = plain_table();
 
 // Length of the run of plain bytes at the front of `p[0, n)`, eight bytes per step.
 inline size_t plain_run(const char* p, size_t n, bool ascii) noexcept {

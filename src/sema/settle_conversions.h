@@ -27,6 +27,6 @@ ResolvedType type_after(const natpy::ir::ConversionChain& chain, ResolvedType ha
 // value-preserving `and`/`or` its `join`. Runs after the bodies are checked: until then a display or a conditional may
 // still be retargeted to the slot it flows into. `type_of` resolves a type argument.
 void settle_conversions(natpy::ir::TypedModule& module,
-                        const std::function<std::optional<ResolvedType>(const TypeId&)>& type_of);
+                        const std::function<ResolvedType(const TypeId&)>& type_of);
 
 }  // namespace natpy::sema

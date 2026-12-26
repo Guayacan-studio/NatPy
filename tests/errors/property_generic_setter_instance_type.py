@@ -4,7 +4,7 @@
 #          `A[str]` instance to its setter is a compile error even when the
 #          descriptor is reached through the class attribute `A[int].v`
 # exercises: classes-inheritance.md properties (typed descriptor), generics.md
-# expect-error: does not match concrete parameter type
+# expect-error: cannot convert 'A[str]' to 'A[int]'
 from __future__ import annotations
 
 class A[T]:

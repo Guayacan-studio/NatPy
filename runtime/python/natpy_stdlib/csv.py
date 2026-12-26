@@ -79,8 +79,10 @@ empty field. ``writerows(rows)`` calls ``writerow`` per row.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 from typing import Final, Iterable, Iterator, Mapping, Sequence
 from io import Writer as TextSink
+from threading import Lock
 
 
 QUOTE_MINIMAL: Final[int] = 0
@@ -107,9 +109,6 @@ _AFTER_ESCAPED_CRNL: Final[int] = 8
 class Error(Exception):
     """Raised for a malformed record or a dialect value the writer cannot
     represent (CPython's `_csv.Error`)."""
-
-    def __init__(self, msg: str) -> None:
-        super().__init__(msg)
 
 
 _field_limit: int = 131072
@@ -199,20 +198,14 @@ def _check_char(name: str, c: str, lineterminator: str, allowspace: bool) -> Non
         raise ValueError("bad " + name + " or lineterminator value")
 
 
-_registry: dict[str, Dialect] = {}
-
-
-def _registered(name: str) -> Dialect:
-    if name == "excel":
-        return Dialect()
-    if name == "excel-tab":
-        return Dialect(delimiter="\t")
-    if name == "unix":
-        return Dialect(lineterminator="\n", quoting=QUOTE_ALL)
-    found: Dialect | None = _registry.get(name)
-    if found is None:
-        raise Error("unknown dialect")
-    return found
+# Every use of `_registry` holds the lock: there is no GIL, and a reader in one thread looks its dialect up while
+# another registers one. A `Dialect` can be changed by who holds it, so the ones in here are never handed out.
+_registry_lock: Lock = Lock()
+_registry: OrderedDict[str, Dialect] = OrderedDict([
+    ("excel", Dialect()),
+    ("excel-tab", Dialect(delimiter="\t")),
+    ("unix", Dialect(lineterminator="\n", quoting=QUOTE_ALL)),
+])
 
 
 def register_dialect(
@@ -227,31 +220,40 @@ def register_dialect(
     strict: bool = False,
 ) -> None:
     """Register a dialect under *name* (validated like `Dialect`)."""
-    _registry[name] = Dialect(
+    dialect: Dialect = Dialect(
         delimiter, quotechar, doublequote, skipinitialspace, lineterminator, quoting, escapechar, strict
     )
+    with _registry_lock:
+        _registry[name] = dialect
 
 
 def unregister_dialect(name: str) -> None:
-    """Forget a registered dialect; the three built-in names cannot be forgotten."""
-    if name in _registry:
+    """Forget the dialect *name*, a built-in one too."""
+    with _registry_lock:
+        if name not in _registry:
+            raise Error("unknown dialect")
         del _registry[name]
-    else:
-        raise Error("unknown dialect")
+
+
+def _registered(name: str) -> Dialect:
+    with _registry_lock:
+        if name not in _registry:
+            raise Error("unknown dialect")
+        return _registry[name]
 
 
 def get_dialect(name: str) -> Dialect:
-    """Return the dialect registered (or built in) under *name*."""
-    return _registered(name)
+    """Return a copy of the dialect registered (or built in) under *name*."""
+    d: Dialect = _registered(name)
+    return Dialect(
+        d.delimiter, d.quotechar, d.doublequote, d.skipinitialspace, d.lineterminator, d.quoting, d.escapechar, d.strict
+    )
 
 
 def list_dialects() -> list[str]:
     """Return the names of every dialect, the built-in ones first."""
-    names: list[str] = ["excel", "excel-tab", "unix"]
-    for key in _registry:
-        if key not in names:
-            names.append(key)
-    return names
+    with _registry_lock:
+        return list(_registry)
 
 
 def _resolve(
@@ -266,42 +268,16 @@ def _resolve(
     strict: bool | None,
 ) -> Dialect:
     """The dialect *base* with every keyword that is not `None` overriding it."""
-    if (
-        delimiter is None
-        and quotechar is None
-        and doublequote is None
-        and skipinitialspace is None
-        and lineterminator is None
-        and quoting is None
-        and escapechar is None
-        and strict is None
-    ):
-        return base
-    d: str = base.delimiter
-    if delimiter is not None:
-        d = delimiter
-    q: str | None = base.quotechar
-    if quotechar is not None:
-        q = quotechar
-    e: str | None = base.escapechar
-    if escapechar is not None:
-        e = escapechar
-    dq: bool = base.doublequote
-    if doublequote is not None:
-        dq = doublequote
-    sk: bool = base.skipinitialspace
-    if skipinitialspace is not None:
-        sk = skipinitialspace
-    lt: str = base.lineterminator
-    if lineterminator is not None:
-        lt = lineterminator
-    qm: int = base.quoting
-    if quoting is not None:
-        qm = quoting
-    st: bool = base.strict
-    if strict is not None:
-        st = strict
-    return Dialect(d, q, dq, sk, lt, qm, e, st)
+    return Dialect(
+        base.delimiter if delimiter is None else delimiter,
+        base.quotechar if quotechar is None else quotechar,
+        base.doublequote if doublequote is None else doublequote,
+        base.skipinitialspace if skipinitialspace is None else skipinitialspace,
+        base.lineterminator if lineterminator is None else lineterminator,
+        base.quoting if quoting is None else quoting,
+        base.escapechar if escapechar is None else escapechar,
+        base.strict if strict is None else strict,
+    )
 
 
 class Reader:
@@ -320,7 +296,6 @@ class Reader:
     _doublequote: bool
     _skipspace: bool
     _strict: bool
-    _quote_none: bool
 
     def __init__(self, source: Iterator[str], dialect: Dialect) -> None:
         if dialect.quoting == QUOTE_NONNUMERIC or dialect.quoting == QUOTE_STRINGS or dialect.quoting == QUOTE_NOTNULL:
@@ -332,16 +307,14 @@ class Reader:
         self._fields = []
         self._chars = []
         self._delim = dialect.delimiter
+        # "" where the dialect has none, which no character is.
         self._quote = ""
-        if dialect.quotechar is not None:
+        if dialect.quotechar is not None and dialect.quoting != QUOTE_NONE:
             self._quote = dialect.quotechar
-        self._escape = ""
-        if dialect.escapechar is not None:
-            self._escape = dialect.escapechar
+        self._escape = "" if dialect.escapechar is None else dialect.escapechar
         self._doublequote = dialect.doublequote
         self._skipspace = dialect.skipinitialspace
         self._strict = dialect.strict
-        self._quote_none = dialect.quoting == QUOTE_NONE
 
     def __iter__(self) -> Iterator[list[str]]:
         while True:
@@ -383,7 +356,7 @@ class Reader:
         """`parse_process_char`: feed one character (`eol` is the end of a
         physical line, `c` then being empty)."""
         state: int = self._state
-        newline: bool = (not eol) and (c == "\n" or c == "\r")
+        newline: bool = c == "\n" or c == "\r"
         if state == _START_RECORD:
             if eol:
                 return
@@ -396,7 +369,7 @@ class Reader:
             if newline or eol:
                 self._save_field()
                 self._state = _START_RECORD if eol else _EAT_CRNL
-            elif c == self._quote and not self._quote_none:
+            elif c == self._quote:
                 self._state = _IN_QUOTED_FIELD
             elif c == self._escape:
                 self._state = _ESCAPED_CHAR
@@ -430,24 +403,21 @@ class Reader:
                 self._state = _IN_FIELD
         elif state == _IN_QUOTED_FIELD:
             if eol:
-                pass
-            elif c == self._escape:
+                return
+            if c == self._escape:
                 self._state = _ESCAPE_IN_QUOTED_FIELD
-            elif c == self._quote and not self._quote_none:
-                if self._doublequote:
-                    self._state = _QUOTE_IN_QUOTED_FIELD
-                else:
-                    self._state = _IN_FIELD
+            elif c == self._quote:
+                self._state = _QUOTE_IN_QUOTED_FIELD if self._doublequote else _IN_FIELD
             else:
                 self._add_char(c)
         elif state == _ESCAPE_IN_QUOTED_FIELD:
             self._add_char("\n" if eol else c)
             self._state = _IN_QUOTED_FIELD
         elif state == _QUOTE_IN_QUOTED_FIELD:
-            if (not self._quote_none) and (not eol) and c == self._quote:
+            if c == self._quote:
                 self._add_char(c)
                 self._state = _IN_QUOTED_FIELD
-            elif (not eol) and c == self._delim:
+            elif c == self._delim:
                 self._save_field()
                 self._state = _START_FIELD
             elif newline or eol:
@@ -521,20 +491,14 @@ class Writer:
         """`join_append`: add one field (None is the null field) to *parts*,
         returning whether anything was written for the field's text."""
         d: Dialect = self.dialect
-        text: str = ""
-        if field is not None:
-            text = field
+        text: str = "" if field is None else field
         needs_quote: bool = quoted
         if len(text) == 0 and d.delimiter == " " and d.skipinitialspace:
             if d.quoting == QUOTE_NONE or (field is None and (d.quoting == QUOTE_STRINGS or d.quoting == QUOTE_NOTNULL)):
                 raise Error("empty field must be quoted if delimiter is a space and skipinitialspace is true")
             needs_quote = True
-        quotechar: str = ""
-        if d.quotechar is not None:
-            quotechar = d.quotechar
-        escapechar: str = ""
-        if d.escapechar is not None:
-            escapechar = d.escapechar
+        quotechar: str = "" if d.quotechar is None else d.quotechar
+        escapechar: str = "" if d.escapechar is None else d.escapechar
         out: list[str] = []
         for c in text:
             if (
@@ -545,23 +509,14 @@ class Writer:
                 or c == "\r"
                 or c in d.lineterminator
             ):
-                want_escape: bool = False
-                if d.quoting == QUOTE_NONE:
-                    want_escape = True
-                else:
-                    if c == quotechar:
-                        if d.doublequote:
-                            out.append(quotechar)
-                        else:
-                            want_escape = True
-                    elif c == escapechar:
-                        want_escape = True
-                    if not want_escape:
-                        needs_quote = True
-                if want_escape:
-                    if d.escapechar is None:
+                if d.quoting == QUOTE_NONE or c == escapechar or (c == quotechar and not d.doublequote):
+                    if escapechar == "":
                         raise Error("need to escape, but no escapechar set")
                     out.append(escapechar)
+                else:
+                    needs_quote = True
+                    if c == quotechar:
+                        out.append(quotechar)
             out.append(c)
         if not first:
             parts.append(d.delimiter)
@@ -581,7 +536,7 @@ class Writer:
         for item in row:
             quoted: bool = False
             if d.quoting == QUOTE_NONNUMERIC:
-                quoted = not _is_number(item)
+                quoted = not isinstance(item, (int, float))
             elif d.quoting == QUOTE_ALL:
                 quoted = True
             elif d.quoting == QUOTE_STRINGS:
@@ -589,14 +544,9 @@ class Writer:
             elif d.quoting == QUOTE_NOTNULL:
                 quoted = item is not None
             null_field = item is None
-            if item is None:
-                self._append(parts, None, quoted, num_fields == 0)
-            elif isinstance(item, str):
-                self._append(parts, item, quoted, num_fields == 0)
-            else:
-                self._append(parts, str(item), quoted, num_fields == 0)
+            self._append(parts, None if item is None else str(item), quoted, num_fields == 0)
             num_fields += 1
-        if num_fields > 0 and len("".join(parts)) == 0:
+        if num_fields == 1 and len("".join(parts)) == 0:
             if d.quoting == QUOTE_NONE or (null_field and (d.quoting == QUOTE_STRINGS or d.quoting == QUOTE_NOTNULL)):
                 raise Error("single empty field record must be quoted")
             parts = []
@@ -615,12 +565,6 @@ class Writer:
         """Write every record of *rows*."""
         for row in rows:
             self.writerow(row)
-
-
-def _is_number(item: object | None) -> bool:
-    if item is None:
-        return False
-    return isinstance(item, bool) or isinstance(item, int) or isinstance(item, float)
 
 
 def writer(
@@ -675,25 +619,21 @@ class DictReader:
         self.restval = restval
         self._fieldnames = None
         if fieldnames is not None:
-            names: list[str] = []
-            for n in fieldnames:
-                names.append(n)
-            self._fieldnames = names
+            self._fieldnames = list(fieldnames)
 
     @property
     def fieldnames(self) -> list[str]:
         """The column names; reads the first record when none were given."""
-        if self._fieldnames is None:
-            header: list[str] = []
-            for row in self._reader:
-                header = row
-                break
-            self._fieldnames = header
-            self.line_num = self._reader.line_num
-        found: list[str] | None = self._fieldnames
-        if found is None:
-            return []
-        return found
+        given: list[str] | None = self._fieldnames
+        if given is not None:
+            return given
+        header: list[str] = []
+        for row in self._reader:
+            header = row
+            break
+        self._fieldnames = header
+        self.line_num = self._reader.line_num
+        return header
 
     def __iter__(self) -> Iterator[dict[str, str]]:
         names: list[str] = self.fieldnames
@@ -702,13 +642,8 @@ class DictReader:
             if len(row) == 0:
                 continue
             record: dict[str, str] = {}
-            i: int = 0
-            while i < len(names):
-                if i < len(row):
-                    record[names[i]] = row[i]
-                else:
-                    record[names[i]] = self.restval
-                i += 1
+            for i, name in enumerate(names):
+                record[name] = row[i] if i < len(row) else self.restval
             yield record
 
 
@@ -740,9 +675,7 @@ class DictWriter:
     ) -> None:
         if extrasaction != "raise" and extrasaction != "ignore":
             raise ValueError("extrasaction (" + extrasaction + ") must be 'raise' or 'ignore'")
-        self.fieldnames = []
-        for n in fieldnames:
-            self.fieldnames.append(n)
+        self.fieldnames = list(fieldnames)
         self.restval = restval
         self.extrasaction = extrasaction
         self._writer = writer(
@@ -756,18 +689,12 @@ class DictWriter:
     def writerow(self, rowdict: Mapping[str, object]) -> int:
         """Write one record, its values taken from *rowdict* in column order."""
         if self.extrasaction == "raise":
-            wrong: list[str] = []
-            for key in rowdict:
-                if key not in self.fieldnames:
-                    wrong.append(key)
+            wrong: list[str] = [key for key in rowdict if key not in self.fieldnames]
             if len(wrong) != 0:
                 raise ValueError("dict contains fields not in fieldnames: " + ", ".join(wrong))
         values: list[object | None] = []
         for name in self.fieldnames:
-            if name in rowdict:
-                values.append(rowdict[name])
-            else:
-                values.append(self.restval)
+            values.append(rowdict[name] if name in rowdict else self.restval)
         return self._writer.writerow(values)
 
     def writerows(self, rowdicts: Iterable[dict[str, str]] | Iterable[dict[str, object]]) -> None:

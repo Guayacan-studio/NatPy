@@ -60,15 +60,10 @@ themselves can and can't do (see their own module docstrings):
   not CPython's tuple / lazy `_PathParents` sequence (NatPy's tuples are
   fixed-arity, no `tuple[str, ...]`) -- `len()`, indexing, and iteration
   all still work the same for oracle-differential assertions.
-* No ordering (`__lt__`/`__le__`/`__gt__`/`__ge__`) -- CPython's own
-  `PurePath` ordering is byte-for-byte string ordering anyway, callers can
-  sort on `str(path)` directly; kept out to control scope.
 * ``.glob(pattern)`` supports `*`, `?`, `[seq]`/`[!seq]`, and `/`-separated
   multi-level patterns including `**` (zero or more directories,
   recursive) -- a hand-rolled matcher (no `fnmatch` module exists yet to
-  reuse), not identical in performance to CPython's but correct on these.
-  Hidden entries (a name starting with `.`) are skipped unless the
-  matching pattern segment itself starts with `.`, matching CPython.
+  reuse). Hidden entries match like any other, as in CPython's `pathlib`.
 * ``.iterdir()``/``.glob()`` are real NatPy generators (`yield`), lazily
   built on `os.scandir`/`os.listdir`, matching CPython's own laziness --
   NatPy generators are genuine coroutines here, not eagerly materialized
@@ -123,19 +118,12 @@ def _fs_samefile(a: str, b: PathLike) -> bool:
 
 
 def _join_parts(parts: list[str]) -> str:
-    """The raw (not yet normalized) string form of `PurePath(*parts)`.
-    Factored out of `PurePath.__init__` so that method's own body is a
-    single `self.__text = ...` statement -- NatPy only hoists a field
-    assignment into the C++ constructor's member-initializer list when it
-    is `__init__`'s sole/leading statement, and `Ref<str>` (this field's
-    real type) has no default constructor to fall back on otherwise."""
-    raw: str = ""
-    if len(parts) > 0:
-        raw = parts[0]
-        i: int = 1
-        while i < len(parts):
-            raw = join(raw, parts[i])
-            i = i + 1
+    """The raw (not yet normalized) string form of `PurePath(*parts)`."""
+    if len(parts) == 0:
+        return ""
+    raw: str = parts[0]
+    for i in range(1, len(parts)):
+        raw = join(raw, parts[i])
     return raw
 
 
@@ -201,7 +189,15 @@ def _token_matches(ch: str, pattern: str, pi: int) -> bool:
     return ch == pc
 
 
-def _fnmatch_rec(name: str, ni: int, pattern: str, pi: int) -> bool:
+def _suffix_at(name: str) -> int:
+    """Where the suffix of *name* starts, its end when it has none: dots it begins with start no suffix."""
+    dot: int = name.rfind(".")
+    if dot <= 0 or (name.startswith(".") and name[:dot].lstrip(".") == ""):
+        return len(name)
+    return dot
+
+
+def _fnmatch1(name: str, pattern: str) -> bool:
     """Matcher for one path component against one glob segment (`*`/`?`/`[seq]`/`[!seq]`, no `**` here -- that is
     handled a level up in `_glob_segments`). Every token but `*` consumes exactly one character, so only the latest
     `*` ever needs another try: O(len(name) * len(pattern)) however many stars fail to match."""
@@ -209,6 +205,8 @@ def _fnmatch_rec(name: str, ni: int, pattern: str, pi: int) -> bool:
     plen: int = len(pattern)
     star_pi: int = -1
     star_ni: int = 0
+    ni: int = 0
+    pi: int = 0
     while ni < nlen:
         if pi < plen:
             if pattern[pi:pi + 1] == "*":
@@ -230,14 +228,10 @@ def _fnmatch_rec(name: str, ni: int, pattern: str, pi: int) -> bool:
     return pi == plen
 
 
-def _fnmatch1(name: str, pattern: str) -> bool:
-    """True if bare component *name* matches one glob segment *pattern*."""
-    return _fnmatch_rec(name, 0, pattern, 0)
-
-
 def _glob_segments(base: str, segs: list[str]) -> Iterator[str]:
     """Yield every path string under *base* matching the `/`-split glob
-    segments *segs*. `**` matches zero or more directories, recursively."""
+    segments *segs*. `**` matches zero or more directories, recursively and without following links; as the last
+    segment it matches the files in them too."""
     if len(segs) == 0:
         yield base
         return
@@ -248,18 +242,16 @@ def _glob_segments(base: str, segs: list[str]) -> Iterator[str]:
             yield zero_match
         if isdir(base):
             for entry_name in os.listdir(base):
-                if entry_name.startswith("."):
-                    continue
                 child: str = join(base, entry_name)
-                if isdir(child):
+                if isdir(child) and not islink(child):
                     for deeper in _glob_segments(child, segs):
                         yield deeper
+                elif len(rest) == 0:
+                    yield child
     else:
         if not isdir(base):
             return
         for entry_name in os.listdir(base):
-            if entry_name.startswith(".") and not seg.startswith("."):
-                continue
             if _fnmatch1(entry_name, seg):
                 matched_child: str = join(base, entry_name)
                 for r in _glob_segments(matched_child, rest):
@@ -314,43 +306,25 @@ class PurePath(PathLike):
 
     @property
     def name(self) -> str:
-        """The final path component, or `""` for a root/anchor-only path."""
-        return basename(self.__text)
+        """The final path component, or `""` for a root/anchor-only path and for `"."`."""
+        return "" if self.__text == curdir else basename(self.__text)
 
     @property
     def stem(self) -> str:
         """`.name` without its final suffix."""
         n: str = self.name
-        dot: int = n.rfind(".")
-        if dot <= 0:
-            return n
-        return n[:dot]
+        return n[:_suffix_at(n)]
 
     @property
     def suffix(self) -> str:
         """The final component's extension (`".txt"`, `""` if none)."""
         n: str = self.name
-        dot: int = n.rfind(".")
-        if dot <= 0:
-            return ""
-        return n[dot:]
+        return n[_suffix_at(n):]
 
     @property
     def suffixes(self) -> list[str]:
         """Every extension on the final component, e.g. `[".tar", ".gz"]`."""
-        n: str = self.name
-        if n.endswith("."):
-            return []
-        stripped: str = n.lstrip(".")
-        if stripped == "":
-            return []
-        segs: list[str] = stripped.split(".")
-        result: list[str] = []
-        i: int = 1
-        while i < len(segs):
-            result.append("." + segs[i])
-            i = i + 1
-        return result
+        return ["." + s for s in self.name.lstrip(".").split(".")[1:]]
 
     @property
     def anchor(self) -> str:
@@ -430,17 +404,9 @@ class Path(PurePosixPath):
         convention (`Loader._open`'s `path.resolve().relative_to(Path.cwd())`) needs."""
         self_parts: list[str] = self.parts
         other_parts: list[str] = other.parts
-        if len(self_parts) < len(other_parts):
-            raise ValueError(str(self) + " is not in the subpath of " + str(other))
-        i: int = 0
-        while i < len(other_parts):
-            if self_parts[i] != other_parts[i]:
-                raise ValueError(str(self) + " is not in the subpath of " + str(other))
-            i = i + 1
-        remaining: list[str] = self_parts[len(other_parts):]
-        if len(remaining) == 0:
-            return Path(curdir)
-        return Path(sep.join(remaining))
+        if self.anchor != other.anchor or self_parts[:len(other_parts)] != other_parts:
+            raise ValueError(f"{self.__text!r} is not in the subpath of {other.__text!r}")
+        return Path(sep.join(self_parts[len(other_parts):]))
 
     @property
     def parent(self) -> Path:
@@ -472,20 +438,24 @@ class Path(PurePosixPath):
         return result
 
     def with_name(self, name: str) -> Path:
+        if name == "" or name == curdir or sep in name:
+            raise ValueError(f"Invalid name {name!r}")
         if self.name == "":
-            raise ValueError(self.__text + " has an empty name")
+            raise ValueError(f"{self!r} has an empty name")
         return Path(dirname(self.__text), name)
 
     def with_suffix(self, suffix: str) -> Path:
+        if self.name == "":
+            raise ValueError(f"{self!r} has an empty name")
         if suffix != "" and not suffix.startswith("."):
-            raise ValueError("Invalid suffix " + suffix)
-        old_suffix: str = self.suffix
-        name: str = self.name
-        new_name: str = name[:len(name) - len(old_suffix)] + suffix
-        return self.with_name(new_name)
+            raise ValueError(f"Invalid suffix {suffix!r}")
+        return self.with_name(self.stem + suffix)
 
     def with_stem(self, stem: str) -> Path:
-        return self.with_name(stem + self.suffix)
+        suffix: str = self.suffix
+        if suffix != "" and stem == "":
+            raise ValueError(f"{self!r} has a non-empty suffix")
+        return self.with_name(stem + suffix)
 
     def resolve(self, strict: bool = False) -> Path:
         """`os.path.abspath` + normalization, with no real symlink

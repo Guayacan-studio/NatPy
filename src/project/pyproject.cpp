@@ -50,9 +50,9 @@
 #include "../cli/config.h"
 #include "../driver/flavor.h"
 #include "../driver/glob.h"
-#include "../driver/long_path.h"
 #include "../driver/native_build.h"
 #include "../package/pep.h"
+#include "files.h"
 #include "recipe_file.h"
 
 namespace natpy::project {
@@ -84,7 +84,7 @@ bool is_identifier(std::string_view text) {
 // Identifiers joined by single dots: `game.main`.
 bool is_dotted_name(std::string_view text) {
     std::size_t start = 0;
-    while (true) {
+    for (;;) {
         const std::size_t dot = text.find('.', start);
         const std::size_t length = dot == std::string_view::npos ? std::string_view::npos : dot - start;
         if (!is_identifier(text.substr(start, length))) return false;
@@ -134,15 +134,6 @@ std::string join(const std::vector<std::string>& items, std::string_view separat
 
 bool one_of(std::string_view value, std::initializer_list<std::string_view> allowed) {
     return std::find(allowed.begin(), allowed.end(), value) != allowed.end();
-}
-
-std::string list_of(std::initializer_list<std::string_view> allowed) {
-    std::string out;
-    for (std::string_view item : allowed) {
-        if (!out.empty()) out += ", ";
-        out += item;
-    }
-    return out;
 }
 
 std::size_t edit_distance(std::string_view a, std::string_view b) {
@@ -200,12 +191,10 @@ Setting<T> make_setting(T value, Pos pos) {
 // ---------------------------------------------------------------------------------------------------------------
 
 /// Reports into a sink and remembers whether an error was reported. A position names its file through `sources`
-/// (ProjectFile::sources); `file` is the pyproject.toml, which positions without a source and the ones that name no
-/// known source belong to.
+/// (ProjectFile::sources), whose first entry is the pyproject.toml.
 class Diag {
 public:
-    Diag(const std::string& file, const std::vector<std::string>& sources, DiagnosticSink& sink)
-        : file_(file), sources_(sources), sink_(sink) {}
+    Diag(const std::vector<std::string>& sources, DiagnosticSink& sink) : sources_(sources), sink_(sink) {}
 
     void error(Pos pos, std::string message) {
         pos = placed(pos);
@@ -238,13 +227,8 @@ private:
         if (pos.source == 0) pos.source = reading_;
         return pos;
     }
-    const std::string& file_of(Pos pos) const {
-        return pos.source > 0 && static_cast<std::size_t>(pos.source) < sources_.size()
-                   ? sources_[static_cast<std::size_t>(pos.source)]
-                   : file_;
-    }
+    const std::string& file_of(Pos pos) const { return sources_[static_cast<std::size_t>(pos.source)]; }
 
-    const std::string& file_;
     const std::vector<std::string>& sources_;
     DiagnosticSink& sink_;
     int errors_ = 0;
@@ -261,38 +245,18 @@ private:
 // lexically_normal without the empty trailing element it leaves for "a/b/".
 fs::path normalized(const fs::path& path) {
     fs::path result = path.lexically_normal();
-    if (!result.empty() && !result.has_filename() && result != result.root_path()) result = result.parent_path();
+    if (!result.has_filename() && result != result.root_path()) result = result.parent_path();
     return result;
 }
 
-// Every query goes through extended_path: a bundle inside a uv cache can be deeper than a legacy Windows path allows.
-bool path_exists(const fs::path& path) {
-    std::error_code ec;
-    return fs::exists(driver::extended_path(path), ec);
-}
-
-bool is_directory_path(const fs::path& path) {
-    std::error_code ec;
-    return fs::is_directory(driver::extended_path(path), ec);
-}
-
-bool is_file_path(const fs::path& path) {
-    std::error_code ec;
-    return fs::is_regular_file(driver::extended_path(path), ec);
-}
-
-std::optional<std::string> read_file(const std::string& file) {
-    std::ifstream stream(driver::extended_path(fs::path(file)), std::ios::binary);
-    if (!stream) return std::nullopt;
-    std::ostringstream contents;
-    contents << stream.rdbuf();
-    return contents.str();
+// Whether `path` is `dir` or lies below it; both are normalized.
+bool is_at_or_below(const fs::path& dir, const fs::path& path) {
+    return std::mismatch(dir.begin(), dir.end(), path.begin(), path.end()).first == dir.end();
 }
 
 // Whether `path` stays inside `root` once `.` and `..` are resolved.
 bool is_inside(const fs::path& root, const fs::path& path) {
-    const fs::path relative = normalized(root / path).lexically_relative(normalized(root));
-    return !relative.empty() && *relative.begin() != "..";
+    return is_at_or_below(normalized(root), normalized(root / path));
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -324,12 +288,8 @@ const char* kind_of(const toml::node& node) {
             return "an array";
         case toml::node_type::table:
             return "a table";
-        case toml::node_type::date:
-        case toml::node_type::time:
-        case toml::node_type::date_time:
-            return "a date or time";
         default:
-            return "an unknown value";
+            return "a date or time";
     }
 }
 
@@ -407,6 +367,34 @@ bool read_text_array(Diag& d, const Field& f, std::vector<Text>& out) {
 // The keys valid in `[tool.natpy]` and in a variant table
 // ---------------------------------------------------------------------------------------------------------------
 
+/// A string that must not be empty.
+void read_nonempty(Diag& d, const Field& f, Setting<std::string>& slot) {
+    std::string value;
+    if (!expect_string(d, f, value)) return;
+    if (value.empty()) {
+        d.error(f.pos, squote(f.name) + " must not be empty");
+        return;
+    }
+    slot = make_setting(std::move(value), f.pos);
+}
+
+/// A string `accepts` takes; anything else is "'<key>' <rule>, found '<value>'".
+template <typename Accepts>
+void read_checked(Diag& d, const Field& f, Setting<std::string>& slot, Accepts&& accepts, std::string_view rule) {
+    std::string value;
+    if (!expect_string(d, f, value)) return;
+    if (!accepts(value)) {
+        d.error(f.pos, squote(f.name) + " " + std::string(rule) + ", found " + squote(value));
+        return;
+    }
+    slot = make_setting(std::move(value), f.pos);
+}
+
+void read_flag(Diag& d, const Field& f, Setting<bool>& slot) {
+    bool value = false;
+    if (expect_bool(d, f, value)) slot = make_setting(value, f.pos);
+}
+
 using BuildReader = void (*)(Diag&, BuildSettings&, const Field&);
 
 struct BuildKey {
@@ -416,19 +404,12 @@ struct BuildKey {
 
 template <Setting<std::string> BuildSettings::*Member>
 void read_string_key(Diag& d, BuildSettings& s, const Field& f) {
-    std::string value;
-    if (!expect_string(d, f, value)) return;
-    if (value.empty()) {
-        d.error(f.pos, squote(f.name) + " must not be empty");
-        return;
-    }
-    s.*Member = make_setting(std::move(value), f.pos);
+    read_nonempty(d, f, s.*Member);
 }
 
 template <Setting<bool> BuildSettings::*Member>
 void read_bool_key(Diag& d, BuildSettings& s, const Field& f) {
-    bool value = false;
-    if (expect_bool(d, f, value)) s.*Member = make_setting(value, f.pos);
+    read_flag(d, f, s.*Member);
 }
 
 // A list of paths or arguments: an empty entry is never meant.
@@ -469,13 +450,8 @@ void read_compile_flags_key(Diag& d, BuildSettings& s, const Field& f) {
 
 // The entry module: a dotted name. A name that holds a variable can only be checked once it is expanded.
 void read_main(Diag& d, BuildSettings& s, const Field& f) {
-    std::string value;
-    if (!expect_string(d, f, value)) return;
-    if (!contains_variable(value) && !is_dotted_name(value)) {
-        d.error(f.pos, "'main' must be a dotted module name such as \"app.main\", found " + squote(value));
-        return;
-    }
-    s.main_module = make_setting(std::move(value), f.pos);
+    read_checked(d, f, s.main_module, [](const std::string& value) { return contains_variable(value) || is_dotted_name(value); },
+                 "must be a dotted module name such as \"app.main\"");
 }
 
 // The C symbol of the generated entry function. It is validated where it is written (the rules are cli::
@@ -492,47 +468,25 @@ void read_entry_name(Diag& d, BuildSettings& s, const Field& f) {
 }
 
 void read_emit(Diag& d, BuildSettings& s, const Field& f) {
-    std::string value;
-    if (!expect_string(d, f, value)) return;
-    if (!one_of(value, {"binary", "library", "static", "shared"})) {
-        d.error(f.pos, "'emit' must be one of " + list_of({"binary", "library", "static", "shared"}) + ", found " +
-                           squote(value));
-        return;
-    }
-    s.emit = make_setting(std::move(value), f.pos);
+    read_checked(d, f, s.emit, [](const std::string& value) { return one_of(value, {"binary", "library", "static", "shared"}); },
+                 "must be one of binary, library, static, shared");
 }
 
 void read_windows_toolchain(Diag& d, BuildSettings& s, const Field& f) {
-    std::string value;
-    if (!expect_string(d, f, value)) return;
-    if (!one_of(value, {"mingw", "msvc", "clang-cl"})) {
-        d.error(f.pos, "'windows-toolchain' must be 'mingw', 'msvc' or 'clang-cl', found " + squote(value));
-        return;
-    }
-    s.windows_toolchain = make_setting(std::move(value), f.pos);
+    read_checked(d, f, s.windows_toolchain, [](const std::string& value) { return one_of(value, {"mingw", "msvc", "clang-cl"}); },
+                 "must be 'mingw', 'msvc' or 'clang-cl'");
 }
 
 void read_linkage(Diag& d, BuildSettings& s, const Field& f) {
-    std::string value;
-    if (!expect_string(d, f, value)) return;
-    if (!one_of(value, {"static", "shared"})) {
-        d.error(f.pos, "'linkage' must be 'static' or 'shared', found " + squote(value));
-        return;
-    }
-    s.linkage = make_setting(std::move(value), f.pos);
+    read_checked(d, f, s.linkage, [](const std::string& value) { return one_of(value, {"static", "shared"}); },
+                 "must be 'static' or 'shared'");
 }
 
 // A target selects the extra, the payload wheel's name and a directory of bundles, so it is known before anything is
 // interpolated.
 void read_target(Diag& d, BuildSettings& s, const Field& f) {
-    std::string value;
-    if (!expect_string(d, f, value)) return;
-    if (value != "host" && !is_target_label(value)) {
-        d.error(f.pos, "'target' must be \"host\" or a label of letters, digits, '.', '_' and '-' (it is never "
-                       "interpolated), found " + squote(value));
-        return;
-    }
-    s.target = make_setting(std::move(value), f.pos);
+    read_checked(d, f, s.target, is_target_label,
+                 "must be \"host\" or a label of letters, digits, '.', '_' and '-' (it is never interpolated)");
 }
 
 void read_optimize(Diag& d, BuildSettings& s, const Field& f) {
@@ -970,6 +924,8 @@ std::string_view trim(std::string_view text) {
     return text;
 }
 
+}  // namespace
+
 const VariantDecl* find_variant(const ProjectFile& project, std::string_view name) {
     for (const VariantDecl& variant : project.variants) {
         if (variant.name == name) return &variant;
@@ -977,11 +933,9 @@ const VariantDecl* find_variant(const ProjectFile& project, std::string_view nam
     return nullptr;
 }
 
-/// The variants `decl` builds on, root first and ending with `decl`; empty for the base recipe (`decl == nullptr`).
-/// Stops at a repeated link, so a cycle can never loop (load_project rejects them anyway).
 std::vector<const VariantDecl*> inheritance_chain(const ProjectFile& project, const VariantDecl* decl) {
     std::vector<const VariantDecl*> chain;
-    std::set<const VariantDecl*> seen;
+    std::set<const VariantDecl*> seen;   // a cycle, which load_project rejects, ends the walk
     for (const VariantDecl* link = decl; link != nullptr && seen.insert(link).second;
          link = link->inherits.has() ? find_variant(project, *link->inherits.value) : nullptr) {
         chain.push_back(link);
@@ -990,30 +944,30 @@ std::vector<const VariantDecl*> inheritance_chain(const ProjectFile& project, co
     return chain;
 }
 
-/// The recipe named `name` published by `dist` ("" = this project's own).
-const RecipeDecl* find_recipe(const ProjectFile& project, const std::string& dist, const std::string& name) {
-    const std::vector<RecipeDecl>& pool = dist.empty() ? project.recipes : project.external_recipes;
-    for (const RecipeDecl& recipe : pool) {
-        if (recipe.name == name && (dist.empty() || recipe.dist == dist)) return &recipe;
-    }
-    return nullptr;
-}
-
-/// The (distribution, name) of the recipe `recipe` inherits; a reference without a distribution is the recipe's own.
-std::optional<std::pair<std::string, std::string>> recipe_parent(const RecipeDecl& recipe) {
-    if (!recipe.inherits.has()) return std::nullopt;
-    const RecipeRef ref = reference_of(*recipe.inherits.value);
-    return std::make_pair(ref.dist.empty() ? recipe.dist : ref.dist, ref.name);
-}
-
-/// The `recipe` setting a variant ends up with along its `inherits` chain (the nearest one wins); nullptr when none
-/// is set or the nearest is the empty string that clears it.
 const Setting<std::string>* effective_recipe(const ProjectFile& project, const VariantDecl* decl) {
     const Setting<std::string>* found = nullptr;
     for (const VariantDecl* link : inheritance_chain(project, decl)) {
         if (link->recipe.has()) found = &link->recipe;
     }
     return found != nullptr && !found->value->empty() ? found : nullptr;
+}
+
+namespace {
+
+/// The recipe `ref` names: one of this project's own when it names no distribution.
+const RecipeDecl* find_recipe(const ProjectFile& project, const RecipeRef& ref) {
+    for (const RecipeDecl& recipe : ref.dist.empty() ? project.recipes : project.external_recipes) {
+        if (recipe.name == ref.name && recipe.dist == ref.dist) return &recipe;
+    }
+    return nullptr;
+}
+
+/// The recipe `recipe` inherits; a reference without a distribution is of the recipe's own.
+std::optional<RecipeRef> recipe_parent(const RecipeDecl& recipe) {
+    if (!recipe.inherits.has()) return std::nullopt;
+    RecipeRef ref = reference_of(*recipe.inherits.value);
+    if (ref.dist.empty()) ref.dist = recipe.dist;
+    return ref;
 }
 
 /// The recipes `decl` builds on, root first. A parent that is not available (an external recipe not attached yet, an
@@ -1024,28 +978,21 @@ std::vector<const RecipeDecl*> recipe_chain(const ProjectFile& project, const Va
     std::vector<const RecipeDecl*> chain;
     const Setting<std::string>* start = effective_recipe(project, decl);
     if (start == nullptr) return chain;
-    const auto note_missing = [&](const std::string& reference, Pos pos) {
-        if (missing != nullptr) *missing = reference;
-        if (missing_pos != nullptr) *missing_pos = pos;
-    };
-    const RecipeRef first = reference_of(*start->value);
-    const RecipeDecl* link = find_recipe(project, first.dist, first.name);
-    if (link == nullptr) {
-        note_missing(reference_text(first), start->pos);
-        return chain;
-    }
-    std::set<const RecipeDecl*> seen;
-    while (link != nullptr && seen.insert(link).second) {
-        chain.push_back(link);
-        const auto parent = recipe_parent(*link);
-        if (!parent.has_value()) break;
-        const RecipeDecl* next = find_recipe(project, parent->first, parent->second);
-        if (next == nullptr) {
-            note_missing(parent->first.empty() ? parent->second : parent->first + ":" + parent->second,
-                         link->inherits.pos);
+    RecipeRef wanted = reference_of(*start->value);
+    Pos wanted_pos = start->pos;
+    for (std::set<const RecipeDecl*> seen;;) {
+        const RecipeDecl* link = find_recipe(project, wanted);
+        if (link == nullptr) {
+            if (missing != nullptr) *missing = reference_text(wanted);
+            if (missing_pos != nullptr) *missing_pos = wanted_pos;
             break;
         }
-        link = next;
+        if (!seen.insert(link).second) break;
+        chain.push_back(link);
+        const std::optional<RecipeRef> parent = recipe_parent(*link);
+        if (!parent.has_value()) break;
+        wanted = *parent;
+        wanted_pos = link->inherits.pos;
     }
     std::reverse(chain.begin(), chain.end());
     return chain;
@@ -1100,7 +1047,7 @@ private:
     }
     bool expression() {
         if (!term()) return false;
-        while (true) {
+        for (;;) {
             const std::size_t save = pos_;
             skip_spaces();
             const std::string_view word = peek_word();
@@ -1150,33 +1097,6 @@ private:
     int depth_ = 0;
 };
 
-// `>=3.12`, `~=3.10,<4`: comma-separated clauses, each an operator and a version.
-bool valid_specifier_set(std::string_view text) {
-    if (trim(text).empty()) return false;
-    std::size_t start = 0;
-    while (start <= text.size()) {
-        const std::size_t comma = text.find(',', start);
-        std::string_view clause = trim(text.substr(start, comma == std::string_view::npos ? std::string_view::npos
-                                                                                           : comma - start));
-        std::size_t op = 0;
-        for (std::string_view candidate : {"===", "~=", "==", "!=", "<=", ">=", "<", ">"}) {
-            if (starts_with(clause, candidate)) {
-                op = candidate.size();
-                break;
-            }
-        }
-        const std::string_view version = trim(clause.substr(op));
-        if (op == 0 || version.empty() ||
-            !all_chars(version, [](char c) { return is_alnum(c) || c == '.' || c == '*' || c == '+' || c == '!' ||
-                                                    c == '_' || c == '-'; })) {
-            return false;
-        }
-        if (comma == std::string_view::npos) break;
-        start = comma + 1;
-    }
-    return true;
-}
-
 std::string lowercase(std::string text) {
     for (char& c : text) {
         if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
@@ -1195,9 +1115,9 @@ void read_readme(Diag& d, const fs::path& root, const Field& f, ProjectMetadata&
         for (const Field& entry : fields_of(*table)) {
             if (entry.name == "file") {
                 has_file = true;
-                ok = expect_string(d, entry, file) && ok;
+                ok &= expect_string(d, entry, file);
             } else if (entry.name == "content-type") {
-                ok = expect_string(d, entry, content_type) && ok;
+                ok &= expect_string(d, entry, content_type);
             } else if (entry.name == "text") {
                 d.error(entry.key_pos, "an inline readme text is not supported; use readme = { file = \"...\", "
                                        "content-type = \"...\" }");
@@ -1221,7 +1141,7 @@ void read_readme(Diag& d, const fs::path& root, const Field& f, ProjectMetadata&
         d.error(f.pos, "readme " + squote(file) + " must be a file inside the project directory");
         return;
     }
-    if (!is_file_path(root / path)) {
+    if (!file_exists(root / path)) {
         d.error(f.pos, "readme file " + squote(file) + " does not exist");
         return;
     }
@@ -1456,7 +1376,7 @@ void read_project_table(Diag& d, const fs::path& root, const toml::table& table,
         } else if (f.name == "requires-python") {
             std::string value;
             if (!expect_string(d, f, value)) continue;
-            if (!valid_specifier_set(value)) {
+            if (!package::normalize_specifier(value).has_value()) {
                 d.error(f.pos, "'requires-python' " + squote(value) + " is not a version specifier such as \">=3.12\"");
                 continue;
             }
@@ -1522,8 +1442,7 @@ void read_recipe_decl_table(Diag& d, const toml::table& table, RecipeDecl& decl,
             continue;
         }
         if (f.name == "publish" && !file_scope) {
-            bool value = true;
-            if (expect_bool(d, f, value)) decl.publish = make_setting(value, f.pos);
+            read_flag(d, f, decl.publish);
             continue;
         }
         const BuildKey* key = find_build_key(f.name);
@@ -1604,13 +1523,7 @@ void read_ci(Diag& d, const toml::table& table, CiSettings& ci) {
             d.error(f.key_pos, unknown_key_message(f.name, "[tool.natpy.ci]", keys));
             continue;
         }
-        std::string value;
-        if (!expect_string(d, f, value)) continue;
-        if (value.empty()) {
-            d.error(f.pos, squote(f.name) + " must not be empty");
-            continue;
-        }
-        *slot = make_setting(std::move(value), f.pos);
+        read_nonempty(d, f, *slot);
     }
 }
 
@@ -1654,12 +1567,12 @@ bool check_asset_path(Diag& d, const Text& text, const std::string& key, const c
         d.error(text.pos, squote(key) + " " + what + " must not be empty");
         return false;
     }
-    // Before the root check: on Windows `a:b` has a root name, and a ':' is refused on every host alike.
+    // Refused on every host alike; on Windows `a:b` has a root name, so what is left is rooted iff it starts with a slash.
     if (value.find(':') != std::string::npos) {
         d.error(text.pos, squote(key) + " " + what + " " + squote(value) + " must not contain ':'");
         return false;
     }
-    if (fs::path(value).has_root_path() || value.front() == '/' || value.front() == '\\') {
+    if (value.find_first_of("/\\") == 0) {
         d.error(text.pos, squote(key) + " " + what + " " + squote(value) + " must be relative to the project directory");
         return false;
     }
@@ -1732,33 +1645,19 @@ void read_asset_entries(Diag& d, const Field& f, std::vector<AssetEntry>& out) {
 // The keys only `[tool.natpy]` has. Returns false for a name that is not one of them.
 bool read_base_only_key(Diag& d, const Field& f, ProjectFile& project) {
     if (f.name == "lib-name") {
-        std::string value;
-        if (!expect_string(d, f, value)) return true;
-        if (!is_identifier(value)) {
-            d.error(f.pos, "'lib-name' must be an identifier (letters, digits and '_'), found " + squote(value));
-            return true;
-        }
-        project.lib_name = make_setting(std::move(value), f.pos);
+        read_checked(d, f, project.lib_name, is_identifier, "must be an identifier (letters, digits and '_')");
     } else if (f.name == "version-source") {
-        std::string value;
-        if (!expect_string(d, f, value)) return true;
-        if (!one_of(value, {"project", "compiler", "git"})) {
-            d.error(f.pos, "'version-source' must be 'project', 'compiler' or 'git', found " + squote(value));
-            return true;
-        }
-        project.version_source = make_setting(std::move(value), f.pos);
-    } else if (f.name == "out-dir" || f.name == "wheel-dir" || f.name == "venv" || f.name == "default-variant") {
-        Setting<std::string>& slot = f.name == "out-dir"     ? project.out_dir
-                                     : f.name == "wheel-dir" ? project.wheel_dir
-                                     : f.name == "venv"      ? project.venv
-                                                             : project.default_variant;
-        std::string value;
-        if (!expect_string(d, f, value)) return true;
-        if (value.empty()) {
-            d.error(f.pos, squote(f.name) + " must not be empty");
-            return true;
-        }
-        slot = make_setting(std::move(value), f.pos);
+        read_checked(d, f, project.version_source,
+                     [](const std::string& value) { return one_of(value, {"project", "compiler", "git"}); },
+                     "must be 'project', 'compiler' or 'git'");
+    } else if (f.name == "out-dir") {
+        read_nonempty(d, f, project.out_dir);
+    } else if (f.name == "wheel-dir") {
+        read_nonempty(d, f, project.wheel_dir);
+    } else if (f.name == "venv") {
+        read_nonempty(d, f, project.venv);
+    } else if (f.name == "default-variant") {
+        read_nonempty(d, f, project.default_variant);
     } else if (f.name == "plain-dependencies") {
         std::vector<Text> items;
         if (!read_text_array(d, f, items)) return true;
@@ -1848,13 +1747,7 @@ bool read_variant_only_key(Diag& d, const Field& f, VariantDecl& variant) {
     if (f.name == "file-groups") {
         read_file_groups(d, f, variant);
     } else if (f.name == "inherits") {
-        std::string value;
-        if (!expect_string(d, f, value)) return true;
-        if (!is_variant_name(value)) {
-            d.error(f.pos, "'inherits' must name a variant, found " + squote(value));
-            return true;
-        }
-        variant.inherits = make_setting(std::move(value), f.pos);
+        read_checked(d, f, variant.inherits, is_variant_name, "must name a variant");
     } else if (f.name == "recipe") {
         // An empty string is how a variant drops the recipe its `inherits` chain names.
         std::string value;
@@ -1865,25 +1758,13 @@ bool read_variant_only_key(Diag& d, const Field& f, VariantDecl& variant) {
             variant.recipe = make_setting(std::move(recipe), f.pos);
         }
     } else if (f.name == "ci-label") {
-        std::string value;
-        if (!expect_string(d, f, value)) return true;
-        if (value.empty()) {
-            d.error(f.pos, "'ci-label' must not be empty");
-            return true;
-        }
-        variant.ci_label = make_setting(std::move(value), f.pos);
+        read_nonempty(d, f, variant.ci_label);
     } else if (f.name == "publish") {
-        bool value = true;
-        if (expect_bool(d, f, value)) variant.publish = make_setting(value, f.pos);
+        read_flag(d, f, variant.publish);
     } else if (f.name == "wheel-group") {
-        std::string value;
-        if (!expect_string(d, f, value)) return true;
-        if (!value.empty() && !package::is_valid_project_name(value)) {
-            d.error(f.pos, "'wheel-group' must be a part of a distribution name (letters, digits, '-', '_' and '.') or "
-                           "empty, found " + squote(value));
-            return true;
-        }
-        variant.wheel_group = make_setting(std::move(value), f.pos);
+        read_checked(d, f, variant.wheel_group,
+                     [](const std::string& value) { return value.empty() || package::is_valid_project_name(value); },
+                     "must be a part of a distribution name (letters, digits, '-', '_' and '.') or empty");
     } else if (f.name == "docs" || f.name == "assets") {
         read_asset_entries(d, f, f.name == "docs" ? variant.docs : variant.assets);
     } else {
@@ -2052,14 +1933,13 @@ void check_external_reference(Diag& d, const ProjectFile& project, const std::se
     }
 }
 
-// The local recipes `recipe` builds on, leaf first and ending at the first external parent. Stops at a repeated link.
+// The local recipes `recipe` builds on, leaf first and ending at the first external parent. The project was checked:
+// every local parent exists and none closes a cycle.
 std::vector<const RecipeDecl*> local_recipe_chain(const ProjectFile& project, const RecipeDecl* recipe) {
-    std::vector<const RecipeDecl*> chain;
-    std::set<const RecipeDecl*> seen;
-    while (recipe != nullptr && seen.insert(recipe).second) {
-        chain.push_back(recipe);
-        const auto parent = recipe_parent(*recipe);
-        recipe = parent.has_value() && parent->first.empty() ? find_recipe(project, "", parent->second) : nullptr;
+    std::vector<const RecipeDecl*> chain{recipe};
+    for (auto parent = recipe_parent(*recipe); parent.has_value() && parent->dist.empty();
+         parent = recipe_parent(*chain.back())) {
+        chain.push_back(find_recipe(project, *parent));
     }
     return chain;
 }
@@ -2089,12 +1969,11 @@ using PublishedFail = std::function<void(Pos, const std::string&)>;
 // reference, as in interpolation.
 bool uses_project_root(std::string_view text) {
     constexpr std::string_view reference = "${PROJECT_ROOT";
-    for (std::size_t i = 0; i < text.size(); ++i) {
-        if (text[i] != '$') continue;
-        if (i + 1 < text.size() && text[i + 1] == '$') {
-            ++i;
-        } else if (text.substr(i).starts_with(reference)) {
-            const std::string_view rest = text.substr(i + reference.size());
+    for (; !text.empty(); text.remove_prefix(1)) {
+        if (starts_with(text, "$$")) {
+            text.remove_prefix(1);
+        } else if (starts_with(text, reference)) {
+            const std::string_view rest = text.substr(reference.size());
             if (starts_with(rest, "}") || starts_with(rest, ":-")) return true;
         }
     }
@@ -2123,7 +2002,7 @@ void check_published_settings(const BuildSettings& s, const PublishedFail& fail)
     for (const auto& [setting, key] : programs) {
         if (setting->has()) check_program(*setting->value, setting->pos, key);
     }
-    if (s.env_script.has() && !s.env_script.value->empty()) {
+    if (s.env_script.has()) {
         check_program(s.env_script.value->front().value, s.env_script.value->front().pos, "env-script");
     }
     visit_published_texts(s, [&](const Text& text) {
@@ -2155,7 +2034,7 @@ void check_recipes(Diag& d, const ProjectFile& project) {
         const RecipeRef ref = reference_of(*recipe.inherits.value);
         if (!ref.dist.empty()) {
             check_external_reference(d, project, declared, ref, recipe.inherits.pos);
-        } else if (find_recipe(project, "", ref.name) == nullptr) {
+        } else if (find_recipe(project, ref) == nullptr) {
             d.error(recipe.inherits.pos, "recipe " + squote(recipe.name) + " inherits unknown recipe " +
                                              squote(ref.name) + " " + defined_recipes(project) +
                                              (find_variant(project, ref.name) != nullptr
@@ -2168,7 +2047,7 @@ void check_recipes(Diag& d, const ProjectFile& project) {
         const RecipeRef ref = reference_of(*variant.recipe.value);
         if (!ref.dist.empty()) {
             check_external_reference(d, project, declared, ref, variant.recipe.pos);
-        } else if (find_recipe(project, "", ref.name) == nullptr) {
+        } else if (find_recipe(project, ref) == nullptr) {
             d.error(variant.recipe.pos, "variant " + squote(variant.name) + " names unknown recipe " +
                                             squote(ref.name) + " " + defined_recipes(project));
         }
@@ -2182,8 +2061,8 @@ void check_recipes(Diag& d, const ProjectFile& project) {
         while (link != nullptr && state[link] == 0) {
             state[link] = 1;
             walk.push_back(link);
-            const auto parent = recipe_parent(*link);
-            link = parent.has_value() && parent->first.empty() ? find_recipe(project, "", parent->second) : nullptr;
+            const std::optional<RecipeRef> parent = recipe_parent(*link);
+            link = parent.has_value() && parent->dist.empty() ? find_recipe(project, *parent) : nullptr;
         }
         if (link != nullptr && state[link] == 1) {
             std::vector<const RecipeDecl*> cycle(std::find(walk.begin(), walk.end(), link), walk.end());
@@ -2192,7 +2071,7 @@ void check_recipes(Diag& d, const ProjectFile& project) {
             const RecipeDecl* at = first;
             do {
                 text += at->name + " -> ";
-                at = find_recipe(project, "", recipe_parent(*at)->second);
+                at = find_recipe(project, *recipe_parent(*at));
             } while (at != first);
             text += first->name;
             d.error(first->inherits.pos, cycle.size() == 1 ? "recipe " + squote(first->name) + " inherits itself"
@@ -2214,9 +2093,7 @@ void warn_own_target_extras(Diag& d, const ProjectFile& project) {
     }
     if (own.empty()) return;
     for (const Text& dependency : project.project.dependencies) {
-        const std::optional<package::Requirement> requirement = package::parse_requirement(dependency.value);
-        if (!requirement.has_value()) continue;
-        for (const std::string& extra : requirement->extras) {
+        for (const std::string& extra : requirement_of(dependency).extras) {
             if (own.count(package::normalize_extra(extra)) != 0) {
                 d.warning(dependency.pos, "dependency " + squote(dependency.value) + " names " + squote(extra) +
                                               ", one of this library's own target extras; target extras are added to "
@@ -2291,7 +2168,7 @@ void expand_asset_entries(Diag& d, const ProjectFile& project, const std::vector
     const std::vector<fs::path> generated = generated_dirs(project);
     for (const AssetEntry& entry : entries) {
         const fs::path base = normalized(entry.from.value.empty() ? root : root / entry.from.value);
-        if (!entry.from.value.empty() && !is_directory_path(base)) {
+        if (!entry.from.value.empty() && !dir_exists(base)) {
             d.error(entry.from.pos, squote(key) + " 'from' " + squote(entry.from.value) + " is not a directory");
             continue;
         }
@@ -2307,13 +2184,10 @@ void expand_asset_entries(Diag& d, const ProjectFile& project, const std::vector
             // A string strips its literal leading directories; a table's patterns are relative to its `from`.
             std::size_t literal = 0;
             if (!entry.table_form) {
-                while (literal + 1 < segments.size() && !glob_has_wildcard(segments[literal]) &&
-                       segments[literal] != "**") {
-                    ++literal;
-                }
+                while (literal + 1 < segments.size() && !glob_has_wildcard(segments[literal])) ++literal;
             }
             const std::string joined = join_segments(segments, 0, segments.size());
-            if (!glob_has_wildcard(joined) && is_directory_path(base / joined)) {
+            if (!glob_has_wildcard(joined) && dir_exists(base / joined)) {
                 d.error(pattern.pos, squote(key) + " entry " + squote(pattern.value) + " is a directory; write " +
                                          squote(joined + "/**") + " for every file below it");
                 continue;
@@ -2327,10 +2201,7 @@ void expand_asset_entries(Diag& d, const ProjectFile& project, const std::vector
                 });
                 if (excluded) continue;
                 ++matched;
-                const auto inside = [&](const fs::path& dir) {
-                    const fs::path relative = match.lexically_relative(dir);
-                    return !relative.empty() && *relative.begin() != "..";
-                };
+                const auto inside = [&](const fs::path& dir) { return is_at_or_below(dir, match); };
                 if (std::any_of(generated.begin(), generated.end(), inside)) {
                     d.error(pattern.pos, squote(key) + " pattern " + squote(pattern.value) + " selects " +
                                              squote(match.lexically_relative(root).generic_string()) +
@@ -2462,23 +2333,16 @@ void check_project(Diag& d, ProjectFile& project) {
                                                  defined_variants(project));
     }
 
-    if (project.version_source.has() && !project.project.dynamic_version) {
+    if (project.version_source.has() && *project.version_source.value != "project" && !project.project.dynamic_version) {
         const std::string& source = *project.version_source.value;
-        if (source == "compiler") {
-            d.error(project.version_source.pos,
-                    "version-source = \"compiler\" needs dynamic = [\"version\"] in [project]: the version comes from "
-                    "natpy");
-        } else if (source == "git") {
-            d.error(project.version_source.pos,
-                    "version-source = \"git\" needs dynamic = [\"version\"] in [project]: the version comes from "
-                    "git describe");
-        }
+        d.error(project.version_source.pos, "version-source = \"" + source +
+                                                "\" needs dynamic = [\"version\"] in [project]: the version comes from " +
+                                                (source == "git" ? "git describe" : "natpy"));
     }
 
     // A static version is published as written, and a package index rejects a local version segment.
     if (project.project.version.has()) {
-        const std::optional<package::Version> version = package::parse_version(*project.project.version.value);
-        if (version.has_value() && !version->is_public()) {
+        if (!package::parse_version(*project.project.version.value)->is_public()) {   // validated when it was read
             for (const VariantDecl* recipe : recipes_of(project)) {
                 const StaticView view = static_view(project, recipe);
                 if (view.emit == "library" && view.publish) {
@@ -2511,17 +2375,17 @@ void check_project(Diag& d, ProjectFile& project) {
 // ---------------------------------------------------------------------------------------------------------------
 
 template <typename T>
-void take(Setting<T>& destination, const Setting<T>& source) {
+void merge_layer(Setting<T>& destination, const Setting<T>& source) {
     if (source.has()) destination = source;
 }
 
-void append(std::vector<Text>& destination, const std::vector<Text>& source) {
+void merge_layer(std::vector<Text>& destination, const std::vector<Text>& source) {
     destination.insert(destination.end(), source.begin(), source.end());
 }
 
 // A later entry for a name replaces the earlier one where it stands (the first position is kept); `false` removes the
 // earlier entry and leaves nothing behind, so the merged list only holds definitions.
-void merge_defines(std::vector<DefineEntry>& destination, const std::vector<DefineEntry>& source) {
+void merge_layer(std::vector<DefineEntry>& destination, const std::vector<DefineEntry>& source) {
     for (const DefineEntry& entry : source) {
         const auto same = [&](const DefineEntry& existing) { return existing.name == entry.name; };
         const auto it = std::find_if(destination.begin(), destination.end(), same);
@@ -2535,7 +2399,7 @@ void merge_defines(std::vector<DefineEntry>& destination, const std::vector<Defi
     }
 }
 
-void merge_named(std::vector<NamedText>& destination, const std::vector<NamedText>& source) {
+void merge_layer(std::vector<NamedText>& destination, const std::vector<NamedText>& source) {
     for (const NamedText& entry : source) {
         const auto it = std::find_if(destination.begin(), destination.end(),
                                      [&](const NamedText& existing) { return existing.name == entry.name; });
@@ -2547,60 +2411,25 @@ void merge_named(std::vector<NamedText>& destination, const std::vector<NamedTex
     }
 }
 
+/// Calls `visit` with a pointer to every member of BuildSettings.
+template <typename Visit>
+void for_each_setting(Visit&& visit) {
+    using S = BuildSettings;
+    const auto all = [&](auto... members) { (visit(members), ...); };
+    all(&S::emit, &S::main_module, &S::entry_name, &S::output, &S::target, &S::windows_toolchain, &S::linkage, &S::deploy,
+        &S::bundle_id, &S::cxx, &S::cc, &S::ar, &S::optimize, &S::lto, &S::debug, &S::embed_source, &S::no_stdlib,
+        &S::refcount_opt, &S::store_effect_pins, &S::native_numbers, &S::noexcept_inference, &S::forward_decl_imports,
+        &S::rtti, &S::line_directives, &S::pch, &S::section_gc, &S::strict_exports, &S::sanitize, &S::backends,
+        &S::stdlib_flavor, &S::lto_cache, &S::jobs, &S::env_script, &S::vcvars, &S::vs_version, &S::vs_platform,
+        &S::vs_working_dir, &S::vs_args, &S::vs_game_config, &S::vs_gdk_edition, &S::lib_flavor);
+    all(&S::source_paths, &S::inputs, &S::libs, &S::include_dirs, &S::link_inputs, &S::lib_search, &S::sources,
+        &S::cflags, &S::cxxflags, &S::ccflags, &S::objcflags, &S::ldflags, &S::extra_args, &S::runtime_files,
+        &S::binary_ldflags, &S::export_ldflags, &S::export_ccflags, &S::export_include_dirs);
+    all(&S::defines, &S::export_defines, &S::env, &S::vs_env, &S::lib_flavors);
+}
+
 void merge_settings(BuildSettings& to, const BuildSettings& from) {
-    take(to.emit, from.emit);
-    take(to.main_module, from.main_module);
-    take(to.entry_name, from.entry_name);
-    take(to.output, from.output);
-    take(to.target, from.target);
-    take(to.windows_toolchain, from.windows_toolchain);
-    take(to.linkage, from.linkage);
-    take(to.deploy, from.deploy);
-    take(to.bundle_id, from.bundle_id);
-    take(to.cxx, from.cxx);
-    take(to.cc, from.cc);
-    take(to.ar, from.ar);
-    take(to.optimize, from.optimize);
-    take(to.lto, from.lto);
-    take(to.debug, from.debug);
-    take(to.embed_source, from.embed_source);
-    take(to.no_stdlib, from.no_stdlib);
-    take(to.refcount_opt, from.refcount_opt);
-    take(to.store_effect_pins, from.store_effect_pins);
-    take(to.native_numbers, from.native_numbers);
-    take(to.noexcept_inference, from.noexcept_inference);
-    take(to.forward_decl_imports, from.forward_decl_imports);
-    take(to.rtti, from.rtti);
-    take(to.line_directives, from.line_directives);
-    take(to.pch, from.pch);
-    take(to.section_gc, from.section_gc);
-    take(to.strict_exports, from.strict_exports);
-    take(to.sanitize, from.sanitize);
-    take(to.backends, from.backends);
-    take(to.stdlib_flavor, from.stdlib_flavor);
-    take(to.lto_cache, from.lto_cache);
-    take(to.jobs, from.jobs);
-    take(to.env_script, from.env_script);
-    take(to.vcvars, from.vcvars);
-    for (Setting<std::string> BuildSettings::*vs :
-         {&BuildSettings::vs_version, &BuildSettings::vs_platform, &BuildSettings::vs_working_dir,
-          &BuildSettings::vs_args, &BuildSettings::vs_game_config, &BuildSettings::vs_gdk_edition}) {
-        take(to.*vs, from.*vs);
-    }
-    merge_named(to.vs_env, from.vs_env);
-    for (std::vector<Text> BuildSettings::*list :
-         {&BuildSettings::source_paths, &BuildSettings::inputs, &BuildSettings::libs, &BuildSettings::include_dirs,
-          &BuildSettings::link_inputs, &BuildSettings::lib_search, &BuildSettings::sources, &BuildSettings::cflags,
-          &BuildSettings::cxxflags, &BuildSettings::ccflags, &BuildSettings::objcflags, &BuildSettings::ldflags,
-          &BuildSettings::extra_args, &BuildSettings::export_ldflags, &BuildSettings::export_ccflags,
-          &BuildSettings::export_include_dirs, &BuildSettings::runtime_files, &BuildSettings::binary_ldflags}) {
-        append(to.*list, from.*list);
-    }
-    merge_defines(to.defines, from.defines);
-    merge_defines(to.export_defines, from.export_defines);
-    merge_named(to.env, from.env);
-    take(to.lib_flavor, from.lib_flavor);
-    merge_named(to.lib_flavors, from.lib_flavors);
+    for_each_setting([&](auto member) { merge_layer(to.*member, from.*member); });
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -2653,12 +2482,11 @@ public:
         std::string out;
         std::size_t i = 0;
         while (i < text.size()) {
-            if (text[i] != '$') {
-                out += text[i++];
-            } else if (i + 1 < text.size() && text[i + 1] == '$') {
+            const std::string_view rest = text.substr(i);
+            if (starts_with(rest, "$$")) {
                 out += '$';
                 i += 2;
-            } else if (i + 1 < text.size() && text[i + 1] == '{') {
+            } else if (starts_with(rest, "${")) {
                 const std::size_t close = matching_brace(text, i + 2);
                 if (close == std::string_view::npos) {
                     diag_.error(pos, "unterminated '${' in " + squote(text));
@@ -2677,16 +2505,23 @@ public:
     /// which variables the key does see and why.
     void set_scope_note(std::string note) { scope_note_ = std::move(note); }
 
-    /// expand() for the value of `key`, which the file could not have written as the empty string: an expansion that
+    /// Replaces `text` with its expansion, which may be empty; false after an error.
+    bool replace(std::string& text, Pos pos) {
+        std::optional<std::string> value = expand(text, pos);
+        if (!value.has_value()) return false;
+        text = std::move(*value);
+        return true;
+    }
+
+    /// replace() for the value of `key`, which the file could not have written as the empty string: an expansion that
     /// leaves nothing is an error too, since an empty path would silently mean the project directory and an empty
     /// program or flag nothing usable.
-    std::optional<std::string> expand_nonempty(std::string_view text, Pos pos, std::string_view key) {
-        std::optional<std::string> value = expand(text, pos);
-        if (value.has_value() && value->empty()) {
-            diag_.error(pos, squote(key) + ": " + squote(text) + " expands to an empty string");
-            return std::nullopt;
-        }
-        return value;
+    bool replace_nonempty(std::string& text, Pos pos, std::string_view key) {
+        const std::string written = text;
+        if (!replace(text, pos)) return false;
+        if (!text.empty()) return true;
+        diag_.error(pos, squote(key) + ": " + squote(written) + " expands to an empty string");
+        return false;
     }
 
     /// The value of env entry `index` with its variables expanded; the result is remembered.
@@ -2712,9 +2547,10 @@ private:
     static std::size_t matching_brace(std::string_view text, std::size_t from) {
         int depth = 1;
         for (std::size_t j = from; j < text.size(); ++j) {
-            if (text[j] == '$' && j + 1 < text.size() && text[j + 1] == '$') {
+            const std::string_view rest = text.substr(j);
+            if (starts_with(rest, "$$")) {
                 ++j;
-            } else if (text[j] == '$' && j + 1 < text.size() && text[j + 1] == '{') {
+            } else if (starts_with(rest, "${")) {
                 ++depth;
                 ++j;
             } else if (text[j] == '}' && --depth == 0) {
@@ -2778,28 +2614,14 @@ private:
     int depth_ = 0;
 };
 
-// Replaces the value of an entry with its expansion. `key` is the name the errors give; the value is one the file
-// could not have written as the empty string, so an expansion that leaves nothing is an error (see
-// Interpolator::expand_nonempty).
-bool expand_text(Interpolator& in, Text& text, std::string_view key) {
-    const std::optional<std::string> value = in.expand_nonempty(text.value, text.pos, key);
-    if (!value.has_value()) return false;
-    text.value = *value;
-    return true;
-}
-
 bool expand_texts(Interpolator& in, std::vector<Text>& texts, std::string_view key) {
     bool ok = true;
-    for (Text& text : texts) ok = expand_text(in, text, key) && ok;
+    for (Text& text : texts) ok &= in.replace_nonempty(text.value, text.pos, key);
     return ok;
 }
 
 bool expand_setting(Interpolator& in, Setting<std::string>& setting, std::string_view key) {
-    if (!setting.has()) return true;
-    const std::optional<std::string> value = in.expand_nonempty(*setting.value, setting.pos, key);
-    if (!value.has_value()) return false;
-    *setting.value = *value;
-    return true;
+    return !setting.has() || in.replace_nonempty(*setting.value, setting.pos, key);
 }
 
 // Every string of the merged recipe except the ones that decide the shape of the build before any variable can be
@@ -2815,7 +2637,7 @@ bool expand_build_settings(Interpolator& in, BuildSettings& s) {
         {&s.vs_platform, "visual-studio.platform"},       {&s.vs_working_dir, "visual-studio.working-dir"},
         {&s.vs_game_config, "visual-studio.game-config"}, {&s.vs_gdk_edition, "visual-studio.gdk-edition"},
     };
-    for (const auto& [setting, key] : strings) ok = expand_setting(in, *setting, key) && ok;
+    for (const auto& [setting, key] : strings) ok &= expand_setting(in, *setting, key);
 
     const std::pair<std::vector<Text>*, std::string_view> lists[] = {
         {&s.source_paths, "source-paths"}, {&s.inputs, "inputs"},         {&s.libs, "libs"},
@@ -2824,59 +2646,21 @@ bool expand_build_settings(Interpolator& in, BuildSettings& s) {
         {&s.ccflags, "ccflags"},           {&s.objcflags, "objcflags"},   {&s.ldflags, "ldflags"},
         {&s.extra_args, "extra-args"},     {&s.runtime_files, "runtime-files"}, {&s.binary_ldflags, "binary-ldflags"},
     };
-    for (const auto& [list, key] : lists) ok = expand_texts(in, *list, key) && ok;
+    for (const auto& [list, key] : lists) ok &= expand_texts(in, *list, key);
 
     if (s.env_script.has()) {  // the first entry is the program, the rest are its arguments
         std::vector<Text>& script = *s.env_script.value;
-        for (std::size_t i = 0; i < script.size(); ++i) {
-            if (i == 0) {
-                ok = expand_text(in, script[i], "env-script") && ok;
-                continue;
-            }
-            const std::optional<std::string> value = in.expand(script[i].value, script[i].pos);
-            if (value.has_value()) {
-                script[i].value = *value;
-            } else {
-                ok = false;
-            }
-        }
+        ok &= in.replace_nonempty(script.front().value, script.front().pos, "env-script");
+        for (std::size_t i = 1; i < script.size(); ++i) ok &= in.replace(script[i].value, script[i].pos);
     }
     if (s.lto_cache.has() && !s.lto_cache.value->off) {
-        const std::optional<std::string> value =
-            in.expand_nonempty(s.lto_cache.value->path, s.lto_cache.pos, "lto-cache");
-        if (value.has_value()) {
-            s.lto_cache.value->path = *value;
-        } else {
-            ok = false;
-        }
+        ok &= in.replace_nonempty(s.lto_cache.value->path, s.lto_cache.pos, "lto-cache");
     }
-    for (DefineEntry& define : s.defines) {
-        if (define.kind != DefineEntry::Kind::Value) continue;
-        const std::optional<std::string> value = in.expand(define.value.value, define.value.pos);
-        if (value.has_value()) {
-            define.value.value = *value;
-        } else {
-            ok = false;
-        }
-    }
-    for (NamedText& named : s.lib_flavors) ok = expand_text(in, named.value, "lib-flavor") && ok;
+    for (DefineEntry& define : s.defines) ok &= in.replace(define.value.value, define.value.pos);
+    for (NamedText& named : s.lib_flavors) ok &= in.replace_nonempty(named.value.value, named.value.pos, "lib-flavor");
     // The debugger's command line and environment may well be empty.
-    std::vector<Text*> free_texts;
-    Text args_text;
-    if (s.vs_args.has()) {
-        args_text = Text{*s.vs_args.value, s.vs_args.pos};
-        free_texts.push_back(&args_text);
-    }
-    for (NamedText& named : s.vs_env) free_texts.push_back(&named.value);
-    for (Text* text : free_texts) {
-        const std::optional<std::string> value = in.expand(text->value, text->pos);
-        if (value.has_value()) {
-            text->value = *value;
-        } else {
-            ok = false;
-        }
-    }
-    if (s.vs_args.has()) *s.vs_args.value = args_text.value;
+    if (s.vs_args.has()) ok &= in.replace(*s.vs_args.value, s.vs_args.pos);
+    for (NamedText& named : s.vs_env) ok &= in.replace(named.value.value, named.value.pos);
     return ok;
 }
 
@@ -2884,21 +2668,18 @@ bool expand_build_settings(Interpolator& in, BuildSettings& s) {
 // Resolving a variant
 // ---------------------------------------------------------------------------------------------------------------
 
+// `text` as a normalized absolute path; a relative one starts at `base`.
+std::string path_from(const fs::path& base, const std::string& text) { return normalized(base / fs::path(text)).string(); }
+
+// A command-line path is relative to where natpy was started, while the child runs in the project root.
+std::string path_from_cwd(const std::string& text) { return normalized(fs::absolute(fs::path(text))).string(); }
+
 // The virtual environment the project names -- `--venv`, else the `venv` key -- as an absolute path; empty when it names
 // none, nullopt after reporting. The key is expanded here, from the process environment and PROJECT_ROOT alone: the
 // recipes of other distributions are read from this environment before any variant exists, so before any `env` table,
 // VARIANT or TARGET does. Without interpolation a value that holds a variable stays as written.
 std::optional<std::string> named_venv(const ProjectFile& project, const cli::ParsedArgs& cli, bool interpolate, Diag& diag) {
-    const auto absolute = [](const fs::path& base, const std::string& text) {
-        fs::path path(text);
-        if (path.is_relative()) path = base / path;
-        return normalized(path).string();
-    };
-    if (cli.given.count("venv") != 0 && !cli.venv.empty()) {
-        std::error_code ec;
-        const fs::path from_cwd = fs::absolute(fs::path(cli.venv), ec);
-        return normalized(ec ? fs::path(cli.venv) : from_cwd).string();
-    }
+    if (!cli.venv.empty()) return path_from_cwd(cli.venv);
     if (!project.venv.has()) return std::string();
     std::string text = *project.venv.value;
     if (interpolate) {
@@ -2907,13 +2688,11 @@ std::optional<std::string> named_venv(const ProjectFile& project, const cli::Par
         interpolator.set_scope_note("the 'venv' key is expanded before any variant is resolved, so it sees only the "
                                     "process environment and ${PROJECT_ROOT}, not the env table, ${VARIANT} or "
                                     "${TARGET}");
-        const std::optional<std::string> expanded = interpolator.expand_nonempty(text, project.venv.pos, "venv");
-        if (!expanded.has_value()) return std::nullopt;
-        text = *expanded;
+        if (!interpolator.replace_nonempty(text, project.venv.pos, "venv")) return std::nullopt;
     } else if (contains_variable(text)) {
         return text;
     }
-    return absolute(normalized(fs::path(project.root)), text);
+    return path_from(fs::path(project.root), text);
 }
 
 bool ends_with_py(std::string_view text) { return text.size() >= 3 && iequals(text.substr(text.size() - 3), ".py"); }
@@ -2971,24 +2750,19 @@ private:
     };
 
     bool given(const char* name) const { return cli_.given.count(name) != 0; }
+    // The value of a text option, or "" when it was not given: an empty value on the command line overrides nothing.
+    std::string typed(const char* name, std::string cli::ParsedArgs::*member) const {
+        return given(name) ? cli_.*member : std::string();
+    }
+    // Whether the command line turned on the switch `name`.
+    bool switched_on(const char* name, bool cli::ParsedArgs::*member) const { return given(name) && cli_.*member; }
     bool interpolating() const { return options_.interpolate; }
 
-    std::string from_root(const std::string& text) const {
-        fs::path path(text);
-        if (path.is_relative()) path = root_ / path;
-        return normalized(path).string();
-    }
-
-    // A command-line path is relative to where natpy was started, while the child runs in the project root.
-    static std::string from_cwd(const std::string& text) {
-        std::error_code ec;
-        const fs::path absolute = fs::absolute(fs::path(text), ec);
-        return normalized(ec ? fs::path(text) : absolute).string();
-    }
+    std::string from_root(const std::string& text) const { return path_from(root_, text); }
 
     // `cxx`, `cc` and `ar` name a program on PATH unless they spell a path.
     std::string tool_from_root(const std::string& text) const { return has_separator(text) ? from_root(text) : text; }
-    static std::string tool_from_cwd(const std::string& text) { return has_separator(text) ? from_cwd(text) : text; }
+    static std::string tool_from_cwd(const std::string& text) { return has_separator(text) ? path_from_cwd(text) : text; }
 
     // Without interpolation a path that still holds a variable is not a path yet: it stays as written.
     std::string recipe_path(const std::string& text) const {
@@ -3018,7 +2792,7 @@ private:
     void append_values(State& st, const char* name, std::vector<std::string> cli::ParsedArgs::*member,
                        bool paths) const {
         if (!given(name)) return;
-        for (const std::string& value : cli_.*member) (st.child.*member).push_back(paths ? from_cwd(value) : value);
+        for (const std::string& value : cli_.*member) (st.child.*member).push_back(paths ? path_from_cwd(value) : value);
         st.child.given.insert(name);
     }
 
@@ -3080,13 +2854,13 @@ bool Resolver::settle(State& st) {
     out.is_default = st.decl != nullptr ? st.decl->name == project_.derived.default_variant
                                         : project_.variants.empty();
 
-    st.toolchain = st.s.windows_toolchain.value.value_or("mingw");
-    if (given("windows_toolchain") && !cli_.windows_toolchain.empty()) st.toolchain = cli_.windows_toolchain;
+    st.toolchain = typed("windows_toolchain", &cli::ParsedArgs::windows_toolchain);
+    if (st.toolchain.empty()) st.toolchain = st.s.windows_toolchain.value.value_or("mingw");
 
-    std::string target_text;
+    std::string target_text = typed("target", &cli::ParsedArgs::target);
     st.target_pos = st.where;
-    if (given("target") && !cli_.target.empty()) {
-        target_text = cli_.target;
+    if (!target_text.empty()) {
+        // the command line's
     } else if (st.s.target.has()) {
         target_text = *st.s.target.value;
         st.target_pos = st.s.target.pos;
@@ -3095,7 +2869,7 @@ bool Resolver::settle(State& st) {
                                   ": set 'target' in [tool.natpy], in the variant or in its recipe, or pass --target");
         return false;
     }
-    if (target_text != "host" && !is_target_label(target_text)) {
+    if (!is_target_label(target_text)) {
         diag_.error(st.target_pos, "target " + squote(target_text) +
                                        " must be \"host\" or a label of letters, digits, '.', '_' and '-'");
         return false;
@@ -3104,10 +2878,10 @@ bool Resolver::settle(State& st) {
     st.target = st.target_is_host ? driver::host_triple(backend::windows_toolchain_from_name(st.toolchain))
                                   : target_text;
 
-    const bool has_main = st.s.main_module.has() || (given("main_module") && !cli_.main_module.empty());
+    const bool has_main = st.s.main_module.has() || !typed("main_module", &cli::ParsedArgs::main_module).empty();
     st.emit = st.s.emit.has() ? *st.s.emit.value : (has_main ? "binary" : "library");
     if (given("emit") && one_of(cli_.emit, {"binary", "library", "static", "shared"})) st.emit = cli_.emit;
-    st.wheel_emit = given("emit") && (cli_.emit == "wheel" || cli_.emit == "umbrella-wheel");
+    st.wheel_emit = one_of(cli_.emit, {"wheel", "umbrella-wheel"});
     out.emit = st.emit;
     out.target = st.target;
     out.extra = package::normalize_extra(st.target);
@@ -3127,24 +2901,22 @@ bool Resolver::settle(State& st) {
     bool ok = true;
     Interpolator interpolator(diag_, st.s.env, project_.root, out.name, st.target);
     if (interpolating()) {
-        ok = expand_build_settings(interpolator, st.s) && ok;
-        ok = expand_setting(interpolator, st.out_dir, "out-dir") && ok;
-        ok = expand_setting(interpolator, st.wheel_dir, "wheel-dir") && ok;
+        ok &= expand_build_settings(interpolator, st.s);
+        ok &= expand_setting(interpolator, st.out_dir, "out-dir");
+        ok &= expand_setting(interpolator, st.wheel_dir, "wheel-dir");
         for (FileGroupDecl& group : st.groups) {
-            ok = expand_texts(interpolator, group.globs, "globs") && ok;
-            ok = expand_texts(interpolator, group.flags, "flags") && ok;
-            if (group.override_flags.has()) {
-                ok = expand_texts(interpolator, *group.override_flags.value, "override-flags") && ok;
-            }
+            ok &= expand_texts(interpolator, group.globs, "globs");
+            ok &= expand_texts(interpolator, group.flags, "flags");
+            if (group.override_flags.has()) ok &= expand_texts(interpolator, *group.override_flags.value, "override-flags");
         }
         if (ok) {  // the flags are only meaningful once every variable in them is expanded
-            const bool cxx_ok = refuse_sanitizer_flags(diag_, "cxxflags", st.s.cxxflags);
-            ok = refuse_sanitizer_flags(diag_, "ccflags", st.s.ccflags) && cxx_ok;
+            ok &= refuse_sanitizer_flags(diag_, "cxxflags", st.s.cxxflags);
+            ok &= refuse_sanitizer_flags(diag_, "ccflags", st.s.ccflags);
             for (const FileGroupDecl& group : st.groups) {
-                const bool flags_ok = refuse_sanitizer_flags(diag_, "flags", group.flags);
-                const bool override_ok = !group.override_flags.has() ||
-                                         refuse_sanitizer_flags(diag_, "override-flags", *group.override_flags.value);
-                ok = flags_ok && override_ok && ok;
+                ok &= refuse_sanitizer_flags(diag_, "flags", group.flags);
+                if (group.override_flags.has()) {
+                    ok &= refuse_sanitizer_flags(diag_, "override-flags", *group.override_flags.value);
+                }
             }
         }
     }
@@ -3165,6 +2937,24 @@ bool Resolver::lower(State& st) {
     const BuildSettings& s = st.s;
     cli::ParsedArgs& child = st.child;
     const auto note = [&](const char* field) { child.given.insert(field); };
+    // A key the child takes as it is written, and a switch the command line only spells one way (--embed-source,
+    // --no-pch, ...): that one has no other form to render, so it is recorded only when the recipe asks for it; the
+    // child's default is the opposite anyway.
+    const auto set = [&](const auto& setting, auto cli::ParsedArgs::*member, const char* field) {
+        if (!setting.has()) return;
+        child.*member = *setting.value;
+        note(field);
+    };
+    const auto set_switch = [&](const Setting<bool>& setting, bool asks, bool cli::ParsedArgs::*member, const char* field) {
+        if (setting.value != asks) return;
+        child.*member = true;
+        note(field);
+    };
+    const auto set_tool = [&](const Setting<std::string>& setting, std::string cli::ParsedArgs::*member, const char* field) {
+        if (!setting.has()) return;
+        child.*member = recipe_tool(*setting.value);
+        note(field);
+    };
     bool ok = true;
 
     child.emit = st.emit;
@@ -3182,109 +2972,50 @@ bool Resolver::lower(State& st) {
                                            squote(*s.main_module.value));
         ok = false;
     }
-    if (st.emit != "library" && s.main_module.has()) {
-        child.main_module = *s.main_module.value;
-        note("main_module");
-    }
+    if (st.emit != "library") set(s.main_module, &cli::ParsedArgs::main_module, "main_module");
     // A binary has an entry function, and so does a shared library given a `main` (modules.md §6.6).
     // A library variant (a bundle) never gets `main`, so only emit = "shared" builds a library with an entry function.
     const bool entry_function =
         st.emit == "binary" ||
-        (st.emit == "shared" && (s.main_module.has() || (given("main_module") && !cli_.main_module.empty())));
-    if (entry_function && s.entry_name.has() && !s.entry_name.value->empty()) {
-        child.entry_name = *s.entry_name.value;
-        note("entry_name");
-    } else if (!entry_function && s.entry_name.has() && !s.entry_name.value->empty() && interpolating()) {
+        (st.emit == "shared" && (s.main_module.has() || !typed("main_module", &cli::ParsedArgs::main_module).empty()));
+    const bool names_entry = !s.entry_name.value.value_or("").empty();
+    if (names_entry && entry_function) {
+        set(s.entry_name, &cli::ParsedArgs::entry_name, "entry_name");
+    } else if (names_entry && interpolating()) {
         diag_.warning(s.entry_name.pos, "'entry-name' is ignored by " + st.label +
                                             ": only a binary, or a shared library with a 'main', has an entry "
                                             "function");
     }
-    if (s.optimize.has()) {
-        child.optimize = *s.optimize.value;
-        note("optimize");
-    }
-    if (s.lto.has()) {
-        child.flto = *s.lto.value;
-        note("flto");
-    }
-    if (s.debug.has()) {
-        child.debug = *s.debug.value;
-        note("debug");
-    }
-    // A switch the command line only spells one way (--embed-source, --no-stdlib, --no-line-directives, --no-pch) has
-    // no "off" form to render, so it is recorded only when the recipe turns it on; off is what the child holds anyway.
-    if (s.embed_source.has() && *s.embed_source.value) {
-        child.embed_source = true;
-        note("embed_source");
-    }
-    if (s.no_stdlib.has() && *s.no_stdlib.value) {
-        child.no_stdlib = true;
-        note("no_stdlib");
-    }
-    if (s.refcount_opt.has()) {
-        child.refcount_opt = *s.refcount_opt.value;
-        note("refcount_opt");
-    }
-    if (s.store_effect_pins.has()) {
-        child.store_effect_pins = *s.store_effect_pins.value;
-        note("store_effect_pins");
-    }
-    if (s.native_numbers.has()) {
-        child.native_numbers = *s.native_numbers.value;
-        note("native_numbers");
-    }
-    if (s.noexcept_inference.has()) {
-        child.noexcept_inference = *s.noexcept_inference.value;
-        note("noexcept_inference");
-    }
-    if (s.forward_decl_imports.has()) {
-        child.forward_decl_imports = *s.forward_decl_imports.value;
-        note("forward_decl_imports");
-    }
-    if (s.rtti.has()) {
-        child.rtti = *s.rtti.value;
-        note("rtti");
-    }
-    if (s.line_directives.has() && !*s.line_directives.value) {
-        child.no_line_directives = true;
-        note("no_line_directives");
-    }
-    if (s.pch.has() && !*s.pch.value) {
-        child.no_pch = true;
-        note("no_pch");
-    }
+    set(s.optimize, &cli::ParsedArgs::optimize, "optimize");
+    set(s.lto, &cli::ParsedArgs::flto, "flto");
+    set(s.debug, &cli::ParsedArgs::debug, "debug");
+    set_switch(s.embed_source, true, &cli::ParsedArgs::embed_source, "embed_source");
+    set_switch(s.no_stdlib, true, &cli::ParsedArgs::no_stdlib, "no_stdlib");
+    set(s.refcount_opt, &cli::ParsedArgs::refcount_opt, "refcount_opt");
+    set(s.store_effect_pins, &cli::ParsedArgs::store_effect_pins, "store_effect_pins");
+    set(s.native_numbers, &cli::ParsedArgs::native_numbers, "native_numbers");
+    set(s.noexcept_inference, &cli::ParsedArgs::noexcept_inference, "noexcept_inference");
+    set(s.forward_decl_imports, &cli::ParsedArgs::forward_decl_imports, "forward_decl_imports");
+    set(s.rtti, &cli::ParsedArgs::rtti, "rtti");
+    set_switch(s.line_directives, false, &cli::ParsedArgs::no_line_directives, "no_line_directives");
+    set_switch(s.pch, false, &cli::ParsedArgs::no_pch, "no_pch");
     // emit = "shared" is a shared library whatever `linkage` says, which a base recipe may set for its programs.
-    if (s.linkage.has() && st.emit != "shared") {
-        child.linkage = *s.linkage.value;
-        note("linkage");
+    if (st.emit != "shared") set(s.linkage, &cli::ParsedArgs::linkage, "linkage");
+    set_switch(s.deploy, false, &cli::ParsedArgs::no_deploy, "no_deploy");
+    if (s.bundle_id.has() && !cli::is_bundle_id(*s.bundle_id.value)) {
+        diag_.error(s.bundle_id.pos, "'bundle-id' must be a bundle identifier (letters, digits, '-' and '.', as in "
+                                     "org.example.lib), found " + squote(*s.bundle_id.value));
+        ok = false;
     }
-    if (s.deploy.has() && !*s.deploy.value) {
-        child.no_deploy = true;
-        note("no_deploy");
-    }
-    if (s.bundle_id.has()) {
-        if (!cli::is_bundle_id(*s.bundle_id.value)) {
-            diag_.error(s.bundle_id.pos, "'bundle-id' must be a bundle identifier (letters, digits, '-' and '.', as in "
-                                         "org.example.lib), found " + squote(*s.bundle_id.value));
-            ok = false;
-        }
-        child.lib_bundle_id = *s.bundle_id.value;
-        note("lib_bundle_id");
-    }
-    if (s.section_gc.has() && !*s.section_gc.value) {
-        child.no_section_gc = true;
-        note("no_section_gc");
-    }
+    set(s.bundle_id, &cli::ParsedArgs::lib_bundle_id, "lib_bundle_id");
+    set_switch(s.section_gc, false, &cli::ParsedArgs::no_section_gc, "no_section_gc");
     if (s.sanitize.has()) {
         std::set<std::string> kinds;
         for (const Text& text : *s.sanitize.value) kinds.insert(text.value);
         child.sanitizers.assign(kinds.begin(), kinds.end());
         if (!child.sanitizers.empty()) note("sanitizers");  // `sanitize = []` only clears an earlier layer's list
     }
-    if (s.stdlib_flavor.has()) {
-        child.stdlib_flavor = *s.stdlib_flavor.value;
-        note("stdlib_flavor");
-    }
+    set(s.stdlib_flavor, &cli::ParsedArgs::stdlib_flavor, "stdlib_flavor");
     if (s.jobs.has()) {
         child.jobs = static_cast<int>(*s.jobs.value);
         note("jobs");
@@ -3298,36 +3029,26 @@ bool Resolver::lower(State& st) {
             note("lto_cache");
         }
     }
-    if (s.cxx.has()) {
-        child.cxx = recipe_tool(*s.cxx.value);
-        note("cxx");
-    }
-    if (s.cc.has()) {
-        child.cc = recipe_tool(*s.cc.value);
-        note("cc");
-    }
-    if (s.ar.has()) {
-        child.ar = recipe_tool(*s.ar.value);
-        note("ar");
-    }
+    set_tool(s.cxx, &cli::ParsedArgs::cxx, "cxx");
+    set_tool(s.cc, &cli::ParsedArgs::cc, "cc");
+    set_tool(s.ar, &cli::ParsedArgs::ar, "ar");
 
     // What a recipe file names is the consumer's to resolve: once expanded, a path or a program with a directory must
     // be absolute, because a recipe ships no files and cannot name the consumer's tree.
     const auto require_absolute = [&](const std::string& value, Pos pos, std::string_view key) {
         if (pos.source == 0 || !interpolating()) return true;
-        const fs::path path(value);
-        if (path.is_absolute() || path.has_root_directory()) return true;
+        if (fs::path(value).has_root_directory()) return true;
         diag_.error(pos, squote(key) + " " + squote(value) + " of a recipe is still relative after expansion: a recipe "
                              "ships no files, so it names a location through a variable the consumer defines");
         return false;
     };
-    for (const Text& text : s.include_dirs) ok = require_absolute(text.value, text.pos, "include-dirs") && ok;
+    for (const Text& text : s.include_dirs) ok &= require_absolute(text.value, text.pos, "include-dirs");
     const std::pair<const Setting<std::string>*, const char*> programs[] = {{&s.cxx, "cxx"}, {&s.cc, "cc"}, {&s.ar, "ar"}};
     for (const auto& [setting, key] : programs) {
-        if (setting->has() && has_separator(*setting->value)) ok = require_absolute(*setting->value, setting->pos, key) && ok;
+        if (setting->has() && has_separator(*setting->value)) ok &= require_absolute(*setting->value, setting->pos, key);
     }
-    if (s.env_script.has() && !s.env_script.value->empty() && has_separator(s.env_script.value->front().value)) {
-        ok = require_absolute(s.env_script.value->front().value, s.env_script.value->front().pos, "env-script") && ok;
+    if (s.env_script.has() && has_separator(s.env_script.value->front().value)) {
+        ok &= require_absolute(s.env_script.value->front().value, s.env_script.value->front().pos, "env-script");
     }
 
     const auto add_paths = [&](const std::vector<Text>& from, std::vector<std::string>& to, const char* field) {
@@ -3356,22 +3077,16 @@ bool Resolver::lower(State& st) {
                                                                                           // consumer's path
     for (const Text& text : s.extra_args) st.out.extra_args.push_back(text.value);
 
-    for (const DefineEntry& define : s.defines) {
-        if (define.kind == DefineEntry::Kind::Removed) continue;
-        child.defines.push_back(define.kind == DefineEntry::Kind::Value ? define.name + "=" + define.value.value
-                                                                        : define.name);
-    }
-    if (!child.defines.empty()) note("defines");
-    for (const DefineEntry& define : s.export_defines) {
-        if (define.kind == DefineEntry::Kind::Removed) continue;
-        child.export_defines.push_back(define.kind == DefineEntry::Kind::Value ? define.name + "=" + define.value.value
-                                                                               : define.name);
-    }
-    if (!child.export_defines.empty()) note("export_defines");
-    if (s.strict_exports.has() && *s.strict_exports.value) {   // --strict-exports has no "off" spelling
-        child.strict_exports = true;
-        note("strict_exports");
-    }
+    // The merge left no removals behind.
+    const auto add_defines = [&](const std::vector<DefineEntry>& from, std::vector<std::string>& to, const char* field) {
+        for (const DefineEntry& define : from) {
+            to.push_back(define.kind == DefineEntry::Kind::Value ? define.name + "=" + define.value.value : define.name);
+        }
+        if (!from.empty()) note(field);
+    };
+    add_defines(s.defines, child.defines, "defines");
+    add_defines(s.export_defines, child.export_defines, "export_defines");
+    set_switch(s.strict_exports, true, &cli::ParsedArgs::strict_exports, "strict_exports");
 
     if (s.lib_flavor.has()) child.lib_flavors.push_back(cli::LibFlavor{"", *s.lib_flavor.value});
     for (const NamedText& named : s.lib_flavors) {
@@ -3383,9 +3098,8 @@ bool Resolver::lower(State& st) {
         std::vector<std::string>& script = st.out.env_script;
         for (const Text& text : *s.env_script.value) script.push_back(text.value);
         // A bare script name is looked up beside the project first, then on PATH.
-        const bool verbatim = !interpolating() && contains_variable(script.front());
-        if (!verbatim && (has_separator(script.front()) || (interpolating() && path_exists(root_ / script.front())))) {
-            script.front() = from_root(script.front());
+        if (has_separator(script.front()) || (interpolating() && path_exists(root_ / script.front()))) {
+            script.front() = recipe_path(script.front());
         }
     }
     if (s.vcvars.has()) st.out.vcvars = *s.vcvars.value;
@@ -3398,9 +3112,9 @@ bool Resolver::lower(State& st) {
     if (s.vs_gdk_edition.has()) vs.gdk_edition = *s.vs_gdk_edition.value;
     for (const NamedText& named : s.vs_env) vs.env.emplace_back(named.name, named.value.value);
 
-    ok = lower_paths(st) && ok;
-    ok = lower_sources(st) && ok;
-    ok = lower_file_groups(st) && ok;
+    ok &= lower_paths(st);
+    ok &= lower_sources(st);
+    ok &= lower_file_groups(st);
     return ok;
 }
 
@@ -3414,7 +3128,7 @@ bool Resolver::lower_paths(State& st) {
     if (source_paths.empty()) source_paths.push_back(Text{"src", st.where});
     for (const Text& text : source_paths) {
         const std::string path = recipe_path(text.value);
-        if (interpolating() && !is_directory_path(path)) {
+        if (interpolating() && !dir_exists(path)) {
             diag_.error(text.pos, "source path " + squote(text.value) + " is not a directory (" + path +
                                       "); set 'source-paths' to the directories holding your modules");
             ok = false;
@@ -3428,10 +3142,8 @@ bool Resolver::lower_paths(State& st) {
         return ok;
     }
     for (const Text& input : s.inputs) {
-        if (!interpolating() && contains_variable(input.value)) {
-            child.inputs.push_back(input.value);
-        } else if (!interpolating()) {
-            child.inputs.push_back(looks_like_path(input.value) ? from_root(input.value) : input.value);
+        if (!interpolating()) {
+            child.inputs.push_back(looks_like_path(input.value) ? recipe_path(input.value) : input.value);
         } else if (looks_like_path(input.value) || path_exists(from_root(input.value))) {
             const std::string path = from_root(input.value);
             if (!path_exists(path)) {
@@ -3565,22 +3277,22 @@ bool Resolver::apply_cli(State& st) {
     pass(st, "stdlib_flavor", &cli::ParsedArgs::stdlib_flavor);
     pass(st, "sanitizers", &cli::ParsedArgs::sanitizers);  // replaces: the set decides the flavor
 
-    if (given("emit")) {
-        // `--emit wheel|umbrella-wheel` selects what project mode produces; the child still builds the recipe's emit.
-        if (cli_.emit == "cpp" || one_of(cli_.emit, {"binary", "library", "static", "shared"})) {
-            child.emit = cli_.emit;
-            note("emit");
-            note("compile_only");
-        }
+    // `--emit wheel|umbrella-wheel` selects what project mode produces; the child still builds the recipe's emit.
+    if (given("emit") && !st.wheel_emit) {
+        child.emit = cli_.emit;
+        note("emit");
+        note("compile_only");
     }
-    if (given("main_module") && !cli_.main_module.empty()) {
-        child.main_module = cli_.main_module;
-        note("main_module");
-    }
-    if (given("entry_name") && !cli_.entry_name.empty()) {
+    const auto set_text = [&](const char* name, std::string cli::ParsedArgs::*member, bool tool) {
+        const std::string value = typed(name, member);
+        if (value.empty()) return;
+        child.*member = tool ? tool_from_cwd(value) : value;
+        note(name);
+    };
+    set_text("main_module", &cli::ParsedArgs::main_module, false);
+    if (!typed("entry_name", &cli::ParsedArgs::entry_name).empty()) {
         if (st.emit == "binary" || (st.emit == "shared" && !child.main_module.empty())) {
-            child.entry_name = cli_.entry_name;
-            note("entry_name");
+            set_text("entry_name", &cli::ParsedArgs::entry_name, false);
         } else if (interpolating()) {
             diag_.warning(st.where, "--entry-name is ignored by " + st.label +
                                         ": only a binary, or a shared library with a 'main', has an entry function");
@@ -3588,29 +3300,20 @@ bool Resolver::apply_cli(State& st) {
     }
     // The two spellings of the LTO cache replace each other: the command line's choice wins over the recipe's, and
     // the other option no longer counts as set.
-    if (given("no_lto_cache") && cli_.no_lto_cache) {
+    if (switched_on("no_lto_cache", &cli::ParsedArgs::no_lto_cache)) {
         child.no_lto_cache = true;
         child.lto_cache.clear();
         child.given.erase("lto_cache");
         note("no_lto_cache");
-    } else if (given("lto_cache")) {
-        child.lto_cache = cli_.lto_cache.empty() ? cli_.lto_cache : from_cwd(cli_.lto_cache);
+    } else if (!typed("lto_cache", &cli::ParsedArgs::lto_cache).empty()) {
+        child.lto_cache = path_from_cwd(cli_.lto_cache);
         child.no_lto_cache = false;
         child.given.erase("no_lto_cache");
         note("lto_cache");
     }
-    if (given("cxx") && !cli_.cxx.empty()) {
-        child.cxx = tool_from_cwd(cli_.cxx);
-        note("cxx");
-    }
-    if (given("cc") && !cli_.cc.empty()) {
-        child.cc = tool_from_cwd(cli_.cc);
-        note("cc");
-    }
-    if (given("ar") && !cli_.ar.empty()) {
-        child.ar = tool_from_cwd(cli_.ar);
-        note("ar");
-    }
+    set_text("cxx", &cli::ParsedArgs::cxx, true);
+    set_text("cc", &cli::ParsedArgs::cc, true);
+    set_text("ar", &cli::ParsedArgs::ar, true);
 
     append_values(st, "source_paths", &cli::ParsedArgs::source_paths, true);
     append_values(st, "lib_paths", &cli::ParsedArgs::lib_paths, true);
@@ -3650,7 +3353,7 @@ bool Resolver::apply_cli(State& st) {
     }
     if (given("file_groups")) {  // after the recipe's groups, so a command-line group wins per setting
         for (cli::FileGroup group : cli_.file_groups) {
-            for (std::string& glob : group.globs) glob = from_cwd(glob);
+            for (std::string& glob : group.globs) glob = path_from_cwd(glob);
             child.file_groups.push_back(std::move(group));
         }
         note("file_groups");
@@ -3688,9 +3391,9 @@ std::optional<std::string> Resolver::library_version(bool required) {
         bool from_git = false;
         const std::string_view configured =
             project_.version_source.has() ? std::string_view(*project_.version_source.value) : std::string_view();
-        if (given("lib_version") && !cli_.lib_version.empty()) {
-            from_git = cli_.lib_version == "git";
-            text = cli_.lib_version;
+        text = typed("lib_version", &cli::ParsedArgs::lib_version);
+        if (!text.empty()) {
+            from_git = text == "git";
             source = "--lib-version";
             pos = {};
         } else if (configured == "compiler") {
@@ -3770,7 +3473,7 @@ bool Resolver::finish(State& st) {
     const bool library = st.emit == "library";
 
     // --- backends
-    if (given("no_gc") && cli_.no_gc) {
+    if (switched_on("no_gc", &cli::ParsedArgs::no_gc)) {
         out.backends = {"no_gc"};
     } else if (s.backends.has()) {
         for (const Text& text : *s.backends.value) out.backends.push_back(text.value);
@@ -3787,37 +3490,31 @@ bool Resolver::finish(State& st) {
     out.flavor = driver::flavor_id(cli::build_config(child));
 
     // --- names and version (a type check or a C++-only run produces no bundle, so it needs no version)
-    out.lib_name = given("lib_name") && !cli_.lib_name.empty() ? cli_.lib_name : project_.derived.lib_name;
-    const bool produces_bundle = !(given("check") && cli_.check) && !(given("compile_only") && cli_.compile_only);
-    const std::optional<std::string> version = library_version(library && produces_bundle);
-    if (library && produces_bundle && !version.has_value()) ok = false;
+    out.lib_name = typed("lib_name", &cli::ParsedArgs::lib_name);
+    if (out.lib_name.empty()) out.lib_name = project_.derived.lib_name;
+    const bool produces_bundle = library && !switched_on("check", &cli::ParsedArgs::check) &&
+                                 !switched_on("compile_only", &cli::ParsedArgs::compile_only);
+    const std::optional<std::string> version = library_version(produces_bundle);
+    if (produces_bundle && !version.has_value()) ok = false;
     out.version = version.value_or("");
-    // A shared object names its export macro and C entry points after the library (shared-libraries.md).
-    if (st.emit == "shared") {
+    // A bundle is imported by this name, and a shared object names its export macro and C entry points after it
+    // (shared-libraries.md).
+    if (library || st.emit == "shared") {
         if (!is_identifier(out.lib_name)) {
-            diag_.error(project_.lib_name.has() ? project_.lib_name.pos : project_.project.name.pos,
-                        "the library name " + squote(out.lib_name) +
-                            " is not an identifier; set 'lib-name' in [tool.natpy]");
+            diag_.error(project_.project.name.pos, "the library name " + squote(out.lib_name) +
+                                                       " is not an identifier; set 'lib-name' in [tool.natpy]");
             ok = false;
         }
         child.lib_name = out.lib_name;
         child.given.insert("lib_name");
     }
     if (library) {
-        if (!is_identifier(out.lib_name)) {
-            diag_.error(project_.lib_name.has() ? project_.lib_name.pos : project_.project.name.pos,
-                        "the library name " + squote(out.lib_name) +
-                            " is not an identifier; set 'lib-name' in [tool.natpy]");
-            ok = false;
-        }
-        child.lib_name = out.lib_name;
-        child.given.insert("lib_name");
         if (version.has_value()) {
             child.lib_version = *version;
             child.given.insert("lib_version");
         }
-        child.lib_distribution = given("lib_distribution") && !cli_.lib_distribution.empty() ? cli_.lib_distribution
-                                                                                              : out.dist;
+        child.lib_distribution = typed("lib_distribution", &cli::ParsedArgs::lib_distribution);
+        if (child.lib_distribution.empty()) child.lib_distribution = out.dist;
         child.given.insert("lib_distribution");
         std::string payload = out.dist + "-" + out.extra;
         if (!out.wheel_group.has_value()) {
@@ -3851,8 +3548,8 @@ bool Resolver::finish(State& st) {
 
     // --- paths (project mode owns the child's -o, --out-dir and --cache-dir: `--out-dir` here names the root of the
     // build tree, each backend's emitted C++ and cache live below it)
-    if (given("out_dir") && !cli_.out_dir.empty()) {
-        out.out_dir = from_cwd(cli_.out_dir);
+    if (const std::string dir = typed("out_dir", &cli::ParsedArgs::out_dir); !dir.empty()) {
+        out.out_dir = path_from_cwd(dir);
     } else if (st.out_dir.has()) {
         out.out_dir = recipe_path(*st.out_dir.value);
     } else {
@@ -3860,8 +3557,10 @@ bool Resolver::finish(State& st) {
     }
     out.build_dir = (fs::path(out.out_dir) / out.name).string();
 
-    if (!st.wheel_emit && given("output") && !cli_.output.empty()) {
-        out.output = from_cwd(cli_.output);
+    // -o names the wheel's directory for a wheel emit, else the build's output.
+    const std::string typed_output = typed("output", &cli::ParsedArgs::output);
+    if (!st.wheel_emit && !typed_output.empty()) {
+        out.output = path_from_cwd(typed_output);
     } else if (s.output.has()) {
         out.output = recipe_path(*s.output.value);
     } else if (library) {
@@ -3884,11 +3583,10 @@ bool Resolver::finish(State& st) {
             st.emit == "binary" && driver::object_format_for(st.target) == driver::ObjectFormat::Coff ? ".exe" : "";
         out.output = (fs::path(out.build_dir) / (project_.derived.lib_name + suffix)).string();
     }
-    const fs::path relative = fs::path(out.output).lexically_relative(root_);
-    out.output_rel = (relative.empty() ? fs::path(out.output) : relative).generic_string();
+    out.output_rel = fs::path(out.output).lexically_proximate(root_).generic_string();
 
-    if (st.wheel_emit && given("output") && !cli_.output.empty()) {
-        out.wheel_dir = from_cwd(cli_.output);
+    if (st.wheel_emit && !typed_output.empty()) {
+        out.wheel_dir = path_from_cwd(typed_output);
     } else if (st.wheel_dir.has()) {
         out.wheel_dir = recipe_path(*st.wheel_dir.value);
     } else {
@@ -3917,9 +3615,8 @@ bool Resolver::check_venv_outside_inputs(const State& st) {
     for (const std::string& input : st.child.inputs) {
         // Dotted module names are not paths; every path input was made absolute.
         const fs::path path(input);
-        if (path.is_absolute() && is_directory_path(path)) input_dirs.push_back(normalized(path));
+        if (path.is_absolute() && dir_exists(path)) input_dirs.push_back(normalized(path));
     }
-    if (input_dirs.empty()) return true;
 
     struct Candidate {
         fs::path path;
@@ -3928,25 +3625,23 @@ bool Resolver::check_venv_outside_inputs(const State& st) {
     };
     std::vector<Candidate> candidates;
     if (!st.out.venv.empty()) {
-        const bool from_file = !(given("venv") && !cli_.venv.empty()) && project_.venv.has();
-        candidates.push_back({normalized(fs::path(st.out.venv)), from_file ? project_.venv.pos : Pos{}, true});
+        candidates.push_back({fs::path(st.out.venv), cli_.venv.empty() ? project_.venv.pos : Pos{}, true});
     }
-    if (const std::optional<std::string> uv = process_env("UV_PROJECT_ENVIRONMENT"); uv.has_value() && !uv->empty()) {
+    if (const std::optional<std::string> uv = process_env("UV_PROJECT_ENVIRONMENT"); !uv.value_or("").empty()) {
         candidates.push_back({fs::path(from_root(*uv)), st.where, false});
     }
     candidates.push_back({root_ / ".venv", st.where, false});
-    if (const std::optional<std::string> active = process_env("VIRTUAL_ENV"); active.has_value() && !active->empty()) {
+    if (const std::optional<std::string> active = process_env("VIRTUAL_ENV"); !active.value_or("").empty()) {
         candidates.push_back({normalized(fs::path(*active)), st.where, false});
     }
 
     bool ok = true;
     std::set<std::string> reported;
     for (const Candidate& candidate : candidates) {
-        if (!candidate.configured && !is_directory_path(candidate.path)) continue;
+        if (!candidate.configured && !dir_exists(candidate.path)) continue;
         if (!reported.insert(candidate.path.string()).second) continue;
         for (const fs::path& input : input_dirs) {
-            const fs::path relative = candidate.path.lexically_relative(input);
-            if (relative.empty() || *relative.begin() == "..") continue;
+            if (!is_at_or_below(input, candidate.path)) continue;
             diag_.error(candidate.pos, "the virtual environment " + squote(candidate.path.string()) +
                                            " is inside the input directory " + squote(input.string()) +
                                            ": natpy would compile every package installed in it; keep the "
@@ -3964,64 +3659,52 @@ bool Resolver::check_venv_outside_inputs(const State& st) {
 // Public interface
 // ---------------------------------------------------------------------------------------------------------------
 
+package::Requirement requirement_of(const Text& entry) { return *package::parse_requirement(entry.value); }
+
 diagnostics::Diagnostic config_diagnostic(diagnostics::Severity severity, const std::string& file, Pos pos,
                                           std::string message) {
     diagnostics::SourceSpan span(file);
     if (pos.line > 0) {
         span.line = pos.line;
-        if (pos.column > 0) span.column = pos.column;
+        span.column = pos.column;
     }
     return diagnostics::Diagnostic(severity, diagnostics::Stage::Config, std::move(message), std::move(span));
 }
 
-// Neither of the two discovery functions below has a diagnostic sink, so a failure they cannot express (a path the
-// Windows ANSI code page cannot hold makes fs::path::string() throw) reads as "nothing found".
 std::string find_project_file(const std::string& start_dir) {
-    try {
-        std::error_code ec;
-        fs::path dir = fs::absolute(fs::path(start_dir.empty() ? "." : start_dir), ec).lexically_normal();
-        if (ec) return {};
-        // A trailing separator ("C:\\work\\") makes the last component empty: drop it so each directory is visited
-        // once.
-        if (!dir.has_filename() && dir != dir.root_path()) dir = dir.parent_path();
-        while (!dir.empty()) {
-            const fs::path candidate = dir / "pyproject.toml";
-            if (fs::is_regular_file(natpy::driver::extended_path(candidate), ec)) return candidate.string();
-            const fs::path parent = dir.parent_path();
-            if (parent == dir) break;
-            dir = parent;
-        }
-    } catch (const std::exception&) {
+    // Every step of a walk that starts in a directory that is gone finds nothing.
+    std::error_code ec;
+    fs::path dir = normalized(fs::absolute(fs::path(start_dir), ec));
+    for (;;) {
+        const fs::path candidate = dir / "pyproject.toml";
+        if (file_exists(candidate)) return candidate.string();
+        const fs::path parent = dir.parent_path();
+        if (parent == dir) return {};
+        dir = parent;
     }
-    return {};
 }
 
-bool declares_tool_natpy(const std::string& file, std::string* syntax_error) {
+bool declares_tool_natpy(const std::string& file, std::string& syntax_error) {
+    const std::optional<std::string> text = read_file(file);
+    if (!text.has_value()) {
+        syntax_error = "cannot read '" + file + "'";
+        return false;
+    }
     try {
-        const std::optional<std::string> text = read_file(file);
-        if (!text.has_value()) {
-            if (syntax_error != nullptr) *syntax_error = "cannot read '" + file + "'";
-            return false;
-        }
         const toml::table document = toml::parse(*text, file);
         return document["tool"]["natpy"].is_table();
     } catch (const toml::parse_error& error) {
-        if (syntax_error != nullptr) {
-            const toml::source_position at = error.source().begin;
-            *syntax_error = std::string(error.description()) + " (line " + std::to_string(at.line) + ", column " +
-                            std::to_string(at.column) + ")";
-        }
-        return false;
-    } catch (const std::exception& error) {
-        if (syntax_error != nullptr) *syntax_error = std::string("cannot read '") + file + "': " + error.what();
+        const toml::source_position at = error.source().begin;
+        syntax_error = std::string(error.description()) + " (line " + std::to_string(at.line) + ", column " +
+                       std::to_string(at.column) + ")";
         return false;
     }
 }
 
 namespace {
 
-// A path with characters the Windows ANSI code page lacks makes fs::path::string() throw; the model reports it as a
-// configuration error instead of letting the exception end natpy.
+// A file system failure the model has no message for (natpy was started in a directory that is gone) is reported as a
+// configuration error instead of ending natpy.
 template <typename Result, typename Body>
 std::optional<Result> guarded(const std::string& file, diagnostics::DiagnosticSink& diagnostics, Body&& body) {
     try {
@@ -4045,12 +3728,10 @@ namespace {
 
 std::optional<ProjectFile> read_project(const std::string& file, diagnostics::DiagnosticSink& diagnostics) {
     ProjectFile project;
-    std::error_code ec;
-    const fs::path absolute = fs::absolute(fs::path(file), ec);
-    project.file = ec ? file : absolute.string();
+    project.file = fs::absolute(fs::path(file)).string();
     project.root = normalized(fs::path(project.file).parent_path()).string();
     project.sources = {project.file};
-    Diag d(project.file, project.sources, diagnostics);
+    Diag d(project.sources, diagnostics);
 
     const std::optional<std::string> text = read_file(project.file);
     if (!text.has_value()) {
@@ -4127,7 +3808,7 @@ std::optional<ProjectFile> read_project(const std::string& file, diagnostics::Di
 std::optional<ResolvedVariant> resolve_one(const ProjectFile& project, const std::string& variant,
                                            const cli::ParsedArgs& cli, const ResolveOptions& options,
                                            diagnostics::DiagnosticSink& diagnostics) {
-    Diag diag(project.file, project.sources, diagnostics);
+    Diag diag(project.sources, diagnostics);
     const VariantDecl* decl = nullptr;
     if (!variant.empty()) {
         decl = find_variant(project, variant);
@@ -4136,7 +3817,7 @@ std::optional<ResolvedVariant> resolve_one(const ProjectFile& project, const std
             return std::nullopt;
         }
     }
-    const bool wheel_emit = cli.given.count("emit") != 0 && (cli.emit == "wheel" || cli.emit == "umbrella-wheel");
+    const bool wheel_emit = one_of(cli.emit, {"wheel", "umbrella-wheel"});
     Resolver resolver(project, cli, options, diag, wheel_emit);
     return resolver.resolve(decl);
 }
@@ -4186,58 +3867,12 @@ void stamp(std::vector<NamedText>& named, int source) {
     }
 }
 
-// Marks every position of a recipe read from file number `source` of ProjectFile::sources. It lists every member of
-// BuildSettings, like merge_settings.
+// Marks every position of a recipe read from file number `source` of ProjectFile::sources.
 void stamp_recipe(RecipeDecl& recipe, int source) {
     recipe.pos.source = source;
     stamp(recipe.inherits, source);
     stamp(recipe.publish, source);
-    BuildSettings& s = recipe.settings;
-    stamp(s.emit, source);
-    stamp(s.main_module, source);
-    stamp(s.entry_name, source);
-    stamp(s.output, source);
-    stamp(s.target, source);
-    stamp(s.windows_toolchain, source);
-    stamp(s.linkage, source);
-    stamp(s.deploy, source);
-    stamp(s.bundle_id, source);
-    stamp(s.cxx, source);
-    stamp(s.cc, source);
-    stamp(s.ar, source);
-    stamp(s.optimize, source);
-    stamp(s.lto, source);
-    stamp(s.debug, source);
-    stamp(s.embed_source, source);
-    stamp(s.no_stdlib, source);
-    stamp(s.refcount_opt, source);
-    stamp(s.store_effect_pins, source);
-    stamp(s.native_numbers, source);
-    stamp(s.noexcept_inference, source);
-    stamp(s.forward_decl_imports, source);
-    stamp(s.rtti, source);
-    stamp(s.line_directives, source);
-    stamp(s.pch, source);
-    stamp(s.section_gc, source);
-    stamp(s.strict_exports, source);
-    stamp(s.sanitize, source);
-    stamp(s.backends, source);
-    stamp(s.stdlib_flavor, source);
-    stamp(s.lto_cache, source);
-    stamp(s.jobs, source);
-    stamp(s.env_script, source);
-    stamp(s.vcvars, source);
-    stamp(s.lib_flavor, source);
-    for (std::vector<Text>* list :
-         {&s.source_paths, &s.inputs, &s.libs, &s.include_dirs, &s.link_inputs, &s.lib_search, &s.sources, &s.cflags,
-          &s.cxxflags, &s.ccflags, &s.objcflags, &s.ldflags, &s.extra_args, &s.export_ldflags, &s.export_ccflags,
-          &s.export_include_dirs, &s.runtime_files, &s.binary_ldflags}) {
-        stamp(*list, source);
-    }
-    stamp(s.defines, source);
-    stamp(s.export_defines, source);
-    stamp(s.env, source);
-    stamp(s.lib_flavors, source);
+    for_each_setting([&](auto member) { stamp(recipe.settings.*member, source); });
 }
 
 struct RecipeFileContent {
@@ -4326,8 +3961,6 @@ bool read_recipe_file(Diag& d, const std::string& path, const std::string& text,
     return d.errors() == errors_before;
 }
 
-std::string reference_to(const std::string& dist, const std::string& name) { return dist.empty() ? name : dist + ":" + name; }
-
 // What `uv` command installs (or reinstalls) a distribution: the stdlib comes with the compiler's dependency group.
 std::string sync_command(const std::string& dist) { return dist == "natpy-stdlib" ? "uv sync --group natpy" : "uv sync"; }
 std::string reinstall_command(const std::string& dist) { return "uv sync --reinstall-package " + dist; }
@@ -4337,7 +3970,7 @@ int attach_all(ProjectFile& project, const RecipeLocator& locate, const std::str
     project.external_recipes.clear();
     if (refs.empty()) return 0;
 
-    Diag d(project.file, project.sources, sink);
+    Diag d(project.sources, sink);
     bool resolve_failed = false;
     const auto resolve_error = [&](Pos pos, std::string message) {
         diagnostics::Diagnostic diagnostic = config_diagnostic(Severity::Error, project.file_of(pos), pos, std::move(message));
@@ -4353,37 +3986,39 @@ int attach_all(ProjectFile& project, const RecipeLocator& locate, const std::str
         Pos pos;   // the reference in the project that led here
     };
     struct Use {
-        std::string name;
+        RecipeRef recipe;
         Pos pos;
     };
     std::vector<Pending> queue;
     std::set<std::string> queued;
     std::set<std::string> loaded;
     std::map<std::string, std::vector<Use>> waiting;   // uses of a distribution that is queued but not read yet
-    std::set<std::pair<std::string, std::string>> used;
-    std::function<void(const std::string&, const std::string&, Pos)> use_recipe;
-    const auto follow_parents = [&](const std::string& dist, const std::string& name, Pos pos) {
+    std::set<std::string> used;
+    std::function<void(const Use&)> use_recipe;
+    const auto follow_parents = [&](const Use& use) {
         std::set<const RecipeDecl*> walked;
-        for (const RecipeDecl* recipe = find_recipe(project, dist, name); recipe != nullptr && walked.insert(recipe).second;) {
-            const auto parent = recipe_parent(*recipe);
+        const RecipeDecl* recipe = find_recipe(project, use.recipe);
+        while (recipe != nullptr && walked.insert(recipe).second) {
+            const std::optional<RecipeRef> parent = recipe_parent(*recipe);
             if (!parent.has_value()) break;
-            if (parent->first != recipe->dist) {
-                use_recipe(parent->first, parent->second, pos);
+            if (parent->dist != recipe->dist) {
+                use_recipe({*parent, use.pos});
                 break;
             }
-            recipe = find_recipe(project, parent->first, parent->second);
+            recipe = find_recipe(project, *parent);
         }
     };
-    use_recipe = [&](const std::string& dist, const std::string& name, Pos pos) {
-        if (!used.insert({dist, name}).second) return;
-        if (queued.insert(dist).second) queue.push_back({dist, pos});
+    use_recipe = [&](const Use& use) {
+        const std::string& dist = use.recipe.dist;
+        if (!used.insert(reference_text(use.recipe)).second) return;
+        if (queued.insert(dist).second) queue.push_back({dist, use.pos});
         if (loaded.count(dist) != 0) {
-            follow_parents(dist, name, pos);
+            follow_parents(use);
         } else {
-            waiting[dist].push_back({name, pos});
+            waiting[dist].push_back(use);
         }
     };
-    for (const ExternalRecipeRef& ref : refs) use_recipe(ref.dist, ref.name, ref.pos);
+    for (const ExternalRecipeRef& ref : refs) use_recipe({RecipeRef{ref.dist, ref.name}, ref.pos});
     std::map<std::string, std::string> versions;
     for (std::size_t i = 0; i < queue.size(); ++i) {
         const Pending item = queue[i];
@@ -4408,8 +4043,8 @@ int attach_all(ProjectFile& project, const RecipeLocator& locate, const std::str
                 resolve_error(item.pos, "the recipes of " + squote(dist) + " cannot be read (" + location.error +
                                             "): reinstall it with `" + reinstall_command(dist) + "`");
                 continue;
-            case RecipeLocation::Status::Found:
-                break;
+            default:
+                break;   // Found
         }
         const std::optional<std::string> text = read_file(location.file);
         if (!text.has_value()) {
@@ -4420,7 +4055,7 @@ int attach_all(ProjectFile& project, const RecipeLocator& locate, const std::str
         project.sources.push_back(location.file);
         const int source = static_cast<int>(project.sources.size()) - 1;
         DiagnosticSink read_sink;
-        Diag reader(project.file, project.sources, read_sink);
+        Diag reader(project.sources, read_sink);
         reader.set_reading(source);
         RecipeFileContent content;
         const bool readable = read_recipe_file(reader, location.file, *text, dist, content);
@@ -4457,13 +4092,13 @@ int attach_all(ProjectFile& project, const RecipeLocator& locate, const std::str
         }
         const std::vector<Use> uses = std::move(waiting[dist]);
         waiting.erase(dist);
-        for (const Use& wanted : uses) follow_parents(dist, wanted.name, wanted.pos);
+        for (const Use& use : uses) follow_parents(use);
     }
 
     // The names the project asked for.
     bool config_failed = false;
     for (const ExternalRecipeRef& ref : refs) {
-        if (loaded.count(ref.dist) == 0 || find_recipe(project, ref.dist, ref.name) != nullptr) continue;
+        if (loaded.count(ref.dist) == 0 || find_recipe(project, RecipeRef{ref.dist, ref.name}) != nullptr) continue;
         std::vector<std::string> available;
         for (const RecipeDecl& recipe : project.external_recipes) {
             if (recipe.dist == ref.dist) available.push_back(recipe.name);
@@ -4477,13 +4112,11 @@ int attach_all(ProjectFile& project, const RecipeLocator& locate, const std::str
 
     // The parents the recipes of the files build on.
     for (const RecipeDecl& recipe : project.external_recipes) {
-        const auto parent = recipe_parent(recipe);
-        if (!parent.has_value() || loaded.count(parent->first) == 0 || find_recipe(project, parent->first, parent->second)) {
-            continue;
-        }
+        const std::optional<RecipeRef> parent = recipe_parent(recipe);
+        if (!parent.has_value() || loaded.count(parent->dist) == 0 || find_recipe(project, *parent) != nullptr) continue;
         resolve_error(recipe.inherits.pos, "recipe " + squote(recipe.name) + " of " + squote(recipe.dist) +
-                                               " inherits " + squote(reference_to(parent->first, parent->second)) +
-                                               ", which " + squote(parent->first) + " does not publish: reinstall it "
+                                               " inherits " + squote(reference_text(*parent)) +
+                                               ", which " + squote(parent->dist) + " does not publish: reinstall it "
                                                "with `" + reinstall_command(recipe.dist) + "`");
     }
 
@@ -4496,12 +4129,12 @@ int attach_all(ProjectFile& project, const RecipeLocator& locate, const std::str
         std::set<const RecipeDecl*> walked;
         const RecipeDecl* at = start;
         while (at != nullptr && walked.insert(at).second) {
-            const auto parent = recipe_parent(*at);
-            at = parent.has_value() ? find_recipe(project, parent->first, parent->second) : nullptr;
+            const std::optional<RecipeRef> parent = recipe_parent(*at);
+            at = parent.has_value() ? find_recipe(project, *parent) : nullptr;
         }
         if (at != start) continue;
         std::set<std::string> members;   // sorted, so the message does not depend on addresses
-        for (const RecipeDecl* member : walked) members.insert(reference_to(member->dist, member->name));
+        for (const RecipeDecl* member : walked) members.insert(reference_text({member->dist, member->name}));
         if (reported_cycles.insert(*members.begin()).second) {
             resolve_error(start->inherits.pos, "recipes inherit each other in a cycle: " +
                                                    join(std::vector<std::string>(members.begin(), members.end()), ", "));
@@ -4515,23 +4148,8 @@ int attach_all(ProjectFile& project, const RecipeLocator& locate, const std::str
     const bool complete = std::all_of(every.begin(), every.end(), [&](const ExternalRecipeRef& ref) {
         return std::any_of(refs.begin(), refs.end(), [&](const ExternalRecipeRef& read) { return read.pos == ref.pos; });
     });
-    if (complete && d.errors() == 0) warn_own_target_extras(d, project);
+    if (complete) warn_own_target_extras(d, project);
     return 0;
-}
-
-// Adds to `refs` the external recipe at which the chain of local recipes from `start` up through `inherits` ends, if it does.
-void add_recipe_chain_references(const ProjectFile& project, const std::string& start, std::vector<ExternalRecipeRef>& refs) {
-    std::set<const RecipeDecl*> walked;
-    const RecipeDecl* recipe = find_recipe(project, "", start);
-    while (recipe != nullptr && walked.insert(recipe).second) {
-        const auto parent = recipe_parent(*recipe);
-        if (!parent.has_value()) return;
-        if (!parent->first.empty()) {
-            refs.push_back({parent->first, parent->second, recipe->inherits.pos});
-            return;
-        }
-        recipe = find_recipe(project, "", parent->second);
-    }
 }
 
 }  // namespace
@@ -4565,7 +4183,10 @@ std::vector<ExternalRecipeRef> external_recipe_references(const ProjectFile& pro
         if (!ref.dist.empty()) {
             found.push_back({ref.dist, ref.name, recipe->pos});
         } else {
-            add_recipe_chain_references(project, ref.name, found);
+            const RecipeDecl* last = local_recipe_chain(project, find_recipe(project, ref)).back();
+            if (const std::optional<RecipeRef> parent = recipe_parent(*last)) {
+                found.push_back({parent->dist, parent->name, last->inherits.pos});
+            }
         }
         for (const ExternalRecipeRef& each : found) add(each);
     }
@@ -4601,16 +4222,14 @@ std::vector<PublishedRecipe> published_recipes(const ProjectFile& project) {
         out.name = recipe->name;
         const std::vector<const RecipeDecl*> chain = local_recipe_chain(project, recipe);   // itself first
         for (const RecipeDecl* link : chain) out.chain.push_back(link->name);
-        if (const auto parent = recipe_parent(*chain.back()); parent.has_value() && !parent->first.empty()) {
-            out.inherits = parent->first + ":" + parent->second;
-        }
+        if (const std::optional<RecipeRef> parent = recipe_parent(*chain.back())) out.inherits = reference_text(*parent);
         // A `false` define that removes nothing of the local parents may remove one of the external parent's, so it is
         // kept (replacing the entry it overrides, in place) when there is an external parent.
         std::vector<DefineEntry> defines;
         for (auto link = chain.rbegin(); link != chain.rend(); ++link) {
             merge_settings(out.settings, (*link)->settings);
             if (out.inherits.empty()) {
-                merge_defines(defines, (*link)->settings.defines);
+                merge_layer(defines, (*link)->settings.defines);
                 continue;
             }
             for (const DefineEntry& entry : (*link)->settings.defines) {
@@ -4637,7 +4256,7 @@ std::vector<PublishedRecipe> published_recipes(const ProjectFile& project) {
 std::optional<std::string> resolve_venv_setting(const ProjectFile& project, const cli::ParsedArgs& cli,
                                                 diagnostics::DiagnosticSink& diagnostics) {
     return guarded<std::string>(project.file, diagnostics, [&] {
-        Diag diag(project.file, project.sources, diagnostics);
+        Diag diag(project.sources, diagnostics);
         return named_venv(project, cli, true, diag);
     });
 }
@@ -4659,10 +4278,10 @@ namespace {
 std::optional<std::vector<ResolvedVariant>> resolve_every(const ProjectFile& project, const cli::ParsedArgs& cli,
                                                           const ResolveOptions& options,
                                                           diagnostics::DiagnosticSink& diagnostics) {
-    Diag diag(project.file, project.sources, diagnostics);
+    Diag diag(project.sources, diagnostics);
     std::vector<const VariantDecl*> decls = recipes_of(project);
     std::sort(decls.begin(), decls.end(), [](const VariantDecl* a, const VariantDecl* b) {
-        return a != nullptr && b != nullptr && a->name < b->name;
+        return a->name < b->name;   // the base recipe (null) is always alone
     });
 
     Resolver resolver(project, cli, options, diag, /*reject_host=*/true);
@@ -4675,6 +4294,7 @@ std::optional<std::vector<ResolvedVariant>> resolve_every(const ProjectFile& pro
         }
     }
     if (diag.errors() > 0) return std::nullopt;
+    const auto position_of = [&](std::size_t i) { return resolved_decls[i] != nullptr ? resolved_decls[i]->pos : Pos{}; };
 
     // The umbrella wheel's extras share one namespace: the target extra of every published library variant, its flavor
     // extra `<extra>-<flavor>` (selecting one payload) and the keys of the project's own optional-dependencies. A
@@ -4688,7 +4308,7 @@ std::optional<std::vector<ResolvedVariant>> resolve_every(const ProjectFile& pro
     for (std::size_t i = 0; i < all.size(); ++i) {
         const ResolvedVariant& variant = all[i];
         if (variant.emit != "library" || !variant.publish) continue;
-        const Pos at = resolved_decls[i] != nullptr ? resolved_decls[i]->pos : Pos{};
+        const Pos at = position_of(i);
         const auto same_target_flavor =
             by_target_flavor.emplace(std::make_pair(variant.target, variant.flavor), variant.name);
         const auto same_extra = by_extra.emplace(variant.extra, std::make_pair(variant.target, variant.name));
@@ -4702,9 +4322,8 @@ std::optional<std::vector<ResolvedVariant>> resolve_every(const ProjectFile& pro
                                " are the same extra once normalized (" + squote(variant.extra) + ")");
         } else if (const auto payload = by_payload.emplace(variant.payload_dist, &variant); !payload.second) {
             const ResolvedVariant& other = *payload.first->second;
-            const bool shared = variant.flavor.ends_with("-shared"), other_shared = other.flavor.ends_with("-shared");
-            if (other.target != variant.target || !variant.wheel_group.has_value() ||
-                other.wheel_group != variant.wheel_group || other_shared != shared) {
+            // One target without a group has a payload per flavor, so equal groups mean one group.
+            if (other.target != variant.target || other.wheel_group != variant.wheel_group) {
                 diag.error(at, "variants " + squote(other.name) + " and " + squote(variant.name) +
                                    " would both be packed as " + squote(variant.payload_dist) +
                                    " without being of one group: change a 'wheel-group'");
@@ -4725,15 +4344,14 @@ std::optional<std::vector<ResolvedVariant>> resolve_every(const ProjectFile& pro
     for (std::size_t i = 0; i < all.size(); ++i) {
         const ResolvedVariant& variant = all[i];
         if (variant.emit != "library" || !variant.publish) continue;
-        const Pos at = resolved_decls[i] != nullptr ? resolved_decls[i]->pos : Pos{};
+        const Pos at = position_of(i);
         const FlavorSource source{variant.name, variant.target, variant.flavor};
         if (const auto target = by_extra.find(variant.flavor_extra); target != by_extra.end()) {
             diag.error(at, "extra " + squote(variant.flavor_extra) + " would be generated twice: as " + source.describe() +
                                " and as the target extra of variant " + squote(target->second.second) + " (target " +
                                squote(target->second.first) + ")");
-        } else if (const auto other = by_flavor_extra.emplace(variant.flavor_extra, source); !other.second) {
-            diag.error(at, "extra " + squote(variant.flavor_extra) + " would be generated twice: as " + source.describe() +
-                               " and as " + other.first->second.describe());
+        } else {
+            by_flavor_extra.emplace(variant.flavor_extra, source);
         }
     }
     for (const OptionalDependencyGroup& group : project.project.optional_dependencies) {

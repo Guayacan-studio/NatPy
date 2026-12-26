@@ -2,22 +2,13 @@
 #include "compile_cache.h"
 
 #include <algorithm>
-#include <atomic>
 #include <cctype>
 #include <fstream>
-#include <functional>
 #include <sstream>
-#include <system_error>
-#include <thread>
 
+#include "atomic_file.h"
 #include "incremental.h"
 #include "long_path.h"
-
-#if defined(_WIN32)
-#include <process.h>
-#else
-#include <unistd.h>
-#endif
 
 namespace natpy::driver::compile_cache {
 
@@ -27,31 +18,29 @@ namespace {
 
 constexpr std::string_view kBundleSuffix = ".natpylib";
 
+// Whether two characters of a path are the same one on this platform.
+bool same_path_char(char a, char b) {
 #if defined(_WIN32)
-constexpr bool kCaseInsensitivePaths = true;
+    return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
 #else
-constexpr bool kCaseInsensitivePaths = false;
+    return a == b;
 #endif
-
-char fold(char c) {
-    return kCaseInsensitivePaths ? static_cast<char>(std::tolower(static_cast<unsigned char>(c))) : c;
 }
 
-bool same_text(std::string_view a, std::string_view b) {
-    if (a.size() != b.size()) return false;
-    for (std::size_t i = 0; i < a.size(); ++i) {
-        if (fold(a[i]) != fold(b[i])) return false;
-    }
-    return true;
+// Whether `text` is the path `dir`, or one inside it, from position `at` on.
+bool names_path_in(std::string_view text, std::size_t at, std::string_view dir) {
+    const std::size_t end = at + dir.size();
+    return end <= text.size() && std::equal(dir.begin(), dir.end(), text.begin() + static_cast<std::ptrdiff_t>(at), same_path_char) &&
+           (end == text.size() || text[end] == '/');
 }
 
-// Where `needle` occurs in `hay` at or after `from` (compared as paths are on this platform), or npos.
-std::size_t find_text(std::string_view hay, std::string_view needle, std::size_t from) {
-    if (needle.empty() || hay.size() < needle.size()) return std::string_view::npos;
-    for (std::size_t i = from; i + needle.size() <= hay.size(); ++i) {
-        if (same_text(hay.substr(i, needle.size()), needle)) return i;
+// Where the path in a command-line argument starts: after a flag that takes one attached, else at the beginning. A
+// path anywhere else (`-DDIR=...`) is a value the object may hold.
+std::size_t attached_path(std::string_view argument) {
+    for (const std::string_view flag : {"-I", "-L", "-isystem", "/I", "/Fo", "/Fp", "/Fd"}) {
+        if (argument.starts_with(flag)) return flag.size();
     }
-    return std::string_view::npos;
+    return 0;
 }
 
 // Backslashes become slashes on Windows, where both separate path components.
@@ -79,27 +68,11 @@ std::optional<std::string> read_text(const fs::path& path) {
     if (!in) return std::nullopt;
     std::ostringstream text;
     text << in.rdbuf();
-    if (in.bad()) return std::nullopt;
     return text.str();
 }
 
 fs::path shard(const fs::path& dir, const std::string& name) {
     return dir / (name.size() >= 2 ? name.substr(0, 2) : std::string("__")) / name;
-}
-
-// Copies `from` to `to` through a temporary file renamed over `to`; false on any failure (and nothing left behind).
-bool copy_atomically(const fs::path& from, const fs::path& to) {
-    std::error_code ec;
-    fs::create_directories(extended_path(to.parent_path()), ec);
-    const fs::path temp = temporary_beside(to);
-    fs::copy_file(extended_path(from), extended_path(temp), fs::copy_options::overwrite_existing, ec);
-    if (!ec) fs::rename(extended_path(temp), extended_path(to), ec);
-    if (ec) {
-        std::error_code ignored;
-        fs::remove(extended_path(temp), ignored);
-        return false;
-    }
-    return true;
 }
 
 }  // namespace
@@ -149,15 +122,13 @@ PathMap::PathMap(const std::vector<std::pair<std::string, std::string>>& roots,
 std::string PathMap::key(std::string_view text) const {
     if (!portable_) return std::string(text);
     std::string out = generic(text);
+    const std::size_t attached = attached_path(out);
     for (const auto& [name, dir] : roots_) {
-        for (std::size_t at = find_text(out, dir, 0); at != std::string::npos;
-             at = find_text(out, dir, at + 1)) {
-            const std::size_t end = at + dir.size();
-            if (end != out.size() && out[end] != '/') continue;
-            out.replace(at, dir.size(), name);
+        for (const std::size_t at : {std::size_t{0}, attached}) {
+            if (names_path_in(out, at, dir)) return out.replace(at, dir.size(), name);
         }
     }
-    return strip_bundle_versions(out);
+    return out.find('=') == std::string::npos ? strip_bundle_versions(out) : out;
 }
 
 std::optional<std::string> PathMap::local(std::string_view key_path) const {
@@ -178,7 +149,8 @@ std::vector<Variant> Store::variants(const std::string& key) const {
     if (!text.has_value()) return out;
     std::istringstream in(*text);
     std::string line;
-    if (!std::getline(in, line) || line != "natpy-compile-cache " + std::to_string(kFormatVersion)) return out;
+    std::getline(in, line);
+    if (line != "natpy-compile-cache " + std::to_string(kFormatVersion)) return out;
     while (std::getline(in, line)) {
         std::istringstream head(line);
         std::string word;
@@ -198,24 +170,17 @@ std::vector<Variant> Store::variants(const std::string& key) const {
 
 bool Store::fetch_object(const std::string& object_hash, const fs::path& destination) const {
     const fs::path stored = shard(root_ / "obj", object_hash);
-    std::error_code ec;
-    fs::create_directories(extended_path(destination.parent_path()), ec);
-    const fs::path temp = temporary_beside(destination);
-    fs::copy_file(extended_path(stored), extended_path(temp), fs::copy_options::overwrite_existing, ec);
     // A stored object whose bytes are not the ones its name records (a damaged store) is a miss, never an input.
-    if (!ec && incremental::hash_file(temp) == object_hash) {
-        fs::rename(extended_path(temp), extended_path(destination), ec);
-        if (!ec) return true;
-    }
-    std::error_code ignored;
-    fs::remove(extended_path(temp), ignored);
-    return false;
+    return place_atomically(destination, [&](const fs::path& temp) {
+        return copy_bytes(stored, temp) && incremental::hash_file(temp) == object_hash;
+    });
 }
 
 void Store::put(const std::string& key, const fs::path& object, const Variant& variant) const {
     const fs::path stored = shard(root_ / "obj", variant.object_hash);
-    std::error_code ec;
-    if (!fs::exists(extended_path(stored), ec) && !copy_atomically(object, stored)) return;
+    // A damaged object (fetch_object) is replaced here, where the compile it failed to serve ends; left in place, its
+    // name would stay a miss forever.
+    if (incremental::hash_file(stored) != variant.object_hash && !place_atomically(stored, [&](const fs::path& temp) { return copy_bytes(object, temp); })) return;
 
     std::vector<Variant> all = variants(key);
     all.erase(std::remove_if(all.begin(), all.end(),
@@ -240,41 +205,5 @@ void Store::put(const std::string& key, const fs::path& object, const Variant& v
 }
 
 fs::path Store::pch_dir(const std::string& pch_key) const { return root_ / "pch" / pch_key; }
-
-fs::path temporary_beside(const fs::path& final_path) {
-    static std::atomic<unsigned long long> counter{0};
-#if defined(_WIN32)
-    const long long pid = _getpid();
-#else
-    const long long pid = static_cast<long long>(getpid());
-#endif
-    const std::size_t thread = std::hash<std::thread::id>{}(std::this_thread::get_id());
-    fs::path temp = final_path;
-    temp += "." + std::to_string(pid) + "-" + std::to_string(thread % 1000000) + "-" +
-            std::to_string(counter.fetch_add(1)) + ".tmp";
-    return temp;
-}
-
-bool write_atomically(const fs::path& path, std::string_view bytes) {
-    std::error_code ec;
-    fs::create_directories(extended_path(path.parent_path()), ec);
-    const fs::path temp = temporary_beside(path);
-    {
-        std::ofstream out(extended_path(temp), std::ios::binary | std::ios::trunc);
-        out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-        if (!out) {
-            out.close();
-            fs::remove(extended_path(temp), ec);
-            return false;
-        }
-    }
-    fs::rename(extended_path(temp), extended_path(path), ec);
-    if (ec) {
-        std::error_code ignored;
-        fs::remove(extended_path(temp), ignored);
-        return false;
-    }
-    return true;
-}
 
 }  // namespace natpy::driver::compile_cache

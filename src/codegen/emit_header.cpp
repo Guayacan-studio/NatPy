@@ -10,6 +10,7 @@
 
 #include "emit_source.h"
 #include "type_mapping.h"
+#include "../analysis/interface_lookup.h"
 #include "../sema/generic_dispatch.h"
 #include "../sema/override_binding.h"
 #include "../sema/redefinitions.h"
@@ -17,6 +18,8 @@
 
 namespace natpy::codegen {
 
+using natpy::analysis::is_core_type;
+using natpy::analysis::is_kind;
 using natpy::frontend::AstNode;
 using natpy::frontend::AstValue;
 using natpy::frontend::ImportKind;
@@ -24,17 +27,17 @@ using natpy::frontend::ModuleOutline;
 using natpy::ir::TypedModule;
 using natpy::sema::ClassInterface;
 using natpy::sema::ClassLookup;
+using natpy::sema::EnumKind;
+using natpy::sema::PropertyInfo;
 using natpy::sema::ResolvedBase;
 using natpy::sema::ResolvedField;
 using natpy::sema::ResolvedFunction;
-using natpy::sema::PropertyInfo;
 using natpy::sema::ResolvedInterface;
 using natpy::sema::ResolvedParam;
 using natpy::sema::ResolvedType;
 using natpy::sema::ResolvedTypeParam;
 using natpy::sema::TypeCategory;
 using natpy::sema::TypeId;
-using natpy::sema::EnumKind;
 
 namespace {
 
@@ -759,10 +762,10 @@ bool is_bare_literal_default(const AstNode& d) {
     const AstNode* leaf = &d;
     if (d.kind() == "UnaryOp") {
         const AstNode* op = d.child("op");
-        if (op == nullptr || op->kind() != "USub") return false;
+        if (!is_kind(op, "USub")) return false;
         leaf = d.child("operand");
     }
-    if (leaf == nullptr || leaf->kind() != "Constant") return false;
+    if (!is_kind(leaf, "Constant")) return false;
     const AstValue* v = leaf->get("value");
     return v == nullptr || !v->is_bytes();
 }
@@ -785,7 +788,7 @@ std::string render_class_constant_decl(const ResolvedField& f, const std::string
     const std::string init =
         is_bare_literal_default(value)
             ? render_default_literal(value)
-            : *render_typed_default_value(*ctx.typed, *ctx.own_interface, *ctx.outline, *ctx.all_interfaces, value, f.type,
+            : *render_typed_default_value(*ctx.typed, ctx.own_interface, ctx.outline, ctx.all_interfaces, value, f.type,
                                           ctx.active_type_params, ctx.active_type_param_enum_bounds);
     // A per-image copy is harmless: a class constant is an immutable value (is_class_constant_field), with no
     // identity Python can observe.
@@ -830,7 +833,7 @@ std::vector<const ResolvedParam*> own_default_cells(const ResolvedFunction& fn, 
 // `after_class`: those whose type is the class's own `type[C]`, a nested class of it. No body in the class reads them: a
 // class-body value cannot name the class it stands in.
 void emit_class_attr_cell_decls(std::ostream& out, const ClassInterface& ci, const AnnotationContext& ctx, bool after_class) {
-    const std::string& current_module = ctx.own_interface->dotted_name;
+    const std::string& current_module = ctx.own_interface.dotted_name;
     for (const std::vector<ResolvedField>* list : {&ci.fields, &ci.class_vars}) {
         for (const ResolvedField& f : *list) {
             if (f.default_cell.empty() || f.default_cell_module != current_module) continue;
@@ -843,7 +846,7 @@ void emit_class_attr_cell_decls(std::ostream& out, const ClassInterface& ci, con
 }
 
 std::string render_field_initial_value(const ResolvedField& f, const AnnotationContext& ctx) {
-    const std::string& current_module = ctx.own_interface->dotted_name;
+    const std::string& current_module = ctx.own_interface.dotted_name;
     if (f.default_shared && !f.default_cell.empty()) {
         return module_namespace(f.default_cell_module) + "::" + f.default_cell + "()";
     }
@@ -857,7 +860,7 @@ std::string render_field_initial_value(const ResolvedField& f, const AnnotationC
 }
 
 void emit_default_cell_decls(std::ostream& out, const ResolvedFunction& fn, const AnnotationContext& ctx) {
-    const std::string& current_module = ctx.own_interface->dotted_name;
+    const std::string& current_module = ctx.own_interface.dotted_name;
     for (const ResolvedParam* p : own_default_cells(fn, current_module)) {
         out << ctx.export_api << cpp_storage_type(p->type, current_module, &ctx) << "& " << p->default_cell << "();\n";
     }
@@ -896,9 +899,9 @@ std::string render_default_value_expr(const ResolvedParam& p, const std::string&
                          (at_call && typed->second.value.type.has_value() &&
                           natpy::sema::mentions_type_param(typed->second.value.type->id));
     if (!foreign && !is_bare_literal_default(*d)) {
-        if (std::optional<std::string> typed_text = render_typed_default_value(
-                *ctx->typed, *ctx->own_interface, *ctx->outline, *ctx->all_interfaces, *d, p.type,
-                ctx->active_type_params, ctx->active_type_param_enum_bounds)) {
+        if (std::optional<std::string> typed_text =
+                render_typed_default_value(*ctx->typed, ctx->own_interface, ctx->outline, ctx->all_interfaces, *d,
+                                           p.type, ctx->active_type_params, ctx->active_type_param_enum_bounds)) {
             return *typed_text;
         }
     }
@@ -913,7 +916,7 @@ std::string render_default_value_expr(const ResolvedParam& p, const std::string&
     if (kind == "Constant" && handle) {
         const AstValue& v = *d->get("value");
         if (v.is_string()) return render_shared_str_literal(v.as_string(), "NatPy::builtins::str");
-        if (p.type.id.module.empty() && p.type.id.name == "object" && !v.is_bytes()) {
+        if (is_core_type(p.type.id, "object") && !v.is_bytes()) {
             const std::string type = v.is_bool() ? "bool" : v.is_int() ? "int64_t" : "double";
             return "NatPy::rt::natpy_box<" + type + ">(" + render_default_literal(*d) + ")";
         }
@@ -1054,8 +1057,8 @@ namespace {
 // (generic functions/methods/classes -- a bundle struct would itself need to
 // be a template, not implemented; see functions-and-calls.md's own note).
 std::string render_params(const std::vector<ResolvedParam>& params, const std::string& current_module,
-                           bool with_defaults, const AnnotationContext* ctx = nullptr,
-                           const std::string& kwonly_struct_type = "", size_t first_default = 0) {
+                          bool with_defaults, const AnnotationContext* ctx, const std::string& kwonly_struct_type = "",
+                          size_t first_default = 0) {
     // C++ requires every parameter after the first defaulted one to have a default too, so the trailing `__kw` bundle needs
     // one: the empty bundle, when every keyword-only parameter has a default. A required one leaves the bundle without a
     // default, and then no earlier parameter may keep its own; a call always spells them all there (render_bound_args).
@@ -1333,7 +1336,7 @@ std::optional<TypeId> base_instantiation(const ClassInterface& ci, const ClassIn
                                          int budget = 64) {
     for (const ResolvedBase& b : ci.bases) {
         const ClassInterface* bci = find_class_interface(b.id, ctx);
-        if (bci == nullptr || budget == 0) continue;
+        if (bci == nullptr || budget == 0) continue;  // an exception class of the runtime library
         if (bci->id == base.id) return b.id;
         if (std::optional<TypeId> found = base_instantiation(*bci, base, ctx, budget - 1)) {
             for (TypeId& a : found->args) a = natpy::sema::substitute_type_params(a, bci->type_params, b.id.args);
@@ -1764,7 +1767,7 @@ bool is_literal_default(const AstNode* d) {
     if (d == nullptr) return true;
     if (d->kind() == "Constant" || d->kind() == "Attribute") return true;
     const AstNode* operand = d->kind() == "UnaryOp" ? d->child("operand") : nullptr;
-    return operand != nullptr && operand->kind() == "Constant";
+    return is_kind(operand, "Constant");
 }
 
 // One `static __natpy_default_<field>()` per defaulted own field of a dataclass (see
@@ -1776,7 +1779,7 @@ bool is_literal_default(const AstNode* d) {
 void emit_dataclass_default_helpers(std::ostringstream& out, const ClassInterface& ci, const AnnotationContext& ctx,
                                     std::ostringstream* cpp_out) {
     if (!ci.dataclass.present) return;
-    const std::string& current_module = ctx.own_interface->dotted_name;
+    const std::string& current_module = ctx.own_interface.dotted_name;
     bool out_of_line = cpp_out != nullptr && ci.type_params.empty();
     for (const ResolvedField& f : ci.fields) {
         if (!f.has_default) continue;
@@ -2128,7 +2131,7 @@ void emit_type_descriptor(std::ostringstream& out, const ClassInterface& ci, con
         }
         generic_suffix += ">";
     }
-    std::string class_cpp_name = qualified_class_name(ci.id, current_module) + generic_suffix;
+    std::string class_cpp_name = qualified_class_name(ci.id, current_module, &ctx) + generic_suffix;
     std::string instance_ref = "NatPy::rt::Ref<" + class_cpp_name + ">";
 
     if (!is_value_type && descriptor_is_erased(ci, ctx)) {
@@ -2335,7 +2338,7 @@ bool value_hash_nothrow(const TypeId& id, const AnnotationContext& ctx, int dept
 void emit_value_friend_operator(std::ostringstream& out, const ClassInterface& ci, const AnnotationContext& ctx,
                                  const ResolvedFunction& m, const char* op_symbol) {
     if (m.params.empty()) return;  // malformed reflected dunder; nothing sound to emit
-    const std::string& current_module = ctx.own_interface->dotted_name;
+    const std::string& current_module = ctx.own_interface.dotted_name;
     std::string ret = render_return_type(m, current_module, &ctx);
     std::string other_t = cpp_param_type(m.params[0].type, current_module, &ctx);
     out << "    friend " << ret << " operator" << op_symbol << "(" << other_t << " other, const " << ci.name
@@ -2356,7 +2359,8 @@ std::string dataclass_repr_call(const std::vector<ResolvedField>& fields, const 
         const std::string value = "this->" + cpp_safe_identifier(f.name);
         const ClassInterface* eci = find_class_interface(f.type.id, ctx);
         if (eci != nullptr && natpy::sema::is_erased_enum_kind(eci->enum_kind)) {
-            values += ", NatPy::rt::NatpyEnumMember(" + value + ", " + erased_enum_helper(*eci, "repr", ctx.own_interface->dotted_name) + "_of)";
+            values += ", NatPy::rt::NatpyEnumMember(" + value + ", " +
+                      erased_enum_helper(*eci, "repr", ctx.own_interface.dotted_name) + "_of)";
         } else {
             values += ", " + value;
         }
@@ -2372,14 +2376,14 @@ static bool defer_member_template(std::ostringstream& out, const TypedModule& ty
                                   const ResolvedFunction& m, const AnnotationContext& ctx, const std::string& prefix,
                                   bool add_override = false) {
     if (m.type_params.empty() && ci.type_params.empty()) return false;
-    const std::string& current_module = ctx.own_interface->dotted_name;
+    const std::string& current_module = ctx.own_interface.dotted_name;
     std::string key = method_body_key(ci, m);
-    std::string decl = render_generic_definition(typed, *ctx.own_interface, *ctx.outline, *ctx.all_interfaces, key,
+    std::string decl = render_generic_definition(typed, ctx.own_interface, ctx.outline, ctx.all_interfaces, key,
                                                  add_override, ctx.emit_line_directives, GenericSplice::Declaration);
     if (decl.empty()) return false;
-    std::string def = render_generic_definition(typed, *ctx.own_interface, *ctx.outline, *ctx.all_interfaces, key,
-                                                /*add_override=*/false, ctx.emit_line_directives,
-                                                GenericSplice::OutOfClass);
+    std::string def =
+        render_generic_definition(typed, ctx.own_interface, ctx.outline, ctx.all_interfaces, key,
+                                  /*add_override=*/false, ctx.emit_line_directives, GenericSplice::OutOfClass);
     out << "    " << render_template_params(m.type_params, ctx, current_module, true, &m.params);
     out << "    " << prefix << decl;
     *ctx.deferred_header_definitions << render_class_template_params(ci, ctx, current_module, false)
@@ -2393,7 +2397,7 @@ static bool defer_member_template(std::ostringstream& out, const TypedModule& ty
 // implements the slot by instantiating that body at the erased types.
 void emit_generic_dispatch(std::ostringstream& out, const ClassInterface& ci, const ResolvedFunction& m,
                            const AnnotationContext& ctx, std::ostringstream* cpp_out) {
-    const std::string& module = ctx.own_interface->dotted_name;
+    const std::string& module = ctx.own_interface.dotted_name;
     const std::string cpp_name = cpp_method_name(m.name, /*is_value_type=*/false);
     const std::string slot = cpp_name + "__natpy_erased";
     const ResolvedFunction erased = natpy::sema::erased_signature(m);
@@ -2406,10 +2410,10 @@ void emit_generic_dispatch(std::ostringstream& out, const ClassInterface& ci, co
     }
     const natpy::sema::ClassLookup lookup = [&](const TypeId& id) { return find_class_interface(id, ctx); };
     const ClassInterface& root = *natpy::sema::dispatch_root_class(ci, m.name, lookup);
-    const ResolvedInterface* root_module = root.id.module == module ? ctx.own_interface : nullptr;
-    if (root_module == nullptr && ctx.all_interfaces != nullptr) {
-        auto it = ctx.all_interfaces->find(root.id.module);
-        if (it != ctx.all_interfaces->end()) root_module = &it->second;
+    const ResolvedInterface* root_module = root.id.module == module ? &ctx.own_interface : nullptr;
+    if (root_module == nullptr) {
+        auto it = ctx.all_interfaces.find(root.id.module);
+        if (it != ctx.all_interfaces.end()) root_module = &it->second;
     }
     std::vector<const ClassInterface*> direct;
     if (root_module != nullptr) direct = natpy::sema::direct_dispatch_classes(root, m.name, root_module->classes, lookup);
@@ -2474,6 +2478,73 @@ void emit_generic_dispatch(std::ostringstream& out, const ClassInterface& ci, co
     else *ctx.deferred_header_definitions << class_header << (ci.type_params.empty() ? "inline " : "") << def;
 }
 
+// Whether comparing two values of type `id` with `==` may run a user's `__eq__`. A class handle's always may: it can hold
+// an instance of a subclass. `inside` names the structs being asked about: one holds a list of itself.
+bool equality_may_run_code(const TypeId& id, const AnnotationContext& ctx, std::set<std::string> inside = {}) {
+    if (id.is_type_param) return true;
+    static constexpr std::initializer_list<std::string_view> kPure = {
+        "int", "float", "bool", "None", "Callable", "str", "bytes", "bytearray", "range", "slice", "_NoneType"};
+    static constexpr std::initializer_list<std::string_view> kContainers = {
+        "tuple", "list", "dict", "set", "frozenset", "_VarTuple", "_OrderedDict"};
+    if (natpy::analysis::is_builtin_named(id, kPure)) return false;
+    if (natpy::analysis::is_builtin_named(id, kContainers)) {
+        return std::any_of(id.args.begin(), id.args.end(),
+                           [&](const TypeId& a) { return equality_may_run_code(a, ctx, inside); });
+    }
+    const ClassInterface* ci = find_class_interface(id, ctx);
+    if (ci == nullptr) return id.name == "object";  // else a native C++ type
+    if (ci->enum_kind != natpy::sema::EnumKind::None) return false;
+    if (!ci->is_value_type) return true;
+    const auto module = ctx.all_interfaces.find(id.module);
+    if (module != ctx.all_interfaces.end() && module->second.from_stdlib) return false;
+    if (find_method_recursive(*ci, "__eq__", ctx) != nullptr) return true;
+    if (!ci->dataclass.present || !ci->dataclass.eq) return false;
+    if (!inside.insert(id.module + "::" + id.name).second) return false;  // its other fields decide
+    const std::vector<ResolvedField> fields = collect_value_type_fields(*ci, ctx);
+    return std::any_of(fields.begin(), fields.end(),
+                       [&](const ResolvedField& f) { return equality_may_run_code(f.type.id, ctx, inside); });
+}
+
+// Whether a struct of `fields` holds a float beside something that is no plain memory: a copy of a NaN is unequal to it,
+// and the bytes of the two cannot be compared.
+bool hides_a_nan(const std::vector<ResolvedField>& fields, const AnnotationContext& ctx) {
+    bool has_float = false;
+    bool has_handle = false;
+    const std::function<void(const TypeId&)> look = [&](const TypeId& id) {
+        const ClassInterface* ci = find_class_interface(id, ctx);
+        if (id.is_type_param || natpy::analysis::is_builtin_named(id, {"float"})) has_float = true;
+        if (id.is_type_param || (ci != nullptr && !ci->is_value_type && ci->enum_kind == natpy::sema::EnumKind::None) ||
+            natpy::analysis::is_builtin_named(id, {"object", "Callable", "str"})) {
+            has_handle = true;
+        } else if (ci != nullptr && ci->is_value_type) {
+            for (const ResolvedField& f : collect_value_type_fields(*ci, ctx)) look(f.type.id);
+        } else if (natpy::analysis::is_builtin_named(id, {"tuple"})) {
+            for (const TypeId& a : id.args) look(a);
+        }
+    };
+    for (const ResolvedField& f : fields) look(f.type.id);
+    return has_float && has_handle;
+}
+
+// Whether `==` calls two structs of `fields` equal of which neither is a copy of the other: a field it leaves out, or an
+// object it compares by content. A `str`, which nothing can change, is as good as its copy.
+bool equal_without_being_a_copy(const std::vector<ResolvedField>& fields, const AnnotationContext& ctx) {
+    const std::function<bool(const TypeId&)> compares_content = [&](const TypeId& id) {
+        if (natpy::analysis::is_builtin_named(id, {"str"})) return false;
+        if (natpy::analysis::is_builtin_named(id, {"tuple"})) return std::any_of(id.args.begin(), id.args.end(), compares_content);
+        const ClassInterface* ci = find_class_interface(id, ctx);
+        if (ci == nullptr || ci->enum_kind != natpy::sema::EnumKind::None) return false;
+        return !ci->is_value_type || equal_without_being_a_copy(collect_value_type_fields(*ci, ctx), ctx);
+    };
+    return std::any_of(fields.begin(), fields.end(),
+                       [&](const ResolvedField& f) { return !f.compare || compares_content(f.type.id); });
+}
+
+bool mentions_callable(const TypeId& id) {
+    return natpy::analysis::is_builtin_named(id, {"Callable"}) ||
+           std::any_of(id.args.begin(), id.args.end(), mentions_callable);
+}
+
 void emit_value_struct(std::ostringstream& out, const ClassInterface& ci, const AnnotationContext& ctx,
                         const TypedModule& typed, std::ostringstream* cpp_out) {    const ResolvedBase* value_base = nullptr;
     for (const ResolvedBase& b : ci.bases) {
@@ -2482,7 +2553,7 @@ void emit_value_struct(std::ostringstream& out, const ClassInterface& ci, const 
             break;
         }
     }
-    const std::string& current_module = ctx.own_interface->dotted_name;
+    const std::string& current_module = ctx.own_interface.dotted_name;
     bool is_generic = !ci.type_params.empty();
 
     // A @value_type struct never gets a separate forward declaration (the
@@ -2531,8 +2602,9 @@ void emit_value_struct(std::ostringstream& out, const ClassInterface& ci, const 
             out << render_kwonly_struct_decl(m.params, m.name, current_module, "    ", &ctx, m.type_params, is_generic);
             if (is_generic) {
                 out << "\n    "
-                    << render_generic_definition(typed, *ctx.own_interface, *ctx.outline, *ctx.all_interfaces,
-                                                 method_body_key(ci, m), /*add_override=*/false, ctx.emit_line_directives);
+                    << render_generic_definition(typed, ctx.own_interface, ctx.outline, ctx.all_interfaces,
+                                                 method_body_key(ci, m), /*add_override=*/false,
+                                                 ctx.emit_line_directives);
                 continue;
             }
             std::string kw_struct_type =
@@ -2618,9 +2690,9 @@ void emit_value_struct(std::ostringstream& out, const ClassInterface& ci, const 
         if (m.name == "__del__") del = &m;
     }
     if (del != nullptr && is_generic) {
-        std::string def = render_generic_definition(typed, *ctx.own_interface, *ctx.outline, *ctx.all_interfaces,
-                                                      ci.name + ".__del__", /*add_override=*/false,
-                                                      ctx.emit_line_directives);
+        std::string def =
+            render_generic_definition(typed, ctx.own_interface, ctx.outline, ctx.all_interfaces, ci.name + ".__del__",
+                                      /*add_override=*/false, ctx.emit_line_directives);
         if (!def.empty()) out << "    " << def;
     } else if (del != nullptr) {
         out << "    " << ctx.export_api << "~" << ci.name << "();\n";
@@ -2679,25 +2751,53 @@ void emit_value_struct(std::ostringstream& out, const ClassInterface& ci, const 
         else if (m.name == "__rrshift__") emit_value_friend_operator(out, ci, ctx, m, ">>");
     }
 
+    // The runtime answers `is` of two values and searches a list of them with the struct's `==`. A user's `__eq__` in
+    // reach says so, and `is` then asks field by field; so it does of a struct with no `==`, with one that says
+    // more than that one is a copy, or with a float that memory cannot tell a copied NaN by (generics.md §3a).
+    const bool runs_code = equality_may_run_code(ci.id, ctx);
+    if (runs_code) out << "    static constexpr bool natpy_eq_runs_code = true;\n";
+    const bool has_eq =
+        find_method_recursive(ci, "__eq__", ctx) != nullptr || (ci.dataclass.present && ci.dataclass.eq);
+    if (ci.emit_cpp.empty() && !all_fields.empty() && (runs_code || !has_eq || hides_a_nan(all_fields, ctx) || equal_without_being_a_copy(all_fields, ctx))) {
+        out << "    template <typename Same>\n    bool natpy_same_fields(const " << ci.name
+            << "& other, const Same& same) const {\n        return ";
+        for (size_t f = 0; f < all_fields.size(); ++f) {
+            const std::string name = cpp_safe_identifier(all_fields[f].name);
+            out << (f != 0 ? " && " : "") << "same(this->" << name << ", other." << name << ")";
+        }
+        out << ";\n    }\n";
+    }
+
     std::vector<ResolvedField> compared_fields;
     for (const ResolvedField& f : all_fields) {
         if (f.compare) compared_fields.push_back(f);
     }
     if (ci.dataclass.present && !has_explicit_eq) {
         if (ci.dataclass.eq) {
-            out << "    bool operator==(const " << ci.name << "& other) const noexcept { return ";
+            const bool nothrow =
+                std::all_of(compared_fields.begin(), compared_fields.end(), [&](const ResolvedField& f) {
+                    return !f.type.is_type_param && natpy::analysis::eq_nothrow(ctx.all_interfaces, f.type.id);
+                });
+            const char* specifiers = nothrow ? ") const noexcept { return " : ") const { return ";
+            out << "    bool operator==(const " << ci.name << "& other" << specifiers;
             if (compared_fields.empty()) {
                 out << "true";
             } else {
                 for (size_t i = 0; i < compared_fields.size(); ++i) {
                     if (i != 0) out << " && ";
                     std::string fn = cpp_safe_identifier(compared_fields[i].name);
-                    out << "(" << fn << " == other." << fn << ")";
+                    // A field of a base that depends on a type parameter is found through `this` alone.
+                    const char* own = ci.type_params.empty() || ci.bases.empty() ? "" : "this->";
+                    // A callable has no C++ `==` of its own (function.h).
+                    if (mentions_callable(compared_fields[i].type.id)) {
+                        out << "NatPy::rt::PythonEquator{}(" << own << fn << ", other." << fn << ")";
+                    } else {
+                        out << "(" << own << fn << " == other." << fn << ")";
+                    }
                 }
             }
             out << "; }\n";
-            out << "    bool operator!=(const " << ci.name << "& other) const noexcept { return !(*this == other); "
-                   "}\n";
+            out << "    bool operator!=(const " << ci.name << "& other" << specifiers << "!(*this == other); }\n";
         } else {
             out << "    bool operator==(const " << ci.name << "& other) const = delete;\n";
             out << "    bool operator!=(const " << ci.name << "& other) const = delete;\n";
@@ -2766,7 +2866,7 @@ void emit_value_struct(std::ostringstream& out, const ClassInterface& ci, const 
     }
 
     const auto is_own_type = [&](const TypeId& id) { return id.module == ci.id.module && id.name == ci.id.name; };
-    const auto is_object = [](const TypeId& id) { return id.module.empty() && id.name == "object"; };
+    const auto is_object = [](const TypeId& id) { return is_core_type(id, "object"); };
     // A comparison declared on `other: object` boxes a value of the class itself, wherever two of them are compared: an
     // expression, a container's search, a dict key.
     for (const ResolvedFunction& m : ci.methods) {
@@ -2948,7 +3048,7 @@ void emit_enum_struct(std::ostringstream& out, const ClassInterface& ci, const A
     using natpy::sema::EnumValueShape;
     using natpy::sema::ResolvedEnumMember;
     (void)typed;
-    const std::string& current_module = ctx.own_interface->dotted_name;
+    const std::string& current_module = ctx.own_interface.dotted_name;
     const std::string str_cls = "NatPy::builtins::str";
     const std::string str_t = "NatPy::rt::Ref<" + str_cls + ">";
     // Every enum's `Value` enumerators are plain ints; only the all-int
@@ -3204,7 +3304,7 @@ void emit_enum_struct(std::ostringstream& out, const ClassInterface& ci, const A
 // loop; this only emits the free-function glue.
 void emit_glue_pair(std::ostringstream& out, const ClassInterface& ci, const AnnotationContext& ctx,
                      const char* python_op, const char* python_rop, const char* op_symbol) {
-    const std::string& current_module = ctx.own_interface->dotted_name;
+    const std::string& current_module = ctx.own_interface.dotted_name;
     // One glue operator per declared signature: an `@overload`-declared dunder
     // (functions-and-calls.md §11) contributes one per overload.
     std::vector<const ResolvedFunction*> fwds;
@@ -3231,7 +3331,8 @@ void emit_glue_pair(std::ostringstream& out, const ClassInterface& ci, const Ann
         }
         generic_suffix += ">";
     }
-    std::string self_type = "NatPy::rt::Ref<" + qualified_class_name(ci.id, current_module) + generic_suffix + ">";
+    std::string self_type =
+        "NatPy::rt::Ref<" + qualified_class_name(ci.id, current_module, &ctx) + generic_suffix + ">";
     for (const ResolvedFunction* fwd : fwds) {
         std::string ret = render_return_type(*fwd, current_module, &ctx);
         // The other operand is a non-deduced context: the class's own type parameters
@@ -3279,7 +3380,7 @@ void emit_glue_pair(std::ostringstream& out, const ClassInterface& ci, const Ann
 // every such ancestor, since the most-derived constructor is the one that initializes a
 // virtual base; otherwise only the direct base. Outermost first, matching initialization order.
 std::vector<std::string> dataclass_ancestor_inits(const ClassInterface& ci, const AnnotationContext& ctx) {
-    const std::string& current_module = ctx.own_interface->dotted_name;
+    const std::string& current_module = ctx.own_interface.dotted_name;
     std::vector<std::string> inits;
     // Only the primary base carries fields and it is a non-virtual base (classes-inheritance.md §1a), so it
     // constructs its own ancestors.
@@ -3320,7 +3421,7 @@ bool ancestor_has_dunder(const ClassInterface& ci, const std::string& dunder, co
 // really overrides (`Ref<object>` when no ancestor declares one).
 std::string dataclass_dunder_param_type(const ClassInterface& ci, const std::string& dunder,
                                         const AnnotationContext& ctx) {
-    const std::string& current_module = ctx.own_interface->dotted_name;
+    const std::string& current_module = ctx.own_interface.dotted_name;
     const ClassInterface* cur = ci.bases.empty() ? nullptr : find_class_interface(ci.bases[0].id, ctx);
     for (int guard = 0; guard < 32 && cur != nullptr; ++guard) {
         for (const ResolvedFunction& m : cur->methods) {
@@ -3401,7 +3502,7 @@ void emit_ref_dataclass_dunders(std::ostringstream& out, const ClassInterface& c
 
 void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const AnnotationContext& ctx,
                      const TypedModule& typed, std::ostringstream* cpp_out) {
-    const std::string& current_module = ctx.own_interface->dotted_name;
+    const std::string& current_module = ctx.own_interface.dotted_name;
     bool is_generic = !ci.type_params.empty();
     // A reference class's forward declaration (below) already carries its
     // default template argument, if any -- this definition must not repeat
@@ -3761,6 +3862,11 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
             out << "    virtual " << render_return_type(m, current_module, &ctx) << " " << slot_name << "("
                 << render_params(m.params, current_module, true, &ctx, kw_struct_type, first_default) << ")"
                 << (emits_noexcept(m) ? " noexcept" : "") << " = 0;\n";
+            // Its body, which only a subclass's `super()` runs, is defined after the class like any member of a template.
+            if (is_generic && !m.is_stub) {
+                std::ostringstream declared_above;
+                defer_member_template(declared_above, typed, ci, m, ctx, "");
+            }
             emit_forwarders();
             continue;
         }
@@ -4010,7 +4116,7 @@ void emit_variance_view(std::ostringstream& out, const ClassInterface& ci, const
     ClassLookup lookup = [&ctx](const TypeId& id) -> const ClassInterface* { return find_class_interface(id, ctx); };
     if (natpy::sema::view_ineligibility_reason(ci, lookup).has_value()) return;
 
-    const std::string& current_module = ctx.own_interface->dotted_name;
+    const std::string& current_module = ctx.own_interface.dotted_name;
     size_t n = ci.type_params.size();
     std::vector<std::string> f_names, t_names;
     std::vector<TypeId> f_args, t_args;
@@ -4236,14 +4342,14 @@ std::set<std::string> same_module_value_type_deps(const ClassInterface& ci, cons
     std::function<void(const TypeId&)> tuple_slots = [&](const TypeId& id) {
         for (const TypeId& a : id.args) {
             if (a.module == current_module && a.name != ci.name) deps.insert(a.name);
-            if (a.module.empty() && a.name == "tuple") tuple_slots(a);
+            if (is_core_type(a, "tuple")) tuple_slots(a);
         }
     };
     auto consider = [&](const ResolvedType& t) {
         if (t.category == TypeCategory::Value && t.id.module == current_module && t.id.name != ci.name) {
             deps.insert(t.id.name);
         }
-        if (t.id.module.empty() && t.id.name == "tuple" && !t.is_generator) tuple_slots(t.id);
+        if (is_core_type(t.id, "tuple") && !t.is_generator) tuple_slots(t.id);
     };
     for (const ResolvedField& f : ci.fields) consider(f.type);
     for (const ResolvedFunction& m : with_overloads_expanded(ci).methods) {
@@ -4594,7 +4700,7 @@ std::string emit_header(const ResolvedInterface& iface, const ModuleOutline& out
     // forward-declare loops) since render_template_params's requires-clause
     // rendering now needs it too, to look up whether a bound resolves to a
     // real class/interface (find_class_interface) for the loop just below.
-    AnnotationContext ctx{&outline, &iface, &all_interfaces, {}, nullptr, nullptr, emit_line_directives};
+    AnnotationContext ctx{outline, iface, all_interfaces, {}, nullptr, nullptr, emit_line_directives};
     ctx.typed = &typed;
     ctx.export_api = export_api;
     std::ostringstream deferred_definitions;
@@ -4692,7 +4798,8 @@ std::string emit_header(const ResolvedInterface& iface, const ModuleOutline& out
 
     // `Final` constants with a compile-time-constant initializer are scalars with no class dependencies, so
     // they are declared ahead of the classes: a method's or constructor's parameter default may read one.
-    std::set<std::string> constexpr_final_vars = constexpr_eligible_final_module_vars(outline, iface, ctx.all_interfaces);
+    std::set<std::string> constexpr_final_vars =
+        constexpr_eligible_final_module_vars(outline, iface, &ctx.all_interfaces);
     // Constexpr-lowered `Final` constants themselves, in source order (a
     // later one's initializer may reference an earlier one by bare name --
     // constexpr_eligible_final_module_vars only ever admits that when the
@@ -4702,11 +4809,11 @@ std::string emit_header(const ResolvedInterface& iface, const ModuleOutline& out
     // function body is handled just below), and needs no `.cpp` counterpart
     // at all -- unlike the lazy `extern`-reference vars below, a constexpr's
     // value is fully known at this declaration.
-    for (const ConstexprFinalDecl& decl : constexpr_final_module_decls(outline, iface, ctx.all_interfaces)) {
+    for (const ConstexprFinalDecl& decl : constexpr_final_module_decls(outline, iface, &ctx.all_interfaces)) {
         auto var_it = iface.variables.find(decl.name);
         if (var_it == iface.variables.end()) continue;
         std::string t = cpp_storage_type(var_it->second, iface.dotted_name, &ctx);
-        out << "inline constexpr " << t << " " << cpp_safe_identifier(decl.name) << " = " << decl.text << ";\n";
+        out << "inline constexpr " << t << " " << cpp_safe_identifier(decl.name) << " = " << decl.initializer << ";\n";
         // A tuple whose slots are all one type also gets its slots as a `std::array`, which a runtime-indexed
         // `T[i]` reads instead of the per-slot accessor table (tuple.md §4); never odr-used, it costs nothing
         // where nobody indexes. An importer spells it `<module>::<name>__natpy_arr`.
@@ -4829,18 +4936,6 @@ std::string emit_header(const ResolvedInterface& iface, const ModuleOutline& out
     // agree with.
     for (const auto& [name, vtype] : iface.variables) {
         if (constexpr_final_vars.count(name) != 0) continue;
-        // `&ctx` (not the ctx-less overload): passing ctx lets
-        // guess_category_of (type_mapping.cpp, consulted for a nested
-        // generic-argument TypeId like `Box[Point2D]`'s `Point2D`) do a
-        // real ClassInterface lookup instead of a name-based guess -- needed
-        // so a nested @value_type dataclass argument renders bare here
-        // exactly like it does in the matching .cpp definition
-        // (emit_source.cpp), not wrongly `Ref<...>`-wrapped. This is safe
-        // in a header (which must never emit a type alias) only because
-        // imported_class_alias now itself gates on `ctx->import_aliases`
-        // (null in header context, per AnnotationContext's own doc
-        // comment) before returning a bare from-import alias spelling --
-        // see that function's own comment.
         std::string t = cpp_storage_type(vtype, iface.dotted_name, &ctx);
         std::string id = cpp_safe_identifier(name);
         out << "extern " << ctx.export_api << t << "& " << id << ";\n";

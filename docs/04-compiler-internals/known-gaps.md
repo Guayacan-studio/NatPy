@@ -227,6 +227,56 @@ where CPython does. A step of 1 or -1 is not affected.
 
 **Workaround**: annotate it (`x: list[float] = [1.5, 2]`).
 
+## 19. A generator expression handed to a method is evaluated first
+
+`s.update(h for h in xs)` and `xs.extend(...)` build the list of the items before the method reads the first one, where
+CPython feeds them one at a time. It shows only when hashing or comparing an item changes the source, or when the
+items' own effects interleave with the method's. `set(...)`, `frozenset(...)`, `dict((k, v) for ...)`, `any`, `all`, `sum`,
+`min`, `max`, `next` and `str.join` feed them directly.
+
+**Workaround**: write the loop (`for h in xs: s.add(h)`).
+
+## 20. `keys()` and `items()` are iterators, not set-like views
+
+`d.keys() == {1}` and `a.keys() == b.keys()` are compile errors, and so is `len(d.keys())`. A view kept in a variable
+(`ks = d.keys()`) can be read once, and compares by identity.
+
+**Workaround**: `set(d.keys()) == {1}`, `set(a.keys()) == set(b.keys())`, `len(d)`.
+
+## 21. A key whose `__hash__` or `__eq__` changes the dict or set it is looked up in
+
+```python
+class Key:
+    def __eq__(self, other: object) -> bool:
+        TABLE.clear()  # while `key in TABLE` compares
+        return False
+```
+
+The lookup goes on in storage that was freed; CPython starts it again. Lists are read live (collections.md §6a).
+
+**Workaround**: do not change a dict or a set from the `__hash__` or `__eq__` of its own keys.
+
+## 22. An annotation `Iterable` or `Iterator` that names no item type
+
+`xs: Iterable = [1]` is an internal error or a C++ error. **Workaround**: `Iterable[int]`.
+
+## 23. A search that only the other operand's `__eq__` could answer
+
+```python
+class Base: ...
+class Always(Base):
+    def __eq__(self, other: object) -> bool:
+        return True
+
+w: Base = Always()
+w in [Base()]  # False; CPython asks `w` too and gives True
+```
+
+`in`, `index`, `count`, `remove` and `==` of two lists ask the item's class alone. An `Enum`'s own `__eq__` is not asked
+either: its members are compared by value.
+
+**Workaround**: `any(w == x for x in xs)`.
+
 ## See also
 
 - [`cpp-glue.md`](cpp-glue.md) — the `__emit_cpp__`/`__cpp_include__`

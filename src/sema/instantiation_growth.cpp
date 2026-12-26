@@ -24,7 +24,7 @@ bool mentions_param(const TypeId& id) {
 // parameter and result types.
 void for_each_instantiation(const TypeId& id, const std::function<void(const TypeId&)>& visit) {
     if (id.module.empty() && id.name == "Callable") return;
-    if (!id.args.empty() && !id.is_type_param) visit(id);
+    if (!id.args.empty()) visit(id);
     for (const TypeId& a : id.args) for_each_instantiation(a, visit);
 }
 
@@ -55,8 +55,8 @@ bool instantiated_on_use(const ClassInterface& ci, const ResolvedFunction& m, co
 }
 
 bool calls_member(const TypedNode& node, const std::string& name) {
-    const AstNode* func = node.kind == TypedNodeKind::Call ? node.ast->child("func") : nullptr;
-    if (func != nullptr && func->kind() == "Attribute" && func->string_field("attr").value_or("") == name) return true;
+    // Only an attribute has an `attr`.
+    if (node.kind == TypedNodeKind::Call && node.ast->node("func").string_field("attr") == name) return true;
     return std::any_of(node.children.begin(), node.children.end(), [&](const TypedNode& c) { return calls_member(c, name); });
 }
 
@@ -97,21 +97,19 @@ struct Growth {
 
     // The template a call instantiates on its own, besides the class of its receiver or result.
     void add_call(const std::string& from, const TypedNode& call, const ResolvedFunction* method) {
-        const AstNode* func = call.ast->child("func");
-        if (func != nullptr && func->kind() == "Subscript") func = func->child("value");
-        if (func == nullptr) return;
+        const AstNode& func = natpy::frontend::callee_without_type_args(*call.ast);
         std::vector<TypeId> own_args;
         if (call.annotations.explicit_call_type_args.has_value()) {
             for (const ResolvedType& t : *call.annotations.explicit_call_type_args) own_args.push_back(t.id);
         }
-        std::string name = func->string_field(func->kind() == "Name" ? "id" : "attr").value_or("");
+        std::string name = func.string_field(func.kind() == "Name" ? "id" : "attr").value_or("");
         const TypeId* receiver = nullptr;
         if (call.annotations.constructs_class) {
             name = "__init__";
             if (call.type.has_value()) receiver = &call.type->id;
         } else if (call.annotations.static_call_class.has_value()) {
             receiver = &*call.annotations.static_call_class;
-        } else if (func->kind() == "Attribute" && !call.children.empty() && call.children[0].type.has_value()) {
+        } else if (func.kind() == "Attribute" && !call.children.empty() && call.children[0].type.has_value()) {
             receiver = &call.children[0].type->id;
         }
         if (receiver == nullptr) {
@@ -184,7 +182,7 @@ void check_instantiation_growth(const natpy::ir::TypedModule& module, const Reso
                 if (target == &ci) continue;
                 const auto body = std::find_if(target->methods.begin(), target->methods.end(),
                                                [&](const ResolvedFunction& o) { return o.name == m.name; });
-                for (size_t i = 0; i < m.type_params.size() && i < body->type_params.size(); ++i) {
+                for (size_t i = 0; i < m.type_params.size(); ++i) {
                     growth.edges[{name + "." + m.name, m.type_params[i].name}].push_back(
                         {{target->name + "." + m.name, body->type_params[i].name}, false, m.span, m.name, nullptr});
                 }
@@ -200,13 +198,12 @@ void check_instantiation_growth(const natpy::ir::TypedModule& module, const Reso
             continue;
         }
         const ClassInterface& ci = cls->second;
-        for (const ResolvedFunction& m : ci.methods) {
-            if (m.name != qname.substr(dot + 1)) continue;
-            const bool on_use = instantiated_on_use(ci, m, lookup);
-            const bool can_be_final = !on_use && !base_declares(ci, m.name, lookup) && !calls_member(body.body, m.name);
-            growth.add_body(on_use ? qname : ci.name, body.body, can_be_final ? &m : nullptr);
-            break;
-        }
+        const ResolvedFunction& m = *std::find_if(ci.methods.begin(), ci.methods.end(), [&](const ResolvedFunction& own_method) {
+            return own_method.name == qname.substr(dot + 1);
+        });
+        const bool on_use = instantiated_on_use(ci, m, lookup);
+        const bool can_be_final = !on_use && !base_declares(ci, m.name, lookup) && !calls_member(body.body, m.name);
+        growth.add_body(on_use ? qname : ci.name, body.body, can_be_final ? &m : nullptr);
     }
     std::set<std::string> reported;
     for (const auto& [from, out] : growth.edges) {

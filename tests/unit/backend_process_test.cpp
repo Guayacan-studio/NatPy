@@ -33,6 +33,8 @@
 #else
 #include <csignal>
 #include <dirent.h>
+#include <signal.h>
+#include <sys/resource.h>
 #include <unistd.h>
 #endif
 
@@ -499,7 +501,7 @@ void test_clang_and_gcc_argv_per_language() {
     // it deciding by content alone (never by file times).
     {
         ResolvedToolchain cached = make_toolchain(CompilerType::Clang, "clang");
-        cached.cache_wrapper = "ccache";
+        cached.cache = {"ccache", 4, 9};
         const std::vector<std::string> argv =
             build_cxx_argv(object_request(SourceLanguage::C, "glue.c", "glue.o"), cached);
         NATPY_REQUIRE(argv.size() > 5);
@@ -1317,6 +1319,107 @@ void test_response_file_spill(const fs::path& work) {
 
 }  // namespace
 
+#if !defined(_WIN32)
+// What only happens to a process short of descriptors or with an odd environment.
+void test_posix_edges() {
+    using natpy::backend::executable_path_from_argv0;
+    const fs::path dir = fs::temp_directory_path() / ("natpy-process-edges-" + std::to_string(getpid()));
+    fs::create_directories(dir / "bin" / "sh");  // a directory is no program
+    std::ofstream(dir / "data") << "x";
+
+    for (const std::string& name : {std::string(), std::string("A=B"), std::string("A\0B", 3)}) {
+        ProcessOptions options;
+        options.env = {{name, "x"}};
+        NATPY_CHECK(contains_text(run_process({"/bin/sh", "-c", "true"}, options).spawn_error, "invalid environment"));
+        options.env.clear();
+        options.unset_env = {name};
+        NATPY_CHECK(contains_text(run_process({"/bin/sh", "-c", "true"}, options).spawn_error, "invalid environment"));
+    }
+    ProcessOptions nul;
+    nul.env = {{"A", std::string("x\0y", 3)}};
+    NATPY_CHECK(contains_text(run_process({"/bin/sh"}, nul).spawn_error, "contains a NUL byte"));
+    nul.env.clear();
+    nul.cwd = std::string("/\0", 2);
+    NATPY_CHECK(contains_text(run_process({"/bin/sh"}, nul).spawn_error, "working directory contains a NUL"));
+    NATPY_CHECK(!run_process({""}).spawn_error.empty());
+
+    // The program is looked for on the child's PATH: quoted and empty entries, directories and data files in the way.
+    ProcessOptions path;
+    path.env = {{"OTHER", "1"}, {"PATH", ":\"\":" + (dir / "bin").string() + ":\"/bin\""}};
+    NATPY_CHECK_EQ(run_process({"sh", "-c", "exit 4"}, path).exit_code, 4);
+    path.env = {{"PATH", dir.string()}};
+    NATPY_CHECK(!run_process({"data"}, path).spawn_error.empty());
+    // Without a PATH it is the system's own.
+    ProcessOptions no_path;
+    no_path.unset_env = {"OTHER", "PATH"};
+    NATPY_CHECK_EQ(run_process({"sh", "-c", "exit 5"}, no_path).exit_code, 5);
+    const std::string saved = std::getenv("PATH");
+    unsetenv("PATH");
+    NATPY_CHECK_EQ(run_process({"sh", "-c", "exit 6"}).exit_code, 6);
+    NATPY_CHECK(executable_path_from_argv0("sh") == fs::weakly_canonical(fs::current_path() / "sh").string());
+    setenv("PATH", ("/none:" + dir.string() + ":/bin").c_str(), 1);
+    NATPY_CHECK_EQ(executable_path_from_argv0("sh"), fs::weakly_canonical("/bin/sh").string());
+    setenv("PATH", saved.c_str(), 1);
+    NATPY_CHECK_EQ(executable_path_from_argv0(""), std::string());
+    NATPY_CHECK_EQ(executable_path_from_argv0("/bin/./sh"), fs::weakly_canonical("/bin/sh").string());
+    if (geteuid() != 0) {
+        // A path that cannot be resolved stays as it was given.
+        fs::create_directories(dir / "closed" / "x");
+        fs::permissions(dir / "closed", fs::perms::none);
+        const std::string hidden = (dir / "closed" / "x" / "natpy").string();
+        NATPY_CHECK_EQ(executable_path_from_argv0(hidden), hidden);
+        fs::permissions(dir / "closed", fs::perms::owner_all);
+    }
+
+    ProcessOptions inherit;
+    inherit.capture_output = false;
+    // A killed child: the shell's exit code, and a word only where nothing else was said.
+    NATPY_CHECK_EQ(run_process({"/bin/sh", "-c", "kill -9 $$"}, inherit).exit_code, 137);
+    NATPY_CHECK_EQ(run_process({"/bin/sh", "-c", "echo said; kill -9 $$"}).output, std::string("said\n"));
+    // A process that ignores SIGCHLD has nobody to wait for.
+    signal(SIGCHLD, SIG_IGN);
+    NATPY_CHECK(contains_text(run_process({"/bin/sh", "-c", "true"}).spawn_error, "cannot wait for"));
+    signal(SIGCHLD, SIG_DFL);
+
+    // Out of descriptors: for the pipe, and for its copies above the standard ones.
+    rlimit limit{};
+    getrlimit(RLIMIT_NOFILE, &limit);
+    const int next = dup(0);
+    close(next);
+    for (const int room : {0, 1, 2, 3}) {
+        rlimit tight = limit;
+        tight.rlim_cur = static_cast<rlim_t>(next + room);
+        setrlimit(RLIMIT_NOFILE, &tight);
+        const natpy::backend::ProcessResult refused = run_process({"/bin/sh", "-c", "true"});
+        setrlimit(RLIMIT_NOFILE, &limit);
+        NATPY_CHECK(contains_text(refused.spawn_error, "cannot execute '/bin/sh'"));
+    }
+    NATPY_CHECK_EQ(run_process({"/bin/sh", "-c", "exit 7"}).exit_code, 7);
+    fs::remove_all(dir);
+}
+#endif
+
+// How an argument list becomes a Windows command line or a response file, on every host.
+void test_windows_quoting() {
+    using natpy::backend::windows_command_tokens;
+    using Tokens = std::vector<std::string>;
+    NATPY_CHECK((windows_command_tokens({"C:\\a b\\cl.exe", "", "/Fo\"x\"", "a\\", "*.c"}) ==
+                 Tokens{"\"C:\\a b\\cl.exe\"", "\"\"", "\"/Fo\\\"x\\\"\"", "a\\", "\"*.c\""}));
+    NATPY_CHECK_EQ(natpy::backend::quote_windows_argument("a b\\\\"), std::string("\"a b\\\\\\\\\""));
+    // cmd.exe's payload keeps its own quotes, wrapped in the pair cmd strips.
+    for (const Tokens& cmd : {Tokens{"C:\\Windows\\cmd.exe", "/s", "/c", "\"a b\" && set"},
+                              Tokens{"cmd", "/d", "/S", "/K", "\"a b\" && set"}}) {
+        NATPY_CHECK_EQ(windows_command_tokens(cmd).back(), std::string("\"\"a b\" && set\""));
+    }
+    for (const Tokens& other : {Tokens{"cmd", "/c", "a b"}, Tokens{"sh", "/s", "/c", "a b"}, Tokens{"cmd", "/x", "/c", "a b"},
+                                Tokens{"cmd", "/s", "/x", "a b"}}) {
+        NATPY_CHECK_EQ(windows_command_tokens(other).back(), std::string("\"a b\""));
+    }
+    NATPY_CHECK_EQ(natpy::backend::response_file_text({"clang++", "-DX=\"a\"", "C:\\x"}),
+                   std::string("\"-DX=\\\"a\\\"\"\n\"C:/x\"\n"));
+    NATPY_CHECK_EQ(natpy::backend::format_command_line({"a:B=1,@%^+", "it's", ""}), std::string("a:B=1,@%^+ 'it'\\''s' ''"));
+}
+
 int main(int argc, char** argv) {
 #if defined(_WIN32)
     if (argc == 2 && argv[1][0] == '@') return response_file_child(argv[1] + 1);
@@ -1356,5 +1459,9 @@ int main(int argc, char** argv) {
 #endif
 
     fs::remove_all(work, ec);
+    test_windows_quoting();
+#if !defined(_WIN32)
+    test_posix_edges();
+#endif
     return natpy::test::finish("backend_process_test");
 }

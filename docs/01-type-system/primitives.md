@@ -69,6 +69,8 @@ pointer, a `cython.libcpp` container or an iterator is assignable only to its ow
 type -- `vector[cython.int]` is neither a `vector[cython.double]` nor a `list[int]`, and
 a pointer is not an integer (`cython.cast` converts one, §4.1).
 
+`T | None` of any of these types is a `std::optional` of the C++ one, narrowed like any other nullable.
+
 ## 2. Semantic rules
 
 ### 2.1 Arithmetic with Python numbers
@@ -427,6 +429,14 @@ both for the scalar/stdint/libcpp-container types). The native *functions*
 - `cython.libcpp.vector[T].capacity(self) -> cython.size_t`
 - `cython.libcpp.vector[T].reserve(self, n: cython.size_t) -> None`
 - `cython.libcpp.vector[T].clear(self) -> None`
+- `cython.libcpp.vector[T].empty(self) -> cython.bint`
+- `cython.libcpp.vector[T].front(self) -> T`, `cython.libcpp.vector[T].back(self) -> T`
+- `cython.libcpp.vector[T].at(self, i: cython.size_t) -> T`
+- `cython.libcpp.vector[T].resize(self, n: cython.size_t, x: T = T()) -> None`
+- `cython.libcpp.vector[T].shrink_to_fit(self) -> None`
+- `cython.libcpp.vector[T].insert(self, at: cython.libcpp.vector_iterator[T], x: T) -> cython.libcpp.vector_iterator[T]`
+- `cython.libcpp.vector[T].erase(self, first: cython.libcpp.vector_iterator[T], last: ... = first + 1) -> cython.libcpp.vector_iterator[T]`
+- `cython.libcpp.vector[T].swap(self, other: cython.libcpp.vector[T]) -> None`
 - `cython.libcpp.vector[T].__getitem__(self, i: cython.size_t) -> T`
 - `cython.libcpp.vector[T].__setitem__(self, i: cython.size_t, x: T) -> None`
 - `cython.libcpp.vector[T].begin(self) -> cython.libcpp.vector_iterator[T]`
@@ -478,13 +488,16 @@ As a **parameter**, a `cython.libcpp` container is a value like a `@value_type`
 the C++ parameter is `const std::vector<T>&`, and a body that changes it, or
 needs it as a non-const C++ object, works on its own copy made on entry, so the
 caller's container never changes. Besides a store (`v[i] = x`), that is every
-container method other than the read-only accessors (`size`, `capacity`,
-`__getitem__` of a `vector`, `count` of an `unordered_set`): `push_back`,
+container method other than the read-only accessors (`size`, `capacity`, `empty`,
+`front`, `back`, `at`, `count`, `contains`, `__getitem__` of a `vector`): `push_back`,
 `data()`, `begin()`, `find`, an `unordered_map` read `m[k]` (C++ `operator[]`
 inserts a missing key), and `cython.address(v)`, whether on the parameter or a
 chain rooted at it (`b.items.data()` on a `@value_type` parameter `b`). A
 pointer `.data()` returns there points into that copy, valid until the function
 returns.
+
+Every method takes exactly the arguments listed here, by position; `it + i` exists on a `vector_iterator` only, as in
+C++, where the iterators of a hash container just step.
 
 ### 3.2 Methods of `cython.libcpp.unordered_map[K, V]` and `cython.libcpp.unordered_map_iterator[K, V]`
 
@@ -493,11 +506,15 @@ returns.
 - `cython.libcpp.unordered_map[K, V].find(self, k: K) -> cython.libcpp.unordered_map_iterator[K, V]`
 - `cython.libcpp.unordered_map[K, V].size(self) -> cython.size_t`
 - `cython.libcpp.unordered_map[K, V].clear(self) -> None`
+- `cython.libcpp.unordered_map[K, V].empty(self) -> cython.bint`
+- `cython.libcpp.unordered_map[K, V].count(self, k: K) -> cython.size_t`, `cython.libcpp.unordered_map[K, V].contains(self, k: K) -> cython.bint`
+- `cython.libcpp.unordered_map[K, V].at(self, k: K) -> V`
+- `cython.libcpp.unordered_map[K, V].reserve(self, n: cython.size_t) -> None`
+- `cython.libcpp.unordered_map[K, V].swap(self, other: cython.libcpp.unordered_map[K, V]) -> None`
 - `cython.libcpp.unordered_map[K, V].__getitem__(self, k: K) -> V`
 - `cython.libcpp.unordered_map[K, V].__setitem__(self, k: K, v: V) -> None`
 - `cython.libcpp.unordered_map[K, V].begin(self) -> cython.libcpp.unordered_map_iterator[K, V]`
 - `cython.libcpp.unordered_map[K, V].end(self) -> cython.libcpp.unordered_map_iterator[K, V]`
-- `cython.libcpp.unordered_map_iterator[K, V].__add__(self, i: int) -> cython.libcpp.unordered_map_iterator[K, V]`
 - `cython.libcpp.unordered_map_iterator[K, V].first(self) -> K`
 - `cython.libcpp.unordered_map_iterator[K, V].second(self) -> V`
 
@@ -533,9 +550,12 @@ float val = it->second;
 - `cython.libcpp.unordered_set[K].size(self) -> cython.size_t`
 - `cython.libcpp.unordered_set[K].count(self, k: K) -> cython.size_t`
 - `cython.libcpp.unordered_set[K].clear(self) -> None`
+- `cython.libcpp.unordered_set[K].empty(self) -> cython.bint`, `cython.libcpp.unordered_set[K].contains(self, k: K) -> cython.bint`
+- `cython.libcpp.unordered_set[K].find(self, k: K) -> cython.libcpp.unordered_set_iterator[K]`
+- `cython.libcpp.unordered_set[K].reserve(self, n: cython.size_t) -> None`
+- `cython.libcpp.unordered_set[K].swap(self, other: cython.libcpp.unordered_set[K]) -> None`
 - `cython.libcpp.unordered_set[K].begin(self) -> cython.libcpp.unordered_set_iterator[K]`
 - `cython.libcpp.unordered_set[K].end(self) -> cython.libcpp.unordered_set_iterator[K]`
-- `cython.libcpp.unordered_set_iterator[K].__add__(self, i: int) -> cython.libcpp.unordered_set_iterator[K]`
 
 ```python
 # Python (NatPy source)
@@ -615,8 +635,8 @@ naming one of `T`'s fields, inherited ones included. `T` must be standard-layout
 because C++ `offsetof` is only well-defined there. A `@value_type` is standard-layout
 unless its fields are split between a `@value_type` base and a subclass, a field stores
 a fixed tuple of two or more slots (a `std::tuple` of several slots is never
-standard-layout, on any of the three C++ libraries), or a field stores such a type
-inline (directly, as `X | None` or in a tuple). This rule
+standard-layout, on any of the three C++ libraries) or a `Callable` (libstdc++'s
+`std::function` is not), or a field stores such a type inline (directly, as `X | None` or in a tuple). This rule
 (`value_type_is_standard_layout`) also decides where the emitted header asserts
 `std::is_standard_layout_v`. Anything else is a check-time error.
 The emitted `offsetof` goes through a local type alias, so a template-id's `,`
@@ -692,10 +712,8 @@ expression (the object the method is called on).
 | `cython.libcpp.vector_iterator[T].__add__(self, i: int) -> cython.libcpp.vector_iterator[T]` | `it + i` |
 | `cython.libcpp.unordered_map[K, V].__getitem__(self, k: K) -> V` | `m[k]` |
 | `cython.libcpp.unordered_map[K, V].__setitem__(self, k: K, v: V) -> None` | `m[k] = v` |
-| `cython.libcpp.unordered_map_iterator[K, V].__add__(self, i: int) -> cython.libcpp.unordered_map_iterator[K, V]` | `it + i` |
 | `cython.libcpp.unordered_map_iterator[K, V].first(self) -> K` | `it->first` |
 | `cython.libcpp.unordered_map_iterator[K, V].second(self) -> V` | `it->second` |
-| `cython.libcpp.unordered_set_iterator[K].__add__(self, i: int) -> cython.libcpp.unordered_set_iterator[K]` | `it + i` |
 
 ## 5. `-fnative-numbers`: Python numbers computed as native ones
 

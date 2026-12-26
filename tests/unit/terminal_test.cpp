@@ -6,12 +6,17 @@
 // tests; tests/harness/test_non_ascii_e2e.py covers whole runs.
 
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <sstream>
 #include <string>
 #include <vector>
+
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
 
 #include "../../src/cli/terminal.h"
 #include "../../src/diagnostics/render.h"
@@ -199,6 +204,82 @@ void test_render_human() {
     std::filesystem::remove(source, ec);
 }
 
+// The formats a program reads, and every combination of what a diagnostic may lack.
+void test_machine_formats() {
+    diag::SourceSpan whole("a \"b\".py", 3, 4);
+    whole.end_line = 5;
+    whole.end_column = 6;
+    diag::SourceSpan line_only("/x/b.py");
+    line_only.line = 7;
+    const std::vector<diag::Diagnostic> diagnostics = {
+        diag::Diagnostic(diag::Severity::Error, diag::Stage::Parse, "tab\there", whole),
+        diag::Diagnostic(diag::Severity::Warning, diag::Stage::Backend, "w", line_only),
+        diag::Diagnostic(diag::Severity::Note, diag::Stage::Config, "n", diag::SourceSpan("/x/c.toml")),
+        diag::Diagnostic(diag::Severity::Error, diag::Stage::Internal, "bare"),
+        diag::Diagnostic(diag::Severity::Error, diag::Stage::Codegen, "nowhere", diag::SourceSpan("")),
+    };
+    NATPY_CHECK(diag::has_errors(diagnostics));
+    NATPY_CHECK(!diag::has_errors({diagnostics[1], diagnostics[2]}));
+    const cli::Style plain(false);
+    const auto rendered = [&](const std::string& format, bool verbose) {
+        std::ostringstream out;
+        diag::render(diagnostics, format, out, plain, verbose);
+        return out.str();
+    };
+    NATPY_CHECK_EQ(rendered("json", false),
+                   "{\"schema_version\":1,\"severity\":\"error\",\"stage\":\"parse\",\"message\":\"tab\\there\",\"file\":"
+                   "\"a \\\"b\\\".py\",\"line\":3,\"col\":4,\"end_line\":5,\"end_col\":6}\n"
+                   "{\"schema_version\":1,\"severity\":\"warning\",\"stage\":\"backend\",\"message\":\"w\",\"file\":\"/x/b.py\",\"line\":7}\n"
+                   "{\"schema_version\":1,\"severity\":\"note\",\"stage\":\"config\",\"message\":\"n\",\"file\":\"/x/c.toml\"}\n"
+                   "{\"schema_version\":1,\"severity\":\"error\",\"stage\":\"internal\",\"message\":\"bare\"}\n"
+                   "{\"schema_version\":1,\"severity\":\"error\",\"stage\":\"codegen\",\"message\":\"nowhere\",\"file\":\"\"}\n");
+    NATPY_CHECK_EQ(rendered("human", true),
+                   "a \"b\".py:3:4: error: tab\there [parse]\n/x/b.py:7: warning: w [backend]\n/x/c.toml: note: n [config]\n"
+                   "error: bare [internal]\n: error: nowhere [codegen]\n");
+    const auto absolute = [](const char* path) { return std::filesystem::absolute(path).lexically_normal().string(); };
+    NATPY_CHECK_EQ(rendered("msvc", false),
+                   absolute("a \"b\".py") + "(3,4): error NP0001: tab\there [parse]\n" + absolute("/x/b.py") +
+                       "(7): warning NP0007: w [backend]\n" + absolute("/x/c.toml") + ": note NP0008: n [config]\n"
+                       "natpy: error NP0009: bare [internal]\nnatpy: error NP0006: nowhere [codegen]\n");
+#if !defined(_WIN32)
+    // From a working directory that is gone a relative name stays as it is.
+    const std::filesystem::path before = std::filesystem::current_path();
+    const std::filesystem::path gone = std::filesystem::temp_directory_path() / ("natpy_gone_" + std::to_string(getpid()));
+    std::filesystem::create_directories(gone);
+    std::filesystem::current_path(gone);
+    std::filesystem::remove(gone);
+    std::ostringstream out;
+    diag::render_msvc({diagnostics[0]}, out);
+    std::filesystem::current_path(before);
+    NATPY_CHECK(out.str().starts_with("a \"b\".py(3,4): "));
+#endif
+}
+
+void test_process_style() {
+    NATPY_CHECK(!cli::terminal_style().enabled());
+    cli::init_terminal(cli::ColorMode::On);
+    NATPY_CHECK(cli::terminal_style().enabled());
+    const cli::Style& style = cli::terminal_style();
+    // Every line of a log that has another shape than the usual ones.
+    NATPY_CHECK_EQ(cli::decorate_log_line("   ", style), style.paint("[natpy]", cli::Tone::Dim) + "    ");
+    for (const char* plain : {"S", "Sx: y", "S7 without colon", "S7 spaced: out"}) {
+        NATPY_CHECK(contains(cli::decorate_log_line(plain, style), std::string(" ") + plain));
+    }
+    NATPY_CHECK(contains(cli::decorate_log_line("S7: writing the bundle", style), style.icon(cli::Icon::Link)));
+    NATPY_CHECK(contains(cli::decorate_log_line("S5: m ok (2 ms)", style), style.paint(" m ok (2 ms)", cli::Tone::Ok)));
+    NATPY_CHECK(contains(cli::decorate_log_line("S5: x", style), "x"));
+    NATPY_CHECK(contains(cli::timer_line("t", style), style.icon(cli::Icon::Timer)));
+#if !defined(_WIN32)
+    setenv("CLICOLOR_FORCE", "1", 1);
+    unsetenv("NO_COLOR");
+    cli::init_terminal(cli::ColorMode::Auto);
+    NATPY_CHECK(cli::terminal_style().enabled());
+    unsetenv("CLICOLOR_FORCE");
+#endif
+    cli::init_terminal(cli::ColorMode::Off);
+    NATPY_CHECK(!cli::terminal_style().enabled());
+}
+
 }  // namespace
 
 int main() {
@@ -207,5 +288,7 @@ int main() {
     test_plain_helpers();
     test_styled_helpers();
     test_render_human();
+    test_machine_formats();
+    test_process_style();
     return natpy::test::finish("terminal_test");
 }

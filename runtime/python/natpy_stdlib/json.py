@@ -124,21 +124,6 @@ _TRUE: object = True
 _FALSE: object = False
 
 
-@__noexcept__
-def _nan_value() -> float:
-    return __emit_cpp__[float]("NAN")
-
-
-@__noexcept__
-def _pos_inf_value() -> float:
-    return __emit_cpp__[float]("INFINITY")
-
-
-@__noexcept__
-def _neg_inf_value() -> float:
-    return __emit_cpp__[float]("-INFINITY")
-
-
 # --- JSONDecodeError ---------------------------------------------------------
 #
 # A `super().__init__(...)` call, if present, must be an `__init__`'s first
@@ -527,13 +512,8 @@ def _encode_dict(d: dict[str, object | None], opts: _EncodeOptions, out: _Output
             _encode_items(d, opts, out, depth + 1)
         else:
             # A `default` hook may change the dict: a list of the keys is walked instead.
-            keys: list[str] = []
-            for k in d:
-                keys.append(k)
-            if opts.sort_keys:
-                keys.sort()
             first: bool = True
-            for key in keys:
+            for key in sorted(d) if opts.sort_keys else list(d):
                 out.separate(first, depth + 1)
                 first = False
                 out.quoted(key)
@@ -593,8 +573,6 @@ def _key_text(key: object | None, opts: _EncodeOptions) -> str | None:
 def _number_key(key: object | None) -> float:
     if key is not None:
         k: object = key
-        if isinstance(k, bool):
-            return 1.0 if k else 0.0
         if isinstance(k, int):
             return float(k)
         if isinstance(k, float):
@@ -813,10 +791,10 @@ class _Parser:
         if constant_hook is not None:
             return constant_hook(name)
         if name == "NaN":
-            return _nan_value()
+            return math.nan
         if name == "Infinity":
-            return _pos_inf_value()
-        return _neg_inf_value()
+            return math.inf
+        return -math.inf
 
     def _parse_number(self) -> object | None:
         start: int = self.pos

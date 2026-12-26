@@ -111,6 +111,9 @@ struct Requirement {
     bool operator==(const Requirement&) const = default;
 };
 
+/// `>=2,<3` (whitespace removed) from `>= 2, < 3`; nullopt when a comma-separated clause is not `<operator><version>`.
+std::optional<std::string> normalize_specifier(std::string_view text);
+
 /// Parses one requirement line. Returns nullopt, and describes why in `*error` when given, for a malformed line
 /// or a URL requirement.
 std::optional<Requirement> parse_requirement(std::string_view text, std::string* error = nullptr);

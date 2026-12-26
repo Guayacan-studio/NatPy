@@ -3,12 +3,15 @@
 
 #include <algorithm>
 #include <exception>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <system_error>
 #include <utility>
 
 #include "../frontend/json.h"
+#include "atomic_file.h"
+#include "json_member.h"
 #include "long_path.h"
 #include "pch_freshness.h"
 
@@ -21,45 +24,18 @@ namespace {
 
 constexpr const char* kStateFile = "state.json";
 
-std::optional<std::string> read_file(const fs::path& path) {
-    std::ifstream in(extended_path(path), std::ios::binary);
-    if (!in) return std::nullopt;
-    std::ostringstream text;
-    text << in.rdbuf();
-    if (in.bad()) return std::nullopt;
-    return text.str();
-}
-
-std::string string_member(const json::JsonValue& object, const char* key) {
-    const json::JsonValue* value = object.find(key);
-    return value != nullptr && value->type() == json::JsonType::String ? value->as_string() : std::string();
-}
-
-std::vector<std::string> string_array(const json::JsonValue& object, const char* key) {
-    std::vector<std::string> out;
-    const json::JsonValue* value = object.find(key);
-    if (value == nullptr || value->type() != json::JsonType::Array) return out;
-    for (const json::JsonValue& item : value->as_array()) {
-        if (item.type() == json::JsonType::String) out.push_back(item.as_string());
-    }
-    return out;
-}
-
 // The state document of `out_dir` when it is one of this format version.
 std::optional<json::JsonValue> read_state(const std::string& out_dir) {
-    std::optional<std::string> text = read_file(state_dir(out_dir) / kStateFile);
-    if (!text.has_value()) return std::nullopt;
-    json::JsonValue root;
+    std::ifstream in(extended_path(state_dir(out_dir) / kStateFile), std::ios::binary);
+    std::ostringstream text;
+    text << in.rdbuf();
     try {
-        root = json::parse(*text);
+        json::JsonValue root = json::parse(text.str());
+        if (member(root, "format").as_int() == kStateFormatVersion) return root;
     } catch (const json::JsonParseError&) {
-        return std::nullopt;
+        // No state was written here, or it is damaged: this build records a new one.
     }
-    const json::JsonValue* format = root.find("format");
-    if (format == nullptr || format->type() != json::JsonType::Int || format->as_int() != kStateFormatVersion) {
-        return std::nullopt;
-    }
-    return root;
+    return std::nullopt;
 }
 
 void write_string_array(std::ostringstream& text, const std::vector<std::string>& items) {
@@ -77,51 +53,34 @@ fs::path interface_path(const std::string& out_dir, const std::string& dotted_na
 }
 
 BuildState load_state(const std::string& out_dir, const std::string& config_key) {
-    BuildState empty;
-    empty.config_key = config_key;
-    std::optional<json::JsonValue> document = read_state(out_dir);
-    if (!document.has_value() || string_member(*document, "config_key") != config_key) return empty;
-    const json::JsonValue& root = *document;
     BuildState state;
     state.config_key = config_key;
-    state.files = string_array(root, "files");
-    state.redefined_methods = string_array(root, "redefined_methods");
-    if (const json::JsonValue* tus = root.find("tus"); tus != nullptr && tus->type() == json::JsonType::Object) {
-        for (const auto& [object, record] : tus->as_object()) {
-            TuRecord tu;
-            tu.key = string_member(record, "key");
-            tu.object_hash = string_member(record, "object_hash");
-            tu.deps = string_array(record, "deps");
-            if (!tu.key.empty() && !tu.object_hash.empty()) state.tus.emplace(object, std::move(tu));
-        }
+    const std::optional<json::JsonValue> document = read_state(out_dir);
+    if (!document.has_value() || string_member(*document, "config_key") != config_key) return state;
+    state.files = string_list(*document, "files");
+    state.redefined_methods = string_list(*document, "redefined_methods");
+    for (const auto& [object, record] : member(*document, "tus").as_object()) {
+        state.tus[object] = {string_member(record, "key"), string_member(record, "object_hash"),
+                             string_list(record, "deps")};
     }
-    if (const json::JsonValue* modules = root.find("modules");
-        modules != nullptr && modules->type() == json::JsonType::Object) {
-        for (const auto& [name, record] : modules->as_object()) {
-            ModuleRecord module;
-            module.key = string_member(record, "key");
-            module.fp_own = string_member(record, "fp_own");
-            module.header_hash = string_member(record, "header_hash");
-            module.source_hash = string_member(record, "source_hash");
-            module.ntpi_hash = string_member(record, "ntpi_hash");
-            module.address_taken_methods = string_array(record, "address_taken_methods");
-            module.address_taken_functions = string_array(record, "address_taken_functions");
-            if (!module.key.empty() && !module.fp_own.empty()) state.modules.emplace(name, std::move(module));
-        }
+    for (const auto& [name, record] : member(*document, "modules").as_object()) {
+        state.modules[name] = {string_member(record, "key"),
+                               string_member(record, "fp_own"),
+                               string_member(record, "header_hash"),
+                               string_member(record, "source_hash"),
+                               string_member(record, "ntpi_hash"),
+                               string_list(record, "address_taken_methods"),
+                               string_list(record, "address_taken_functions")};
     }
-    if (const json::JsonValue* outputs = root.find("outputs");
-        outputs != nullptr && outputs->type() == json::JsonType::Object) {
-        for (const auto& [path, record] : outputs->as_object()) {
-            OutputRecord out{string_member(record, "key"), string_member(record, "output_hash")};
-            if (!out.key.empty() && !out.output_hash.empty()) state.outputs.emplace(path, std::move(out));
-        }
+    for (const auto& [path, record] : member(*document, "outputs").as_object()) {
+        state.outputs[path] = {string_member(record, "key"), string_member(record, "output_hash")};
     }
     return state;
 }
 
 std::vector<std::string> recorded_files(const std::string& out_dir) {
-    std::optional<json::JsonValue> document = read_state(out_dir);
-    return document.has_value() ? string_array(*document, "files") : std::vector<std::string>{};
+    const std::optional<json::JsonValue> document = read_state(out_dir);
+    return document.has_value() ? string_list(*document, "files") : std::vector<std::string>{};
 }
 
 bool save_state(const std::string& out_dir, const BuildState& state) {
@@ -163,32 +122,12 @@ bool save_state(const std::string& out_dir, const BuildState& state) {
     write_string_array(text, state.files);
     text << "\n}\n";
 
-    std::error_code ec;
-    const fs::path dir = state_dir(out_dir);
-    fs::create_directories(dir, ec);
-    const fs::path target = dir / kStateFile;
-    fs::path temp = target;
-    temp += ".tmp";
-    {
-        std::ofstream out(extended_path(temp), std::ios::binary | std::ios::trunc);
-        if (!out) return false;
-        out << text.str();
-        if (!out.flush()) return false;
-    }
-    fs::rename(temp, target, ec);
-    if (ec) {
-        fs::remove(temp, ec);
-        return false;
-    }
-    return true;
+    return write_atomically(state_dir(out_dir) / kStateFile, text.str());
 }
 
 std::optional<std::string> hash_file(const fs::path& path) {
-    std::ifstream in(extended_path(path), std::ios::binary | std::ios::ate);
-    if (!in) return std::nullopt;
-    const std::streamoff size = static_cast<std::streamoff>(in.tellg());
     ContentHash hash;
-    if (size < 0 || !in.seekg(0) || !hash.field_from(in, static_cast<std::uint64_t>(size))) return std::nullopt;
+    if (!hash.field_file(path)) return std::nullopt;
     return hash.hex();
 }
 
@@ -270,23 +209,11 @@ std::vector<std::string> parse_msvc_source_dependencies(std::string_view text) {
     } catch (const json::JsonParseError&) {
         return deps;
     }
-    const json::JsonValue* data = root.find("Data");
-    if (data == nullptr) return deps;
-    if (const json::JsonValue* source = data->find("Source"); source != nullptr && source->type() == json::JsonType::String) {
-        deps.push_back(source->as_string());
-    }
-    for (const char* list : {"Includes", "PCH"}) {
-        const json::JsonValue* entries = data->find(list);
-        if (entries == nullptr) continue;
-        if (entries->type() == json::JsonType::String) {
-            if (!entries->as_string().empty()) deps.push_back(entries->as_string());
-            continue;
-        }
-        if (entries->type() != json::JsonType::Array) continue;
-        for (const json::JsonValue& entry : entries->as_array()) {
-            if (entry.type() == json::JsonType::String) deps.push_back(entry.as_string());
-        }
-    }
+    const json::JsonValue& data = member(root, "Data");
+    deps.push_back(string_member(data, "Source"));
+    for (std::string& include : string_list(data, "Includes")) deps.push_back(std::move(include));
+    deps.push_back(string_member(data, "PCH"));
+    deps.erase(std::remove(deps.begin(), deps.end(), std::string()), deps.end());
     return deps;
 }
 
@@ -305,78 +232,55 @@ std::optional<std::string> work_key(const std::vector<std::string>& parts, const
     return hash.hex();
 }
 
-std::vector<std::string> link_inputs(const std::vector<std::string>& argv, const std::string& output) {
+std::vector<std::string> link_inputs(const std::vector<std::string>& argv) {
     std::vector<std::string> inputs;
     std::vector<std::string> search_dirs;
-    std::vector<std::string> libraries;  // file names to find in `search_dirs`, each a list of alternatives joined by '|'
-    auto starts_with = [](const std::string& text, std::string_view prefix) {
-        return text.size() > prefix.size() && text.compare(0, prefix.size(), prefix) == 0;
-    };
-    // Whether `path` names a regular file; false for a token no path can spell (a narrow string that is not UTF-8
-    // throws when Windows converts it to UTF-16).
-    auto is_file = [](const std::string& path) {
+    std::vector<std::vector<std::string>> libraries;  // the file names each one may have in a search directory
+    // `name` in `dir` when that is a regular file. A token no path can spell (a narrow string that is not UTF-8 throws
+    // when Windows converts it to UTF-16) names none.
+    auto existing_file = [](const std::string& dir, const std::string& name) -> std::optional<std::string> {
         try {
+            const fs::path path = fs::path(dir) / name;
             std::error_code ec;
-            return fs::is_regular_file(extended_path(fs::path(path)), ec);
+            if (fs::is_regular_file(extended_path(path), ec)) return path.string();
         } catch (const std::exception&) {
-            return false;
         }
+        return std::nullopt;
     };
     for (std::size_t i = 0; i < argv.size(); ++i) {
         const std::string& token = argv[i];
-        // What `-o` names is written, never read, even where the driver spelled it differently from `output` (the
-        // clang-cl link adds `.exe` to a bare name): counting it would put the previous link's result into the key.
-        if (token == "-o" && i + 1 < argv.size()) {
+        // The rest of a token that begins with `flag`, or the next token when it is `flag` alone.
+        std::string value;
+        auto takes = [&](std::string_view flag) {
+            if (token.rfind(flag, 0) != 0) return false;
+            value = token.size() > flag.size() ? token.substr(flag.size()) : i + 1 < argv.size() ? argv[++i] : "";
+            return true;
+        };
+        // What `-o` names is written, never read: counting it would put the previous link's result into the key.
+        if (token == "-o") {
             ++i;
-            continue;
-        }
-        if (token != output && is_file(token)) {
+        } else if (existing_file("", token).has_value()) {
             inputs.push_back(token);
-            continue;
-        }
-        std::string library;
-        if (token == "-L" && i + 1 < argv.size()) {
-            search_dirs.emplace_back(argv[++i]);
-        } else if (starts_with(token, "-L")) {
-            search_dirs.emplace_back(token.substr(2));
-        } else if (starts_with(token, "/LIBPATH:") || starts_with(token, "-LIBPATH:")) {
-            search_dirs.emplace_back(token.substr(9));
-        } else if (token == "-l" && i + 1 < argv.size()) {
-            library = argv[++i];
-        } else if (starts_with(token, "-l")) {
-            library = token.substr(2);
-        } else if (token.size() > 4 && token.compare(token.size() - 4, 4, ".lib") == 0 && token[0] != '-' &&
-                   token[0] != '/') {
-            libraries.push_back(token);
-        }
-        if (library.empty()) continue;
-        if (library[0] == ':') {
-            libraries.push_back(library.substr(1));
-        } else {
+        } else if (takes("/LIBPATH:") || takes("-LIBPATH:") || takes("-L")) {
+            search_dirs.push_back(value);
+        } else if (takes("-l") && value.starts_with(':')) {
+            libraries.push_back({value.substr(1)});
+        } else if (!value.empty()) {
             // `<name>.lib` is what the MSVC-ABI Clang driver (clang-cl) looks for.
-            libraries.push_back("lib" + library + ".tbd|lib" + library + ".dylib|lib" + library + ".so|lib" + library +
-                                ".a|" + library + ".lib");
+            const std::string unix_name = "lib" + value;
+            libraries.push_back(
+                {unix_name + ".tbd", unix_name + ".dylib", unix_name + ".so", unix_name + ".a", value + ".lib"});
+        } else if (token.ends_with(".lib")) {
+            libraries.push_back({token});
         }
     }
-    for (const std::string& alternatives : libraries) {
-        bool found = false;
+    for (const std::vector<std::string>& names : libraries) {
         for (const std::string& dir : search_dirs) {
-            std::size_t start = 0;
-            while (start <= alternatives.size()) {
-                const std::size_t bar = std::min(alternatives.find('|', start), alternatives.size());
-                std::string candidate;
-                try {
-                    candidate = (fs::path(dir) / alternatives.substr(start, bar - start)).string();
-                } catch (const std::exception&) {
-                    break;  // a directory no path can spell holds nothing
-                }
-                if (is_file(candidate)) {
-                    inputs.push_back(candidate);
-                    found = true;
-                }
-                start = bar + 1;
+            const std::size_t before = inputs.size();
+            for (const std::string& name : names) {
+                if (std::optional<std::string> found = existing_file(dir, name)) inputs.push_back(std::move(*found));
             }
-            if (found) break;  // the linker stops at the first directory holding the library
+            if (inputs.size() != before) break;  // the linker stops at the first directory holding the library
         }
     }
     return inputs;

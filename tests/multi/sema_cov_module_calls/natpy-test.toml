@@ -1,0 +1,7 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "calls that reach another module: its functions, generic classes, class values, cached functions and variables through `import m`, `import m as n` and `from m import f as g`, a package's own `copy` module, and an alias that hides a builtin"
+exercises = ["modules.md", "functions-and-calls.md", "generics.md"]
+expect-stdout = ["ok"]

@@ -229,46 +229,12 @@ def _c_strerror(err: int) -> str:
     )
 
 
-@__noexcept__
-def _c_env_count() -> int:
-    return __emit_cpp__[int](
-        "[&]() -> int64_t {"
-        "  int64_t n = 0;"
-        "  for (char** e = NatPy::rt::os::environ_block(); e && *e; ++e) ++n;"
-        "  return n;"
-        "}()"
-    )
-
-
-@__noexcept__
-def _c_env_key_at(index: int) -> str:
-    return __emit_cpp__[str](
-        "[&]() -> NatPy::rt::Ref<str> {"
-        "  char** e = NatPy::rt::os::environ_block();"
-        "  int64_t k = 0;"
-        "  for (; e && *e && k < index; ++e) ++k;"
-        "  if (!e || !*e) return NatPy::rt::natpy_make_ref<str>(std::string());"
-        "  const char* eq = std::strchr(*e, '=');"
-        "  size_t klen = eq ? static_cast<size_t>(eq - *e) : std::strlen(*e);"
-        "  return NatPy::rt::natpy_make_ref<str>(std::string(*e, klen));"
-        "}()"
-    )
-
-
-@__noexcept__
-def _c_env_value_at(index: int) -> str:
-    # The text after the first '=' of `environ_block()[index]` ("" if the
-    # entry has no '='). Paired with `_c_env_key_at` to seed the snapshot.
-    return __emit_cpp__[str](
-        "[&]() -> NatPy::rt::Ref<str> {"
-        "  char** e = NatPy::rt::os::environ_block();"
-        "  int64_t k = 0;"
-        "  for (; e && *e && k < index; ++e) ++k;"
-        "  if (!e || !*e) return NatPy::rt::natpy_make_ref<str>(std::string());"
-        "  const char* eq = std::strchr(*e, '=');"
-        "  return NatPy::rt::natpy_make_ref<str>(std::string(eq ? eq + 1 : \"\"));"
-        "}()"
-    )
+def _c_env_entries(entries: list[str]) -> None:
+    """Appends every `KEY=value` line of the process environment to *entries*."""
+    __emit_cpp__("""
+    for (char** __e = NatPy::rt::os::environ_block(); __e != nullptr && *__e != nullptr; ++__e)
+        entries->append(NatPy::rt::natpy_make_ref<str>(std::string(*__e)));
+    """)
 
 
 # --- errno -> OSError ------------------------------------------------------ #
@@ -349,14 +315,13 @@ def _build_env_snapshot() -> dict[str, str]:
     `convertenviron()` (`Modules/posixmodule.c`). On a duplicate key the
     FIRST wins, matching CPython's `PyDict_SetDefault`."""
     d: dict[str, str] = {}
-    n: int = _c_env_count()
-    i: int = 0
-    while i < n:
-        k: str = _c_env_key_at(i)
-        if k != "":
-            if k not in d:
-                d[k] = _c_env_value_at(i)
-        i += 1
+    entries: list[str] = []
+    _c_env_entries(entries)
+    for entry in entries:
+        key, _, value = entry.partition("=")
+        # Windows keeps each drive's directory under a name that starts with "=".
+        if key != "":
+            d.setdefault(key, value)
     return d
 
 
@@ -531,14 +496,11 @@ def read(fd: int, n: int) -> bytes:
     if n < 0:
         _c_set_errno(_c_einval())
         _raise_errno("")
-    if n == 0:
-        return bytes(out)
     failed: bool = False
     __emit_cpp__("""
     {
         std::vector<uint8_t> __buf(static_cast<size_t>(n));
-        int64_t __got = __buf.empty() ? 0 : NatPy::rt::os::read_(
-            fd, __buf.data(), static_cast<int64_t>(__buf.size()));
+        int64_t __got = NatPy::rt::os::read_(fd, __buf.data(), n);
         if (__got < 0) {
             failed = true;
         } else {
@@ -600,51 +562,37 @@ def _c_pclose(fp: int) -> int:
     return __emit_cpp__[int]("NatPy::rt::os::pclose_(fp)")
 
 
-def _bytes_to_text(ba: bytearray) -> str:
-    """Decode the child's output as UTF-8, with universal-newline translation: a `\\r` immediately before a `\\n`
-    is dropped, so Windows `\\r\\n` shell output reads back as `\\n` like CPython's text-mode `os.popen`."""
-    kept: bytearray = bytearray()
-    i: int = 0
-    n: int = len(ba)
-    while i < n:
-        b: int = ba[i]
-        if b == 13 and i + 1 < n and ba[i + 1] == 10:
-            i += 1
-            continue
-        kept.append(b)
-        i += 1
-    return bytes(kept).decode("utf-8")
-
-
 class _PopenStream:
     """The object `os.popen` returns -- a thin text wrapper over the child
     process's pipe (`FILE*` carried as an `int`, io.py's `_c_fopen`
-    convention); its output is decoded as UTF-8.
+    convention); its output is decoded as UTF-8, and `\\r\\n` and `\\r` read
+    as `\\n`, as in CPython.
 
     Windows note: `_popen` works only from a console application; NatPy
     emits console EXEs, so every current consumer is fine.
     """
 
     _fp: int          # FILE* as int64_t, 0 once closed
-    _mode: str
 
-    def __init__(self, fp: int, mode: str) -> None:
+    def __init__(self, fp: int) -> None:
         self._fp = fp
-        self._mode = mode
+
+    def _file(self) -> int:
+        if self._fp == 0:
+            raise ValueError("I/O operation on closed file.")
+        return self._fp
 
     def _drain(self) -> bytearray:
-        fp: int = self._fp
+        fp: int = self._file()
         out: bytearray = bytearray()
         __emit_cpp__("""
         {
             std::FILE* __f = reinterpret_cast<std::FILE*>(fp);
-            if (__f != nullptr) {
-                unsigned char __buf[4096];
-                size_t __got = 0;
-                while ((__got = std::fread(__buf, 1, sizeof(__buf), __f)) > 0) {
-                    for (size_t __i = 0; __i < __got; ++__i)
-                        out->append(static_cast<int64_t>(__buf[__i]));
-                }
+            unsigned char __buf[4096];
+            size_t __got = 0;
+            while ((__got = std::fread(__buf, 1, sizeof(__buf), __f)) > 0) {
+                for (size_t __i = 0; __i < __got; ++__i)
+                    out->append(static_cast<int64_t>(__buf[__i]));
             }
         }
         """)
@@ -654,38 +602,32 @@ class _PopenStream:
         """Read the child's output to EOF, with universal-newline
         translation (`\\r\\n` -> `\\n`), matching CPython's text-mode
         `os.popen`."""
-        return _bytes_to_text(self._drain())
+        return bytes(self._drain()).decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
     def readline(self) -> str:
         """Read one line (including the trailing ``\\n``); ``""`` at EOF."""
-        fp: int = self._fp
+        fp: int = self._file()
         out: bytearray = bytearray()
         __emit_cpp__("""
         {
             std::FILE* __f = reinterpret_cast<std::FILE*>(fp);
-            if (__f != nullptr) {
-                int __c = 0;
-                while ((__c = std::fgetc(__f)) != EOF) {
-                    out->append(static_cast<int64_t>(__c));
-                    if (__c == '\\n') break;
-                }
+            int __c = 0;
+            while ((__c = std::fgetc(__f)) != EOF && __c != '\\n' && __c != '\\r')
+                out->append(static_cast<int64_t>(__c));
+            if (__c == '\\r') {
+                const int __next = std::fgetc(__f);
+                if (__next != '\\n') std::ungetc(__next, __f);
             }
+            if (__c != EOF) out->append(INT64_C(10));
         }
         """)
-        return _bytes_to_text(out)
+        return bytes(out).decode("utf-8")
 
     def write(self, s: str) -> int:
         """Write *s* to the child's stdin; return the byte count written."""
-        fp: int = self._fp
-        return __emit_cpp__[int]("""
-        [&]() -> int64_t {
-            int64_t __n = static_cast<int64_t>(s->nbytes());
-            if (__n == 0) return 0;
-            return static_cast<int64_t>(std::fwrite(
-                s->c_str(), 1, static_cast<size_t>(__n),
-                reinterpret_cast<std::FILE*>(fp)));
-        }()
-        """)
+        fp: int = self._file()
+        return __emit_cpp__[int]("""static_cast<int64_t>(
+            std::fwrite(s->c_str(), 1, static_cast<size_t>(s->nbytes()), reinterpret_cast<std::FILE*>(fp)))""")
 
     def close(self) -> int | None:
         """Close the stream. Returns ``None`` if the child exited 0, else
@@ -705,10 +647,12 @@ def popen(cmd: str, mode: str = "r") -> _PopenStream:
     """Run *cmd* in a subshell; return a `_PopenStream` connected to its
     stdout (``mode="r"``) or stdin (``mode="w"``). Raises `OSError` if the
     pipe cannot be opened."""
+    if mode != "r" and mode != "w":
+        raise ValueError("invalid mode " + repr(mode))
     fp: int = _c_popen(cmd, mode)
     if fp == 0:
         _raise_errno("")
-    return _PopenStream(fp, mode)
+    return _PopenStream(fp)
 
 
 # ===================================================================== #
@@ -735,16 +679,9 @@ def _dirname(p: str) -> str:
 
 
 def _join(a: str, b: str) -> str:
-    """``a`` + ``/`` + ``b``; just ``b`` if ``a`` is ``""``; no doubled
-    ``/`` if ``a`` already ends with one."""
-    if a == "":
-        return b
-    if a.endswith("/"):
-        return a + b
-    return a + "/" + b
+    """``a`` + ``/`` + ``b``; no doubled ``/`` if ``a`` already ends with one."""
+    return a + b if a.endswith("/") else a + "/" + b
 
-
-# --- raw C entry points --------------------------------------------------- #
 
 @__noexcept__
 def _c_mkdir(path: str, mode: int) -> int:
@@ -1042,8 +979,8 @@ class DirEntry(PathLike):
     `name` is the bare filename; `path` is `_join(scandir_arg, name)`.
     `_kind` is a cheap type hint lifted straight from the platform's
     directory record (`d_type` / `dwFileAttributes`): 0 unknown, 1 file,
-    2 dir, 3 symlink. When it is 0 the `is_*` methods fall back to a
-    `stat` / `lstat` call, exactly like CPython.
+    2 dir, 3 symlink. `is_dir` and `is_file` follow a symlink, so only 1
+    and 2 answer them without a `stat` call, exactly like CPython.
 
     No `inode()`, no `follow_symlinks=` keyword, and `stat()` always
     follows symlinks (it is just `os.stat(self.path)`).
@@ -1061,15 +998,18 @@ class DirEntry(PathLike):
     def __fspath__(self) -> str:
         return self.path
 
+    def _target_mode(self) -> int:
+        """The mode of what the entry leads to; 0 for a link to nowhere."""
+        try:
+            return _stat_path(self.path, True).st_mode
+        except FileNotFoundError:
+            return 0
+
     def is_dir(self) -> bool:
-        if self._kind != 0:
-            return self._kind == 2
-        return _is_dir_mode(_stat_path(self.path, True).st_mode)
+        return self._kind == 2 or (self._kind != 1 and _is_dir_mode(self._target_mode()))
 
     def is_file(self) -> bool:
-        if self._kind != 0:
-            return self._kind == 1
-        return _is_reg_mode(_stat_path(self.path, True).st_mode)
+        return self._kind == 1 or (self._kind != 2 and _is_reg_mode(self._target_mode()))
 
     def is_symlink(self) -> bool:
         if self._kind != 0:
@@ -1128,9 +1068,8 @@ def scandir(path: PathLike = ".") -> Iterator[DirEntry]:
     Deviations from CPython:
 
     * **Not a context manager.** There is no `with os.scandir(...) as it`
-      and no `.close()`. Abandoning the generator before it is exhausted
-      leaks the underlying directory handle until process exit (the same
-      trade `csv.reader` makes with its file).
+      and no `.close()`. The directory handle is closed when the generator
+      is exhausted or destroyed.
     * Entry names longer than 1023 bytes are truncated. `NAME_MAX` is 255
       on every mainstream filesystem, so this is unreachable in practice.
     * No `follow_symlinks=` keyword on the `is_*` methods.
@@ -1140,12 +1079,13 @@ def scandir(path: PathLike = ".") -> Iterator[DirEntry]:
     if handle == 0:
         _raise_errno(p)
     step: _DirStep = _DirStep()
-    while True:
+    try:
         _c_dir_next(handle, step)
-        if not step.ok:
-            break
-        yield DirEntry(step.name, _join(p, step.name), step.kind)
-    _c_dir_close(handle)
+        while step.ok:
+            yield DirEntry(step.name, _join(p, step.name), step.kind)
+            _c_dir_next(handle, step)
+    finally:
+        _c_dir_close(handle)
 
 
 def listdir(path: PathLike = ".") -> list[str]:

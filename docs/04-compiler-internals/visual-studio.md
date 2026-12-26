@@ -7,8 +7,8 @@ writes a `.vcxproj` carrying the very compile and link requests its own MSVC bui
 project builds in the IDE or with `msbuild`, and debugs interactively there: the emitted `#line` directives
 map every statement back to its `.py` source.
 
-Source: `src/backend/vcxproj.{h,cpp}` (the MSBuild mapping and the rendering), the S7 hook in
-`src/driver/driver.cpp` (`write_visual_studio_project`), and `ProjectRun::emit_visual_studio` in
+Source: `src/backend/vcxproj.{h,cpp}` (the MSBuild mapping and the rendering), the configuration a build
+records, in `src/driver/vs_project.{h,cpp}`, and `ProjectRun::emit_visual_studio` in
 `src/project/project_mode.cpp`.
 
 ## 1. Command line and project key

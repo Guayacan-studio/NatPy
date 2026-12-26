@@ -27,12 +27,12 @@ from __future__ import annotations
 import os
 import random
 from os.path import abspath, exists, isdir, join
-from typing import Final
+from typing import Callable, Final
 
 from shutil import rmtree
 
 
-_ATTEMPTS: Final[int] = 10000
+_ATTEMPTS: Final[int] = 100  # names tried before giving up; one of 37**8 is free at once
 template: Final[str] = "tmp"
 _NAME_CHARACTERS: Final[str] = "abcdefghijklmnopqrstuvwxyz0123456789_"
 
@@ -75,66 +75,60 @@ def gettempdir() -> str:
 
 
 def _random_name() -> str:
-    chars: list[str] = []
-    i: int = 0
-    while i < 8:
-        chars.append(_NAME_CHARACTERS[_rng.randrange(len(_NAME_CHARACTERS))])
-        i += 1
-    return "".join(chars)
+    return "".join([_rng.choice(_NAME_CHARACTERS) for _ in range(8)])
 
 
 def _directory(dir: str | None) -> str:
-    if dir is None:
-        return gettempdir()
-    return dir
+    return gettempdir() if dir is None else dir
+
+
+def _claim(dir: str, prefix: str | None, suffix: str | None, take: Callable[[str], bool]) -> str:
+    """The first name made up in *dir* that *take* accepts."""
+    for _ in range(_ATTEMPTS):
+        path: str = join(dir, (template if prefix is None else prefix) + _random_name() + ("" if suffix is None else suffix))
+        if take(path):
+            return path
+    raise FileExistsError(17, "No usable temporary name found")
+
+
+def _make_directory(path: str) -> bool:
+    try:
+        os.mkdir(path, 0o700)
+    except FileExistsError:
+        return False
+    return True
+
+
+def _make_file(path: str, flags: int, fd: list[int]) -> bool:
+    try:
+        fd.append(os.open(path, flags, 0o600))
+    except FileExistsError:
+        return False
+    except PermissionError:
+        # What Windows says when a directory has the name.
+        if not exists(path):
+            raise
+        return False
+    return True
 
 
 def mktemp(suffix: str = "", prefix: str = "tmp", dir: str | None = None) -> str:
     """A name in *dir* that does not exist yet (racy: prefer `mkstemp` / `mkdtemp`)."""
-    base: str = _directory(dir)
-    n: int = 0
-    while n < _ATTEMPTS:
-        path: str = join(base, prefix + _random_name() + suffix)
-        if not exists(path):
-            return path
-        n += 1
-    raise FileExistsError(17, "No usable temporary filename found")
+    return _claim(_directory(dir), prefix, suffix, lambda path: not exists(path))
 
 
 def mkdtemp(suffix: str | None = None, prefix: str | None = None, dir: str | None = None) -> str:
     """Create a directory (mode ``0o700``) and return its path; the caller removes it."""
-    base: str = abspath(_directory(dir))
-    pre: str = template if prefix is None else prefix
-    suf: str = "" if suffix is None else suffix
-    n: int = 0
-    while n < _ATTEMPTS:
-        path: str = join(base, pre + _random_name() + suf)
-        try:
-            os.mkdir(path, 0o700)
-            return abspath(path)
-        except FileExistsError:
-            n += 1
-    raise FileExistsError(17, "No usable temporary directory name found")
+    return _claim(abspath(_directory(dir)), prefix, suffix, _make_directory)
 
 
 def mkstemp(suffix: str | None = None, prefix: str | None = None, dir: str | None = None, text: bool = False) -> tuple[int, str]:
     """Create a file exclusively (mode ``0o600``), open it read/write and return ``(fd, path)``; the caller
     closes the descriptor and removes the file."""
-    base: str = abspath(_directory(dir))
-    pre: str = template if prefix is None else prefix
-    suf: str = "" if suffix is None else suffix
-    flags: int = os.O_RDWR | os.O_CREAT | os.O_EXCL
-    if not text:
-        flags = flags | os.O_BINARY
-    n: int = 0
-    while n < _ATTEMPTS:
-        path: str = join(base, pre + _random_name() + suf)
-        try:
-            fd: int = os.open(path, flags, 0o600)
-            return (fd, abspath(path))
-        except FileExistsError:
-            n += 1
-    raise FileExistsError(17, "No usable temporary file name found")
+    flags: int = os.O_RDWR | os.O_CREAT | os.O_EXCL | (0 if text else os.O_BINARY)
+    fd: list[int] = []
+    path: str = _claim(abspath(_directory(dir)), prefix, suffix, lambda path: _make_file(path, flags, fd))
+    return (fd[0], path)
 
 
 class TemporaryDirectory:

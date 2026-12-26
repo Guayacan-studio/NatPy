@@ -625,6 +625,11 @@ CPython's `__contains__(self, key: object)` accepts anything: `x in c`,
 the element type". NatPy matches that, without ever taking a C++ conversion that could
 change the operand's value:
 
+An item's `__eq__` may change the list being searched or compared. Where the item's type can run user code, `in`, `index`,
+`count`, `remove` and `==` read the list live: by index, against its current length, each item held while it is
+compared. Items that cannot (numbers, `str`, enums, a `@value_type` whose `==` is synthesized over such fields) are
+scanned in place (`natpy_pure_eq_v`).
+
 - An operand of the exact element type hashes/compares directly, the fast path.
 - Any other operand is first reduced to the element type it *holds at runtime*
   (`natpy_lookup_key`, collections.h): a reference upcast, an NTI downcast back down,
@@ -637,6 +642,9 @@ change the operand's value:
   same-hash elements (`natpy_py_eq`, which dispatches both operands' runtime `__eq__`,
   reflected as CPython's NotImplemented fallback does). A *value* operand can never equal
   a handle that holds no such value, so no scan is done there at all.
+
+An empty `dict` or `set` may answer without hashing the operand (libc++ does), so a user `__hash__` that raises
+may go unnoticed there.
 
 `str` is the one container CPython restricts: `x in "abc"` requires a `str` operand and
 raises `TypeError` otherwise, so NatPy rejects a statically non-`str` operand outright.
@@ -984,8 +992,8 @@ fixed-shape when every unpacked source is a fixed-shape tuple
 Rejected at compile time, never emitted with a guessed type: `*src`/`**src`
 over a possibly-`None` value (narrow it first — CPython raises `TypeError`),
 `*src` over a value with no known element type, `**src` over a non-mapping,
-and a `*` entry in `isinstance()`'s class tuple (each class must be named
-statically).
+and a `*` entry or a variable in `isinstance()`'s class tuple (each class must
+be named statically).
 
 ## Open design questions
 

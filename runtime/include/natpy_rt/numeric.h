@@ -262,7 +262,7 @@ inline double natpy_round_ndigits(double x, int64_t ndigits) {
     }
     double p = std::pow(10.0, static_cast<double>(-ndigits));
     double y = std::nearbyint(x / p) * p;  // current rounding mode: to-nearest-even
-    if (!std::isfinite(y)) natpy_throw_value_error("rounded value too large to represent");
+    if (!std::isfinite(y)) natpy_throw_overflow_error("rounded value too large to represent");
     return y == 0.0 ? std::copysign(0.0, x) : y;
 }
 
@@ -347,7 +347,7 @@ inline double natpy_truediv(double a, double b) {
 inline double natpy_wide_truediv(int64_t a, int64_t b) {
     const uint64_t divisor = b < 0 ? 0 - static_cast<uint64_t>(b) : static_cast<uint64_t>(b);
     const uint64_t dividend = a < 0 ? 0 - static_cast<uint64_t>(a) : static_cast<uint64_t>(a);
-    if (dividend == 0) return 0.0;
+    if (dividend == 0) return b < 0 ? -0.0 : 0.0;
     uint64_t quotient = dividend / divisor;
     uint64_t rest = dividend % divisor;
     int exponent = 0;

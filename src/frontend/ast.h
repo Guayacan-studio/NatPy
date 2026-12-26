@@ -12,8 +12,10 @@
 // hand-roll `std::visit`/`std::get` everywhere.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -26,13 +28,11 @@
 
 namespace natpy::frontend {
 
-// Thrown when the JSON natpy_ast_dump.py produced does not match the node
-// shape this module expects (missing/mistyped "kind", "fields" not an
-// object, malformed JSON, ...). In practice this indicates the producer
-// (tools/natpy_ast_dump.py) and consumer (this file) have drifted out of
-// sync -- an internal-consistency bug, not a NatPy source error -- so
-// parser.h treats it as an Internal-stage diagnostic rather than a Parse
-// one.
+namespace json {
+class JsonValue;
+}
+
+// Thrown for a tree natpy itself built wrongly, a bug of natpy and not an error of the NatPy source.
 class AstBuildError : public std::runtime_error {
 public:
     explicit AstBuildError(const std::string& message) : std::runtime_error(message) {}
@@ -73,6 +73,7 @@ public:
     // exactly one original byte value (0-255), not a real text string.
     struct BytesTag {
         std::string data;
+        bool operator==(const BytesTag&) const = default;
     };
     explicit AstValue(BytesTag value) : storage_(std::move(value)) {}
 
@@ -105,6 +106,9 @@ public:
     // whole list elements. Undefined behavior if this value is not a node.
     AstNode& as_node_mutable() { return *std::get<std::unique_ptr<AstNode>>(storage_); }
 
+    // Whether both are the same syntax, wherever it was written.
+    bool operator==(const AstValue& other) const;
+
 private:
     // monostate == null; the remaining alternatives are listed in the order
     // documented above (BytesTag added alongside string for the `b"..."`
@@ -121,7 +125,7 @@ private:
 // declaration order (the order ast.iter_fields()/_fields defines, preserved
 // through natpy_ast_dump.py's JSON object and this module's JSON parser).
 //
-// `span().file` is stamped by build_ast_from_json's caller: the JSON
+// `span().file` is what build_ast's caller names: the JSON
 // payload for an individual node carries only line/column offsets (see
 // tools/natpy_ast_dump.py), not a path, since the whole document describes
 // one file. Every node in a tree built from the same document shares the
@@ -154,19 +158,13 @@ public:
         return nullptr;
     }
 
-    // Mutable counterpart of get() -- used by frontend desugaring passes
-    // that need to replace an existing field's value in place (e.g.
-    // replacing a statement-list field's elements) rather than only ever
-    // appending a brand-new field (set_field always appends, even for a
-    // name that already exists -- see its own comment). Undefined behavior
-    // expectations mirror get(): returns nullptr if absent.
-    AstValue* get_mutable(const std::string& field_name) {
+    // The value of a field every node of this kind has, to rewrite it in place (set_field only ever appends). Throws
+    // like node().
+    AstValue& field(const std::string& field_name) {
         for (auto& [name, value] : fields_) {
-            if (name == field_name) {
-                return &value;
-            }
+            if (name == field_name) return value;
         }
-        return nullptr;
+        throw AstBuildError(kind_ + " without its '" + field_name + "' field");
     }
 
     // Returns the child node at `field_name`, or nullptr if the field is
@@ -178,6 +176,15 @@ public:
             return nullptr;
         }
         return &value->as_node();
+    }
+
+    // The child node at `field_name`, where the grammar requires one (`BinOp.left`, `Call.func`, `If.test`). An optional
+    // field (`Return.value`, `arg.annotation`, a `slice` bound) is read with child(). Throws AstBuildError if it is
+    // missing, which only a tree that natpy itself built wrongly can cause.
+    const AstNode& node(const std::string& field_name) const {
+        const AstNode* found = child(field_name);
+        if (found == nullptr) throw AstBuildError(kind_ + " without its '" + field_name + "' node");
+        return *found;
     }
 
     // Returns the list stored at `field_name`, or a shared empty list if
@@ -229,15 +236,9 @@ private:
     std::vector<std::pair<std::string, AstValue>> fields_;
 };
 
-// Parses `json_text` (natpy_ast_dump.py's stdout for a *successful* parse --
-// i.e. NOT the `{"error": "SyntaxError", ...}` shape, which parser.h checks
-// for before calling this) into an AstNode tree, stamping `file` into every
-// node's span.
-//
-// Throws AstBuildError if `json_text` is not valid JSON, or is valid JSON
-// that doesn't match the expected node shape (missing "kind", "fields" not
-// an object, etc.).
-AstNode build_ast_from_json(const std::string& json_text, const std::string& file);
+// The tree of a bridge's JSON document (parser.h reports the `{"error": ...}` shape instead of calling this), `file`
+// in every node's span. Throws json::JsonParseError if a node lacks one of its members.
+AstNode build_ast(const json::JsonValue& document, const std::string& file);
 
 // Deep-copies an AstNode subtree (every field: scalar AstValues copied by
 // value, child nodes recursively cloned, list values recursively mapped,
@@ -247,21 +248,39 @@ AstNode build_ast_from_json(const std::string& json_text, const std::string& fil
 // is owned by the ModuleOutline and must not be aliased.
 std::unique_ptr<AstNode> clone_ast_node(const AstNode& src);
 
+// Whether `a` and `b` are the same syntax, wherever they were written.
+bool same_syntax(const AstNode& a, const AstNode& b);
+
 // True for a bare `None` literal, which CPython always parses as
 // Constant(value=None) -- never a Name("None") -- confirmed by dumping
 // `ast.parse("x: int | None = None")`. Shared across sema/ and codegen/.
 inline bool is_none_literal(const AstNode& node) {
-    if (node.kind() != "Constant") return false;
-    const AstValue* value = node.get("value");
-    return value != nullptr && value->is_null();
+    return node.kind() == "Constant" && node.get("value")->is_null();
+}
+
+// What a decorator names: `d` in `@d` and in `@d(...)`.
+inline const AstNode& decorator_callee(const AstNode& decorator) {
+    return decorator.kind() == "Call" ? decorator.node("func") : decorator;
+}
+
+// The callee of a call, without the type arguments of `f[int](...)`.
+inline const AstNode& callee_without_type_args(const AstNode& call) {
+    const AstNode& func = call.node("func");
+    return func.kind() == "Subscript" ? func.node("value") : func;
+}
+
+// The object at the root of a chain of attributes and subscripts: `a` in `a.b[i].c`.
+inline const AstNode& access_root(const AstNode& expr) {
+    const AstNode* root = &expr;
+    while (root->kind() == "Attribute" || root->kind() == "Subscript") root = &root->node("value");
+    return *root;
 }
 
 // How an annotation spells typing.Final (modules.md §8): not at all, as a bare `Final` (its type
 // is the initializer's, inferred by S4 for a module variable or class-body constant and by S5 for
 // a local), or as `Final[T]`. `typing.Final` is matched like `Final`. Shared by S2, S4, S5 and S6.
 enum class FinalAnnotation { None, Bare, Subscript };
-inline FinalAnnotation final_annotation_kind(const AstNode* annotation) {
-    if (annotation == nullptr) return FinalAnnotation::None;
+inline FinalAnnotation final_annotation_kind(const AstNode* annotation) {  // never null
     auto names_final = [](const AstNode& n) {
         if (n.kind() == "Name") return n.string_field("id").value_or("") == "Final";
         if (n.kind() == "Attribute") return n.string_field("attr").value_or("") == "Final";
@@ -269,8 +288,7 @@ inline FinalAnnotation final_annotation_kind(const AstNode* annotation) {
     };
     if (names_final(*annotation)) return FinalAnnotation::Bare;
     if (annotation->kind() == "Subscript") {
-        const AstNode* base = annotation->child("value");
-        if (base != nullptr && names_final(*base)) return FinalAnnotation::Subscript;
+        if (names_final(annotation->node("value"))) return FinalAnnotation::Subscript;
     }
     return FinalAnnotation::None;
 }
@@ -282,6 +300,13 @@ public:
 
     class iterator {
     public:
+        using iterator_category = std::forward_iterator_tag;
+        using value_type = AstNode;
+        using difference_type = std::ptrdiff_t;
+        using pointer = const AstNode*;
+        using reference = const AstNode&;
+
+        iterator() = default;
         iterator(const AstValue* at, const AstValue* end) : at_(at), end_(end) { skip(); }
         const AstNode& operator*() const { return at_->as_node(); }
         iterator& operator++() {
@@ -289,14 +314,14 @@ public:
             skip();
             return *this;
         }
-        bool operator!=(const iterator& other) const { return at_ != other.at_; }
+        bool operator==(const iterator& other) const { return at_ == other.at_; }
 
     private:
         void skip() {
             while (at_ != end_ && !at_->is_node()) ++at_;
         }
-        const AstValue* at_;
-        const AstValue* end_;
+        const AstValue* at_ = nullptr;
+        const AstValue* end_ = nullptr;
     };
 
     iterator begin() const { return {items_.data(), items_.data() + items_.size()}; }
@@ -327,6 +352,18 @@ void for_each_child(const AstNode& node, Visit&& visit) {
         visit(child);
         return false;
     });
+}
+
+// Calls `visit(value, field_name)` with every value that holds a direct child of `node`, which `visit` may replace.
+template <typename Visit>
+void for_each_child_value(AstNode& node, Visit&& visit) {
+    for (auto& [field, value] : node.fields_mutable()) {
+        if (value.is_node()) visit(value, field);
+        if (!value.is_list()) continue;
+        for (AstValue& item : value.as_list_mutable()) {
+            if (item.is_node()) visit(item, field);
+        }
+    }
 }
 
 // How a name gets bound in a scope. A function body holds no import, class, `match` or `async` construct

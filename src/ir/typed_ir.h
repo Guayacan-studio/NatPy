@@ -827,7 +827,7 @@ struct TypedAnnotations {
             // operator of `Ref<A>` and an `int` exists.
             Dunder,
         };
-        enum class Container : uint8_t { Tuple, Sequence, Set, Dict, OrderedDict };
+        enum class Container : uint8_t { Tuple, Sequence, Set, Dict, OrderedDict, Array };
         Rule rule = Rule::Operands;
         Container container = Container::Tuple;
         Flow left;

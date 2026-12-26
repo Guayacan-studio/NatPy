@@ -82,8 +82,8 @@ std::variant<BindingPlan, BindingError> bind_call_arguments(const ResolvedFuncti
         // working), so by_ast lookups keyed on this pointer agree.
         for (size_t i = positional_used; i < positional_args.size(); ++i) {
             const AstNode* arg = positional_args[i];
-            if (arg->kind() == "Starred" && arg->child("value") != nullptr) {
-                vararg_collected.push_back(arg->child("value"));
+            if (arg->kind() == "Starred") {
+                vararg_collected.push_back(&arg->node("value"));
                 vararg_spread_flags.push_back(true);
             } else {
                 vararg_collected.push_back(arg);
@@ -108,7 +108,7 @@ std::variant<BindingPlan, BindingError> bind_call_arguments(const ResolvedFuncti
         if (!kw.name.has_value()) {
             // A call-site `**expr` spread merges into `**kwargs`; its keys are unknown until run time, so it can
             // never fill a named parameter statically.
-            if (!kwarg_index.has_value() || kw.value == nullptr) {
+            if (!kwarg_index.has_value()) {
                 BindingError err;
                 err.kind = BindingErrorKind::UnsupportedSpread;
                 err.message = "cannot spread '**' argument into '" + fn.name +

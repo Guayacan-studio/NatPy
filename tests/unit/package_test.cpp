@@ -22,6 +22,11 @@
 #include <string>
 #include <vector>
 
+#if !defined(_WIN32)
+#include <csignal>
+#include <sys/resource.h>
+#endif
+
 #include "miniz.h"
 
 #include "../../src/driver/long_path.h"
@@ -461,6 +466,9 @@ void test_version_ordering() {
     NATPY_CHECK(compare("1.1.post88+geb61997", "1.2") < 0);
     NATPY_CHECK(compare("1.1+dirty", "1.1.post1") < 0);
 
+    NATPY_CHECK(compare("0.0", "0") == 0);
+
+    NATPY_CHECK(!parse_version("1.0+").has_value() && !parse_version("1.0+a{").has_value() && !parse_version("1.0+a~b").has_value());
     NATPY_CHECK(*parse_version("1.0") < *parse_version("1.1"));
     NATPY_CHECK(!(*parse_version("1.1") < *parse_version("1.0")));
 }
@@ -488,6 +496,7 @@ void test_git_describe() {
     // Surrounding whitespace (the trailing newline of `git describe`) is ignored.
     NATPY_CHECK_EQ(describe_version("v1.1-88-geb61997\n"), "1.1.post88+geb61997");
     NATPY_CHECK_EQ(describe_version("  v1.1 "), "1.1");
+    NATPY_CHECK_EQ(describe_version("\t\f\vv1.1\r\n"), "1.1");
 
     // An abbreviated hash is a hash even when it is made only of decimal digits (7 or more); a short all-digit text
     // stays a version, and a short hash that is not a version is still a hash.
@@ -512,6 +521,9 @@ void test_git_describe() {
         NATPY_CHECK(!version_from_git_describe("-dirty", &error).has_value());
         NATPY_CHECK(!version_from_git_describe("v1.0-g1234567", &error).has_value());
         NATPY_CHECK(!version_from_git_describe("-gabc1234", &error).has_value());
+        NATPY_CHECK(!version_from_git_describe("vlatest").has_value());   // no error text requested
+        NATPY_CHECK(!version_from_git_describe("v1-99999999999999999999-gabc1234", &error).has_value());
+        NATPY_CHECK(error.find("too large") != std::string::npos);
     }
 }
 
@@ -544,6 +556,9 @@ void test_release_tag_gate() {
     NATPY_CHECK_EQ(release_tag_mismatch("1.1+local", "v1.1").value_or("<ok>"),
                    "version '1.1+local' is not the release 'v1.1': it has a local version segment");
     NATPY_CHECK(release_tag_mismatch("1.1.0.post1", "v1.1").has_value());
+    NATPY_CHECK(release_tag_mismatch("0+local", "v1.1").value_or("<ok>").ends_with("it has a local version segment"));
+    NATPY_CHECK(release_tag_mismatch("0.post3+gabc1234", "v1.1").value_or("<ok>").ends_with("3 commits past the tag"));
+    NATPY_CHECK(release_tag_mismatch("1.1+dev", "v1.1").has_value());
     NATPY_CHECK(release_tag_mismatch("1.1rc1", "v1.1").has_value());
 
     // A tag that is not itself a release cannot gate anything: a describe suffix, a dirty marker, a local or post
@@ -641,10 +656,13 @@ void test_requirements() {
     // A semicolon inside the marker is part of the marker.
     NATPY_CHECK_EQ(parse_requirement("lib; platform_machine == 'a;b'")->marker, "platform_machine == 'a;b'");
 
+    NATPY_CHECK_EQ(format_requirement(*parse_requirement("a_b.c==1_0-1; (os_name == 'x')")), "a_b.c==1_0-1; (os_name == 'x')");
+    NATPY_CHECK(!parse_requirement("lib; )(").has_value());   // no error text requested
+
     // Malformed lines and URL requirements are refused.
     for (const char* bad : {"", ">=1", "lib[a", "lib>=", "lib 1.0", "lib @ https://example.org/lib.whl",
                             "lib; ", "lib; (python_version < '3'", "-lib", "lib[a b]", "lib[x] @ file:///a.whl",
-                            "lib>=1,", "lib>=1 <2"}) {
+                            "lib>=1,", "lib>=1 <2", "lib (>=1", "lib; os_name == 'x", "lib; os_name)"}) {
         std::string error;
         NATPY_CHECK(!parse_requirement(bad, &error).has_value());
         NATPY_CHECK(!error.empty());
@@ -770,45 +788,97 @@ void test_base64url() {
                    "2Nna29zd3t_g4eLj5OXm5-jp6uvs7e7v8PHy8_T19vf4-fr7_P3-_w");
 }
 
-void test_sha256_file() {
+// The digest of an entry is that of the bytes stored, whatever its size and wherever they come from.
+void test_entry_digests() {
     TempDir dir;
-
-    // A file larger than two 1 MiB read chunks: the digest equals the in-memory one.
     const std::string big = make_payload(2 * 1024 * 1024 + 123, 7);
     NATPY_REQUIRE(write_file(dir.path() / "big.bin", big));
-    {
-        std::string error;
-        const std::optional<FileDigest> digest = sha256_file(dir.path() / "big.bin", &error);
-        NATPY_REQUIRE(digest.has_value());
-        NATPY_CHECK(digest->sha256 == sha256(big));
-        NATPY_CHECK_EQ(digest->size, big.size());
-    }
-
-    // An empty file and a one-byte file.
     NATPY_REQUIRE(write_file(dir.path() / "empty", ""));
-    NATPY_REQUIRE(write_file(dir.path() / "one", "a"));
-    {
-        const std::optional<FileDigest> empty = sha256_file(dir.path() / "empty");
-        NATPY_REQUIRE(empty.has_value());
-        NATPY_CHECK_EQ(hex_digest(empty->sha256), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
-        NATPY_CHECK_EQ(empty->size, 0u);
-        const std::optional<FileDigest> one = sha256_file(dir.path() / "one");
-        NATPY_REQUIRE(one.has_value());
-        NATPY_CHECK_EQ(hex_digest(one->sha256), "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb");
-        NATPY_CHECK_EQ(one->size, 1u);
-    }
-
-    // A file that is not there, and a directory, are errors that name the path.
-    {
-        std::string error;
-        NATPY_CHECK(!sha256_file(dir.path() / "missing.bin", &error).has_value());
-        NATPY_CHECK(error.find("missing.bin") != std::string::npos);
-        error.clear();
-        NATPY_CHECK(!sha256_file(dir.path(), &error).has_value());
-        NATPY_CHECK(!error.empty());
-        NATPY_CHECK(!sha256_file(dir.path() / "missing.bin").has_value());  // no error text requested
+    for (const int level : {0, 6}) {
+        ZipWriter writer;
+        ZipOptions options;
+        options.compression_level = level;
+        NATPY_REQUIRE(writer.open(dir.path() / "digests.zip", options));
+        EntryDigest digest;
+        NATPY_REQUIRE(writer.add_file("big", dir.path() / "big.bin", &digest));
+        NATPY_CHECK(digest.sha256 == sha256(big));
+        NATPY_CHECK_EQ(digest.size, big.size());
+        NATPY_REQUIRE(writer.add_file("empty", dir.path() / "empty", &digest));
+        NATPY_CHECK_EQ(hex_digest(digest.sha256), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        NATPY_CHECK_EQ(digest.size, 0u);
+        NATPY_REQUIRE(writer.add_bytes("one", "a", &digest));
+        NATPY_CHECK_EQ(hex_digest(digest.sha256), "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb");
+        NATPY_CHECK_EQ(digest.size, 1u);
+        NATPY_REQUIRE(writer.finish());
+        NATPY_CHECK(read_zip(read_file(dir.path() / "digests.zip")).entries[0].data == big);
     }
 }
+
+#if !defined(_WIN32)
+// A disk that fills up: no file of this process may grow beyond `bytes` while the object lives.
+class FileSizeLimit {
+public:
+    explicit FileSizeLimit(rlim_t bytes) {
+        std::signal(SIGXFSZ, SIG_IGN);
+        getrlimit(RLIMIT_FSIZE, &before_);
+        const rlimit limit{bytes, before_.rlim_max};
+        setrlimit(RLIMIT_FSIZE, &limit);
+    }
+    ~FileSizeLimit() { setrlimit(RLIMIT_FSIZE, &before_); }
+
+private:
+    rlimit before_{};
+};
+
+void test_failing_output() {
+    TempDir dir;
+    const fs::path archive = dir.path() / "full.zip";
+    const auto fails = [&](const ZipWriter& writer, const std::string& part) {
+        if (!contains(writer.error(), part) || !contains(writer.error(), " (")) PACKAGE_FAIL("unexpected error: " + writer.error());
+        NATPY_CHECK(!fs::exists(archive));
+    };
+    {   // while an entry is written
+        ZipWriter writer;
+        NATPY_REQUIRE(writer.open(archive));
+        const FileSizeLimit limit(1000);
+        NATPY_CHECK(!writer.add_bytes("big", make_payload(1 << 20, 3)));
+        fails(writer, "cannot add the entry 'big' to '");
+    }
+    {   // while the directory of the entries is written
+        ZipWriter writer;
+        NATPY_REQUIRE(writer.open(archive));
+        NATPY_REQUIRE(writer.add_bytes(std::string(60000, 'n'), "x"));
+        const FileSizeLimit limit(1000);
+        NATPY_CHECK(!writer.finish());
+        fails(writer, "cannot finish the archive '");
+    }
+    {   // when what was buffered reaches the disk at the end
+        ZipWriter writer;
+        NATPY_REQUIRE(writer.open(archive));
+        NATPY_REQUIRE(writer.add_bytes("small", "x"));
+        const FileSizeLimit limit(60);   // the entry fits, the directory does not
+        NATPY_CHECK(!writer.finish());
+        fails(writer, "cannot finish the archive '");
+    }
+    // The wheel leaves nothing behind either, and an unreadable source is named.
+    WheelSpec spec;
+    spec.metadata.name = "full";
+    spec.metadata.version = "1";
+    const WheelResult whole = write_wheel(dir.path() / "dist", spec);
+    const std::uintmax_t size = fs::file_size(whole.path);
+    fs::remove(whole.path);
+    for (const std::uintmax_t enough_for : {std::uintmax_t{10}, size - 10}) {
+        const FileSizeLimit limit(enough_for);
+        NATPY_CHECK(!write_wheel(dir.path() / "dist", spec).ok);
+    }
+    NATPY_CHECK(directory_listing(dir.path() / "dist").empty());
+    NATPY_REQUIRE(write_file(dir.path() / "secret", "x"));
+    fs::permissions(dir.path() / "secret", fs::perms::none);
+    spec.files = {{"x", dir.path() / "secret", std::nullopt}};
+    const WheelResult unreadable = write_wheel(dir.path() / "dist", spec);
+    NATPY_CHECK(contains(unreadable.error, "secret' is not a file that can be read"));
+}
+#endif
 
 // ---------------------------------------------------------------------------------------------------------------
 // The zip writer
@@ -939,7 +1009,7 @@ void test_zip_writer_errors() {
     }
 
     // Names that cannot be stored.
-    for (const char* bad : {"", "/abs.txt", "dir/", "back\\slash.txt", "tab\there.txt", "line\nbreak"}) {
+    for (const char* bad : {"", "/abs.txt", "dir/", "back\\slash.txt", "tab\there.txt", "line\nbreak", "del\x7f"}) {
         const fs::path archive = dir.path() / "badname.zip";
         ZipWriter writer;
         NATPY_REQUIRE(writer.open(archive));
@@ -973,6 +1043,16 @@ void test_zip_writer_errors() {
         NATPY_CHECK(!writer.error().empty());
         NATPY_CHECK(!fs::exists(archive));
     }
+
+#if defined(__linux__)
+    // A file that holds more than its size says, as one another process is writing does.
+    {
+        ZipWriter writer;
+        NATPY_REQUIRE(writer.open(dir.path() / "growing.zip"));
+        NATPY_CHECK(!writer.add_file("version", "/proc/version"));
+        NATPY_CHECK(contains(writer.error(), "or is being written"));
+    }
+#endif
 
     // An archive that is never finished does not stay behind.
     {
@@ -1018,8 +1098,20 @@ void test_zip_writer_errors() {
         NATPY_CHECK(writer.add_bytes("x", "y"));
         NATPY_REQUIRE(writer.finish());
         NATPY_CHECK(!writer.add_bytes("z", "w"));
+        NATPY_CHECK(contains(writer.error(), "already finished"));
+        NATPY_CHECK(!writer.open(archive));
+        NATPY_CHECK(!writer.add_file("z", archive));
         NATPY_CHECK(fs::exists(archive));  // a finished archive is left alone
         NATPY_CHECK(read_zip(read_file(archive)).valid);
+    }
+
+    {
+        ZipWriter writer;
+        NATPY_REQUIRE(writer.open(dir.path() / "twice.zip"));
+        NATPY_CHECK(!writer.open(dir.path() / "twice.zip"));
+        NATPY_CHECK(contains(writer.error(), "already open"));
+        ZipWriter not_open;
+        NATPY_CHECK(!not_open.add_file("x", dir.path() / "twice.zip"));
     }
 
     // An empty archive is a valid archive.
@@ -1378,6 +1470,8 @@ void test_render_metadata() {
         people.version = "1";
         people.authors = {{"One", ""}, {"", ""}, {"Two", ""}};
         NATPY_CHECK_EQ(render_metadata(people), "Metadata-Version: 2.4\nName: x\nVersion: 1\nAuthor: One, Two\n");
+        people.authors = {{"A \\ \"B\", Inc.", "ab@example.org"}};
+        NATPY_CHECK(contains(render_metadata(people), "Author-email: \"A \\\\ \\\"B\\\", Inc.\" <ab@example.org>\n"));
     }
 
     // A description without a content type still follows the blank line; a content type without a body is only a
@@ -1816,10 +1910,6 @@ void test_unicode_and_long_paths() {
         NATPY_REQUIRE(zip.valid && zip.entries.size() == 4);
         NATPY_CHECK(zip.entries[0].data == payload);
 
-        // Hashing and streaming a file by its long path directly.
-        const std::optional<FileDigest> digest = sha256_file(source);
-        NATPY_REQUIRE(digest.has_value());
-        NATPY_CHECK(digest->sha256 == sha256(payload));
         fs::remove_all(extended_path(dir.path() / std::string(90, 'a')), ec);
     }
 }
@@ -1886,8 +1976,13 @@ void test_write_wheel_errors() {
         spec.tag = "py3-none";
         expect_rejected(spec, "py3-none");
     }
+    for (const char* tag : {"py3--any", "py3-none-a/b"}) {
+        WheelSpec spec = payload_wheel_spec(bundle);
+        spec.tag = tag;
+        expect_rejected(spec, tag);
+    }
     for (const char* bad_path :
-         {"", "/abs", "dir/", "a//b", "a/../b", "./a", "a/./b", "a\\b", "c:/x", "a/b:c", "tab\tname"}) {
+         {"", "/abs", "dir/", "a//b", "a/../b", "./a", "a/./b", "a\\b", "c:/x", "a/b:c", "tab\tname", "del\x7f"}) {
         WheelSpec spec = payload_wheel_spec(bundle);
         WheelFile bad;
         bad.archive_path = bad_path;
@@ -1942,6 +2037,17 @@ void test_write_wheel_errors() {
         NATPY_CHECK(!result.error.empty());
     }
 
+    // A directory that holds something sits where the wheel should go.
+    {
+        const WheelSpec spec = payload_wheel_spec(bundle);
+        const fs::path occupied = dir.path() / "occupied";
+        NATPY_REQUIRE(fs::create_directories(occupied / wheel_filename(spec) / "x"));
+        const WheelResult result = write_wheel(occupied, spec);
+        NATPY_CHECK(!result.ok);
+        NATPY_CHECK(contains(result.error, "cannot write '"));
+        NATPY_CHECK_EQ(directory_listing(occupied).size(), 1u);
+    }
+
     // A wheel with no payload at all is still a wheel.
     {
         WheelSpec spec;
@@ -1970,7 +2076,10 @@ int main() {
     test_requirements();
     test_sha256();
     test_base64url();
-    test_sha256_file();
+    test_entry_digests();
+#if !defined(_WIN32)
+    test_failing_output();
+#endif
     test_zip64_decision();
     test_zip_writer_basic();
     test_zip_writer_errors();

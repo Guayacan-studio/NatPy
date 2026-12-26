@@ -1,0 +1,343 @@
+# natpy-test: kind=case expect=run
+# summary: Valid programs whose types come from a corner: empty containers next to each other, isinstance() of functions and of calls, values of a bounded type parameter
+# exercises: 02-runtime-library/collections.md, 01-type-system/runtime-type-info.md
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from enum import Enum
+
+from test_registry import ITestRegistry
+
+
+def no_items() -> set[int]:
+    return set([])
+
+
+def how_many(items: set[int]) -> int:
+    return len(items)
+
+
+def test_empty_containers() -> None:
+    assert frozenset() == frozenset([]) and set([]) == set() and frozenset([]) == frozenset(())
+    assert set() == set() and [] == [] and dict() == {} and [] + [] == [] and frozenset() | frozenset() == frozenset()
+    assert len(frozenset([])) == 0 and how_many(set([])) == 0 and no_items() == set()
+    a: set[int] = set([])
+    a.add(1)
+    b = set([])
+    assert a == {1} and len(b) == 0 and set([]) != {1}
+
+
+class Counter:
+    n: int = 0
+
+    def bump(self) -> None:
+        self.n += 1
+
+    def __call__(self) -> int:
+        return self.n
+
+
+def one() -> int:
+    return 1
+
+
+def is_function(f: Callable[[], int]) -> str:
+    return f"{isinstance(f, Callable)} {isinstance(f, (int, Callable))} {isinstance(f, int)} {isinstance(f, object)}"
+
+
+def of_maybe(x: Counter | None, d: D | None) -> str:
+    return f"{isinstance(x, object)} {isinstance(d, (str, object))} {isinstance(d, A)}"
+
+
+def test_isinstance_of_what_may_be_none() -> None:
+    assert of_maybe(None, None) == "True True False" and of_maybe(Counter(), D()) == "True True True"
+
+
+def test_isinstance_of_functions_and_calls() -> None:
+    c = Counter()
+    assert not isinstance(c.bump(), int) and c.n == 1
+    if isinstance(c.bump(), (int, str)):
+        c.n = 10
+    assert c() == 2
+    assert is_function(one) == "True True False True" and is_function(lambda: 2) == "True True False True"
+    assert isinstance(one, Callable) and isinstance(lambda: 1, Callable) and not isinstance(None, Callable)
+    assert isinstance(c, Callable) and not isinstance(1, Callable) and not isinstance("a", Callable)
+
+
+class A:
+    x: int = 1
+
+    def me(self) -> str:
+        return "A"
+
+
+class D(A):
+    y: int = 2
+
+    def me(self) -> str:
+        return "D"
+
+    def d(self) -> str:
+        return "d"
+
+
+class E(D):
+    pass
+
+
+def shown(d: D) -> int:
+    return d.y
+
+
+def tested[T: A](x: T) -> str:
+    if isinstance(x, D):
+        d: D = x
+        xs: list[D] = [x]
+        return f"{x.y} {x.d()} {d.y} {shown(x)} {len(xs)} {x.me()}"
+    return x.me()
+
+
+def same[T: A](x: T, y: T) -> T:
+    if not isinstance(x, D):
+        return y
+    x.y = 5
+    y = x
+    both: list[T] = [x, y]
+    return both[1]
+
+
+def maybe[T: A](x: T | None) -> str:
+    if isinstance(x, D):
+        return x.d()
+    return "none" if x is None else x.me()
+
+
+def narrowed[T: A](x: T) -> D | None:
+    return x if isinstance(x, D) else None
+
+
+def total[T: A](xs: list[T]) -> int:
+    return sum(x.y for x in xs if isinstance(x, D)) + len([x for x in xs if isinstance(x, D) and x.y == 2])
+
+
+class Holder[T: A]:
+    v: T
+
+    def __init__(self, v: T) -> None:
+        self.v = v
+
+    def go(self) -> str:
+        if isinstance(self.v, D):
+            e: D = self.v
+            return self.v.d() + e.d()
+        return "-"
+
+
+def test_isinstance_of_a_bounded_parameter() -> None:
+    assert (tested(A()), tested(D()), tested(E())) == ("A", "2 d 2 2 1 D", "2 d 2 2 1 D")
+    assert same(A(), D()).me() == "D" and same(D(), D()).me() == "D"
+    assert (maybe(A()), maybe(D())) == ("A", "d")
+    assert narrowed(A()) is None and narrowed(D()) is not None
+    assert total([A(), D()]) == 3 and total([D(), D()]) == 6
+    assert Holder(D()).go() == "dd" and Holder(A()).go() == "-"
+
+
+class Letters:
+    def __iter__(self) -> Iterator[str]:
+        yield "a"
+        yield "b"
+
+
+def summed[T: Iterable[int]](x: T) -> int:
+    n = 0
+    for q in x:
+        n += q
+    return n + sum(q for q in x)
+
+
+def joined[T: Letters](x: T) -> str:
+    return "".join([q for q in x]) + "".join(q.upper() for q in x)
+
+
+def entries[T: Mapping[str, int]](x: T) -> str:
+    s = ""
+    for k in x:
+        s += k + str(x[k])
+    return s
+
+
+def items[T: Sequence[str]](x: T) -> str:
+    return x[0] + str([q for q in x])
+
+
+def test_loops_over_a_bounded_parameter() -> None:
+    assert summed([1, 2]) == 6 and summed({5}) == 10
+    assert joined(Letters()) == "abAB" and entries({"k": 1}) == "k1"
+    assert items(["x", "y"]) == "x['x', 'y']"
+
+
+class Box[T]:
+    v: T
+
+    def __init__(self, v: T) -> None:
+        self.v = v
+
+    def __neg__(self) -> T:
+        return self.v
+
+    def __invert__(self) -> str:
+        return "inv"
+
+
+class IntBox(Box[int]):
+    pass
+
+
+def negated[Q: IntBox](q: Q) -> int:
+    a: str = ~q
+    b = -q
+    return b + len(a) + -q
+
+
+def opposite[Q: float](q: Q) -> Q:
+    return -q
+
+
+def test_unary_operators_of_a_bounded_parameter() -> None:
+    assert negated(IntBox(5)) == 13 and opposite(2.5) == -2.5
+
+
+class Color(Enum):
+    RED = 1
+
+
+def test_calls() -> None:
+    assert Color(value=1) is Color.RED
+    nested = list(list(list(list(list(list(list(list(list([1])))))))))
+    assert nested == [1]
+
+
+def applied(f: Callable[[int], int]) -> int:
+    return f(5)
+
+
+def test_lambdas_that_return_lambdas() -> None:
+    add = lambda q: lambda r: q + r
+    one_more = add(1)
+    join = add("a")
+    add(2)
+    assert one_more(2) + one_more(3) == 7 and join("c").upper() == "AC"
+    three = lambda q: lambda r: lambda s: q + r + s
+    third = three(1)
+    last = third(2)
+    held: Callable[[int], int] = last
+    assert last(3) == 6 and applied(last) == 8 and held(1) == 4
+
+
+def many[T](*xs: T) -> list[T]:
+    return [x for x in xs]
+
+
+def shown_as_object(o: object) -> str:
+    return str(o)
+
+
+def test_calls_that_bind_nothing() -> None:
+    n = 2
+    many()
+    assert f"{many()}" == "[]" and len(many()) == 0 and shown_as_object(many()) == "[]" and str([] * n) == "[]"
+    assert len([] * 2) == 0 and [] + [] + [] == [] and [q for q in [] + []] == []
+
+
+def either[T: A](x: T, d: T) -> T:
+    return x if isinstance(x, D) else d
+
+
+def collected[T: A](x: T, others: list[T]) -> list[T]:
+    if isinstance(x, D):
+        ys = [x] + others
+        kept = {"k": x}
+        kept["j"] = others[0]
+        held = Box(x)
+        others.append(held.v)
+        x = others[0]
+        return ys
+    return [x]
+
+
+def in_displays[T: A](x: T, y: T | None) -> int:
+    if isinstance(x, D) and isinstance(y, D):
+        ds: list[D] = [x, D()]
+        by_name: dict[str, D] = {"x": x}
+        pair: tuple[D, int] = (x, 1)
+        what: object = x
+        picked: D = x if len(ds) > 2 else y
+        return len(ds) + len(by_name) + pair[1] + picked.y + (1 if what is not None else 0)
+    return 0
+
+
+def test_a_tested_value_in_displays() -> None:
+    assert in_displays(D(), D()) == 7 and in_displays(D(), None) == 0
+
+
+def test_a_tested_value_stays_of_its_parameter() -> None:
+    assert either(D(), D()).me() == "D" and either(A(), D()).me() == "D"
+    more: list[A] = [A()]
+    assert len(collected(D(), [D()])) == 2 and len(collected(A(), more)) == 1
+
+
+def concatenated[S: list[int]](a: S, b: S) -> S:
+    return a + b
+
+
+def repeated[S: list[int]](a: S) -> S:
+    return a * 2
+
+
+def popped[S: list[int]](a: S) -> int:
+    return a.pop() + 1
+
+
+def merged[S: set[int]](a: S, b: S) -> int:
+    return len(a | b)
+
+
+def members[B: Box[int]](a: B) -> int:
+    v = a.v
+    return v + a.v + 1 + -a
+
+
+class Vector:
+    x: int
+
+    def __init__(self, x: int) -> None:
+        self.x = x
+
+    def __neg__(self) -> Vector:
+        return Vector(-self.x)
+
+
+def with_opposite[V: Vector](v: V) -> list[V]:
+    pair = [v, -v]
+    return pair
+
+
+def test_bounds_with_type_arguments() -> None:
+    assert concatenated([1], [2]) == [1, 2] and repeated([1]) == [1, 1] and popped([1, 2]) == 3
+    assert merged({1}, {2}) == 2 and members(IntBox(4)) == 13
+    assert with_opposite(Vector(3))[1].x == -3
+
+
+def test_discovery(registry: ITestRegistry) -> None:
+    registry.add_test_method(test_empty_containers, test_empty_containers.__name__)
+    registry.add_test_method(test_isinstance_of_functions_and_calls, test_isinstance_of_functions_and_calls.__name__)
+    registry.add_test_method(test_isinstance_of_a_bounded_parameter, test_isinstance_of_a_bounded_parameter.__name__)
+    registry.add_test_method(test_loops_over_a_bounded_parameter, test_loops_over_a_bounded_parameter.__name__)
+    registry.add_test_method(test_unary_operators_of_a_bounded_parameter, test_unary_operators_of_a_bounded_parameter.__name__)
+    registry.add_test_method(test_calls, test_calls.__name__)
+    registry.add_test_method(test_lambdas_that_return_lambdas, test_lambdas_that_return_lambdas.__name__)
+    registry.add_test_method(test_calls_that_bind_nothing, test_calls_that_bind_nothing.__name__)
+    registry.add_test_method(test_a_tested_value_stays_of_its_parameter, test_a_tested_value_stays_of_its_parameter.__name__)
+    registry.add_test_method(test_bounds_with_type_arguments, test_bounds_with_type_arguments.__name__)
+    registry.add_test_method(test_isinstance_of_what_may_be_none, test_isinstance_of_what_may_be_none.__name__)
+    registry.add_test_method(test_a_tested_value_in_displays, test_a_tested_value_in_displays.__name__)

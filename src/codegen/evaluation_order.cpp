@@ -7,6 +7,7 @@
 
 namespace natpy::codegen {
 
+using namespace natpy::analysis;
 using namespace natpy::frontend;
 using namespace natpy::ir;
 using namespace natpy::sema;
@@ -48,9 +49,9 @@ bool is_side_effect_free_leaf(const TypedNode& n) {
 }
 
 bool is_super_zero_arg_call_ast(const AstNode* expr) {
-    if (expr == nullptr || expr->kind() != "Call") return false;
+    if (!is_kind(expr, "Call")) return false;
     const AstNode* f = expr->child("func");
-    return f != nullptr && f->kind() == "Name" && f->string_field("id").value_or("") == "super";
+    return is_name(f, "super");
 }
 
 bool display_has_unpack(const TypedNode& node) {
@@ -65,12 +66,10 @@ namespace {
 // `a + b` of two plain, non-nullable `str`s.
 bool is_str_sum(const TypedNode& n) {
     const AstNode* op = n.kind == TypedNodeKind::BinOp ? n.ast->child("op") : nullptr;
-    return op != nullptr && op->kind() == "Add" && n.children.size() == 2 && !n.annotations.resolved_dunder.has_value() &&
+    return is_kind(op, "Add") && n.children.size() == 2 && !n.annotations.resolved_dunder.has_value() &&
            n.annotations.conversions.empty() &&
-           std::all_of(n.children.begin(), n.children.end(), [](const TypedNode& c) {
-               return c.type.has_value() && !c.type->nullable && !c.type->is_generator && !c.type->is_type_param &&
-                      is_builtins_module(c.type->id.module) && c.type->id.name == "str";
-           });
+           std::all_of(n.children.begin(), n.children.end(),
+                       [](const TypedNode& c) { return is_builtin_value(c.type, {"str"}); });
 }
 
 }  // namespace
@@ -91,10 +90,10 @@ bool repeats_list_literal(const TypedNode& node) {
     const std::optional<ResolvedType>& count = node.children[1].type;
     const std::optional<natpy::ir::CalleeRef>& callee = node.annotations.callee;
     return list.kind == TypedNodeKind::ListExpr && !list.children.empty() && !display_has_unpack(list) &&
-           !node.annotations.dunder_reflected && !node.children[1].annotations.conversions.has(ConversionKind::ExactCast) &&
-           callee.has_value() && callee->kind == natpy::ir::CalleeRef::Kind::Function &&
-           callee->key == "builtins::list.__mul__" &&
-           count.has_value() && !count->nullable && count->id.module.empty() && count->id.name == "int";
+           !node.annotations.dunder_reflected &&
+           !node.children[1].annotations.conversions.has(ConversionKind::ExactCast) && callee.has_value() &&
+           callee->kind == natpy::ir::CalleeRef::Kind::Function && callee->key == "builtins::list.__mul__" &&
+           count.has_value() && !count->nullable && is_core_type(count->id, "int");
 }
 
 void collect_embedded_named_exprs(const TypedNode& node, std::vector<const TypedNode*>& out) {
@@ -207,7 +206,7 @@ static bool looks_inside(const ResolvedType& t) {
     const std::function<bool(const TypeId&)> inside = [&](const TypeId& id) {
         const bool builtin = is_builtins_module(id.module);
         if (builtin && (id.name == "int" || id.name == "float" || id.name == "bool" || kFixed.count(id.name) != 0)) return false;
-        if (id.module.empty() && id.name == "tuple") return std::any_of(id.args.begin(), id.args.end(), inside);
+        if (is_core_type(id, "tuple")) return std::any_of(id.args.begin(), id.args.end(), inside);
         return true;
     };
     return !t.is_none_marker && !t.is_native_cpp && inside(t.id);
@@ -215,7 +214,7 @@ static bool looks_inside(const ResolvedType& t) {
 
 bool reads_length(const TypedNode& call) {
     const AstNode* func = call.ast->child("func");
-    if (func == nullptr || func->kind() != "Name" || func->string_field("id").value_or("") != "len" ||
+    if (!is_kind(func, "Name") || func->string_field("id").value_or("") != "len" ||
         call.annotations.callee_name_rebound || call.children.size() != 1 || !call.children[0].type.has_value()) {
         return false;
     }
@@ -241,7 +240,7 @@ EvalFacts EvaluationOrder::facts(const TypedNode& n, const std::set<std::string>
     auto any_user_operand = [&]() {
         for (const TypedNode& c : n.children) {
             if (!c.type.has_value()) continue;
-            const bool object = c.type->id.module.empty() && c.type->id.name == "object";  // of whatever class
+            const bool object = is_core_type(c.type->id, "object");  // of whatever class
             if (object || c.type->is_type_param || type_is_user_class(c.type)) return true;
         }
         return false;
@@ -256,7 +255,7 @@ EvalFacts EvaluationOrder::facts(const TypedNode& n, const std::set<std::string>
     if (evaluated_(n)) return kInert;
     if (n.annotations.conversions.has(ConversionKind::Unbox)) return kEffectful;
     // A type parameter's value may be a None no `object` slot takes.
-    if (n.annotations.conversions.has(ConversionKind::Box) && n.type.has_value() && n.type->is_type_param) {
+    if (n.annotations.conversions.has(ConversionKind::Box) && is_type_param(n.type)) {
         return kEffectful;
     }
     switch (n.kind) {
@@ -280,7 +279,7 @@ EvalFacts EvaluationOrder::facts(const TypedNode& n, const std::set<std::string>
         case TypedNodeKind::BinOp: {
             if (n.annotations.resolved_dunder.has_value() || any_user_operand()) return kEffectful;
             const AstNode* op = n.ast->child("op");
-            const std::string opk = op != nullptr ? op->kind() : std::string();
+            const std::string opk = kind_of(op);
             // Division and modulo raise on zero, a shift on a negative count, a power on 0 ** -1.
             if (opk == "Div" || opk == "FloorDiv" || opk == "Mod" || opk == "LShift" || opk == "RShift") {
                 if (n.children.size() != 2 || n.annotations.percent_format) return kEffectful;
@@ -340,8 +339,8 @@ EvalFacts EvaluationOrder::facts(const TypedNode& n, const std::set<std::string>
             }
             // `kv[0]`: a member of a fixed tuple, picked at compile time.
             if (load && n.children.size() == 2 && n.children[0].type.has_value() && !n.children[0].type->nullable &&
-                n.children[0].type->id.module.empty() && n.children[0].type->id.name == "tuple" &&
-                is_side_effect_free_leaf(n.children[1]) && n.children[1].kind != TypedNodeKind::Name) {
+                is_core_type(n.children[0].type->id, "tuple") && is_side_effect_free_leaf(n.children[1]) &&
+                n.children[1].kind != TypedNodeKind::Name) {
                 return children();
             }
             return kEffectful;
@@ -359,8 +358,7 @@ EvalFacts EvaluationOrder::facts(const TypedNode& n, const std::set<std::string>
                 const AstNode* func = c.kind == TypedNodeKind::Call ? c.ast->child("func") : nullptr;
                 const std::string view = func != nullptr ? func->string_field("attr").value_or("") : "";
                 const bool dict_view = (view == "items" || view == "keys" || view == "values") && !c.children.empty() &&
-                                       c.children[0].type.has_value() && c.children[0].type->id.name == "dict" &&
-                                       is_builtins_module(c.children[0].type->id.module);
+                                       is_builtin(c.children[0].type, {"dict"});
                 if (dict_view || c.annotations.is_range_ctor_call) {
                     for (const TypedNode& part : c.children) own.merge(facts(part, rebound));
                 } else {
@@ -389,15 +387,15 @@ bool EvaluationOrder::computes_numbers(const TypedNode& call) const {
                      [](const TypedNode& c) { return is_python_float_or_int(c.type); })) {
         return false;
     }
-    auto math = ctx_.all_interfaces->find("math");
-    return math != ctx_.all_interfaces->end() && math->second.from_stdlib;
+    auto math = ctx_.all_interfaces.find("math");
+    return math != ctx_.all_interfaces.end() && math->second.from_stdlib;
 }
 
 // A method's receiver that is a new handle, called on a class of the program: C++ evaluates `recv` before the
 // arguments of `recv->m(...)`, and the handle lives to the end of the call.
 bool EvaluationOrder::receiver_is_sequenced(const TypedNode& call) const {
     const AstNode* func = call.ast->child("func");
-    if (func == nullptr || func->kind() != "Attribute" || call.children.empty() || !call.annotations.callee.has_value()) {
+    if (!is_kind(func, "Attribute") || call.children.empty() || !call.annotations.callee.has_value()) {
         return false;
     }
     const TypedNode& recv = call.children[0];
@@ -507,7 +505,7 @@ std::vector<const TypedNode*> EvaluationOrder::slots(const TypedNode& node) cons
     // A child of unknown position (an already-typed callee, a synthesized operand) must not be reordered
     // against the others.
     for (const TypedNode& c : node.children) {
-        if (placed.count(&c) == 0 && !(is_super_zero_arg_call_ast(c.ast))) {
+        if (placed.count(&c) == 0 && !is_super_zero_arg_call_ast(c.ast)) {
             std::set<std::string> none;
             if (effect(c, none) != EvalEffect::Inert) return {};
         }
@@ -580,10 +578,9 @@ std::vector<Operand> EvaluationOrder::operands(const TypedNode& node) const {
     if (node.kind == TypedNodeKind::Call) {
         const AstNode* func = node.ast->child("func");
         const TypedNode* recv = in_order.front();
-        const ClassInterface* recv_ci = recv->type.has_value() ? find_class_interface(recv->type->id, ctx_) : nullptr;
-        if (func != nullptr && func->kind() == "Attribute" && recv->ast == func->child("value") &&
-            recv->type.has_value() && recv->type->category == TypeCategory::Value &&
-            !(recv_ci != nullptr && recv_ci->is_value_type)) {
+        const ClassInterface* recv_ci = find_class_interface(recv->type, ctx_);
+        if (is_kind(func, "Attribute") && recv->ast == func->child("value") && is_value(recv->type) &&
+            !is_value_class(recv_ci)) {
             if (each.front().effect == EvalEffect::Effectful || !each.front().raises.empty()) return {};
             each.front() = EvalFacts{};
         }

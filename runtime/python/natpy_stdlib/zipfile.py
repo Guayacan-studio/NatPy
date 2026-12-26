@@ -74,24 +74,8 @@ _MASK_ENCRYPTED: int = 1 << 0
 _MASK_UTF_FILENAME: int = 1 << 11
 
 
-def _bytes_slice(data: bytes, start: int, end: int) -> bytes:
-    """`data[start:end]`, spelled without slice syntax -- `bytes`/`bytearray`
-    only support plain integer indexing at the codegen level, never slicing
-    (`docs/02-runtime-library/collections.md` §8), so every byte-range
-    extraction in this module goes through this loop instead (the same
-    per-byte-append idiom `struct.py`'s own `unpack_from` uses for its `s`
-    format character)."""
-    result: bytearray = bytearray()
-    i: int = start
-    while i < end:
-        result.append(data[i])
-        i += 1
-    return bytes(result)
-
-
 class BadZipFile(Exception):
-    def __init__(self, msg: str) -> None:
-        super().__init__(msg)
+    pass
 
 
 class ZipInfo:
@@ -194,25 +178,12 @@ class _ZipExtFile(RawIOBase):
 
     _data: bytes
     _pos: int
-    _closed: bool
     name: str
 
     def __init__(self, data: bytes, name: str) -> None:
         self._data = data
         self._pos = 0
-        self._closed = False
         self.name = name
-
-    def _check_closed(self) -> None:
-        if self._closed:
-            raise ValueError("I/O operation on closed file.")
-
-    @property
-    def closed(self) -> bool:
-        return self._closed
-
-    def close(self) -> None:
-        self._closed = True
 
     def readable(self) -> bool:
         self._check_closed()
@@ -244,27 +215,15 @@ class _ZipExtFile(RawIOBase):
             new_pos = len(self._data) + pos
         else:
             raise ValueError("invalid whence")
-        if new_pos < 0:
-            new_pos = 0
-        self._pos = new_pos
+        self._pos = max(0, min(new_pos, len(self._data)))
         return self._pos
 
     def read(self, size: int = -1) -> bytes:
         self._check_closed()
-        n: int = len(self._data)
-        if size < 0:
-            result: bytes = _bytes_slice(self._data, self._pos, n)
-            self._pos = n
-            return result
-        end: int = self._pos + size
-        if end > n:
-            end = n
-        result = _bytes_slice(self._data, self._pos, end)
+        end: int = len(self._data) if size < 0 else min(self._pos + size, len(self._data))
+        result: bytes = self._data[self._pos:end]
         self._pos = end
         return result
-
-    def flush(self) -> None:
-        self._check_closed()
 
     def truncate(self, size: int | None = None) -> int:
         self._check_closed()
@@ -333,8 +292,6 @@ class ZipFile:
 
         self._fp.seek(-_SZ_END_ARCH, 2)
         eocd: bytes = self._fp.read(_SZ_END_ARCH)
-        if len(eocd) != _SZ_END_ARCH:
-            raise BadZipFile("File is not a zip file")
 
         fields: tuple[object, ...] = struct.unpack(_EOCD_FMT, eocd)
         if cast(bytes, fields[0]) != _SIG_END_ARCH:
@@ -367,7 +324,7 @@ class ZipFile:
             header_offset: int = cast(int, header[16])
 
             body_start: int = pos + _SZ_CENT_DIR
-            fname_bytes: bytes = _bytes_slice(cd_bytes, body_start, body_start + fname_len)
+            fname_bytes: bytes = cd_bytes[body_start:body_start + fname_len]
             filename: str = fname_bytes.decode("utf-8")
 
             info: ZipInfo = ZipInfo(filename)
@@ -416,7 +373,7 @@ class ZipFile:
             check_byte: int = (info.crc >> 24) & 0xFF
             if plain[11] != check_byte:
                 raise RuntimeError("Bad password for file " + repr(name))
-            raw = _bytes_slice(plain, 12, len(plain))
+            raw = plain[12:]
 
         data: bytes
         if info.compress_type == ZIP_STORED:

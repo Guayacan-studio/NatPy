@@ -174,11 +174,22 @@ What a `T`-typed expression can do depends on how `T` was declared:
 
 | Declaration | What the body may do with a `T` |
 |-------------|--------------------------------|
-| `[T]` (unbounded) | what `object` offers: `is`/`is not`, `==`/`!=`, `str()`/`repr()`/`print()`/`hash()`, truthiness, storing it in a `list[T]`/`dict[K, T]`, passing it to a `T`/`T \| None`/`object` slot, `isinstance` narrowing |
+| `[T]` (unbounded) | what `object` offers: `is`/`is not` (where `T` stands for a type whose values have no identity, whether one is a copy of the other, never through a user's `__eq__`: §3a), `==`/`!=`, `str()`/`repr()`/`print()`/`hash()`, truthiness, storing it in a `list[T]`/`dict[K, T]`, passing it to a `T`/`T \| None`/`object` slot, `isinstance` narrowing |
 | `[T: SomeBase]` (bounded, nominal) | everything above, plus every member `SomeBase` declares — methods, fields and properties, dispatched virtually |
 | `[T: SomeProtocol]` (bounded, structural) | everything the protocol declares, on a type argument that merely *has* those members — a primitive, a `@value_type` struct or a reference class, with no inheritance involved |
 | `[T: Enum]` (enum-kind bound, implicit from a bare plain-`Enum` parameter annotation — see [value-vs-reference.md §7](value-vs-reference.md) point 7) | `.name` (`str`), `.value` (the erased `object`, since the admissible classes disagree on their value shape), `==`/`!=`. Exact: it admits plain `Enum` classes only — `IntEnum`/`StrEnum` erase to `int`/`str` and are annotated bare instead, needing no bound at all |
 | `[T: (A, B)]` (constrained, §6) | everything the *whole set* offers: a member or operator must be available on **every** arm, which is exactly what each instantiation compiles against. A numeric primitive arm brings its own operators |
+
+**§3a. `is` between two values of a type parameter** (`natpy_same_object`). Two handles are compared as pointers. A type
+whose values have no identity (a number, a tuple, a `@value_type`) has only copies, so `is` asks whether one is a copy of
+the other. The struct's own `==` answers when that is a synthesized comparison of fields which runs none of the user's
+code, and equal bytes always do, so a NaN is itself. Only for the others does codegen emit `natpy_same_fields`, which
+compares field by field: a struct with a user's `__eq__`, or with a field whose `==` may run one (a class handle, an
+`object`, a type parameter); one with no `==`; one
+whose `==` calls more than copies equal, having a `field(compare=False)` or a field compared by content (a `list`, a
+`dict`; not a `str`, which nothing can change); and one that holds a float beside a handle, whose bytes say nothing. The
+first group also carries `natpy_eq_runs_code`, by which `in`, `index`, `count`, `remove` and `==` of a list know to read
+it live (collections.md §6a).
 
 Reaching for anything else is a source-level error naming the fix:
 

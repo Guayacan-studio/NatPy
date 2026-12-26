@@ -28,13 +28,24 @@ import traceback
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from child_process import run_captured  # noqa: E402
 from directives import STAGES, Fixture, has_directive_header, parse_case_file, parse_project_file  # noqa: E402
 from scheduler import Job, Scheduler, default_memory_budget_mb, machine_cpus  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "tools"))
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+
+import coverage_measure  # noqa: E402
 
 HARNESS_DIR = Path(__file__).resolve().parent
 
 # Bounds one CPython oracle run, one compiled-binary run, and each helper subprocess.
 RUN_TIMEOUT_SECONDS = 200
+# Bounds one end-to-end script, whose own steps have limits of their own.
+SCRIPT_TIMEOUT_SECONDS = 3600
 TESTS_DIR = HARNESS_DIR.parent
 REPO_ROOT = TESTS_DIR.parent
 FUZZ_SCRIPT = TESTS_DIR / "fuzz" / "fuzz_frontend.py"
@@ -136,6 +147,11 @@ LIBRARY_BUNDLE_E2E_SCRIPTS = [
     # under a directory no single-byte code page can spell, JSON diagnostics,
     # the parser's encoding errors. Links a stdlib flavor too.
     HARNESS_DIR / "test_non_ascii_e2e.py",
+    # Whole builds driven through stand-in compilers: the command lines of toolchains this host lacks, what a failing
+    # one reports, and files natpy cannot write (skipped on Windows).
+    HARNESS_DIR / "test_driver_toolchains_e2e.py",
+    # The driver's front end and the modes that build nothing: no toolchain at all.
+    HARNESS_DIR / "test_driver_front_end_e2e.py",
 ]
 
 # Scripts whose independent parts (`--part K/N`, bundle_e2e_common.selected_part) run as jobs of their own, each in its
@@ -492,6 +508,8 @@ def _extra_flags(args, linkage: str = "static", cpus: int = 1) -> list[str]:
     if linkage == "shared":
         # The fixture links the shared stdlib and runs with it deployed beside it (shared-libraries.md).
         flags += ["--linkage", "shared"]
+    elif getattr(args, "coverage_stdlib", None):
+        flags += ["--lib-search", args.coverage_stdlib]
     if args is not None and (getattr(args, 'verbose', False) or getattr(args, 'verbose_failfast', False)):
         flags.append("-v")
     if args is not None and getattr(args, 'windows_toolchain', None):
@@ -523,8 +541,7 @@ def _build_timeout_seconds(args) -> int:
 
 def _run_capture(argv: list[str], timeout: int | None, env: dict[str, str] | None = None,
                  cwd: Path | None = None) -> subprocess.CompletedProcess:
-    return subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
-                          env=env, cwd=cwd)
+    return run_captured(argv, timeout, env, cwd)
 
 
 def compiler_check(natpy: str, fx: Fixture, args=None) -> subprocess.CompletedProcess:
@@ -564,10 +581,27 @@ def compiler_build(natpy: str, cxx: str, fx: Fixture, workdir: Path, backend: st
     return proc, binary, (time.monotonic() - t0) * 1000
 
 
+def _profile_dir(binary: Path) -> Path:
+    return binary.with_name(binary.name + ".profile")
+
+
 def run_binary(binary: Path, shard: tuple[int, int] | None = None) -> tuple[subprocess.CompletedProcess, float]:
+    env = _shard_env(os.environ.copy(), shard)
+    if "LLVM_PROFILE_FILE" in env:
+        # A coverage run: natpy's own profile stays natpy's, and each program has a directory for its processes.
+        env["LLVM_PROFILE_FILE"] = str(_profile_dir(binary) / "%4m.profraw")
     t0 = time.monotonic()
-    proc = _run_capture([str(binary)], timeout=RUN_TIMEOUT_SECONDS, env=_shard_env(os.environ.copy(), shard))
+    proc = _run_capture([str(binary)], timeout=RUN_TIMEOUT_SECONDS, env=env)
     return proc, (time.monotonic() - t0) * 1000
+
+
+def collect_coverage(binary: Path, args, linkage: str) -> None:
+    """Adds what the program's runs covered of the stdlib and the runtime, and drops its profiles: each is as large as
+    the program's counters."""
+    profiles = sorted(_profile_dir(binary).glob("*.profraw"))
+    if args.program_coverage is not None and linkage == "static" and profiles:
+        args.program_coverage.add(coverage_measure.export_program(binary, profiles, args.cxx or "clang++"))
+        shutil.rmtree(_profile_dir(binary), ignore_errors=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -729,6 +763,7 @@ def run_fixture(fx: Fixture, args, backend: str, linkage: str = "static", cpus: 
     if effective_stage == "build":
         return PASS, "build ok", ""
     run, native_ms = run_binary(binary)
+    collect_coverage(binary, args, linkage)
     timing = (f"python: {orc_ms:.0f}ms  " if fx.kind == "case" else "") + f"build: {build_ms:.0f}ms  native: {native_ms:.0f}ms"
     return _judge_run(run.returncode, run.stdout, run.stderr, False, orc_out, timing)
 
@@ -787,7 +822,10 @@ def run_e2e_script(script: Path, args, cpus: int, part: tuple[int, int] | None =
         argv += ["--part", f"{part[0]}/{part[1]}"]
         workdir = args.workdir / f"{script.stem}-{part[0]}"
     argv += ["--workdir", str(workdir)]
-    return _script_result(_run_capture(argv, timeout=None, env=_script_env(cpus), cwd=REPO_ROOT))
+    try:
+        return _script_result(_run_capture(argv, SCRIPT_TIMEOUT_SECONDS, env=_script_env(cpus), cwd=REPO_ROOT))
+    except subprocess.TimeoutExpired as expired:
+        return FAIL, f"timed out after {SCRIPT_TIMEOUT_SECONDS} s", f"{expired.stdout}{expired.stderr}"
 
 
 # --------------------------------------------------------------------------- #
@@ -836,6 +874,7 @@ class AggregatePlan:
         self._lock = threading.Lock()
         self.oracle: dict[int, str] = {}
         self.programs: dict[tuple[str, str], Path] = {}
+        self.shards_left: dict[tuple[str, str], int] = {}
 
     def oracle_job(self, shard: int):
         def run(cpus: int) -> None:
@@ -879,6 +918,7 @@ class AggregatePlan:
             self.reporter.report(PASS, label, "proj", f"{self.fx.name}[build]", build_ms, f"build ok on {cpus} CPU(s)")
             with self._lock:
                 self.programs[(backend, linkage)] = program
+                self.shards_left[(backend, linkage)] = AGGREGATE_SHARDS
                 ready = list(self.oracle)
             for shard in ready:
                 self._submit_run((backend, linkage), program, shard)
@@ -898,6 +938,11 @@ class AggregatePlan:
             status, detail, full = _judge_run(proc.returncode, proc.stdout, proc.stderr, False, self.oracle[shard],
                                               f"native: {native_ms:.0f}ms")
             self.reporter.report(status, label, "proj", name, native_ms, detail, full)
+            with self._lock:
+                self.shards_left[variant] -= 1
+                last = self.shards_left[variant] == 0
+            if last:
+                collect_coverage(program, self.args, variant[1])
 
         self.scheduler.submit(self.make_job(f"{self.fx.name}[{label} {shard + 1}/{AGGREGATE_SHARDS}]", "run-shard",
                                             run, mem_base_mb=_MEM_RUN_MB))
@@ -936,6 +981,23 @@ def _save_durations(directory: Path, durations: dict[str, float]) -> None:
 
 def _default_compile_cache() -> Path:
     return Path(os.environ.get("NATPY_COMPILE_CACHE") or Path.home() / ".cache" / "natpy" / "compile-cache")
+
+
+def _share_compile_cache(path: Path, limit_mb: int):
+    """Holds a shared lock beside the cache until this process ends, and empties the cache only when no other run
+    holds one: a precompiled header must not disappear under a compile. Windows has no such lock and no shared runs."""
+    if fcntl is None:
+        _limit_compile_cache(path, limit_mb)
+        return None
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock = open(path.parent / (path.name + ".lock"), "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _limit_compile_cache(path, limit_mb)
+    except OSError:
+        pass
+    fcntl.flock(lock, fcntl.LOCK_SH)
+    return lock
 
 
 def _limit_compile_cache(path: Path, limit_mb: int) -> None:
@@ -1014,6 +1076,11 @@ def main() -> int:
     ap.add_argument("--stdlib-bundle", default="",
                      help="the `o0` stdlib bundle this natpy's build produced, which test_stdlib_bundle_e2e checks "
                           "and test_library_bundle_flavors_e2e links instead of building their own")
+    ap.add_argument("--coverage-stdlib", default="", metavar="DIR",
+                     help="link the fixtures of the static battery against the instrumented stdlib bundle in this "
+                          "directory (testing.md §11.4)")
+    ap.add_argument("--coverage-out", default="", metavar="FILE",
+                     help="with --coverage-stdlib: write here what the fixtures' programs covered")
     ap.add_argument("--no-fuzz", action="store_true",
                      help="skip the tests/fuzz/fuzz_frontend.py grammar-fuzzing step")
     ap.add_argument("--fuzz-count", type=int, default=200,
@@ -1044,7 +1111,11 @@ def main() -> int:
         args.compile_cache = None
     else:
         args.compile_cache = Path(args.compile_cache) if args.compile_cache else _default_compile_cache()
-        _limit_compile_cache(args.compile_cache, args.compile_cache_limit)
+        args.compile_cache_lock = _share_compile_cache(args.compile_cache, args.compile_cache_limit)
+
+    args.program_coverage = coverage_measure.Counts() if args.coverage_out else None
+    if args.program_coverage is not None:
+        os.environ.setdefault("LLVM_PROFILE_FILE", os.devnull)      # natpy's own profile, outside a whole battery
 
     fixtures = [f for f in discover(Path(args.tests_dir), args.workdir)
                 if fnmatch.fnmatch(f.name, args.filter)]
@@ -1146,6 +1217,8 @@ def main() -> int:
     started = time.monotonic()
     scheduler.run()
     _save_durations(durations_dir, {**known, **measured})
+    if args.program_coverage is not None:
+        args.program_coverage.save(Path(args.coverage_out))
 
     print()
     for variant in sorted(reporter.tallies):

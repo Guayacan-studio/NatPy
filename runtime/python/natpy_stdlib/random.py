@@ -190,9 +190,7 @@ class Random:
         i: int = 0
         while i < 624:
             word: int = internal[i]
-            if version == 2:
-                word = word % 4294967296
-            elif word < 0:
+            if word < 0 and version == 3:
                 raise OverflowError("can't convert negative value to unsigned int")
             words.append(word & 4294967295)
             i += 1

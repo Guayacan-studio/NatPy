@@ -40,8 +40,8 @@ On macOS this whole tree is staged under a real `NatPy.app/Contents/Resources/`
 written alongside it — §2 below); on Windows it stays a flat tree with no
 bundle wrapper.
 
-`include/natpy_rt/object.h` is what `driver.cpp`'s
-`resolve_install_prefix()` probes to recognize a directory as a real natpy
+`include/natpy_rt/object.h` is what
+`resolve_install_prefix()` (`src/driver/install_layout.cpp`) probes to recognize a directory as a real natpy
 install — a real runtime header rather than a marker file, so a packaged
 `natpy` locates its own resources on every platform. The stdlib bundle
 directory is then found at the fixed `<prefix>/lib/natpy/stdlib/`
@@ -54,7 +54,7 @@ a packaged `natpy` actually needs it; see `builder/BUILDER.md`'s "Packaging"
 section.
 
 `natpy` resolves all of these relative to its own executable path at runtime
-(`resolve_install_prefix` and friends in `src/driver/driver.cpp`), so the
+(`src/driver/install_layout.{h,cpp}`), so the
 tree is fully relocatable — download it anywhere and it finds its own
 resources without an installer.
 
@@ -66,7 +66,7 @@ real — an `.app` copied into `/Applications`, a package manager's
 read-only install location — that tree may not be writable by a standard
 user, and `natpy` has no business writing into it anyway (see §2's note on
 signed bundles). So the first time `natpy` runs from an installed/packaged
-location, `bootstrap_home_prefix` (`driver.cpp`) copies those
+location, `home_prefix` (`install_layout.cpp`) copies those
 directories once into a per-user cache that's guaranteed writable:
 
 - macOS: `~/Library/Caches/co.skivent.natpy/stdlib/<stdlib_version>/`
@@ -115,7 +115,7 @@ pipeline on top of this build's native staging:
    every platform uses), moves the executable to
    `Contents/MacOS/natpy`, and writes an `Info.plist`
    (`CFBundleIdentifier` `co.skivent.natpy` — the same identifier
-   `bootstrap_home_prefix`'s cache-directory convention above assumes).
+   `user_cache_dir`'s cache-directory convention above assumes).
 2. If `SIGNING_IDENTITY` is set in the environment (a `Developer ID
    Application: ...` identity string), `codesign_macos_app()` signs the
    bundle with the hardened runtime (`codesign --deep --force --sign
