@@ -6667,8 +6667,7 @@ private:
     // syntax (emit_header.cpp's render_default_value_expr).
     bool default_renders_from_syntax(const AstNode& d, const ResolvedType& slot, const std::string& module) {
         const std::string& k = d.kind();
-        if (k == "Constant" || (k == "Tuple" && d.list("elts").empty())) return true;
-        if (k == "UnaryOp") return d.node("op").kind() == "USub" && d.node("operand").kind() == "Constant";
+        if (is_syntax_literal_default(d)) return true;
         if (k == "Name") return names_a_variable(natpy::analysis::name_read(&d), module);
         // Of the attributes, a member of the slot's enum.
         const ClassInterface* ci = k == "Attribute" ? find_class_interface(slot.id) : nullptr;
@@ -22117,6 +22116,14 @@ private:
                         const std::vector<CallKeywordArg>& kw_args, bool spreads = false) {
         for (const AstNode* a : pos_ast) node.children.push_back(spreads ? type_call_arg(*a) : type_expr(*a));
         for (const CallKeywordArg& k : kw_args) node.children.push_back(type_expr(*k.value));
+    }
+
+    // A constant, a negated number or `()`: a default whose value does not depend on when it is evaluated.
+    static bool is_syntax_literal_default(const AstNode& n) {
+        const std::string& k = n.kind();
+        if (k == "Constant") return true;
+        if (k == "UnaryOp") return n.node("op").kind() == "USub" && n.node("operand").kind() == "Constant";
+        return k == "Tuple" && n.list("elts").empty();
     }
 
     void type_of_lambda(const AstNode& expr, TypedNode& node) {
