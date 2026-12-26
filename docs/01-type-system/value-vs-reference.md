@@ -88,7 +88,7 @@ struct a standard layout (`value_type_is_standard_layout`, [primitives.md
 §4.1](primitives.md), which also gates `cython.offsetof`): not when a base and a
 subclass both declare fields, as `Point2D`/`Point3D` do, and not when a field
 stores a fixed tuple of two or more slots (`pair: tuple[int, int]` is a
-`std::tuple<int64_t, int64_t>`, which no C++ library lays out as standard-layout).
+`std::tuple<int64_t, int64_t>`, which no C++ library lays out as standard-layout) or a `Callable`.
 Such a struct is otherwise an ordinary value type -- flat, copied, compared,
 hashed and printed like any other; `!is_polymorphic_v` is asserted always.
 

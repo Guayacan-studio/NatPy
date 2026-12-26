@@ -7,14 +7,16 @@
 # expect-error: offsetof() requires a @value_type, not 'Node'
 # expect-error: offsetof(): 'Vec2' has no field 'z'
 # expect-error: offsetof() field name must be a string literal
-# expect-error: offsetof() requires a standard-layout @value_type, but 'Vec3' has fields split between a @value_type base and a subclass, itself or in a field's type
-# expect-error: offsetof() requires a standard-layout @value_type, but 'Pair' has fields split between a @value_type base and a subclass, itself or in a field's type
+# expect-error: offsetof() requires a standard-layout @value_type, but 'Vec3' has a tuple or a Callable for a field, or fields split between a @value_type base and a subclass, itself or in a field's type
+# expect-error: offsetof() requires a standard-layout @value_type, but 'Pair' has a tuple or a Callable for a field, or fields split between a @value_type base and a subclass, itself or in a field's type
+# expect-error: offsetof() requires a standard-layout @value_type, but 'Hook' has a tuple or a Callable for a field, or fields split between a @value_type base and a subclass, itself or in a field's type
 # expect-error: offsetof() requires a concrete instantiation of generic 'Pair'
 # expect-error: offsetof() takes exactly 2 arguments: a @value_type and a field name
 # expect-error: cython.sizeof cannot be subscripted; write cython.sizeof(T)
 # expect-error: cython.cast cannot be subscripted; write cython.cast(T, x)
 # expect-error: cython.sizeof cannot be subscripted; write cython.sizeof(T)
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import cython
@@ -30,6 +32,12 @@ class Node:
 
 
 @dataclass(frozen=True)
+@value_type
+@dataclass
+class Hook:
+    call: Callable[[int], int]
+
+
 @value_type
 class Vec2:
     x: cython.float
@@ -52,6 +60,7 @@ class Pair[T]:
 def __main__() -> int:
     name: str = "x"
     a = cython.offsetof(Node, "value")
+    cython.offsetof(Hook, "call")
     b = cython.offsetof(Vec2, "z")
     c = cython.offsetof(Vec2, name)
     d = cython.offsetof(Vec3, "z")

@@ -696,7 +696,7 @@ bool dataclass_init_is_method(const ClassInterface& ci, const ClassLookup& find_
 // Whether the @value_type `ci`, instantiated with `args` (empty for a non-generic one), is a C++
 // standard-layout type: all of its fields are declared in one class of its @value_type hierarchy,
 // no field stores a fixed tuple of two or more slots inline (a `std::tuple` of several slots never is
-// standard-layout), and every @value_type stored inline in a field (directly, as `T | None` or in a
+// standard-layout), none is a `Callable` (libstdc++'s `std::function` is not), and every @value_type stored inline in a field (directly, as `T | None` or in a
 // tuple) is one too. A field typed by a type parameter with no argument counts as standard-layout.
 bool value_type_is_standard_layout(const ClassInterface& ci, const std::vector<TypeId>& args,
                                    const ClassLookup& find_class);

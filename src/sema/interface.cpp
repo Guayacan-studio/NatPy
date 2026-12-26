@@ -2428,6 +2428,7 @@ bool inline_type_is_standard_layout(const TypeId& id, const ClassLookup& find_cl
         }
         return true;
     }
+    if (id.module.empty() && id.name == "Callable") return false;  // holds a std::function: libstdc++'s has two classes with fields
     const ClassInterface* ci = find_class(id);
     if (ci == nullptr || !ci->is_value_type) return true;
     int classes_with_fields = 0;

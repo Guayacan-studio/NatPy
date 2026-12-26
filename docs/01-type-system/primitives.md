@@ -635,8 +635,8 @@ naming one of `T`'s fields, inherited ones included. `T` must be standard-layout
 because C++ `offsetof` is only well-defined there. A `@value_type` is standard-layout
 unless its fields are split between a `@value_type` base and a subclass, a field stores
 a fixed tuple of two or more slots (a `std::tuple` of several slots is never
-standard-layout, on any of the three C++ libraries), or a field stores such a type
-inline (directly, as `X | None` or in a tuple). This rule
+standard-layout, on any of the three C++ libraries) or a `Callable` (libstdc++'s
+`std::function` is not), or a field stores such a type inline (directly, as `X | None` or in a tuple). This rule
 (`value_type_is_standard_layout`) also decides where the emitted header asserts
 `std::is_standard_layout_v`. Anything else is a check-time error.
 The emitted `offsetof` goes through a local type alias, so a template-id's `,`

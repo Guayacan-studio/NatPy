@@ -1944,7 +1944,8 @@ private:
         if (!value_type_is_standard_layout(*ci, target.id.args,
                                            [this](const TypeId& id) { return find_class_interface(id); })) {
             return "offsetof() requires a standard-layout @value_type, but '" + ci->name +
-                   "' has fields split between a @value_type base and a subclass, itself or in a field's type";
+                   "' has a tuple or a Callable for a field, or fields split between a @value_type base and a subclass, "
+                   "itself or in a field's type";
         }
         return std::nullopt;
     }
