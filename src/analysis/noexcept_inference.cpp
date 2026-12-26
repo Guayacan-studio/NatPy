@@ -211,6 +211,11 @@ private:
     }
     bool eq_nothrow(const TypeId& id) const { return analysis::eq_nothrow(interfaces_, id); }
 
+    // Hashing the items of the set, or the keys of the dict, of type `t` cannot throw; it may for one not known.
+    bool item_hash_nothrow(const std::optional<ResolvedType>& t) const {
+        return t.has_value() && !t->id.args.empty() && hash_nothrow(t->id.args[0]);
+    }
+
     // Hashing a value of type `id` cannot throw (and neither can the `==` a hash container pairs it with).
     bool hash_nothrow(const TypeId& id) const {
         if (!eq_nothrow(id)) return false;
@@ -319,8 +324,8 @@ private:
             return true;
         }
         if (fname == "len") {
-            const ResolvedType& t = n.children[0].type.value();
-            return !t.is_type_param && (is_builtin_container(t.id) || is_text(t.id));
+            const std::optional<ResolvedType>& t = n.children[0].type;
+            return t.has_value() && !t->is_type_param && (is_builtin_container(t->id) || is_text(t->id));
         }
         if (fname == "abs") return all_args([](const ResolvedType& t) { return is_py_number(t); });
         // A native argument is excluded: int() of an unsigned 64-bit value above INT64_MAX raises OverflowError.
@@ -413,8 +418,7 @@ private:
         }
         if (a.is_typing_cast) {
             // An identity cast emits its operand; anything else checks at run time.
-            if (!n.children.back().type.has_value() ||
-                n.children.back().type->id != n.type.value().id) {
+            if (!n.type.has_value() || !n.children.back().type.has_value() || n.children.back().type->id != n.type->id) {
                 e.raise("cast@" + span_text(n));
             }
             return e;
@@ -445,7 +449,7 @@ private:
     // The binary arithmetic operator `op` on `l` and `r`, whose right operand's AST is `rhs`.
     void binop_into(const std::string& op, const std::optional<ResolvedType>& l, const std::optional<ResolvedType>& r,
                     const AstNode* rhs, const TypedNode& at, Effect& e) {
-        if (!l.has_value() || l->is_type_param || r.value().is_type_param) {
+        if (!l.has_value() || !r.has_value() || l->is_type_param || r->is_type_param) {
             e.raise("generic-op@" + span_text(at));
             return;
         }
@@ -524,11 +528,11 @@ private:
                 e.raise("in@" + span_text(n));
                 continue;
             }
-            if (!l.has_value()) {  // a function, compared with another
+            if (!l.has_value() || !r.has_value()) {  // a function
                 e.raise("compare@" + span_text(n));
                 continue;
             }
-            if ((is_py_number(*l) || l->is_native_cpp) && (is_py_number(r.value()) || r->is_native_cpp)) continue;
+            if ((is_py_number(*l) || l->is_native_cpp) && (is_py_number(*r) || r->is_native_cpp)) continue;
             if (l->is_type_param || r->is_type_param) {
                 e.raise("generic-compare@" + span_text(n));
                 continue;
@@ -570,12 +574,12 @@ private:
     void iteration_into(const TypedNode& iter, Effect& e) {
         const natpy::ir::TypedAnnotations& a = iter.annotations;
         if (a.is_range_ctor_call) return;
-        const ResolvedType& t = iter.type.value();
-        if (t.is_type_param) {
+        const std::optional<ResolvedType>& t = iter.type;
+        if (!t.has_value() || t->is_type_param) {
             e.raise("iteration@" + span_text(iter));
             return;
         }
-        if (t.is_generator) {
+        if (t->is_generator) {
             // Direct `for x in gen(...)`: the generator's own body fact.
             if (iter.kind == TypedNodeKind::Call && a.callee.has_value() && a.callee->exact) {
                 e.deps.insert({DepKind::Gen, a.callee->key});
@@ -584,7 +588,7 @@ private:
             e.raise("generator-iteration@" + span_text(iter));
             return;
         }
-        if (!a.iteration_element_type.has_value() && (is_builtin_container(t.id) || is_text(t.id))) {
+        if (!a.iteration_element_type.has_value() && (is_builtin_container(t->id) || is_text(t->id))) {
             return;
         }
         e.raise("iteration@" + span_text(iter));
@@ -612,9 +616,8 @@ private:
             return;
         case TypedNodeKind::Subscript: {
             children_into(target, e);
-            const ResolvedType& base = target.children[0].type.value();
-            const bool dict_store = (is_builtin_named(base, "dict") || is_builtin_named(base, "_OrderedDict")) &&
-                                    hash_nothrow(base.id.args.at(0));
+            const std::optional<ResolvedType>& base = target.children[0].type;
+            const bool dict_store = is_builtin(base, {"dict", "_OrderedDict"}) && item_hash_nothrow(base);
             if (!dict_store) e.raise("item-store@" + span_text(target));
             return;
         }
@@ -678,7 +681,7 @@ private:
         }
         children_into(n, e, i);
         if (n.kind != TypedNodeKind::ListComp) {
-            if (!hash_nothrow(n.type.value().id.args.at(0))) e.raise("hash@" + span_text(n));
+            if (!item_hash_nothrow(n.type)) e.raise("hash@" + span_text(n));
         }
         return e;
     }
@@ -845,7 +848,7 @@ private:
                 if (!truthiness_nothrow(t)) e.raise("truthiness@" + span_text(n));
             } else if (a.resolved_dunder.has_value()) {
                 callee_into(n, e);
-            } else if (!(is_py_number(t.value()) || t->is_native_cpp)) {
+            } else if (!t.has_value() || !(is_py_number(*t) || t->is_native_cpp)) {
                 e.raise("unary@" + span_text(n));
             }
             return e;
@@ -871,7 +874,7 @@ private:
             const AstNode& slice = n.ast->node("slice");
             bool tuple_get = base.has_value() && is_builtin_named(*base, "tuple") && slice.kind() == "Constant";
             if (tuple_get) return e;
-            if (slice.kind() == "Slice" && !base.value().is_type_param &&
+            if (slice.kind() == "Slice" && base.has_value() && !base->is_type_param &&
                 (is_builtin_named(*base, "list") || is_text(base->id) || is_builtin_named(*base, "tuple") ||
                  is_builtin_named(*base, "_VarTuple"))) {
                 const AstNode* step = slice.child("step");
@@ -887,7 +890,7 @@ private:
         case TypedNodeKind::SetExpr:
         case TypedNodeKind::DictExpr:
             children_into(n, e);
-            if (!hash_nothrow(n.type.value().id.args.at(0))) {
+            if (!item_hash_nothrow(n.type)) {
                 e.raise("hash@" + span_text(n));
             }
             return e;

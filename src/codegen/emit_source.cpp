@@ -12512,7 +12512,8 @@ private:
             // `Class.static_or_classmethod(...)` -- no receiver child.
             if (base->kind() == "Name" && !has_receiver) {
                 const TypeId cid = class_id_for_name(name_read(base));
-                if (!cid.name.empty()) return static_call(cid, render_class_name(cid));
+                // The name may be a module variable's, the receiver of a native method.
+                if (find_class_interface(cid, ctx_) != nullptr) return static_call(cid, render_class_name(cid));
 
                 // Cython native function calls through the module: cython.cast(...), cython.likely(...), etc.
                 if (node.annotations.cython_native_call.has_value()) return emit_cython_native_call(node);

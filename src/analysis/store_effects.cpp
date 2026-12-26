@@ -326,8 +326,9 @@ private:
             e.receiver_callbacks = true;
             return;
         }
+        if (!n.type.has_value()) return callbacks_of(n.type, e);
         std::set<std::string> seen;
-        type_effect(n.type.value().id, Reach::Methods, e, seen);
+        type_effect(n.type->id, Reach::Methods, e, seen);
     }
     void type_args_callbacks(const std::optional<ResolvedType>& t, Eff& e) {
         if (!t.has_value() || t->is_native_cpp) return;
@@ -609,8 +610,9 @@ private:
         }
         if (fname == "len") {
             // `len` of a builtin container or string measures its storage; anything else runs `__len__`.
-            if (!n.children[0].type.value().is_type_param &&
-                (is_builtin_container(n.children[0].type->id) || is_inert_builtin(n.children[0].type->id))) {
+            const std::optional<ResolvedType>& sized = n.children[0].type;
+            if (sized.has_value() && !sized->is_type_param &&
+                (is_builtin_container(sized->id) || is_inert_builtin(sized->id))) {
                 return true;
             }
             if (!open_self(n.children[0])) {
@@ -693,8 +695,8 @@ private:
         return id.module == "array" && id.name == "array" && interfaces_.at("array").from_stdlib;
     }
     static bool int_key(const TypedNode& k) {
-        if (k.type.value().is_native_cpp) return natpy::sema::find_native_scalar(k.type->id) != nullptr;
-        return is_builtin_named(k.type->id, "int") || is_builtin_named(k.type->id, "bool");
+        return is_builtin(k.type, {"int", "bool"}) ||
+               (k.type.has_value() && natpy::sema::find_native_scalar(k.type->id) != nullptr);
     }
     // `x[k]` (a load) of a list, tuple, str, bytes, bytearray or the stdlib's array at an int index or a slice.
     bool sequence_read(const TypedNode& n) const {
@@ -730,20 +732,19 @@ private:
     }
     // `x[k] = v` of a bytearray or the stdlib's array at an int index: one number replaces another.
     bool number_store(const TypedNode& target) const {
-        const ResolvedType& b = target.children[0].type.value();
-        if (b.is_type_param || b.is_native_cpp) return false;
-        return (is_builtin_named(b.id, "bytearray") || stdlib_array(b.id)) && int_key(target.children[1]);
+        const std::optional<ResolvedType>& b = target.children[0].type;
+        return (is_builtin(b, {"bytearray"}) || (b.has_value() && stdlib_array(b->id))) && int_key(target.children[1]);
     }
 
     // ---- pin candidates ----
 
     static bool ref_like(const std::optional<ResolvedType>& t) {
-        if (t.value().is_native_cpp || t->is_none_marker) return false;
+        if (!t.has_value() || t->is_native_cpp || t->is_none_marker) return false;
         return t->category == TypeCategory::Reference || t->category == TypeCategory::Interface;
     }
     // A `@value_type` struct: passed by const reference, so it is held like a handle.
     bool value_struct(const std::optional<ResolvedType>& t) const {
-        if (t.value().is_native_cpp || t->category != TypeCategory::Value) return false;
+        if (!is_value(t) || t->is_native_cpp) return false;
         if (t->id.module.empty() || t->id.module == "builtins") return t->id.name == "tuple";
         return interfaces_.at(t->id.module).classes.at(t->id.name).enum_kind == natpy::sema::EnumKind::None;
     }
@@ -1146,7 +1147,7 @@ private:
     // or `__len__`): a sealed class runs its own (inherited) ones, or none; anything that may be subclassed may run
     // an override.
     void named_dunders(const std::optional<ResolvedType>& t, std::initializer_list<const char*> names, Eff& e) {
-        const ClassInterface* ci = find_class(t.value().id);
+        const ClassInterface* ci = t.has_value() ? find_class(t->id) : nullptr;
         if (ci == nullptr || !is_sealed(*ci)) {
             callbacks_of(t, e);
             return;
@@ -1180,7 +1181,8 @@ private:
             e.mark_top("L1080");
             return;
         }
-        if (!a.iteration_element_type.has_value() && (is_builtin_container(t.value().id) || is_inert_builtin(t->id))) {
+        if (t.has_value() && !a.iteration_element_type.has_value() &&
+            (is_builtin_container(t->id) || is_inert_builtin(t->id))) {
             return;
         }
         callbacks_of(t, e);

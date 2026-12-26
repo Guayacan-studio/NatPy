@@ -27,6 +27,26 @@ class Held:
         self.items: list[C] = []
 
 
+class E(ABC):
+    @abstractmethod
+    def e(self) -> int: ...
+
+
+class F(ABC):
+    @abstractmethod
+    def f(self) -> int: ...
+
+
+class Sub(A):
+    pass
+
+
+class Table:
+    @staticmethod
+    def keys() -> Iterator[str]:
+        return iter(["a"])
+
+
 def functions[T](h: Held, t: T, o: object, c: C | None) -> None:
     print(isinstance(h.always, int))  # ERR isinstance() cannot tell whether a 'Callable[[], int]' is a function: bind it to a name first
     print(isinstance(t, Callable))  # ERR isinstance() cannot tell whether a 'T' is a function
@@ -49,16 +69,6 @@ def a_member(p: str | list[int] | A) -> int:
     return 1
 
 
-class E(ABC):
-    @abstractmethod
-    def e(self) -> int: ...
-
-
-class F(ABC):
-    @abstractmethod
-    def f(self) -> int: ...
-
-
 def as_e(a: E) -> None:
     pass
 
@@ -71,22 +81,12 @@ def as_a(a: A) -> None:
     pass
 
 
-class Sub(A):
-    pass
-
-
 # Only the class it was tested for.
 def tested[T: A](x: T, b: bool, s: Sub) -> None:
     if isinstance(x, E):
         as_e(x)
         as_f(x)  # ERR incompatible type: 'T' is not assignable to 'F'
         as_a(x)
-
-
-class Table:
-    @staticmethod
-    def keys() -> Iterator[str]:
-        return iter(["a"])
 
 
 def views(d: dict[str, int], s: set[str], pairs: set[tuple[str, int]]) -> None:
