@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "functions of a module named keys() and items(), and a class of a module named list"
+exercises = ["modules.md", "operators-dunders.md"]

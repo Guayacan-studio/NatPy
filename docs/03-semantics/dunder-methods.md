@@ -72,7 +72,8 @@ define no `__del__` — carries one once-only guard `natpy_del_done_` and a
 virtual `natpy_finalize() noexcept` that runs the guard, calls the virtual
 `__del__()` inside a `try`, and reports anything that escapes. A derived class
 adds nothing: virtual dispatch through `natpy_finalize()` reaches its own
-`__del__`. Something must call `natpy_finalize()` while the object is still
+`__del__`. One with two such bases runs the first one's `natpy_finalize()`, and
+inherits the first one's `__del__` as it does any other method. Something must call `natpy_finalize()` while the object is still
 complete: SGCL's collector calls it on every unreachable object before it
 clears any field or runs any destructor; under `--no-gc`, `object::release()`
 calls it when the count reaches zero, before `delete` starts the destructor

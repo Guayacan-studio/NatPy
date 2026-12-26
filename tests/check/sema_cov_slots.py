@@ -266,7 +266,7 @@ def as_tuple_at_tuple_at_float_object_tuple_tuple_int_str_none_tuple_int_str_non
 
 
 def as_box_at_type_at_d_set_box_exception(x: Box[Exception]) -> Box[type[D]]:
-    y: Box[type[D]] = Box(x.get())
+    y: Box[type[D]] = Box(x.get())  # ERR cannot convert 'Box[Exception]' to 'Box[type[D]]'
     return x  # ERR cannot convert 'Box[Exception]' to 'Box[type[D]]': type parameter 'T' of 'Box' is invariant: 'Exception' does not exactly match 'type[D]'
 
 
