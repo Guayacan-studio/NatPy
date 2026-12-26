@@ -38,12 +38,12 @@ def platform_name() -> str:
 
 
 # --- Clang's export ---------------------------------------------------------------
-def line_counts(segments: list[list]) -> dict[int, int]:
+def line_counts(segments: list[list], source: list[str]) -> dict[int, int]:
     """Executions of every line that has code, over the segments of llvm-cov's JSON export, `[line, column, count, has
     count, is region entry, is gap]`: llvm-cov's own rule (LineCoverageStats), with two corrections for an `if constexpr`
     that some instantiations discard. A line that starts skipped has the counts of its own regions, if it has any, since
-    another instantiation compiles it. A gap is the blank before a statement, so a line that starts in one and has code
-    counts as that code does."""
+    another instantiation compiles it. A gap is the blank before a statement, so a line that starts in one counts as the
+    code its text starts with, if a segment opens there: one that opens later, after a `}`, is the code that follows."""
     by_line: dict[int, list[list]] = {}
     for segment in segments:
         by_line.setdefault(segment[0], []).append(segment)
@@ -56,7 +56,9 @@ def line_counts(segments: list[list]) -> dict[int, int]:
         if here and not here[0][3] and here[0][4]:
             start = None
         elif here and wrapped is not None and wrapped[5] and here[0][3] and not here[0][5]:
-            start = here[0]
+            text = source[line - 1] if line <= len(source) else ""
+            if not text[:here[0][1] - 1].strip():
+                start = here[0]
         if entries or (start is not None and start[3]):
             counts[line] = max([start[2] if start is not None and start[3] else 0, *(s[2] for s in entries)])
         if here:
@@ -77,6 +79,11 @@ def add_conditions(spans: Spans, branches: Iterable[list]) -> None:
 
 
 @functools.cache
+def _source_lines(path: str) -> list[str]:
+    return Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
+
+
+@functools.cache
 def _resolved(path: str) -> str:
     return Path(path).resolve().as_posix()
 
@@ -94,7 +101,7 @@ class Counts:
             for entry in export["data"][0]["files"]:
                 name = _resolved(entry["filename"])
                 lines = self.lines.setdefault(name, {})
-                for line, count in line_counts(entry["segments"]).items():
+                for line, count in line_counts(entry["segments"], _source_lines(name)).items():
                     lines[line] = lines.get(line, 0) + count
                 add_conditions(self.conditions.setdefault(name, {}), entry["branches"])
 
