@@ -200,6 +200,21 @@ def test_an_empty_container_as_an_operand() -> None:
     assert (a, b, c, e, len(f)) == ([3, 4], [3, 4], {1}, {"a": 1}, 2)
 
 
+# Nothing says what an empty container iterates over: objects, of which there are none.
+def test_iterations_over_nothing() -> None:
+    assert {z: 1 for z in {}} == {} and len([z for z in set()]) == 0 and len({k: v for k, v in {}.items()}) == 0
+    n = sum({}) + sum([])
+    for _ in {}:
+        n += 1
+    for _ in dict():
+        n += 1
+    xs = [1]
+    xs += {}
+    xs.extend({})
+    items: Iterable[int] = {}
+    assert n == 0 and xs == [1] and count(items) == 0
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_open_items_beside_a_spread_tuple, test_open_items_beside_a_spread_tuple.__name__)
     registry.add_test_method(test_open_items_join_their_neighbours, test_open_items_join_their_neighbours.__name__)
@@ -208,4 +223,5 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_calls_nothing_gives_a_type_argument, test_calls_nothing_gives_a_type_argument.__name__)
     registry.add_test_method(test_slots_instantiate_constructions, test_slots_instantiate_constructions.__name__)
     registry.add_test_method(test_an_empty_container_as_an_operand, test_an_empty_container_as_an_operand.__name__)
+    registry.add_test_method(test_iterations_over_nothing, test_iterations_over_nothing.__name__)
     registry.add_test_method(test_containers_of_an_empty_tuple, test_containers_of_an_empty_tuple.__name__)

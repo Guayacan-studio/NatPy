@@ -563,37 +563,27 @@ void collect_declared_names(const std::vector<AstValue>& body, NameBinding kind,
     }
 }
 
-// Names directly rebound by `stmt` at the enclosing-scope level: an
-// `Assign`/`AugAssign`/`AnnAssign` whose target is a bare `Name`, or a
-// `For` loop's target. Used by walk_block_stmts to detect
-// control-flow.md §2's second mutate-after-capture sub-case (the
-// enclosing scope reassigning a name after a closure already captured
-// it). Best-effort: only bare-Name targets count (an Attribute/Subscript
-// target mutates the referent, not the name binding, so it is not a
-// rebind of the name itself), matching this checker's existing
-// best-effort contract.
+// The names `stmt` itself rebinds in its scope: by a target, however nested, a walrus, a nested `def` or an `except ... as`.
+// walk_block_stmts detects control-flow.md §2's second mutate-after-capture sub-case with it (the enclosing scope
+// reassigning a name after a closure already captured it). What the blocks of a compound statement bind is left out.
 void collect_direct_rebind_targets(const AstNode& stmt, std::set<std::string>& out) {
+    const auto add = [&](const AstNode& part) {
+        natpy::frontend::visit_name_bindings(part, /*nested=*/false, [&](NameBinding kind, const std::string& name) {
+            if (kind == NameBinding::Store || kind == NameBinding::Definition) out.insert(name);
+        });
+    };
     const std::string& k = stmt.kind();
-    if (k == "Assign") {
-        for (const AstNode& tv : stmt.nodes("targets")) {
-            if (tv.kind() == "Name") out.insert(get_id(tv));
-        }
-    } else if (k == "AugAssign" || k == "AnnAssign") {
-        if (const AstNode& t = stmt.node("target"); t.kind() == "Name") out.insert(get_id(t));
-    } else if (k == "FunctionDef") {
-        out.insert(stmt.string_field("name").value_or(""));  // a nested def binds its name like an assignment
+    if (k == "If" || k == "While") {
+        add(stmt.node("test"));
     } else if (k == "For") {
-        const AstNode& t = stmt.node("target");
-        if (t.kind() == "Name") {
-            out.insert(get_id(t));
-        } else if (t.kind() == "Tuple" || t.kind() == "List") {
-            // A destructuring target (`for k, v in ...:`, control-flow.md
-            // §1b) rebinds every one of its element names, so each counts
-            // as a direct rebind exactly like the bare-Name case.
-            for (const AstNode& ev : t.nodes("elts")) {
-                if (ev.kind() == "Name") out.insert(get_id(ev));
-            }
+        add(stmt.node("target"));
+        add(stmt.node("iter"));
+    } else if (k == "Try") {
+        for (const AstNode& handler : stmt.nodes("handlers")) {
+            if (std::optional<std::string> name = handler.string_field("name")) out.insert(*name);
         }
+    } else {
+        add(stmt);
     }
 }
 
@@ -3087,6 +3077,10 @@ private:
             if (want.id.args.size() <= slot || !want.id.args[slot].nullable) return;
         }
         std::optional<std::vector<TypeId>> slots = display_target_slots(node.kind, want);
+        if (!slots.has_value() && node.kind == TypedNodeKind::DictExpr && want.id.args.size() == 1 &&
+            class_derives_from(node.type->id, want.id)) {
+            slots = {want.id.args[0], TypeId{"", "object", {}}};  // `sum({})`: seen as its keys
+        }
         if (!slots.has_value()) return;
         for (const TypeId& a : *slots) {
             if (!retarget_arg_is_concrete(a)) return;
@@ -7598,7 +7592,7 @@ private:
 
     // The class whose attribute an `obj.<attr>` target stores into: a type parameter's is its bound.
     std::optional<TypeId> attribute_target_owner(const TypedNode& target_node) {
-        if (!target_node.children[0].type.has_value()) return std::nullopt;
+        if (target_node.children.empty() || !target_node.children[0].type.has_value()) return std::nullopt;  // `fd.v`, `fd` a function
         const ResolvedType& receiver = *target_node.children[0].type;
         if (!receiver.is_type_param) return receiver.id;
         const ResolvedTypeParam* tp = type_param_info(receiver.id.name);
@@ -8259,10 +8253,12 @@ private:
                         report_operand_parameter(ci->name + "." + idun, stmt.span());
                     } else {
                         ResolvedType param = substitute_via_receiver(im->params[0].type, *ci, ttype->id);
-                        retarget_value_to_target(node.children[value_index], param);
-                        // The operand flows into the dunder's parameter like any argument: `xs += ys`
-                        // with a `list[str]` into a `list[int]` was never checked and failed in C++.
-                        maybe_mark_box(node.children[value_index], param);
+                        TypedNode& operand = node.children[value_index];
+                        if (fits_operand(operand, param, &ttype)) {
+                            retarget_value_to_target(operand, param);
+                            // The operand flows into the dunder's parameter like any argument.
+                            maybe_mark_box(operand, param);
+                        }
                     }
                     // Carries the actual dunder name (`__iadd__`
                     // etc.) over to emit_source.cpp's
@@ -11070,6 +11066,12 @@ private:
         iter_node.type = view;
     }
 
+    // What is iterated, which no slot says more of the items of: `for z in {}` and `for z in set()` go over objects.
+    void settle_iterated(TypedNode& iter_node) {
+        if (iter_node.kind == TypedNodeKind::DictExpr || iter_node.kind == TypedNodeKind::Call) settle_empty_display(iter_node);
+        if (iter_node.kind != TypedNodeKind::TupleExpr) settle_none_slots(iter_node);
+    }
+
     void check_for(const AstNode& stmt, TypedNode& node) {
         LoopRebindScope scope(*this, stmt);
         check_for_impl(stmt, node);
@@ -11084,7 +11086,7 @@ private:
         bool numbers = false;  // an int here and a float there
         enum_class_positions_.insert(&iter);
         TypedNode iter_node = type_expr(iter);
-        if (iter_node.kind != TypedNodeKind::TupleExpr) settle_none_slots(iter_node);  // no slot says more of its items
+        settle_iterated(iter_node);
         elem_type = element_type_of_iterable(iter_node.type);
         check_iterable_source(iter_node, elem_type);
         check_untyped_lambda_inference(iter_node, std::nullopt);
@@ -11185,7 +11187,7 @@ private:
             std::optional<ResolvedType> iter_type;
             enum_class_positions_.insert(&iter);
             TypedNode iter_node = type_expr(iter);
-            if (iter_node.kind != TypedNodeKind::TupleExpr) settle_none_slots(iter_node);  // no slot says more of its items
+            settle_iterated(iter_node);
             elem_type = element_type_of_iterable(iter_node.type);
             check_iterable_source(iter_node, elem_type);
             annotate_dunder_iteration(iter_node);
@@ -13418,6 +13420,20 @@ private:
         return flow;
     }
 
+    // Whether `operand` may go into the parameter `want` of an operator's dunder, but for its class: reports one that may be
+    // None where `want` is not nullable, unless the operator did as it dereferences it: always the `left` one, for which
+    // `left` is null. An enum member is the str or int it holds, unless `want` takes the enum.
+    bool fits_operand(TypedNode& operand, const ResolvedType& want, const std::optional<ResolvedType>* left) {
+        if (nullable_into_non_nullable(want, operand.type, operand.ast)) {
+            if (left != nullptr && !right_operand_is_dereferenced(*left, *operand.type, "")) {
+                check_nullable_assignment(want, operand.type, operand.ast, operand.span);
+            }
+            return false;
+        }
+        if (operand.type.has_value() && !class_derives_from(operand.type->id, want.id)) read_as_primitive(operand);
+        return true;
+    }
+
     void place_operands(const OperandPlan& plan, TypedNode* left, TypedNode* right) {
         TypedNode* const sides[] = {left, right};
         if (plan.literal_side >= 0) {
@@ -13429,6 +13445,7 @@ private:
                 maybe_mark_box(argument, *plan.argument.slot);  // as an argument of a call is
                 return;
             }
+            if (!fits_operand(argument, *plan.argument.slot, plan.argument_side == 1 ? &left->type : nullptr)) return;
             // A display is built with the parameter's element types (`floats + [3]`).
             if (builds_container(argument)) retarget_value_to_target(argument, *plan.argument.slot);
             argument.annotations.conversions = plan.argument.conversions;
@@ -14723,7 +14740,10 @@ private:
         for (size_t i = 0; i < ops.size(); ++i) {
             std::string opkind = ops[i].as_node().kind();
             if (opkind == "Eq" || opkind == "NotEq") reject_view_against_set(node.children[i], comparators[i], opkind, expr.span());
-            if (opkind == "In" || opkind == "NotIn") read_as_primitive(comparators[i]);
+            if (opkind == "In" || opkind == "NotIn") {
+                read_as_primitive(comparators[i]);
+                type_as_callable_value(comparators[i]);  // a function holds nothing
+            }
             std::optional<ResolvedType> rt = comparators[i].type;
             node.children.push_back(std::move(comparators[i]));
             // A literal past int64_t compared with an unsigned 64-bit value it fits is that value
@@ -18637,6 +18657,7 @@ private:
             if (!builtin_shadowed && fname == "len" && pos_ast.size() == 1 && kw_args.empty()) {
                 // The builtin containers declare `__len__` too; a fixed tuple's length is its arity (tuple.md §4).
                 TypedNode arg = type_expr(*pos_ast[0]);
+                type_as_callable_value(arg);
                 if (arg.type.has_value()) {
                     require_non_null_receiver(arg, "take len() of", arg.span);
                     // An erased StrEnum is the str it holds (value-vs-reference.md §7).
@@ -20822,6 +20843,10 @@ private:
         }
         if (!key.type.has_value() || key.type->is_type_param) return;
         const ResolvedType& kt = *key.type;
+        if (kt.nullable) {
+            require_non_null_receiver(key, "index with", key.span);
+            return;
+        }
         if (kt.category == TypeCategory::Value && kt.id.module.empty() &&
             (kt.id.name == "int" || kt.id.name == "bool")) {
             return;

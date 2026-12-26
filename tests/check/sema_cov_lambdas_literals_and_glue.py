@@ -192,7 +192,7 @@ def def_inner_call_minus_gt_none_y_set_none_x_set_1() -> None:
 def v_set_1_g_set_lambda_v_for_w_v_u_in_1_2_3() -> None:
     v = 1
     g = lambda: v
-    for (w, (v, u)) in [(1, (2, 3))]:
+    for (w, (v, u)) in [(1, (2, 3))]:  # ERR 'v' is reassigned after a closure already captured it
         print(v)
 
 

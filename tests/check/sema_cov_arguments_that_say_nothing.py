@@ -72,7 +72,7 @@ def empty_containers(xs: list[int], s: set[int], t: tuple[()]) -> None:
 def containers_of_unknown_items() -> None:
     keys = [k for k in nope]  # ERR name 'nope' is not defined
     counts = {k: 1 for k in nope}  # ERR name 'nope' is not defined
-    print(keys == ["a"], ["a"] == keys, counts.get("a"))
+    print(keys == ["a"], ["a"] == keys, counts.get("a"), counts.pop("a", None))
 
 
 def dict_of[U](u: U, us: list[U], xs: list[int]) -> None:
