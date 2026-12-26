@@ -214,6 +214,7 @@ class ExceptionEntry:
     reason: str
     argument: str
     lines: list[str]
+    places: set[int] = field(default_factory=set)  # the numbers of its lines, once exception_marks has found them
 
 
 def _normal(text: str) -> str:
@@ -252,20 +253,19 @@ def exception_marks(entries: list[ExceptionEntry], sources: dict[str, str]) -> t
         if len(places) != 1:
             problems.append(f"{entry.file}: `{entry.lines[0]}`: these lines are in the file {len(places)} times, not once")
             continue
-        for n, _ in rows[places[0]:places[0] + size]:
+        entry.places = {n for n, _ in rows[places[0]:places[0] + size]}
+        for n in entry.places:
             marks.setdefault(entry.file, {})[n] = "~" if entry.reason == "race" else "!"
     return marks, problems
 
 
-def stale_exceptions(entries: list[ExceptionEntry], marks: dict[str, dict[int, str]], measured: Files,
-                     present: Sequence[int]) -> list[str]:
-    """The entries whose code some test covers after all."""
+def stale_exceptions(entries: list[ExceptionEntry], measured: Files, present: Sequence[int]) -> list[str]:
+    """The entries whose code some test covers after all: every line, and every condition on them both ways."""
     problems = []
     for entry in entries:
-        rows = set(entry.lines)
         verdicts = {item.verdict(metric, present)[0]
                     for metric in METRICS for item in measured.get(entry.file, {}).get(metric, [])
-                    if marks.get(entry.file, {}).get(item.line) == "!" and _normal(item.text) in rows}
+                    if item.line in entry.places}
         if entry.reason != "race" and "covered" in verdicts and not verdicts & {"excused", "uncovered"}:
             problems.append(f"{entry.file}: `{entry.lines[0]}`: a test covers this, so remove the entry")
     return problems
@@ -596,7 +596,7 @@ def _read(project: Project, paths: list[Path]) -> Judged:
     marks, problems = exception_marks(entries, sources)
     measured = join(measurements, order, sources, marks)
     present = [i for i, p in enumerate(order) if p in measurements]
-    problems += stale_exceptions(entries, marks, measured, present)
+    problems += stale_exceptions(entries, measured, present)
     return Judged(baseline, order, present, measured, problems)
 
 
@@ -892,6 +892,10 @@ def self_test() -> None:
             "src/a.cpp: invariant: never\n    if (!a) {\n        two();\n    }\n", encoding="utf-8")
         expect(quietly(check, project, [mac], out) == 0 and quietly(check, project, [mac, win], out) == 1,
                "an exception for code that a test covers is refused")
+        # The line itself runs wherever its check does, so what such an entry is for is the side nothing sees.
+        (project.directory / EXCEPTIONS_FILE).write_text("src/a.cpp: system: never\n    if (!a) {\n", encoding="utf-8")
+        expect(quietly(check, project, [mac], out) == 0 and quietly(check, project, [mac, win], out) == 1,
+               "an exception for the missing side of a condition stands until a test sees it")
         (project.directory / EXCEPTIONS_FILE).unlink()
         (project.directory / BADGE_FILE).write_text("x", encoding="utf-8")
         expect(quietly(check, project, [mac, win], out) == 1, "a badge of another baseline")
