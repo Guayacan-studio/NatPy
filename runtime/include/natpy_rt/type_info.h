@@ -508,8 +508,29 @@ struct dyn_compare {
     }
 #undef NATPY_RT_DYN_COMPARE
 };
+// The orderings a value type declares, for its box: two boxes of the one type.
+template <class T>
+concept orders_values = requires(T& a, const T& b) { { a.operator<(b) } -> std::same_as<bool>; } ||
+                        requires(T& a, const T& b) { { a.operator<=(b) } -> std::same_as<bool>; } ||
+                        requires(T& a, const T& b) { { a.operator>(b) } -> std::same_as<bool>; } ||
+                        requires(T& a, const T& b) { { a.operator>=(b) } -> std::same_as<bool>; };
+template <class D>
+int compare_boxes(void* p, object* other, unsigned op) {
+    auto& a = static_cast<D*>(p)->value;
+    D* const box = natpy_try_cast<D>(other);
+    if (box == nullptr) return -1;
+    const auto& b = box->value;
+    if constexpr (requires { a.operator<(b); }) if (op == NATPY_BELOW_LT) return a.operator<(b);
+    if constexpr (requires { a.operator<=(b); }) if (op == NATPY_BELOW_LE) return a.operator<=(b);
+    if constexpr (requires { a.operator>(b); }) if (op == NATPY_BELOW_GT) return a.operator>(b);
+    if constexpr (requires { a.operator>=(b); }) if (op == NATPY_BELOW_GE) return a.operator>=(b);
+    return -1;
+}
 template <class D>
 consteval auto compare_of() -> decltype(NatpyDynOps::compare) {
+    if constexpr (has_own_dyn<D>() && requires(D& x) { requires orders_values<std::remove_cvref_t<decltype(x.value)>>; }) {
+        return &compare_boxes<D>;
+    } else
     if constexpr (requires { D::natpy_redefined_below; } || requires { D::natpy_orders; } || requires(D& x, const Ref<D>& o) { natpy_call_ne(x, o); }) {
         return &dyn_compare<D>::entry;
     } else {

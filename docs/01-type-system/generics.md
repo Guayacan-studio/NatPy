@@ -209,8 +209,15 @@ shape, `__add__(self, other: Self) -> Self`), so `a + (b - a) * t` stays a
 ### Structural bounds (`class P(Protocol)`)
 
 A nominal bound (`T: Shape`) admits exactly the classes deriving from `Shape` (a call that binds anything else is a
-check error; an empty `[]` for a `list[T]` binds `T` to `Shape`),
-which no primitive and no `@value_type` struct ever can. A **Protocol** bound
+check error; an empty `[]` for a `list[T]`, a `None` for a `T | None` or no argument at all binds `T` to `Shape`),
+which no primitive and no `@value_type` struct ever can.
+
+Where the bound is a generic class (`T: Sequence[Animal]`) and the argument becomes one only by a conversion, the call
+binds `T` to what the argument converts to, not to its own type: a fixed tuple binds the `tuple[Animal, ...]`, and a
+`range` (for `Sequence[int]`) and a `list[Dog]` bind `Sequence[Animal]` itself. A result of type `T` is then of that type,
+where mypy keeps `list[Dog]`. A type argument the program writes itself is not converted: `f[list[Dog]](dogs)` is a check
+error, and so is passing on the `S` of an enclosing `[S: Sequence[Dog]]`. A generic class binds a tuple or a `range` the
+same way, and keeps `list[Dog]`, since C++ holds a class template to no bound. A **Protocol** bound
 says what a type must *have* instead:
 
 ```python
@@ -254,8 +261,14 @@ a compile error). A class may name it as a base, and one that has the members of
 it ([runtime-type-info.md §5b](runtime-type-info.md)). Codegen turns an operator-shaped
 protocol bound into a C++ requires-expression as a backstop —
 `requires(const T& a, const T& b) { { a < b }; }` — behind NatPy's own check,
-which is the primary diagnostic; a protocol member with no operator form
-contributes nothing to that clause.
+which is the primary diagnostic. The right operand is another `T` where the dunder takes an `object` or the protocol, and
+a value of the type it declares otherwise: `__add__(self, o: int)` tests `a + std::declval<const int64_t&>()`. A protocol
+member with no operator form contributes nothing to that clause, and neither do `%` (a class has no C++ operator of
+Python's meaning) and a comparison with another type (a class has it as a member only).
+
+The body reaches such a member through a runtime helper that each instantiation resolves, since a number computes where a
+class has a member to call: `natpy_bound_truediv`/`floordiv`/`mod`/`pow`, `natpy_bound_lt`/`le`/`gt`/`ge` for an ordering
+against another type, and `natpy_bound_getitem`.
 
 A third bound flavor exists that has no PEP 695 spelling at all: a bare plain
 `Enum` *parameter annotation* desugars to an implicit type parameter bounded by

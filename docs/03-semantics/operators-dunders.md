@@ -708,7 +708,8 @@ class's `NatpyDynOps`, [runtime-type-info.md §3a](../01-type-system/runtime-typ
 (a compiled class's, a `str`'s content, a boxed value's value: `1 == 1.0`
 across `int`/`float`/`bool` as in CPython), else identity — and
 `<`/`<=`/`>`/`>=` order two numbers or two strings held as `object`, or ask the ordering dunder of the left object's
-class and then the reflected one of the right's (a generic class's is not reached), and raise CPython's `TypeError` for
+class, declared or synthesized by `@dataclass(order=True)`, and then the reflected one of the right's (a generic class's is
+not reached, nor is a `list`'s or a `tuple`'s order; two boxes of one `@value_type` compare by its own), and raise CPython's `TypeError` for
 anything else (`natpy_dynamic_order`). The runtime hook casts `other` to the class `__eq__` declares as its parameter (a base such as
 `bytes`/`bytearray`'s shared `_ByteSeq`, so sibling classes compare through it), and to the
 class itself otherwise. `hash()` of an `object`-typed value dispatches the same way
@@ -759,7 +760,8 @@ A declared dunder that accepts neither operand is a compile error naming the pai
 ordinary call's argument is (value-vs-reference.md §4a).
 
 **A None operand of an arithmetic or bitwise operator.** `a + None` calls a `__add__` whose parameter admits None
-(`other: A | None`), and `None + a` such a `__radd__`; any other is a compile error.
+(`other: A | None`), and `None + a` such a `__radd__`, also where a forward `__add__` leaves
+the reflected operator out for two values of the class; any other is a compile error.
 Any expression whose type is None is such an operand -- a variable, what a `-> None` call returns -- and is still evaluated.
 
 **Against None.** `x == None` calls the class's `__eq__` when its parameter admits None

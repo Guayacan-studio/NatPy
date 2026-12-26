@@ -8328,6 +8328,11 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             found.resolved_dunder = (reflected ? "__r" : "__") + name->second + "__";
             found.dunder_reflected = reflected;
             if (find_method(bound, *found.resolved_dunder, ctx_) == nullptr) continue;
+            // A number has no member to call: only an instantiation of a Protocol's parameter tells.
+            if (bound->is_protocol && !reflected && opkind != "MatMult") {
+                return "NatPy::rt::natpy_bound_" + name->second + "(" + lhs + ", " +
+                       as_nullable_operand(rhs, rhs_node, lhs_node.type, *found.resolved_dunder) + ")";
+            }
             return emit_dunder_call(lhs_node, rhs_node, lhs, rhs, found);
         }
         return std::nullopt;
@@ -9012,7 +9017,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             // `lhs_ref` rather than `lhs`.
             if (is_none_literal(*lhs_node.ast)) lhs_ref = "NatPy::rt::natpy_none";
             std::string needle = copy_unstable_dunder_arg(lhs_ref, lhs_node, node, container_t, "__contains__", 0);
-            return negate(rhs + (is_value(container_t) ? "." : "->") + "__contains__(" + needle + ")");
+            const std::string self = reaches_member_by_shape(container_t) ? "NatPy::rt::natpy_member_access(" + rhs + ")->"
+                                     : rhs + (is_value(container_t) ? "." : "->");
+            return negate(self + "__contains__(" + needle + ")");
         }
         // Slots compare by identity first, as a list's elements do; std::tuple's own `==` is that where no slot can tell.
         if ((opkind == "Eq" || opkind == "NotEq") && is_core_type(lhs_node.type, "tuple") &&
@@ -9061,6 +9068,17 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             const bool one_type = type_or_unknown(lhs_node.type).id == type_or_unknown(rhs_node.type).id;
             std::string check = std::string(one_type ? "NatPy::rt::PythonEquator{}(" : "NatPy::rt::natpy_py_eq(") + lhs + ", " + rhs + ")";
             return opkind == "Eq" ? check : ("!" + check);
+        }
+        // An ordering a bound declares against another type.
+        const auto has_bound = [this](const TypedNode& n) {
+            const natpy::sema::ResolvedTypeParam* const param = type_param_decl(n.type);
+            return param != nullptr && find_class_interface(param->bound, ctx_) != nullptr;
+        };
+        if ((has_bound(lhs_node) || has_bound(rhs_node)) &&
+            type_or_unknown(lhs_node.type).id != type_or_unknown(rhs_node.type).id) {
+            static const std::map<std::string, std::string> kOrders = {
+                {"Lt", "lt"}, {"LtE", "le"}, {"Gt", "gt"}, {"GtE", "ge"}};
+            return "NatPy::rt::natpy_bound_" + kOrders.at(opkind) + "(" + lhs + ", " + rhs + ")";
         }
         const std::string sym = comparison_symbol(opkind);
         // Zero-allocation literal comparison: when both operands are `str`
@@ -9632,6 +9650,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         }
         if (ci != nullptr) {
             idx = copy_unstable_dunder_arg(idx, node.children[1], node, base_type, "__getitem__", 0);
+            // The Protocol stands for a type parameter's argument, a value type or a handle.
+            if (ci->is_protocol) return "NatPy::rt::natpy_bound_getitem(" + dbase_text + ", " + idx + ")";
             if (param != nullptr) {
                 // Every builtin sequence has the non-virtual one.
                 const std::string name = is_builtins_module(ci->id.module)

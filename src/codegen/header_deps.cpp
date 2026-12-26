@@ -472,6 +472,14 @@ private:
             return;
         }
         const bool plain = !header_body && !f.is_generator && !has_keyword_only(f);
+        // The C++ constraint of a Protocol bound names the operand types of its dunders, whose module this one need not import.
+        for (const natpy::sema::ResolvedTypeParam& tp : f.type_params) {
+            const ClassInterface* bound = tp.bound.has_value() ? find_class_interface(tp.bound->id, ctx_) : nullptr;
+            if (bound == nullptr || !bound->is_protocol) continue;
+            for (const ResolvedFunction& m : bound->methods) {
+                for (const natpy::sema::ResolvedParam& p : m.params) any(p.type);
+            }
+        }
         for (const natpy::sema::ResolvedParam& p : f.params) {
             top(p.type, plain && !p.has_default && !p.variadic_element_type.has_value());
             if (p.variadic_element_type.has_value()) any(*p.variadic_element_type);

@@ -3418,7 +3418,7 @@ private:
         for (size_t i = 0; i < fn.type_params.size(); ++i) {
             const ResolvedTypeParam& tp = fn.type_params[i];
             if (auto bound = bindings.find(tp.name); bound != bindings.end()) {
-                if (bound_violation(fn.name, tp, bound->second).has_value()) return;
+                if (bound_violation(fn.name, tp, bound->second, !node.annotations.constructs_class).has_value()) return;
                 type_args.push_back(bound->second);
             } else if (inferred.has_value()) {
                 type_args.push_back((*inferred)[i].id);  // the result does not mention it (`sorted`'s key type)
@@ -4518,7 +4518,10 @@ private:
         static const std::string kSetter = "__natpy_set_";
         const ClassInterface* ci = find_class_interface(arg);
         for (const ResolvedFunction& m : proto.methods) {
-            if (m.name == "__init__" || type_orders_by(arg, m.name)) continue;
+            // Another type's ordering has no reflected one in `arg`.
+            const bool own_operand = m.params.size() != 1 || is_object_id(m.params[0].type.id) ||
+                                     (m.params[0].type.id.module == proto.id.module && m.params[0].type.id.name == proto.id.name);
+            if (m.name == "__init__" || (own_operand ? type_orders_by(arg, m.name) : type_provides_member(arg, m.name))) continue;
             // A plain attribute satisfies a property.
             const bool getter = m.name.rfind(kGetter, 0) == 0;
             if (!getter && m.name.rfind(kSetter, 0) != 0) return m.name;
@@ -4536,21 +4539,69 @@ private:
         return std::nullopt;
     }
 
-    // The diagnostic for a type argument that does not satisfy a Protocol
-    // bound, at whichever instantiation site bound it.
+    // How a value of type `have` becomes one of the generic class `bound` that `have` does not derive from as it is: a
+    // fixed tuple becomes a `tuple[T, ...]`, and a `range` or a `list[Dog]` a `Sequence[Animal]` through a view. nullopt
+    // where `have` needs no conversion, or has none.
+    std::optional<ResolvedType> bound_conversion(const ResolvedType& have, const ResolvedType& bound) {
+        if (have.is_type_param || bound.id.args.empty()) return std::nullopt;
+        if (is_fixed_tuple_type(have)) return fixed_tuple_conversion_target(have, bound, {}, /*quiet=*/true);
+        if (is_range_type(have)) return range_conversion_target(bound).has_value() ? std::optional(bound) : std::nullopt;
+        const std::optional<TypeId> base = find_base_instantiation(have.id, bound.id.module, bound.id.name);
+        if (!base.has_value() || base->args == bound.id.args ||
+            !plan_conversion(*base, bound.id, variance_lookup(), variance_bound_lookup()).has_value()) {
+            return std::nullopt;
+        }
+        return bound;
+    }
+
+    // What `have` converts to where it is bound to `tp`, whose bound it does not derive from (generics.md §3). `constructs`:
+    // a constructed class's own parameter keeps the class it is given, as C++ holds it to no bound.
+    std::optional<TypeId> bound_type_argument(const ResolvedTypeParam& tp, const ResolvedType& have, bool constructs) {
+        if (!tp.bound.has_value() || (constructs && !is_fixed_tuple_type(have) && !is_range_type(have))) return std::nullopt;
+        const std::optional<ResolvedType> converted = bound_conversion(have, *tp.bound);
+        return converted.has_value() ? std::optional(converted->id) : std::nullopt;
+    }
+
+    // What an argument of type `have` binds the parameter of type `declared` of `fn` with.
+    ResolvedType as_bound(const ResolvedFunction& fn, const TypeId& declared, const ResolvedType& have, bool constructs) {
+        for (const ResolvedTypeParam& tp : fn.type_params) {
+            if (!declared.is_type_param || tp.name != declared.name) continue;
+            if (std::optional<TypeId> to = bound_type_argument(tp, have, constructs)) return type_from_id(*to);
+        }
+        return have;
+    }
+
+    // As as_bound, for every type parameter an argument bound, in a container too.
+    void convert_to_bounds(const ResolvedFunction& fn, std::map<std::string, TypeId>& bindings, bool constructs) {
+        for (const ResolvedTypeParam& tp : fn.type_params) {
+            const auto it = bindings.find(tp.name);
+            if (it == bindings.end()) continue;
+            if (std::optional<TypeId> to = bound_type_argument(tp, type_from_id(it->second), constructs)) it->second = *to;
+        }
+    }
+
+    // The diagnostic for a type argument that does not satisfy its parameter's bound, at whichever instantiation site
+    // bound it. `of_function`: C++ holds the argument to the bound as it is, where a class template carries none.
     std::optional<std::string> bound_violation(const std::string& owner, const ResolvedTypeParam& tp,
-                                               const TypeId& arg) {
+                                               const TypeId& arg, bool of_function = false) {
         if (!tp.bound.has_value()) return std::nullopt;
         const ClassInterface* proto = find_class_interface(tp.bound->id);
         if (proto == nullptr) return std::nullopt;
-        if (arg.is_type_param) return param_bound_violation(owner, tp, arg, *proto);
+        if (arg.is_type_param) return param_bound_violation(owner, tp, arg, *proto, of_function);
         if (!proto->is_protocol) {
             const ResolvedType have = type_from_id(arg);
             const std::string message = "type argument '" + type_id_display(arg, true) + "' does not satisfy the bound '" +
                                         proto->name + "' of type parameter '" + tp.name + "' of '" + owner + "'";
-            // Each is a value of its own shape, which only a slot of the class converts.
-            if (is_fixed_tuple_type(have) || is_range_type(have)) {
+            // A value of its own shape; as for a view, C++ holds a function's argument to the bound as it is.
+            const bool own_shape = is_fixed_tuple_type(have) || is_range_type(have);
+            if ((own_shape || of_function) && bound_conversion(have, *tp.bound).has_value()) {
                 return message + ": it becomes one only where a parameter or a variable is declared as '" + shown_type(*tp.bound) + "'";
+            }
+            if (own_shape) return message;
+            const std::optional<TypeId> base = find_base_instantiation(arg, tp.bound->id.module, tp.bound->id.name);
+            if (base.has_value() && base->args != tp.bound->id.args &&
+                !plan_conversion(*base, tp.bound->id, variance_lookup(), variance_bound_lookup()).has_value()) {
+                return message + ": " + describe_variance_mismatch(*base, tp.bound->id);
             }
             return assignability_mismatch(have, *tp.bound).has_value() ? std::optional(message) : std::nullopt;
         }
@@ -4569,7 +4620,7 @@ private:
     // bound_violation for an enclosing generic's own type parameter: what it is declared to be -- its bound, every member
     // of its constraint set, or a plain object -- has to satisfy `tp`'s bound.
     std::optional<std::string> param_bound_violation(const std::string& owner, const ResolvedTypeParam& tp,
-                                                     const TypeId& arg, const ClassInterface& bound) {
+                                                     const TypeId& arg, const ClassInterface& bound, bool of_function) {
         if (opaque_body_depth_ > 0) return std::nullopt;
         const ResolvedTypeParam& own = *type_param_info_.at(arg.name);
         std::vector<TypeId> declared;
@@ -4582,7 +4633,7 @@ private:
                                                                     return is_object_level_member(m.name);
                                                                 }) && bound.fields.empty()
                              : std::none_of(declared.begin(), declared.end(), [&](const TypeId& d) {
-                                   return bound_violation(owner, tp, d).has_value();
+                                   return bound_violation(owner, tp, d, of_function).has_value();
                                });
         if (satisfied) return std::nullopt;
         return "type parameter '" + arg.name + "' does not satisfy the bound '" + bound.name + "' of type parameter '" +
@@ -4944,7 +4995,7 @@ private:
             std::optional<std::string> violation =
                 constrained_type_arg_violation(fn.name, fn.type_params[i].name, concrete_ids[i], constraint_ids);
             if (!violation.has_value()) {
-                violation = bound_violation(fn.name, fn.type_params[i], concrete_ids[i]);
+                violation = bound_violation(fn.name, fn.type_params[i], concrete_ids[i], /*of_function=*/true);
             }
             if (violation.has_value()) {
                 diagnostics_.emplace_back(Severity::Error, Stage::Check, *violation, type_arg_asts[i]->span());
@@ -13486,6 +13537,7 @@ private:
         std::map<std::string, TypeId> bindings;
         const ResolvedType declared = substitute_resolved_type_with_params(m.params[0].type, type_params, args);
         bind_type_params_from_arg(declared.id, other, bindings);
+        convert_to_bounds(m, bindings, /*constructs=*/false);
         std::vector<ResolvedType> own;
         for (const ResolvedTypeParam& tp : m.type_params) {
             auto it = bindings.find(tp.name);
@@ -13497,7 +13549,7 @@ private:
                                           span);
                 return substitute_function_via_declaring_class(m, type_params, args);
             }
-            if (std::optional<std::string> violation = bound_violation(dunder, tp, bound->id)) {
+            if (std::optional<std::string> violation = bound_violation(dunder, tp, bound->id, /*of_function=*/true)) {
                 diagnostics_.emplace_back(Severity::Error, Stage::Check, *violation, span);
             }
             type_params.push_back(tp);
@@ -14441,13 +14493,17 @@ private:
         }
 
         // Ordering a type-parameter operand needs an ordering the parameter
-        // actually has: its bound's `__lt__`. Equality is not checked here --
+        // actually has: its bound's `__lt__`, or the operator's own dunder or reflected one. Equality is not checked here --
         // every value has one (`PythonEquator` dispatches it structurally),
         // exactly as on `object`.
         if (opkind == "Lt" || opkind == "LtE" || opkind == "Gt" || opkind == "GtE") {
+            const bool less = opkind[0] == 'L';
+            const bool strict = opkind.size() == 2;
+            const std::vector<std::string> own{"__lt__", less ? (strict ? "__lt__" : "__le__") : (strict ? "__gt__" : "__ge__"),
+                                               less ? (strict ? "__gt__" : "__ge__") : (strict ? "__lt__" : "__le__")};
             for (const ResolvedType* t : {&*lt, &*rt}) {
                 if (!t->is_type_param) continue;
-                if (!type_param_provides(*t, "__lt__")) {
+                if (std::none_of(own.begin(), own.end(), [&](const std::string& d) { return type_param_provides(*t, d); })) {
                     diagnose_unbounded_type_param_member(*t, "__lt__", expr.span());
                 }
                 return;
@@ -15044,6 +15100,9 @@ private:
                 cur = rt;
                 continue;
             }
+            // Membership in a type parameter is its bound's.
+            const ResolvedType* bound = (opkind == "In" || opkind == "NotIn") && rt.has_value() ? class_bound(*rt) : nullptr;
+            if (bound != nullptr) rt = *bound;
             check_compare_pair(expr, cur, rt, opkind, pair);
             if (opkind == "In" || opkind == "NotIn") {
                 pair.left = contains_operand_flow(node.children[i], rt);
@@ -15465,6 +15524,11 @@ private:
                 return;
             }
         }
+        // The enclosing body's own `xs: S` of a `[S: Iterable[int]]` is what its bound says.
+        if (const ResolvedType* bound = declared.is_type_param ? nullptr : class_bound(arg_type); bound != nullptr) {
+            collect_arg_type_param_bindings(declared, *bound, out, conflicts);
+            return;
+        }
         if (arg_type.is_generator && declared.args.size() == 1) {
             collect_type_param_bindings_joined(declared.args[0], arg_type.id, Variance::Covariant, out, conflicts);
             return;
@@ -15549,6 +15613,7 @@ private:
     // bindings, not a silent first-wins.
     std::map<std::string, TypeId> infer_call_type_param_bindings(const ResolvedFunction& fn, const TypedNode& node,
                                                                   const CallBindingPlan& cbp) {
+        const bool constructs = node.annotations.constructs_class;
         std::map<const AstNode*, const TypedNode*> by_ast;
         for (const TypedNode& child : node.children) by_ast[child.ast] = &child;
         std::map<std::string, TypeParamBinding> bindings;
@@ -15581,7 +15646,9 @@ private:
                 awaiting.emplace_back(&fn.params[i].type.id, &given);
                 continue;
             }
-            collect_arg_type_param_bindings(fn.params[i].type.id, display_binding_type(given), bindings, conflicts);
+            const TypeId& declared = fn.params[i].type.id;
+            collect_arg_type_param_bindings(declared, as_bound(fn, declared, display_binding_type(given), constructs), bindings,
+                                            conflicts);
         }
         if (cbp.vararg_param_index.has_value()) {
             const TypeId& declared = fn.params[*cbp.vararg_param_index].variadic_element_type->id;
@@ -15591,7 +15658,7 @@ private:
                 const ResolvedType arg_type = display_binding_type(given);
                 if (cbp.vararg_is_spread[k]) {
                     for (const ResolvedType& elem : unpack_element_types(arg_type)) {
-                        collect_arg_type_param_bindings(declared, elem, bindings, conflicts);
+                        collect_arg_type_param_bindings(declared, as_bound(fn, declared, elem, constructs), bindings, conflicts);
                     }
                     continue;
                 }
@@ -15599,7 +15666,7 @@ private:
                     awaiting.emplace_back(&declared, &given);
                     continue;
                 }
-                collect_arg_type_param_bindings(declared, arg_type, bindings, conflicts);
+                collect_arg_type_param_bindings(declared, as_bound(fn, declared, arg_type, constructs), bindings, conflicts);
             }
         }
         // What the other arguments bound is these ones' slot type (retarget_value_to_target builds them as it); what
@@ -15639,14 +15706,20 @@ private:
         // `_Iterable[T]`) carries the callee's type parameter itself, which names nothing at the call site:
         // it binds `object`, like an argument with no element type at all.
         for (auto& [name, id] : out) id = erase_out_of_scope_type_params(id);
+        convert_to_bounds(fn, out, constructs);
         // A constrained parameter binds the first constraint the inferred type fits, as in
         // mypy: `sum([True])` instantiates `(int, float)`'s `int` (generics.md §6).
         for (const ResolvedTypeParam& tp : fn.type_params) {
             auto bit = out.find(tp.name);
             if (bit == out.end() || bit->second.is_type_param) continue;
-            // `up([])` for a `[T: Animal]`: nothing says which subclass, so the bound itself.
-            if (tp.bound.has_value() && from_awaiting.count(tp.name) != 0 && is_object_id(bit->second) &&
-                !enum_bound_of(tp).has_value()) {
+            // `up([])` or `up(None)` for a `[T: Animal]`: nothing says which subclass, so the bound itself.
+            const auto unfit_items = [&] {  // the `list[object]` of `up([])` for a `[T: Sequence[int]]`
+                return find_base_instantiation(bit->second, tp.bound->id.module, tp.bound->id.name).has_value() &&
+                       bound_violation(fn.name, tp, bit->second).has_value();
+            };
+            const bool open = tp.bound.has_value() && from_awaiting.count(tp.name) != 0 &&
+                              (is_object_id(bit->second) || unfit_items());
+            if (tp.bound.has_value() && !enum_bound_of(tp).has_value() && (open || bit->second == none_value_type_id())) {
                 const ClassInterface* bound = find_class_interface(tp.bound->id);
                 if (bound == nullptr || !bound->is_protocol) bit->second = tp.bound->id;  // a runtime exception has no interface
                 continue;
@@ -15792,6 +15865,7 @@ private:
         }
         bool all_bound = !binds_type_descriptor;
         std::vector<ResolvedType> concrete_types;
+        std::vector<const ResolvedTypeParam*> unsaid;
         for (const ResolvedTypeParam& tp : fn.type_params) {
             auto bit = bindings.find(tp.name);
             if (bit != bindings.end()) {
@@ -15803,9 +15877,10 @@ private:
                     const TypeId& slot = fn.params[i].type.id;  // a `type[T] | None` with nothing to say holds None
                     if (filled(i) && slot.name != "type" && type_id_mentions(slot, tp.name)) all_bound = false;
                 }
-                concrete_types.push_back(make_reference("object"));
+                concrete_types.push_back(type_from_id(unsaid_type_argument(tp)));
+                unsaid.push_back(&tp);
             }
-            concrete_args.push_back(bit != bindings.end() ? bit->second : TypeId{"", "object", {}});
+            concrete_args.push_back(bit != bindings.end() ? bit->second : unsaid_type_argument(tp));
             // An inferred binding must land inside a constrained parameter's
             // set (generics.md §6) -- the C++ requires clause would reject
             // the instantiation anyway, but as a template diagnostic, not a
@@ -15815,10 +15890,16 @@ private:
             for (const ResolvedType& c : tp.constraints) constraint_ids.push_back(c.id);
             std::optional<std::string> violation =
                 constrained_type_arg_violation(fn.name, tp.name, bit->second, constraint_ids);
-            if (!violation.has_value()) violation = bound_violation(fn.name, tp, bit->second);
+            if (!violation.has_value()) violation = bound_violation(fn.name, tp, bit->second, /*of_function=*/true);
             if (violation.has_value()) {
                 diagnostics_.emplace_back(Severity::Error, Stage::Check, *violation, node.ast->span());
             }
+        }
+        for (const ResolvedTypeParam* tp : unsaid) {
+            // `least()` of a `[T: Sortable]`: no argument says which class, and `object` has no `<`.
+            const std::optional<std::string> violation =
+                all_bound ? bound_violation(fn.name, *tp, unsaid_type_argument(*tp), /*of_function=*/true) : std::nullopt;
+            if (violation.has_value()) diagnostics_.emplace_back(Severity::Error, Stage::Check, *violation, node.ast->span());
         }
         if (all_bound) node.annotations.explicit_call_type_args = std::move(concrete_types);
         if (!node.annotations.call_binding->has_receiver && !fn.is_generator) {
@@ -16076,6 +16157,7 @@ private:
                 if (ref == nullptr || !ref->type_params.empty() || !ref->overloads.empty() || ref->is_generator) continue;
                 collect_callable_bindings(slot_of_arg.at(arg_nodes[i])->id, *ref, bindings);
             }
+            convert_to_bounds(fn, bindings, node.annotations.constructs_class);
             bind_from_call_slot(call_expr, fn, bindings);
         }
 
