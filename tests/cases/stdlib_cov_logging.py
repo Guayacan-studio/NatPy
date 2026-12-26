@@ -377,7 +377,7 @@ def test_wrong_calls_are_reported() -> None:
     log.info("few %s", "x", 9)
     log.info("fine %s", 1)
     assert counting.failed == ["few %s"] and buf.getvalue() == "fine 1\n"
-    base: str = "stdlib_cov_logging_wrong.log"
+    base: str = "stdlib_cov_logging_wrong_" + str(os.getpid()) + ".log"
     fh: logging.FileHandler = logging.FileHandler(base, "w")
     log.addHandler(fh)
     log.info("bad %d", "x")
