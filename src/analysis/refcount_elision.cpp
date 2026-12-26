@@ -7,7 +7,6 @@
 #include <initializer_list>
 #include <iostream>
 #include <set>
-#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -57,13 +56,7 @@ const std::optional<ResolvedType>& type_of(const AstNode& n, const Types& types)
 }
 
 // The node of `n`, which is a value the checker typed or a name a statement binds.
-TypedNode& typed(const AstNode& n, const Types& types) {
-    const auto it = types.find(&n);
-    if (it == types.end()) {
-        throw std::out_of_range("line " + std::to_string(n.span().line.value_or(0)) + ": an untyped " + n.kind());
-    }
-    return *it->second;
-}
+TypedNode& typed(const AstNode& n, const Types& types) { return *types.at(&n); }
 
 // Locals with at least one narrowed read (nullability.md §4): each such read converts the local's
 // storage where it is read, so the local is no cursor.
@@ -217,7 +210,7 @@ int insert_moves(const FunctionCfg& cfg, const LivenessResult& live, const Typed
             const std::optional<ResolvedType>& stored =
                 read.annotations.narrowed_from.has_value() ? read.annotations.narrowed_from : type;
             if (read.kind != natpy::ir::TypedNodeKind::Name ||
-                (stored->category == natpy::sema::TypeCategory::Value && !stored->is_generator)) {
+                stored->category == natpy::sema::TypeCategory::Value) {
                 continue;
             }
             // A reference *parameter* passed as a call argument is left for
@@ -512,12 +505,9 @@ bool declares_method(const ClassInterface& ci, std::initializer_list<std::string
     });
 }
 
-// The class has C++ of its own, whose effects nothing here knows.
-bool has_hand_written_cpp(const ClassInterface& ci) { return !ci.emit_cpp.empty() || !ci.cpp_includes.empty(); }
-
 // Releasing a value of this type can run no code a program could observe or that could touch a list: a
 // builtin scalar, a builtin or native container of such values, a raw pointer (it owns nothing), or a class nothing can
-// subclass (`@final`, a `@value_type`) that has, bases included, no `__del__`, no hand-written C++ and only such
+// subclass (`@final`, a `@value_type`) that has, bases included, no `__del__`, no C++ members of its own and only such
 // fields. Not judged by the class's own members alone: a subclass declared in a module that imports this one may add a
 // `__del__` that no compilation of this module can see (store-effects.md §2). A type that contains itself gives false.
 bool release_safe(const natpy::sema::TypeId& id, const Interfaces& interfaces, int depth = 0) {
@@ -530,13 +520,10 @@ bool release_safe(const natpy::sema::TypeId& id, const Interfaces& interfaces, i
     if (is_builtin_named(id, {"int", "float", "bool", "str", "bytes", "None", "range", "slice"})) return true;
     if (is_builtin_named(id, {"list", "dict", "set", "frozenset", "tuple", "_VarTuple"})) return items_safe();
     const ClassInterface* ci = find_class(interfaces, id);
-    if (id.module.empty() || id.module == "builtins" || ci == nullptr || !(ci->is_final || ci->is_value_type) ||
-        !ci->type_params.empty()) {
-        return false;
-    }
+    if (ci == nullptr || !(ci->is_final || ci->is_value_type) || !ci->type_params.empty()) return false;
     const auto chain = class_chain(interfaces, *ci);
     return chain.has_value() && std::all_of(chain->begin(), chain->end(), [&](const ClassInterface* c) {
-               return !has_hand_written_cpp(*c) && !declares_method(*c, {"__del__"}) &&
+               return c->emit_cpp.empty() && !declares_method(*c, {"__del__"}) &&
                       std::all_of(c->fields.begin(), c->fields.end(), [&](const natpy::sema::ResolvedField& f) {
                           return release_safe(f.type.id, interfaces, depth + 1);
                       });
@@ -550,14 +537,14 @@ bool plain_data_type(const ResolvedType& t, const Interfaces& interfaces) {
     return !t.is_generator && plain_data_id(t.id, interfaces);
 }
 
-// The class `ci` and its bases are plain data: a non-generic, non-enum `@value_type` with no hand-written C++, no
+// The class `ci` and its bases are plain data: a non-generic `@value_type` (no enum is one) with no C++ members of its own, no
 // user code in its construction or destruction (`__init__`, `__post_init__`, `__del__`) and only plain
 // data fields.
 bool plain_data_class(const ClassInterface& ci, const Interfaces& interfaces) {
     const auto chain = class_chain(interfaces, ci);
     return chain.has_value() && std::all_of(chain->begin(), chain->end(), [&](const ClassInterface* c) {
-               return c->is_value_type && c->enum_kind == natpy::sema::EnumKind::None && c->type_params.empty() &&
-                      !has_hand_written_cpp(*c) && !declares_method(*c, {"__init__", "__post_init__", "__del__"}) &&
+               return c->is_value_type && c->type_params.empty() &&
+                      c->emit_cpp.empty() && !declares_method(*c, {"__init__", "__post_init__", "__del__"}) &&
                       std::all_of(c->fields.begin(), c->fields.end(), [&](const natpy::sema::ResolvedField& f) {
                           return plain_data_type(f.type, interfaces);
                       });
@@ -1575,7 +1562,7 @@ struct FrozenRegions {
 
     // ---- Phase 3e: function-frozen lists ----
 
-    // A value that is a brand-new list nobody else holds: a display, a comprehension, `[...] * n` / `n * [...]`
+    // A value that is a brand-new list nobody else holds: a display, a comprehension, `xs * n` / `n * xs`
     // resolved to the builtin list's own repetition (`list.__mul__` / `list.__rmul__` over an `int`), or a call of
     // the builtin `list` constructor. Judged by what the checker resolved, never by the shape alone: `[0] * x`
     // runs `x.__rmul__` when `x`'s class has one, which may return a list someone else holds, and `list(...)` may
@@ -1583,9 +1570,8 @@ struct FrozenRegions {
     bool fresh_list_value(const AstNode& v) const {
         if (v.kind() == "List" || v.kind() == "ListComp") return true;
         if (v.kind() == "BinOp") {
-            const std::optional<natpy::ir::CalleeRef>& callee = typed(v, types).annotations.callee;
-            return callee.has_value() &&
-                   (callee->key == "builtins::list.__mul__" || callee->key == "builtins::list.__rmul__");
+            const std::string& repeat = typed(v, types).annotations.callee.value().key;
+            return repeat == "builtins::list.__mul__" || repeat == "builtins::list.__rmul__";
         }
         return builtin_name_call(v, "list", types);
     }
@@ -1719,9 +1705,9 @@ struct FrozenRegions {
     }
 
     // `x = L[k]` with `L[k]` read out of hoisted storage: `x` may hold the element's raw pointee when it is a
-    // reference local bound only here and read only through `->`, only inside the region -- the list holds
-    // the element for the whole region, and nothing there can remove or replace it.
-    void maybe_borrow(TypedNode& assign, const TypedNode& region) {
+    // reference local bound only here, declared here in the emitted C++ and so never read outside the region, and read
+    // only through `->` -- the list holds the element for the whole region, and nothing there can remove or replace it.
+    void maybe_borrow(TypedNode& assign) {
         const AstNode* target = assigned_name(*assign.ast);
         const TypedNode& sub = assign.children[1];
         if (target == nullptr || !(sub.annotations.list_index_hoisted || sub.annotations.tuple_index_in_range) ||
@@ -1730,12 +1716,9 @@ struct FrozenRegions {
         }
         const std::string x = name_read(target);
         if (!tracked(x) || narrowed.count(x) != 0 || !declared_fresh(*target)) return;
-        const std::unordered_set<const AstNode*>& in = body_nodes(region);
         for (const BasicBlock& b : cfg.blocks) {
             for (const Event& e : b.events) {
-                if (e.var == x && e.kind == Event::Kind::Read && (in.count(e.site) == 0 || !is_deref_only_role(e.role))) {
-                    return;  // read outside the region, or not through `->`
-                }
+                if (e.var == x && e.kind == Event::Kind::Read && !is_deref_only_role(e.role)) return;
             }
         }
         typed(*target, types).annotations.storage = TypedAnnotations::Storage::Borrow;
@@ -2053,13 +2036,13 @@ struct FrozenRegions {
         }
         const AstNode& base = tn.ast->node("value").node("value");
         const std::string name = name_read(&base);
-        if (const int region = hoisting_region(active, name); region >= 0) {
-            maybe_borrow(tn, *loop(region).node);
+        if (hoisting_region(active, name) >= 0) {
+            maybe_borrow(tn);
         } else if (fixed_tuple_arity(base).has_value() && homogeneous_tuple(base) && frame_name(name) &&
                    !rebound_in(*loops.back().node, name)) {
             // `x = t[i]` of a homogeneous tuple local or parameter that the loop holding the statement never rebinds:
             // the tuple keeps the element for the whole loop.
-            maybe_borrow(tn, *loops.back().node);
+            maybe_borrow(tn);
         }
     }
 };
