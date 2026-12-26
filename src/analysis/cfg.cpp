@@ -227,8 +227,8 @@ private:
     const TypedFunctionBody& body_;
     const ResolvedFunction* rf_;
     std::string receiver_name_;
-    CfgOptions options_;
     const std::unordered_map<const AstNode*, TypedNode*>& types_;
+    CfgOptions options_;
 
     FunctionCfg cfg_;
     uint32_t entry_ = 0;

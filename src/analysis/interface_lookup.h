@@ -85,10 +85,6 @@ inline const sema::ResolvedFunction& function_of(const Interfaces& interfaces, c
     return function_of(const_cast<Interfaces&>(interfaces), key, owner);
 }
 
-inline const sema::ResolvedFunction* find_function(const Interfaces& interfaces, const std::string& key) {
-    return &function_of(interfaces, key);
-}
-
 // The class of a synthesized dataclass constructor's key, "<module>::<class>".
 inline const sema::ClassInterface& class_of(const Interfaces& interfaces, const std::string& key) {
     const std::string::size_type sep = key.find("::");
