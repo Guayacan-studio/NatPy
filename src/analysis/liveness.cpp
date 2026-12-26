@@ -11,48 +11,15 @@ namespace natpy::analysis {
 
 namespace {
 
-// reach[b] = the set of blocks reachable from b along >= 1 edge (so b is in
-// its own set iff b lies on a cycle). n is small (function-local), so a
-// per-block BFS is fine.
-std::vector<std::vector<char>> block_reachability(const FunctionCfg& cfg) {
-    const uint32_t n = static_cast<uint32_t>(cfg.blocks.size());
-    std::vector<std::vector<char>> reach(n, std::vector<char>(n, 0));
-    std::vector<uint32_t> stack;
-    for (uint32_t start = 0; start < n; ++start) {
-        stack.clear();
-        for (uint32_t s : cfg.blocks[start].succ) {
-            if (!reach[start][s]) {
-                reach[start][s] = 1;
-                stack.push_back(s);
-            }
-        }
-        while (!stack.empty()) {
-            uint32_t b = stack.back();
-            stack.pop_back();
-            for (uint32_t s : cfg.blocks[b].succ) {
-                if (!reach[start][s]) {
-                    reach[start][s] = 1;
-                    stack.push_back(s);
-                }
-            }
-        }
-    }
-    return reach;
-}
+constexpr uint32_t kNoBlock = UINT32_MAX;
 
-// Blocks reachable from `from` along >= 1 edge without ever entering `avoid`.
-std::vector<char> reachable_avoiding(const FunctionCfg& cfg, uint32_t from, uint32_t avoid) {
-    const uint32_t n = static_cast<uint32_t>(cfg.blocks.size());
-    std::vector<char> seen(n, 0);
-    std::vector<uint32_t> stack;
-    for (uint32_t s : cfg.blocks[from].succ) {
-        if (s != avoid && !seen[s]) {
-            seen[s] = 1;
-            stack.push_back(s);
-        }
-    }
+// The blocks reachable from `from` along >= 1 edge (so `from` itself iff it lies on a cycle), without ever entering
+// `avoid`.
+std::vector<char> reachable(const FunctionCfg& cfg, uint32_t from, uint32_t avoid = kNoBlock) {
+    std::vector<char> seen(cfg.blocks.size(), 0);
+    std::vector<uint32_t> stack{from};
     while (!stack.empty()) {
-        uint32_t b = stack.back();
+        const uint32_t b = stack.back();
         stack.pop_back();
         for (uint32_t s : cfg.blocks[b].succ) {
             if (s != avoid && !seen[s]) {
@@ -68,22 +35,16 @@ std::vector<char> reachable_avoiding(const FunctionCfg& cfg, uint32_t from, uint
 
 LivenessResult compute_liveness(const FunctionCfg& cfg, const SsaResult& ssa) {
     LivenessResult result;
-    const std::vector<std::vector<char>> reach = block_reachability(cfg);
+    const uint32_t n = static_cast<uint32_t>(cfg.blocks.size());
+    // n is small (function-local), so a search per block is fine.
+    std::vector<std::vector<char>> reach;
+    for (uint32_t b = 0; b < n; ++b) reach.push_back(reachable(cfg, b));
 
     // Per value: which blocks contain a real (non-phi) read of it, and which
     // (pred -> phi-block) edges carry it into a phi.
     std::unordered_map<SsaValueId, std::vector<char>> use_in_block;
     std::unordered_map<SsaValueId, std::vector<std::pair<uint32_t, uint32_t>>> phi_edges;  // (pred, phiBlock)
-    const uint32_t n = static_cast<uint32_t>(cfg.blocks.size());
 
-    for (const auto& [ev, id] : ssa.read_value) {
-        (void)ev;
-        auto& v = use_in_block[id];
-        if (v.empty()) {
-            v.assign(n, 0);
-        }
-    }
-    // Fill use_in_block from the events themselves (event -> block).
     for (uint32_t b = 0; b < n; ++b) {
         for (const Event& e : cfg.blocks[b].events) {
             if (e.kind != Event::Kind::Read) {
@@ -91,7 +52,7 @@ LivenessResult compute_liveness(const FunctionCfg& cfg, const SsaResult& ssa) {
             }
             auto it = ssa.read_value.find(&e);
             if (it == ssa.read_value.end()) {
-                continue;
+                continue;  // a read in a block that nothing reaches
             }
             auto& v = use_in_block[it->second];
             if (v.empty()) {
@@ -106,7 +67,7 @@ LivenessResult compute_liveness(const FunctionCfg& cfg, const SsaResult& ssa) {
             continue;
         }
         const std::vector<uint32_t>& preds = cfg.blocks[val.block].pred;
-        for (size_t k = 0; k < val.phi_operands.size() && k < preds.size(); ++k) {
+        for (size_t k = 0; k < val.phi_operands.size(); ++k) {
             phi_edges[val.phi_operands[k]].push_back({preds[k], val.block});
         }
     }
@@ -129,35 +90,24 @@ LivenessResult compute_liveness(const FunctionCfg& cfg, const SsaResult& ssa) {
             // them again), so only blocks reachable without passing back through
             // that block can still read *this* instance. A value defined in a
             // block that lies on no cycle keeps the plain reachability.
-            const uint32_t def_block = v < ssa.values.size() ? ssa.values[v].block : b;
-            const bool def_on_cycle = def_block < n && reach[def_block][def_block];
+            const uint32_t def_block = ssa.values.at(v).block;
+            const bool def_on_cycle = reach[def_block][def_block];
             std::vector<char> avoiding;
-            if (def_on_cycle) avoiding = reachable_avoiding(cfg, b, def_block);
+            if (def_on_cycle) avoiding = reachable(cfg, b, def_block);
             auto reaches = [&](uint32_t to) -> bool { return def_on_cycle ? avoiding[to] != 0 : reach[b][to] != 0; };
 
             bool last = true;
 
             // (1) a later read of v in this same block.
             for (size_t j = i + 1; last && j < events.size(); ++j) {
-                if (events[j].kind == Event::Kind::Read) {
-                    auto jt = ssa.read_value.find(&events[j]);
-                    if (jt != ssa.read_value.end() && jt->second == v) {
-                        last = false;
-                    }
-                }
+                if (events[j].kind == Event::Kind::Read && ssa.read_value.at(&events[j]) == v) last = false;
             }
 
             // (2) a reachable block that reads v (a self-reachable current
             // block counts -- a loop re-executes an earlier read).
-            if (last) {
-                auto uit = use_in_block.find(v);
-                if (uit != use_in_block.end()) {
-                    for (uint32_t b2 = 0; b2 < n && last; ++b2) {
-                        if (uit->second[b2] && reaches(b2)) {
-                            last = false;
-                        }
-                    }
-                }
+            const std::vector<char>& uses = use_in_block.at(v);
+            for (uint32_t b2 = 0; b2 < n && last; ++b2) {
+                if (uses[b2] && reaches(b2)) last = false;
             }
 
             // (3) a phi downstream (or on a back edge) that consumes v: the
