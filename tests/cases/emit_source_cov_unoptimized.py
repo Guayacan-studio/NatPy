@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+from typing import ClassVar
 
 
 class C:
@@ -73,7 +74,20 @@ def loops(d: dict[str, C], cs: list[C]) -> str:
     return " ".join(out) + f" {total} {cs[0] is last} {sum(x.n for x in cs)} {sorted([x.n for x in cs])}"
 
 
+class Klass:
+    LIM: ClassVar[int] = 3
+
+    @classmethod
+    def go(cls) -> int:
+        f: Callable[[], int] = lambda: cls.LIM
+
+        def g() -> int:
+            return cls.LIM + 1
+        return f() + g() + sum(cls.LIM for _ in range(2))
+
+
 def __main__() -> int:
+    assert Klass.go() == 13
     log: list[int] = []
     assert operands(log) == "1 2 8 7 True 1213"
     assert log == [1, 2, 3, 4, 0, 5, 8, 6, 7, 9, 10, 11, 12, 13]

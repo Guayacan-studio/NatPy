@@ -8985,10 +8985,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 return std::string(opkind == "Eq" ? "" : "!") + "NatPy::rt::PythonEquator{}(" + lhs + ", " + rhs + ")";
             }
         }
-        // The None a call returns, next to a number or a tuple.
-        const auto unlike_none = [](const TypedNode& n) { return is_value(n.type) || is_fixed_tuple(n.type); };
-        if ((opkind == "Eq" || opkind == "NotEq") && ((is_none(lhs_node.type) && unlike_none(rhs_node)) ||
-                                                      (is_none(rhs_node.type) && unlike_none(lhs_node)))) {
+        // The None a call returns, an `object | None` in C++, next to a value of any other type.
+        if ((opkind == "Eq" || opkind == "NotEq") && (is_none(lhs_node.type) || is_none(rhs_node.type))) {
             return std::string(opkind == "Eq" ? "" : "!") + "NatPy::rt::natpy_py_eq(" + lhs + ", " + rhs + ")";
         }
         // Integers of different signedness compare by value, as Python's do (primitives.md §2.6):
@@ -13681,7 +13679,7 @@ private:
         }
         std::vector<const TypedNode*> evaluated;
         for (const TypedNode* part : ahead) {
-            if (is_generator(part->type) || evaluation_order().effect(*part, {}) != EvalEffect::Effectful) continue;
+            if (evaluation_order().effect(*part, {}) != EvalEffect::Effectful) continue;
             const std::string local = fresh_temp_name("__source");
             own_prelude_->add("auto " + local + " = " + emit_stored_value_expr(*part) + ";", !released_quietly(part->type));
             hoisted_expr_text_[part] = local;
@@ -13712,7 +13710,8 @@ private:
         }
         const ResolvedType& item = required(node.annotations.explicit_call_type_args, "type arguments of", key).at(0);
         const auto is_item = [&](const TypedNode& n) {
-            return n.type.has_value() && n.type->id == item.id && n.type->nullable == item.nullable;
+            const ResolvedType& t = type_or_unknown(n.type);
+            return t.id == item.id && t.nullable == item.nullable;
         };
         const bool fused = is_item(*other) && (sum ? is_builtin(item, {"int", "float"}) : is_item(comp->children.back()));
         return fused ? other : nullptr;
