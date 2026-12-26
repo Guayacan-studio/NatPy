@@ -6280,6 +6280,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             const auto lookup = [this](const TypeId& id) { return find_class_interface(id, ctx_); };
             const bool nested = std::any_of(from.id.args.begin(), from.id.args.end(), [&](const TypeId& a) {
                 if (is_core_type(a, "tuple")) return !is_core_type(elem, "object");
+                if (is_core_type(elem, "Callable")) return false;
                 const std::optional<TypeId> base = natpy::sema::find_base_instantiation(lookup, a, elem.module, elem.name);
                 return base.has_value() && base->args != elem.args;
             });
