@@ -782,6 +782,8 @@ def self_test() -> None:
     generated = "\n".join(["void f() {", '#line 2 "m.py"', "    int a = 1;", "    for (;;) {", "        auto x = next();",
                            "#line 4", "        if (x > a) {", "            use(x);", "        }", '#line 9 "m.cpp"', "}"])
     origin = [o and o[1] for o in coverage_source.python_lines(generated)]
+    windows = coverage_source.python_lines('#line 7 "os\\\\path.py"\n    f();')
+    assert windows[1] == ("os/path.py", 7), windows
     expect(origin == [None, None, 2, 3, 3, None, 4, 5, 6, None, None], f"python lines {origin}")
     python = "def f():\n    a = 1\n    for x in y:\n        if x > a:\n            use(x)\n"
     states, found = coverage_measure.python_states(
