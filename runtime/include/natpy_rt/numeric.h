@@ -595,8 +595,35 @@ auto natpy_generic_pow(A a, B b) {
     else return natpy_float_pow(static_cast<double>(a), static_cast<double>(b));
 }
 template <typename A, typename B>
+double natpy_generic_truediv(A a, B b) {
+    if constexpr (std::is_integral_v<A> && std::is_integral_v<B>) return natpy_truediv(static_cast<int64_t>(a), static_cast<int64_t>(b));
+    else return natpy_truediv(static_cast<double>(a), static_cast<double>(b));
+}
+template <typename A, typename B>
 auto natpy_generic_divmod(A a, B b) {
     return std::make_tuple(natpy_generic_floordiv(a, b), natpy_generic_mod(a, b));
+}
+
+// `/`, `//`, `%` and `**` on a type parameter whose Protocol declares the dunder: a number computes, a class has the member.
+template <typename A, typename B>
+decltype(auto) natpy_bound_truediv(const A& a, B&& b) {
+    if constexpr (std::is_arithmetic_v<A>) return natpy_generic_truediv(a, b);
+    else return natpy_member_access(a)->__truediv__(std::forward<B>(b));
+}
+template <typename A, typename B>
+decltype(auto) natpy_bound_floordiv(const A& a, B&& b) {
+    if constexpr (std::is_arithmetic_v<A>) return natpy_generic_floordiv(a, b);
+    else return natpy_member_access(a)->__floordiv__(std::forward<B>(b));
+}
+template <typename A, typename B>
+decltype(auto) natpy_bound_mod(const A& a, B&& b) {
+    if constexpr (std::is_arithmetic_v<A>) return natpy_generic_mod(a, b);
+    else return natpy_member_access(a)->__mod__(std::forward<B>(b));
+}
+template <typename A, typename B>
+decltype(auto) natpy_bound_pow(const A& a, B&& b) {
+    if constexpr (std::is_arithmetic_v<A>) return natpy_generic_pow(a, b);
+    else return natpy_member_access(a)->__pow__(std::forward<B>(b));
 }
 
 // `divmod(a, b)` on two `int`s, on numbers of which one is a `float`, and on native ones.

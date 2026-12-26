@@ -84,27 +84,41 @@ namespace {
 // no matter how the bound relates to the argument. The bound is dropped for
 // those (the C++ side has no descriptor-to-class mapping to constrain
 // through); checker.cpp still enforces it at the call site.
+// The operand type a Protocol's binary dunder is tested with: the parameter `param` itself where the dunder takes any
+// object or the Protocol, else the type it declares, in terms of the bound's own type arguments.
+std::string protocol_operand_type(const ClassInterface& proto, const ResolvedType& bound, const ResolvedType& declared,
+                                  const std::string& param, const AnnotationContext& ctx, const std::string& current_module) {
+    const bool own = (declared.id.module.empty() && declared.id.name == "object") ||
+                     (declared.id.module == proto.id.module && declared.id.name == proto.id.name);
+    if (own) return param;
+    return cpp_storage_type(substitute_type_params(declared, proto.type_params, bound.id.args, ctx), current_module, &ctx);
+}
+
 // The C++ requires-expression a Protocol bound lowers to: one line per member
 // that has an operator spelling (`__lt__` -> `a < b`). Members with no
-// operator form are left out -- see the call site.
-std::string protocol_requires_expression(const natpy::sema::ClassInterface& proto, const std::string& param) {
+// operator form are left out -- see the call site -- and so is a comparison
+// with another type, which a class has as a member only.
+std::string protocol_requires_expression(const ClassInterface& proto, const ResolvedType& bound, const std::string& param,
+                                         const AnnotationContext& ctx, const std::string& current_module) {
     static const std::map<std::string, std::string> kBinaryOps = {
         {"__lt__", "<"},  {"__le__", "<="}, {"__gt__", ">"},  {"__ge__", ">="},
         {"__eq__", "=="}, {"__ne__", "!="}, {"__add__", "+"}, {"__sub__", "-"},
-        {"__mul__", "*"}, {"__mod__", "%"}, {"__and__", "&"}, {"__or__", "|"},
-        {"__xor__", "^"},
+        {"__mul__", "*"}, {"__and__", "&"}, {"__or__", "|"},  {"__xor__", "^"},
     };
-    std::vector<std::string> checks;
-    for (const natpy::sema::ResolvedFunction& m : proto.methods) {
+    std::string checks;
+    bool two_of_param = false;
+    for (const ResolvedFunction& m : proto.methods) {
         auto it = kBinaryOps.find(m.name);
-        if (it == kBinaryOps.end()) continue;
-        checks.push_back("{ a " + it->second + " b };");
+        // An overloaded or generic one has no single operand type.
+        if (it == kBinaryOps.end() || m.params.size() != 1 || !m.overloads.empty() || !m.type_params.empty()) continue;
+        const std::string operand = protocol_operand_type(proto, bound, m.params[0].type, param, ctx, current_module);
+        const bool compares = it->second.find_first_of("<>=") != std::string::npos;
+        if (compares && operand != param) continue;
+        two_of_param |= operand == param;
+        checks += "{ a " + it->second + " " + (operand == param ? "b" : "std::declval<const " + operand + "&>()") + " }; ";
     }
     if (checks.empty()) return "";
-    std::string out = "requires(const " + param + "& a, const " + param + "& b) { ";
-    for (const std::string& c : checks) out += c + " ";
-    out += "}";
-    return out;
+    return "requires(const " + param + "& a" + (two_of_param ? ", const " + param + "& b" : "") + ") { " + checks + "}";
 }
 
 std::string render_requires_clause(const std::vector<natpy::sema::ResolvedTypeParam>& type_params,
@@ -149,7 +163,7 @@ std::string render_requires_clause(const std::vector<natpy::sema::ResolvedTypePa
             // primary, and better, diagnostic; this is a backstop, so a
             // protocol whose members have no operator form simply emits
             // nothing rather than an approximation.
-            std::string expr = protocol_requires_expression(*bound_ci, tp.name);
+            std::string expr = protocol_requires_expression(*bound_ci, *tp.bound, tp.name, ctx, current_module);
             if (!expr.empty()) parts.push_back(expr);
             continue;
         }

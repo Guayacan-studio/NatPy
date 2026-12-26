@@ -338,11 +338,54 @@ def nullable_tuple_items(n: Box[int] | None, m: int | None) -> tuple[int, int]:
     return u  # ERR incompatible type: 'tuple[int | None, int]' is not assignable to 'tuple[int, int]'
 
 
+class Sup:
+    pass
+
+
+class Low(Sup):
+    pass
+
+
+class BelowInt(Protocol):
+    @abstractmethod
+    def __lt__(self, o: int) -> bool: ...
+
+
+class OnlyAbove:
+    def __gt__(self, o: int) -> bool:
+        return True
+
+
 def first_of[T: Sequence[int]](x: T) -> int:
     return x[0]
 
 
-def bounds_of_values() -> None:
+def count_of[T: Sequence[Sup]](x: T) -> int:
+    return len(x)
+
+
+def count_all[T: Sequence[Sup]](x: list[T]) -> int:
+    return len(x)
+
+
+def passes_on[S: Sequence[Low]](x: S) -> int:
+    return count_of(x)  # ERR type parameter 'S' does not satisfy the bound '_Sequence' of type parameter 'T' of 'count_of'
+
+
+def below[T: BelowInt](x: T | None = None) -> bool:
+    return x is not None and x < 3
+
+
+def bounds_of_values(lows: list[Low], nested: list[list[Low]]) -> None:
     first_of([1])
-    first_of((1, 2))  # ERR type argument 'tuple[int, int]' does not satisfy the bound '_Sequence' of type parameter 'T' of 'first_of': it becomes one only where
-    first_of(range(4))  # ERR type argument 'range' does not satisfy the bound '_Sequence' of type parameter 'T' of 'first_of': it becomes one only where
+    first_of((1, 2))
+    first_of(range(4))
+    count_of(lows)
+    first_of(("a",))  # ERR type argument 'tuple[str]' does not satisfy the bound '_Sequence' of type parameter 'T' of 'first_of'
+    first_of(["a"])  # ERR type argument 'list[str]' does not satisfy the bound '_Sequence' of type parameter 'T' of 'first_of': type parameter 'T' of '_Sequence': 'str' does not convert to 'int'
+    first_of[tuple[int, int]]((1, 2))  # ERR type argument 'tuple[int, int]' does not satisfy the bound '_Sequence' of type parameter 'T' of 'first_of': it becomes one only where
+    first_of[range](range(4))  # ERR type argument 'range' does not satisfy the bound '_Sequence' of type parameter 'T' of 'first_of': it becomes one only where
+    count_of[list[Low]](lows)  # ERR type argument 'list[Low]' does not satisfy the bound '_Sequence' of type parameter 'T' of 'count_of': it becomes one only where
+    count_all(nested)  # ERR cannot convert 'list[list[Low]]' to 'list[_Sequence[Sup]]'
+    below(OnlyAbove())  # ERR type argument 'OnlyAbove' does not satisfy the bound 'BelowInt' of type parameter 'T' of 'below': it has no '__lt__'
+    below()  # ERR type argument 'object' does not satisfy the bound 'BelowInt' of type parameter 'T' of 'below': it has no '__lt__'
