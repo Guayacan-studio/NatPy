@@ -16,9 +16,6 @@ namespace natpy::analysis {
 inline bool is_kind(const frontend::AstNode* n, std::string_view kind) {
     return n != nullptr && n->kind() == kind;
 }
-inline std::string kind_of(const frontend::AstNode* n) {
-    return n != nullptr ? n->kind() : std::string();
-}
 
 // The name a `Name` node reads or binds; "" for any other node.
 inline std::string name_read(const frontend::AstNode* n) {

@@ -8771,8 +8771,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                                              (reflected ? rhs_node : lhs_node).type, *node.annotations.resolved_dunder, 0);
         }
 
-        const AstNode* op_ast = node.ast->child("op");
-        std::string opkind = kind_of(op_ast);
+        const std::string& opkind = node.ast->node("op").kind();
 
         // `(a, b) + (c,)` / `(0,) * 3` (Checker::fixed_tuple_sum).
         if (is_fixed_tuple(node.type) && !node.annotations.resolved_dunder.has_value()) {
@@ -9312,8 +9311,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             }
         }
         std::string operand = emit_stored_value_expr(node.children[0]);
-        const AstNode* op = node.ast->child("op");
-        std::string opkind = kind_of(op);
+        const std::string& opkind = node.ast->node("op").kind();
         if (opkind == "Not") {
             // Python truthiness of the operand (truthy_expr), never the C++ handle's or
             // optional's bare presence test: `not ""`, `not Optional(0)` and a falsy `__bool__`
