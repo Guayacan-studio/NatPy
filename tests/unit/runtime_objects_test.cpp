@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <limits>
 #include <optional>
 #include <set>
@@ -778,7 +779,8 @@ void test_threads_and_futures() {
 }
 
 void test_images_and_arguments() {
-    NATPY_CHECK(rt::natpy_rt_pin_image(reinterpret_cast<const void*>(&seven)));
+    // A shared library's address: glibc does not find the program itself by its name.
+    NATPY_CHECK(rt::natpy_rt_pin_image(reinterpret_cast<const void*>(&std::free)));
     NATPY_CHECK(!rt::natpy_rt_pin_image(nullptr));
     // Nobody recorded the arguments: the platform's own.
     NATPY_CHECK(rt::natpy_rt_argv_count() >= 1);

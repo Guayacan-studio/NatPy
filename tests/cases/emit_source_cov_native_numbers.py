@@ -38,7 +38,13 @@ def cmp(a: int, x: float) -> list[bool]:
     return [a < x, x >= a, a == x]
 
 
+def others(x: float, n: cython.int, a: int) -> str:
+    called = [math.floor(x), math.gcd(a, 4), math.factorial(a), math.isqrt(9)]
+    return f"{called} {x * n} {n + x} {a | 1} {a << 2} {math.isnan(x)} {math.pow(x, 2)} {math.atan2(1, x) > 0}"
+
+
 def test_native_numbers() -> None:
+    assert others(1.5, 2, 2) == "[1, 2, 2, 3] 3.0 3.5 3 8 False 2.25 True"
     assert str(ints(7, 2, 4.0, 5)) == '[3.0, 1.0, 49.0, 0.5, 1.75, 0.5714285714285714, 1.0, 3.0, 16.0, 2.0, 1.0, 3.0, 2.0, 3.0, 49.0, 16.0, 3.0, 1.5, 2.0, 2.0, 3.0]'
     assert str(cmp(3, 3.5)) == '[True, True, False]'
 

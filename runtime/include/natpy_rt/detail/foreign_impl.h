@@ -166,6 +166,8 @@ class NatpyForeignProbe {
 public:
     template <class T>
     const T* as() const {
+        // Another language's exception, which `catch (...)` takes too: libstdc++ rethrows it only once.
+        if (held_ == nullptr) return nullptr;
         try {
             throw;
         } catch (const T& e) {
@@ -174,6 +176,9 @@ public:
             return nullptr;
         }
     }
+
+private:
+    std::exception_ptr held_ = std::current_exception();
 };
 #endif
 

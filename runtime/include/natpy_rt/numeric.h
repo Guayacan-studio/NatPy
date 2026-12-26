@@ -578,6 +578,27 @@ auto natpy_arith_mod(A a, B b) {
 template <typename A, typename N>
 auto natpy_arith_pow(A a, N n) { return natpy_native_ipow<decltype(+a)>(a, static_cast<int64_t>(n)); }
 
+// `//`, `%` and `**` of Python numbers whose C++ types only an instantiation tells: two ints as ints, else as floats.
+template <typename A, typename B>
+auto natpy_generic_floordiv(A a, B b) {
+    if constexpr (std::is_integral_v<A> && std::is_integral_v<B>) return natpy_ifloordiv(a, b);
+    else return natpy_ffloordiv(static_cast<double>(a), static_cast<double>(b));
+}
+template <typename A, typename B>
+auto natpy_generic_mod(A a, B b) {
+    if constexpr (std::is_integral_v<A> && std::is_integral_v<B>) return natpy_imod(a, b);
+    else return natpy_fmod(static_cast<double>(a), static_cast<double>(b));
+}
+template <typename A, typename B>
+auto natpy_generic_pow(A a, B b) {
+    if constexpr (std::is_integral_v<A> && std::is_integral_v<B>) return natpy_int_pow(a, b);
+    else return natpy_float_pow(static_cast<double>(a), static_cast<double>(b));
+}
+template <typename A, typename B>
+auto natpy_generic_divmod(A a, B b) {
+    return std::make_tuple(natpy_generic_floordiv(a, b), natpy_generic_mod(a, b));
+}
+
 // `divmod(a, b)` on two `int`s, on numbers of which one is a `float`, and on native ones.
 inline std::tuple<int64_t, int64_t> natpy_idivmod(int64_t a, int64_t b) { return {natpy_ifloordiv(a, b), natpy_imod(a, b)}; }
 inline std::tuple<double, double> natpy_fdivmod(double a, double b) { return {natpy_ffloordiv(a, b), natpy_fmod(a, b)}; }

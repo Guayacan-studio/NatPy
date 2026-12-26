@@ -1006,6 +1006,9 @@ bool natpy_py_eq(const A& a, const B& b) {
         NullableRef<object> ob = natpy_as_object(b);
         object* pa = oa.operator->();
         object* pb = ob.operator->();
+        // None equals only what an `__eq__` that takes it says.
+        if (pa == nullptr) return pb == nullptr || pb->natpy_dynamic_eq(nullptr);
+        if (pb == nullptr) return pa->natpy_dynamic_eq(nullptr);
         return natpy_objects_eq(pa, pb);
     }
 }

@@ -834,6 +834,16 @@ Ref<type> natpy_callable_class(const F& f) {
     return natpy_function_class();
 }
 
+// `f == g` of two functions or lambdas named directly, whose C++ types may differ. A lambda equals its own copy only.
+template <typename F, typename G>
+bool natpy_same_function(const F&, const G&) {
+    return std::is_same_v<F, G>;
+}
+template <typename R, typename... A, typename Q, typename... B>
+bool natpy_same_function(R (&f)(A...), Q (&g)(B...)) {
+    return reinterpret_cast<const void*>(&f) == reinterpret_cast<const void*>(&g);
+}
+
 // A callable: what it is and where, as CPython writes it, without a name, which a C++ function does not carry.
 inline std::string natpy_callable_repr(const NatpyCallableIdentity& id) {
     if (id.kind == NatpyCallableIdentity::Kind::None) return "<function <lambda>>";

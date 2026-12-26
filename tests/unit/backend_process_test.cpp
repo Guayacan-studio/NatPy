@@ -1403,7 +1403,8 @@ void test_windows_edges(const fs::path& work) {
     fs::copy_file(fs::path(g_self), tool, fs::copy_options::overwrite_existing, ec);
     NATPY_REQUIRE(!ec);
     ProcessOptions lookup;
-    lookup.env = {{"Path", deep.string() + ";" + tool.parent_path().string()}, {"PATHS", "x"}};
+    // The inherited PATH stays: the copy may need the toolchain's DLLs.
+    lookup.env = {{"Path", deep.string() + ";" + tool.parent_path().string() + ";" + env_or_marker("PATH")}, {"PATHS", "x"}};
     NATPY_CHECK_EQ(run_process({"natpy-found", kChildFlag, "exit", "6"}, lookup).exit_code, 6);
 
     const std::string path = env_or_marker("PATH");
@@ -1414,8 +1415,8 @@ void test_windows_edges(const fs::path& work) {
     NATPY_CHECK_EQ(executable_path_from_argv0("natpy-nowhere"), (fs::current_path() / "natpy-nowhere").string());
     set_test_env("PATH", path.c_str());
 
-    // cmd reads no response file, so its long command line goes as it is and cmd refuses it itself.
-    NATPY_CHECK(run_process({"cmd", "/d", "/c", "echo " + std::string(29000, 'x')}).exit_code != 0);
+    // cmd reads no response file, so its long command line goes as it is; what cmd makes of one is its own affair.
+    NATPY_CHECK(!contains_text(run_process({"cmd", "/d", "/c", "echo " + std::string(29000, 'x')}).output, ".rsp"));
 
     // A response file that cannot be written: the command line goes as it is, too long for Windows.
     std::vector<fs::path> taken;
