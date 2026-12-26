@@ -289,6 +289,32 @@ bool operator!=(const NullableRef<T>& lhs, const NullableRef<T>& rhs) {
     return lhs.unwrap_unchecked() != rhs;
 }
 
+// Different element types (an `object | None` or the None a `-> None` call gives, against a `str`): compared as `object`,
+// which dispatches to the runtime type's own equality.
+template <typename T, typename U>
+    requires(!std::is_same_v<T, U>) && std::is_base_of_v<object, T> && std::is_base_of_v<object, U>
+bool operator==(const NullableRef<T>& lhs, const Ref<U>& rhs) {
+    if (lhs.is_none() || !rhs) return false;
+    object* a = lhs.unwrap().operator->();
+    object* b = rhs.operator->();
+    return a == b || a->natpy_dynamic_eq(b);
+}
+template <typename T, typename U>
+    requires(!std::is_same_v<T, U>) && std::is_base_of_v<object, T> && std::is_base_of_v<object, U>
+bool operator==(const Ref<U>& lhs, const NullableRef<T>& rhs) {
+    return rhs == lhs;
+}
+template <typename T, typename U>
+    requires(!std::is_same_v<T, U>) && std::is_base_of_v<object, T> && std::is_base_of_v<object, U>
+bool operator!=(const NullableRef<T>& lhs, const Ref<U>& rhs) {
+    return !(lhs == rhs);
+}
+template <typename T, typename U>
+    requires(!std::is_same_v<T, U>) && std::is_base_of_v<object, T> && std::is_base_of_v<object, U>
+bool operator!=(const Ref<U>& lhs, const NullableRef<T>& rhs) {
+    return !(lhs == rhs);
+}
+
 // Traits distinguishing reference handles (plain and nullable) from value
 // types, used both by natpy_to_object's value-overload guard and by the generic
 // cast helper natpy_cast_object (exceptions.h). Match the Ref<U>/

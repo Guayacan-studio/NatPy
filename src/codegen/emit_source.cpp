@@ -1132,6 +1132,8 @@ public:
     int closure_depth_ = 0;
     // Enclosing lambdas with parameters: C++ sees those as `auto`, so what is reached through them is dependent.
     int auto_param_depth_ = 0;
+    // The parameters of the lambdas being written, whose types only C++ knows.
+    std::set<std::string> untyped_params_;
 
     // Generator-body emission state (control-flow.md §3), set for the
     // duration of emit_free_function/emit_method's body: true while emitting a generator
@@ -7484,7 +7486,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             const char* const of = scalar.empty() ? "__type" : is_native_float(scalar) ? "natpy_float_class" : "natpy_int_class";
             return "((void)(" + base + "), NatPy::rt::" + of + "())";
         }
-        const bool function = n.kind == TypedNodeKind::Lambda || (n.kind == TypedNodeKind::Name && !is_declared(name_of(n)));
+        // A local without a type is a lambda; so is every other name, but the parameters of the lambda being written.
+        const bool function =
+            n.kind == TypedNodeKind::Lambda || (n.kind == TypedNodeKind::Name && untyped_params_.count(name_of(n)) == 0);
         if (!n.type.has_value() && function) return emit_type_value(base, TypeId{"", "Callable", {}});
         return emit_type_value(base, t.id);
     }
@@ -7910,7 +7914,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                              : "static_cast<" + ret_type + " (" + qualified_class + "::*)(" + type_list + ")>(" +
                                    member_ptr + ")";
         }
-        if (m->is_generator) {  // its raw handle becomes the iterator the callable returns
+        // Its raw handle becomes the iterator the callable returns; one that overrides an ordinary method gives that itself.
+        if (m->is_generator && !generator_hides_base_method(*classes_declaring(*ci, attr).at(0), *m, ctx_)) {
             const bool member = !m->is_static && !m->is_classmethod;
             std::vector<std::string> params;
             if (member) params.push_back(qualified_class + (ci->is_value_type ? "& __self" : "* __self"));
@@ -9332,8 +9337,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             if (is_generator(elt.type)) return generator_into_slot(text, elt, at_slot ? slot : std::nullopt);
             if (at_slot && elt.type.has_value() && !elt.annotations.conversions.boxes()) {
                 const ResolvedType have = *type_after_tuple_step(elt);
-                return upcast_ref_into_nullable(text, have, storage_of(slot),
-                                                elt.annotations.conversions.has(ConversionKind::NoneToSlot));
+                return upcast_ref_into_nullable(
+                    text, have, storage_of(slot),
+                    already_at_slot_type(elt) || elt.annotations.conversions.has(ConversionKind::NoneToSlot));
             }
             return text;
         };
@@ -9891,9 +9897,13 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // `tuple(xs)` of a `list` with the tuple's own element type: the list's storage, taken when nothing else holds the
     // list and copied whole otherwise (tuple.md §6). Any other argument goes through `__init__`.
     std::optional<std::string> tuple_from_list(const TypedNode& call) {
-        if (call.children.size() != 1) return std::nullopt;
+        if (call.children.size() != 1 || (*call.ast->nodes("args").begin()).kind() == "Starred") return std::nullopt;
         const TypedNode& arg = call.children[0];
-        if (!is_builtin_value(arg.type, {"list"})) return std::nullopt;
+        if (!is_builtin_value(arg.type, {"list"}) || arg.type->id.args != call.type->id.args) return std::nullopt;
+        // The upcast to `__init__`'s nullable parameter is that slot's to spell, and there is none here.
+        for (const Conversion& step : arg.annotations.conversions.steps()) {
+            if (step.kind != ConversionKind::NullableUpcast) return std::nullopt;
+        }
         std::string items = emit_expr(arg);
         // A comprehension's value is a local that only this expression reads.
         if (arg.kind == TypedNodeKind::ListComp) items = "std::move(" + items + ")";
@@ -11393,7 +11403,8 @@ private:
             std::vector<std::string> override_texts;
             for (size_t i = 0; i < names.size(); ++i) {
                 const TypedNode& value = node.children[i + 1];
-                std::string text = emit_expr(value);
+                // `nullptr` would be no value of an `int | None` field.
+                std::string text = is_none_literal(*value.ast) ? "NatPy::rt::natpy_none" : emit_expr(value);
                 // A subclass into a `Base | None` field: C++ won't chain the two conversions.
                 for (const ResolvedField& f : fields) {
                     if (f.name != names[i] || !f.type.nullable) continue;
@@ -12175,7 +12186,16 @@ private:
                     std::string elem = literal_element_type(elem_t);
                     return filled(node, container_t + "<" + elem + ">",
                                   [&](std::ostream& out, const std::string& result) {
-                                      write_iterable_loop(out, 0, node.children[0], result + "->append(__e);");
+                                      if (!node.children[0].annotations.conversions.has(ConversionKind::Variance)) {
+                                          write_iterable_loop(out, 0, node.children[0], result + "->append(__e);");
+                                          return;
+                                      }
+                                      // Each element converts as it is appended: the source needs no view of its own.
+                                      TypedNode source = node.children[0];
+                                      source.annotations.conversions.erase(ConversionKind::Variance);
+                                      write_iterable_loop(out, 0, source,
+                                                          result + "->append(NatPy::rt::natpy_variance_convert<" + elem +
+                                                              ">(__e));");
                                   });
                 }
                 // `list(some_range)` -- the sanctioned bridge for feeding a
@@ -13781,6 +13801,7 @@ private:
         if (sum) {
             const bool is_float = is_core_type(item.id, "float");
             const bool is_int = is_core_type(item.id, "int");
+            if (!is_float && !is_int) return std::nullopt;  // a constrained type parameter's start is its own zero
             const std::string start = other != nullptr ? emit_expr(*other) : is_float ? "0.0" : "0";
             const std::string type = is_float ? "double" : "int64_t";
             const std::string total = value_local(node, type, "__sum");
@@ -13793,7 +13814,8 @@ private:
             return total;
         }
         // An element's `<` may be the user's, whose effects a list would keep after every element's own.
-        if (arg(1) != nullptr || (comp->ast->kind() != "GeneratorExp" && compares_with_user_code(item.id))) {
+        if (arg(1) != nullptr || required(elt.type, "type of an item").id != item.id ||
+            elt.type->nullable != item.nullable || (comp->ast->kind() != "GeneratorExp" && compares_with_user_code(item.id))) {
             return std::nullopt;
         }
         const std::string name = max ? "max" : "min";
@@ -13919,6 +13941,8 @@ private:
         }
         ++closure_depth_;
         if (!param_names.empty()) ++auto_param_depth_;
+        const std::set<std::string> outer_params = untyped_params_;
+        untyped_params_.insert(param_names.begin(), param_names.end());
         std::string body_text;
         {
             const KnownIntScope parameters(known_ints_);
@@ -13957,6 +13981,7 @@ private:
         }
         --closure_depth_;
         if (!param_names.empty()) --auto_param_depth_;
+        untyped_params_ = outer_params;
         discarded_value_node_ = outer_discarded;
         pop_scope();
 
