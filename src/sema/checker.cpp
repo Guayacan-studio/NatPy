@@ -3163,7 +3163,7 @@ private:
         if (node.type->id.module != "builtins" || (cls != "list" && cls != "_VarTuple" && cls != "set" && cls != "frozenset")) {
             return false;
         }
-        if (want.is_type_param || want.id.module != "builtins" || want.id.name != cls) return false;
+        if (want.is_type_param || want.id.module != "builtins" || want.id.name != cls || want.id.args.empty()) return false;
         ResolvedType list_want = *arg.type;
         list_want.id.args.assign(tuple ? arg.children.size() : 1, want.id.args[0]);
         if (tuple) {
@@ -3250,6 +3250,7 @@ private:
         const std::optional<ResolvedType>& src = node.children[0].type;
         if (!src.has_value() || src->nullable || src->is_generator) return;
         if (want.is_type_param || want.id.module != node.type->id.module || want.id.name != node.type->id.name) return;
+        if (want.id.args.empty()) return;  // beside a bare `set()`
         const ResolvedType elem = type_from_id(want.id.args[0]);
         const std::vector<ResolvedType> elem_types = unpack_element_types(*src);
         if (elem_types.empty() && !is_fixed_tuple_type(*src)) return;
@@ -13325,6 +13326,15 @@ private:
         return substitute_function_via_declaring_class(m, type_params, args);
     }
 
+    // `id` with every IntEnum/StrEnum among its type arguments as the int/str its members are: one C++ class.
+    TypeId with_erased_items(TypeId id) {
+        for (TypeId& a : id.args) {
+            if (std::optional<TypeId> value = natpy::sema::erased_enum_value(variance_lookup(), a)) a = *value;
+            else a = with_erased_items(std::move(a));
+        }
+        return id;
+    }
+
     // The way of an operand of type `have` into the parameter of `m`, a binary dunder bound_operator gave its types.
     natpy::ir::Flow dunder_argument_flow(const ResolvedFunction& m, const ResolvedType& have) {
         natpy::ir::Flow flow;
@@ -13357,7 +13367,16 @@ private:
             if (builds_container(argument)) retarget_value_to_target(argument, *plan.argument.slot);
             argument.annotations.conversions = plan.argument.conversions;
             argument.annotations.slot = plan.argument.slot;
-            if (argument.annotations.conversions.empty()) maybe_mark_variance_conversion(argument, *plan.argument.slot);
+            // An operand is only read, so members of an enum do for the ints or strs they are.
+            const TypeId& slot = plan.argument.slot->id;
+            const std::optional<TypeId> erased =
+                argument.type.has_value() && !argument.type->is_generator
+                    ? find_base_instantiation(with_erased_items(argument.type->id), slot.module, slot.name)
+                    : std::nullopt;
+            const bool same_items = erased.has_value() && !slot.args.empty() && *erased == with_erased_items(slot);
+            if (argument.annotations.conversions.empty() && !same_items) {
+                maybe_mark_variance_conversion(argument, *plan.argument.slot);
+            }
         }
     }
 
@@ -13559,6 +13578,14 @@ private:
         if (arith && is_numeric_primitive(*lt) && is_native_scalar(*rt)) {
             if (std::optional<ResolvedType> r = native_mixed_result(opkind, *rt, *lt, l_expr, plan, 0)) return r;
         }
+        // `[Level.LOW] + [3]`: a new list of the ints both hold (value-vs-reference.md §7).
+        if (lt->id != rt->id && !lt->id.args.empty() && !lt->is_type_param && !rt->is_type_param) {
+            const TypeId l_items = with_erased_items(lt->id);
+            if (l_items == with_erased_items(rt->id)) {
+                lt->id = l_items;
+                rt->id = l_items;
+            }
+        }
         if (opkind == "Add" && same_type_identity(*lt, make_reference_with_module("builtins", "str")) &&
             same_type_identity(*rt, make_reference_with_module("builtins", "str"))) {
             return make_reference_with_module("builtins", "str");
@@ -13727,6 +13754,28 @@ private:
         return n;
     }
 
+    static bool is_set_class(const TypeId& id) { return id.module == "builtins" && (id.name == "set" || id.name == "frozenset"); }
+    // Gives the empty tuple a container is built from the items the container's type now names.
+    static void build_nothing_of(TypedNode& call) {
+        natpy::ir::ConversionChain& steps = call.children[0].annotations.conversions;
+        const TypeId& list = call.type->id;
+        const TypeId item = list.args.size() == 2 ? TypeId{"", "tuple", list.args} : list.args[0];
+        if (steps.has(ConversionKind::Tuple)) steps.set(ConversionKind::Tuple, make_generic("_VarTuple", item));
+        std::optional<ResolvedType>& slot = call.children[0].annotations.slot;
+        if (slot.has_value() && slot->id.args.size() == 1) slot->id.args = {item};
+    }
+    static ResolvedType make_generic(const std::string& name, const TypeId& arg) {
+        ResolvedType t = make_reference_with_module("builtins", name);
+        t.id.args = {arg};
+        return t;
+    }
+    // `list(())`, `set(())`, `dict(())`: a new container of nothing.
+    static bool built_from_nothing(const TypedNode& n) {
+        return is_container_constructor_call(n) && n.type->id.module == "builtins" && n.children.size() == 1 &&
+               n.children[0].type.has_value() && is_empty_tuple(*n.children[0].type) &&
+               (n.type->id.name == "list" || n.type->id.name == "dict" || is_set_class(n.type->id));
+    }
+
     std::optional<ResolvedType> type_of_binop(const AstNode& expr, TypedNode& node) {
         const AstNode& left = expr.node("left");
         const AstNode& right = expr.node("right");
@@ -13750,6 +13799,15 @@ private:
                 retarget_value_to_target(rn, without_none(*ln.type));
             }
             merge_parts({&ln, &rn});  // `[1] + [None]`: two new lists are built as one
+        }
+        // `s | set(())`, `xs + list(())`: what is empty is built as the other operand is.
+        for (auto [empty, other] : {std::pair<TypedNode*, TypedNode*>{&ln, &rn}, {&rn, &ln}}) {
+            if (!other->type.has_value() || other->type->is_generator || awaits_type_args(other->type->id)) continue;
+            if (built_from_nothing(*empty) && empty->type->id.module == other->type->id.module &&
+                (empty->type->id.name == other->type->id.name || (empty->type->id.args.size() < 2 && other->type->id.args.size() == 1 && is_set_class(empty->type->id) && is_set_class(other->type->id)))) {
+                empty->type->id.args = other->type->id.args;
+                build_nothing_of(*empty);
+            }
         }
         // A fixed tuple beside a `tuple[T, ...]` becomes one, whose item is what a None among its slots is.
         const auto becomes_sequence = [](const TypedNode& operand, const TypedNode& other) {
@@ -14031,6 +14089,7 @@ private:
                 a.id != b.id || (ordering && tuple_holds_nullable(a.id));
             return by_value ? std::optional(Container::Tuple) : std::nullopt;
         }
+        if (a.id.module == "array" && b.id.module == "array" && a.id.args != b.id.args) return Container::Array;
         auto builtin = [](const TypeId& id) { return id.module.empty() || id.module == "builtins"; };
         if (!builtin(a.id) || !builtin(b.id)) return std::nullopt;
         const std::string& x = a.id.name;
@@ -14276,6 +14335,20 @@ private:
                 pair.rule = ComparePair::Rule::DynamicEq;
                 return;
             }
+            // `seq == (1, 2)` for a `Sequence[int]`, which may be a tuple: compared as the class it is seen as.
+            for (auto [seq, tuple, seq_flow, tuple_flow] :
+                 {std::tuple<const ResolvedType*, const ResolvedType*, natpy::ir::Flow*, natpy::ir::Flow*>{&*lt, &*rt, &pair.left, &pair.right},
+                  {&*rt, &*lt, &pair.right, &pair.left}}) {
+                if (!is_fixed_tuple_type(*tuple) || tuple->nullable || seq->category != TypeCategory::Interface || seq->is_type_param) continue;
+                const std::optional<ResolvedType> as = fixed_tuple_conversion_target(*tuple, without_none(*seq), expr.span(), /*quiet=*/true);
+                if (!as.has_value()) continue;
+                pair.rule = ComparePair::Rule::CommonClass;
+                *seq_flow = common_class_flow(*seq, *seq);
+                tuple_flow->slot = *seq;
+                tuple_flow->conversions.set(ConversionKind::Tuple, *as);
+                tuple_flow->conversions.set(ConversionKind::Upcast, *seq);
+                return;
+            }
             // Two operands with no value in common are a compile error, like two unrelated reference
             // classes below (operators-dunders.md §8): no type relation, no C++ comparison to lower to.
             if (!lt->is_none_marker && !rt->is_none_marker && !lt->is_type_param && !rt->is_type_param &&
@@ -14351,7 +14424,8 @@ private:
                 // A container is equal to none of another class; what an interface holds may be of the same one.
                 const ClassInterface* lc = find_class_interface(l0.id);
                 const ClassInterface* rc = find_class_interface(r0.id);
-                if (is_equality && lc->is_final && rc->is_final) {
+                const bool other_kinds = lc->is_final && rc->is_final && l0.id.name != r0.id.name && l0.id.module == "builtins" && r0.id.module == "builtins";
+                if (is_equality && other_kinds) {
                     common = make_reference("object");
                 } else if (!by_value_container(*lt, *rt, !is_equality).has_value()) {
                     diagnostics_.emplace_back(
@@ -14542,6 +14616,23 @@ private:
     // semantics: `a < b < c` means `a < b and b < c`, each operand
     // evaluated once). `node.annotations.compare_pairs[i]` holds how
     // pair i is decided and its operands' conversions, which emit_compare applies per pair.
+    // `s == d.keys()`: a list here (collections.md), which equals no set, where CPython's view is compared as a set.
+    void reject_view_against_set(const TypedNode& l, const TypedNode& r, const std::string& opkind, const SourceSpan& span) {
+        for (const auto& [set, view] : {std::pair<const TypedNode*, const TypedNode*>{&l, &r}, {&r, &l}}) {
+            if (!set->type.has_value() || set->type->is_generator || !is_set_class(set->type->id)) continue;
+            const AstNode* f = view->kind == TypedNodeKind::Call ? view->ast->child("func") : nullptr;
+            const std::string method = f != nullptr && f->kind() == "Attribute" ? f->string_field("attr").value_or("") : "";
+            if ((method != "keys" && method != "items") || view->children.empty() || !view->children[0].type.has_value()) continue;
+            const TypeId& of = view->children[0].type->id;
+            if (of.module != "builtins" || (of.name != "dict" && of.name != "_OrderedDict")) continue;
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "'" + python_symbol_for_compare(opkind) + "' of a set and '" + method +
+                                          "()', which is a list here: compare with 'set(d." + method + "())'",
+                                      span);
+            return;
+        }
+    }
+
     std::optional<ResolvedType> type_of_compare(const AstNode& expr, TypedNode& node) {
         const AstNode& left = expr.node("left");
         const std::vector<AstValue>& ops = expr.list("ops");
@@ -14555,6 +14646,7 @@ private:
         std::optional<ResolvedType> valued;  // what the only comparison gives, when it is no bool
         for (size_t i = 0; i < ops.size(); ++i) {
             std::string opkind = ops[i].as_node().kind();
+            if (opkind == "Eq" || opkind == "NotEq") reject_view_against_set(node.children[i], comparators[i], opkind, expr.span());
             if (opkind == "In" || opkind == "NotIn") read_as_primitive(comparators[i]);
             std::optional<ResolvedType> rt = comparators[i].type;
             node.children.push_back(std::move(comparators[i]));
@@ -15287,6 +15379,12 @@ private:
                 if (is_empty_tuple(arg_type)) arg_type = make_reference_with_module("builtins", "_VarTuple");
                 arg_type.id = complete_type_args(arg_type.id);
                 collect_arg_type_param_bindings(*declared, arg_type, own, own_conflicts);
+                // `firsts([])` for a `list[tuple[A, B]]`: nothing in the display says what A is.
+                if (is_empty_display(*arg) && !declared->is_type_param) {
+                    std::map<std::string, TypeParamBinding> open;
+                    bind_named_to_object(*declared, open, own_conflicts);
+                    own.merge(open);
+                }
             }
             for (auto& [name, binding] : own) late.try_emplace(name, std::move(binding));
         }
@@ -18442,7 +18540,7 @@ private:
                 std::optional<bool> result;
                 if (const std::optional<ResolvedType> value = arm_value_type(arg); value.has_value()) {
                     const ResolvedType& t = *value;
-                    if ((t.id.module.empty() && t.id.name == "Callable") || is_type_value_type(t.id)) {
+                    if ((t.id.module.empty() && t.id.name == "Callable") || (t.id.module == "builtins" && t.id.name == "type")) {
                         result = true;
                     } else if (t.id.module.empty() && t.id.name == "object") {
                         result = std::nullopt;
@@ -18450,6 +18548,11 @@ private:
                         result = find_method_in_class_or_bases(*ci, "__call__") != nullptr;
                     } else {
                         result = false;
+                    }
+                    // None is not callable: the test runs (emit_source.cpp).
+                    if (result == true && t.nullable) {
+                        node.children.push_back(std::move(arg));
+                        return make_primitive("bool");
                     }
                 }
                 node.children.push_back(std::move(arg));

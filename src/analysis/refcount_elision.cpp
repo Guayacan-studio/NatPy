@@ -1575,12 +1575,12 @@ int insert_loop_cursors(TypedNode& tn, const FunctionCfg& cfg, const SsaResult& 
 
 // ---- Phase 3h: comprehensions and dict loops ------------------------------------------------
 
-// `set(g)` or `frozenset(g)`, which hashes each item of a generator expression `g` as its loops yield it.
+// `set(g)`, `frozenset(g)` or `dict(g)`, which hashes each item of a generator expression `g` as its loops yield it.
 bool hashes_its_items(const TypedNode& call) {
     if (call.kind != natpy::ir::TypedNodeKind::Call || call.annotations.callee_name_rebound) return false;
     const AstNode* f = call.ast->child("func");
     const std::string name = is_kind(f, "Name") ? f->string_field("id").value_or("") : "";
-    return name == "set" || name == "frozenset";
+    return name == "set" || name == "frozenset" || name == "dict";
 }
 
 // Marks the `for` clauses of every comprehension under `n` whose items the generated loop may read in place. `hashed`:

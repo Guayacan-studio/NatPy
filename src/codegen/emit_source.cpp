@@ -9720,6 +9720,12 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                                      const std::string& lhs, const std::string& rhs) {
         using Container = TypedAnnotations::ComparePair::Container;
         auto call = [&](const std::string& fn) { return "NatPy::rt::" + fn + "(" + lhs + ", " + rhs + ")"; };
+        if (container == Container::Array) {
+            static const std::map<std::string, std::string> kMethods = {
+                {"Eq", "natpy_equals("},    {"NotEq", "natpy_equals("}, {"Lt", "natpy_order(0, "},
+                {"LtE", "natpy_order(1, "}, {"Gt", "natpy_order(2, "},  {"GtE", "natpy_order(3, "}};
+            return std::string(opkind == "NotEq" ? "!" : "") + "(" + lhs + ")->" + kMethods.at(opkind) + rhs + ")";
+        }
         if (opkind == "Eq" || opkind == "NotEq") {
             const std::string equal = container == Container::Tuple         ? "natpy_value_equal"
                                       : container == Container::Set         ? "natpy_set_equal"
@@ -12742,7 +12748,11 @@ private:
                        emit_expr(node.children[1]) + ".get())";
             }
 
-            if (called == "callable" && node.annotations.constant_bool.has_value()) {
+            if (called == "callable" &&
+                !node.annotations.constant_bool.has_value()) {  // unless it is None (checker.cpp)
+                return "!NatPy::rt::natpy_is_none(" + emit_expr(node.children[0]) + ")";
+            }
+            if (called == "callable") {
                 // The result is a compile-time constant (checker.cpp), but
                 // the argument expression must still be evaluated for its
                 // side effects (Python semantics) -- a comma-expression
@@ -13246,6 +13256,9 @@ private:
             // generic class's constructor call already uses), which
             // resolves `list.__init__`/`dict.__init__`.
             // `set`/`frozenset` stay hardcoded here.
+            if (bname == "dict") {
+                if (std::optional<std::string> built = emit_dict_of_pairs(node)) return *built;
+            }
             if (bname == "set" || bname == "frozenset") {
                 // `set(iterable)` / `frozenset(iterable)`: populate the new
                 // container by iterating the single positional argument and
@@ -14967,10 +14980,36 @@ private:
     std::string emit_dict_comp(const TypedNode& node) {
         const TypedNode& key = node.children[node.children.size() - 2];
         const TypedNode& value = node.children.back();
-        const std::string key_t = literal_element_type(comprehension_slot_type(node, 0, 2, key));
-        const std::string val_t = literal_element_type(comprehension_slot_type(node, 1, 2, value));
-        std::string dict_t = qualified_generic_class_name("dict", ctx_) + "<" + key_t + ", " + val_t + ">";
-        return build_in_loops(node, dict_t, node, [&](std::ostream& o, int at, const std::string& result) {
+        return emit_dict_in_loops(node, node, key, literal_element_type(comprehension_slot_type(node, 0, 2, key)),
+                                  value, literal_element_type(comprehension_slot_type(node, 1, 2, value)));
+    }
+
+    // `dict((k, v) for ...)`: its pairs go straight in, as Python feeds them. nullopt when they need a tuple first.
+    std::optional<std::string> emit_dict_of_pairs(const TypedNode& node) {
+        if (node.children.size() != 1 || node.children[0].kind != TypedNodeKind::ListComp ||
+            node.children[0].ast->kind() != "GeneratorExp" || !is_plain_dict(node.type)) {
+            return std::nullopt;
+        }
+        const TypedNode& pairs = node.children[0];
+        const TypedNode& pair = pairs.children.back();
+        if (pair.kind != TypedNodeKind::TupleExpr || pair.children.size() != 2 || display_has_unpack(pair))
+            return std::nullopt;
+        auto slot = [&](size_t i) {
+            return cpp_storage_type(classify_nested_type_id(node.type->id.args[i], ctx_), own_.dotted_name, &ctx_);
+        };
+        for (size_t i = 0; i < 2; ++i) {
+            const std::optional<ResolvedType>& have = pair.children[i].type;
+            if (!have.has_value() || have->is_generator || cpp_storage_type(*have, own_.dotted_name, &ctx_) != slot(i))
+                return std::nullopt;
+        }
+        return emit_dict_in_loops(node, pairs, pair.children[0], slot(0), pair.children[1], slot(1));
+    }
+
+    // `node`'s value, a new dict of the `key`s and `value`s of the comprehension `items`.
+    std::string emit_dict_in_loops(const TypedNode& node, const TypedNode& items, const TypedNode& key,
+                                   const std::string& key_t, const TypedNode& value, const std::string& val_t) {
+        const std::string dict_t = qualified_generic_class_name("dict", ctx_) + "<" + key_t + ", " + val_t + ">";
+        return build_in_loops(node, dict_t, items, [&](std::ostream& o, int at, const std::string& result) {
             const std::string k = lead(o, at, key, Lifetime::Block, [&] { return emit_literal_element(key, key_t); });
             // The value's own statements may run before the store when they cannot tell the key from what it was.
             const std::string v = evaluation_order().facts(key, {}).inert()
@@ -15048,10 +15087,17 @@ private:
                 parts.pop_back();
                 if (part.kind == TypedNodeKind::Lambda) continue;
                 for (const TypedNode& c : part.children) parts.push_back(&c);
-                if (part.kind != TypedNodeKind::NamedExpr || !part.type.has_value()) continue;
+                if (part.kind != TypedNodeKind::NamedExpr) continue;
                 const std::string name = walrus_target(part);
                 if (!bound.insert(name).second) continue;
                 walrus_assignment_names_.insert(name);
+                if (!part.type.has_value()) {  // of a parameter only C++ knows the type of
+                    const std::string type = "std::decay_t<decltype(" + emit_expr(part.children[0]) + ")>";
+                    mark_declared(name);
+                    locals << ind(1) << type << " " << resolved_name(name) << " = NatPy::rt::natpy_late_init_value<"
+                           << type << ">();\n";
+                    continue;
+                }
                 declare_unassigned_local(locals, 1, name, cpp_storage_type(*part.type, own_.dotted_name, &ctx_));
             }
             const Led body = led(result, Lifetime::Block, [&] {
