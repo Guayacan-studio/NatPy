@@ -125,9 +125,48 @@ def test_inherited_fields() -> None:
     print(Wide(1, 2) == Wide(1, 2), Wide(3, 2) == Wide(1, 2), Wide("a", "b"), same(Wide(1, 2), Wide(4, 2)))
 
 
+@value_type
+class Bare:
+    x: int
+    y: float
+
+    def __init__(self, x: int, y: float) -> None:
+        self.x = x
+        self.y = y
+
+
+@value_type
+@dataclass(eq=False)
+class NoEq:
+    x: float
+    tag: str
+
+
+@value_type
+@dataclass
+class Point:
+    x: float
+    y: float
+
+
+@value_type
+@dataclass
+class Label:
+    at: Point
+    text: str
+
+
+def test_values_compared_by_the_runtime() -> None:
+    nan = float("nan")
+    b, n, p, label = Bare(1, nan), NoEq(nan, "a"), Point(nan, 1.0), Label(Point(nan, 1.0), "t")
+    print(same(b, b), same(b, Bare(2, nan)), same(n, n), same(n, NoEq(1.0, "a")), same(p, p), same(p, Point(1.0, 1.0)))
+    print(same(label, label), same(label, Label(Point(1.0, 1.0), "t")), same_opt(p, p), same((p, 1), (p, 2)))
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_values, test_values.__name__)
     registry.add_test_method(test_with_none, test_with_none.__name__)
     registry.add_test_method(test_nan, test_nan.__name__)
     registry.add_test_method(test_generic_equality, test_generic_equality.__name__)
     registry.add_test_method(test_inherited_fields, test_inherited_fields.__name__)
+    registry.add_test_method(test_values_compared_by_the_runtime, test_values_compared_by_the_runtime.__name__)

@@ -2478,6 +2478,59 @@ void emit_generic_dispatch(std::ostringstream& out, const ClassInterface& ci, co
     else *ctx.deferred_header_definitions << class_header << (ci.type_params.empty() ? "inline " : "") << def;
 }
 
+// Whether comparing two values of type `id` with `==` may run a user's `__eq__`. A class handle's always may: it can hold
+// an instance of a subclass. `inside` names the structs being asked about: one holds a list of itself.
+bool equality_may_run_code(const TypeId& id, const AnnotationContext& ctx, std::set<std::string> inside = {}) {
+    if (id.is_type_param) return true;
+    static constexpr std::initializer_list<std::string_view> kPure = {
+        "int", "float", "bool", "None", "Callable", "str", "bytes", "bytearray", "range", "slice", "_NoneType"};
+    static constexpr std::initializer_list<std::string_view> kContainers = {
+        "tuple", "list", "dict", "set", "frozenset", "_VarTuple", "_OrderedDict"};
+    if (natpy::analysis::is_builtin_named(id, kPure)) return false;
+    if (natpy::analysis::is_builtin_named(id, kContainers)) {
+        return std::any_of(id.args.begin(), id.args.end(),
+                           [&](const TypeId& a) { return equality_may_run_code(a, ctx, inside); });
+    }
+    const ClassInterface* ci = find_class_interface(id, ctx);
+    if (ci == nullptr) return id.name == "object";  // else a native C++ type
+    if (ci->enum_kind != natpy::sema::EnumKind::None) return false;
+    if (!ci->is_value_type) return true;
+    const auto module = ctx.all_interfaces.find(id.module);
+    if (module != ctx.all_interfaces.end() && module->second.from_stdlib) return false;
+    if (find_method_recursive(*ci, "__eq__", ctx) != nullptr) return true;
+    if (!ci->dataclass.present || !ci->dataclass.eq) return false;
+    if (!inside.insert(id.module + "::" + id.name).second) return false;  // its other fields decide
+    const std::vector<ResolvedField> fields = collect_value_type_fields(*ci, ctx);
+    return std::any_of(fields.begin(), fields.end(),
+                       [&](const ResolvedField& f) { return equality_may_run_code(f.type.id, ctx, inside); });
+}
+
+// Whether a struct of `fields` holds a float beside something that is no plain memory: a copy of a NaN is unequal to it,
+// and the bytes of the two cannot be compared.
+bool hides_a_nan(const std::vector<ResolvedField>& fields, const AnnotationContext& ctx) {
+    bool has_float = false;
+    bool has_handle = false;
+    const std::function<void(const TypeId&)> look = [&](const TypeId& id) {
+        const ClassInterface* ci = find_class_interface(id, ctx);
+        if (id.is_type_param || natpy::analysis::is_builtin_named(id, {"float"})) has_float = true;
+        if (id.is_type_param || (ci != nullptr && !ci->is_value_type && ci->enum_kind == natpy::sema::EnumKind::None) ||
+            natpy::analysis::is_builtin_named(id, {"object", "Callable", "str"})) {
+            has_handle = true;
+        } else if (ci != nullptr && ci->is_value_type) {
+            for (const ResolvedField& f : collect_value_type_fields(*ci, ctx)) look(f.type.id);
+        } else if (natpy::analysis::is_builtin_named(id, {"tuple"})) {
+            for (const TypeId& a : id.args) look(a);
+        }
+    };
+    for (const ResolvedField& f : fields) look(f.type.id);
+    return has_float && has_handle;
+}
+
+bool mentions_callable(const TypeId& id) {
+    return natpy::analysis::is_builtin_named(id, {"Callable"}) ||
+           std::any_of(id.args.begin(), id.args.end(), mentions_callable);
+}
+
 void emit_value_struct(std::ostringstream& out, const ClassInterface& ci, const AnnotationContext& ctx,
                         const TypedModule& typed, std::ostringstream* cpp_out) {    const ResolvedBase* value_base = nullptr;
     for (const ResolvedBase& b : ci.bases) {
@@ -2684,15 +2737,21 @@ void emit_value_struct(std::ostringstream& out, const ClassInterface& ci, const 
         else if (m.name == "__rrshift__") emit_value_friend_operator(out, ci, ctx, m, ">>");
     }
 
-    // What `is` asks of two values of a type parameter (natpy_same_object): every field, and never a user's `__eq__`.
-    if (ci.emit_cpp.empty()) {
-        out << "    template <typename Same>\n    bool natpy_same_fields([[maybe_unused]] const " << ci.name
-            << "& other, [[maybe_unused]] const Same& same) const {\n        return ";
-        for (const ResolvedField& f : all_fields) {
-            const std::string name = cpp_safe_identifier(f.name);
-            out << "same(this->" << name << ", other." << name << ") && ";
+    // The runtime answers `is` of two values and searches a list of them with the struct's `==`. A user's `__eq__` in
+    // reach says so, and `is` then asks field by field; so it does of a struct with no `==`, or with a float that memory
+    // cannot tell a copied NaN by (generics.md §3).
+    const bool runs_code = equality_may_run_code(ci.id, ctx);
+    if (runs_code) out << "    static constexpr bool natpy_eq_runs_code = true;\n";
+    const bool has_eq =
+        find_method_recursive(ci, "__eq__", ctx) != nullptr || (ci.dataclass.present && ci.dataclass.eq);
+    if (ci.emit_cpp.empty() && !all_fields.empty() && (runs_code || !has_eq || hides_a_nan(all_fields, ctx))) {
+        out << "    template <typename Same>\n    bool natpy_same_fields(const " << ci.name
+            << "& other, const Same& same) const {\n        return ";
+        for (size_t f = 0; f < all_fields.size(); ++f) {
+            const std::string name = cpp_safe_identifier(all_fields[f].name);
+            out << (f != 0 ? " && " : "") << "same(this->" << name << ", other." << name << ")";
         }
-        out << "true;\n    }\n";
+        out << ";\n    }\n";
     }
 
     std::vector<ResolvedField> compared_fields;
@@ -2715,7 +2774,12 @@ void emit_value_struct(std::ostringstream& out, const ClassInterface& ci, const 
                     std::string fn = cpp_safe_identifier(compared_fields[i].name);
                     // A field of a base that depends on a type parameter is found through `this` alone.
                     const char* own = ci.type_params.empty() || ci.bases.empty() ? "" : "this->";
-                    out << "(" << own << fn << " == other." << fn << ")";
+                    // A callable has no C++ `==` of its own (function.h).
+                    if (mentions_callable(compared_fields[i].type.id)) {
+                        out << "NatPy::rt::PythonEquator{}(" << own << fn << ", other." << fn << ")";
+                    } else {
+                        out << "(" << own << fn << " == other." << fn << ")";
+                    }
                 }
             }
             out << "; }\n";

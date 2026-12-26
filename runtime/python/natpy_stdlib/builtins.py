@@ -2120,17 +2120,7 @@ class list[T](_MutableSequence[T]):
     # §6) already use, so this is consistent with `x in some_list`'s
     # existing per-element equality rule.
     def __eq__(self, other: list[T]) -> bool:
-        n: int = len(self)
-        if n != len(other):
-            return False
-        i: int = 0
-        while i < n:
-            found: bool = False
-            __emit_cpp__("found = NatPy::rt::PythonEquator{}(this->getitem(i), other->getitem(i));")
-            if not found:
-                return False
-            i = i + 1
-        return True
+        return __emit_cpp__[bool]("NatPy::rt::natpy_seq_equal(this, other)")
 
     # Lexicographic: the first pair of unequal elements decides, by its own `<`.
     def __lt__(self, other: list[T]) -> bool:
@@ -2184,15 +2174,16 @@ class list[T](_MutableSequence[T]):
     def index[U](self, value: U, start: int = 0, stop: int | None = None) -> int:
         found: int = __emit_cpp__[int]("""[&]() -> int64_t {
             NatPy::rt::NormalizedRange r = NatPy::rt::natpy_normalize_slice(NatPy::rt::Slice(start, stop), static_cast<int64_t>(this->_storage.size()));
-            int64_t i = NatPy::rt::natpy_scan_index<T>(this->begin() + r.start, this->begin() + std::max(r.start, r.stop), value);
-            return i < 0 ? -1 : r.start + i;
+            // One past the end is no bound: an item's `__eq__` may make the list longer.
+            const bool open = !stop.has_value() || *stop > static_cast<int64_t>(this->_storage.size());
+            return NatPy::rt::natpy_scan_index<T>(this, value, r.start, open ? INT64_MAX : r.stop);
         }()""")
         if found < 0:
             raise ValueError("list.index(x): x not in list")
         return found
 
     def count[U](self, value: U) -> int:
-        return __emit_cpp__[int]("NatPy::rt::natpy_scan_count<T>(this->begin(), this->end(), value)")
+        return __emit_cpp__[int]("NatPy::rt::natpy_scan_count<T>(this, value)")
 
     def sort[U = T](self, *, key: Callable[[T], U] | None = None, reverse: bool = False) -> None:
         # `reverse=True` keeps equal elements in their original order (CPython's reverse, sort, reverse): a stable
@@ -2309,10 +2300,11 @@ class list[T](_MutableSequence[T]):
             __emit_cpp__("this->_storage.push_back(value);")
 
     def remove[U](self, value: U) -> None:
-        found: int = __emit_cpp__[int]("NatPy::rt::natpy_scan_index<T>(this->begin(), this->end(), value)")
+        found: int = __emit_cpp__[int]("NatPy::rt::natpy_scan_index<T>(this, value)")
         if found < 0:
             raise ValueError("list.remove(x): x not in list")
-        __emit_cpp__("this->_storage.erase(this->_storage.begin() + found);")
+        # The item's own `__eq__` may have shortened the list since.
+        __emit_cpp__("if (found < static_cast<int64_t>(this->_storage.size())) this->_storage.erase(this->_storage.begin() + found);")
 
     @__noexcept__
     def clear(self) -> None:
@@ -2584,15 +2576,14 @@ class _VarTuple[T](_Sequence[T]):
     def index[U](self, value: U, start: int = 0, stop: int | None = None) -> int:
         found: int = __emit_cpp__[int]("""[&]() -> int64_t {
             NatPy::rt::NormalizedRange r = NatPy::rt::natpy_normalize_slice(NatPy::rt::Slice(start, stop), static_cast<int64_t>(this->_storage.size()));
-            int64_t i = NatPy::rt::natpy_scan_index<T>(this->begin() + r.start, this->begin() + std::max(r.start, r.stop), value);
-            return i < 0 ? -1 : r.start + i;
+            return NatPy::rt::natpy_scan_index<T>(this, value, r.start, r.stop);
         }()""")
         if found < 0:
             raise ValueError("tuple.index(x): x not in tuple")
         return found
 
     def count[U](self, value: U) -> int:
-        return __emit_cpp__[int]("NatPy::rt::natpy_scan_count<T>(this->begin(), this->end(), value)")
+        return __emit_cpp__[int]("NatPy::rt::natpy_scan_count<T>(this, value)")
 
 
 class _var_tuple_iterator[T](_Iterator[T]):
@@ -2925,6 +2916,9 @@ class _OrderedDict[K, V](_MutableMapping[K, V]):
 
     __emit_cpp__("""
     public: template <typename X> bool natpy_contains(const X& x) { return this->_data->natpy_contains(x); }
+    public: bool natpy_dynamic_percent_mapping(const std::string& key, NatPy::rt::NatpyPercentArg& out) override {
+        return this->_data->natpy_dynamic_percent_mapping(key, out);
+    }
     public: NatPy::rt::NatpyItems natpy_put_items(NatPy::rt::NatpyItemSink& sink) const {
         for (const K& key : *this->_keys) {
             NatPy::rt::natpy_put_item(sink, key);
@@ -4721,7 +4715,8 @@ class bytearray(_ByteSeq, _MutableSequence[int]):
         found: int = self._search(value, 0, None, 0)
         if found < 0:
             raise ValueError("value not found in bytearray")
-        __emit_cpp__("this->_storage.erase(this->_storage.begin() + found);")
+        # The item's own `__eq__` may have shortened the list since.
+        __emit_cpp__("if (found < static_cast<int64_t>(this->_storage.size())) this->_storage.erase(this->_storage.begin() + found);")
 
     @__noexcept__
     def reverse(self) -> None:

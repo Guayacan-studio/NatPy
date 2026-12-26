@@ -625,6 +625,11 @@ CPython's `__contains__(self, key: object)` accepts anything: `x in c`,
 the element type". NatPy matches that, without ever taking a C++ conversion that could
 change the operand's value:
 
+An item's `__eq__` may change the list being searched or compared. Where the item's type can run user code, `in`, `index`,
+`count`, `remove` and `==` read the list live: by index, against its current length, each item held while it is
+compared. Items that cannot (numbers, `str`, enums, a `@value_type` whose `==` is synthesized over such fields) are
+scanned in place (`natpy_pure_eq_v`).
+
 - An operand of the exact element type hashes/compares directly, the fast path.
 - Any other operand is first reduced to the element type it *holds at runtime*
   (`natpy_lookup_key`, collections.h): a reference upcast, an NTI downcast back down,
