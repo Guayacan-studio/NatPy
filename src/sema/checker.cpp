@@ -11097,9 +11097,12 @@ private:
         iter_node.type = view;
     }
 
-    // What is iterated, which no slot says more of the items of: `for z in {}` and `for z in set()` go over objects.
+    // What is iterated, which no slot says more of the items of: `for z in {}`, `for z in []` and `for z in set()` go over objects.
     void settle_iterated(TypedNode& iter_node) {
-        if (iter_node.kind == TypedNodeKind::DictExpr || iter_node.kind == TypedNodeKind::Call) settle_empty_display(iter_node);
+        if (iter_node.kind == TypedNodeKind::DictExpr || iter_node.kind == TypedNodeKind::ListExpr ||
+            iter_node.kind == TypedNodeKind::Call) {
+            settle_empty_display(iter_node);
+        }
         if (iter_node.kind != TypedNodeKind::TupleExpr) settle_none_slots(iter_node);
     }
 
