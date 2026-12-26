@@ -104,17 +104,18 @@ def _status_nobody_can_read() -> int | None:
     return None
 
 
-def _run_again(setup: str, mode: str) -> str:
-    """This program's output in `mode`, after `setup` in the shell that starts it."""
-    return os.popen(setup + "; exec '" + sys.executable + "' " + mode).read()
+def _run_again(start: str, mode: str) -> str:
+    """This program's output in `mode`, started by the shell with `start` before its name."""
+    return os.popen(start + " '" + sys.executable + "' " + mode).read()
 
 
 def test_processes_that_cannot_be_opened_or_waited_for() -> None:
     # With few descriptors: taking all that a process may have could leave none to the rest of the machine.
-    assert _run_again("ulimit -n 40", "descriptors") == "[24, 24]\n"  # EMFILE
-    # Whoever ignores SIGCHLD has no child to wait for. Other systems reset the signal when a program starts.
+    assert _run_again("ulimit -n 40; exec", "descriptors") == "[24, 24]\n"  # EMFILE
+    # Whoever ignores SIGCHLD has no child to wait for. Other systems reset the signal when a program starts,
+    # and a shell may refuse to ignore it.
     if platform.system() == "Linux":
-        assert _run_again("trap '' CHLD", "ignored") == "10\n"  # ECHILD
+        assert _run_again("/usr/bin/env --ignore-signal=CHLD", "ignored") == "10\n"  # ECHILD
 
 
 def __main__() -> int:

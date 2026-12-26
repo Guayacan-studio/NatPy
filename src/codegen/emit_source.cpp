@@ -8344,9 +8344,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         const bool reflected = node.annotations.dunder_reflected;
         std::string& other = reflected ? lhs : rhs;
         const TypedNode& argument = reflected ? lhs_node : rhs_node;
-        if (is_none_literal(*argument.ast)) {  // no operator deduces its parameter from a `nullptr`
-            other = argument.annotations.slot.has_value() ? storage_of(argument.annotations.slot) + "()" : "NatPy::rt::natpy_none";
-        }
+        // No operator deduces its parameter from a `nullptr`.
+        if (is_none_literal(*argument.ast)) other = "NatPy::rt::natpy_none";
         other = copy_unstable_dunder_arg(other, argument, node, (reflected ? rhs_node : lhs_node).type, dunder, 0);
         // C++ has no operator of Python's meaning for these, and an operator takes no template arguments.
         static const std::set<std::string> kNamedOnly = {"Div", "FloorDiv", "Mod", "Pow", "MatMult"};
