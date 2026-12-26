@@ -203,6 +203,12 @@ constexpr const char* natpy_ti_name() noexcept {
 // export attribute) and defined by NATPY_RT_TYPE_INFO_DEFINE in the module's .cpp: a translation unit that only
 // includes the header then instantiates none of the class's TypeInfo templates (runtime-type-info.md §3).
 #define NATPY_RT_TYPE_INFO_OWNED(D) NATPY_RT_TYPE_SELF(D) using natpy_ti_owner = D;
+// The same for a class of the runtime, whose NATPY_RT_TYPE_INFO_DEFINE is in the `builtins` owner (detail/state_impl.h).
+// Its first out-of-line virtual, so it anchors the class's vtable there (shared-libraries.md, "Key functions").
+#define NATPY_RT_TYPE_INFO_OF_OWNER(D)                                                                                \
+    NATPY_RT_TYPE_INFO_OWNED(D)                                                                                       \
+    NATPY_RT_API const ::NatPy::rt::TypeInfo* __natpy_ti__(unsigned op = ::NatPy::rt::NATPY_TI_OP_NONE,               \
+                                                           ::NatPy::rt::NatpyDynTarget* dyn = nullptr) const noexcept override;
 #define NATPY_RT_TYPE_INFO_DEFINE(D)                                                                           const ::NatPy::rt::TypeInfo* D::__natpy_ti__(unsigned op, ::NatPy::rt::NatpyDynTarget* dyn) const noexcept {         NATPY_RT_TYPE_INFO_BODY(D)                                                                            }
 
 }  // namespace rt

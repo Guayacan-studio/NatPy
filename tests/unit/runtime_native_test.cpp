@@ -12,6 +12,7 @@
 #include <fstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "natpy_rt/io_native.h"
@@ -194,6 +195,20 @@ void test_processes([[maybe_unused]] const char* self) {
 #endif
 }
 
+void test_environment() {
+    NATPY_CHECK(os::environ_block() != nullptr && *os::environ_block() != nullptr);
+#if !defined(_WIN32)
+#if defined(__APPLE__)
+    char**& block = *_NSGetEnviron();
+#else
+    char**& block = ::environ;
+#endif
+    char** const saved = std::exchange(block, nullptr);  // as after clearenv()
+    NATPY_CHECK(*os::environ_block() == nullptr);
+    block = saved;
+#endif
+}
+
 void test_time_and_locale() {
     const auto format = [](const char* spec) { return rt::time_rt::do_strftime(spec, 2024, 2, 3, 4, 5, 6, 5, 34, 0); };
     NATPY_CHECK_EQ(format("%Y-%m-%d"), std::string("2024-02-03"));
@@ -314,6 +329,7 @@ int main(int argc, char** argv) {
     fs::remove_all(root);
     test_pipes();
     test_processes(argv[0]);
+    test_environment();
     test_time_and_locale();
     test_json_text();
     test_json_numbers();

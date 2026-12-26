@@ -112,21 +112,21 @@ NatpyHandling*& natpy_handling_top() noexcept {
 
 void natpy_throw_carrier(Ref<Exception> exc) { throw NatpyThrown{std::move(exc)}; }
 
-// --- key functions (I3) ---
+// --- the runtime's own classes: their TypeInfo, whose accessor anchors each vtable here (I3) ---
 
-void object::__natpy_key_function__() {}
-void type::__natpy_key_function__() {}
-void generic_type::__natpy_key_function__() {}
-void EnumType::__natpy_key_function__() {}
-void StringStorage::__natpy_key_function__() {}
-void Exception::__natpy_key_function__() {}
-void LookupError::__natpy_key_function__() {}
-void KeyError::__natpy_key_function__() {}
-void TypeError::__natpy_key_function__() {}
-void IndexError::__natpy_key_function__() {}
-void ValueError::__natpy_key_function__() {}
-void AssertionError::__natpy_key_function__() {}
-void NullPointerException::__natpy_key_function__() {}
+void object::__natpy_key_function__() {}  // the base of the overrides generated classes declare
+NATPY_RT_TYPE_INFO_DEFINE(type)
+NATPY_RT_TYPE_INFO_DEFINE(generic_type)
+NATPY_RT_TYPE_INFO_DEFINE(EnumType)
+NATPY_RT_TYPE_INFO_DEFINE(StringStorage)
+NATPY_RT_TYPE_INFO_DEFINE(Exception)
+NATPY_RT_TYPE_INFO_DEFINE(LookupError)
+NATPY_RT_TYPE_INFO_DEFINE(KeyError)
+NATPY_RT_TYPE_INFO_DEFINE(TypeError)
+NATPY_RT_TYPE_INFO_DEFINE(IndexError)
+NATPY_RT_TYPE_INFO_DEFINE(ValueError)
+NATPY_RT_TYPE_INFO_DEFINE(AssertionError)
+NATPY_RT_TYPE_INFO_DEFINE(NullPointerException)
 
 // --- sys.argv ---
 
@@ -345,7 +345,7 @@ void* refill(ThreadLists& lists, size_t c) {
     unsigned n = 0;
     for (Block* b = got->next; b != nullptr; b = b->next) ++n;
     lists.classes[c].first = got->next;
-    lists.classes[c].room = n < kMostCached ? kMostCached - n : 0;
+    lists.classes[c].room = kMostCached - n;  // no chain is longer: a thread keeps no more, and takes fewer new ones
     return got;
 }
 

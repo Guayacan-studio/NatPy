@@ -63,7 +63,7 @@ decltype(auto) natpy_member_access(const T& x) {
 
 class type : virtual public NatPy::rt::object {
 public:
-    NATPY_RT_TYPE_INFO(type)
+    NATPY_RT_TYPE_INFO_OF_OWNER(type)
     static constexpr uint64_t natpy_type_id = natpy_type_hash("builtins.type");
     static constexpr bool natpy_primary = true;
     static constexpr const char* natpy_qualname = "type";
@@ -75,7 +75,6 @@ public:
     type(std::string_view name, std::string_view module) : __name__(name), __module__(module) {}
     type(std::string_view name, std::string_view module, const TypeInfo* described)
         : __name__(name), __module__(module), natpy_described(described) {}
-    NATPY_RT_API void __natpy_key_function__() override;  // shared-libraries.md I3, defined by the owner
     static NatPy::rt::Ref<NatPy::rt::type> s__class__() { return NatPy::rt::__type(); }
 };
 
@@ -84,14 +83,13 @@ public:
 // no descriptor of its own. A descriptor that keeps members derives from it where its class derives from such a class.
 class generic_type : public virtual type {
 public:
-    NATPY_RT_TYPE_INFO(generic_type)
+    NATPY_RT_TYPE_INFO_OF_OWNER(generic_type)
     static constexpr uint64_t natpy_type_id = natpy_type_hash("builtins.generic_type");
     static constexpr bool natpy_primary = false;  // a base of stateful and stateless classes' descriptors alike
     using natpy_bases = natpy_type_list<type>;
     static constexpr const char* natpy_qualname = "type";
     generic_type(std::string_view name, std::string_view module, const TypeInfo* described)
         : type(name, module, described) {}
-    NATPY_RT_API void __natpy_key_function__() override;  // shared-libraries.md I3, defined by the owner
 
 protected:
     // Only as a base: the most-derived descriptor initializes the virtual `type` itself.
@@ -182,13 +180,12 @@ using type_instance_t = typename D::natpy_instance;
 // emit_type_descriptor).
 class EnumType : public virtual type {
 public:
-    NATPY_RT_TYPE_INFO(EnumType)
+    NATPY_RT_TYPE_INFO_OF_OWNER(EnumType)
     static constexpr uint64_t natpy_type_id = natpy_type_hash("enum.EnumType");
     static constexpr bool natpy_primary = true;
     static constexpr const char* natpy_qualname = "type";
     using natpy_bases = natpy_type_list<type>;
     EnumType() : type("Enum", "enum") {}
-    NATPY_RT_API void __natpy_key_function__() override;  // shared-libraries.md I3, defined by the owner
 };
 
 // The compile-time counterpart of the marker descriptor above: "may this type argument bind an `Enum`-annotated

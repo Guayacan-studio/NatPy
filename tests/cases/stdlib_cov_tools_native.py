@@ -160,6 +160,8 @@ def test_refusals_of_static_types() -> None:
     assert _type_error(lambda: numbers.update(a=1)) and _type_error(lambda: ordered.update(a=1))
     error: OSError = OSError("a", "b")
     assert error.errno is None and error.strerror == "b" and OSError(None, "b").errno is None
+    unknown: int | None = None
+    assert OSError(unknown, "b").errno is None
     c: _Counted = _Counted()
     _Counted.value.__delete__(c)
     assert c.value == -1

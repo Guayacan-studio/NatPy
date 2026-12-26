@@ -245,12 +245,11 @@ inline size_t natpy_hash_bytes(const void* data, size_t n) noexcept {
 
 class StringStorage : public object {
 public:
-    NATPY_RT_TYPE_INFO(StringStorage)
+    NATPY_RT_TYPE_INFO_OF_OWNER(StringStorage)
     static constexpr uint64_t natpy_type_id = natpy_type_hash("natpy_rt.StringStorage");
     static constexpr bool natpy_primary = true;
     static constexpr const char* natpy_qualname = "StringStorage";
     StringStorage() = default;
-    NATPY_RT_API void __natpy_key_function__() override;  // shared-libraries.md I3, defined by the owner
     // By value, so an rvalue caller (a freshly-built slice or concatenation
     // result) moves its buffer in. A `std::string_view` source must spell the
     // materialization explicitly; there is deliberately no `string_view`

@@ -86,12 +86,14 @@ namespace os {
 
 inline char** environ_block() {
 #if defined(_WIN32)
-    return _environ;
+    char** const block = _environ;
 #elif defined(__APPLE__)
-    return *_NSGetEnviron();
+    char** const block = *_NSGetEnviron();
 #else
-    return ::environ;
+    char** const block = ::environ;
 #endif
+    static char* none[] = {nullptr};
+    return block != nullptr ? block : none;  // null after clearenv()
 }
 
 // os.putenv(name, value) -- sets `name=value` in the process environment,

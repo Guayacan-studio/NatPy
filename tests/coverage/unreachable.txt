@@ -8,3 +8,69 @@
 # if the system refuses what no test can make it refuse) and `race` (it needs two threads to meet: it stays in the figure
 # as uncovered and is not judged). The gate rejects an entry whose text is not in the file exactly once, or that a test
 # covers.
+
+runtime/python/natpy_stdlib/dataclasses.py: invariant: the compiler replaces every call of this function, so its body runs only if the compiler lets one through
+    raise NotImplementedError("dataclasses.is_dataclass is a compiler intrinsic")
+
+runtime/python/natpy_stdlib/dataclasses.py: invariant: the compiler replaces every call of this function, so its body runs only if the compiler lets one through
+    raise NotImplementedError("dataclasses.astuple is a compiler intrinsic")
+
+runtime/python/natpy_stdlib/dataclasses.py: invariant: the compiler replaces every call of this function, so its body runs only if the compiler lets one through
+    raise NotImplementedError("dataclasses.asdict is a compiler intrinsic")
+
+runtime/python/natpy_stdlib/dataclasses.py: invariant: the compiler replaces every call of this function, so its body runs only if the compiler lets one through
+    raise NotImplementedError("dataclasses.replace is a compiler intrinsic")
+
+runtime/python/natpy_stdlib/copy.py: invariant: the compiler replaces every call of this function, so its body runs only if the compiler lets one through
+    raise NotImplementedError("copy.deepcopy is a compiler intrinsic")
+
+runtime/python/natpy_stdlib/typing.py: invariant: the compiler replaces every call of this function, so its body runs only if the compiler lets one through
+    raise NotImplementedError("typing.cast is a compiler intrinsic")
+
+src/driver/driver.cpp: invariant: checked code that codegen cannot emit is a bug of natpy, reported with the name of its module
+    r.error = e.what();
+    r.exit_code = 4;  // cli.md §4: checked code that cannot be emitted is natpy's bug
+
+runtime/python/natpy_stdlib/threading.py: system: std::thread refuses only when the system has no thread left for the process
+    this->_h.started.store(false);
+    return false;
+
+runtime/python/natpy_stdlib/threading.py: system: the same refusal, as start() reports it
+    if not self._spawn():
+    raise RuntimeError("can't start new thread")
+
+runtime/python/natpy_stdlib/threading.py: race: a daemon thread has to start another between the end of the atexit callbacks and the end of the process
+    if __emit_cpp__[bool]("NatPy::rt::natpy_rt_process_finalizing()"):
+    raise RuntimeError("can't create new thread at interpreter shutdown")
+
+runtime/include/natpy_rt/detail/state_impl.h: race: it fails only when two threads bind one class at the same moment, and the loop then waits for the other
+    ti.flags.compare_exchange_weak(f, f | NATPY_TI_BINDING, std::memory_order_acq_rel)) {
+
+runtime/python/natpy_stdlib/tempfile.py: system: one of the candidates is a directory of the system itself, such as /tmp
+    raise FileNotFoundError(2, "No usable temporary directory found")
+
+runtime/include/natpy_rt/zlib.h: system: miniz has no buffer only when the heap refuses it
+    if (p == nullptr) return false;
+
+runtime/include/natpy_rt/zlib.h: system: the heap refuses 128 bytes
+    if (buf == nullptr) return false;
+
+runtime/include/natpy_rt/zlib.h: system: the heap refuses to grow the output
+    if (bigger == nullptr) {
+    MZ_FREE(buf);
+    return false;
+    }
+
+runtime/python/natpy_stdlib/zlib.py: system: miniz compresses any data at the level and window checked above, unless the heap refuses the output
+    if not _compress_into(data, len(data), level, wbits, out):
+    raise error("Error while compressing data")
+
+runtime/include/natpy_rt/string.h: system: the second test needs a string of more than 4 GiB
+    if (ncodepoints_ < kOffsetIndexMinCodepoints || data_.size() > UINT32_MAX) return nullptr;
+
+src/driver/thread_pool_impl.h: system: pthread_create refuses only when the system has no thread left for the process
+    if (!start_worker(worker, work)) break;  // the ones already started do its share
+
+src/backend/process.cpp: system: CreatePipe refuses only when the system has no memory or handles left
+    if (!CreatePipe(&read_handle, &write_handle, &inheritable, 0)) {
+    return failed("cannot create a pipe: " + system_error_text(GetLastError()));

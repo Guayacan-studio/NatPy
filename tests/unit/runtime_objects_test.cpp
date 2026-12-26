@@ -481,8 +481,10 @@ void test_tuples() {
     NATPY_CHECK((rt::natpy_object_holds<std::tuple<int64_t, std::optional<int64_t>>>(pair)));
     NATPY_CHECK((!rt::natpy_object_holds<std::tuple<int64_t, std::optional<int64_t>, int64_t>>(pair)));
     NATPY_CHECK((!rt::natpy_object_holds<std::tuple<std::optional<double>, std::optional<int64_t>>>(pair)));
-    std::optional<std::tuple<>> empty(std::in_place);
-    NATPY_CHECK(!rt::natpy_truthy(empty));
+    const auto truthy = [](const auto* v) { return rt::natpy_truthy(*v); };
+    const std::optional<std::tuple<>> empty(std::in_place);
+    const std::optional<Pair> no_pair, some_pair(Pair{0, 0});
+    NATPY_CHECK(!run(truthy, &empty) && !run(truthy, &no_pair) && run(truthy, &some_pair));
 }
 
 rt::GeneratorImpl<int64_t> count(int64_t n) {
@@ -616,8 +618,29 @@ void test_type_tables() {
     NATPY_CHECK(sibling == below && sibling < below && sibling >= below);
     NATPY_CHECK_EQ(raised<rt::TypeError>([&] { (void)(base < twin); }),
                    std::string("'<' not supported between instances of 'object' and 'object'"));
+    NATPY_CHECK_EQ(raised<rt::TypeError>([&] { (void)(base <= twin); }),
+                   std::string("'<=' not supported between instances of 'object' and 'object'"));
     NATPY_CHECK_EQ(raised<rt::TypeError>([&] { (void)(base >= twin); }),
                    std::string("'>=' not supported between instances of 'object' and 'object'"));
+
+    // Each class of the runtime answers for itself and for its bases.
+    const Ref<Exception> errors[] = {natpy_make_ref<Exception>(),      natpy_make_ref<rt::LookupError>(),
+                                     natpy_make_ref<rt::KeyError>(),   natpy_make_ref<rt::IndexError>(),
+                                     natpy_make_ref<rt::TypeError>(),  natpy_make_ref<rt::ValueError>(),
+                                     natpy_make_ref<rt::AssertionError>(), natpy_make_ref<rt::NullPointerException>()};
+    int lookups = 0, values = 0;
+    for (const Ref<Exception>& e : errors) {
+        NATPY_CHECK(rt::natpy_isa<Exception>(e.get()) && !rt::natpy_isa<Node>(e.get()));
+        lookups += rt::natpy_isa<rt::LookupError>(e.get());
+        values += rt::natpy_isa<rt::ValueError>(e.get());
+    }
+    NATPY_CHECK(lookups == 3 && values == 2);
+    const Ref<object> generic = natpy_make_ref<rt::generic_type>("G", "m", rt::natpy_type_info<Node>());
+    const Ref<object> kind = natpy_make_ref<rt::EnumType>();
+    const Ref<object> text = natpy_make_ref<rt::StringStorage>(std::string("s"));
+    NATPY_CHECK(rt::natpy_isa<rt::type>(generic.get()) && rt::natpy_isa<rt::generic_type>(generic.get()));
+    NATPY_CHECK(rt::natpy_isa<rt::type>(kind.get()) && !rt::natpy_isa<rt::generic_type>(kind.get()));
+    NATPY_CHECK(rt::natpy_isa<rt::StringStorage>(text.get()) && !rt::natpy_isa<rt::type>(text.get()));
 
     // The tables as the compiler lays them out.
     using Held = Holder<int64_t>;
