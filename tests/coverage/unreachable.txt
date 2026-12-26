@@ -30,8 +30,10 @@ runtime/python/natpy_stdlib/typing.py: invariant: the compiler replaces every ca
 src/driver/driver.cpp: invariant: checked code that codegen cannot emit is a bug of natpy, reported with the name of its module
     r.error = e.what();
     r.exit_code = 4;  // cli.md §4: checked code that cannot be emitted is natpy's bug
+    }
 
 runtime/python/natpy_stdlib/threading.py: system: std::thread refuses only when the system has no thread left for the process
+    NatPy::rt::natpy_rt_thread_active_counter().fetch_sub(1);
     this->_h.started.store(false);
     return false;
 
@@ -60,6 +62,13 @@ runtime/include/natpy_rt/zlib.h: system: the heap refuses to grow the output
     MZ_FREE(buf);
     return false;
     }
+
+runtime/python/natpy_stdlib/zlib.py: system: deflate_buffer fails only when the heap refuses the output
+    src, static_cast<size_t>(n), static_cast<int>(level), static_cast<int>(wbits), &buf, &buf_len);
+    if (success) {
+
+runtime/include/natpy_rt/detail/state_impl.h: system: every system CI runs on starts a process with its name as an argument
+    if (out.empty()) out.emplace_back();
 
 runtime/python/natpy_stdlib/zlib.py: system: miniz compresses any data at the level and window checked above, unless the heap refuses the output
     if not _compress_into(data, len(data), level, wbits, out):

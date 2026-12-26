@@ -89,6 +89,8 @@ void test_allocator() {
         refused = true;
     }
     NATPY_CHECK(refused);
+    const sa::Allocator<Wide> of_wide(numbers);  // any one frees what another gave
+    NATPY_CHECK(of_wide == numbers);
 }
 
 // Many more blocks than a thread keeps, freed by another thread, over and over: memory comes back through the pool.

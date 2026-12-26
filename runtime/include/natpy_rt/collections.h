@@ -1131,7 +1131,10 @@ bool natpy_set_order(const A& a, const B& b) {
     if constexpr (!Subset) {
         return natpy_set_order<true, Strict>(b, a);
     } else {
-        if (a->len() > b->len() || (Strict && a->len() == b->len())) return false;
+        if (a->len() > b->len()) return false;
+        if constexpr (Strict) {
+            if (a->len() == b->len()) return false;
+        }
         for (auto&& x : *a) {
             if (!b->natpy_contains(x)) return false;
         }
