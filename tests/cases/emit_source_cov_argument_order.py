@@ -213,6 +213,39 @@ def taking() -> None:
     note(next((x for x in [1, 2] if x > 5), quiet()) is None)
 
 
+@value_type
+@dataclass
+class VG:
+    a: int
+
+    def __iter__(self) -> Iterator[int]:
+        yield self.a
+        yield 2
+
+
+class RG:
+    def __iter__(self) -> Iterator[int]:
+        note("body")
+        yield 1
+
+
+def sources() -> None:
+    note(sum((x for x in VG(4)), say("s", 1)), sum((x for x in RG()), say("s", 1)))
+    v = VG(5)
+    r = RG()
+    note(sum((x for x in v), say("s", 1)), sum((x for x in r), say("s", 1)))
+    note(sum((x for x in r), 1), sum(x for x in VG(4)))
+    t = (3, 4)
+    note(sum((x for x in t), say("s", 1)), sum((x for x in (say("s", 7), say("s", 8))), say("s", 1)))
+    d: int | None = 5 if say("s", 1) == 1 else None
+    note(max((x for x in [1, 2]), default=d), max((x for x in range(0)), default=d))
+    note(max((x for x in range(say("s", 0))), default=d))
+    e: int | None = say("s", 6) if say("s", 1) == 1 else None
+    note(max((x for x in range(0)), default=e))
+    xs: list[int | None] = [1, 2]
+    note(str(max((x for x in xs), default=1)))
+
+
 def test_holding() -> None:
     LOG.clear()
     holding()
@@ -263,6 +296,14 @@ def test_taking() -> None:
     )
 
 
+def test_sources() -> None:
+    LOG.clear()
+    sources()
+    assert taken() == (
+        "s; s; body; 7 2; s; s; body; 8 2; body; 2 6; s; s; s; s; 8 16; s; 2 5; s; 5; s; s; 6; 2"
+    )
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_holding, test_holding.__name__)
     registry.add_test_method(test_rebinding, test_rebinding.__name__)
@@ -270,3 +311,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_keyed, test_keyed.__name__)
     registry.add_test_method(test_displays, test_displays.__name__)
     registry.add_test_method(test_taking, test_taking.__name__)
+    registry.add_test_method(test_sources, test_sources.__name__)

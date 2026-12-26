@@ -138,6 +138,19 @@ def text(x: str) -> str:
     return x
 
 
+class P:
+    n: int
+
+    def __init__(self) -> None:
+        self.n = 0
+
+    @property
+    def cb(self) -> Callable[[], int]:
+        self.n += 1
+        note("cb", self.n)
+        return one
+
+
 def none_operands() -> None:
     r = R(1)
     note(r + nothing(), nothing() + r, R(2) + nothing(), nothing() + R(3))
@@ -186,6 +199,8 @@ def same_function() -> None:
     z = lambda: 1
     y = lambda: 1
     note(z == z, z is z, y != y)
+    p = P()
+    note(p.cb == p.cb, p.cb is p.cb, p.n)
 
 
 def test_none_operands() -> None:
@@ -205,7 +220,7 @@ def test_same_function() -> None:
         "False True False True; True True; False False True True; False True True; False False False False; "
         "False False True True False True; True False False True True False True True; "
         "True True False False True; True True False False False; True True True False False False; "
-        "True False True; True True; True True False"
+        "True False True; True True; True True False; cb 1; cb 2; cb 3; cb 4; True True 4"
     )
 
 

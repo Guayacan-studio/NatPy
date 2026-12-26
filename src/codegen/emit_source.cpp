@@ -13934,8 +13934,7 @@ private:
         const TypedNode* other = arg(sum ? 1 : 2);
         if (other != nullptr) {
             const ResolvedType& given = required(other->type, "type of an argument of", key);
-            const bool nullable_differs = given.nullable != item.nullable && other->kind != TypedNodeKind::Constant;
-            if (given.id != item.id || nullable_differs) return std::nullopt;
+            if (given.id != item.id || given.nullable != item.nullable) return std::nullopt;
             // Python evaluates it after the whole of a list display (a generator expression's is in a local by now).
             std::set<std::string> rebound;
             add_walrus_targets(node, rebound);
