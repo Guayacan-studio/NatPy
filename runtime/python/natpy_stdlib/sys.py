@@ -100,8 +100,6 @@ def _get_argv() -> list[str]:
     while i < n:
         out.append(_argv_at(i))
         i += 1
-    if len(out) == 0:
-        out.append("")
     return out
 
 

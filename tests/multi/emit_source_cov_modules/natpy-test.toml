@@ -1,0 +1,7 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "another module's symbols under names of the importer's own: generic and union functions imported under an alias, called and passed as values, exception classes named through the module, constexpr and ordinary module tuples indexed through the module and by name, and a parameter that hides the module"
+exercises = ["03-semantics/modules.md", "04-compiler-internals/refcount-elision.md"]
+expect-stdout = ["x 4 95 5 a1z183 2"]

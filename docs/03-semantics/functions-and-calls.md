@@ -112,9 +112,9 @@ argument reads (§6), so it may name anything the module declares. The typed
 tree exists for the module's own defaults only; another module's default
 without a cell -- reached when a call skips a defaulted parameter before a
 later keyword argument -- falls back to
-`emit_header.cpp`'s syntax-only rendering (a class construction or function
-call resolved in the module that declares the default, a literal-only
-container display), and a shape beyond that is a checker diagnostic
+`emit_header.cpp`'s syntax-only rendering (a literal, `()`, a `Final` variable, a
+member of the parameter's enum, or the construction of the parameter's own class
+from such values, each converted to the slot it fills), and a shape beyond that is a checker diagnostic
 (`unsupported default value expression: ... defined in another module and is
 too complex to be filled in at this call`) raised at the call that would need
 it -- a skipped middle default before a later keyword, a keyword-only slot left
@@ -490,7 +490,8 @@ such a call is rejected (`pass the argument explicitly`).
 A fixed tuple or a `Callable` is held by value and has no `nullptr`, so a default of one that depends on a type parameter
 and is evaluated once (`pair: tuple[list[T], int] = ([], 1)`) is rejected as well.
 A generic value type's default (`p: Pair[T] = Pair(None, 7)`) is written at a call that skips it with the receiver's type
-arguments, which takes a constructor call of literals; anything else is rejected there.
+arguments, which takes a constructor call of literals; anything else is rejected there. So is a function or a class that a
+parameter defaults to (`f: Callable[[T], T] = identity`): how it is wrapped depends on the type arguments.
 
 A class-body value (`x: T = value` in a class body) is evaluated the same way,
 once, where the class body states it -- see

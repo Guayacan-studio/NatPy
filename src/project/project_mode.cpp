@@ -25,9 +25,9 @@
 #include "../backend/process.h"
 #include "../backend/vcxproj.h"
 #include "../cli/terminal.h"
-#include "../codegen/writer.h"
 #include "../diagnostics/diagnostic.h"
 #include "../diagnostics/render.h"
+#include "../driver/atomic_file.h"
 #include "../driver/bundle_search.h"
 #include "../driver/flavor.h"
 #include "../driver/long_path.h"
@@ -1050,10 +1050,8 @@ int ProjectRun::emit_visual_studio() {
             regen.color = cli::ParsedArgs().color;  // the Visual Studio output window shows plain text
             regen.given.erase("color");
             const fs::path regen_rsp = dir / "natpy" / (config + ".regen.rsp");
-            try {
-                codegen::write_if_changed(regen_rsp.string(), cli::format_response_file(cli::to_argv(regen)));
-            } catch (const std::exception& e) {
-                failure = std::string("cannot write ") + utf8(regen_rsp) + ": " + e.what();
+            if (!driver::update_file(regen_rsp, cli::format_response_file(cli::to_argv(regen)))) {
+                failure = "cannot write " + utf8(regen_rsp);
             }
 
             const auto set = [&child](const char* option) { child.given.insert(option); };

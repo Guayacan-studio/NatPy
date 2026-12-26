@@ -68,7 +68,7 @@ ProtectedYield<std::decay_t<U>> natpy_protected_yield(U&& value) {
 // True for an instance of the stdlib's `builtins.GeneratorExit` (named by its NTI identity: the runtime cannot spell
 // the compiled class).
 inline bool natpy_is_generator_exit(Exception* e) noexcept {
-    return e != nullptr && e->__natpy_ti__()->id == natpy_type_hash("builtins.GeneratorExit");
+    return e->__natpy_ti__()->id == natpy_type_hash("builtins.GeneratorExit");
 }
 
 // Generator-specific counterpart of natpy_report_unraisable (exceptions.h): a failure while closing has no
@@ -245,7 +245,7 @@ public:
         bool at_end() const { return !handle_ || handle_.done(); }
 
         void rethrow_if_pending() {
-            if (handle_ && handle_.done() && handle_.promise().pending_exception) {
+            if (handle_.done() && handle_.promise().pending_exception) {
                 std::exception_ptr ex = std::exchange(handle_.promise().pending_exception, nullptr);
                 std::rethrow_exception(ex);
             }
@@ -266,7 +266,7 @@ public:
         // matching comment) safely stays "still done" instead of resuming
         // an already-finished coroutine frame.
         void advance() {
-            if (!handle_ || handle_.done()) return;
+            if (handle_.done()) return;
             handle_.resume();
             rethrow_if_pending();
         }

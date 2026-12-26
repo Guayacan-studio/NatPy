@@ -90,7 +90,6 @@ NATPY_SOURCES = [
     "src/analysis/operand_use.cpp",
     "src/analysis/ownership_verify.cpp",
     "src/diagnostics/render.cpp",
-    "src/codegen/writer.cpp",
     "src/codegen/type_mapping.cpp",
     "src/codegen/emit_header.cpp",
     "src/codegen/header_deps.cpp",
@@ -1329,7 +1328,7 @@ def main() -> None:
     json_test = _compile_and_link_cpp_test("json_test", json_sources)
     vcxproj_test = _compile_and_link_cpp_test(
         "vcxproj_test",
-        [_src("backend", "vcxproj.cpp"), _src("codegen", "writer.cpp")] + cxx_invoke_sources + process_sources + json_sources,
+        [_src("backend", "vcxproj.cpp")] + cxx_invoke_sources + process_sources + json_sources,
     )
     cli_args_test = _compile_and_link_cpp_test("cli_args_test", cli_sources)
     backend_process_test = _compile_and_link_cpp_test("backend_process_test", process_sources + cxx_invoke_sources)
@@ -1397,6 +1396,7 @@ def main() -> None:
         [_src("analysis", "shape_verify.cpp"), _src("ir", "conversion.cpp"), _src("sema", "types.cpp")],
     )
     cpp_text_test = _compile_and_link_cpp_test("cpp_text_test", [_src("codegen", "cpp_text.cpp")])
+    invariants_test = _compile_and_link_cpp_test("invariants_test", [])
 
     runtime_test_libs = [] if request.target_platform == request.target_platform.WINDOWS_DESKTOP else ["pthread"]
 
@@ -1440,6 +1440,12 @@ def main() -> None:
             ("natpy_foreign_exception_test", repo_root / "tests" / "unit" / "foreign_exception_test.cpp"),
             # Runtime helpers with no NatPy program to reach them: null handles, constexpr tables, native integers.
             ("natpy_runtime_helpers_test", repo_root / "tests" / "unit" / "runtime_helpers_test.cpp"),
+            # The comparisons and searches behind the containers, over operand types few programs combine.
+            ("natpy_runtime_containers_test", repo_root / "tests" / "unit" / "runtime_containers_test.cpp"),
+            # What the runtime does with any object: text, exceptions, type tables, tuples, threads.
+            ("natpy_runtime_objects_test", repo_root / "tests" / "unit" / "runtime_objects_test.cpp"),
+            # The stdlib's glue to the platform: refused system calls and malformed text.
+            ("natpy_runtime_native_test", repo_root / "tests" / "unit" / "runtime_native_test.cpp"),
             # The no-GC storage of a list of handles (runtime/include/natpy_rt/detail/ref_list_storage.h).
             ("natpy_ref_list_storage_test", repo_root / "tests" / "unit" / "ref_list_storage_test.cpp"),
             # The no-GC small-block allocator (runtime/include/natpy_rt/detail/small_alloc.h).
@@ -1483,6 +1489,7 @@ def main() -> None:
         ("natpy_compile_cache_test", compile_cache_test),
         ("natpy_noexcept_check_test", noexcept_check_test),
         ("natpy_cpp_text_test", cpp_text_test),
+        ("natpy_invariants_test", invariants_test),
         ("natpy_conversion_verify_test", conversion_verify_test),
         ("natpy_ownership_verify_test", ownership_verify_test),
         ("natpy_shape_verify_test", shape_verify_test),

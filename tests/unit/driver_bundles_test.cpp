@@ -219,6 +219,11 @@ void test_flavors() {
     NATPY_CHECK(id.family == "clang" && id.major == 20 && id.msvc_stl == 1951);
 #endif
     NATPY_CHECK(!host_triple(natpy::backend::WindowsToolchain::Mingw).empty());
+#if defined(_WIN32)
+    NATPY_CHECK_EQ(host_triple(natpy::backend::WindowsToolchain::Mingw), std::string("windows-x86_64-gnu"));
+    NATPY_CHECK_EQ(host_triple(natpy::backend::WindowsToolchain::Msvc), std::string("windows-x86_64-msvc"));
+    NATPY_CHECK_EQ(host_triple(natpy::backend::WindowsToolchain::ClangCl), std::string("windows-x86_64-clangcl"));
+#endif
     NATPY_CHECK_EQ(slot_target(Config{}), host_triple(natpy::backend::WindowsToolchain::Mingw));
 }
 

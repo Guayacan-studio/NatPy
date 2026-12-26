@@ -199,29 +199,27 @@ class Condition:
     __emit_cpp__("protected: NatPy::rt::NatpyCondition _c;\n\npublic:")
 
     _lock: Lock | None
-    _rlock: RLock | None
+    _rlock: RLock  # unused when there is a `_lock`
 
     def __init__(self, lock: Lock | RLock | None = None) -> None:
         self._lock = None
-        self._rlock = None
         if lock is None:
             self._rlock = RLock()
         elif isinstance(lock, Lock):
             self._lock = lock
+            self._rlock = RLock()
         else:
             self._rlock = lock
 
     def acquire(self, blocking: bool = True, timeout: float = -1.0) -> bool:
         if self._lock is not None:
             return self._lock.acquire(blocking, timeout)
-        if self._rlock is not None:
-            return self._rlock.acquire(blocking, timeout)
-        return False
+        return self._rlock.acquire(blocking, timeout)
 
     def release(self) -> None:
         if self._lock is not None:
             self._lock.release()
-        elif self._rlock is not None:
+        else:
             self._rlock.release()
 
     def __enter__(self) -> bool:
@@ -231,34 +229,21 @@ class Condition:
         self.release()
 
     def _release_save(self) -> int:
+        """Releases the lock, which `_check_owned` has passed; returns what `_acquire_restore` takes."""
         if self._lock is not None:
-            if not self._lock.locked():
-                raise RuntimeError("cannot wait on un-acquired lock")
             self._lock.release()
             return 1
-        rlock = self._rlock
-        if rlock is None:
-            return 0
-        depth = rlock._release_all()
-        if depth == 0:
-            raise RuntimeError("cannot wait on un-acquired lock")
-        return depth
+        return self._rlock._release_all()
 
     def _acquire_restore(self, depth: int) -> None:
         if self._lock is not None:
             self._lock.acquire()
-            return
-        rlock = self._rlock
-        if rlock is not None:
-            rlock._reacquire(depth)
+        else:
+            self._rlock._reacquire(depth)
 
     def _check_owned(self, what: str) -> None:
-        if self._lock is not None:
-            if not self._lock.locked():
-                raise RuntimeError("cannot " + what + " on un-acquired lock")
-            return
-        rlock = self._rlock
-        if rlock is not None and not rlock._is_owned():
+        owned: bool = self._lock.locked() if self._lock is not None else self._rlock._is_owned()
+        if not owned:
             raise RuntimeError("cannot " + what + " on un-acquired lock")
 
     def wait(self, timeout: float | None = None) -> bool:

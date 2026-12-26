@@ -83,10 +83,10 @@ T natpy_tuple_getitem_at(const Tup& t, size_t i, std::index_sequence<I...>) {
 }
 template <typename T, typename... Us>
 T natpy_tuple_getitem(const std::tuple<Us...>& t, int64_t index) {
-    size_t i = natpy_normalize_and_check_index(index, sizeof...(Us), "tuple index out of range");
     if constexpr (sizeof...(Us) == 0) {
-        std::terminate();  // unreachable: every index of an empty tuple is out of range
+        natpy_throw_index_error("tuple index out of range");
     } else {
+        const size_t i = natpy_normalize_and_check_index(index, sizeof...(Us), "tuple index out of range");
         return natpy_tuple_getitem_at<T>(t, i, std::index_sequence_for<Us...>{});
     }
 }
@@ -96,7 +96,7 @@ T natpy_tuple_getitem(const std::tuple<Us...>& t, int64_t index) {
 template <typename T, typename... Us>
 T natpy_tuple_getitem_unchecked(const std::tuple<Us...>& t, size_t i) {
     if constexpr (sizeof...(Us) == 0) {
-        std::terminate();  // unreachable: no index is in range of an empty tuple
+        natpy_throw_index_error("tuple index out of range");  // in a loop over nothing, which never gets here
     } else {
         return natpy_tuple_getitem_at<T>(t, i, std::index_sequence_for<Us...>{});
     }
@@ -109,7 +109,7 @@ template <typename E, typename... Us>
 const E& natpy_tuple_slot(const std::tuple<Us...>& t, size_t i) {
     static_assert((std::is_same_v<E, Us> && ...), "natpy_tuple_slot needs a homogeneous tuple");
     if constexpr (sizeof...(Us) == 0) {
-        std::terminate();  // unreachable: no index is in range of an empty tuple
+        natpy_throw_index_error("tuple index out of range");  // in a loop over nothing, which never gets here
     } else {
         return std::apply([i](const Us&... e) -> const E& {
             const E* slots[] = {&e...};

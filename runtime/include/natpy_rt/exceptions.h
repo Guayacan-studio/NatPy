@@ -556,17 +556,12 @@ template <typename Tup>
 struct NatpyTupleHolds;
 template <typename... Ts>
 struct NatpyTupleHolds<std::tuple<Ts...>> : NatpyTupleVisitor {
-    size_t size = 0;
     size_t index = 0;
-    bool ok = true;
-    void natpy_tuple_size(size_t n) override {
-        size = n;
-        ok = ok && n == sizeof...(Ts);
-    }
+    bool ok = false;  // until a tuple of as many items reports itself
+    void natpy_tuple_size(size_t n) override { ok = n == sizeof...(Ts); }
     void natpy_tuple_item(const NullableRef<object>& item) override {
         static constexpr bool (*kChecks[])(const NullableRef<object>&) = {&natpy_object_holds<Ts>...};
-        if (ok && index < sizeof...(Ts)) ok = kChecks[index](item);
-        ++index;
+        if (ok) ok = kChecks[index++](item);
     }
 };
 }  // namespace detail
@@ -586,7 +581,7 @@ bool natpy_object_holds(const NullableRef<object>& v) {
         } else if constexpr (natpy_is_std_tuple_v<T>) {
             if (natpy_isa<Boxed<T>>(p)) return true;
             detail::NatpyTupleHolds<T> holds;
-            return p != nullptr && p->natpy_tuple_visit(holds) && holds.ok && holds.size == std::tuple_size_v<T>;
+            return p->natpy_tuple_visit(holds) && holds.ok;
         } else if constexpr (std::is_same_v<T, int64_t>) {
             return natpy_is_int(p);
         } else {

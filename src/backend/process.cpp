@@ -100,18 +100,38 @@ ProcessResult failed(std::string message) {
 
 bool contains_nul(const std::string& text) { return text.find('\0') != std::string::npos; }
 
+#if defined(_WIN32)
+// Narrow strings are UTF-8, natpy's convention. The manifest natpy's executables embed (src/natpy.rc) makes UTF-8 the
+// active code page, so `main`'s argv and the narrow paths std::filesystem renders are UTF-8 too; a Windows that
+// ignores it (before Windows 10 version 1903) leaves them in its ANSI code page, so text that is not valid UTF-8 is
+// taken to be in the active code page.
+std::wstring widen(const std::string& text) {
+    if (text.empty()) return {};
+    const int length = static_cast<int>(text.size());
+    UINT code_page = CP_UTF8;
+    DWORD flags = MB_ERR_INVALID_CHARS;
+    int count = MultiByteToWideChar(code_page, flags, text.data(), length, nullptr, 0);
+    if (count == 0) {
+        code_page = CP_ACP;
+        flags = 0;
+        count = MultiByteToWideChar(code_page, flags, text.data(), length, nullptr, 0);
+    }
+    std::wstring wide(static_cast<std::size_t>(count), L'\0');
+    MultiByteToWideChar(code_page, flags, text.data(), length, wide.data(), count);
+    return wide;
+}
+
+// Negative, 0 or positive: case-insensitively in Unicode ordinal order, as Windows compares environment names.
+int compare_names(const std::wstring& a, const std::wstring& b) {
+    return CompareStringOrdinal(a.c_str(), static_cast<int>(a.size()), b.c_str(), static_cast<int>(b.size()), TRUE) -
+           CSTR_EQUAL;
+}
+#endif
+
 // Names compare case-insensitively on Windows and exactly elsewhere (process.h).
 bool environment_names_equal(const std::string& a, const std::string& b) {
 #if defined(_WIN32)
-    if (a.size() != b.size()) return false;
-    for (std::size_t i = 0; i < a.size(); ++i) {
-        const unsigned char x = static_cast<unsigned char>(a[i]);
-        const unsigned char y = static_cast<unsigned char>(b[i]);
-        const unsigned char lx = (x >= 'A' && x <= 'Z') ? static_cast<unsigned char>(x - 'A' + 'a') : x;
-        const unsigned char ly = (y >= 'A' && y <= 'Z') ? static_cast<unsigned char>(y - 'A' + 'a') : y;
-        if (lx != ly) return false;
-    }
-    return true;
+    return compare_names(widen(a), widen(b)) == 0;
 #else
     return a == b;
 #endif
@@ -396,32 +416,9 @@ std::string elide_middle(const std::string& text, std::size_t head, std::size_t 
 // ------------------------------------------------------------------------------------------------------------
 #if defined(_WIN32)
 
-// Narrow strings are UTF-8, natpy's convention. The manifest natpy's executables embed (src/natpy.rc) makes UTF-8 the
-// active code page, so `main`'s argv and the narrow paths std::filesystem renders are UTF-8 too; a Windows that
-// ignores it (before Windows 10 version 1903) leaves them in its ANSI code page, so text that is not valid UTF-8 is
-// taken to be in the active code page.
-std::wstring widen(const std::string& text) {
-    if (text.empty()) return {};
-    const int length = static_cast<int>(text.size());
-    UINT code_page = CP_UTF8;
-    DWORD flags = MB_ERR_INVALID_CHARS;
-    int count = MultiByteToWideChar(code_page, flags, text.data(), length, nullptr, 0);
-    if (count == 0) {
-        code_page = CP_ACP;
-        flags = 0;
-        count = MultiByteToWideChar(code_page, flags, text.data(), length, nullptr, 0);
-        if (count == 0) return {};
-    }
-    std::wstring wide(static_cast<std::size_t>(count), L'\0');
-    MultiByteToWideChar(code_page, flags, text.data(), length, wide.data(), count);
-    return wide;
-}
-
 std::string narrow_utf8(const std::wstring& text) {
-    if (text.empty()) return {};
     const int length = static_cast<int>(text.size());
     const int count = WideCharToMultiByte(CP_UTF8, 0, text.data(), length, nullptr, 0, nullptr, nullptr);
-    if (count == 0) return {};
     std::string narrow(static_cast<std::size_t>(count), '\0');
     WideCharToMultiByte(CP_UTF8, 0, text.data(), length, narrow.data(), count, nullptr, nullptr);
     return narrow;
@@ -433,14 +430,10 @@ std::string system_error_text(DWORD code) {
     const DWORD length = FormatMessageW(
         FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, code,
         0, reinterpret_cast<LPWSTR>(&message), 0, nullptr);
-    std::string text;
-    if (length > 0 && message != nullptr) text = narrow_utf8(std::wstring(message, length));
-    if (message != nullptr) LocalFree(message);
-    while (!text.empty() && (text.back() == '\r' || text.back() == '\n' || text.back() == ' ' || text.back() == '.')) {
-        text.pop_back();
-    }
-    if (!text.empty()) text += " ";
-    return text + "(error " + std::to_string(code) + ")";
+    std::string text = narrow_utf8(std::wstring(message, length));
+    LocalFree(message);
+    text.erase(text.find_last_not_of("\r\n .") + 1);
+    return text + " (error " + std::to_string(code) + ")";
 }
 
 std::wstring build_command_line(const std::vector<std::string>& argv) {
@@ -461,9 +454,7 @@ std::atomic<std::uint64_t> g_response_file_counter{0};
 // order mark in its own ANSI code page, which cannot spell every argument, so it gets UTF-16LE after a byte order mark.
 std::string write_response_file(const std::vector<std::string>& argv) {
     std::error_code ec;
-    fs::path directory = fs::temp_directory_path(ec);
-    if (ec) directory = fs::path(".");
-
+    const fs::path directory = fs::temp_directory_path(ec);  // the working directory when there is none
     const std::uint64_t id = g_response_file_counter.fetch_add(1);
     const fs::path path =
         directory / ("natpy_rsp_" + std::to_string(::GetCurrentProcessId()) + "_" + std::to_string(id) + ".rsp");
@@ -471,7 +462,6 @@ std::string write_response_file(const std::vector<std::string>& argv) {
     const bool msvc_style = is_msvc_style_response_consumer(argv[0]);
     const std::string text = response_file_text(argv);
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    if (!out) return {};
     if (msvc_style) {
         const std::wstring wide = widen(text);
         out.write("\xFF\xFE", 2);
@@ -480,8 +470,8 @@ std::string write_response_file(const std::vector<std::string>& argv) {
     } else {
         out << text;
     }
-    if (!out.good()) return {};
-    return path.string();
+    out.close();
+    return out.good() ? path.string() : std::string();
 }
 
 // Deletes a response file when the process is done with it, unless the failure report decided to keep it.
@@ -501,9 +491,8 @@ public:
     explicit OwnedHandle(HANDLE handle) : handle_(handle) {}
     OwnedHandle(const OwnedHandle&) = delete;
     OwnedHandle& operator=(const OwnedHandle&) = delete;
-    OwnedHandle(OwnedHandle&& other) noexcept : handle_(other.release()) {}
     OwnedHandle& operator=(OwnedHandle&& other) noexcept {
-        if (this != &other) reset(other.release());
+        reset(other.release());
         return *this;
     }
     ~OwnedHandle() { reset(); }
@@ -515,7 +504,7 @@ public:
     }
 
     HANDLE get() const { return handle_; }
-    bool valid() const { return handle_ != nullptr && handle_ != INVALID_HANDLE_VALUE; }
+    bool valid() const { return handle_ != nullptr; }
     void reset(HANDLE handle = nullptr) {
         if (valid()) CloseHandle(handle_);
         handle_ = handle;
@@ -528,10 +517,10 @@ private:
 // An inheritable duplicate of one of natpy's standard handles; invalid when natpy has none. The original handle is
 // never touched, so no other thread observes a changed inheritance flag.
 OwnedHandle inheritable_copy_of(HANDLE original) {
-    if (original == nullptr || original == INVALID_HANDLE_VALUE) return OwnedHandle();
     HANDLE copy = nullptr;
-    if (!DuplicateHandle(GetCurrentProcess(), original, GetCurrentProcess(), &copy, 0, TRUE, DUPLICATE_SAME_ACCESS)) {
-        return OwnedHandle();
+    // INVALID_HANDLE_VALUE is also the pseudo handle of this process, which would be duplicated.
+    if (original != INVALID_HANDLE_VALUE) {
+        DuplicateHandle(GetCurrentProcess(), original, GetCurrentProcess(), &copy, 0, TRUE, DUPLICATE_SAME_ACCESS);
     }
     return OwnedHandle(copy);
 }
@@ -540,32 +529,27 @@ OwnedHandle inheritable_copy_of(HANDLE original) {
 // inheritable handle natpy happens to hold, such as a file another worker thread has open).
 class HandleListAttribute {
 public:
-    HandleListAttribute() = default;
-    HandleListAttribute(const HandleListAttribute&) = delete;
-    HandleListAttribute& operator=(const HandleListAttribute&) = delete;
-    ~HandleListAttribute() {
-        if (initialized_) DeleteProcThreadAttributeList(list());
-    }
-
-    // `handles` must be inheritable and distinct.
-    bool init(std::vector<HANDLE> handles) {
-        handles_ = std::move(handles);
+    // `handles` must be inheritable and distinct. A list that cannot be set up makes CreateProcess fail.
+    explicit HandleListAttribute(std::vector<HANDLE> handles) : handles_(std::move(handles)) {
         SIZE_T size = 0;
         InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
-        if (size == 0) return false;
-        storage_.assign(size, 0);
-        if (!InitializeProcThreadAttributeList(list(), 1, 0, &size)) return false;
-        initialized_ = true;
-        return UpdateProcThreadAttribute(list(), 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles_.data(),
-                                         handles_.size() * sizeof(HANDLE), nullptr, nullptr) != FALSE;
+        storage_.resize(size);
+        InitializeProcThreadAttributeList(list(), 1, 0, &size);
+        if (inherits()) {
+            UpdateProcThreadAttribute(list(), 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles_.data(),
+                                      handles_.size() * sizeof(HANDLE), nullptr, nullptr);
+        }
     }
+    HandleListAttribute(const HandleListAttribute&) = delete;
+    HandleListAttribute& operator=(const HandleListAttribute&) = delete;
+    ~HandleListAttribute() { DeleteProcThreadAttributeList(list()); }
 
+    bool inherits() const { return !handles_.empty(); }
     LPPROC_THREAD_ATTRIBUTE_LIST list() { return reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage_.data()); }
 
 private:
     std::vector<unsigned char> storage_;
     std::vector<HANDLE> handles_;
-    bool initialized_ = false;
 };
 
 // Sorted-environment support. The environment block must be sorted by name, case-insensitively in Unicode ordinal
@@ -575,28 +559,14 @@ struct EnvironmentEntry {
     std::wstring text;  // NAME=VALUE
 };
 
-int compare_names(const std::wstring& a, const std::wstring& b) {
-    const int order = CompareStringOrdinal(a.c_str(), static_cast<int>(a.size()), b.c_str(),
-                                           static_cast<int>(b.size()), TRUE);
-    if (order == CSTR_LESS_THAN) return -1;
-    if (order == CSTR_GREATER_THAN) return 1;
-    return 0;
-}
-
 // natpy's own environment, minus `unset_env`, with `env` applied on top, as a double-NUL-terminated UTF-16 block.
-bool build_environment_block(const ProcessOptions& options, std::wstring& block, std::string& error) {
+std::wstring build_environment_block(const ProcessOptions& options) {
     std::vector<EnvironmentEntry> entries;
     wchar_t* raw = GetEnvironmentStringsW();
-    if (raw == nullptr) {
-        error = "cannot read the environment: " + system_error_text(GetLastError());
-        return false;
-    }
     for (const wchar_t* entry = raw; *entry != L'\0'; entry += std::wcslen(entry) + 1) {
         const std::wstring text(entry);
         // A name may itself begin with '=' (the per-drive working-directory entries such as "=C:=C:\dir").
-        const std::size_t equals = text.find(L'=', text.front() == L'=' ? 1 : 0);
-        if (equals == std::wstring::npos) continue;
-        entries.push_back({text.substr(0, equals), text});
+        entries.push_back({text.substr(0, text.find(L'=', 1)), text});
     }
     FreeEnvironmentStringsW(raw);
 
@@ -615,30 +585,23 @@ bool build_environment_block(const ProcessOptions& options, std::wstring& block,
     std::stable_sort(entries.begin(), entries.end(), [](const EnvironmentEntry& a, const EnvironmentEntry& b) {
         return compare_names(a.name, b.name) < 0;
     });
-    block.clear();
+    std::wstring block;
     for (const EnvironmentEntry& entry : entries) {
         block += entry.text;
         block.push_back(L'\0');
     }
-    block.push_back(L'\0');
-    if (entries.empty()) block.push_back(L'\0');
-    return true;
+    block.append(2, L'\0');  // two, for a block without entries
+    return block;
 }
 
 // The program named `name` (".exe" appended when it has no extension) in the semicolon-separated `path_list`.
 std::wstring search_program(const std::wstring& name, const std::wstring& path_list) {
-    std::wstring buffer(MAX_PATH, L'\0');
-    for (;;) {
-        wchar_t* file_part = nullptr;
-        const DWORD length = SearchPathW(path_list.c_str(), name.c_str(), L".exe", static_cast<DWORD>(buffer.size()),
-                                         buffer.data(), &file_part);
-        if (length == 0) return {};
-        if (length < buffer.size()) {
-            buffer.resize(length);
-            return buffer;
-        }
-        buffer.resize(static_cast<std::size_t>(length) + 1);
-    }
+    const auto search = [&](DWORD size, wchar_t* found) {
+        return SearchPathW(path_list.c_str(), name.c_str(), L".exe", size, found, nullptr);
+    };
+    std::wstring found(search(0, nullptr), L'\0');  // the length with its null; 0: there is none
+    found.resize(search(static_cast<DWORD>(found.size()), found.data()));
+    return found;
 }
 
 #endif  // _WIN32
@@ -664,24 +627,9 @@ std::string resolved_path(const std::string& path) {
 #if defined(_WIN32)
 
 std::optional<std::string> executable_path_from_os() {
-    std::wstring buffer(MAX_PATH, L'\0');
-    for (;;) {
-        const DWORD length = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
-        if (length == 0) return std::nullopt;
-        if (length < buffer.size()) {
-            buffer.resize(length);
-            break;
-        }
-        // Truncated: grow until the path fits (the longest extended-length path is 32767 units).
-        if (buffer.size() >= 65536) return std::nullopt;
-        buffer.resize(buffer.size() * 2);
-    }
-    try {
-        // The narrow form std::filesystem itself would produce, so the result round-trips through fs::path.
-        return without_extended_prefix(fs::path(buffer).string());
-    } catch (const std::exception&) {
-        return without_extended_prefix(narrow_utf8(buffer));
-    }
+    std::wstring buffer(32768, L'\0');  // the longest path Windows has
+    buffer.resize(GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size())));
+    return without_extended_prefix(narrow_utf8(buffer));
 }
 
 #elif defined(__APPLE__)
@@ -697,17 +645,10 @@ std::optional<std::string> executable_path_from_os() {
 #elif defined(__linux__)
 
 std::optional<std::string> executable_path_from_os() {
-    std::vector<char> buffer(4096);
-    for (;;) {
-        const ssize_t length = readlink("/proc/self/exe", buffer.data(), buffer.size());
-        if (length < 0) return std::nullopt;
-        if (static_cast<std::size_t>(length) < buffer.size()) {
-            std::string path(buffer.data(), static_cast<std::size_t>(length));
-            // A deleted executable reads back as "<path> (deleted)", which names nothing.
-            return access(path.c_str(), F_OK) == 0 ? std::optional<std::string>(path) : std::nullopt;
-        }
-        buffer.resize(buffer.size() * 2);
-    }
+    std::error_code ec;
+    const fs::path path = fs::read_symlink("/proc/self/exe", ec);
+    // A deleted executable reads back as "<path> (deleted)", which names nothing.
+    return fs::exists(path, ec) ? std::optional<std::string>(path.string()) : std::nullopt;
 }
 
 #else
@@ -875,10 +816,7 @@ ProcessResult run_process(const std::vector<std::string>& argv, const ProcessOpt
     const bool capture = options.capture_output;
 
     std::wstring environment_block;
-    if (!options.env.empty() || !options.unset_env.empty()) {
-        std::string error;
-        if (!build_environment_block(options, environment_block, error)) return failed(std::move(error));
-    }
+    if (!options.env.empty() || !options.unset_env.empty()) environment_block = build_environment_block(options);
 
     // CreateProcess looks a bare program name up on natpy's own PATH; when the caller overrides PATH for the child,
     // the program is looked up there instead, as on POSIX.
@@ -934,49 +872,32 @@ ProcessResult run_process(const std::vector<std::string>& argv, const ProcessOpt
         if (handle->valid()) inherited.push_back(handle->get());
     }
 
+    HandleListAttribute handle_list(std::move(inherited));
     STARTUPINFOEXW startup;
     ZeroMemory(&startup, sizeof(startup));
+    startup.StartupInfo.cb = sizeof(startup);
     startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-    startup.StartupInfo.hStdInput = child_stdin.valid() ? child_stdin.get() : nullptr;
-    startup.StartupInfo.hStdOutput = child_stdout.valid() ? child_stdout.get() : nullptr;
-    startup.StartupInfo.hStdError = capture ? startup.StartupInfo.hStdOutput
-                                            : (child_stderr.valid() ? child_stderr.get() : nullptr);
+    startup.StartupInfo.hStdInput = child_stdin.get();
+    startup.StartupInfo.hStdOutput = child_stdout.get();
+    startup.StartupInfo.hStdError = capture ? child_stdout.get() : child_stderr.get();
+    startup.lpAttributeList = handle_list.list();
 
     // Captured output must never open a console window. A child that inherits natpy's streams shares natpy's console
     // when it has one; without one it would otherwise get a window of its own.
-    DWORD creation_flags = 0;
+    DWORD creation_flags = EXTENDED_STARTUPINFO_PRESENT;
     if (!environment_block.empty()) creation_flags |= CREATE_UNICODE_ENVIRONMENT;
     if (capture || GetConsoleCP() == 0) creation_flags |= CREATE_NO_WINDOW;
     if (!capture) flush_standard_streams();
 
     PROCESS_INFORMATION process;
     ZeroMemory(&process, sizeof(process));
-    DWORD create_error = 0;
-    auto create = [&](bool restrict_inheritance) {
-        HandleListAttribute handle_list;
-        DWORD flags = creation_flags;
-        if (restrict_inheritance && !inherited.empty() && handle_list.init(inherited)) {
-            startup.StartupInfo.cb = sizeof(STARTUPINFOEXW);
-            startup.lpAttributeList = handle_list.list();
-            flags |= EXTENDED_STARTUPINFO_PRESENT;
-        } else {
-            startup.StartupInfo.cb = sizeof(STARTUPINFOW);
-            startup.lpAttributeList = nullptr;
-        }
-        const BOOL ok = CreateProcessW(
-            application.empty() ? nullptr : application.c_str(), command_line.data(), nullptr, nullptr, TRUE, flags,
-            environment_block.empty() ? nullptr : static_cast<void*>(environment_block.data()),
-            working_directory.empty() ? nullptr : working_directory.c_str(), &startup.StartupInfo, &process);
-        create_error = ok ? 0 : GetLastError();
-        return ok != FALSE;
-    };
-    bool started = create(true);
-    if (!started && create_error == ERROR_INVALID_PARAMETER) started = create(false);
-    if (!started) {
-        std::string message = "cannot execute '" + argv[0] + "': " + system_error_text(create_error);
-        if (create_error == ERROR_DIRECTORY && !options.cwd.empty()) {
-            message += " (working directory '" + options.cwd + "')";
-        }
+    if (!CreateProcessW(application.empty() ? nullptr : application.c_str(), command_line.data(), nullptr, nullptr,
+                        handle_list.inherits(), creation_flags,
+                        environment_block.empty() ? nullptr : static_cast<void*>(environment_block.data()),
+                        working_directory.empty() ? nullptr : working_directory.c_str(), &startup.StartupInfo, &process)) {
+        const DWORD error = GetLastError();
+        std::string message = "cannot execute '" + argv[0] + "': " + system_error_text(error);
+        if (error == ERROR_DIRECTORY) message += " (working directory '" + options.cwd + "')";
         return failed(std::move(message));
     }
     OwnedHandle process_handle(process.hProcess);
@@ -990,7 +911,8 @@ ProcessResult run_process(const std::vector<std::string>& argv, const ProcessOpt
     if (capture) {
         std::vector<char> buffer(65536);
         DWORD got = 0;
-        while (ReadFile(read_end.get(), buffer.data(), static_cast<DWORD>(buffer.size()), &got, nullptr) && got > 0) {
+        // Until every writer has closed its end: a child that writes no bytes ends nothing.
+        while (ReadFile(read_end.get(), buffer.data(), static_cast<DWORD>(buffer.size()), &got, nullptr)) {
             result.output.append(buffer.data(), static_cast<std::size_t>(got));
         }
         read_end.reset();

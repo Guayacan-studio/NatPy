@@ -1,0 +1,6 @@
+kind = "native-only"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "headers that name classes of another module in class bodies with hand-written C++ whose `#if` branches each open or close a brace, beside classes that no header can forward-declare (an exception, one with an include of its own) and None"
+exercises = ["04-compiler-internals/project-layout.md", "03-semantics/modules.md §1"]

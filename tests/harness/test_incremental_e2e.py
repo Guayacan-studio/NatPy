@@ -532,6 +532,40 @@ def check_compile_cache(args, workdir: Path) -> None:
     build("damaged-objects", "none")
 
 
+def check_rewritten_runtime(args, workdir: Path) -> None:
+    """A checkout rewrites the runtime's headers without changing a byte: the PCH built from them is used again, and the
+    units compiled with it do not take the rewritten headers for others (`#pragma once` goes by mtime in Clang)."""
+    root = workdir / "rewritten"
+    prefix = root / "prefix"
+    natpy = Path(args.natpy).resolve()
+    (prefix / "bin").mkdir(parents=True)
+    shutil.copy2(natpy, prefix / "bin" / natpy.name)
+    shutil.copytree(REPO_ROOT / "runtime" / "include" / "natpy_rt", prefix / "include" / "natpy_rt")
+    shutil.copytree(REPO_ROOT / "third_party" / "sgcl" / "sgcl", prefix / "include" / "sgcl")
+    shutil.copy2(REPO_ROOT / "third_party" / "miniz" / "miniz.h", prefix / "include" / "miniz.h")
+    project = Project(argparse.Namespace(**{**vars(args), "natpy": str(prefix / "bin" / natpy.name)}), root)
+    stdlib = ("--lib-search", str(natpy.parent.parent / "stdlib" / "bundles"))
+    before = os.environ.get("NATPY_CACHE_DIR")
+    os.environ["NATPY_CACHE_DIR"] = str(root / "cache")  # natpy compiles against its own copy of the headers, made there
+    try:
+        project.build(*stdlib, compare=False)
+        headers = [path for path in (root / "cache").rglob("*") if path.is_file() and "include" in path.parts]
+        if not headers:
+            raise Failure("natpy made no copy of its runtime headers")
+        for path in headers:
+            os.utime(path, (2_000_000_000, 2_000_000_000))
+        project.write("a.py", LIB_A.replace("x * 2", "x * 3"))
+        log = project.build(*stdlib, compare=False)
+        if "pch up-to-date" not in log:
+            raise Failure("rewritten runtime headers: the PCH was built again")
+        project.run("37")
+    finally:
+        if before is None:
+            del os.environ["NATPY_CACHE_DIR"]
+        else:
+            os.environ["NATPY_CACHE_DIR"] = before
+
+
 # Answers for a ccache of the version in its first line, records each compile, and runs it.
 CCACHE = """#!/bin/sh
 version='@VERSION@'
@@ -586,6 +620,7 @@ def main(argv: list[str]) -> int:
         check_redefined_below(args, workdir)
         check_parameters_lent(args, workdir)
         check_compile_cache(args, workdir)
+        check_rewritten_runtime(args, workdir)
         check_ccache(args, workdir)
     except Failure as failure:
         print(f"FAIL: {failure}")

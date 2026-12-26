@@ -94,8 +94,6 @@ inline char** environ_block() {
 #endif
 }
 
-inline const char* getenv_(const char* name) { return std::getenv(name); }
-
 // os.putenv(name, value) -- sets `name=value` in the process environment,
 // overwriting. POSIX `setenv(..., overwrite=1)` / Windows `_putenv_s`.
 inline int putenv_(const char* name, const char* value) {
@@ -146,26 +144,27 @@ inline int64_t getpid_() {
 #endif
 }
 
+#if defined(_WIN32)
+// The errno of a Win32 error, as CPython's OSError has it (PC/errmap.h); returns -1 for a failed call to return.
+inline int fail_with_last_error_() {
+    switch (::GetLastError()) {
+        case ERROR_FILE_NOT_FOUND:
+        case ERROR_PATH_NOT_FOUND: errno = ENOENT; break;
+        case ERROR_ACCESS_DENIED:
+        case ERROR_SHARING_VIOLATION: errno = EACCES; break;
+        case ERROR_ALREADY_EXISTS:
+        case ERROR_FILE_EXISTS: errno = EEXIST; break;
+        case ERROR_NOT_SAME_DEVICE: errno = EXDEV; break;
+        default: errno = EINVAL;
+    }
+    return -1;
+}
+#endif
+
 inline int64_t last_errno() { return static_cast<int64_t>(errno); }
 inline void set_errno(int64_t v) { errno = static_cast<int>(v); }
 
 inline int64_t c_einval() { return static_cast<int64_t>(EINVAL); }
-inline int64_t c_exdev() {
-#ifdef EXDEV
-    return static_cast<int64_t>(EXDEV);
-#else
-    return INT64_C(-1);
-#endif
-}
-inline int64_t c_eopnotsupp() {
-#ifdef EOPNOTSUPP
-    return static_cast<int64_t>(EOPNOTSUPP);
-#elif defined(ENOTSUP)
-    return static_cast<int64_t>(ENOTSUP);
-#else
-    return INT64_C(-1);
-#endif
-}
 
 // ===================================================================== //
 // Non-universal macro constants (RULE 2 above)                          //
@@ -419,10 +418,7 @@ inline int unlink_(const char* path) {
 // POSIX). This reproduces that split rather than papering over it.
 inline int rename_(const char* src, const char* dst) {
 #if defined(_WIN32)
-    if (::MoveFileExA(src, dst, 0)) return 0;
-    DWORD e = ::GetLastError();
-    errno = (e == ERROR_ALREADY_EXISTS || e == ERROR_FILE_EXISTS) ? EEXIST : EINVAL;
-    return -1;
+    return ::MoveFileExA(src, dst, 0) ? 0 : fail_with_last_error_();
 #else
     return ::rename(src, dst);
 #endif
@@ -433,9 +429,7 @@ inline int rename_(const char* src, const char* dst) {
 // -- the whole reason `os.replace` is a separate name from `os.rename`.
 inline int replace_(const char* src, const char* dst) {
 #if defined(_WIN32)
-    if (::MoveFileExA(src, dst, MOVEFILE_REPLACE_EXISTING)) return 0;
-    errno = EINVAL;
-    return -1;
+    return ::MoveFileExA(src, dst, MOVEFILE_REPLACE_EXISTING) ? 0 : fail_with_last_error_();
 #else
     return ::rename(src, dst);
 #endif
@@ -455,10 +449,7 @@ inline void split_secs_ns_(double d, int64_t* sec, long* nsec) {
     volatile double frac = std::modf(d, &intpart);
     frac *= 1e9;
     frac = std::floor(frac);
-    if (frac >= 1e9) {
-        frac -= 1e9;
-        intpart += 1.0;
-    } else if (frac < 0) {
+    if (frac < 0) {
         frac += 1e9;
         intpart -= 1.0;
     }
@@ -527,6 +518,8 @@ inline int stat_fill(const char* path, int follow, int64_t* st_mode,
 #if defined(_WIN32)
     (void)follow;
     struct __stat64 sb;
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    if (!::GetFileAttributesExA(path, GetFileExInfoStandard, &fad)) return fail_with_last_error_();
     if (::_stat64(path, &sb) != 0) return -1;
     *st_uid = 0;
     *st_gid = 0;
@@ -535,19 +528,10 @@ inline int stat_fill(const char* path, int follow, int64_t* st_mode,
     *st_dev = static_cast<int64_t>(sb.st_dev);
     *st_nlink = static_cast<int64_t>(sb.st_nlink);
     *st_size = static_cast<int64_t>(sb.st_size);
-    WIN32_FILE_ATTRIBUTE_DATA fad;
-    if (::GetFileAttributesExA(path, GetFileExInfoStandard, &fad)) {
-        filetime_split_(fad.ftLastAccessTime, atime, atime_ns);
-        filetime_split_(fad.ftLastWriteTime, mtime, mtime_ns);
-        filetime_split_(fad.ftCreationTime, ctime_out, ctime_ns);
-    } else {
-        *atime = static_cast<double>(sb.st_atime);
-        *mtime = static_cast<double>(sb.st_mtime);
-        *ctime_out = static_cast<double>(sb.st_ctime);
-        *atime_ns = static_cast<int64_t>(sb.st_atime) * INT64_C(1000000000);
-        *mtime_ns = static_cast<int64_t>(sb.st_mtime) * INT64_C(1000000000);
-        *ctime_ns = static_cast<int64_t>(sb.st_ctime) * INT64_C(1000000000);
-    }
+    filetime_split_(fad.ftLastAccessTime, atime, atime_ns);
+    filetime_split_(fad.ftLastWriteTime, mtime, mtime_ns);
+    filetime_split_(fad.ftCreationTime, ctime_out, ctime_ns);
+    return 0;
 #else
     struct stat sb;
     int rc = follow ? ::stat(path, &sb) : ::lstat(path, &sb);
@@ -572,7 +556,6 @@ inline int stat_fill(const char* path, int follow, int64_t* st_mode,
     *ctime_ns = static_cast<int64_t>(ct.tv_sec) * INT64_C(1000000000) + ct.tv_nsec;
     return 0;
 #endif
-    return 0;
 }
 
 // `S_ISDIR`/`S_ISREG`/`S_ISLNK` are macros too, and MSVC defines none --
@@ -626,11 +609,8 @@ inline int64_t dir_open(const char* path) {
     DirHandle* d = new DirHandle();
     d->h = ::FindFirstFileA(pattern, &d->data);
     if (d->h == INVALID_HANDLE_VALUE) {
-        DWORD e = ::GetLastError();
+        fail_with_last_error_();
         delete d;
-        errno = (e == ERROR_PATH_NOT_FOUND || e == ERROR_FILE_NOT_FOUND)
-                    ? ENOENT
-                    : (e == ERROR_ACCESS_DENIED ? EACCES : EINVAL);
         return 0;
     }
     d->pending = 1;
@@ -693,7 +673,7 @@ inline int dir_next(int64_t handle, char* name_out, int64_t name_cap,
 inline int dir_close(int64_t handle) {
 #if defined(_WIN32)
     DirHandle* d = reinterpret_cast<DirHandle*>(handle);
-    if (d->h != INVALID_HANDLE_VALUE) ::FindClose(d->h);
+    ::FindClose(d->h);
     delete d;
     return 0;
 #else
@@ -716,12 +696,7 @@ inline int utime_(const char* path, int use_times, double atime, double mtime) {
 #if defined(_WIN32)
     HANDLE h = ::CreateFileA(path, FILE_WRITE_ATTRIBUTES, 0, nullptr, OPEN_EXISTING,
                              FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-    if (h == INVALID_HANDLE_VALUE) {
-        DWORD e = ::GetLastError();
-        errno = (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) ? ENOENT
-                : (e == ERROR_ACCESS_DENIED ? EACCES : EINVAL);
-        return -1;
-    }
+    if (h == INVALID_HANDLE_VALUE) return fail_with_last_error_();
     FILETIME fa, fm;
     if (!use_times) {
         ::GetSystemTimeAsFileTime(&fm);
@@ -730,13 +705,9 @@ inline int utime_(const char* path, int use_times, double atime, double mtime) {
         secs_to_filetime_(atime, &fa);
         secs_to_filetime_(mtime, &fm);
     }
-    BOOL ok = ::SetFileTime(h, nullptr, &fa, &fm);
+    const int done = ::SetFileTime(h, nullptr, &fa, &fm) ? 0 : fail_with_last_error_();
     ::CloseHandle(h);
-    if (!ok) {
-        errno = EACCES;
-        return -1;
-    }
-    return 0;
+    return done;
 #else
     if (!use_times) return ::utimensat(AT_FDCWD, path, nullptr, 0);
     struct timespec ts[2];
@@ -796,13 +767,9 @@ inline int kill_(int64_t pid, int64_t sig) {
         errno = (::GetLastError() == ERROR_INVALID_PARAMETER) ? ESRCH : EPERM;
         return -1;
     }
-    BOOL ok = ::TerminateProcess(h, static_cast<UINT>(sig));
+    const int done = ::TerminateProcess(h, static_cast<UINT>(sig)) ? 0 : fail_with_last_error_();
     ::CloseHandle(h);
-    if (!ok) {
-        errno = EPERM;
-        return -1;
-    }
-    return 0;
+    return done;
 #else
     return ::kill(static_cast<pid_t>(pid), static_cast<int>(sig));
 #endif
@@ -844,9 +811,7 @@ inline int64_t pclose_(int64_t handle) {
 #else
     int rc = ::pclose(reinterpret_cast<std::FILE*>(handle));
     if (rc == -1) return -1;
-    if (WIFEXITED(rc)) return static_cast<int64_t>(WEXITSTATUS(rc)) << 8;
-    if (WIFSIGNALED(rc)) return -(static_cast<int64_t>(WTERMSIG(rc)));
-    return static_cast<int64_t>(rc);
+    return WIFEXITED(rc) ? static_cast<int64_t>(WEXITSTATUS(rc)) << 8 : -static_cast<int64_t>(WTERMSIG(rc));
 #endif
 }
 
