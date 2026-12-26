@@ -21,6 +21,7 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -37,6 +38,9 @@
 #include "type_id.h"
 
 namespace NatPy {
+namespace builtins {
+class str;
+}
 namespace rt {
 
 class type;
@@ -73,6 +77,8 @@ struct NatpyDynOps {
     // class outside the hierarchies that dispatch comparisons (classes-inheritance.md §5e).
     int (*compare)(void* self, object* other, unsigned op);
     bool eq_is_identity;  // `==` is `object`'s own, which runs none of the user's code
+    bool eq_takes_none;  // `==` may answer for None: any other is not asked
+    bool eq_is_builtin;  // `==` of a number or a str, which runs none of the user's code either
 };
 
 struct alignas(64) TypeInfo {
@@ -395,12 +401,24 @@ NATPY_RT_CALL_COMPARISON(natpy_call_gt, >)
 NATPY_RT_CALL_COMPARISON(natpy_call_ge, >=)
 #undef NATPY_RT_CALL_COMPARISON
 
+// Asked where the other operand turned out to be None. Neither side is an instance of the other's class.
+template <typename T>
+concept NatpyEqTakesNone = requires(T& t) {
+    { t.operator==(nullptr) } -> std::same_as<bool>;
+};
+
 namespace ti_detail {
 // `D`'s NatpyDynOps entries: its own hooks when `D` itself declares them (`using natpy_own_dyn = D;`: a box, a variance
 // view), else the dunder-or-default helpers every compiled class used (repr.h, format_spec.h, collections.h).
 template <class D>
 consteval bool has_own_dyn() {
     if constexpr (requires { typename D::natpy_own_dyn; }) return std::is_same_v<typename D::natpy_own_dyn, D>;
+    else return false;
+}
+
+template <class D>
+consteval bool is_number_box() {
+    if constexpr (has_own_dyn<D>() && requires(D& x) { x.value; }) return std::is_arithmetic_v<std::remove_cvref_t<decltype(std::declval<D&>().value)>>;
     else return false;
 }
 
@@ -440,6 +458,11 @@ struct dyn_entries {
     }
     static constexpr bool eq_is_identity =
         !own && !requires(D& x, const Ref<D>& o) { { natpy_call_eq(x, o) } -> std::convertible_to<bool>; };
+    static constexpr bool eq_takes_none = [] {
+        if constexpr (own) return !is_number_box<D>();
+        else return NatpyEqTakesNone<D>;
+    }();
+    static constexpr bool eq_is_builtin = is_number_box<D>() || std::is_same_v<D, NatPy::builtins::str>;
     static size_t hash(void* self) {
         if constexpr (own) return d(self)->natpy_own_hash();
         else return natpy_dynamic_hash_of(d(self));
@@ -548,7 +571,8 @@ const NatpyDynOps* dyn_ops_table() noexcept {
     static constexpr NatpyDynOps ops{&dyn_entries<D>::cls, &dyn_entries<D>::repr, &dyn_entries<D>::str,
                                      &dyn_entries<D>::format, &dyn_entries<D>::eq, &dyn_entries<D>::hash,
                                      truthy_of<D>(), items_of<D>(), compare_of<D>(),
-                                     dyn_entries<D>::eq_is_identity};
+                                     dyn_entries<D>::eq_is_identity, dyn_entries<D>::eq_takes_none,
+                                     dyn_entries<D>::eq_is_builtin};
     return &ops;
 }
 
@@ -874,23 +898,40 @@ inline int natpy_eq_answer_of(object* self, object* other) {
     return t.ops->eq(t.self, other);
 }
 inline bool object::natpy_dynamic_eq(object* other) { return natpy_eq_answer_of(this, other) > 0; }
+inline bool natpy_object_equals_none(object* o) {
+    NatpyDynTarget t;
+    o->__natpy_ti__(NATPY_TI_OP_NONE, &t);
+    return t.ops->eq_takes_none && t.ops->eq(t.self, nullptr) > 0;
+}
 // Python's `lhs == rhs` of two objects, either of them null for None: the right one is asked where the left one has no
-// answer.
+// answer, unless it could only repeat it.
 inline bool natpy_objects_eq(object* lhs, object* rhs) {
     if (lhs == rhs) return true;
-    int answer = lhs != nullptr ? natpy_eq_answer_of(lhs, rhs) : -1;
-    if (answer < 0 && rhs != nullptr) answer = natpy_eq_answer_of(rhs, lhs);
-    return answer > 0;
+    if (lhs == nullptr || rhs == nullptr) return natpy_object_equals_none(lhs != nullptr ? lhs : rhs);
+    NatpyDynTarget l;
+    lhs->__natpy_ti__(NATPY_TI_OP_NONE, &l);
+    if (!l.ops->eq_is_identity) {
+        if (const int answer = l.ops->eq(l.self, rhs); answer >= 0) return answer != 0;
+    }
+    NatpyDynTarget r;
+    rhs->__natpy_ti__(NATPY_TI_OP_NONE, &r);
+    return r.ops != l.ops && !r.ops->eq_is_identity && r.ops->eq(r.self, lhs) > 0;
 }
-// Whether an item of a sequence that is read in place, and is not `other` itself, equals it: 0, or -1 when answering runs
-// code that may change the sequence, so that the item has to be held first.
+// Whether an item of a sequence that is read in place equals `other`, either of them null for None: 0 or 1, or -1 when
+// answering runs code that may change the sequence, so that the item has to be held first.
 inline int natpy_unheld_eq(object* item, object* other) {
+    if (item == other) return 1;
     NatpyDynTarget t;
+    if (item == nullptr || other == nullptr) {
+        (item != nullptr ? item : other)->__natpy_ti__(NATPY_TI_OP_NONE, &t);
+        return t.ops->eq_takes_none ? -1 : 0;
+    }
+    NatpyDynTarget o;
     item->__natpy_ti__(NATPY_TI_OP_NONE, &t);
-    if (!t.ops->eq_is_identity) return -1;
-    if (other == nullptr) return 0;
-    other->__natpy_ti__(NATPY_TI_OP_NONE, &t);
-    return t.ops->eq_is_identity ? 0 : -1;
+    other->__natpy_ti__(NATPY_TI_OP_NONE, &o);
+    if (t.ops->eq_is_builtin && o.ops->eq_is_builtin) return t.ops->eq(t.self, other) > 0;
+    const auto runs_none = [](const NatpyDynOps& ops) { return ops.eq_is_identity || ops.eq_is_builtin; };
+    return runs_none(*t.ops) && runs_none(*o.ops) ? 0 : -1;
 }
 // The comparison dunder `op` of `o`'s own class: 0 or 1, -1 when it declares none that takes `other`.
 inline int natpy_own_compare(object* o, object* other, unsigned op) {

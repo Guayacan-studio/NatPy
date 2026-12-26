@@ -177,6 +177,8 @@ struct NatpyDynOps {
     NatpyItems (*items)(void* self, NatpyItemSink& sink);  // null: no builtin container
     int (*compare)(void* self, object* other, unsigned op);  // null: outside the hierarchies that dispatch comparisons
     bool eq_is_identity;  // `==` is `object`'s own
+    bool eq_takes_none;  // `==` may answer for None
+    bool eq_is_builtin;  // `==` of a number or a str
 };
 ```
 

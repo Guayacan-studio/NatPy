@@ -529,8 +529,18 @@ inline std::string natpy_type_name(object* p);
     natpy_throw_type_error(std::string("'") + op + "' not supported between instances of '" + natpy_type_name(lhs) + "' and '" + natpy_type_name(rhs) + "'");
 }
 
+// `lhs OP rhs` by the comparison dunders of the objects' own classes. Apart from natpy_dynamic_order, in the runtime's owner, so
+// that the numbers and strings it is mostly asked about stay inline.
+NATPY_RT_API bool natpy_order_by_class(object* lhs, object* rhs, const char* op);  // detail/state_impl.h
+
 // `lhs OP rhs` of two objects whose static classes define no such ordering (dunder_concepts.h).
 inline bool natpy_dynamic_order(object* lhs, object* rhs, const char* op) {
+    if (auto* a = natpy_try_cast<Boxed<int64_t>>(lhs)) {
+        if (auto* b = natpy_try_cast<Boxed<int64_t>>(rhs)) {
+            if (op[0] == '<') return op[1] == '=' ? a->value <= b->value : a->value < b->value;
+            return op[1] == '=' ? a->value >= b->value : a->value > b->value;
+        }
+    }
     std::partial_ordering order = std::partial_ordering::unordered;
     const auto with_number = [](object* o, auto&& use) {
         if (auto* i = natpy_try_cast<Boxed<int64_t>>(o)) use(i->value);
@@ -543,12 +553,7 @@ inline bool natpy_dynamic_order(object* lhs, object* rhs, const char* op) {
     } else if (lhs != nullptr && rhs != nullptr && is_str(lhs) && is_str(rhs)) {
         order = lhs->natpy_dynamic_str_utf8() <=> rhs->natpy_dynamic_str_utf8();
     } else {
-        const auto [own, reflected] = op[0] == '<' ? (op[1] == '=' ? std::pair{NATPY_BELOW_LE, NATPY_BELOW_GE} : std::pair{NATPY_BELOW_LT, NATPY_BELOW_GT})
-                                                   : (op[1] == '=' ? std::pair{NATPY_BELOW_GE, NATPY_BELOW_LE} : std::pair{NATPY_BELOW_GT, NATPY_BELOW_LT});
-        int answer = natpy_own_compare(lhs, rhs, own);
-        if (answer < 0) answer = natpy_own_compare(rhs, lhs, reflected);
-        if (answer >= 0) return answer != 0;
-        natpy_throw_unordered(op, lhs, rhs);
+        return natpy_order_by_class(lhs, rhs, op);
     }
     const bool equal = op[1] == '=' && order == 0;
     return equal || (op[0] == '<' ? order < 0 : order > 0);
@@ -1373,16 +1378,15 @@ void natpy_scan(const P& seq, const X& x, int64_t start, int64_t stop, F&& found
         const NatpyEqMatcher<T, X> match = natpy_eq_matcher<T>(wanted);
         if (!match.possible()) return;
         for (int64_t i = start; i < std::min(stop, static_cast<int64_t>(held->len())); ++i) {
-            // Holding an item costs more than a comparison by identity, all that most classes have.
-            if constexpr (is_ref<T>::value && std::is_same_v<X, T>) {
+            // Holding an item costs more than a comparison that runs none of the user's code.
+            if constexpr ((is_ref<T>::value || is_nullable_ref<T>::value) && (std::is_same_v<X, T> || natpy_is_none_value_v<X>)) {
                 object* const at = (*(held->begin() + i)).get();
-                if (at == wanted.get()) {
-                    if (found(i)) return;
-                    continue;
-                }
-                if constexpr (!NatpyHasDunderEq<typename natpy_ref_pointee<T>::type>) {
-                    if (at == nullptr || natpy_unheld_eq(at, wanted.get()) == 0) continue;
-                }
+                int known;
+                if constexpr (natpy_is_none_value_v<X>) known = natpy_unheld_eq(at, nullptr);
+                else if constexpr (NatpyHasDunderEq<typename natpy_ref_pointee<T>::type>) known = at == wanted.get() ? 1 : -1;
+                else known = natpy_unheld_eq(at, wanted.get());
+                if (known == 1 && found(i)) return;
+                if (known >= 0) continue;
             }
             const T item = natpy_item_at(held, i);
             if (match(item) && found(i)) return;

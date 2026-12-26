@@ -1,7 +1,8 @@
 # natpy-test: kind=case expect=run
 # summary: what counts as assigning a field on every path of `__init__`: a property whose setter stores it, alone, in a
 #   tuple, through a chain or on another object; an augmented assignment; a method, a lambda or a static method called on
-#   the way that reads only what is assigned; a value type whose empty state is safe or not
+#   the way that reads only what is assigned; a value type whose empty state is safe or not; a `try` whose body
+#   cannot raise
 # exercises: 01-type-system/classes-inheritance.md §4b
 from __future__ import annotations
 
@@ -177,6 +178,55 @@ class DeadEnd:
             raise ValueError("n")
 
 
+class Truthy:
+    n: int
+    def __init__(self, n: int) -> None:
+        self.n = n
+
+
+class ByTruth:
+    v: str
+    def __init__(self, p: Truthy | None) -> None:
+        try:
+            if p:
+                self.v = "a"
+            else:
+                self.v = "b"
+        except ValueError:
+            print("never")
+
+
+class ByPair:
+    a: str
+    b: str
+    def __init__(self) -> None:
+        try:
+            self.a, self.b = "x", "y"
+        except ValueError:
+            print("never")
+
+
+class ByTuple:
+    a: list[int]
+    def __init__(self, t: tuple[int, int], xs: list[int]) -> None:
+        try:
+            u, w = t
+            self.a = [*xs, u, w]
+        except ValueError:
+            print("never")
+
+
+class ByKeys:
+    a: dict[str, int]
+    b: set[int]
+    def __init__(self) -> None:
+        try:
+            self.a = {"k": 1}
+            self.b = {1, 2}
+        except ValueError:
+            print("never")
+
+
 def test_setters() -> None:
     a = Item(1)
     s = Setters(a)
@@ -196,6 +246,12 @@ def test_methods() -> None:
     assert DeadEnd(2).a.v == 2
 
 
+def test_a_try_that_cannot_raise() -> None:
+    assert ByTruth(None).v == "b" and ByTruth(Truthy(1)).v == "a" and ByPair().a + ByPair().b == "xy"
+    assert ByTuple((1, 2), [0]).a == [0, 1, 2] and ByKeys().a == {"k": 1} and len(ByKeys().b) == 2
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_setters, test_setters.__name__)
     registry.add_test_method(test_methods, test_methods.__name__)
+    registry.add_test_method(test_a_try_that_cannot_raise, test_a_try_that_cannot_raise.__name__)

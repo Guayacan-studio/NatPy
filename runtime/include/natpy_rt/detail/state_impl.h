@@ -45,6 +45,15 @@ NatPy::rt::Ref<type> __type() {
     return *s;
 }
 
+bool natpy_order_by_class(object* lhs, object* rhs, const char* op) {
+    const bool less = op[0] == '<', or_equal = op[1] == '=';
+    const auto side = [&](bool below) { return below ? (or_equal ? NATPY_BELOW_LE : NATPY_BELOW_LT) : (or_equal ? NATPY_BELOW_GE : NATPY_BELOW_GT); };
+    int answer = natpy_own_compare(lhs, rhs, side(less));
+    if (answer < 0) answer = natpy_own_compare(rhs, lhs, side(!less));
+    if (answer < 0) natpy_throw_unordered(op, lhs, rhs);
+    return answer != 0;
+}
+
 NatPy::rt::Ref<type> natpy_int_class() {
     static auto* const s = new NatPy::rt::Ref<type>(natpy_make_ref<type>("int", "builtins", natpy_type_info<Boxed<int64_t>>()));
     return *s;

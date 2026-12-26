@@ -198,11 +198,6 @@ bool operator!=(const Ref<T>& lhs, const Ref<T>& rhs) {
     }
     return !(lhs == rhs);
 }
-// Asked where the other operand turned out to be None. Neither side is an instance of the other's class.
-template <typename T>
-concept NatpyEqTakesNone = requires(T& t) {
-    { t.operator==(nullptr) } -> std::same_as<bool>;
-};
 // Whether some `T` may equal None.
 template <typename T>
 inline constexpr bool natpy_may_equal_none_v =
@@ -212,7 +207,7 @@ bool natpy_equals_none(const Ref<T>& x) {
     if constexpr (NatpyEqTakesNone<T>) {
         return x->operator==(nullptr);
     } else if constexpr (natpy_may_equal_none_v<T>) {
-        return x->natpy_dynamic_eq(nullptr);
+        return natpy_object_equals_none(x.get());
     } else {
         return false;
     }
