@@ -409,32 +409,6 @@ std::string container_literal_word(const AstNode& expr) {
 
 std::string empty_literal_spelling(const AstNode& expr) { return expr.kind() == "Dict" ? "{}" : "[]"; }
 
-// True iff `t` genuinely carries concrete element-type information for a
-// list/set/frozenset (1 arg) or dict (2 args) target -- i.e. this is a real
-// resolved-through-any-alias-chain container type, not just the bare
-// container name. Any other shape (a non-container target type, or no
-// target type at all) returns true/false per the table below: a target
-// that ISN'T list/dict/set/frozenset-shaped can't be what an empty
-// container literal is being checked against in the first place (that
-// mismatch, if any, is already diagnosed elsewhere by
-// check_assignment_compatibility), so this returns true for it -- only a
-// container-shaped target missing its args, or no target type at all,
-// counts as "not concrete".
-bool has_concrete_container_args(const std::optional<ResolvedType>& t) {
-    if (!t.has_value()) return false;
-    // `list`/`dict` are real stdlib classes (module "builtins"), checked
-    // alongside the `module.empty()` spelling `set`/`frozenset` use, so this
-    // stays correct for both kinds of name (mirrors the "identity, not
-    // spelling" pattern used throughout checker.cpp/emit_source.cpp for
-    // `list`/`dict`).
-    bool is_builtin_container = t->id.module.empty() || t->id.module == "builtins";
-    if (is_builtin_container) {
-        if (t->id.name == "list" || t->id.name == "set" || t->id.name == "frozenset") return t->id.args.size() == 1;
-        if (t->id.name == "dict") return t->id.args.size() == 2;
-    }
-    return true;
-}
-
 std::pair<std::string, std::string> dunder_names_for_binop(const std::string& opkind) {
     static const std::map<std::string, std::pair<std::string, std::string>> table = {
         {"Add", {"__add__", "__radd__"}},
@@ -7640,7 +7614,7 @@ private:
     }
 
     // Diagnoses an empty list/dict/set literal RHS whose element type isn't
-    // resolvable from `target_type` (see has_concrete_container_args above).
+    // resolvable from `target_type`.
     // Returns true iff a diagnostic was emitted, so callers with multiple
     // assignment targets sharing one RHS (`a = b = []`) can avoid emitting
     // the same message once per target.
@@ -7651,7 +7625,10 @@ private:
             value.list("args")[0].as_node().kind() == "Dict" && class_type_id_by_name("dict").value_or(TypeId{}).module == "builtins") {
             return check_empty_container_literal_inference(value.list("args")[0].as_node(), target_type);
         }
-        if (!is_empty_container_literal(value) || has_concrete_container_args(target_type)) return false;
+        if (!is_empty_container_literal(value) ||
+            (target_type.has_value() && !awaits_type_args(target_type->id))) {
+            return false;
+        }
         diagnostics_.emplace_back(
             Severity::Error, Stage::Check,
             "cannot infer element type of empty " + container_literal_word(value) + " literal '" +
