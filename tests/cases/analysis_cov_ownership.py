@@ -508,7 +508,86 @@ def tuple_of_module() -> int:
     return t
 
 
+class Shared:
+    n: int
+
+    def __init__(self, n: int) -> None:
+        self.n = n
+
+
+class Growing(Shared):
+    def __del__(self) -> None:
+        for i in range(100):
+            shared_of_module.append(Shared(i))
+
+
+shared_of_module: list[Shared] = [Shared(1), Shared(2), Shared(3)]
+current_of_module: Shared = Growing(0)
+
+
+def global_loop_target(xs: list[Shared]) -> int:
+    """The first iteration drops what the global held, whose `__del__` grows the list."""
+    global current_of_module
+    s = 0
+    for current_of_module in xs:
+        s += current_of_module.n
+        if s > 3:
+            break
+    return s
+
+
+def nested_parameter_target() -> int:
+    def inner(x: Shared, ys: list[Shared]) -> int:
+        s = 0
+        for x in ys:
+            s += x.n
+            if s > 3:
+                break
+        return s
+
+    return inner(Growing(0), shared_of_module)
+
+
+def nested_parameter_list(xs: list[int]) -> int:
+    """The `ys` of `inner` is not the one this function built, nor the number `zs` is here."""
+    ys = [0]
+    zs = len(xs) + 1
+
+    def inner(ys: list[int], zs: list[int]) -> int:
+        n = 0
+        for z in zs:
+            n += 1
+            if len(ys) < 50:
+                ys.append(z)
+        return n
+
+    return inner(xs, xs) + ys[0] + zs
+
+
+def tuple_alias(t: tuple[Box, Box], a: Box) -> int:
+    u = t
+    s = u[0].n + t[1].n
+    try:
+        s += 1
+    except IndexError:
+        v = t
+        s = v[0].n
+    return s + a.n
+
+
+def alias_left_out(x: int | str, b: Box) -> int:
+    if isinstance(x, str):
+        c = b
+        return c.n + len(x)
+    return b.n
+
+
 def test_elements() -> None:
+    assert global_loop_target(shared_of_module) == 6
+    assert nested_parameter_target() == 6
+    assert nested_parameter_list([1, 2]) == 50 + 3
+    assert tuple_alias((Box(1), Box(2)), Box(4)) == 8
+    assert alias_left_out(1, Box(3)) == 3 and alias_left_out("ab", Box(3)) == 5
     assert maybe_none([None, Box(1), None]) == 2
     assert narrowed_element([None, Leaf(1), Leaf(4)]) == 5
     assert downcast_element([Box(1), Wide(3)]) == 6
@@ -669,7 +748,41 @@ def shared_offset(xs: list[int]) -> int:
     return t
 
 
+def seven() -> int:
+    return 7
+
+
+def stored_target(xs: list[int], t: tuple[int, int, int], h: Holder) -> list[int]:
+    """The target of a loop that is no name says nothing of an index that is no name either."""
+    s = 0
+    for xs[0] in range(3):
+        s += t[seven() - 7]
+    for h.box.n in range(2):
+        s += t[h.box.n + 1]
+    for xs[0] in range(1):
+        for i in range(k_of(-2), len(xs)):
+            s = s * 10 + xs[i]
+    return [s]
+
+
+def out_of_range_in_stored_target(xs: list[int], t: tuple[int, int, int]) -> int:
+    s = 0
+    for xs[0] in range(3):
+        s += t[seven()]
+    return s
+
+
+def smallest_index(xs: list[int]) -> int:
+    t = 0
+    for i in range(1):
+        t += xs[-9223372036854775808]
+    return t
+
+
 def test_indices() -> None:
+    assert stored_target([1, 2, 3], (1, 2, 3), Holder([])) == [((((8 * 10 + 2) * 10 + 3) * 10 + 0) * 10 + 2) * 10 + 3]
+    assert raised(lambda: out_of_range_in_stored_target([1, 2], (1, 2, 3))) == "IndexError"
+    assert raised(lambda: smallest_index([1, 2])) == "IndexError"
     assert start_from_parameter([1, 2, 3], 0) == 23
     assert start_from_parameter([1, 2, 3], -3) == 23123
     assert start_below_zero([1, 2, 3]) == (2 + 3 + 6) + (3 + 6) + 6 + 5 + 3

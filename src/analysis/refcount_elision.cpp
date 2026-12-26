@@ -270,6 +270,8 @@ int insert_cursors(const FunctionCfg& cfg, const Types& types, const std::unorde
             if (e.kind != Event::Kind::Def || e.site == nullptr) continue;
             const std::string source = name_read(e.def_value);
             if (safe_source.count(source) == 0 || def_count[e.var] != 1 || narrowed.count(e.var) != 0) continue;
+            const std::optional<ResolvedType>& type = type_of(*e.def_value, types);
+            if (!type.has_value() || !is_borrowable_ref_type(*type)) continue;
             const std::vector<const Event*>& uses = uses_of[e.var];
             if (!std::all_of(uses.begin(), uses.end(), [](const Event* u) { return is_deref_only_role(u->role); })) {
                 continue;
@@ -988,6 +990,8 @@ bool loop_cursor_shape(TypedNode& tn, const FunctionCfg& cfg, const Types& types
     const ResolvedType& type = tn.children[1].type.value();
     const std::string var = name_read(&target);
     if (type.nullable || !is_borrowable_ref_type(type) || narrowed.count(var) != 0) return false;
+    // A `global` name, or one of a nested function, whose uses the CFG does not show.
+    if (std::find(cfg.ref_names.begin(), cfg.ref_names.end(), var) == cfg.ref_names.end()) return false;
 
     std::unordered_set<const AstNode*> body_nodes;
     for (const AstNode& v : tn.ast->nodes("body")) collect_ast_nodes(v, body_nodes);
@@ -1267,8 +1271,9 @@ struct FrozenRegions {
     const std::unordered_set<std::string>& narrowed;
     const TypedNode& body;
     const ResolvedInterface& module;         // the function's own module, for its `Final` int constants
-    std::unordered_set<std::string> params;  // every parameter name of the function
-    std::unordered_map<std::string, int> bindings;  // count_name_bindings over the whole function
+    std::unordered_set<std::string> params;  // every parameter name of the function and of the functions nested in it
+    std::unordered_map<std::string, int> bindings;  // count_name_bindings over the whole function, nested ones included
+    std::unordered_set<std::string> own_names;  // the parameters and bound names of the function alone
     // Phase 3g: whether a call is of a loop-safe function.
     std::function<bool(const AstNode&)> safe_call;
 
@@ -1371,7 +1376,7 @@ struct FrozenRegions {
     }
 
     // `name` is a parameter or is bound in this function: no other function can bind it, a `global` one aside.
-    bool frame_name(const std::string& name) { return params.count(name) != 0 || bindings[name] != 0; }
+    bool frame_name(const std::string& name) const { return own_names.count(name) != 0; }
 
     // `t` (a bare name) is no parameter, whose previous value is the argument, and is bound by this one statement in the
     // whole function and declared there in the emitted C++, so it holds no value from before that statement.
@@ -1440,8 +1445,9 @@ struct FrozenRegions {
         for_each_child(n, [&](const AstNode& c) { collect_indexed_lists(c, out); });
     }
 
-    // The innermost loop of `loops[0, below)` whose target is `name` (-1 when none).
+    // The innermost loop of `loops[0, below)` whose target is `name` (-1 when none, as for "", which is no name).
     int loop_of(const std::string& name, int below) const {
+        if (name.empty()) return -1;
         for (int i = below - 1; i >= 0; --i) {
             if (loops[static_cast<size_t>(i)].target == name) return i;
         }
@@ -1842,9 +1848,11 @@ struct FrozenRegions {
         if (c.depth > 6 || !is_builtin_value(type(e), {"int"})) return nullptr;
         const std::string& k = e.kind();
         if (k == "Constant") {
+            const std::optional<int64_t> value = e.int_field("value");
+            if (!value.has_value()) return nullptr;  // the 2**63 of -2**63
             auto n = std::make_shared<natpy::ir::AffineIndex>();
             n->op = Op::Const;
-            n->value = e.int_field("value").value();
+            n->value = *value;
             text = std::to_string(n->value);
             return n;
         }
@@ -2226,10 +2234,19 @@ int insert_frozen_loops(TypedFunctionBody& tfb, const ResolvedFunction& rf, cons
                         const Interfaces& interfaces,
                         const std::vector<std::pair<std::string, TypedNode*>>& param_reads,
                         std::vector<FieldCursor>& field_cursors) {
-    FrozenRegions fr{cfg, types, interfaces, narrowed, tfb.body, iface, {}, {}, {}};
+    FrozenRegions fr{cfg, types, interfaces, narrowed, tfb.body, iface, {}, {}, {}, {}};
     for (const natpy::sema::ResolvedParam& p : rf.params) fr.params.insert(p.name);
     fr.params.insert(tfb.receiver_name);  // "" for a function without one, which is no name
-    for (const TypedNode& stmt : tfb.body.children) count_name_bindings(*stmt.ast, fr.bindings);
+    fr.own_names = fr.params;
+    for (const TypedNode& stmt : tfb.body.children) {
+        count_name_bindings(*stmt.ast, fr.bindings);
+        natpy::frontend::visit_name_bindings(*stmt.ast, /*nested=*/true, [&](NameBinding kind, const std::string& name) {
+            if (kind == NameBinding::Parameter) fr.params.insert(name);
+        });
+        natpy::frontend::visit_name_bindings(*stmt.ast, /*nested=*/false, [&](NameBinding, const std::string& name) {
+            fr.own_names.insert(name);
+        });
+    }
     fr.safe_call = [&](const AstNode& call) { return loop_safe_call(call, types, interfaces); };
 
     FreshBindings fb;
