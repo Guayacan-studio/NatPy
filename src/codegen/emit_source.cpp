@@ -2709,6 +2709,20 @@ private:
         return leaves_out ? through_receiver(ci, args, method).params : method.params;
     }
 
+    // The same for a method with type parameters, which the call binds to `type_args`: apart from the receiver's while those
+    // are read, since both may name a type parameter of the body this call stands in.
+    std::vector<ResolvedParam> generic_params_at_call(const TypedNode& call, const ResolvedFunction& method, const ClassInterface& ci,
+                                                      const std::vector<TypeId>& args, const std::vector<TypeId>& type_args) {
+        ResolvedFunction apart = method;
+        std::vector<TypeId> renamed;
+        for (ResolvedTypeParam& tp : apart.type_params) {
+            tp.name += "'";
+            renamed.push_back(TypeId{"", tp.name, {}, /*is_type_param=*/true});
+        }
+        apart.params = substitute_params(method.params, method.type_params, renamed, ctx_);
+        return substitute_params(params_at_call(call, apart, ci, args), apart.type_params, type_args, ctx_);
+    }
+
     // The actual C++ call-argument list text for invoking a function taking `params`,
     // forwarding every argument verbatim from same-named/same-shaped local parameters --
     // every keyword-only param collapses into the single trailing bundle argument, exactly
@@ -10388,7 +10402,7 @@ private:
             return *dataclass_qualifier + "::" + dataclass_default_helper_name(p.name) + "()";
         }
         if (p.dataclass_default_owner.has_value()) {
-            return render_default_value_expr(p, own_.dotted_name, &ctx_, /*at_call=*/true);
+            return render_default_value_expr(p, own_.dotted_name, &ctx_);
         }
         const bool none = is_none_literal(*p.default_expr);
         if ((none || p.should_hoist_default) && (p.type.is_type_param || mentions_type_param(p.type.id))) {
@@ -10397,7 +10411,7 @@ private:
             if (!call.annotations.constructs_class) return "{}";
             if (none) return "NatPy::rt::natpy_none";
         }
-        return p.should_hoist_default ? std::string("nullptr") : render_default_value_expr(p, own_.dotted_name, &ctx_, /*at_call=*/true);
+        return p.should_hoist_default ? std::string("nullptr") : render_default_value_expr(p, own_.dotted_name, &ctx_);
     }
 
     // `kwonly_struct_type`: non-empty when the callee bundles its keyword-only parameters (kwonly_call_struct_type, above),
@@ -11068,7 +11082,7 @@ private:
                 const ClassInterface* owner = &class_of(cid);
                 const ResolvedFunction* method = &method_of(*owner, attr);
                 const std::vector<ResolvedParam> subst_params =
-                    substitute_params(method->params, method->type_params, concrete_ids, ctx_);
+                    generic_params_at_call(node, *method, *owner, cid.args, concrete_ids);
                 return render_class_name(cid) + render_generic_args(cid, own_.dotted_name, &ctx_) +
                        "::" + (mentions_type_param(cid) ? "template " : "") +
                        cpp_method_name(attr, owner->is_value_type) + "<" +
@@ -11093,7 +11107,7 @@ private:
                 const bool named = node.annotations.unbound_method_class.has_value() && receiver_text != "this";
                 const std::string object = named ? receiver_text + (ci->is_value_type ? "." : "->") : "this->";
                 const std::vector<ResolvedParam> params =
-                    substitute_params(m->params, m->type_params, concrete_ids, ctx_);
+                    generic_params_at_call(node, *m, *ci, recv_type->id.args, concrete_ids);
                 return object + bare_reference_inner_type(*recv_type, own_.dotted_name, &ctx_) +
                        "::" + (dependent ? "template " : "") +
                        dispatched_body_cpp_name(*ci, *m, cpp_method_name(attr, false), ctx_) + "<" +
@@ -11104,7 +11118,7 @@ private:
             std::string cpp_name = cpp_method_name(attr, ci->is_value_type);
             std::string dot_or_arrow = (receiver_text == "this") ? "->" : (is_value(recv_type) ? "." : "->");
             const std::vector<ResolvedParam> subst_params =
-                substitute_params(m->params, m->type_params, concrete_ids, ctx_);
+                generic_params_at_call(node, *m, *ci, recv_type->id.args, concrete_ids);
             // Same bundling as an ordinary inferred call to this
             // method (kwonly_call_struct_type's own doc comment) --
             // explicit call-site instantiation changes nothing about
@@ -11154,8 +11168,9 @@ private:
         // emit_attribute's identical `base == "this"` exception for
         // plain field access.
         std::string dot_or_arrow = (receiver_text == "this") ? "->" : ((is_value_class(ci)) ? "." : "->");
+        const std::vector<ResolvedParam> params = params_at_call(node, *m, *ci, recv_type.id.args);
         return receiver_text + dot_or_arrow + cpp_name + "(" +
-               render_bound_args(node, by_ast, &m->params, kwonly_call_struct_type(m, ci, "", &recv_type.id)) + ")";
+               render_bound_args(node, by_ast, &params, kwonly_call_struct_type(m, ci, "", &recv_type.id)) + ")";
     }
 
 
@@ -12502,8 +12517,9 @@ private:
             const auto static_call = [&](const TypeId& cid, const std::string& cls) {
                 const ClassInterface& ci = class_of(cid);
                 const ResolvedFunction* m = bound_signature(&method_of(ci, attr), node);
+                const std::vector<ResolvedParam> params = params_at_call(node, *m, ci, cid.args);
                 return cls + "::" + cpp_method_name(attr, ci.is_value_type) + "(" +
-                       render_bound_args(node, by_ast, &m->params, kwonly_call_struct_type(m, &ci, "", &cid)) + ")";
+                       render_bound_args(node, by_ast, &params, kwonly_call_struct_type(m, &ci, "", &cid)) + ")";
             };
             if (node.annotations.static_call_class.has_value()) {
                 const TypeId& cid = *node.annotations.static_call_class;
@@ -12577,17 +12593,19 @@ private:
                     receiver_text + (receiver_text == "this" || !ci->is_value_type ? "->" : ".");
                 if (node.annotations.static_slot) {
                     const ResolvedFunction slot = static_slot_signature(*m);
+                    const std::vector<ResolvedParam> params = params_at_call(node, slot, *ci, rid.args);
                     return member_of + static_slot_cpp_name(*classes_declaring(*ci, attr).at(0), *m) + "(" +
-                           render_bound_args(node, by_ast, &slot.params, kwonly_call_struct_type(m, ci, "", &rid)) +
+                           render_bound_args(node, by_ast, &params, kwonly_call_struct_type(m, ci, "", &rid)) +
                            ")";
                 }
                 // A receiver that is more than a name is still evaluated.
                 const bool plain = receiver_text == "this" || node.children[0].kind == TypedNodeKind::Name;
+                const std::vector<ResolvedParam> params = params_at_call(node, *m, *ci, rid.args);
                 return (plain ? qualified_class_name(rid, own_.dotted_name, &ctx_) +
                                     render_generic_args(rid, own_.dotted_name, &ctx_) + "::"
                               : member_of) +
                        cpp_name + "(" +
-                       render_bound_args(node, by_ast, &m->params, kwonly_call_struct_type(m, ci, "", &rid)) + ")";
+                       render_bound_args(node, by_ast, &params, kwonly_call_struct_type(m, ci, "", &rid)) + ")";
             }
             // See the super().<item dunder>(slice) branch above (typed_ir.h's native_item_call).
             if (node.annotations.native_item_call.has_value()) cpp_name = *node.annotations.native_item_call;

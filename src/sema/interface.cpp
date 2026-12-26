@@ -2844,6 +2844,11 @@ bool ast_mentions_name(const AstNode& n, const std::set<std::string>& names) {
     return any_child(n, [&](const AstNode& c) { return ast_mentions_name(c, names); });
 }
 
+bool names_type_param(const TypeId& id, const std::string& name) {
+    return (id.is_type_param && id.name == name) ||
+           std::any_of(id.args.begin(), id.args.end(), [&](const TypeId& a) { return names_type_param(a, name); });
+}
+
 std::string default_cell_name(const std::vector<std::string>& path, const std::string& param) {
     // Length-prefixed segments: no two (qualified name, parameter) pairs share a spelling.
     // A parameter default and a class-body value (no parameter) use distinct stems.
@@ -2853,11 +2858,18 @@ std::string default_cell_name(const std::vector<std::string>& path, const std::s
 }
 
 // Gives every default that is not spelled inline (default_is_spelled_inline) its once-evaluated cell. A default whose type or expression
-// depends on a type parameter has one value per C++ instantiation and keeps the per-instantiation hoisting
-// (functions-and-calls.md §6); a protocol's methods are never emitted.
+// depends on a type parameter has one value per C++ instantiation: it keeps the per-instantiation hoisting, or its cell is
+// a function template (functions-and-calls.md §6); a protocol's methods are never emitted.
 void assign_default_cells(ResolvedInterface& result, const std::map<std::string, ResolvedInterface>& imports,
                           DiagnosticSink& diagnostics) {
     std::map<std::pair<int, int>, std::string> cells;  // by where the default is written
+    auto reject_type_differing = [&](const ResolvedParam& p) {
+        diagnostics.emplace_back(Severity::Error, Stage::Resolve,
+                                 "unsupported default value expression: parameter '" + p.name +
+                                     "' takes a different type in each overload, so its default, which CPython evaluates once "
+                                     "when the function is defined, has no single type -- use a literal or None default",
+                                 p.span);
+    };
     auto assign = [&](ResolvedFunction& fn, const std::vector<std::string>& path,
                       const std::vector<ResolvedTypeParam>& class_type_params, bool is_protocol = false) {
         std::set<std::string> tps;
@@ -2873,15 +2885,21 @@ void assign_default_cells(ResolvedInterface& result, const std::map<std::string,
         for (size_t i = 0; i < fn.params.size(); ++i) {
             const ResolvedParam& p = fn.params[i];
             if (p.default_expr == nullptr) continue;
-            if (default_is_spelled_inline(*p.default_expr, p.type, result, imports)) continue;
+            const std::string& kind = p.default_expr->kind();
+            if (kind == "Constant" || kind == "UnaryOp") {
+                if (default_is_spelled_inline(*p.default_expr, p.type, result, imports)) continue;
+            }
             const bool evaluated_once = default_is_evaluated_once(*p.default_expr, result, imports);
             bool generic = false;
             bool type_differs = false;
+            const ResolvedType* held = nullptr;
             for (ResolvedFunction* v : variants) {
-                if (v->params[i].default_expr != p.default_expr) continue;
+                // A union-expanded function itself has the type of its first arm, whichever takes the default.
+                if (v->params[i].default_expr != p.default_expr || v->is_union_expansion) continue;
                 const ResolvedType& t = v->params[i].type;
                 if (mentions_type_param(t.id)) generic = true;
-                if (t.id != p.type.id) type_differs = true;
+                if (held != nullptr && t.id != held->id) type_differs = true;
+                held = &t;
             }
             if (generic || (!tps.empty() && ast_mentions_name(*p.default_expr, tps))) {
                 // Such a default is hoisted behind a `nullptr` sentinel, which a `None` argument would also hit, and
@@ -2897,18 +2915,32 @@ void assign_default_cells(ResolvedInterface& result, const std::map<std::string,
                             " depends on a type parameter -- default it to None and build the object in the body",
                         p.span);
                 }
+                if (p.should_hoist_default) continue;
+                if (type_differs) {
+                    reject_type_differing(p);
+                    continue;
+                }
+                for (ResolvedFunction* v : variants) {
+                    ResolvedParam& holder = v->params[i];
+                    if (holder.default_expr != p.default_expr || v->is_union_expansion) continue;
+                    holder.default_cell = default_cell_name(path, p.name);
+                    for (const std::vector<ResolvedTypeParam>* list : {&class_type_params, &std::as_const(v->type_params)}) {
+                        for (const ResolvedTypeParam& tp : *list) {
+                            if (!names_type_param(holder.type.id, tp.name) && !ast_mentions_name(*p.default_expr, {tp.name})) continue;
+                            ResolvedType arg;
+                            arg.id = TypeId{"", tp.name, {}, /*is_type_param=*/true};
+                            arg.is_type_param = true;
+                            holder.default_type_args.push_back(std::move(arg));
+                        }
+                    }
+                }
                 continue;
             }
+            if (default_is_spelled_inline(*p.default_expr, p.type, result, imports)) continue;
             // The variants of an overloaded or union-expanded function share one default (CPython evaluates it
             // once); a default on the very parameter whose type differs between them has no one type to keep.
             if (type_differs) {
-                if (!evaluated_once) continue;
-                diagnostics.emplace_back(
-                    Severity::Error, Stage::Resolve,
-                    "unsupported default value expression: parameter '" + p.name +
-                        "' takes a different type in each overload, so its default, which CPython evaluates once "
-                        "when the function is defined, has no single type -- use a literal or None default",
-                    p.span);
+                if (evaluated_once) reject_type_differing(p);
                 continue;
             }
             // A method given a second name (desugar_method_alias.h) is one function: both names read one default.

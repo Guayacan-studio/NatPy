@@ -1,0 +1,8 @@
+kind = "error"
+expect = "error"
+error-stage = "check"
+main = "main"
+source-paths = ["."]
+summary = "a call that leaves out a middle parameter spells its default, which it cannot for a computed value, or an enum member as an 'object', of another module where the overloads give the parameter different types"
+exercises = ["functions-and-calls.md"]
+expect-error = ["the default of parameter 'x' is defined in another module and is too complex to be filled in at this call", "the default of parameter 'y' is defined in another module and is too complex to be filled in at this call"]
