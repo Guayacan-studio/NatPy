@@ -1248,7 +1248,10 @@ struct NatpyNumberMembers {
     auto __pow__(U o) const { return natpy_generic_pow(value, o); }
     auto __neg__() const { return natpy_arith_neg(value); }
     auto __pos__() const { return +value; }
-    auto __abs__() const { return value < 0 ? natpy_arith_neg(value) : +value; }
+    auto __abs__() const {
+        if constexpr (std::is_floating_point_v<T>) return std::fabs(value);
+        else return value < 0 ? natpy_arith_neg(value) : +value;
+    }
     bool __bool__() const { return natpy_truthy(value); }
     int64_t __hash__() const { return natpy_hash(value); }
     auto __str__() const { return natpy_str(value); }

@@ -8970,7 +8970,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             //   tuple[...] literal -> unrolled `==` chain
             // `x not in s` is the boolean negation of the corresponding
             // `x in s` lowering in every case.
-            const ResolvedType& container_t = type_or_unknown(rhs_node.type);
+            const bool of_param = type_param_decl(rhs_node.type) != nullptr;
+            const ResolvedType& container_t = of_param ? member_type(rhs_node.type) : type_or_unknown(rhs_node.type);
             auto negate = [&](const std::string& check) { return opkind == "In" ? check : ("!(" + check + ")"); };
             // A bare `self`/`cls` operand (emit_name's raw `this` fallback, same rationale as
             // Is/IsNot above) has no `Ref<object>`-shaped handle of its own -- the generic
@@ -9031,7 +9032,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             // `lhs_ref` rather than `lhs`.
             if (is_none_literal(*lhs_node.ast)) lhs_ref = "NatPy::rt::natpy_none";
             std::string needle = copy_unstable_dunder_arg(lhs_ref, lhs_node, node, container_t, "__contains__", 0);
-            const std::string self = reaches_member_by_shape(container_t) ? "NatPy::rt::natpy_member_access(" + rhs + ")->"
+            const std::string self = reaches_member_by_shape(rhs_node.type) ? "NatPy::rt::natpy_member_access(" + rhs + ")->"
                                      : rhs + (is_value(container_t) ? "." : "->");
             return negate(self + "__contains__(" + needle + ")");
         }

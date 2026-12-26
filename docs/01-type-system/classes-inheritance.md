@@ -360,7 +360,8 @@ The paths are those of definite assignment
 what its `try` stores after something that may raise, so
 `try: self.a = f()` with an `except ValueError: pass` is rejected, while a
 handler that raises, stores the field or calls a `NoReturn` function is not. Unpacking, a spread, hashing a key and the
-truth of a class with its own `__bool__` or `__len__` may raise; `is`, and comparing, adding, subtracting or multiplying
+truth of a class with a `__bool__` or `__len__`, its own or a subclass's, may raise, but not unpacking a fixed tuple into as
+many names, spreading a builtin container or hashing a number or a string; `is`, and comparing, adding, subtracting or multiplying
 numbers and strings, may not.
 
 The bar is "unsafe sentinel", not "CPython would raise `AttributeError`".

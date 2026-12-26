@@ -17,6 +17,7 @@
 #include "../frontend/glue_call.h"
 #include "../ir/typed_ir.h"
 #include "../sema/interface.h"
+#include "../sema/redefinitions.h"
 #include "interface_lookup.h"
 #include "noexcept_inference.h"
 #include "queries.h"
@@ -406,8 +407,41 @@ private:
         const auto it = types_.find(&e);
         if (it == types_.end() || !it->second->type.has_value()) return false;
         const natpy::sema::ResolvedType& t = *it->second->type;
-        return t.is_none_marker || (!t.is_type_param && (t.id.module == "builtins" || find_class(*shared_.interfaces, t.id) == nullptr) &&
-                                    !is_core_type(t.id, "object"));
+        if (t.is_none_marker) return true;
+        if (t.is_type_param || is_core_type(t.id, "object")) return false;
+        const natpy::sema::ClassInterface* const ci = t.id.module == "builtins" ? nullptr : find_class(*shared_.interfaces, t.id);
+        return ci == nullptr || std::none_of(std::begin(kTruthDunders), std::end(kTruthDunders), [&](const char* dunder) {
+                   return chain_declares(*shared_.interfaces, *ci, dunder) || natpy::sema::may_be_redefined_below(*ci, dunder);
+               });
+    }
+    static constexpr const char* kTruthDunders[] = {"__bool__", "__len__"};
+
+    // The type the checker gave `e`, or null.
+    const natpy::sema::ResolvedType* type_of(const AstNode& e) const {
+        const auto it = types_.find(&e);
+        return it != types_.end() && it->second->type.has_value() ? &*it->second->type : nullptr;
+    }
+    // Whether iterating `e` runs no code of the program.
+    bool plain_iteration(const AstNode& e) const {
+        const natpy::sema::ResolvedType* const t = type_of(e);
+        return t != nullptr && !t->nullable && !t->is_type_param && !t->is_generator && is_builtin_container(t->id);
+    }
+    // Whether the display or spread `e` cannot raise: a spread of a builtin container, a set or a dict whose keys are
+    // scalars; what `**src` gives is hashed.
+    bool plain_display(const AstNode& e) const {
+        if (e.kind() == "Starred") return plain_iteration(e.node("value"));
+        if (e.kind() != "Set" && e.kind() != "Dict") return false;
+        const std::vector<AstValue>& keys = e.list(e.kind() == "Set" ? "elts" : "keys");
+        return std::all_of(keys.begin(), keys.end(), [&](const AstValue& key) { return key.is_node() && is_scalar(key.as_node()); });
+    }
+    // Whether unpacking `value` into `target` cannot raise: a tuple of as many items, each stored whole.
+    bool plain_unpacking(const AstNode& target, const AstNode* value) const {
+        const natpy::sema::ResolvedType* const t = value != nullptr ? type_of(*value) : nullptr;
+        if (t == nullptr || t->nullable || !is_builtin_named(t->id, "tuple")) return false;
+        const NodeList parts = node_list(target.list("elts"));
+        return parts.size() == t->id.args.size() && std::all_of(parts.begin(), parts.end(), [](const AstNode* part) {
+                   return part->kind() == "Name" || part->kind() == "Attribute";
+               });
     }
 
     State fresh() const {
@@ -508,8 +542,8 @@ private:
 
     // ---- expressions -------------------------------------------------------
 
-    void assign_target(const AstNode& t, State& s) {
-        if (t.kind() == "Tuple" || t.kind() == "List") may_raise(s);  // of another length
+    void assign_target(const AstNode& t, State& s, const AstNode* value = nullptr) {
+        if ((t.kind() == "Tuple" || t.kind() == "List") && !plain_unpacking(t, value)) may_raise(s);  // of another length
         for_each_stored(t, [&](const AstNode& stored) {
             if (stored.kind() == "Name") {
                 assign(name_read(&stored), s);
@@ -667,7 +701,7 @@ private:
             if (!facts(e).field_access) may_raise(s);
         } else if (k == "Subscript" || k == "BinOp" || k == "UnaryOp" || k == "Compare" || k == "JoinedStr" || k == "Starred" ||
                    k == "Set" || k == "Dict") {  // the last two hash their keys
-            if (!plain_operator(e)) may_raise(s);
+            if (!plain_operator(e) && !plain_display(e)) may_raise(s);
         }
     }
 
@@ -750,7 +784,7 @@ private:
         } else if (k == "Assign") {
             expr_child(n, "value", s);
             for (const AstNode& tv : n.nodes("targets")) {
-                assign_target(tv, s);
+                assign_target(tv, s, &n.node("value"));
             }
         } else if (k == "AugAssign") {
             const AstNode& t = n.node("target");

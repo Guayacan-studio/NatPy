@@ -3956,12 +3956,12 @@ private:
             if (t.id.name == "StrEnum") return make_reference_with_module("builtins", "str");
             return std::nullopt;
         }
-        EnumKind kind = EnumKind::None;
-        if (std::optional<EnumKind> bound = enum_bound_of_type(t)) {
-            kind = *bound;  // an enum-kind-bounded type parameter promises the conversion too
-        } else if (const ClassInterface* ci = find_class_interface(t.id)) {
-            kind = ci->enum_kind;
+        if (t.is_type_param) {  // one bounded by such an enum promises the conversion too
+            const ResolvedTypeParam* tp = type_param_info(t.id.name);
+            return tp != nullptr && tp->bound.has_value() ? enum_implicit_primitive(*tp->bound) : std::nullopt;
         }
+        const ClassInterface* const ci = find_class_interface(t.id);
+        const EnumKind kind = ci != nullptr ? ci->enum_kind : EnumKind::None;
         if (kind == EnumKind::IntEnum) return make_primitive("int");
         if (kind == EnumKind::StrEnum) return make_reference_with_module("builtins", "str");
         return std::nullopt;
@@ -4674,11 +4674,14 @@ private:
     // be in the set (`sum` of the items of a `list[T]`).
     std::optional<std::string> own_param_violation(const std::string& owner, const ResolvedTypeParam& tp, const TypeId& arg) {
         const ResolvedTypeParam* own = arg.is_type_param ? type_param_info(arg.name) : nullptr;
-        if (own == nullptr || tp.constraints.empty() || opaque_body_depth_ > 0 || enum_bound_of(*own).has_value()) return std::nullopt;
-        const auto admitted = [&](const ResolvedType& arm) {
-            return std::any_of(tp.constraints.begin(), tp.constraints.end(), [&](const ResolvedType& c) { return c.id == arm.id; });
-        };
-        if (!own->constraints.empty() && std::all_of(own->constraints.begin(), own->constraints.end(), admitted)) return std::nullopt;
+        if (own == nullptr || tp.constraints.empty() || opaque_body_depth_ > 0) return std::nullopt;
+        const std::vector<ResolvedType> arms = declared_arms(*own);
+        const bool admitted = !arms.empty() && std::all_of(arms.begin(), arms.end(), [&](const ResolvedType& arm) {
+            return std::any_of(tp.constraints.begin(), tp.constraints.end(), [&](const ResolvedType& c) {
+                return c.id == arm.id;
+            });
+        });
+        if (admitted) return std::nullopt;
         std::string allowed;
         for (const ResolvedType& c : tp.constraints) allowed += (allowed.empty() ? "" : ", ") + type_identity_display(c);
         return "type argument '" + arg.name + "' may be a type outside the constraint set of type parameter '" + tp.name +
@@ -4893,6 +4896,16 @@ private:
             span);
     }
 
+    // What `tp` is declared to stand for: its constraints, or its bound alone; nothing for an unbounded one. An
+    // IntEnum or a StrEnum is the primitive it converts to (value-vs-reference.md §7). Every rule about what a type
+    // parameter admits asks this.
+    std::vector<ResolvedType> declared_arms(const ResolvedTypeParam& tp) {
+        std::vector<ResolvedType> arms = tp.constraints;
+        if (arms.empty() && tp.bound.has_value()) arms.push_back(*tp.bound);
+        for (ResolvedType& arm : arms) arm = enum_implicit_primitive(arm).value_or(arm);
+        return arms;
+    }
+
     // Whether every type this parameter admits provides `member`. A bound
     // answers nominally (the bound class declares it); a constraint set
     // (generics.md §6) answers per arm, which is how the C++ template is
@@ -4904,31 +4917,25 @@ private:
                               const ClassInterface** sample = nullptr) {
         const ResolvedTypeParam* tp = type_param_info(t.id.name);
         if (tp == nullptr) return false;
-        auto provides = [&](const ResolvedType& arm) {
-            if (is_numeric_primitive(arm)) return number_provides(arm.id.name, member);
-            const ClassInterface* ci = find_class_interface(arm.id);
-            if (ci == nullptr) return false;
-            bool found = find_method_in_class_or_bases(*ci, member) != nullptr ||
-                         find_field_in_class_or_bases(*ci, member) != nullptr ||
-                         find_property_in_class_or_bases(*ci, member) != nullptr;
-            if (found && sample != nullptr && *sample == nullptr) *sample = ci;
-            return found;
+        const auto declared_by = [&](const ClassInterface* ci) {
+            return ci != nullptr && (find_method_in_class_or_bases(*ci, member) != nullptr ||
+                                     find_field_in_class_or_bases(*ci, member) != nullptr ||
+                                     find_property_in_class_or_bases(*ci, member) != nullptr);
         };
-        if (!tp->constraints.empty()) {
-            for (const ResolvedType& arm : tp->constraints) {
-                if (!provides(arm)) return false;
-            }
+        // An enum's own member, which the primitive it converts to has not.
+        if (tp->bound.has_value() && enum_implicit_primitive(*tp->bound).has_value() &&
+            declared_by(find_class_interface(tp->bound->id))) {
+            if (sample != nullptr) *sample = find_class_interface(tp->bound->id);
             return true;
         }
-        if (!tp->bound.has_value()) return false;
-        if (std::optional<EnumKind> ek = enum_bound_of(*tp)) {
-            // An IntEnum/StrEnum implicitly converts, so it has every operator of that primitive (value-vs-reference.md
-            // §7); a plain `Enum` has no such conversion.
-            if (*ek == EnumKind::IntEnum) return primitive_provides("int", member);
-            if (*ek == EnumKind::StrEnum) return type_provides_member(TypeId{"builtins", "str", {}}, member);
-            return false;
-        }
-        return provides(*tp->bound);
+        const std::vector<ResolvedType> arms = declared_arms(*tp);
+        return !arms.empty() && std::all_of(arms.begin(), arms.end(), [&](const ResolvedType& arm) {
+            if (is_numeric_primitive(arm)) return number_provides(arm.id.name, member);
+            const ClassInterface* const ci = find_class_interface(arm.id);
+            if (!declared_by(ci)) return false;
+            if (sample != nullptr && *sample == nullptr) *sample = ci;
+            return true;
+        });
     }
 
     // An unbounded `T` is checked the way `object` is, so reaching for
@@ -13998,7 +14005,11 @@ private:
                 // arithmetic shape) keeps the result a `T`; anything else
                 // takes the declared return type. A primitive arm declares no
                 // interface at all, so there is nothing to read: `T` it is.
-                if (decl_ci == nullptr) return param_side;
+                if (decl_ci == nullptr) {
+                    // `[0] * n` is the sequence it repeats.
+                    const ResolvedType& other = &param_side == &*lt ? *rt : *lt;
+                    return opkind == "Mult" && find_class_interface(other.id) != nullptr ? other : param_side;
+                }
                 const ResolvedFunction* m = find_method_in_class_or_bases(*decl_ci, used);
                 if (!m->overloads.empty()) {
                     // The overload is chosen per C++ instantiation, so no single result type exists here.
@@ -21359,8 +21370,8 @@ private:
     bool stands_for_numbers(const std::optional<ResolvedType>& t) {
         const ResolvedTypeParam* tp = t.has_value() && t->is_type_param ? type_param_info(t->id.name) : nullptr;
         if (tp == nullptr) return false;
-        return enum_bound_of(*tp) == EnumKind::IntEnum ||
-               (!tp->constraints.empty() && std::all_of(tp->constraints.begin(), tp->constraints.end(), is_numeric_primitive));
+        const std::vector<ResolvedType> arms = declared_arms(*tp);
+        return !arms.empty() && std::all_of(arms.begin(), arms.end(), is_numeric_primitive);
     }
 
     // A key whose type is a type parameter: every type it stands for is an int, or its bound has `__index__`. A callee's own
@@ -21371,10 +21382,10 @@ private:
         const auto is_int = [&](const ResolvedType& arm) {
             return (is_numeric_primitive(arm) && arm.id.name != "float") || native_int_shape(arm).has_value();
         };
+        const std::vector<ResolvedType> arms = declared_arms(*tp);
         if (tp->bound.has_value() && class_derives_from(tp->bound->id, TypeId{"builtins", "_SupportsIndex", {}})) {
             key.annotations.native_index_via_dunder = true;
-        } else if (enum_bound_of(*tp) != EnumKind::IntEnum &&
-                   (tp->constraints.empty() || !std::all_of(tp->constraints.begin(), tp->constraints.end(), is_int))) {
+        } else if (arms.empty() || !std::all_of(arms.begin(), arms.end(), is_int)) {
             diagnose_native_index_key(key);
         }
     }
