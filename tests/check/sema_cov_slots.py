@@ -390,3 +390,11 @@ def bounds_of_values(lows: list[Low], nested: list[list[Low]]) -> None:
     count_all(nested)  # ERR cannot convert 'list[list[Low]]' to 'list[_Sequence[Sup]]'
     below(OnlyAbove())  # ERR type argument 'OnlyAbove' does not satisfy the bound 'OrdersInts' of type parameter 'T' of 'below': it has no '__lt__'
     below()  # ERR type argument 'object' does not satisfy the bound 'OrdersInts' of type parameter 'T' of 'below': it has no '__lt__'
+
+
+def firsts_of[K, V](xs: list[tuple[K, V]]) -> int:
+    return len(xs)
+
+
+def firsts_of_anything[S](x: S) -> int:
+    return firsts_of(x)  # ERR incompatible type: 'S' is not assignable to 'list[tuple[K, V]]'

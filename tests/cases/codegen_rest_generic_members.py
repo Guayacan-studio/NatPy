@@ -2,7 +2,8 @@
 # summary: generic classes with properties from several bases, a generic method abstract twice, private methods, wider
 #   generators, final overloads; a Protocol bound whose dunders take another type, on numbers, value types and classes;
 #   an abstract collection bound given tuples, ranges and collections of a subclass;
-#   Protocols with overloaded and generic members
+#   Protocols with overloaded and generic members;
+#   a Protocol with a generic method that no class derives from
 # exercises: 01-type-system/generics.md §2, §3
 from __future__ import annotations
 
@@ -861,6 +862,50 @@ def test_pr_added() -> None:
     assert show(things_pr([]), things_pr(()), things_pr([1])) == ("0 0 1")
 
 
+class UnfollowedUn(Protocol):
+    @abstractmethod
+    def same[U](self, o: U) -> U: ...
+
+
+class FollowsUn:
+    def same[U](self, o: U) -> U:
+        return o
+
+
+def count_un[T: UnfollowedUn](a: T) -> int:
+    return 1
+
+
+class UpUn:
+    pass
+
+
+class DownUn(UpUn):
+    def __add__(self, o: int) -> int:
+        return o
+
+    @overload
+    def __radd__(self, o: DownUn | None) -> str: ...
+    @overload
+    def __radd__(self, o: UpUn | None) -> str: ...
+    def __radd__(self, o: object | None) -> str:
+        return "none" if o is None else "up"
+
+
+class SizesUn:
+    def __contains__(self, x: tuple[int, int]) -> bool:
+        return True
+
+
+def pairs_un[K, V](xs: list[tuple[K, V]]) -> int:
+    return len(xs)
+
+
+def test_un_added() -> None:
+    assert show(count_un(FollowsUn()), FollowsUn().same(3)) == ("1 3")
+    assert show(None + DownUn(), DownUn() + 2) == ("none 2")
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_t3, test_t3.__name__)
     registry.add_test_method(test_bounds_d2, test_bounds_d2.__name__)
@@ -871,3 +916,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_bounds_g5, test_bounds_g5.__name__)
     registry.add_test_method(test_bounds_g2, test_bounds_g2.__name__)
     registry.add_test_method(test_pr_added, test_pr_added.__name__)
+    registry.add_test_method(test_un_added, test_un_added.__name__)
