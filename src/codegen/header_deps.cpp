@@ -5,6 +5,7 @@
 #include <cctype>
 #include <iterator>
 
+#include "cpp_text.h"
 #include "emit_header.h"
 #include "type_mapping.h"
 
@@ -25,11 +26,6 @@ using AllInterfaces = std::map<std::string, ResolvedInterface>;
 // and the other runtime-backed classes are not ordinary classes).
 bool always_full(const std::string& module) { return module == "builtins"; }
 
-// The compiler-provided virtual modules (`cython`, `natpy`) have an interface but no generated header.
-bool has_generated_header(const std::string& module) {
-    return module != "natpy" && module != "cython" && module.rfind("cython.", 0) != 0;
-}
-
 bool is_ident_char(char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_'; }
 
 // `NatPy::a::b` -> "a.b" lookup, so a spelled namespace chain resolves to the module it names (the longest chain that
@@ -44,102 +40,6 @@ NamespaceMap build_namespace_map(const AllInterfaces& all, const std::string& ow
         map[module_namespace(name)] = name == own ? std::string() : name;
     }
     return map;
-}
-
-// The text with comments, string/character literals and preprocessor lines blanked (newlines kept), so the brace and
-// statement tracker below never trips over a `{` inside a string or a `//` comment.
-std::string sanitize(const std::string& text) {
-    std::string out = text;
-    const size_t n = text.size();
-    size_t i = 0;
-    bool line_start = true;
-    auto blank = [&](size_t from, size_t to) {
-        for (size_t k = from; k < to && k < n; ++k) {
-            if (out[k] != '\n') out[k] = ' ';
-        }
-    };
-    while (i < n) {
-        const char c = text[i];
-        if (c == '\n') {
-            line_start = true;
-            ++i;
-            continue;
-        }
-        if (line_start && (c == ' ' || c == '\t')) {
-            ++i;
-            continue;
-        }
-        if (line_start && c == '#') {
-            size_t j = i;
-            while (j < n) {
-                if (text[j] == '\n') {
-                    if (j > 0 && text[j - 1] == '\\') {
-                        ++j;
-                        continue;
-                    }
-                    break;
-                }
-                ++j;
-            }
-            blank(i, j);
-            i = j;
-            continue;
-        }
-        line_start = false;
-        if (c == '/' && i + 1 < n && text[i + 1] == '/') {
-            size_t j = text.find('\n', i);
-            if (j == std::string::npos) j = n;
-            blank(i, j);
-            i = j;
-            continue;
-        }
-        if (c == '/' && i + 1 < n && text[i + 1] == '*') {
-            size_t j = text.find("*/", i + 2);
-            j = (j == std::string::npos) ? n : j + 2;
-            blank(i, j);
-            i = j;
-            continue;
-        }
-        if (c == '"') {
-            if (i > 0 && text[i - 1] == 'R') {  // raw string literal R"delim( ... )delim"
-                size_t open = text.find('(', i + 1);
-                if (open != std::string::npos) {
-                    const std::string close = ")" + text.substr(i + 1, open - i - 1) + "\"";
-                    size_t j = text.find(close, open);
-                    j = (j == std::string::npos) ? n : j + close.size();
-                    blank(i, j);
-                    i = j;
-                    continue;
-                }
-            }
-            size_t j = i + 1;
-            while (j < n && text[j] != '"') {
-                if (text[j] == '\\') ++j;
-                ++j;
-            }
-            ++j;
-            blank(i, j);
-            i = j;
-            continue;
-        }
-        if (c == '\'') {
-            if (i > 0 && std::isalnum(static_cast<unsigned char>(text[i - 1])) != 0) {  // digit separator
-                ++i;
-                continue;
-            }
-            size_t j = i + 1;
-            while (j < n && text[j] != '\'') {
-                if (text[j] == '\\') ++j;
-                ++j;
-            }
-            ++j;
-            blank(i, j);
-            i = j;
-            continue;
-        }
-        ++i;
-    }
-    return out;
 }
 
 bool contains_word(const std::string& s, const std::string& word) {
@@ -179,31 +79,21 @@ struct NamespaceChain {
 std::vector<NamespaceChain> find_chains(const std::string& clean, size_t from, size_t to, const NamespaceMap& map) {
     std::vector<NamespaceChain> out;
     size_t pos = from;
-    static const std::string kPrefix = "NatPy::";
+    static const std::string kPrefix = "NatPy::";  // never at the start of the text, which opens with a comment
     static const std::string kOpens = "namespace ";
     while ((pos = clean.find(kPrefix, pos)) != std::string::npos && pos < to) {
-        if (pos > 0 && (is_ident_char(clean[pos - 1]) || clean[pos - 1] == ':')) {
-            pos += kPrefix.size();
-            continue;
-        }
         std::vector<std::string> parts;
         size_t i = pos + kPrefix.size();
         size_t end = i;
-        while (i < clean.size()) {
-            size_t j = i;
-            while (j < clean.size() && is_ident_char(clean[j])) ++j;
-            if (j == i) break;
-            parts.push_back(clean.substr(i, j - i));
-            end = j;
-            if (clean.compare(j, 2, "::") == 0) {
-                i = j + 2;
-            } else {
-                break;
-            }
+        while (true) {
+            while (is_ident_char(clean[end])) ++end;
+            parts.push_back(clean.substr(i, end - i));
+            if (clean.compare(end, 2, "::") != 0) break;
+            end = i = end + 2;
         }
         // The longest prefix of the chain that names a module. The last part is a symbol of it, even one with the name of
         // a submodule, except in `namespace NatPy::m {`.
-        const bool opens = pos >= kOpens.size() && clean.compare(pos - kOpens.size(), kOpens.size(), kOpens) == 0;
+        const bool opens = clean.compare(pos - kOpens.size(), kOpens.size(), kOpens) == 0;
         for (size_t k = parts.size() + (opens ? 1 : 0); k-- > 1;) {
             std::string ns = "NatPy";
             for (size_t p = 0; p < k; ++p) ns += "::" + parts[p];
@@ -218,15 +108,15 @@ std::vector<NamespaceChain> find_chains(const std::string& clean, size_t from, s
             out.push_back(std::move(chain));
             break;
         }
-        pos = std::max(end, pos + kPrefix.size());
+        pos = end;
     }
     return out;
 }
 
 class HeaderAuditor {
 public:
-    HeaderAuditor(const std::string& text, const NamespaceMap& map, const AllInterfaces& all)
-        : clean_(sanitize(text)), map_(map), all_(all) {}
+    HeaderAuditor(const std::string& text, const NamespaceMap& map)
+        : clean_(blank_all_but_code(text)), map_(map) {}
 
     std::map<std::string, ModuleAudit> run() {
         const size_t n = clean_.size();
@@ -234,16 +124,17 @@ public:
         std::vector<bool> brace_in_parens;
         size_t stmt_start = 0;
         int paren = 0;
+        bool desynced = false;      // glue whose `#if` branches each open or close a brace
         int undeclared_scopes = 0;  // scopes on the stack that are not a namespace or a plain `class` body
         for (size_t i = 0; i < n; ++i) {
             const char c = clean_[i];
             if (c == '(') {
                 ++paren;
             } else if (c == ')') {
-                if (paren > 0) --paren;
+                --paren;
             } else if (c == ';') {
                 if (paren == 0) {
-                    analyze(stmt_start, i, ';', undeclared_scopes == 0);
+                    analyze(stmt_start, i, undeclared_scopes == 0);
                     stmt_start = i + 1;
                 }
             } else if (c == '{') {
@@ -253,7 +144,7 @@ public:
                     ++undeclared_scopes;
                     continue;
                 }
-                analyze(stmt_start, i, '{', false);
+                analyze(stmt_start, i, false);
                 const ScopeKind kind = classify(clean_.substr(stmt_start, i - stmt_start));
                 stack.push_back(kind);
                 brace_in_parens.push_back(false);
@@ -261,7 +152,7 @@ public:
                 stmt_start = i + 1;
             } else if (c == '}') {
                 if (stack.empty()) {
-                    desynced_ = true;
+                    desynced = true;
                     continue;
                 }
                 if (stack.back() == ScopeKind::Other) --undeclared_scopes;
@@ -271,8 +162,7 @@ public:
                 if (!in_parens) stmt_start = i + 1;
             }
         }
-        if (!stack.empty()) desynced_ = true;
-        if (desynced_) {
+        if (desynced || !stack.empty()) {
             for (auto& [m, audit] : result_) audit.all_declaration_only = false;
         }
         return result_;
@@ -289,13 +179,10 @@ private:
         if (contains_word(head, "enum")) return ScopeKind::Other;
         if (contains_word(head, "namespace")) return ScopeKind::Namespace;
         if (head.find('(') != std::string::npos) return ScopeKind::Other;
-        if (contains_word(head, "class") && !contains_word(head, "struct") && !contains_word(head, "union")) {
-            return ScopeKind::Class;
-        }
-        return ScopeKind::Other;
+        return contains_word(head, "class") ? ScopeKind::Class : ScopeKind::Other;
     }
 
-    // Whether a statement ending in `;` and holding no initializer or body can only declare.
+    // Whether a statement holding no initializer or body can only declare.
     static bool declaration_shaped(const std::string& stmt) {
         std::string s = stmt;
         for (const char* tail : {"= 0", "=0", "= default", "= delete"}) {
@@ -309,27 +196,19 @@ private:
         return true;
     }
 
-    void analyze(size_t begin, size_t end, char terminator, bool scope_ok) {
+    // `scope_ok`: the statement ends in `;` and stands where a declaration instantiates nothing.
+    void analyze(size_t begin, size_t end, bool scope_ok) {
         if (end <= begin) return;
         const std::vector<NamespaceChain> chains = find_chains(clean_, begin, end, map_);
         if (chains.empty()) return;
         const std::string stmt = clean_.substr(begin, end - begin);
-        const bool stmt_ok = scope_ok && terminator == ';' && declaration_shaped(stmt);
+        const bool stmt_ok = scope_ok && declaration_shaped(stmt);
         for (const NamespaceChain& chain : chains) {
             ModuleAudit& audit = result_[chain.module];
-            bool ok = stmt_ok && chain.rest.size() == 1;
-            if (ok) {
-                auto mit = all_.find(chain.module);
-                ok = mit != all_.end() && mit->second.classes.count(chain.rest[0]) != 0;
-            }
-            if (ok) {
-                const bool smart_ptr_arg = chain.end < clean_.size() && clean_[chain.end] == '>' &&
-                                           (ends_with_before(chain.begin, "NatPy::rt::Ref<") ||
-                                            ends_with_before(chain.begin, "NatPy::rt::NullableRef<"));
-                const bool raw_ptr_or_ref = chain.end < clean_.size() && (clean_[chain.end] == '*' || clean_[chain.end] == '&');
-                ok = smart_ptr_arg || raw_ptr_or_ref;
-            }
-            if (ok) {
+            const char next = clean_[chain.end];
+            const bool handle = next == '>' && (ends_with_before(chain.begin, "NatPy::rt::Ref<") ||
+                                                ends_with_before(chain.begin, "NatPy::rt::NullableRef<"));
+            if (stmt_ok && chain.rest.size() == 1 && (handle || next == '*' || next == '&')) {
                 audit.classes.insert(chain.rest[0]);
             } else {
                 audit.all_declaration_only = false;
@@ -338,14 +217,12 @@ private:
     }
 
     bool ends_with_before(size_t pos, const std::string& suffix) const {
-        return pos >= suffix.size() && clean_.compare(pos - suffix.size(), suffix.size(), suffix) == 0;
+        return clean_.compare(pos - suffix.size(), suffix.size(), suffix) == 0;
     }
 
     std::string clean_;
     const NamespaceMap& map_;
-    const AllInterfaces& all_;
     std::map<std::string, ModuleAudit> result_;
-    bool desynced_ = false;
 };
 
 // ---------------------------------------------------------------------------------------------------------------- //
@@ -413,22 +290,17 @@ public:
 
     void function_by_key(const std::string& key) {
         const size_t sep = key.find("::");
-        if (sep == std::string::npos) return;
-        auto mit = all_.find(key.substr(0, sep));
-        if (mit == all_.end()) return;
+        const auto& [module, iface] = *all_.find(key.substr(0, sep));
         const std::string qname = key.substr(sep + 2);
         const size_t dot = qname.find('.');
         if (dot == std::string::npos) {
-            auto fit = mit->second.functions.find(qname);
-            if (fit != mit->second.functions.end()) {
-                modules.insert(mit->first);
+            if (auto fit = iface.functions.find(qname); fit != iface.functions.end()) {
+                modules.insert(module);
                 function(fit->second);
             }
             return;
         }
-        auto cit = mit->second.classes.find(qname.substr(0, dot));
-        if (cit == mit->second.classes.end()) return;
-        for (const ResolvedFunction& m : cit->second.methods) {
+        for (const ResolvedFunction& m : iface.classes.at(qname.substr(0, dot)).methods) {
             if (m.name == qname.substr(dot + 1)) function(m);
         }
     }
@@ -492,12 +364,11 @@ bool has_keyword_only(const ResolvedFunction& f) {
     return false;
 }
 
-bool has_ancestor_dataclass(const ClassInterface& ci, const AnnotationContext& ctx, int budget = 32) {
-    if (budget == 0) return false;
+bool has_ancestor_dataclass(const ClassInterface& ci, const AnnotationContext& ctx) {
     for (const natpy::sema::ResolvedBase& b : ci.bases) {
         const ClassInterface* base = find_class_interface(b.id, ctx);
         if (base == nullptr) continue;
-        if (base->dataclass.present || has_ancestor_dataclass(*base, ctx, budget - 1)) return true;
+        if (base->dataclass.present || has_ancestor_dataclass(*base, ctx)) return true;
     }
     return false;
 }
@@ -524,10 +395,10 @@ public:
             const bool header_body = !fn.type_params.empty() || fn.is_inline;
             signature(fn, header_body);
             if (header_body) {
-                if (auto it = typed_.functions.find(fn.name); it != typed_.functions.end()) closure_.body(it->second);
+                // An overloaded function has a body per signature, and none of its own.
+                if (fn.overloads.empty()) closure_.body(typed_.functions.at(fn.name));
                 for (const ResolvedFunction& ov : fn.overloads) {
-                    auto it = typed_.functions.find(natpy::sema::overload_body_key(fn.name, ov.overload_index));
-                    if (it != typed_.functions.end()) closure_.body(it->second);
+                    closure_.body(typed_.functions.at(natpy::sema::overload_body_key(fn.name, ov.overload_index)));
                 }
             }
         }
@@ -557,18 +428,14 @@ private:
     }
 
     bool forwardable_class(const ClassInterface& ci) const {
-        if (!ci.type_params.empty() || ci.is_value_type || ci.enum_kind != natpy::sema::EnumKind::None) return false;
-        if (ci.dataclass.present || !ci.emit_cpp.empty() || !ci.cpp_includes.empty()) return false;
-        if (ci.id.module == "builtins") return false;
-        return !is_exception_derived_class(ci, ctx_);
+        return !ci.is_value_type && !ci.dataclass.present && ci.emit_cpp.empty() && ci.cpp_includes.empty() &&
+               !is_exception_derived_class(ci, ctx_);
     }
 
-    // The class a top-level direct (`Ref<X>`/`NullableRef<X>`) reference names, when forward-declarable.
-    const ClassInterface* direct_candidate(const ResolvedType& t) const {
-        if (t.is_type_param || t.is_none_marker || t.is_generator) return nullptr;
-        const TypeId& id = t.id;
-        if (id.is_type_param || id.module.empty() || id.module == iface_.dotted_name || !id.args.empty()) return nullptr;
-        if (always_full(id.module)) return nullptr;
+    // The class of another module that a top-level direct (`Ref<X>`/`NullableRef<X>`) reference names, when
+    // forward-declarable; a generic one has type arguments.
+    const ClassInterface* direct_candidate(const TypeId& id) const {
+        if (!id.args.empty() || always_full(id.module)) return nullptr;
         const ClassInterface* ci = find_class_interface(id, ctx_);
         return (ci != nullptr && forwardable_class(*ci)) ? ci : nullptr;
     }
@@ -577,16 +444,12 @@ private:
     // Returns true when it is a forward-declarable direct reference.
     bool top(const ResolvedType& t, bool site_ok) {
         if (t.is_type_param || t.is_none_marker) return false;
-        if (t.is_generator) {
-            any(t.id);
-            return false;
-        }
         const TypeId& id = t.id;
         if (id.module.empty() || id.module == iface_.dotted_name) {
             for (const TypeId& a : id.args) any(a);
             return false;
         }
-        if (const ClassInterface* ci = direct_candidate(t); ci != nullptr && site_ok) {
+        if (const ClassInterface* ci = direct_candidate(id); ci != nullptr && site_ok) {
             plan_.candidates[id.module].insert(ci->name);
             return true;
         }
@@ -599,12 +462,9 @@ private:
             for (const ResolvedFunction& ov : f.overloads) signature(ov, header_body);
             return;
         }
-        const bool plain = !header_body && f.type_params.empty() && !f.is_inline && !f.is_generator &&
-                           !has_keyword_only(f);
+        const bool plain = !header_body && !f.is_generator && !has_keyword_only(f);
         for (const natpy::sema::ResolvedParam& p : f.params) {
-            const bool site_ok = plain && !p.has_default && !p.variadic_element_type.has_value() &&
-                                 p.kind != natpy::frontend::ParamKind::VarArg && p.kind != natpy::frontend::ParamKind::KwArg;
-            top(p.type, site_ok);
+            top(p.type, plain && !p.has_default && !p.variadic_element_type.has_value());
             if (p.variadic_element_type.has_value()) any(*p.variadic_element_type);
         }
         if (!f.returns_none) top(f.return_type, plain);
@@ -613,7 +473,7 @@ private:
 
     // True when the header text spells a body for (or an inline member of) this class.
     bool inline_class(const ClassInterface& ci) const {
-        if (!ci.type_params.empty() || ci.is_value_type || ci.enum_kind != natpy::sema::EnumKind::None) return true;
+        if (!ci.type_params.empty() || ci.is_value_type) return true;  // an enum is a value type too
         if (ci.dataclass.present || !ci.emit_cpp.empty() || !ci.cpp_includes.empty() || !ci.class_constants.empty()) {
             return true;
         }
@@ -623,13 +483,9 @@ private:
         }
         for (const ResolvedFunction& m : ci.methods) {
             if (m.is_inline || !m.type_params.empty() || m.is_generator || is_glue_dunder(m.name)) return true;
-            if (generator_hides_base_method(ci, m, ctx_)) return true;
             if (const CovariantSlot slot = covariant_slot(ci, m, ctx_, iface_.dotted_name);
                 slot.depth > 0 || !slot.forwards.empty()) {
                 return true;
-            }
-            for (const ResolvedFunction& ov : m.overloads) {
-                if (ov.is_inline || !ov.type_params.empty() || ov.is_generator) return true;
             }
         }
         return false;
@@ -661,7 +517,7 @@ private:
         for (const natpy::sema::ResolvedBase& b : ci.bases) any(b.id);
         bool needs_out_of_line = false;
         for (const natpy::sema::ResolvedField& f : ci.fields) {
-            if (top(f.type, !f.has_default && !f.has_default_factory)) needs_out_of_line = true;
+            if (top(f.type, !f.has_default)) needs_out_of_line = true;
         }
         for (const ResolvedFunction& m : ci.methods) signature(m, false);
         if (needs_out_of_line) plan_.out_of_line.insert(ci.name);
@@ -701,23 +557,22 @@ HeaderIncludes finalize_header_includes(const HeaderDepsPlan& plan, const std::s
         return result;
     }
     const NamespaceMap map = build_namespace_map(all_interfaces, iface.dotted_name);
-    const std::map<std::string, ModuleAudit> audit = HeaderAuditor(header_body, map, all_interfaces).run();
+    const std::map<std::string, ModuleAudit> audit = HeaderAuditor(header_body, map).run();
 
     std::set<std::string> full(plan.forced_full.begin(), plan.forced_full.end());
     full.erase(iface.dotted_name);
     for (auto it = full.begin(); it != full.end();) {
-        it = has_generated_header(*it) ? std::next(it) : full.erase(it);
+        // The virtual modules (`cython`) have no header.
+        it = all_interfaces.count(*it) != 0 ? std::next(it) : full.erase(it);
     }
-    const bool pair_honored = std::includes(plan.out_of_line_emitted.begin(), plan.out_of_line_emitted.end(),
-                                            plan.out_of_line.begin(), plan.out_of_line.end());
     for (const auto& [module, a] : audit) {
         auto cand = plan.candidates.find(module);
-        const bool forwardable = pair_honored && a.all_declaration_only && cand != plan.candidates.end() &&
-                                 plan.forced_full.count(module) == 0 && !always_full(module) &&
+        const bool forwardable = a.all_declaration_only && cand != plan.candidates.end() &&
+                                 plan.forced_full.count(module) == 0 &&
                                  std::includes(cand->second.begin(), cand->second.end(), a.classes.begin(), a.classes.end());
         if (forwardable) {
-            if (!a.classes.empty()) result.forward_declared[module] = a.classes;
-        } else if (has_generated_header(module)) {
+            result.forward_declared[module] = a.classes;
+        } else {
             full.insert(module);
         }
     }
@@ -775,20 +630,15 @@ std::vector<std::string> plan_source_includes(const natpy::ir::TypedModule& type
     }
     // What the module's imports hand it: a call of an imported function may need any type of its signature.
     for (const natpy::frontend::ImportDecl& imp : outline.imports) {
-        auto mit = all_interfaces.find(imp.module);
-        if (mit == all_interfaces.end()) continue;
-        const ResolvedInterface& target = mit->second;
+        const ResolvedInterface& target = all_interfaces.at(imp.module);
         if (imp.kind == natpy::frontend::ImportKind::FromImport) {
             for (const natpy::frontend::ImportedSymbol& s : imp.symbols) {
                 const ResolvedInterface* owner = &target;
                 std::string name = s.name;
                 auto sit = target.symbol_table.find(s.name);
                 if (sit != target.symbol_table.end() && sit->second.module != target.dotted_name) {
-                    auto oit = all_interfaces.find(sit->second.module);
-                    if (oit != all_interfaces.end()) {
-                        owner = &oit->second;
-                        name = sit->second.name;
-                    }
+                    owner = &all_interfaces.at(sit->second.module);
+                    name = sit->second.name;
                 }
                 if (auto fit = owner->functions.find(name); fit != owner->functions.end()) {
                     closure.modules.insert(owner->dotted_name);
@@ -814,16 +664,12 @@ std::vector<std::string> plan_source_includes(const natpy::ir::TypedModule& type
     std::set<std::string> modules = closure.modules;
     for (const natpy::frontend::ImportDecl& imp : outline.imports) modules.insert(imp.module);
     const NamespaceMap map = build_namespace_map(all_interfaces, own);
-    const std::string clean = sanitize(source_body);
+    const std::string clean = blank_all_but_code(source_body);
     for (const NamespaceChain& chain : find_chains(clean, 0, clean.size(), map)) modules.insert(chain.module);
 
     modules.erase(own);
     modules.erase("builtins");  // always in the module's own header
-    std::vector<std::string> out;
-    for (const std::string& m : modules) {
-        if (all_interfaces.count(m) != 0 && has_generated_header(m)) out.push_back(m);
-    }
-    return out;
+    return {modules.begin(), modules.end()};
 }
 
 std::string render_source_includes(const std::vector<std::string>& modules) {

@@ -45,9 +45,6 @@ struct HeaderDepsPlan {
     // Own classes whose constructor and destructor are declared in the header and defined in the `.cpp`: those with
     // a field of a candidate class.
     std::set<std::string> out_of_line;
-    // Filled in by the emitter: the classes it really gave the out-of-line pair. A forward declaration is only sound
-    // if it covers every class of `out_of_line`.
-    std::set<std::string> out_of_line_emitted;
 };
 
 HeaderDepsPlan plan_header_deps(const natpy::sema::ResolvedInterface& iface, const natpy::frontend::ModuleOutline& outline,
