@@ -129,7 +129,9 @@ def test_sought_in_objects() -> None:
     assert None in asked and asked.count(None) == 1 and asked.index(None) == 1
     some: list[object | None] = [None, "a", TakesNone()]
     assert some.count(None) == 2 and some.count("a") == 1 and some.index("a") == 1
-    assert (1 < plain[2]) if isinstance(plain[2], float) else False
+    n: list[object] = [1, 2, 2]
+    assert n[0] < n[1] and not n[1] < n[2] and n[1] <= n[2] and not n[1] <= n[0]
+    assert n[1] > n[0] and not n[1] > n[2] and n[1] >= n[2] and not n[0] >= n[1]
 
 
 def test_discovery(registry: ITestRegistry) -> None:
