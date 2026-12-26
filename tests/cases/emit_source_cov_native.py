@@ -6,11 +6,11 @@
 # exercises: 01-type-system/primitives.md, 04-compiler-internals/cpp-glue.md
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterable, Iterator
 from typing import cast
 import cython
 from cython.libcpp import vector
-from natpy import __cpp_include__, __emit_cpp__
+from natpy import __cpp_include__, __emit_cpp__, value_type
 __cpp_include__('<cfloat>', undef_capture={'DBL_MAX': float, 'DBL_DIG': int})
 __cpp_include__('<climits>', undef_capture={'INT_MAX': int, 'CHAR_BIT': bool})
 __cpp_include__('<cfloat>', undef_capture={'DBL_DIG': int})
@@ -143,7 +143,61 @@ def cast_iterator() -> list[int]:
     return out
 
 
+@value_type
+class Pair:
+    xs: list[int]
+    n: int
+
+    def __init__(self, n: int) -> None:
+        self.xs = [n]
+        self.n = n
+
+
+def total(p: Pair, more: list[Pair]) -> int:
+    more.append(p)
+    return p.n + len(p.xs)
+
+
+def of_container() -> int:
+    v: vector[Pair] = vector[Pair]()
+    v.push_back(Pair(4))
+    return total(v.front(), [])
+
+
+def parameterized(o: object, cb: Callable[[int], int]) -> list[bool]:
+    g = gen(1)
+    out = [isinstance(g, Iterator[int]), isinstance(g, Iterable[int]), isinstance(g, Iterator[str])]
+    return out + [isinstance(o, tuple[int, ...]), isinstance(o, tuple[int, int]), isinstance(cb, tuple[int, ...])]
+
+
+def underscored(a: int, a_b: int) -> int:
+    return __emit_cpp__[int]('a_b * 2', a=a, a_b=a_b)
+
+
+def one_of(o: object) -> list[bool]:
+    g = gen(1)
+    assert isinstance(gen(1), Iterator[int]) and isinstance(gen(1), Iterable[int]) and not isinstance(gen(1), Iterator[str])
+    return [isinstance(g, (Pair, Iterator[int])), isinstance(g, (Pair, Iterator[str])), isinstance(o, (Pair, tuple[int, ...]))]
+
+
+def of_shape[T](t: T) -> list[bool]:
+    return [isinstance(t, tuple[int, int]), isinstance(t, tuple[int, ...])]
+
+
+def lengths(xs: list[int], xs_n: int) -> int:
+    return __emit_cpp__[int]('xs_n * 2', xs=xs, xs_n=xs_n)
+
+
 def test_native() -> None:
+    assert one_of((1, 2)) == [True, False, True] and one_of("a") == [True, False, False]
+    assert lengths([1], 3) == 6
+    assert of_shape((1, 2)) == [True, True] and of_shape(3) == [False, False]
+    e: Exception = ValueError(1)
+    assert not isinstance(e, tuple[int, int]) and not isinstance(e, tuple[int, ...])
+    assert of_container() == 5
+    assert parameterized((1, 2), exprs) == [True, True, False, True, True, False]
+    assert parameterized("a", exprs) == [True, True, False, False, False, False]
+    assert underscored(1, 3) == 6
     assert str(kinds()) == "['int', 'float', 'True']"
     assert cast_iterator() == list(gen(3))
     assert str(caps()) == 'True'

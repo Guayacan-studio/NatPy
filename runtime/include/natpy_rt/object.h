@@ -104,8 +104,9 @@ NATPY_RT_API Ref<generic_type> natpy_generic_class_of(const TypeInfo* described,
 // `isinstance(p, t)` for a class known only at run time: `t` a descriptor, `p` an object (null is no instance).
 template <class U>
 bool natpy_isinstance_type(const type* t, U* p) noexcept {
-    if (t == nullptr || t->natpy_described == nullptr || p == nullptr) return false;
+    if (t == nullptr || p == nullptr) return false;
     object* o = const_cast<object*>(static_cast<const object*>(p));
+    if (t->natpy_described == nullptr) return o->natpy_is_tuple() && t == natpy_tuple_class().get();
     if (natpy_try_cast_dynamic(o, t->natpy_described) != nullptr) return true;
     // A boxed `bool` is an `int`; the boxes themselves are unrelated classes.
     return t->natpy_described->id == natpy_type_id_v<int64_t> && natpy_exact_type_info(o)->id == natpy_type_id_v<bool>;
@@ -115,13 +116,17 @@ bool natpy_isinstance_type(const type* t, U* p) noexcept {
 // `V`'s own derives, as the value types derive), or `int` for a `bool`.
 template <class V>
 bool natpy_isinstance_type_value(const type* t) {
-    if (t == nullptr || t->natpy_described == nullptr) return false;
+    if (t == nullptr) return false;
+    // A fixed tuple's class, one for every shape, describes none.
+    if (t->natpy_described == nullptr) return natpy_is_std_tuple_v<V> && t == natpy_tuple_class().get();
     const uint64_t target = t->natpy_described->id;
     if (target == object::natpy_type_id || target == natpy_type_id_v<V>) return true;
     if constexpr (std::is_same_v<V, bool>) {
         return target == natpy_type_id_v<int64_t>;
     } else if constexpr (requires { V::s__class__(); }) {
-        return natpy_try_cast_dynamic(V::s__class__().operator->(), t->__natpy_ti__()) != nullptr;
+        // A primitive's descriptor is a plain `type`, which every descriptor is one of.
+        const TypeInfo* const cls = t->__natpy_ti__();
+        return cls->id != type::natpy_type_id && natpy_try_cast_dynamic(V::s__class__().operator->(), cls) != nullptr;
     } else {
         return false;
     }
