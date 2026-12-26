@@ -211,6 +211,18 @@ def test_equal_values_that_are_no_copies() -> None:
 
 
 
+def swapped[T](a: T | None, b: T) -> bool:
+    return a is b
+
+
+def both[T](a: T | None, b: T | None) -> bool:
+    return a is b
+
+
+def test_other_values_beside_none() -> None:
+    print(same_opt(1, 2), swapped(1, 2), swapped(None, 2), both(1, 2), both(None, 2), both(2, None), swapped("a", "b"))
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_values, test_values.__name__)
     registry.add_test_method(test_with_none, test_with_none.__name__)
@@ -219,3 +231,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_inherited_fields, test_inherited_fields.__name__)
     registry.add_test_method(test_values_compared_by_the_runtime, test_values_compared_by_the_runtime.__name__)
     registry.add_test_method(test_equal_values_that_are_no_copies, test_equal_values_that_are_no_copies.__name__)
+    registry.add_test_method(test_other_values_beside_none, test_other_values_beside_none.__name__)
