@@ -279,14 +279,12 @@ bool sequence_value_is(const TypeId& have, const TypeId& target, const ClassLook
     const bool range = !is_fixed_tuple(have);
     if (same_class_id(have, target)) return target.args.empty() || target.args == have.args;
     const std::vector<TypeId> items = range ? std::vector<TypeId>{TypeId{"", "int", {}}} : have.args;
-    for (const TypeId& base : class_mro(TypeId{"builtins", range ? "_RangeSequence" : "_VarTuple", {}}, lookup)) {
-        if (!same_class_id(base, target)) continue;
-        return std::all_of(target.args.begin(), target.args.end(), [&](const TypeId& arg) {
-            return std::all_of(items.begin(), items.end(),
-                               [&](const TypeId& item) { return plan_conversion(item, arg, lookup).has_value(); });
-        });
-    }
-    return false;
+    const TypeId declared{"builtins", range ? "_RangeSequence" : "_VarTuple", {}};
+    return find_base_instantiation(lookup, declared, target.module, target.name).has_value() &&
+           std::all_of(target.args.begin(), target.args.end(), [&](const TypeId& arg) {
+               return std::all_of(items.begin(), items.end(),
+                                  [&](const TypeId& item) { return plan_conversion(item, arg, lookup).has_value(); });
+           });
 }
 
 bool tuple_handle_converts(const TypeId& have, const TypeId& want, const ClassLookup& lookup) {
