@@ -232,7 +232,7 @@ def _c_strerror(err: int) -> str:
 def _c_env_entries(entries: list[str]) -> None:
     """Appends every `KEY=value` line of the process environment to *entries*."""
     __emit_cpp__("""
-    for (char** __e = NatPy::rt::os::environ_block(); *__e != nullptr; ++__e)
+    for (char* const* __e = NatPy::rt::os::environ_block(); *__e != nullptr; ++__e)
         entries->append(NatPy::rt::natpy_make_ref<str>(std::string(*__e)));
     """)
 

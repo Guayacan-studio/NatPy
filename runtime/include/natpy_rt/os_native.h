@@ -84,7 +84,8 @@ namespace os {
 // Environment, chdir, getpid, errno                                     //
 // ===================================================================== //
 
-inline char** environ_block() {
+// The `NAME=value` entries of the environment, ended by a null.
+inline char* const* environ_block() {
 #if defined(_WIN32)
     char** const block = _environ;
 #elif defined(__APPLE__)
@@ -92,7 +93,7 @@ inline char** environ_block() {
 #else
     char** const block = ::environ;
 #endif
-    static char* none[] = {nullptr};
+    static constexpr char* none[] = {nullptr};
     return block != nullptr ? block : none;  // null after clearenv()
 }
 
