@@ -270,8 +270,7 @@ int insert_cursors(const FunctionCfg& cfg, const Types& types, const std::unorde
             if (e.kind != Event::Kind::Def || e.site == nullptr) continue;
             const std::string source = name_read(e.def_value);
             if (safe_source.count(source) == 0 || def_count[e.var] != 1 || narrowed.count(e.var) != 0) continue;
-            const std::optional<ResolvedType>& type = type_of(*e.def_value, types);
-            if (!type.has_value() || !is_borrowable_ref_type(*type)) continue;
+            if (!is_borrowable_ref_type(type_of(*e.def_value, types).value())) continue;
             const std::vector<const Event*>& uses = uses_of[e.var];
             if (!std::all_of(uses.begin(), uses.end(), [](const Event* u) { return is_deref_only_role(u->role); })) {
                 continue;
