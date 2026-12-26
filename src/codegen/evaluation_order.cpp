@@ -278,8 +278,7 @@ EvalFacts EvaluationOrder::facts(const TypedNode& n, const std::set<std::string>
             return children(kObserving);
         case TypedNodeKind::BinOp: {
             if (n.annotations.resolved_dunder.has_value() || any_user_operand()) return kEffectful;
-            const AstNode* op = n.ast->child("op");
-            const std::string opk = kind_of(op);
+            const std::string& opk = n.ast->node("op").kind();
             // Division and modulo raise on zero, a shift on a negative count, a power on 0 ** -1.
             if (opk == "Div" || opk == "FloorDiv" || opk == "Mod" || opk == "LShift" || opk == "RShift") {
                 if (n.children.size() != 2 || n.annotations.percent_format) return kEffectful;
