@@ -958,8 +958,9 @@ bool natpy_py_eq(const A& a, const B& b) {
         object* pa = oa.operator->();
         object* pb = ob.operator->();
         if (pa == pb) return true;
-        if (pa == nullptr || pb == nullptr) return false;
-        return pa->natpy_dynamic_eq(pb) || pb->natpy_dynamic_eq(pa);
+        // None equals only what an `__eq__` that takes it says.
+        if (pa == nullptr) return pb->natpy_dynamic_eq(nullptr);
+        return pa->natpy_dynamic_eq(pb) || (pb != nullptr && pb->natpy_dynamic_eq(pa));
     }
 }
 

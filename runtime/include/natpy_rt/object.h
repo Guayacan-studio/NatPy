@@ -294,9 +294,9 @@ bool operator!=(const NullableRef<T>& lhs, const NullableRef<T>& rhs) {
 template <typename T, typename U>
     requires(!std::is_same_v<T, U>) && std::is_base_of_v<object, T> && std::is_base_of_v<object, U>
 bool operator==(const NullableRef<T>& lhs, const Ref<U>& rhs) {
-    if (lhs.is_none() || !rhs) return false;
-    object* a = lhs.unwrap().operator->();
-    object* b = rhs.operator->();
+    object* a = lhs.get();
+    object* b = rhs.get();
+    if (a == nullptr || b == nullptr) return a == b || (a == nullptr ? b : a)->natpy_dynamic_eq(nullptr);
     return a == b || a->natpy_dynamic_eq(b);
 }
 template <typename T, typename U>
