@@ -610,7 +610,9 @@ when a checkout merely rewrites the headers. Clang is passed
 `-fpch-validate-input-files-content` (when it builds the PCH and in every
 compile that loads it; Clang 11 or newer, Apple Clang 12.0.5 or newer, far
 below the C++20 library support natpy needs anyway) so that its own check
-compares content as well.
+compares content as well, and the PCH is built with `-Xclang -fno-pch-timestamp`: Clang also identifies a header by
+its recorded mtime when it applies `#pragma once`, so a rewritten, unchanged header would be read a second time over
+the PCH's copy ("redefinition").
 `--rebuild-pch` forces regeneration. Backend-specific filenames (`gc` vs
 `no_gc`) allow switching memory-model backends without losing the cached PCH
 for the other backend.
