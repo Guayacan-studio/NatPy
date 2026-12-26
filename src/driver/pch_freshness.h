@@ -10,8 +10,9 @@
 // (`natpy_rt/`) and SGCL (`sgcl/`) header trees, because the wrapper only includes the prelude (natpy_rt/natpy.h) and a
 // PCH carries everything that prelude transitively reads. The natpy version is not an input: a natpy that builds the
 // same PCH from the same inputs may reuse it, which is what lets a compile cache (pipeline.md §7b) outlive a release.
-// Clang additionally compares the mtimes of those files when it loads a PCH; the driver passes it
-// `-fpch-validate-input-files-content` (driver.cpp) so that it compares their content instead.
+// This fingerprint is the only guard against a stale PCH. Clang's own check compares mtimes by default, which would
+// refuse a PCH whose headers were only rewritten, so the driver builds the PCH without them (`-fno-pch-timestamp`,
+// backend_build.cpp); Clang then compares sizes and does not notice an edit that keeps a header's size.
 #pragma once
 
 #include <algorithm>
