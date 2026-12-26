@@ -218,8 +218,9 @@ A hoisted string literal and a class constant stay per image: both are immutable
 (interface.cpp's is_class_constant_field), and CPython makes no promise about literal identity.
 
 **Key functions.** Every non-generic class, interface and descriptor declares `void __natpy_key_function__() override`,
-defined empty in the module's `.cpp`. `object`, `type`, the enum descriptor bases, `StringStorage` and the runtime's
-exception classes do the same in the owner. Itanium makes a class's vtable strong in the image that defines its key
+defined empty in the module's `.cpp`. The runtime's own classes (`type`, the enum descriptor bases, `StringStorage`, the
+exceptions) need no such function: the owner defines their `__natpy_ti__`, which is out of line and so anchors the vtable
+(`NATPY_RT_TYPE_INFO_OF_OWNER`). Itanium makes a class's vtable strong in the image that defines its key
 function, its first out-of-line virtual, and weak copies elsewhere then defer to it. With RTTI off the vtable carries
 no typeinfo; no NatPy class's typeinfo is needed, since only the carrier is ever thrown (I3).
 

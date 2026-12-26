@@ -925,6 +925,8 @@ What is still open when a value needs its type (`v = ("a", None)`) is
 ([generics.md §7a](../01-type-system/generics.md)) for a container of nothing
 but `None`s. An empty display in the value of a new variable is an error at
 that display (`x = {"a": []}`, `x = [[] for _ in xs]`): annotate the variable.
+Where no variable takes it and no slot says more, what an empty display holds are `object`s: `for x in [y for y in []]`,
+`for a, b in []`, `i in ([] if n else [])`. No type in the typed IR names a container without its type arguments.
 
 **Retargeting to a slot is one rule** (`checker.cpp`'s `display_mismatch` /
 `display_slot_mismatch`, applied by `retarget_container_literal`). Assignment,

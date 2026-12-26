@@ -273,7 +273,7 @@ def x_is_x_vector_int(x: vector[int]) -> None:
 
 
 def for_a_b_in_at() -> None:
-    for a, b in []:  # ERR cannot unpack a value whose type is not known
+    for a, b in []:
         pass
 
 
@@ -538,7 +538,7 @@ def int_eq_q_iterable_int(q: Iterable[int]) -> None:
 
 
 def p_lt_q_list_int_q_err(p: list[int], q: Err) -> None:
-    y = p < q  # ERR cannot compare incompatible types 'list[int]' and 'Err' with '<': neither is a subtype of the other  # ERR '<' not supported between 'list[int]' and 'Err': the comparison dunder does not accept that operand
+    y = p < q  # ERR cannot compare incompatible types 'list[int]' and 'Err' with '<': neither is a subtype of the other
 
 
 def p_in_q_mode_q_str_none(p: Mode, q: str | None) -> None:
@@ -586,7 +586,7 @@ def p_at_1_if_limit_gt_2_cython_int(p: cython.int) -> None:
 
 
 def p_lt_q_list_int_q_cython_pointer_cython_int(p: list[int], q: cython.pointer[cython.int]) -> None:
-    y = p < q  # ERR cannot compare incompatible types 'list[int]' and 'cython.pointer[cython.int]' with '<': their elements hold no value in common  # ERR '<' not supported between 'list[int]' and 'cython.pointer[cython.int]': the comparison dunder does not accept that operand
+    y = p < q  # ERR cannot compare incompatible types 'list[int]' and 'cython.pointer[cython.int]' with '<': their elements hold no value in common
 
 
 def at_x_z_w_set_x_if_cython_bint_z_str(x: cython.bint, z: str) -> None:

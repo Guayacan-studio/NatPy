@@ -108,21 +108,16 @@ constructor call with arguments (`p: P = P(1, 2)`), a container display with
 non-literal elements (`xs: list[Base] = [Left()]`), a ternary (`[Left()] if
 FLAG else []`, nested too), a comprehension, a call to a module function. Such
 a default is evaluated once, when the `def` runs, into a cell its C++ default
-argument reads (§6), so it may name anything the module declares. The typed
-tree exists for the module's own defaults only; another module's default
-without a cell -- reached when a call skips a defaulted parameter before a
-later keyword argument -- falls back to
-`emit_header.cpp`'s syntax-only rendering (a class construction or function
-call resolved in the module that declares the default, a literal-only
-container display), and a shape beyond that is a checker diagnostic
-(`unsupported default value expression: ... defined in another module and is
-too complex to be filled in at this call`) raised at the call that would need
-it -- a skipped middle default before a later keyword, a keyword-only slot left
-unset, a slot ahead of `*args`, a `super().__init__(...)` gap (S5,
-`check_explicit_default_fills`) -- never a C++ error. A default that a call
-merely omits at the tail is a native C++ default argument and stays unrestricted.
-A `lambda` parameter default and a default containing `:=` are rejected with the
-same diagnostic prefix. A dataclass field's default follows the same
+argument reads (§6), so it may name anything the module declares; one that
+depends on a type parameter is a function template there. A call that skips a
+defaulted parameter -- a middle one before a later keyword, a keyword-only slot
+left unset, a slot ahead of `*args`, a `super().__init__(...)` gap -- reads the
+same cell from any module; a literal, `()`, a `Final` variable or a member of
+the parameter's enum has none and is written again from its syntax, converted to
+the slot it fills. A default that a call merely omits at the tail is a native C++
+default argument.
+A `lambda` parameter default (unless the lambda is called where it stands and the default is a literal,
+control-flow.md §2) and a default containing `:=` are rejected with the same diagnostic prefix. A dataclass field's default follows the same
 rules, rendered once into the class's `__natpy_default_<field>()` helper
 (dataclasses.md §6).
 
@@ -202,7 +197,10 @@ Steps:
    to skip a positional argument, so such a middle slot is emitted with the
    very default the declaration carries (the rendered default value, a hoisted
    default's `nullptr` sentinel, or a dataclass field's
-   `Class::__natpy_default_<field>()` helper). The one exception is a generic
+   `Class::__natpy_default_<field>()` helper). Where the callee has overloads
+   (§11, a union parameter's included), the default is written as the slot's
+   own type, `static_cast<int64_t>(...)`, which is what tells C++ which one is
+   called. The one exception is a generic
    callee's `None`-defaulted parameter whose type mentions an otherwise
    undeduced type parameter (`sorted`'s `key`), which is passed as `{}` so C++
    template argument deduction skips it.
@@ -468,12 +466,15 @@ void __natpy_init_module__() {
 - **Across modules.** The cell's name travels in the `.ntpi` (format 30), so a
   call in another module -- or a consumer of a `.natpylib` -- that skips a
   middle default or leaves a keyword-only one unset fills it by reading the
-  same cell, whatever the default's shape (§2's "too complex" diagnostic
-  remains only for a default that depends on a type parameter, below).
+  same cell, whatever the default's shape.
 - **Overloads.** An `@overload` set or a union-expanded function shares one
   cell per parameter, as CPython evaluates the implementation's default once;
-  a non-literal default on the very parameter whose type differs between the
-  variants has no single type and is rejected.
+  where they give the parameter different types, each type has a cell of its
+  own. A default that CPython evaluates once (a call, a display) has no single
+  type then and is rejected.
+
+A default's expression cannot name a type parameter of its own function (`f: Callable[[T], str] = Box[T].twice` is a
+compile error): it is evaluated outside the function's type parameters, and CPython raises `NameError`.
 
 A default whose type or expression depends on a type parameter of the
 function or its class has one value per C++ instantiation instead: it keeps the
@@ -484,13 +485,25 @@ each share their own default where CPython shares one object across every type
 argument. Because that sentinel is `nullptr`, such a default on a parameter
 that also accepts `None` (`into: list[T] | None = []`) would swallow an
 explicit `None`, and is rejected (`default it to None and build the object in
-the body`). An empty tuple default of such a type (`xs: Iterable[T] = ()`) is hoisted too, so a call that skips it to
-pass a later argument passes the sentinel; where the parameter also accepts `None` it stays an inline C++ default, and
-such a call is rejected (`pass the argument explicitly`).
+the body`). An empty tuple default of such a type (`xs: Iterable[T] = ()`) is hoisted too.
 A fixed tuple or a `Callable` is held by value and has no `nullptr`, so a default of one that depends on a type parameter
 and is evaluated once (`pair: tuple[list[T], int] = ([], 1)`) is rejected as well.
-A generic value type's default (`p: Pair[T] = Pair(None, 7)`) is written at a call that skips it with the receiver's type
-arguments, which takes a constructor call of literals; anything else is rejected there.
+
+Any other default that depends on a type parameter -- a generic value type's construction (`p: Pair[T] = Pair(None, 7)`),
+a function, a class or a static method (`f: Callable[[T], T] = identity`), an empty tuple where the parameter also accepts
+`None` (`xs: Iterable[T] | None = ()`) -- has a cell that is a function template of the type parameters it depends on,
+declared with the others and defined at the end of the header (`ResolvedParam::default_type_args`):
+
+```cpp
+template <typename T>
+Pair<T> __natpy_default_3Box_1m_1p() {
+    return Pair<T>(std::nullopt, 7);
+}
+```
+
+The C++ default argument is a call of it, and a call that skips the parameter to pass a later one spells the same call with
+the type arguments its receiver and its own binding give (`box->m(NatPy::m::__natpy_default_3Box_1m_1p<int64_t>(), 1)`), from
+any module. The value is made anew by each call that omits it; it has no identity to share.
 
 A class-body value (`x: T = value` in a class body) is evaluated the same way,
 once, where the class body states it -- see
@@ -563,7 +576,8 @@ arguments (`TypedAnnotations::calls_value`) and called through its own `__call__
   `ListCollection<T>` (`List<T>`) — or, when every call site's variadic
   arguments are statically known to share one type, that concrete `T`; a
   heterogeneous `*args` is typed `list[object]` and boxes non-`object`
-  arguments per [value-vs-reference.md §6](../01-type-system/value-vs-reference.md).
+  arguments per [value-vs-reference.md §6](../01-type-system/value-vs-reference.md). It
+  is a list where CPython has a tuple ([known-gaps.md #22](../04-compiler-internals/known-gaps.md)).
   The synthesized C++ parameter itself carries a native default of an empty
   collection (`NatPy::rt::natpy_make_ref<list<T>>()`, the same empty-literal
   construction an explicit `list[T]()` call emits) — mirroring the
@@ -783,7 +797,8 @@ return or default declared `Callable[...]`, and the elements of a display or
 the arms of a ternary that flows into one (`{"max": max}` for a `dict[str,
 Callable[...]]`). A generic function (`max`, `all`, a user's `def first[T]`)
 takes its signature from the slot the same way, over any number of
-parameters. This is the whole disambiguation for `int`/`float`/`bool`/`str`/
+parameters; so does a method with type parameters of its own, read from its class
+(`K.first`, static or class method) or from an object. This is the whole disambiguation for `int`/`float`/`bool`/`str`/
 `type`, which in every *other* position still name a type — an annotation
 (`x: int`), an `isinstance(x, int)` target, a `type[int]`/`list[str]` type
 argument. Those positions never resolve a callable, so the type reading is

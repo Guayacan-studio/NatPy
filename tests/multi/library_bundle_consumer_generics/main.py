@@ -10,7 +10,11 @@
 # genlib/pair.py declares.
 from __future__ import annotations
 
-from genlib.pair import Box, make_pair
+from genlib.pair import Box, Echo, echoed, make_pair
+
+
+class Louder(Echo):
+    pass
 
 
 def __main__() -> int:
@@ -23,6 +27,10 @@ def __main__() -> int:
 
     r: tuple[int, str] = b.zip_with(other="x")
     assert r == (10, "x")
+
+    louder = Louder()
+    assert echoed(Echo()) == 3 and echoed(louder) == 3
+    assert louder.same("x") == "x" and Louder.also(4) == 4
 
     total: int = p1[0] + p1[1] + b.combine(extra=5) + b.combine(extra=5, factor=2) + r[0]
     print(total)

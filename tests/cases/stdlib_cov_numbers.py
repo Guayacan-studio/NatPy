@@ -60,6 +60,14 @@ def test_logs_and_sums() -> None:
     assert _error(lambda: math.fsum([1e308, 1e308])) == "OverflowError"
 
 
+def test_sum_whose_first_parts_add_exactly() -> None:
+    parts: list[float] = [2.161727821137838e+17, -2.220446049250313e-16, -3.410605131648481e-13, -2.161727821137838e+17]
+    print(math.fsum(parts), math.fsum([-x for x in parts]))
+    # Of the three parts these leave, the two largest add without an error.
+    parts = [2.0 ** 60 + 2.0 ** 8, 2.0 ** 64, -(2.0 ** 64), -1.0000000000000002, -(2.0 ** 60)]
+    print(math.fsum(parts), math.fsum([-x for x in parts]))
+
+
 def test_integers() -> None:
     top: int = 0x7FFFFFFFFFFFFFFF
     low: int = -top - 1
@@ -110,6 +118,11 @@ def test_random_refusals() -> None:
     print(sum(many), len(set(many)))
 
 
+def test_seeds_of_either_sign() -> None:
+    for seed in [0, 5, -5, 2 ** 40, -(2 ** 40)]:
+        print(seed, random.Random(seed).random())
+
+
 def test_module_generator() -> None:
     random.seed(11)
     state = random.getstate()
@@ -145,8 +158,10 @@ def test_time() -> None:
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_nan_and_infinity_pass_through, test_nan_and_infinity_pass_through.__name__)
     registry.add_test_method(test_logs_and_sums, test_logs_and_sums.__name__)
+    registry.add_test_method(test_sum_whose_first_parts_add_exactly, test_sum_whose_first_parts_add_exactly.__name__)
     registry.add_test_method(test_integers, test_integers.__name__)
     registry.add_test_method(test_statistics_of_too_little, test_statistics_of_too_little.__name__)
     registry.add_test_method(test_random_refusals, test_random_refusals.__name__)
+    registry.add_test_method(test_seeds_of_either_sign, test_seeds_of_either_sign.__name__)
     registry.add_test_method(test_module_generator, test_module_generator.__name__)
     registry.add_test_method(test_time, test_time.__name__)

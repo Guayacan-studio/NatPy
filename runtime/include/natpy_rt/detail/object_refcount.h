@@ -639,7 +639,7 @@ std::string natpy_boxed_str_utf8(const T& v);
 template <typename T>
 std::string natpy_boxed_format_utf8(const T& v, std::string_view spec);
 template <typename T>
-bool natpy_boxed_eq(const T& v, object* other);
+int natpy_boxed_eq(const T& v, object* other);
 template <typename T>
 size_t natpy_boxed_hash(const T& v);
 template <typename T>
@@ -707,7 +707,7 @@ public:
     bool natpy_dynamic_percent_tuple(std::vector<NatpyPercentArg>& out) override {
         return natpy_boxed_percent_tuple(value, out);
     }
-    bool natpy_own_eq(object* other) { return natpy_boxed_eq(value, other); }
+    int natpy_own_eq(object* other) { return natpy_boxed_eq(value, other); }
     bool natpy_own_truthy() { return natpy_boxed_truthy(value); }
     NatpyItems natpy_own_items(NatpyItemSink& sink)
         requires natpy_is_std_tuple_v<T>

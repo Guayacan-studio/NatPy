@@ -20,6 +20,7 @@
 
 #include <cctype>
 #include <charconv>
+#include <clocale>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -32,6 +33,10 @@
 #include <tuple>
 #include <type_traits>
 #include <utility>
+
+#if defined(__APPLE__)
+#include <xlocale.h>
+#endif
 
 #include "collections.h"
 #include "exceptions.h"
@@ -141,7 +146,7 @@ auto natpy_native_abs(T x) {
 // An arithmetic operator on operands of any types (a native integer in a native or generic
 // expression), in the C++ type it computes in -- its operands' promotions and usual arithmetic
 // conversions, deduced here so codegen never names a narrower one. Two integers wrap (above); any
-// other operands are the plain operator.
+// other operands are the plain operator, whose right one is boxed where the class's dunder takes an `object`.
 template <typename A, typename B>
 using natpy_arith_t = std::common_type_t<decltype(+std::declval<A>()), decltype(+std::declval<B>())>;
 
@@ -152,19 +157,22 @@ constexpr bool natpy_both_integers_v = std::is_integral_v<A> && std::is_integral
 template <typename A, typename B>
 constexpr auto natpy_arith_add(const A& a, const B& b) {
     if constexpr (natpy_both_integers_v<A, B>) return natpy_native_wrap_add<natpy_arith_t<A, B>>(a, b);
-    else return a + b;
+    else if constexpr (requires { a + b; }) return a + b;
+    else return a + natpy_box(b);
 }
 
 template <typename A, typename B>
 constexpr auto natpy_arith_sub(const A& a, const B& b) {
     if constexpr (natpy_both_integers_v<A, B>) return natpy_native_wrap_sub<natpy_arith_t<A, B>>(a, b);
-    else return a - b;
+    else if constexpr (requires { a - b; }) return a - b;
+    else return a - natpy_box(b);
 }
 
 template <typename A, typename B>
 constexpr auto natpy_arith_mul(const A& a, const B& b) {
     if constexpr (natpy_both_integers_v<A, B>) return natpy_native_wrap_mul<natpy_arith_t<A, B>>(a, b);
-    else return a * b;
+    else if constexpr (requires { a * b; }) return a * b;
+    else return a * natpy_box(b);
 }
 
 template <typename A>
@@ -573,6 +581,54 @@ auto natpy_arith_mod(A a, B b) {
 template <typename A, typename N>
 auto natpy_arith_pow(A a, N n) { return natpy_native_ipow<decltype(+a)>(a, static_cast<int64_t>(n)); }
 
+// `//`, `%` and `**` of Python numbers whose C++ types only an instantiation tells: two ints as ints, else as floats.
+template <typename A, typename B>
+auto natpy_generic_floordiv(A a, B b) {
+    if constexpr (std::is_integral_v<A> && std::is_integral_v<B>) return natpy_ifloordiv(a, b);
+    else return natpy_ffloordiv(static_cast<double>(a), static_cast<double>(b));
+}
+template <typename A, typename B>
+auto natpy_generic_mod(A a, B b) {
+    if constexpr (std::is_integral_v<A> && std::is_integral_v<B>) return natpy_imod(a, b);
+    else return natpy_fmod(static_cast<double>(a), static_cast<double>(b));
+}
+template <typename A, typename B>
+auto natpy_generic_pow(A a, B b) {
+    if constexpr (std::is_integral_v<A> && std::is_integral_v<B>) return natpy_int_pow(a, b);
+    else return natpy_float_pow(static_cast<double>(a), static_cast<double>(b));
+}
+template <typename A, typename B>
+double natpy_generic_truediv(A a, B b) {
+    if constexpr (std::is_integral_v<A> && std::is_integral_v<B>) return natpy_truediv(static_cast<int64_t>(a), static_cast<int64_t>(b));
+    else return natpy_truediv(static_cast<double>(a), static_cast<double>(b));
+}
+template <typename A, typename B>
+auto natpy_generic_divmod(A a, B b) {
+    return std::make_tuple(natpy_generic_floordiv(a, b), natpy_generic_mod(a, b));
+}
+
+// `/`, `//`, `%` and `**` on a type parameter whose Protocol declares the dunder: a number computes, a class has the member.
+template <typename A, typename B>
+decltype(auto) natpy_bound_truediv(const A& a, B&& b) {
+    if constexpr (std::is_arithmetic_v<A>) return natpy_generic_truediv(a, b);
+    else return natpy_member_access(a)->__truediv__(std::forward<B>(b));
+}
+template <typename A, typename B>
+decltype(auto) natpy_bound_floordiv(const A& a, B&& b) {
+    if constexpr (std::is_arithmetic_v<A>) return natpy_generic_floordiv(a, b);
+    else return natpy_member_access(a)->__floordiv__(std::forward<B>(b));
+}
+template <typename A, typename B>
+decltype(auto) natpy_bound_mod(const A& a, B&& b) {
+    if constexpr (std::is_arithmetic_v<A>) return natpy_generic_mod(a, b);
+    else return natpy_member_access(a)->__mod__(std::forward<B>(b));
+}
+template <typename A, typename B>
+decltype(auto) natpy_bound_pow(const A& a, B&& b) {
+    if constexpr (std::is_arithmetic_v<A>) return natpy_generic_pow(a, b);
+    else return natpy_member_access(a)->__pow__(std::forward<B>(b));
+}
+
 // `divmod(a, b)` on two `int`s, on numbers of which one is a `float`, and on native ones.
 inline std::tuple<int64_t, int64_t> natpy_idivmod(int64_t a, int64_t b) { return {natpy_ifloordiv(a, b), natpy_imod(a, b)}; }
 inline std::tuple<double, double> natpy_fdivmod(double a, double b) { return {natpy_ffloordiv(a, b), natpy_fmod(a, b)}; }
@@ -692,7 +748,6 @@ inline int64_t natpy_parse_int_base(std::string_view s, int64_t base) {
     const uint64_t limit = negative ? (static_cast<uint64_t>(INT64_MAX) + 1u) : static_cast<uint64_t>(INT64_MAX);
     bool overflow = false;
     bool prev_digit = prefixed;  // `0x_1f` is valid
-    bool any_digit = false;
     bool all_zero = true;
     for (size_t i = 0; i < t.size(); ++i) {
         const char c = t[i];
@@ -707,7 +762,6 @@ inline int64_t natpy_parse_int_base(std::string_view s, int64_t base) {
         else if (c >= 'A' && c <= 'Z') d = c - 'A' + 10;
         if (d < 0 || d >= effective) fail();
         prev_digit = true;
-        any_digit = true;
         if (d != 0) all_zero = false;
         if (!overflow) {
             if (magnitude > (limit - static_cast<uint64_t>(d)) / static_cast<uint64_t>(effective)) {
@@ -717,12 +771,25 @@ inline int64_t natpy_parse_int_base(std::string_view s, int64_t base) {
             }
         }
     }
-    if (!any_digit) fail();
     // base 0 without a prefix: a decimal literal, where a leading zero is only valid for zero itself.
     if (base == 0 && !prefixed && t[0] == '0' && !all_zero) fail();
     if (overflow) natpy_throw_overflow_error("int() literal too large for a 64-bit int: " + natpy_repr_escape_string(s));
     if (negative) return static_cast<int64_t>(~magnitude + 1u);
     return static_cast<int64_t>(magnitude);
+}
+
+// `strtod` with a decimal point whatever `locale.setlocale` chose. std::from_chars would be the natural choice, but libc++
+// has it for floats only from macOS 26 on.
+inline double natpy_strtod(const char* text, char** end) {
+#if defined(_WIN32)
+    static const _locale_t plain = ::_create_locale(LC_ALL, "C");  // natpy-state: the same locale in every image
+    return ::_strtod_l(text, end, plain);
+#elif defined(__APPLE__)
+    return ::strtod_l(text, end, LC_C_LOCALE);
+#else
+    static const locale_t plain = ::newlocale(LC_ALL_MASK, "C", locale_t{});  // natpy-state: the same locale in every image
+    return ::strtod_l(text, end, plain);
+#endif
 }
 
 inline double natpy_parse_float(std::string_view s) {
@@ -734,18 +801,11 @@ inline double natpy_parse_float(std::string_view s) {
     bool ok = !body.empty() && body.find_first_of("xX( \t\n\v\f\r") == std::string::npos;
     double result = 0.0;
     if (ok) {
-        // std::from_chars's floating-point overload would be the natural
-        // choice here (and is what natpy_parse_int uses for int), but it's
-        // unavailable on this project's macOS deployment target (libc++
-        // only ships it from macOS 26 -- an availability-annotated symbol,
-        // not a language feature gap). `strtod` gives the identical subject
-        // grammar (optional sign, digits, "inf"/"infinity"/"nan" case-
-        // insensitively) with no such restriction; a too-large-magnitude
-        // literal overflowing to +/-inf without raising also matches
-        // CPython's own `float("1e400") == inf` behavior.
+        // Its grammar is float()'s: an optional sign, digits, "inf"/"infinity"/"nan" in any case; a literal too large
+        // is an infinity in CPython too.
         const char* begin = body.c_str();
         char* end = nullptr;
-        result = std::strtod(begin, &end);
+        result = natpy_strtod(begin, &end);
         ok = end == begin + body.size();
     }
     if (!ok) {

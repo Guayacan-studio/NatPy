@@ -20,6 +20,8 @@
 
 #if defined(__APPLE__)
 #include <crt_externs.h>
+#elif !defined(_WIN32)
+#include <fstream>
 #endif
 
 #include "../natpy.h"
@@ -43,6 +45,15 @@ NatPy::rt::Ref<type> __type() {
     return *s;
 }
 
+bool natpy_order_by_class(object* lhs, object* rhs, const char* op) {
+    const bool less = op[0] == '<', or_equal = op[1] == '=';
+    const auto side = [&](bool below) { return below ? (or_equal ? NATPY_BELOW_LE : NATPY_BELOW_LT) : (or_equal ? NATPY_BELOW_GE : NATPY_BELOW_GT); };
+    int answer = natpy_own_compare(lhs, rhs, side(less));
+    if (answer < 0) answer = natpy_own_compare(rhs, lhs, side(!less));
+    if (answer < 0) natpy_throw_unordered(op, lhs, rhs);
+    return answer != 0;
+}
+
 NatPy::rt::Ref<type> natpy_int_class() {
     static auto* const s = new NatPy::rt::Ref<type>(natpy_make_ref<type>("int", "builtins", natpy_type_info<Boxed<int64_t>>()));
     return *s;
@@ -64,6 +75,14 @@ NatPy::rt::Ref<type> natpy_tuple_class() {
 }
 NatPy::rt::Ref<type> natpy_none_class() {
     static auto* const s = new NatPy::rt::Ref<type>(natpy_make_ref<type>("NoneType", "builtins"));
+    return *s;
+}
+NatPy::rt::Ref<type> natpy_function_class() {
+    static auto* const s = new NatPy::rt::Ref<type>(natpy_make_ref<type>("function", "builtins"));
+    return *s;
+}
+NatPy::rt::Ref<type> natpy_method_class() {
+    static auto* const s = new NatPy::rt::Ref<type>(natpy_make_ref<type>("method", "builtins"));
     return *s;
 }
 
@@ -110,21 +129,21 @@ NatpyHandling*& natpy_handling_top() noexcept {
 
 void natpy_throw_carrier(Ref<Exception> exc) { throw NatpyThrown{std::move(exc)}; }
 
-// --- key functions (I3) ---
+// --- the runtime's own classes: their TypeInfo, whose accessor anchors each vtable here (I3) ---
 
-void object::__natpy_key_function__() {}
-void type::__natpy_key_function__() {}
-void generic_type::__natpy_key_function__() {}
-void EnumType::__natpy_key_function__() {}
-void StringStorage::__natpy_key_function__() {}
-void Exception::__natpy_key_function__() {}
-void LookupError::__natpy_key_function__() {}
-void KeyError::__natpy_key_function__() {}
-void TypeError::__natpy_key_function__() {}
-void IndexError::__natpy_key_function__() {}
-void ValueError::__natpy_key_function__() {}
-void AssertionError::__natpy_key_function__() {}
-void NullPointerException::__natpy_key_function__() {}
+void object::__natpy_key_function__() {}  // the base of the overrides generated classes declare
+NATPY_RT_TYPE_INFO_DEFINE(type)
+NATPY_RT_TYPE_INFO_DEFINE(generic_type)
+NATPY_RT_TYPE_INFO_DEFINE(EnumType)
+NATPY_RT_TYPE_INFO_DEFINE(StringStorage)
+NATPY_RT_TYPE_INFO_DEFINE(Exception)
+NATPY_RT_TYPE_INFO_DEFINE(LookupError)
+NATPY_RT_TYPE_INFO_DEFINE(KeyError)
+NATPY_RT_TYPE_INFO_DEFINE(TypeError)
+NATPY_RT_TYPE_INFO_DEFINE(IndexError)
+NATPY_RT_TYPE_INFO_DEFINE(ValueError)
+NATPY_RT_TYPE_INFO_DEFINE(AssertionError)
+NATPY_RT_TYPE_INFO_DEFINE(NullPointerException)
 
 // --- sys.argv ---
 
@@ -151,37 +170,15 @@ const std::vector<std::string>& _argv_effective() {
     static auto* const fallback = new std::vector<std::string>([] {
         std::vector<std::string> out;
 #if defined(_WIN32)
-        for (int i = 0; i < __argc && __argv; ++i) {
-            out.emplace_back(__argv[i] ? __argv[i] : "");
-        }
+        if (__argv != nullptr) out.assign(__argv, __argv + __argc);  // null in a program with a wide entry point
 #elif defined(__APPLE__)
-        int n = *_NSGetArgc();
-        char** a = *_NSGetArgv();
-        for (int i = 0; i < n && a; ++i) {
-            out.emplace_back(a[i] ? a[i] : "");
-        }
+        char** const args = *_NSGetArgv();
+        out.assign(args, args + *_NSGetArgc());
 #else
-        std::FILE* f = std::fopen("/proc/self/cmdline", "rb");
-        if (f) {
-            std::string cur;
-            int c;
-            while ((c = std::fgetc(f)) != EOF) {
-                if (c == 0) {
-                    out.push_back(cur);
-                    cur.clear();
-                } else {
-                    cur.push_back(static_cast<char>(c));
-                }
-            }
-            if (!cur.empty()) {
-                out.push_back(cur);
-            }
-            std::fclose(f);
-        }
+        std::ifstream args("/proc/self/cmdline", std::ios::binary);
+        for (std::string arg; std::getline(args, arg, '\0');) out.push_back(arg);
 #endif
-        if (out.empty()) {
-            out.emplace_back("");
-        }
+        if (out.empty()) out.emplace_back();
         return out;
     }());
     return *fallback;
@@ -365,7 +362,7 @@ void* refill(ThreadLists& lists, size_t c) {
     unsigned n = 0;
     for (Block* b = got->next; b != nullptr; b = b->next) ++n;
     lists.classes[c].first = got->next;
-    lists.classes[c].room = n < kMostCached ? kMostCached - n : 0;
+    lists.classes[c].room = kMostCached - n;  // no chain is longer: a thread keeps no more, and takes fewer new ones
     return got;
 }
 
@@ -524,24 +521,13 @@ void natpy_rt_register_type(const TypeInfo& ti) noexcept {
     }
 }
 
+#if defined(NATPY_RT_NO_GC)
 namespace ref_list_detail {
 
 namespace {
-// Under the collector no list uses a RefSlotVector.
-void* allocate_slots(size_t n) {
-#if defined(NATPY_RT_NO_GC)
-    return small_alloc::allocate(n * sizeof(void*));
-#else
-    return ::operator new(n * sizeof(void*));
-#endif
-}
+void* allocate_slots(size_t n) { return small_alloc::allocate(n * sizeof(void*)); }
 void free_slots(void** slots, size_t n) noexcept {
-    if (slots == nullptr) return;
-#if defined(NATPY_RT_NO_GC)
-    small_alloc::deallocate(slots, n * sizeof(void*));
-#else
-    ::operator delete(slots);
-#endif
+    if (slots != nullptr) small_alloc::deallocate(slots, n * sizeof(void*));
 }
 }  // namespace
 
@@ -617,6 +603,7 @@ void RefSlotVector::release() noexcept {
 }
 
 }  // namespace ref_list_detail
+#endif
 
 void natpy_rt_bind_type(TypeInfo& ti, NatpyDisplayEntry* deep, NatpySecondaryEntry* secondary,
                         const NatpyBindPlan& plan, const int32_t* display_deltas,

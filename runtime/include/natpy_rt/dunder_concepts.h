@@ -104,29 +104,30 @@ concept NatpyHasDunderLen = requires(T& t) {
 // pick up an unrelated free/global `operator==` overload.
 template <typename T>
 concept NatpyHasDunderEq = requires(T& t, const Ref<T>& other) {
-    { t.operator==(other) } -> std::convertible_to<bool>;
+    { natpy_call_eq(t, other) } -> std::convertible_to<bool>;
 };
 
 // A user-authored `__lt__`/`__le__`/`__gt__`/`__ge__(self, other) -> bool`
 // each lowers to its own member `operator<`/`operator<=`/`operator>`/
 // `operator>=`. None is derived from another, as in CPython; the operators below
 // ask the right operand for the reflected one. Detected via an explicit
-// `t.operator OP (other)` call so only a member `T` itself declares is matched.
+// `t.operator OP (other)` call so only a member `T` itself declares is matched. Each is called through `natpy_call_eq` and
+// its siblings (type_info.h), which also serve a parameter that admits None.
 template <typename T>
 concept NatpyHasDunderLt = requires(T& t, const Ref<T>& other) {
-    { t.operator<(other) } -> std::convertible_to<bool>;
+    { natpy_call_lt(t, other) } -> std::convertible_to<bool>;
 };
 template <typename T>
 concept NatpyHasDunderLe = requires(T& t, const Ref<T>& other) {
-    { t.operator<=(other) } -> std::convertible_to<bool>;
+    { natpy_call_le(t, other) } -> std::convertible_to<bool>;
 };
 template <typename T>
 concept NatpyHasDunderGt = requires(T& t, const Ref<T>& other) {
-    { t.operator>(other) } -> std::convertible_to<bool>;
+    { natpy_call_gt(t, other) } -> std::convertible_to<bool>;
 };
 template <typename T>
 concept NatpyHasDunderGe = requires(T& t, const Ref<T>& other) {
-    { t.operator>=(other) } -> std::convertible_to<bool>;
+    { natpy_call_ge(t, other) } -> std::convertible_to<bool>;
 };
 
 // A value-category type that carries both a compiled `__hash__` and a
@@ -175,12 +176,13 @@ bool operator==(const Ref<T>& lhs, const Ref<T>& rhs) {
         if (const int answer = natpy_right_first_compare(lhs.get(), rhs.get(), NATPY_BELOW_EQ); answer >= 0) return answer != 0;
     }
     if constexpr (NatpyHasDunderEq<T>) {
-        return lhs->operator==(rhs);
+        return natpy_call_eq(*lhs.get(), rhs);
     } else {
         if (lhs.operator->() == rhs.operator->()) return true;
         if (!lhs || !rhs) return false;
         // The default `__eq__` leaves the answer to the right operand.
-        return lhs->natpy_dynamic_eq(rhs.operator->()) || (below && rhs->natpy_dynamic_eq(lhs.operator->()));
+        if constexpr (std::is_same_v<T, object> || below) return natpy_objects_eq(lhs.get(), rhs.get());
+        else return lhs->natpy_dynamic_eq(rhs.operator->());
     }
 }
 template <typename T>
@@ -191,10 +193,32 @@ bool operator!=(const Ref<T>& lhs, const Ref<T>& rhs) {
         int answer = natpy_right_first_compare(l, r, NATPY_BELOW_NE);
         if (answer < 0) answer = natpy_own_compare(l, r, NATPY_BELOW_NE);
         if (answer >= 0) return answer != 0;
-    } else if constexpr (requires { { lhs->operator!=(rhs) } -> std::same_as<bool>; }) {
-        return lhs->operator!=(rhs);
+    } else if constexpr (requires { { natpy_call_ne(*lhs.get(), rhs) } -> std::same_as<bool>; }) {
+        return natpy_call_ne(*lhs.get(), rhs);
     }
     return !(lhs == rhs);
+}
+// Whether some `T` may equal None.
+template <typename T>
+inline constexpr bool natpy_may_equal_none_v =
+    NatpyEqTakesNone<T> || std::is_same_v<T, object> || (natpy_below<T>() & NATPY_BELOW_EQ) != 0;
+template <typename T>
+bool natpy_equals_none(const Ref<T>& x) {
+    if constexpr (NatpyEqTakesNone<T>) {
+        return x->operator==(nullptr);
+    } else if constexpr (natpy_may_equal_none_v<T>) {
+        return natpy_object_equals_none(x.get());
+    } else {
+        return false;
+    }
+}
+template <typename T>
+bool natpy_differs_from_none(const Ref<T>& x) {
+    if constexpr (requires { { x->operator!=(nullptr) } -> std::same_as<bool>; }) {
+        return x->operator!=(nullptr);
+    } else {
+        return !natpy_equals_none(x);
+    }
 }
 template <typename T>
 bool operator<(const Ref<T>& lhs, const Ref<T>& rhs) {
@@ -202,13 +226,13 @@ bool operator<(const Ref<T>& lhs, const Ref<T>& rhs) {
         if (const int answer = natpy_right_first_compare(lhs.get(), rhs.get(), NATPY_BELOW_GT); answer >= 0) return answer != 0;
     }
     if constexpr (NatpyHasDunderLt<T>) {
-        return lhs->operator<(rhs);
+        return natpy_call_lt(*lhs.get(), rhs);
     } else {
         if constexpr ((natpy_below<T>() & NATPY_BELOW_LT) != 0) {
             if (const int answer = natpy_own_compare(lhs.get(), rhs.get(), NATPY_BELOW_LT); answer >= 0) return answer != 0;
         }
         if constexpr (NatpyHasDunderGt<T>) {
-            return rhs->operator>(lhs);
+            return natpy_call_gt(*rhs.get(), lhs);
         } else {
             if constexpr ((natpy_below<T>() & NATPY_BELOW_GT) != 0) {
                 if (const int answer = natpy_own_compare(rhs.get(), lhs.get(), NATPY_BELOW_GT); answer >= 0) return answer != 0;
@@ -223,13 +247,13 @@ bool operator<=(const Ref<T>& lhs, const Ref<T>& rhs) {
         if (const int answer = natpy_right_first_compare(lhs.get(), rhs.get(), NATPY_BELOW_GE); answer >= 0) return answer != 0;
     }
     if constexpr (NatpyHasDunderLe<T>) {
-        return lhs->operator<=(rhs);
+        return natpy_call_le(*lhs.get(), rhs);
     } else {
         if constexpr ((natpy_below<T>() & NATPY_BELOW_LE) != 0) {
             if (const int answer = natpy_own_compare(lhs.get(), rhs.get(), NATPY_BELOW_LE); answer >= 0) return answer != 0;
         }
         if constexpr (NatpyHasDunderGe<T>) {
-            return rhs->operator>=(lhs);
+            return natpy_call_ge(*rhs.get(), lhs);
         } else {
             if constexpr ((natpy_below<T>() & NATPY_BELOW_GE) != 0) {
                 if (const int answer = natpy_own_compare(rhs.get(), lhs.get(), NATPY_BELOW_GE); answer >= 0) return answer != 0;
@@ -244,13 +268,13 @@ bool operator>(const Ref<T>& lhs, const Ref<T>& rhs) {
         if (const int answer = natpy_right_first_compare(lhs.get(), rhs.get(), NATPY_BELOW_LT); answer >= 0) return answer != 0;
     }
     if constexpr (NatpyHasDunderGt<T>) {
-        return lhs->operator>(rhs);
+        return natpy_call_gt(*lhs.get(), rhs);
     } else {
         if constexpr ((natpy_below<T>() & NATPY_BELOW_GT) != 0) {
             if (const int answer = natpy_own_compare(lhs.get(), rhs.get(), NATPY_BELOW_GT); answer >= 0) return answer != 0;
         }
         if constexpr (NatpyHasDunderLt<T>) {
-            return rhs->operator<(lhs);
+            return natpy_call_lt(*rhs.get(), lhs);
         } else {
             if constexpr ((natpy_below<T>() & NATPY_BELOW_LT) != 0) {
                 if (const int answer = natpy_own_compare(rhs.get(), lhs.get(), NATPY_BELOW_LT); answer >= 0) return answer != 0;
@@ -265,13 +289,13 @@ bool operator>=(const Ref<T>& lhs, const Ref<T>& rhs) {
         if (const int answer = natpy_right_first_compare(lhs.get(), rhs.get(), NATPY_BELOW_LE); answer >= 0) return answer != 0;
     }
     if constexpr (NatpyHasDunderGe<T>) {
-        return lhs->operator>=(rhs);
+        return natpy_call_ge(*lhs.get(), rhs);
     } else {
         if constexpr ((natpy_below<T>() & NATPY_BELOW_GE) != 0) {
             if (const int answer = natpy_own_compare(lhs.get(), rhs.get(), NATPY_BELOW_GE); answer >= 0) return answer != 0;
         }
         if constexpr (NatpyHasDunderLe<T>) {
-            return rhs->operator<=(lhs);
+            return natpy_call_le(*rhs.get(), lhs);
         } else {
             if constexpr ((natpy_below<T>() & NATPY_BELOW_LE) != 0) {
                 if (const int answer = natpy_own_compare(rhs.get(), lhs.get(), NATPY_BELOW_LE); answer >= 0) return answer != 0;
@@ -416,7 +440,8 @@ constexpr bool natpy_truthy(const std::tuple<Ts...>&) {
 }
 template <typename... Ts>
 constexpr bool natpy_truthy(const std::optional<std::tuple<Ts...>>& v) {
-    return v.has_value() && sizeof...(Ts) > 0;
+    if constexpr (sizeof...(Ts) == 0) return false;
+    else return v.has_value();
 }
 
 // An `object` holding a value is as truthy as the value.

@@ -89,6 +89,10 @@ struct ResolvedParam {
     std::string default_cell;
     // The module the default is written in, whose names it uses.
     std::string default_module;
+    // What instantiates the cell of a default that depends on type parameters, which is a function template: those of the
+    // class and the function that it or the parameter's type names, substituted along with `type`. Such a default has a
+    // value per instantiation, made at each call that leaves the argument out.
+    std::vector<ResolvedType> default_type_args;
     // True iff the Python source rebinds this exact parameter name anywhere
     // in the function/method's own body (outline.h's Param::
     // is_reassigned_in_body, copied through unchanged at S4). Only actually
@@ -718,6 +722,7 @@ template <typename F>
 void map_types(std::vector<ResolvedParam>& params, F&& f) {
     for (ResolvedParam& p : params) {
         p.type = f(p.type);
+        for (ResolvedType& arg : p.default_type_args) arg = f(arg);
         if (p.variadic_element_type.has_value()) p.variadic_element_type = f(*p.variadic_element_type);
     }
 }
@@ -736,6 +741,9 @@ std::vector<ResolvedParam> dataclass_init_params(const std::vector<ResolvedField
 // the nearest class of `ci`'s chain declaring one, or the nearest dataclass (dataclass_init_params). nullopt when no class in the chain declares
 // either (`object()`'s empty constructor).
 std::optional<std::vector<ResolvedParam>> constructor_params(const ClassInterface& ci, const ClassLookup& find_class);
+
+// Whether the first `__init__` of `ci`'s chain is a builtin exception's, which takes any arguments.
+bool exception_ctor_is_builtin(const ClassInterface& ci, const ClassLookup& find_class);
 
 // Whether `@dataclass` gives `ci` itself the dunder `name` -- `__eq__` (eq=True), `__hash__`
 // (dataclass_hash_action other than Inherit), `__lt__`/`__le__`/`__gt__`/`__ge__`

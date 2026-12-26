@@ -289,7 +289,7 @@ def at_1_2_at_x_mode(x: Mode) -> None:
 
 
 def at_1_2_at_x_t[T](x: T) -> None:
-    y = [1, 2][x]
+    y = [1, 2][x]  # ERR subscript key of type 'T' is neither 'int' nor a 'SupportsIndex'/'slice'
 
 
 def n1_a_at_x_float(x: float) -> None:

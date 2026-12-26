@@ -171,11 +171,14 @@ struct NatpyDynOps {
     std::string (*repr)(void* self);
     std::string (*str)(void* self);
     std::string (*format)(void* self, std::string_view spec);
-    bool (*eq)(void* self, object* other);
+    int (*eq)(void* self, object* other);  // 0 or 1, -1 when its `==` takes no such operand
     size_t (*hash)(void* self);
     bool (*truthy)(void* self);  // null: every instance is true
     NatpyItems (*items)(void* self, NatpyItemSink& sink);  // null: no builtin container
     int (*compare)(void* self, object* other, unsigned op);  // null: outside the hierarchies that dispatch comparisons
+    bool eq_is_identity;  // `==` is `object`'s own
+    bool eq_takes_none;  // `==` may answer for None
+    bool eq_is_builtin;  // `==` of a number or a str
 };
 ```
 
@@ -193,7 +196,8 @@ which only `D`'s `__natpy_ti__` names, so its entries are compiled where `D`'s v
   else `object`'s defaults, `natpy_default_repr_utf8`/`str_utf8`/`format_utf8`/`eq`/`hash` (CPython's `object`
   behavior, called statically).
 - **`compare`** calls the class's own comparison dunder for a `NATPY_BELOW_*` bit, and answers -1 without one that takes
-  `other`. Only a class declaring `__ne__`, or of a hierarchy in which a subclass redefines a comparison, has it
+  `other`. Only a class declaring `__ne__`, a class that is not generic and has an ordering dunder (`natpy_orders`), or one
+  of a hierarchy in which a subclass redefines a comparison, has it
   ([classes-inheritance.md §5e](classes-inheritance.md)).
 - **`truthy` and `items` are null for most classes**: a class with neither `__bool__` nor `__len__` is always true, and
   only `list`, `tuple[T, ...]`, `dict` and `OrderedDict` hand out their items, whatever their element types, numbers
@@ -331,6 +335,7 @@ in this module, and holds each to having a runtime type: a bare generic class an
 | `isinstance(o, int)` | `natpy_is_int(...)`: a boxed `int` or `bool`, either of which then narrows to its `int64_t` |
 | `isinstance(o, (A, B))` | `(natpy_isa<A>(p) \|\| natpy_isa<B>(p))` |
 | `isinstance(o, tuple)` of an `object` or an abstract type (`Sequence[int]`) | `(p != nullptr && p->natpy_is_tuple())` |
+| `isinstance(v, C)` of a fixed tuple or a `range` | `true`/`false`, behind the operand's effects: neither has a class with a TypeInfo, so its static type decides (`sequence_value_is`, `src/sema/variance.h`) |
 | `isinstance(x, t)` with `t: type[T]` | `NatPy::rt::natpy_isinstance_type(t.get(), p)`; for a value operand, `natpy_isinstance_type_value<V>(t.get())` |
 | `issubclass(a, b)` with `a`, `b` class values | `NatPy::rt::natpy_issubclass(a.get(), b.get())` (§5a); two bare class names fold to `true`/`false` |
 | a narrowed read of a handle | `natpy_downcast_ref<D>(x)` / `natpy_downcast_nullable_ref<D>(x)` |

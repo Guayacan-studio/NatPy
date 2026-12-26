@@ -3,12 +3,9 @@
 #include <cctype>
 #include <algorithm>
 #include <cstdint>
-#include <functional>
 #include <optional>
 #include <sstream>
-#include <set>
 #include <string>
-#include <type_traits>
 #include <unordered_set>
 #include <vector>
 
@@ -26,6 +23,7 @@ namespace {
 
 using natpy::frontend::AstNode;
 using natpy::frontend::AstValue;
+using natpy::frontend::NameBinding;
 using natpy::ir::TypedFunctionBody;
 using natpy::ir::TypedNode;
 using natpy::sema::ResolvedFunction;
@@ -33,13 +31,6 @@ using natpy::sema::ResolvedType;
 using natpy::sema::TypeCategory;
 
 constexpr uint32_t kNoBlock = UINT32_MAX;
-
-std::optional<std::string> name_id(const AstNode& n) {
-    if (n.kind() != "Name") {
-        return std::nullopt;
-    }
-    return n.string_field("id");
-}
 
 // A reference-typed value is a non-`Value` category type that is neither a
 // bare type parameter nor a native C++ type -- exactly what codegen renders
@@ -51,14 +42,6 @@ bool is_ref_type(const ResolvedType& t) {
     return t.category == TypeCategory::Reference || t.category == TypeCategory::Interface;
 }
 
-// A node kind whose evaluation can raise (conservative -- see
-// refcount-elision.md). Over-inclusion only costs missed optimizations.
-bool kind_may_throw(const std::string& k) {
-    return k == "Call" || k == "Subscript" || k == "Attribute" || k == "BinOp" || k == "Compare" ||
-           k == "ListComp" || k == "SetComp" || k == "DictComp" || k == "GeneratorExp" ||
-           k == "FormattedValue" || k == "JoinedStr" || k == "Yield" || k == "YieldFrom";
-}
-
 // Does this subtree open its own scope we must not descend into for the
 // enclosing function's control flow (a nested def / lambda body)? Their
 // captures matter to escape analysis, handled separately.
@@ -66,21 +49,18 @@ bool opens_nested_scope(const std::string& k) {
     return k == "Lambda" || k == "FunctionDef";
 }
 
-bool is_closure_literal_kind(const std::string& k) {
-    return k == "Lambda" || k == "FunctionDef";
+// A call of the builtin `len`, which the checker accepts with exactly one positional argument: codegen
+// lowers it to `x->len()` (emit_source.cpp's kBuiltinClassRawLenNames path), so its argument sits in a
+// deref-only position.
+bool is_len_call(const AstNode& call, const TypedNode* typed) {
+    return is_name(&call.node("func"), "len") && !(typed != nullptr && typed->annotations.callee_name_rebound);
 }
 
-// `len(x)`, unshadowed and with exactly one positional argument: codegen
-// lowers it to `x->len()` (emit_source.cpp's kBuiltinClassRawLenNames path),
-// so its argument sits in a deref-only position.
-bool is_deref_only_builtin_call(const AstNode* func, const AstNode* call) {
-    if (func == nullptr || call == nullptr || func->kind() != "Name") {
-        return false;
-    }
-    if (func->string_field("id").value_or("") != "len") {
-        return false;
-    }
-    return call->list("args").size() == 1 && call->list("keywords").empty();
+// The names the statement `n` declares `global` or `nonlocal`, in nested defs too.
+void collect_shared_names(const AstNode& n, std::unordered_set<std::string>& out) {
+    natpy::frontend::visit_name_bindings(n, /*nested=*/true, [&](NameBinding kind, const std::string& name) {
+        if (kind == NameBinding::Global || kind == NameBinding::Nonlocal) out.insert(name);
+    });
 }
 
 // The builtins that call their `key=` argument before they return and never retain it. `map` and `filter` are
@@ -99,261 +79,93 @@ bool takes_synchronous_key(const std::string& builtin) {
 // another closure -- is assumed to outlive the frame.
 class ClosureEscapeScan {
 public:
-    ClosureEscapeScan(const ResolvedFunction* rf, const std::string& receiver) {
-        if (!receiver.empty()) {
-            unsafe_.insert(receiver);
-        }
-        if (rf != nullptr) {
-            for (const auto& p : rf->params) {
-                unsafe_.insert(p.name);
-            }
-        }
-    }
-
-    std::unordered_set<const AstNode*> run(const std::vector<natpy::ir::TypedNode>& stmts) {
-        for (const natpy::ir::TypedNode& s : stmts) {
+    explicit ClosureEscapeScan(const TypedFunctionBody& body) {
+        for (const TypedNode& s : body.body.children) {
             collect_key_calls(s);
-            collect(*s.ast);
+            collect_shared_names(*s.ast, leaked_);
+            collect_leaked(*s.ast, 0, false);
         }
-        for (const natpy::ir::TypedNode& s : stmts) {
-            uses(*s.ast, 0, false);
-        }
-        for (const natpy::ir::TypedNode& s : stmts) {
-            classify(*s.ast, 0);
-        }
-        return std::move(non_escaping_);
+        for (const TypedNode& s : body.body.children) classify(*s.ast, 0);
     }
 
-    // After run(): non_escaping_ plus the closures and bound methods inside a nested closure that die within that
-    // closure's own call, and so within the frame `self` belongs to.
-    std::unordered_set<const AstNode*> take_within_frame() { return std::move(within_frame_); }
+    // The closures the frame itself creates that die with it.
+    std::unordered_set<const AstNode*> non_escaping;
+    // Those, plus the closures and bound methods inside a nested closure that die within that closure's own
+    // call, and so within the frame `self` belongs to.
+    std::unordered_set<const AstNode*> within_frame;
 
 private:
-    std::unordered_map<std::string, std::vector<const AstNode*>> bound_;  // name -> closure literals
-    std::unordered_set<std::string> unsafe_;    // name also holds a non-closure / is another target
-    std::unordered_set<std::string> escaping_;  // name has a load use that is not a Call callee
-    std::unordered_set<const AstNode*> non_escaping_;
-    std::unordered_set<const AstNode*> within_frame_;
+    // The names whose value may outlive the frame: read anywhere but as the callee of a call the frame itself
+    // makes (returned, passed, stored, captured by a closure), or not the frame's own (`global`).
+    std::unordered_set<std::string> leaked_;
     // The calls that use their `key=` argument synchronously: one of the builtins, its name not rebound
     // (TypedAnnotations::callee_name_rebound), or `.sort` of a `list`. A user function or method of either name
     // may keep the closure it is handed.
     std::unordered_set<const AstNode*> key_calls_;
 
-    void collect_key_calls(const natpy::ir::TypedNode& n) {
-        const AstNode* f = n.ast != nullptr && n.ast->kind() == "Call" ? n.ast->child("func") : nullptr;
+    void collect_key_calls(const TypedNode& n) {
+        const AstNode* f = n.ast != nullptr && n.ast->kind() == "Call" ? &n.ast->node("func") : nullptr;
         if (is_kind(f, "Name")) {
-            if (!n.annotations.callee_name_rebound && takes_synchronous_key(f->string_field("id").value_or(""))) {
-                key_calls_.insert(n.ast);
-            }
+            if (!n.annotations.callee_name_rebound && takes_synchronous_key(name_read(f))) key_calls_.insert(n.ast);
         } else if (is_kind(f, "Attribute") && f->string_field("attr").value_or("") == "sort" && !n.children.empty() &&
-                   n.children[0].ast == f->child("value") && n.children[0].type.has_value()) {
-            const natpy::sema::TypeId& recv = n.children[0].type->id;
-            if (recv.name == "list" && (recv.module.empty() || recv.module == "builtins")) key_calls_.insert(n.ast);
+                   is_builtin(n.children[0].type, {"list"})) {
+            key_calls_.insert(n.ast);
         }
-        for (const natpy::ir::TypedNode& c : n.children) collect_key_calls(c);
+        for (const TypedNode& c : n.children) collect_key_calls(c);
     }
 
-    static const AstNode* lambda_value(const AstNode& n) {
-        const AstNode* v = n.child("value");
-        return is_kind(v, "Lambda") ? v : nullptr;
-    }
-    static std::string sole_name_target(const AstNode& assign) {
-        const std::vector<AstValue>& tg = assign.list("targets");
-        if (tg.size() == 1 && tg[0].is_node() && tg[0].as_node().kind() == "Name") {
-            return tg[0].as_node().string_field("id").value_or("");
-        }
-        return "";
-    }
-    void mark_unsafe(const AstNode& target) {
-        if (target.kind() == "Name") {
-            if (std::optional<std::string> id = target.string_field("id")) {
-                unsafe_.insert(*id);
-            }
-            return;
-        }
-        for_each_child(target, [&](const AstNode& c) { mark_unsafe(c); });
-    }
-    bool call_only(const std::string& name) const {
-        return bound_.count(name) != 0 && unsafe_.count(name) == 0 && escaping_.count(name) == 0;
-    }
-
-    // Pass 1: closure bindings, and every name that can also hold a
-    // non-closure (never a "call-only local closure").
-    void collect(const AstNode& n) {
-        const std::string& k = n.kind();
-        if (k == "Lambda") {
-            return;  // a nested scope -- its inner bindings are not ours
-        }
-        if (k == "FunctionDef") {
-            if (std::optional<std::string> nm = n.string_field("name"); nm && !nm->empty()) {
-                bound_[*nm].push_back(&n);
-            }
-            return;
-        }
-        if (k == "Assign") {
-            const std::string tgt = sole_name_target(n);
-            if (!tgt.empty() && lambda_value(n) != nullptr) {
-                bound_[tgt].push_back(lambda_value(n));
-            } else {
-                for (const AstNode& tv : n.nodes("targets")) {
-                    mark_unsafe(tv);
-                }
-            }
-        } else if (k == "AnnAssign") {
-            const AstNode* t = n.child("target");
-            if (is_kind(t, "Name")) {
-                const std::string id = t->string_field("id").value_or("");
-                if (lambda_value(n) != nullptr) {
-                    bound_[id].push_back(lambda_value(n));
-                } else if (n.child("value") != nullptr) {
-                    unsafe_.insert(id);
-                }
-            } else if (t != nullptr) {
-                mark_unsafe(*t);
-            }
-        } else if (k == "AugAssign" || k == "NamedExpr") {
-            if (const AstNode* t = n.child("target")) {
-                mark_unsafe(*t);
-            }
-        } else if (k == "For") {
-            if (const AstNode* t = n.child("target")) {
-                mark_unsafe(*t);
-            }
-        } else if (k == "Global" || k == "Nonlocal") {
-            for (const AstValue& nv : n.list("names")) {
-                if (nv.is_string()) {
-                    unsafe_.insert(nv.as_string());
-                }
-            }
-        } else if (k == "Delete") {
-            for (const AstNode& tv : n.nodes("targets")) {
-                mark_unsafe(tv);
-            }
-        } else if (k == "ExceptHandler") {
-            if (std::optional<std::string> nm = n.string_field("name"); nm && !nm->empty()) {
-                unsafe_.insert(*nm);
-            }
-        }
-        for_each_child(n, [&](const AstNode& c) { collect(c); });
-    }
-    // Pass 2: a load of a closure-bound name that is not the callee of a
-    // Call at frame depth means the closure value leaks (returned, passed,
-    // stored, or captured by another closure).
-    void uses(const AstNode& n, int depth, bool callee_pos) {
+    void collect_leaked(const AstNode& n, int depth, bool callee) {
         const std::string& k = n.kind();
         if (k == "Name") {
-            if (std::optional<std::string> id = n.string_field("id"); id && bound_.count(*id) != 0) {
-                if (depth != 0 || !callee_pos) {
-                    escaping_.insert(*id);
-                }
-            }
+            if ((depth != 0 || !callee) && n.node("ctx").kind() == "Load") leaked_.insert(name_read(&n));
             return;
         }
-        if (k == "Call") {
-            if (const AstNode* f = n.child("func")) {
-                uses(*f, depth, true);
-            }
-            for (const AstNode& av : n.nodes("args")) {
-                uses(av, depth, false);
-            }
-            for (const AstNode& kv : n.nodes("keywords")) {
-                if (const AstNode* v = kv.child("value")) {
-                    uses(*v, depth, false);
-                }
-            }
-            return;
-        }
-        if (k == "Lambda") {
-            if (const AstNode* b = n.child("body")) {
-                uses(*b, depth + 1, false);
-            }
-            if (const AstNode* a = n.child("args")) {
-                uses(*a, depth, false);  // default values evaluate in this scope
-            }
-            return;
-        }
-        if (k == "FunctionDef") {
-            for (const AstNode& sv : n.nodes("body")) {
-                uses(sv, depth + 1, false);
-            }
-            if (const AstNode* a = n.child("args")) {
-                uses(*a, depth, false);
-            }
-            for (const char* fld : {"decorator_list", "bases", "keywords"}) {
-                for (const AstNode& dv : n.nodes(fld)) {
-                    uses(dv, depth, false);
-                }
-            }
-            return;
-        }
-        if (k == "Assign" || k == "AnnAssign" || k == "AugAssign") {
-            if (const AstNode* v = n.child("value")) {
-                uses(*v, depth, false);
-            }
-            return;
-        }
-        if (k == "For") {
-            if (const AstNode* it = n.child("iter")) {
-                uses(*it, depth, false);
-            }
-            for (const char* fld : {"body", "orelse"}) {
-                for (const AstNode& sv : n.nodes(fld)) {
-                    uses(sv, depth, false);
-                }
-            }
-            return;
-        }
-        for_each_child(n, [&](const AstNode& c) { uses(c, depth, false); });
+        const AstNode* func = k == "Call" ? &n.node("func") : nullptr;
+        // Default values evaluate in the enclosing scope.
+        const AstNode* args = opens_nested_scope(k) ? &n.node("args") : nullptr;
+        for_each_child(n, [&](const AstNode& c) {
+            collect_leaked(c, args != nullptr && &c != args ? depth + 1 : depth, &c == func);
+        });
     }
-    // Pass 3: record the closure literals that do NOT outlive the frame.
+
+    // The local that is all the assignment `s` stores to; "" for any other target.
+    static std::string sole_name_target(const AstNode& s) {
+        if (s.kind() == "AnnAssign") return name_read(&s.node("target"));
+        const std::vector<AstValue>& targets = s.list("targets");
+        return targets.size() == 1 ? name_read(&targets[0].as_node()) : std::string();
+    }
+
+    // Records the closure literals that do NOT outlive the frame.
     void classify(const AstNode& n, int depth) {
         const std::string& k = n.kind();
         auto found = [&](const AstNode* closure) {
-            within_frame_.insert(closure);
-            if (depth == 0) non_escaping_.insert(closure);
+            within_frame.insert(closure);
+            if (depth == 0) non_escaping.insert(closure);
         };
         if (k == "Call") {
-            const AstNode* f = n.child("func");
-            if (is_kind(f, "Lambda")) {
-                found(f);  // (1) immediately invoked
-            }
-            if (key_calls_.count(&n) != 0) {  // (3) a synchronous `key=`
+            const AstNode& f = n.node("func");
+            if (f.kind() == "Lambda") found(&f);  // (1) immediately invoked
+            if (key_calls_.count(&n) != 0) {      // (3) a synchronous `key=`
                 for (const AstNode& kv : n.nodes("keywords")) {
                     if (kv.string_field("arg").value_or("") != "key") continue;
-                    const AstNode* v = kv.child("value");
-                    if (is_kind(v, "Lambda")) found(v);
-                    if (is_kind(v, "Attribute")) within_frame_.insert(v);  // a bound method
+                    const AstNode& v = kv.node("value");
+                    if (v.kind() == "Lambda") found(&v);
+                    if (v.kind() == "Attribute") within_frame.insert(&v);  // a bound method
                 }
             }
         }
-        if (depth == 0) {
-            if ((k == "Assign" || k == "AnnAssign") && lambda_value(n) != nullptr) {
-                std::string id;
-                if (k == "Assign") {
-                    id = sole_name_target(n);
-                } else if (const AstNode* t = n.child("target"); is_kind(t, "Name")) {
-                    id = t->string_field("id").value_or("");
-                }
-                if (!id.empty() && call_only(id)) {
-                    found(lambda_value(n));  // (2) bound to a call-only local
-                }
-            } else if (k == "FunctionDef") {
-                if (std::optional<std::string> nm = n.string_field("name");
-                    nm && !nm->empty() && call_only(*nm) && n.list("decorator_list").empty()) {
-                    found(&n);  // (2) bound to a call-only local
-                }
+        if (depth == 0) {  // (2) bound to a call-only local
+            if ((k == "Assign" || k == "AnnAssign") && is_kind(n.child("value"), "Lambda")) {
+                const std::string id = sole_name_target(n);
+                if (!id.empty() && leaked_.count(id) == 0) found(n.child("value"));
+            } else if (k == "FunctionDef" && leaked_.count(n.string_field("name").value_or("")) == 0) {
+                found(&n);
             }
         }
-        const int d = (is_closure_literal_kind(k)) ? depth + 1 : depth;
+        const int d = opens_nested_scope(k) ? depth + 1 : depth;
         for_each_child(n, [&](const AstNode& c) { classify(c, d); });
     }
 };
-
-std::unordered_set<const AstNode*> compute_non_escaping_closures(const natpy::ir::TypedFunctionBody& body,
-                                                                const ResolvedFunction* rf,
-                                                                const std::string& receiver) {
-    return ClosureEscapeScan(rf, receiver).run(body.body.children);
-}
 
 struct LoopCtx {
     uint32_t continue_target;
@@ -377,13 +189,13 @@ struct TryCtx {
 class Builder {
 public:
     Builder(const TypedFunctionBody& body, const ResolvedFunction* rf, std::string receiver_name,
-            const std::unordered_map<const AstNode*, TypedNode*>& types, const CfgOptions& options)
-        : body_(body), rf_(rf), receiver_name_(std::move(receiver_name)), types_(types), options_(options) {}
+            const std::unordered_map<const AstNode*, TypedNode*>& types)
+        : body_(body), rf_(rf), receiver_name_(std::move(receiver_name)), types_(types) {}
 
     FunctionCfg build() {
         cfg_.qualified_name = body_.qualified_name;
         collect_ref_names();
-        non_escaping_closures_ = compute_non_escaping_closures(body_, rf_, receiver_name_);
+        non_escaping_closures_ = std::move(ClosureEscapeScan(body_).non_escaping);
 
         entry_ = new_block("entry");
         cfg_.entry = entry_;
@@ -408,12 +220,9 @@ private:
     const TypedFunctionBody& body_;
     const ResolvedFunction* rf_;
     std::string receiver_name_;
-    CfgOptions options_;
     const std::unordered_map<const AstNode*, TypedNode*>& types_;
 
     FunctionCfg cfg_;
-    // The `<receiver>.<attr>` nodes being stored to by the current statement (track_receiver_field_reads).
-    std::set<const AstNode*> store_targets_;
     uint32_t entry_ = 0;
     uint32_t normal_exit_ = 0;
     uint32_t abnormal_exit_ = 0;
@@ -457,9 +266,6 @@ private:
     }
 
     void add_edge(uint32_t from, uint32_t to) {
-        if (from == kNoBlock || to == kNoBlock) {
-            return;
-        }
         auto& s = cfg_.blocks[from].succ;
         if (std::find(s.begin(), s.end(), to) == s.end()) {
             s.push_back(to);
@@ -474,47 +280,34 @@ private:
         return std::find(cfg_.ref_names.begin(), cfg_.ref_names.end(), n) != cfg_.ref_names.end();
     }
 
-    bool is_erased_enum_identity_read(const AstNode* n) const {
+    // Null for code the checker dropped, and for syntax it types no node for.
+    const TypedNode* typed(const AstNode* n) const {
         auto it = types_.find(n);
-        return it != types_.end() && it->second != nullptr &&
-               it->second->annotations.erased_enum_identity_read;
+        return it == types_.end() ? nullptr : it->second;
     }
 
-    const ResolvedType* typed_type_of(const AstNode* n) const {
-        auto it = types_.find(n);
-        if (it == types_.end() || it->second == nullptr || !it->second->type.has_value()) {
-            return nullptr;
-        }
-        return &*it->second->type;
+    bool is_erased_enum_identity_read(const AstNode* n) const {
+        const TypedNode* t = typed(n);
+        return t != nullptr && t->annotations.erased_enum_identity_read;
+    }
+
+    void add_ref_name(const std::string& n) {
+        if (!is_ref_name(n)) cfg_.ref_names.push_back(n);
     }
 
     void collect_ref_names() {
         std::vector<std::string>& names = cfg_.ref_names;
         std::vector<std::string>& params = cfg_.ref_param_names;
-        auto add = [&](const std::string& n, bool is_param) {
-            if (n.empty()) {
-                return;
-            }
-            if (std::find(names.begin(), names.end(), n) == names.end()) {
-                names.push_back(n);
-            }
-            if (is_param && std::find(params.begin(), params.end(), n) == params.end()) {
-                params.push_back(n);
-            }
-        };
-        if (!receiver_name_.empty()) {
-            add(receiver_name_, true);
-        }
-        if (rf_ != nullptr) {
-            for (const auto& p : rf_->params) {
-                natpy::sema::ParamPassing pass = p.type.passing();
-                if (pass == natpy::sema::ParamPassing::Ref || pass == natpy::sema::ParamPassing::NullableRef) {
-                    add(p.name, true);
-                }
+        if (!receiver_name_.empty()) params.push_back(receiver_name_);
+        for (const auto& p : rf_->params) {
+            natpy::sema::ParamPassing pass = p.type.passing();
+            if (pass == natpy::sema::ParamPassing::Ref || pass == natpy::sema::ParamPassing::NullableRef) {
+                params.push_back(p.name);
             }
         }
+        names = params;
         // Locals: any Name assignment target bound from a reference-typed value.
-        walk_typed_for_ref_locals(body_.body, add);
+        collect_ref_locals(body_.body);
         // A name declared `global` or `nonlocal` anywhere in the function (a nested def included) is a module
         // variable or a captured cell, not a function-scoped local: it outlives this frame, so a last use here
         // is not the end of its life and it must never be moved from or borrowed. It leaves the tracked
@@ -524,7 +317,7 @@ private:
         // The scan walks the source AST, not the typed tree: a nested def's body is only reachable from there.
         std::unordered_set<std::string> shared;
         for (const TypedNode& stmt : body_.body.children) {
-            collect_global_nonlocal_names(*stmt.ast, shared);
+            collect_shared_names(*stmt.ast, shared);
         }
         if (!shared.empty()) {
             auto is_shared = [&](const std::string& n) { return shared.count(n) != 0; };
@@ -535,51 +328,21 @@ private:
         }
     }
 
-    static void collect_global_nonlocal_names(const AstNode& n, std::unordered_set<std::string>& out) {
-        if (n.kind() == "Global" || n.kind() == "Nonlocal") {
-            for (const AstValue& nv : n.list("names")) {
-                if (nv.is_string()) out.insert(nv.as_string());
+    void collect_ref_locals(const TypedNode& tn) {
+        auto bind = [&](const AstNode& target, const AstNode* value) {
+            const TypedNode* v = typed(value);
+            if (target.kind() == "Name" && v != nullptr && v->type.has_value() && is_ref_type(*v->type)) {
+                add_ref_name(name_read(&target));
             }
-            return;
+        };
+        if (is_kind(tn.ast, "Assign")) {
+            for (const AstNode& target : tn.ast->nodes("targets")) bind(target, tn.ast->child("value"));
+        } else if (is_kind(tn.ast, "AnnAssign")) {
+            bind(tn.ast->node("target"), tn.ast->child("value"));
+        } else if (is_kind(tn.ast, "For")) {
+            bind(tn.ast->node("target"), tn.ast->child("target"));
         }
-        for_each_child(n, [&](const AstNode& c) { collect_global_nonlocal_names(c, out); });
-    }
-    void walk_typed_for_ref_locals(const TypedNode& tn, const std::function<void(const std::string&, bool)>& add) {
-        const AstNode* a = tn.ast;
-        if (a != nullptr) {
-            const std::string& k = a->kind();
-            if (k == "Assign") {
-                for (const AstNode& tv : a->nodes("targets")) {
-                    if (std::optional<std::string> id = name_id(tv)) {
-                        const ResolvedType* vt = typed_type_of(a->child("value"));
-                        if (vt != nullptr && is_ref_type(*vt)) {
-                            add(*id, false);
-                        }
-                    }
-                }
-            } else if (k == "AnnAssign") {
-                if (const AstNode* tgt = a->child("target")) {
-                    if (std::optional<std::string> id = name_id(*tgt)) {
-                        const ResolvedType* vt = typed_type_of(a->child("value"));
-                        const ResolvedType* at = typed_type_of(a->child("annotation"));
-                        if ((vt != nullptr && is_ref_type(*vt)) || (at != nullptr && is_ref_type(*at))) {
-                            add(*id, false);
-                        }
-                    }
-                }
-            } else if (k == "For") {
-                if (const AstNode* tgt = a->child("target")) {
-                    if (std::optional<std::string> id = name_id(*tgt)) {
-                        if (const ResolvedType* et = typed_type_of(tgt); et != nullptr && is_ref_type(*et)) {
-                            add(*id, false);
-                        }
-                    }
-                }
-            }
-        }
-        for (const TypedNode& c : tn.children) {
-            walk_typed_for_ref_locals(c, add);
-        }
+        for (const TypedNode& c : tn.children) collect_ref_locals(c);
     }
 
     static bool is_container_insert_attr(const std::string& attr) {
@@ -601,15 +364,16 @@ private:
     const AstNode* statement_ = nullptr;
     bool per_item_ = false;  // inside what a comprehension evaluates for each item
 
-    // S5.7's verdict on this node's own operation (noexcept-inference.md §6) when it classified it, the
-    // coarse kind rule otherwise.
-    bool node_may_throw(const AstNode& expr) const { return node_may_throw_or(expr, kind_may_throw(expr.kind())); }
-    bool node_may_throw_or(const AstNode& node, bool fallback) const {
-        auto it = types_.find(&node);
-        if (it != types_.end() && it->second != nullptr && it->second->annotations.may_throw.has_value()) {
-            return *it->second->annotations.may_throw;
-        }
-        return fallback;
+    // Whether anything the statement `s` runs can raise: S5.7's verdict (noexcept-inference.md §6), and yes where it
+    // gave none.
+    bool may_throw(const AstNode& s) const {
+        const TypedNode* t = typed(&s);
+        return t == nullptr || t->annotations.may_throw.value_or(true);
+    }
+
+    // The exception edges of the statement being built, from `b`.
+    void wire_statement(uint32_t b) {
+        if (may_throw(*statement_)) wire_exception_edges(b);
     }
 
     // `__emit_cpp__("...")`: its C++ reads the names it mentions, or the arguments it is given, after anything written above
@@ -617,7 +381,6 @@ private:
     bool reads_in_glue(uint32_t b, const AstNode& call) {
         const std::optional<natpy::frontend::GlueCall> glue = natpy::frontend::glue_call(call);
         if (!glue.has_value()) return false;
-        if (node_may_throw(call)) wire_exception_edges(b);
         for (const natpy::frontend::GlueCall::Argument& a : glue->args) emit_reads(b, a.value, ReadRole::Plain);
         if (!glue->args.empty()) return true;
         const std::string& code = glue->text;
@@ -634,11 +397,11 @@ private:
 
     // Emit Read events for every reference-typed Name in `expr` (evaluation
     // order, left to right), tagging each with the syntactic role of the
-    // position it flows into (`role` is the role of `expr` itself). Wires
-    // exception edges for every potentially-throwing sub-expression. Does not
-    // descend into nested def/lambda bodies (those are ClosureCapture reads).
+    // position it flows into (`role` is the role of `expr` itself; `expr` may be
+    // null). Does not descend into nested def/lambda bodies (those are
+    // ClosureCapture reads).
     void emit_reads(uint32_t b, const AstNode* expr, ReadRole role) {
-        if (expr == nullptr || b == kNoBlock) {
+        if (expr == nullptr) {
             return;
         }
         const std::string& k = expr->kind();
@@ -647,13 +410,8 @@ private:
             return;
         }
         if (k == "Name") {
-            if (std::optional<std::string> id = name_id(*expr); id && is_ref_name(*id)) {
-                emit_read(b, expr, *id, role);
-            }
+            if (std::string id = name_read(expr); is_ref_name(id)) emit_read(b, expr, id, role);
             return;
-        }
-        if (node_may_throw(*expr)) {
-            wire_exception_edges(b);
         }
 
         // A display's `*src`/`**src` unpacking entry only iterates `src`
@@ -674,13 +432,9 @@ private:
             const std::vector<AstValue>& keys = expr->list("keys");
             const std::vector<AstValue>& values = expr->list("values");
             for (size_t i = 0; i < values.size(); ++i) {
-                bool unpack = i >= keys.size() || !keys[i].is_node();
-                if (!unpack) {
-                    emit_reads(b, &keys[i].as_node(), ReadRole::ContainerElement);
-                }
-                if (values[i].is_node()) {
-                    emit_reads(b, &values[i].as_node(), unpack ? ReadRole::Plain : ReadRole::ContainerElement);
-                }
+                const bool unpack = !keys[i].is_node();
+                if (!unpack) emit_reads(b, &keys[i].as_node(), ReadRole::ContainerElement);
+                emit_reads(b, &values[i].as_node(), unpack ? ReadRole::Plain : ReadRole::ContainerElement);
             }
             return;
         }
@@ -688,38 +442,30 @@ private:
         if (k == "Call") {
             // `functools.partial(...)` lowered to a closure: the target's receiver and the bound values are
             // captured by value and the closure outlives this expression, so they escape like any capture.
-            if (auto it = types_.find(expr);
-                it != types_.end() && it->second != nullptr && it->second->kind == natpy::ir::TypedNodeKind::Lambda) {
+            if (const TypedNode* t = typed(expr); t != nullptr && t->kind == natpy::ir::TypedNodeKind::Lambda) {
                 emit_closure_capture_reads(b, *expr, true);
                 return;
             }
-            const AstNode* func = expr->child("func");
+            const AstNode& func = expr->node("func");
             ReadRole arg_role = ReadRole::CallArg;
-            if (func != nullptr) {
-                if (func->kind() == "Attribute") {
-                    emit_reads(b, func->child("value"), ReadRole::MethodReceiver);
-                    if (is_container_insert_attr(func->string_field("attr").value_or(""))) {
-                        arg_role = ReadRole::ContainerElement;
-                    }
-                } else {
-                    emit_reads(b, func, ReadRole::Plain);
-                    // `len(x)` is not a call at all once lowered: it becomes
-                    // `x->len()`, i.e. the argument is a method RECEIVER, not
-                    // an argument handed to an opaque callee. Modelling it as
-                    // `CallArg` disqualified the argument from borrowing --
-                    // the flow has no resolved callee to follow -- even though
-                    // the emitted C++ is byte-identical to the `x.len()`
-                    // spelling, which does borrow. Deliberately only `len`:
-                    // the other compiler-lowered builtins pass the handle to
-                    // an RT helper taking a `Ref<T>`, where a `T*` is not a
-                    // drop-in.
-                    auto call_it = types_.find(expr);
-                    bool rebound = call_it != types_.end() && call_it->second != nullptr &&
-                                   call_it->second->annotations.callee_name_rebound;
-                    if (!rebound && is_deref_only_builtin_call(func, expr)) {
-                        arg_role = ReadRole::MethodReceiver;
-                    }
+            if (func.kind() == "Attribute") {
+                emit_reads(b, &func.node("value"), ReadRole::MethodReceiver);
+                if (is_container_insert_attr(func.string_field("attr").value_or(""))) {
+                    arg_role = ReadRole::ContainerElement;
                 }
+            } else {
+                emit_reads(b, &func, ReadRole::Plain);
+                // `len(x)` is not a call at all once lowered: it becomes
+                // `x->len()`, i.e. the argument is a method RECEIVER, not
+                // an argument handed to an opaque callee. Modelling it as
+                // `CallArg` disqualified the argument from borrowing --
+                // the flow has no resolved callee to follow -- even though
+                // the emitted C++ is byte-identical to the `x.len()`
+                // spelling, which does borrow. Deliberately only `len`:
+                // the other compiler-lowered builtins pass the handle to
+                // an RT helper taking a `Ref<T>`, where a `T*` is not a
+                // drop-in.
+                if (is_len_call(*expr, typed(expr))) arg_role = ReadRole::MethodReceiver;
             }
             // A closure argument's captures escape unless the structural
             // classifier proved the closure does not outlive this frame
@@ -735,12 +481,7 @@ private:
                 emit_call_arg(a, a.kind() == "Starred" ? ReadRole::ContainerElement : arg_role);
             }
             for (const AstNode& kv : expr->nodes("keywords")) {
-                if (kv.child("value") != nullptr) {
-                    emit_call_arg(*kv.child("value"), arg_role);
-                }
-            }
-            if (is_kind(func, "Attribute")) {
-                emit_receiver_member_read(b, *func, ReadRole::MethodReceiver);
+                emit_call_arg(kv.node("value"), arg_role);
             }
             return;
         }
@@ -771,9 +512,6 @@ private:
                 return;
             }
             emit_reads(b, expr->child("value"), ReadRole::AttrBase);
-            if (store_targets_.count(expr) == 0) {
-                emit_receiver_member_read(b, *expr, ReadRole::AttrBase);
-            }
             return;
         }
         if (k == "Subscript") {
@@ -784,6 +522,7 @@ private:
         if (k == "Yield") {
             // The consumer gets the value: a last use gives it up, and it leaves the frame.
             emit_reads(b, expr->child("value"), ReadRole::StoreRHS);
+            wire_exception_edges(b);  // a generator dropped here raises GeneratorExit (control-flow.md §3a)
             return;
         }
         if (k == "Compare" && identity_test(*expr)) {
@@ -791,19 +530,17 @@ private:
                 const bool name = is_kind(o, "Name");
                 emit_reads(b, o, name ? ReadRole::Identity : ReadRole::Plain);
             };
-            operand(expr->child("left"));
-            for (const AstValue& o : expr->list("comparators")) operand(o.is_node() ? &o.as_node() : nullptr);
+            operand(&expr->node("left"));
+            for (const AstNode& o : expr->nodes("comparators")) operand(&o);
             return;
         }
         if (k == "ListComp" || k == "SetComp" || k == "DictComp" || k == "GeneratorExp") {
             const bool outer = per_item_;
-            const std::vector<AstValue>& clauses = expr->list("generators");
-            for (size_t i = 0; i < clauses.size(); ++i) {
-                if (!clauses[i].is_node()) continue;
+            for (const AstNode& clause : expr->nodes("generators")) {
                 // Only the first clause's source is evaluated once.
-                emit_reads(b, clauses[i].as_node().child("iter"), ReadRole::IterSource);
+                emit_reads(b, &clause.node("iter"), ReadRole::IterSource);
                 per_item_ = true;
-                for (const AstNode& test : clauses[i].as_node().nodes("ifs")) emit_reads(b, &test, ReadRole::Plain);
+                for (const AstNode& test : clause.nodes("ifs")) emit_reads(b, &test, ReadRole::Plain);
             }
             for (const char* part : {"key", "value", "elt"}) emit_reads(b, expr->child(part), ReadRole::Plain);
             per_item_ = outer;
@@ -817,8 +554,8 @@ private:
     // Every operator is `is` or `is not`.
     static bool identity_test(const AstNode& compare) {
         const std::vector<AstValue>& ops = compare.list("ops");
-        return !ops.empty() && std::all_of(ops.begin(), ops.end(), [](const AstValue& op) {
-            return op.is_node() && (op.as_node().kind() == "Is" || op.as_node().kind() == "IsNot");
+        return std::all_of(ops.begin(), ops.end(), [](const AstValue& op) {
+            return op.as_node().kind() == "Is" || op.as_node().kind() == "IsNot";
         });
     }
 
@@ -838,8 +575,8 @@ private:
         for_each_child(fn, [&](const AstNode& c) { read_names_in(b, c, role); });
     }
     void read_names_in(uint32_t b, const AstNode& n, ReadRole role) {
-        if (std::optional<std::string> id = name_id(n); id && is_ref_name(*id)) {
-            emit_read(b, &n, *id, role);
+        if (std::string id = name_read(&n); is_ref_name(id)) {
+            emit_read(b, &n, id, role);
             return;
         }
         for_each_child(n, [&](const AstNode& c) { read_names_in(b, c, role); });
@@ -869,7 +606,7 @@ private:
     // Returns the block later events belong to: a fresh `.cont` block when a
     // throw edge was already wired from `b` inside a try.
     uint32_t emit_def(uint32_t b, const std::string& var, const AstNode* value, const AstNode* site) {
-        if (b == kNoBlock || !is_ref_name(var)) {
+        if (!is_ref_name(var)) {
             return b;
         }
         if (!tries_.empty() && exc_wired_.count(b) != 0) {
@@ -881,83 +618,19 @@ private:
         return b;
     }
 
-    // `<receiver>.<attr> = ...`: a Def of the field, under CfgOptions::
-    // track_receiver_field_defs. Named "<receiver>.<attr>" and recorded in
-    // field_def_names rather than ref_names, so nothing that versions
-    // ref_names sees a new variable. Emitted *after* the store's own reads,
-    // so the field is defined at the point the store completes.
-    // `<receiver>.<attr>` loaded, under CfgOptions::track_receiver_field_reads.
-    void emit_receiver_member_read(uint32_t b, const AstNode& attribute, ReadRole role) {
-        if (!options_.track_receiver_field_reads || b == kNoBlock || receiver_name_.empty()) {
-            return;
-        }
-        const AstNode* base = attribute.child("value");
-        if (base == nullptr || !name_id(*base) || *name_id(*base) != receiver_name_) {
-            return;
-        }
-        std::string attr = attribute.string_field("attr").value_or("");
-        if (!attr.empty()) {
-            cfg_.blocks[b].events.push_back({Event::Kind::Read, &attribute, receiver_name_ + "." + attr, nullptr, role});
-        }
-    }
-
-    // Marks `target` (and a tuple/list target's elements) as stored to, so its own `<receiver>.<attr>` is not
-    // read; returns the marks to drop once the statement's reads are emitted.
-    std::vector<const AstNode*> mark_store_targets(const AstNode& target) {
-        std::vector<const AstNode*> marked;
-        std::vector<const AstNode*> work{&target};
-        while (!work.empty()) {
-            const AstNode* t = work.back();
-            work.pop_back();
-            if (t->kind() == "Tuple" || t->kind() == "List") {
-                for (const AstNode& ev : t->nodes("elts")) {
-                    work.push_back(&ev);
-                }
-            } else if (t->kind() == "Starred" && t->child("value") != nullptr) {
-                work.push_back(t->child("value"));
-            } else if (t->kind() == "Attribute" && store_targets_.insert(t).second) {
-                marked.push_back(t);
+    // The stores of the statement being built into `target`, left to right: a name is defined (from `value`, unless it
+    // is one element of an unpacking), and a store through a base reads the base and may raise, the names before it
+    // already bound. Returns the block that later events belong to.
+    uint32_t emit_store(uint32_t b, const AstNode& target, const AstNode* value) {
+        for_each_stored(target, [&](const AstNode& t) {
+            if (t.kind() == "Name") {
+                b = emit_def(b, name_read(&t), &t == &target ? value : nullptr, &t);
+            } else {
+                wire_statement(b);
+                emit_reads(b, &t, ReadRole::Plain);
             }
-        }
-        return marked;
-    }
-
-    void unmark_store_targets(const std::vector<const AstNode*>& marked) {
-        for (const AstNode* t : marked) store_targets_.erase(t);
-    }
-
-    inline static const std::vector<AstValue> kNoElements;
-
-    void emit_receiver_field_def(uint32_t b, const AstNode& target, const AstNode* value) {
-        if (!options_.track_receiver_field_defs || b == kNoBlock || receiver_name_.empty()) {
-            return;
-        }
-        // `self.a, (self.b, *self.c) = ...` defines each.
-        for (const AstValue& e : target.kind() == "Tuple" || target.kind() == "List" ? target.list("elts") : kNoElements) {
-            if (e.is_node()) {
-                emit_receiver_field_def(b, e.as_node(), nullptr);
-            }
-        }
-        if (target.kind() == "Starred" && target.child("value") != nullptr) {
-            emit_receiver_field_def(b, *target.child("value"), nullptr);
-        }
-        if (target.kind() != "Attribute") {
-            return;
-        }
-        const AstNode* base = target.child("value");
-        if (base == nullptr || !name_id(*base) || *name_id(*base) != receiver_name_) {
-            return;
-        }
-        std::string attr = target.string_field("attr").value_or("");
-        if (attr.empty()) {
-            return;
-        }
-        std::string var = receiver_name_ + "." + attr;
-        if (std::find(cfg_.field_def_names.begin(), cfg_.field_def_names.end(), var) ==
-            cfg_.field_def_names.end()) {
-            cfg_.field_def_names.push_back(var);
-        }
-        cfg_.blocks[b].events.push_back({Event::Kind::Def, &target, var, value});
+        });
+        return b;
     }
 
     uint32_t build_stmt_list(uint32_t cur, const std::vector<TypedNode>& stmts) {
@@ -973,14 +646,11 @@ private:
 
     uint32_t build_raw_stmt_list(uint32_t cur, const std::vector<AstValue>& stmts) {
         uint32_t b = cur;
-        for (const AstValue& sv : stmts) {
+        for (const AstNode& s : natpy::frontend::NodeRange(stmts)) {
             if (b == kNoBlock) {
                 break;
             }
-            if (!sv.is_node()) {
-                continue;
-            }
-            b = build_raw_stmt(b, sv.as_node());
+            b = build_raw_stmt(b, s);
         }
         return b;
     }
@@ -993,11 +663,13 @@ private:
         statement_ = &s;
         const std::string& k = s.kind();
 
+        if (k == "While") return build_while(cur, s);
+        if (k == "For") return build_for(cur, s);
+        if (k == "Try") return build_try(cur, s);
+        wire_statement(cur);
+        if (k == "If") return build_if(cur, s);
         if (k == "FunctionDef") {
             emit_closure_capture_reads(cur, s, closure_escapes(s));
-            return cur;
-        }
-        if (k == "Pass" || k == "Global" || k == "Nonlocal") {
             return cur;
         }
         if (k == "Expr") {
@@ -1010,54 +682,23 @@ private:
             // StoreRHS when any target stores through a base (obj.f = / a[i] =
             // -- the value escapes into the store).
             bool any_store_target = false;
-            for (const AstNode& tv : s.nodes("targets")) {
-                if (!name_id(tv)) {
-                    any_store_target = true;
-                }
-            }
+            for (const AstNode& target : s.nodes("targets")) any_store_target |= target.kind() != "Name";
             emit_reads(cur, s.child("value"), any_store_target ? ReadRole::StoreRHS : ReadRole::AssignRHS);
-            for (const AstNode& tgt : s.nodes("targets")) {
-                if (std::optional<std::string> id = name_id(tgt)) {
-                    cur = emit_def(cur, *id, s.child("value"), &tgt);
-                } else {
-                    std::vector<const AstNode*> marked = mark_store_targets(tgt);
-                    emit_reads(cur, &tgt, ReadRole::Plain);  // store through a base: the base is read
-                    unmark_store_targets(marked);
-                    emit_receiver_field_def(cur, tgt, s.child("value"));
-                }
-            }
+            for (const AstNode& target : s.nodes("targets")) cur = emit_store(cur, target, s.child("value"));
             return cur;
         }
         if (k == "AnnAssign") {
             const AstNode* value = s.child("value");
-            const AstNode* tgt = s.child("target");
-            const bool name_target = tgt != nullptr && name_id(*tgt).has_value();
-            emit_reads(cur, value, name_target ? ReadRole::AssignRHS : ReadRole::StoreRHS);
-            if (tgt != nullptr) {
-                if (std::optional<std::string> id = name_id(*tgt); id && value != nullptr) {
-                    cur = emit_def(cur, *id, value, tgt);
-                } else if (!name_target) {
-                    std::vector<const AstNode*> marked = mark_store_targets(*tgt);
-                    emit_reads(cur, tgt, ReadRole::Plain);
-                    unmark_store_targets(marked);
-                    if (value != nullptr) {
-                        emit_receiver_field_def(cur, *tgt, value);
-                    }
-                }
-            }
-            return cur;
+            const AstNode& target = s.node("target");
+            if (value == nullptr) return cur;  // a declaration alone runs nothing
+            emit_reads(cur, value, target.kind() == "Name" ? ReadRole::AssignRHS : ReadRole::StoreRHS);
+            return emit_store(cur, target, value);
         }
         if (k == "AugAssign") {
-            const AstNode* tgt = s.child("target");
-            emit_reads(cur, tgt, ReadRole::Plain);
+            const AstNode& target = s.node("target");
+            emit_reads(cur, &target, ReadRole::Plain);
             emit_reads(cur, s.child("value"), ReadRole::Plain);
-            if (tgt != nullptr) {
-                if (std::optional<std::string> id = name_id(*tgt)) {
-                    cur = emit_def(cur, *id, nullptr, tgt);
-                } else {
-                    emit_receiver_field_def(cur, *tgt, nullptr);
-                }
-            }
+            if (target.kind() == "Name") return emit_def(cur, name_read(&target), nullptr, &target);
             return cur;
         }
         if (k == "Return") {
@@ -1075,8 +716,8 @@ private:
         }
         if (k == "Delete") {
             for (const AstNode& tgt : s.nodes("targets")) {
-                if (std::optional<std::string> id = name_id(tgt)) {
-                    cur = emit_def(cur, *id, nullptr, &tgt);  // kill
+                if (tgt.kind() == "Name") {
+                    cur = emit_def(cur, name_read(&tgt), nullptr, &tgt);  // kill
                 } else {
                     emit_reads(cur, &tgt, ReadRole::Plain);
                 }
@@ -1084,15 +725,11 @@ private:
             return cur;
         }
         if (k == "Break") {
-            if (!loops_.empty()) {
-                route_jump(cur, loops_.back().break_target, loops_.back().finally_depth);
-            }
+            route_jump(cur, loops_.back().break_target, loops_.back().finally_depth);
             return kNoBlock;
         }
         if (k == "Continue") {
-            if (!loops_.empty()) {
-                route_jump(cur, loops_.back().continue_target, loops_.back().finally_depth);
-            }
+            route_jump(cur, loops_.back().continue_target, loops_.back().finally_depth);
             return kNoBlock;
         }
         if (k == "Assert") {
@@ -1101,19 +738,7 @@ private:
             wire_exception_edges(cur);
             return cur;
         }
-        if (k == "If") {
-            return build_if(cur, s);
-        }
-        if (k == "While") {
-            return build_while(cur, s);
-        }
-        if (k == "For") {
-            return build_for(cur, s);
-        }
-        if (k == "Try") {
-            return build_try(cur, s);
-        }
-        return cur;
+        return cur;  // Pass, Global and Nonlocal run nothing
     }
 
     uint32_t build_if(uint32_t cur, const AstNode& s) {
@@ -1145,6 +770,7 @@ private:
     uint32_t build_while(uint32_t cur, const AstNode& s) {
         uint32_t header = new_block("while.header");
         add_edge(cur, header);
+        wire_statement(header);
         emit_reads(header, s.child("test"), ReadRole::Plain);
 
         const std::vector<AstValue>& orelse = s.list("orelse");
@@ -1180,9 +806,8 @@ private:
         // hazard the `auto&& __list_src` bind in emit_source.cpp works
         // around by hand under --no-gc).
         emit_reads(header, s.child("iter"), ReadRole::IterSource);
-        // Advancing the iterator can raise (a generator's body, a user `__next__`): S5.7's verdict on the
-        // whole loop when it classified it, which covers its iteration; otherwise assume it can.
-        if (node_may_throw_or(s, true)) wire_exception_edges(header);
+        // Advancing the iterator can raise (a generator's body, a user `__next__`).
+        if (may_throw(s)) wire_exception_edges(header);
 
         const std::vector<AstValue>& orelse = s.list("orelse");
         uint32_t after = new_block("for.after");
@@ -1192,14 +817,7 @@ private:
         uint32_t body_entry = new_block("for.body");
         add_edge(header, body_entry);
         // The loop target is (re)bound each iteration, at the top of the body.
-        if (const AstNode* tgt = s.child("target")) {
-            if (std::optional<std::string> id = name_id(*tgt)) {
-                body_entry = emit_def(body_entry, *id, nullptr, tgt);
-            } else {
-                // tuple/list unpack target: each element name is a def
-                body_entry = emit_unpack_defs(body_entry, *tgt);
-            }
-        }
+        body_entry = emit_store(body_entry, s.node("target"), nullptr);
         loops_.push_back({header, post, finallys_.size()});
         uint32_t body_exit = build_raw_stmt_list(body_entry, s.list("body"));
         if (body_exit != kNoBlock) {
@@ -1214,26 +832,6 @@ private:
             }
         }
         return post;
-    }
-
-    uint32_t emit_unpack_defs(uint32_t b, const AstNode& target) {
-        const std::string& k = target.kind();
-        if (k == "Name") {
-            if (std::optional<std::string> id = name_id(target)) {
-                b = emit_def(b, *id, nullptr, &target);
-            }
-            return b;
-        }
-        if (k == "Tuple" || k == "List") {
-            for (const AstNode& ev : target.nodes("elts")) {
-                b = emit_unpack_defs(b, ev);
-            }
-        } else if (k == "Starred") {
-            if (const AstNode* v = target.child("value")) {
-                b = emit_unpack_defs(b, *v);
-            }
-        }
-        return b;
     }
 
     uint32_t build_try(uint32_t cur, const AstNode& s) {
@@ -1283,7 +881,7 @@ private:
         for (size_t i = 0; i < handlers.size(); ++i) {
             const AstNode& h = handlers[i].as_node();
             uint32_t he = handler_entries[i];
-            if (std::optional<std::string> bound = h.string_field("name"); bound && !bound->empty()) {
+            if (std::optional<std::string> bound = h.string_field("name")) {
                 he = emit_def(he, *bound, nullptr, &h);
             }
             uint32_t h_exit = build_raw_stmt_list(he, h.list("body"));
@@ -1329,7 +927,7 @@ private:
 
 }  // namespace
 
-std::string FunctionCfg::dump(const LivenessResult* live) const {
+std::string FunctionCfg::dump(const LivenessResult& live) const {
     std::ostringstream os;
     os << "cfg " << qualified_name << "  entry=B" << entry << "\n";
     os << "  ref_names:";
@@ -1361,7 +959,7 @@ std::string FunctionCfg::dump(const LivenessResult* live) const {
         os << "\n";
         for (const Event& e : b.events) {
             os << "      " << (e.kind == Event::Kind::Read ? "read " : "def  ") << e.var;
-            if (live != nullptr && e.kind == Event::Kind::Read && live->is_true_last_use(&e)) {
+            if (e.kind == Event::Kind::Read && live.is_true_last_use(&e)) {
                 os << " LAST";
             }
             os << "\n";
@@ -1370,18 +968,14 @@ std::string FunctionCfg::dump(const LivenessResult* live) const {
     return os.str();
 }
 
-std::unordered_set<const AstNode*> closures_within_frame(const TypedFunctionBody& body, const ResolvedFunction* rf,
-                                                         const std::string& receiver_name) {
-    ClosureEscapeScan scan(rf, receiver_name);
-    scan.run(body.body.children);
-    return scan.take_within_frame();
+std::unordered_set<const AstNode*> closures_within_frame(const TypedFunctionBody& body) {
+    return std::move(ClosureEscapeScan(body).within_frame);
 }
 
 FunctionCfg build_function_cfg(const TypedFunctionBody& body, const ResolvedFunction* rf,
                                const std::string& receiver_name,
-                               const std::unordered_map<const AstNode*, TypedNode*>& types,
-                               const CfgOptions& options) {
-    Builder builder(body, rf, receiver_name, types, options);
+                               const std::unordered_map<const AstNode*, TypedNode*>& types) {
+    Builder builder(body, rf, receiver_name, types);
     return builder.build();
 }
 

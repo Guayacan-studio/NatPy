@@ -153,14 +153,10 @@ struct function_conversion_trait<std::function<R(A...)>, std::function<R2(A2...)
 template <typename R, typename... A, typename R2, typename... A2>
 struct function_conversion_trait<Function<R(A...)>, Function<R2(A2...)>> {
     static Function<R2(A2...)> apply(const Function<R(A...)>& fn) {
-        if constexpr (std::is_same_v<Function<R(A...)>, Function<R2(A2...)>>) {
-            return fn;
-        } else {
-            if (!fn) return Function<R2(A2...)>();
-            return Function<R2(A2...)>::natpy_with_identity(
-                function_conversion_trait<std::function<R(A...)>, std::function<R2(A2...)>>::apply(fn.natpy_std()),
-                fn.natpy_identity());
-        }
+        if (!fn) return Function<R2(A2...)>();
+        return Function<R2(A2...)>::natpy_with_identity(
+            function_conversion_trait<std::function<R(A...)>, std::function<R2(A2...)>>::apply(fn.natpy_std()),
+            fn.natpy_identity());
     }
 };
 
@@ -210,6 +206,14 @@ template <typename TTo, typename TFrom>
 inline constexpr bool is_optional_to_nullable_object_case_v =
     is_optional<TFrom>::value && std::is_same_v<TTo, NullableRef<object>>;
 
+// Into a std::optional<Function<...>>, from one or from a Function: a `Callable | None` seen with another signature.
+template <typename TTo, typename TFrom>
+inline constexpr bool is_optional_function_case_v = false;
+template <typename G, typename F>
+inline constexpr bool is_optional_function_case_v<std::optional<G>, std::optional<F>> = is_function_case_v<G, F>;
+template <typename G, typename F>
+inline constexpr bool is_optional_function_case_v<std::optional<G>, F> = is_function_case_v<G, F>;
+
 template <typename TTo, typename TFrom>
 inline constexpr bool is_nullable_lift_case_v = is_ref<TFrom>::value && is_nullable_ref<TTo>::value;
 
@@ -236,7 +240,8 @@ inline constexpr bool is_object_erasure_case_v =
 template <typename TTo, typename TFrom>
 inline constexpr bool has_conversion_case_v =
     is_identity_case_v<TTo, TFrom> || is_view_case_v<TTo, TFrom> || is_tuple_case_v<TTo, TFrom> ||
-    is_function_case_v<TTo, TFrom> || is_optional_to_nullable_object_case_v<TTo, TFrom> ||
+    is_function_case_v<TTo, TFrom> || is_optional_function_case_v<TTo, TFrom> ||
+    is_optional_to_nullable_object_case_v<TTo, TFrom> ||
     is_nullable_lift_case_v<TTo, TFrom> || is_nullable_to_nullable_case_v<TTo, TFrom> ||
     is_direct_construct_case_v<TTo, TFrom> || is_object_erasure_case_v<TTo, TFrom>;
 
@@ -259,6 +264,7 @@ TTo natpy_variance_convert(const TFrom& value) {
     using variance_detail::is_nullable_lift_case_v;
     using variance_detail::is_nullable_to_nullable_case_v;
     using variance_detail::is_object_erasure_case_v;
+    using variance_detail::is_optional_function_case_v;
     using variance_detail::is_optional_to_nullable_object_case_v;
     using variance_detail::is_tuple_case_v;
     using variance_detail::is_view_case_v;
@@ -298,6 +304,12 @@ TTo natpy_variance_convert(const TFrom& value) {
         // resolves incorrectly by never routing element conversions through
         // `natpy_variance_convert` at all.
         return variance_detail::function_conversion_trait<TFrom, TTo>::apply(value);
+    } else if constexpr (is_optional_function_case_v<TTo, TFrom>) {
+        if constexpr (is_function_case_v<typename TTo::value_type, TFrom>) {
+            return TTo(natpy_variance_convert<typename TTo::value_type>(value));
+        } else {
+            return value.has_value() ? TTo(natpy_variance_convert<typename TTo::value_type>(*value)) : TTo();
+        }
     } else if constexpr (is_optional_to_nullable_object_case_v<TTo, TFrom>) {
         // std::optional<V> -> NullableRef<object>: `nullopt` is `None`,
         // never boxed; a present value is boxed on demand (never eagerly

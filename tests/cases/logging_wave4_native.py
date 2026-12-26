@@ -133,7 +133,7 @@ def test_rotation_policies() -> None:
 def test_rotating_file_handler_rolls_over() -> None:
     # native-only: NatPy puts RotatingFileHandler in `logging` itself,
     # CPython in `logging.handlers`.
-    base: str = "logging_wave4_rot.tmp"
+    base: str = "logging_wave4_rot_" + str(os.getpid()) + ".tmp"
     _rm(base)
     _rm(base + ".1")
     _rm(base + ".2")
@@ -157,7 +157,7 @@ def test_rotating_file_handler_rolls_over() -> None:
 
 
 def test_rotation_of_a_file_that_was_removed() -> None:
-    base: str = "natpy_rot_gone.log"
+    base: str = "natpy_rot_gone_" + str(os.getpid()) + ".log"
     for name in [base, base + ".1", base + ".2"]:
         _rm(name)
     lg: logging.Logger = logging.getLogger("w4n.gone")

@@ -170,7 +170,9 @@ like a C++ reserved word or a reserved C++ name (`new`, `auto`, `friend`,
 `NULL`, ...): both are spelled in every type the program writes, so they keep
 their source spelling and such a name is a compile error. Variables,
 functions, methods and parameters of those names are renamed in the emitted
-C++ instead (`cpp_safe_identifier`, type_mapping.cpp).
+C++ instead (`cpp_safe_identifier`, type_mapping.cpp), and so are those named
+`swap`, which the C++ library calls on any type it moves: native code reaches
+`swap` as `swap_npy7`.
 
 A method's receiver is the C++ object itself, so its name cannot be rebound: `self = x` and `self += x` are compile errors.
 
@@ -353,6 +355,14 @@ those. A path from `__init__`'s entry to the end of its body or to a `return`
 that leaves such a field unassigned is a compile-time error
 (`analysis/definite_init.cpp`, S5.4), not a runtime surprise, and it costs
 nothing at runtime.
+The paths are those of definite assignment
+([control-flow.md §5](../03-semantics/control-flow.md)): a handler finds unset
+what its `try` stores after something that may raise, so
+`try: self.a = f()` with an `except ValueError: pass` is rejected, while a
+handler that raises, stores the field or calls a `NoReturn` function is not. Unpacking, a spread, hashing a key and the
+truth of a class with a `__bool__` or `__len__`, its own or a subclass's, may raise, but not unpacking a fixed tuple into as
+many names, spreading a builtin container or hashing a number or a string; `is`, and comparing, adding, subtracting or multiplying
+numbers and strings, may not.
 
 The bar is "unsafe sentinel", not "CPython would raise `AttributeError`".
 CPython raises for an unassigned `int` field too, but its empty state here is
@@ -834,7 +844,8 @@ subclass of the class `L` that declares `__add__` declares `__radd__`, `L` gets 
 that makes the test, and two virtual functions the subclass overrides: which class declares the dunder
 (`__radd____natpy_decl_L`), and the dunder called with an `L` on the left (`__radd____natpy_from_L`). Every other `+` calls
 `__add__` directly. The reflected dunder must return what `L.__add__` does, or a subclass of it (a compile error
-otherwise); one whose parameter does not take an `L` is not asked. A class of another library keeps the operators it was
+otherwise). It may have further parameters with defaults or be overloaded, when the first signature that takes an `L`
+runs; one that takes no `L`, or has type parameters of its own, is not asked. A class of another library keeps the operators it was
 compiled with. `a += b` where only a subclass declares `__iadd__` is a compile error at the assignment.
 
 ## 5b. Compiler-native interfaces: `Iterable[T]`/`Sequence[T]`/`Mapping[K,V]`

@@ -150,7 +150,7 @@ public:
 
     template <class T>
     const T* as() const {
-        if (type_ == nullptr || object_ == nullptr) return nullptr;
+        if (type_ == nullptr) return nullptr;  // no C++ exception: another language's, which `catch (...)` takes too
         return static_cast<const T*>(natpy_foreign_base(type_, object_, natpy_foreign_name<T>()));
     }
 
@@ -166,6 +166,8 @@ class NatpyForeignProbe {
 public:
     template <class T>
     const T* as() const {
+        // Another language's exception, which `catch (...)` takes too: libstdc++ rethrows it only once.
+        if (held_ == nullptr) return nullptr;
         try {
             throw;
         } catch (const T& e) {
@@ -174,6 +176,9 @@ public:
             return nullptr;
         }
     }
+
+private:
+    std::exception_ptr held_ = std::current_exception();
 };
 #endif
 

@@ -377,6 +377,8 @@ struct TypedAnnotations {
     std::optional<size_t> nested_def_id;
     // An AnnAssign: the type its annotation names, or the one a bare `Final` takes from its value.
     std::optional<natpy::sema::ResolvedType> declared_type;
+    // A lambda whose C++ parameters are `auto`: those that some call gives None, which are declared with this type.
+    std::map<std::string, natpy::sema::ResolvedType> nullable_lambda_params;
     // A nested `def` (FunctionDef node): its parameters in declaration order, keyword-only ones last, a type per
     // annotated one, and its result (nullopt for `-> None` or no annotation).
     std::vector<std::pair<std::string, std::optional<natpy::sema::ResolvedType>>> nested_def_params;
@@ -1105,9 +1107,7 @@ struct TypedNode {
 inline std::vector<const natpy::frontend::AstNode*> positional_args(const TypedNode& call) {
     if (call.annotations.expanded_args != nullptr) return call.annotations.expanded_args->args;
     std::vector<const natpy::frontend::AstNode*> out;
-    for (const natpy::frontend::AstValue& a : call.ast->list("args")) {
-        if (a.is_node()) out.push_back(&a.as_node());
-    }
+    for (const natpy::frontend::AstNode& a : call.ast->nodes("args")) out.push_back(&a);
     return out;
 }
 

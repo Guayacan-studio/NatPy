@@ -518,11 +518,6 @@ struct ModuleOutline {
 ModuleOutline extract_outline(AstNode module_ast, const std::string& dotted_name,
                               natpy::diagnostics::DiagnosticSink& diagnostics);
 
-// Whether `stmt` is a module-level `__cpp_include__(...)` statement (an
-// `Expr` wrapping a call to the bare name `__cpp_include__`). S2 records it
-// in ModuleOutline::cpp_includes; S5 skips it like a docstring.
-bool is_module_cpp_include_stmt(const AstNode& stmt);
-
 // Appends the ImportDecl(s) of one top-level `Import`/`ImportFrom` statement to `outline.imports`,
 // exactly as S2 does for an unconditional import. S2.6 uses it for a selected conditional-import arm.
 void extract_import_statement(const AstNode& stmt, ModuleOutline& outline,

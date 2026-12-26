@@ -187,15 +187,11 @@ public:
         return *found;
     }
 
-    // Returns the list stored at `field_name`, or a shared empty list if
-    // the field is absent or not a list value.
+    // The list at `field_name`, empty for a kind of node without that field. Throws if the field is no list.
     const std::vector<AstValue>& list(const std::string& field_name) const {
         static const std::vector<AstValue> empty_list;
         const AstValue* value = get(field_name);
-        if (value == nullptr || !value->is_list()) {
-            return empty_list;
-        }
-        return value->as_list();
+        return value == nullptr ? empty_list : value->as_list();
     }
 
     // The nodes of the list at `field_name`: every element, but for the holes of `kw_defaults` and a dict display's

@@ -159,7 +159,7 @@ the bundle stays exactly what the build wrote.
     { "name": "otherlib", "version": "2.3.0" }
   ],
   "natpy_compiler_version": "0.9.3",
-  "abi_epoch": 8,
+  "abi_epoch": 9,
   "embeds_source": false,
   "compat": {
     "toolchain": "clang", "toolchain_major": 17,

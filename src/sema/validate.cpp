@@ -597,10 +597,21 @@ std::optional<std::pair<const ClassInterface*, const ResolvedFunction*>> nearest
     return std::nullopt;
 }
 
-// Rules A and B of modules.md §5: a value type inherits only from value types, and overrides none of its base's methods.
+// Rules A and B of modules.md §5: a value type inherits only from value types, and overrides none of its base's methods;
+// and only a value type inherits from one, whose struct has no object to share its identity.
 void check_value_type_bases(const ClassDecl& cls, const ClassInterface& ci, const ClassLookup& lookup,
                             DiagnosticSink& diagnostics) {
-    if (!cls.is_value_type) return;  // an enum is a value type too, over a base of its own kind
+    if (!cls.is_value_type) {
+        for (const ResolvedBase& b : ci.bases) {
+            const ClassInterface* base = lookup(b.id);
+            if (ci.is_value_type || base == nullptr || !base->is_value_type || base->enum_kind != EnumKind::None) continue;
+            diagnostics.emplace_back(Severity::Error, Stage::Resolve,
+                                     "class '" + cls.name + "' cannot inherit from value type '" +
+                                         type_id_display(b.id, /*with_nullable=*/false) + "' -- make it a @value_type too",
+                                     cls.span);
+        }
+        return;  // an enum is a value type too, over a base of its own kind
+    }
     for (const ResolvedBase& b : ci.bases) {
         const ClassInterface* base = lookup(b.id);
         if (base == nullptr) continue;  // `object`, an enum's or an exception's marker
@@ -777,22 +788,29 @@ std::string inline_rejection(const FunctionSig& fn, const ClassInterface* ci) {
 
 }  // namespace
 
+std::vector<std::string> missing_type_arguments(const TypeId& id, const ClassLookup& lookup) {
+    std::vector<std::string> out;
+    if (id.name == "type") return out;
+    const ClassInterface* ci = lookup(id);
+    if (ci != nullptr && !ci->type_params.empty() && id.args.empty()) {
+        std::string params;
+        for (const ResolvedTypeParam& tp : ci->type_params) params += (params.empty() ? "" : ", ") + tp.name;
+        out.push_back("generic class '" + ci->name + "' needs its type arguments here: '" + ci->name + "[" + params + "]'");
+    }
+    for (const TypeId& arg : id.args) {
+        for (std::string& message : missing_type_arguments(arg, lookup)) out.push_back(std::move(message));
+    }
+    return out;
+}
+
 // Rule: a generic class in a signature, a field, a base or a type parameter's default has its type arguments: C++ has no
 // type for a bare `list`. `type[list]` is the class itself.
 void check_type_arguments(const ResolvedInterface& own, const std::map<std::string, ResolvedInterface>& imports,
                           DiagnosticSink& diagnostics) {
-    const std::function<void(const TypeId&, const SourceSpan&)> check = [&](const TypeId& id, const SourceSpan& span) {
-        if (id.name == "type") return;
-        const ClassInterface* ci = find_any_class(id, own, imports);
-        if (ci != nullptr && !ci->type_params.empty() && id.args.empty()) {
-            std::string params;
-            for (const ResolvedTypeParam& tp : ci->type_params) params += (params.empty() ? "" : ", ") + tp.name;
-            diagnostics.emplace_back(Severity::Error, Stage::Resolve,
-                                     "generic class '" + ci->name + "' needs its type arguments here: '" + ci->name + "[" +
-                                         params + "]'",
-                                     span);
+    const auto check = [&](const TypeId& id, const SourceSpan& span) {
+        for (std::string& message : missing_type_arguments(id, [&](const TypeId& c) { return find_any_class(c, own, imports); })) {
+            diagnostics.emplace_back(Severity::Error, Stage::Resolve, std::move(message), span);
         }
-        for (const TypeId& arg : id.args) check(arg, span);
     };
     // Inside `class Box[T]`, C++ reads a parameter `other: Box` or `other: Box | None` as the class at hand.
     const auto check_function = [&](const ResolvedFunction& fn, const ClassInterface* owner) {
@@ -970,7 +988,7 @@ void validate_dataclasses(const ModuleOutline& outline, const ResolvedInterface&
 void check_cpp_reserved_names(const ModuleOutline& outline, DiagnosticSink& diagnostics) {
     auto check_type_params = [&](const std::vector<TypeParamInfo>& params, const SourceSpan& span) {
         for (const TypeParamInfo& tp : params) {
-            if (natpy::codegen::cpp_safe_identifier(tp.name) == tp.name) continue;
+            if (!natpy::codegen::is_reserved_in_cpp(tp.name)) continue;
             diagnostics.emplace_back(Severity::Error, Stage::Resolve,
                                      "type parameter '" + tp.name +
                                          "' is a reserved word in C++, which NatPy compiles to; rename it",
@@ -978,7 +996,7 @@ void check_cpp_reserved_names(const ModuleOutline& outline, DiagnosticSink& diag
         }
     };
     for (const ClassDecl& cls : outline.classes) {
-        if (natpy::codegen::cpp_safe_identifier(cls.name) != cls.name) {
+        if (natpy::codegen::is_reserved_in_cpp(cls.name)) {
             diagnostics.emplace_back(Severity::Error, Stage::Resolve,
                                      "class '" + cls.name +
                                          "' is named like a reserved word in C++, which NatPy compiles to; rename it",

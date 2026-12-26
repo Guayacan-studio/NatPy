@@ -183,6 +183,8 @@ matches wins. A clause that names `Exception`/`BaseException`, and a bare `excep
 chain (later clauses are unreachable, as in Python); otherwise a miss re-raises the same object. No handler depends on
 C++ exception matching or RTTI, and a `try` costs one catch and one rethrow per level an exception crosses.
 
+- **A name is the module's own first.** `except ValueError` in a module that declares or imports a `class ValueError`
+  names that class, as every other use of the name does; the runtime's `ValueError` then passes it by.
 - **`e` is the raised object.** `except E as e` binds a `Ref<E>` to the object `raise` threw, so `e` keeps its
   identity: a bare `raise`, `raise e` and a missed handler pass the same object on, and `e` may be stored, passed to a
   function taking `Exception` or compared with `is` like any other reference (§5).
@@ -358,8 +360,8 @@ and `e is stored` holds afterwards, as in CPython.
 ### Constructor arguments, `str(e)` / `repr(e)`
 
 A builtin exception — and any class that inherits its constructor from one,
-i.e. declares no `__init__` anywhere up to that builtin base (it gets a
-forwarding `NatpyExceptionArgs` constructor) — takes CPython's `*args`: the
+i.e. whose method resolution order has no `__init__` ahead of that builtin base's (`class E(ValueError, Mixin)`, where
+the mixin's stands behind it, too; it gets a forwarding `NatpyExceptionArgs` constructor) — takes CPython's `*args`: the
 call lowers to `natpy_make_ref<E>(natpy_exception_args(a))` for one argument and to a chained
 `NatpyExceptionArgsBuilder{}.add(a).add(b)...finish()` for two or more (a chain evaluates the
 arguments left to right on every compiler; the arguments of one function call have no defined order

@@ -3,8 +3,11 @@
 # exercises: 02-runtime-library/collections.md, 01-type-system/runtime-type-info.md
 from __future__ import annotations
 
+import builtins
+import typing
+from builtins import zip as pairs
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from enum import Enum
+from enum import Enum, IntEnum
 
 from test_registry import ITestRegistry
 
@@ -328,6 +331,372 @@ def test_bounds_with_type_arguments() -> None:
     assert with_opposite(Vector(3))[1].x == -3
 
 
+class Suit(Enum):
+    CLUBS = 1
+    HEARTS = 2
+
+
+class Item:
+    n: int
+
+    def __init__(self, n: int) -> None:
+        self.n = n
+
+
+def cast_through_the_module(o: object) -> int:
+    return typing.cast(Item, o).n
+
+
+def is_true[T](x: T) -> bool:
+    return x is True
+
+
+def until[T: int](n: T) -> Iterator[int]:
+    if n > 1:
+        return
+    yield n
+
+
+def test_functions_by_other_names() -> None:
+    assert list(pairs([1], ["a"], [2.5])) == [(1, "a", 2.5)] and list(pairs([1])) == [(1,)]
+    assert list(builtins.zip([1], [2], [3], [4])) == [(1, 2, 3, 4)] and list(builtins.zip([1], [2])) == [(1, 2)]
+    assert cast_through_the_module(Item(4)) == 4 and typing.cast(int, 3) + 1 == 4
+
+
+def test_values_of_no_order_or_type() -> None:
+    seen: list[int] = []
+
+    def note(n: int):
+        if n > 1:
+            return
+        seen.append(n)
+
+    note(1)
+    note(2)
+    assert seen == [1]
+    assert [c.name for c in sorted(Suit, key=lambda c: -c.value)] == ["HEARTS", "CLUBS"]
+    assert max(Suit.CLUBS, Suit.HEARTS, key=lambda c: c.value) is Suit.HEARTS
+    assert not is_true(Suit.CLUBS) and is_true(True) and not is_true(1) and not is_true("a")
+    xs = [1, 2]
+    assert next((None for x in xs), 3) is None and next((None for x in xs if x > 5), 3) == 3
+    assert next((None for x in xs), None) is None and str(next((None for x in xs if x > 5), "none")) == "none"
+    assert list(until(1)) == [1] and list(until(2)) == []
+
+
+def in_loops(n: int, xs: list[int]) -> list[object]:
+    """What nothing types holds objects."""
+    out: list[object] = []
+    for i in xs:
+        if i in [y for y in []] or i in {y: y for y in []} or i in {y for y in []} or i in ([] if n else []):
+            out.append(i)
+    while n in [y for y in []]:
+        n -= 1
+    for x in (y for y in []):
+        out.append(x)
+    for x2 in [] if n else []:
+        out.append(x2)
+    for x3 in [y for y in []]:
+        out.append(x3)
+    for a, b in []:
+        out.append(a)
+    for a2, (b2, *c2) in []:
+        out.append(c2)
+    for x4 in [[y for y in []]]:
+        out.append(len(x4))
+    for x5 in [{}]:
+        out.append(len(x5))
+    for x6, y6 in [([], 1)]:
+        out.append(y6)
+    for x7 in [][:1]:
+        out.append(x7)
+    [y for y in []].append(1)
+    return out
+
+
+def test_items_of_no_type() -> None:
+    assert in_loops(1, [1, 2]) == [0, 0, 1]
+    assert [z for z in ([] if len("a") else [])] == [] and [z for z in [[]]] == [[]] and sorted([y for y in []]) == []
+    assert [len(z) for z in ([] for _ in range(2))] == [0, 0]
+
+
+def first_item[T](xs: tuple[T, ...]) -> T:
+    return xs[0]
+
+
+def second_item[T, U](p: tuple[T, U, U]) -> U:
+    return p[1]
+
+
+def test_none_beside_a_spread() -> None:
+    a = (1, 2)
+    assert first_item((None, *a)) is None and second_item((None, *a)) == 1 and first_item(([], *([1], [2]))) == []
+    t: tuple[int | None, ...] = (None, *a)
+    s: tuple[str | None, ...] = (None, *("x", "y"), "z")
+    whole: tuple[int | None, int, str] | None = (None, *(1, "b")) if len(a) == 2 else None
+    lists: tuple[list[int], ...] = ([], *([1], [2]))
+    assert t == (None, 1, 2) and s == (None, "x", "y", "z") and whole == (None, 1, "b") and len(lists) == 3
+    assert [str(i) for i in (None, *(1, "b"))] == ["None", "1", "b"]
+
+
+class Held:
+    v: int
+
+    def __init__(self, v: int) -> None:
+        self.v = v
+
+
+def held_or_not(maybe: Held | None, sure: Held) -> list[int]:
+    first = lambda o: 0 if o is None else o.v
+    then_none = lambda o: 0 if o is None else o.v
+    return [first(sure), first(None), first(maybe), then_none(maybe), then_none(None)]
+
+
+def test_none_given_to_a_lambda() -> None:
+    assert held_or_not(Held(1), Held(2)) == [2, 0, 1, 1, 0] and held_or_not(None, Held(2)) == [2, 0, 0, 0, 0]
+    a_held = Held(5)
+    b_held: Held | None = Held(6)
+    either = lambda o, d: o.v if o is not None else d
+    assert [either(b_held, 1), either(None, 1), either(a_held, 2)] == [6, 1, 5]
+    first = lambda o: 0 if o is None else o.v
+    assert [first(None), first(a_held), first(None), first(b_held)] == [0, 5, 0, 6]
+    number = lambda k: -1 if k is None else k + 1
+    assert [number(None), number(3), number(None)] == [-1, 4, -1]
+    size = lambda x: 0 if x is None else x.count(1)
+    assert [size(None), size([1, 1])] == [0, 2]
+    held = lambda s: [s]
+    assert [str(held("a")), str(held(None))] == ["['a']", "[None]"]
+    shown = lambda s: str(s)
+    assert [shown(None), shown(1), shown("x"), shown(None)] == ["None", "1", "x", "None"]
+    len = lambda n: n * 2
+    assert len(4) == 8
+    nothing = lambda x: x is None
+    assert nothing(None) and (lambda x=None: x is None)() and (lambda y: y is None)(None)
+
+
+def one_more(x: int) -> int:
+    return x + 1
+
+
+def held_of(x: int) -> Held:
+    return Held(x)
+
+
+def nothing_of(x: int) -> None:
+    log_of_nothing.append(x)
+
+
+log_of_nothing: list[int] = []
+
+
+def picked(k: int, c: Callable[[int], int] | None) -> Callable[[int], object] | None:
+    return c if k == 0 else one_more if k == 1 else None
+
+
+def picked_or_builtin(k: int) -> Callable[[int], object] | None:
+    return None if k == 0 else one_more if k == 1 else abs
+
+
+def picked_nullable_result(k: int) -> Callable[[int], object | None] | None:
+    return None if k == 0 else held_of if k == 1 else nothing_of if k == 2 else (lambda n: None)
+
+
+def counted(n: int) -> Iterator[int]:
+    for i in range(n):
+        yield i
+
+
+def test_cast_generators_and_empty_displays_read() -> None:
+    held = typing.cast(object, counted(3))
+    assert held is not None
+    assert next(None for _ in [1]) is None and next((None for _ in [1]), None) is None and len([][:1]) == 0
+    try:
+        [][0]
+    except IndexError:
+        return
+    assert False
+
+
+def test_none_beside_a_converted_function() -> None:
+    out: list[str] = []
+    for k in range(4):
+        for c in (None, one_more):
+            f = picked(k, c)
+            out.append("-" if f is None else str(f(3)))
+        b = picked_or_builtin(k)
+        out.append("-" if b is None else str(b(-3)))
+        r = picked_nullable_result(k)
+        out.append("-" if r is None else str(r(5) is None))
+    assert out == ["-", "4", "-", "-", "4", "4", "-2", "False", "-", "-", "3", "True", "-", "-", "3", "True"]
+    assert log_of_nothing == [5]
+
+
+class Beast:
+    def name(self) -> str:
+        return "beast"
+
+
+class Cat(Beast):
+    pass
+
+
+def beasts(xs: tuple[Iterable[Beast], ...]) -> list[str]:
+    return [a.name() for x in xs for a in x]
+
+
+class Total:
+    n: int
+
+    def __init__(self) -> None:
+        self.n = 1
+
+    def __iadd__(self, o: int | None) -> Total:
+        self.n += o if o is not None else 100
+        return self
+
+
+def test_views_inside_tuples_and_none_added() -> None:
+    cats = [Cat()]
+    pair = (cats, cats)
+    two: tuple[Sequence[Beast], Iterable[Beast]] = pair
+    assert beasts((cats, cats)) == beasts(pair) == ["beast", "beast"] and two[0][0].name() == "beast"
+    total = Total()
+    total += None
+    total += 2
+    assert total.n == 103
+
+
+def visited(x: Iterable[object]) -> int:
+    return len([v for v in x])
+
+
+def test_dict_displays_seen_as_iterables() -> None:
+    d = {4: 5}
+    whole: Iterable[object] = {1: "a"}
+    empty: Iterable[int] = {}
+    assert [visited({1: 2}), visited(d), visited({k: 1 for k in (7, 8)}), visited(whole), visited({})] == [1, 1, 2, 1, 0]
+    assert len(list(empty)) == 0
+
+
+def seen_as_beasts(cats: list[Cat], maybe: list[Cat] | None) -> list[int]:
+    items: list[Sequence[Beast]] = [cats or list(cats), cats if len(cats) > 1 else [Cat()]]
+    named: dict[str, Sequence[Beast]] = {"a": cats or [Cat()]}
+    pair: tuple[Sequence[Beast], int] = (cats or list(cats), 1)
+    nullable: list[Sequence[Beast] | None] = [maybe or None, maybe]
+    return [len(i) for i in items] + [len(named["a"]), len(pair[0]), len([n for n in nullable if n is not None])]
+
+
+def test_views_of_the_operands_of_or() -> None:
+    assert seen_as_beasts([], None) == [0, 1, 1, 0, 0] and seen_as_beasts([Cat(), Cat()], [Cat()]) == [2, 2, 2, 2, 2]
+
+
+def object_text(o: object) -> str:
+    return str(o)
+
+
+def none_beside[T](x: T) -> list[str]:
+    held: object = (None, x)
+    return [object_text((None, x)), object_text(held), object_text((None, (None, x))), object_text([(None, x)]), str((None, x))]
+
+
+def quotient[T: (int, float)](x: T, y: T) -> str:
+    q, r = divmod(x, y)
+    return f"{q} {r} {divmod(x, y)} {-x} {+x} {sum([x, y])}"
+
+
+class Spot(IntEnum):
+    FIRST = 0
+    SECOND = 1
+
+
+def item_at[I: IntEnum](xs: list[str], i: I) -> str:
+    return xs[i]
+
+
+def flipped[I: (int, bool)](xs: list[str], i: I) -> str:
+    return f"{xs[i]}"
+
+
+def test_operators_of_type_parameters() -> None:
+    assert none_beside(1) == ["(None, 1)", "(None, 1)", "(None, (None, 1))", "[(None, 1)]", "(None, 1)"]
+    assert none_beside("a")[2] == "(None, (None, 'a'))"
+    assert quotient(7, 2) == "3 1 (3, 1) -7 7 9" and quotient(7.5, 2.0) == "3.0 1.5 (3.0, 1.5) -7.5 7.5 9.5"
+    assert item_at(["a", "b"], Spot.SECOND) == "b" and flipped(["a", "b"], 1) == "b"
+
+
+def test_displays_of_no_type_joined() -> None:
+    some = len("a") == 1
+    assert ([] or [[]]) == [[]] and [[]] == [[]] and [{}] == [{}] and [[]] != [[], []] and not [[]] < [[]]
+    assert str(([] if some else [[]]) or []) == "[]" and str([[]] + [[]]) == "[[], []]" and str({} or {1: []}) == "{1: []}"
+    assert str(([], [[]])) == "([], [[]])" and [len(q) for q in [] or [[], []]] == [0, 0] and len([[]] or []) == 1
+
+
+def test_lambdas_and_next_of_none() -> None:
+    more = lambda x: x + 1
+    assert more(1) == 2 and not isinstance(more, int) and isinstance(more, (int, Callable)) and isinstance(more, object)
+    assert (lambda a=-1: a)() == -1 and (lambda a=(): len(a))() == 0
+    ones = [1]
+    assert max(ones, []) == [1] and min([], ones) == [] and max(set(ones), set()) == {1} and max([], []) == []
+    empty: list[int] = []
+    assert next((None for _ in [1]), 3) is None and next((None for _ in empty), 3) == 3
+
+
+class Split:
+    n: int
+
+    def __init__(self, n: int) -> None:
+        self.n = n
+
+    def __divmod__(self, o: Split) -> Split:
+        return Split(self.n // o.n)
+
+    def __rdivmod__(self, o: int) -> int:
+        return o // self.n
+
+    def __sub__(self, o: Split) -> Split:
+        return Split(self.n - o.n)
+
+    def __rsub__(self, o: int) -> str:
+        return f"{o - self.n}"
+
+
+class Second(typing.SupportsIndex):
+    def __index__(self) -> int:
+        return 1
+
+
+def halves[S: Split](x: S, y: S) -> tuple[int, int, str]:
+    return divmod(x, y).n, divmod(9, y), 9 - y
+
+
+class AnyLeft:
+    def __rdivmod__(self, o: object) -> str:
+        return f"of {o}"
+
+
+def reflected[A, B: AnyLeft](a: A, b: B) -> str:
+    return divmod(a, b)
+
+
+def indexed[X: typing.SupportsIndex](xs: list[str], x: X) -> str:
+    return xs[x]
+
+
+def spots[I: IntEnum](x: I, y: I) -> str:
+    q, r = divmod(x, y)
+    return f"{q} {r} {-x} {~x} {sum([x, y])}"
+
+
+def spots_seen_as_ints(a: list[Spot], b: list[Spot]) -> int:
+    both: list[Iterable[int]] = [a or b]
+    return len(both)
+
+
+def test_dunders_of_a_bound() -> None:
+    assert reflected("a", AnyLeft()) == "of a"
+    assert halves(Split(7), Split(2)) == (3, 4, "7") and indexed(["a", "b"], Second()) == "b"
+    assert spots(Spot.SECOND, Spot.SECOND) == "1 0 -1 -2 2" and spots_seen_as_ints([], [Spot.FIRST]) == 1
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_empty_containers, test_empty_containers.__name__)
     registry.add_test_method(test_isinstance_of_functions_and_calls, test_isinstance_of_functions_and_calls.__name__)
@@ -341,3 +710,17 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_bounds_with_type_arguments, test_bounds_with_type_arguments.__name__)
     registry.add_test_method(test_isinstance_of_what_may_be_none, test_isinstance_of_what_may_be_none.__name__)
     registry.add_test_method(test_a_tested_value_in_displays, test_a_tested_value_in_displays.__name__)
+    registry.add_test_method(test_functions_by_other_names, test_functions_by_other_names.__name__)
+    registry.add_test_method(test_values_of_no_order_or_type, test_values_of_no_order_or_type.__name__)
+    registry.add_test_method(test_items_of_no_type, test_items_of_no_type.__name__)
+    registry.add_test_method(test_none_beside_a_spread, test_none_beside_a_spread.__name__)
+    registry.add_test_method(test_none_given_to_a_lambda, test_none_given_to_a_lambda.__name__)
+    registry.add_test_method(test_none_beside_a_converted_function, test_none_beside_a_converted_function.__name__)
+    registry.add_test_method(test_views_inside_tuples_and_none_added, test_views_inside_tuples_and_none_added.__name__)
+    registry.add_test_method(test_cast_generators_and_empty_displays_read, test_cast_generators_and_empty_displays_read.__name__)
+    registry.add_test_method(test_dict_displays_seen_as_iterables, test_dict_displays_seen_as_iterables.__name__)
+    registry.add_test_method(test_views_of_the_operands_of_or, test_views_of_the_operands_of_or.__name__)
+    registry.add_test_method(test_operators_of_type_parameters, test_operators_of_type_parameters.__name__)
+    registry.add_test_method(test_displays_of_no_type_joined, test_displays_of_no_type_joined.__name__)
+    registry.add_test_method(test_lambdas_and_next_of_none, test_lambdas_and_next_of_none.__name__)
+    registry.add_test_method(test_dunders_of_a_bound, test_dunders_of_a_bound.__name__)

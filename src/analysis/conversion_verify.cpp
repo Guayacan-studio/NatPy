@@ -18,6 +18,7 @@ using natpy::ir::TypedNode;
 using natpy::ir::TypedNodeKind;
 using natpy::sema::ClassInterface;
 using natpy::sema::EnumKind;
+using natpy::sema::mentions_type_param;
 using natpy::sema::ResolvedType;
 using natpy::sema::TypeId;
 
@@ -27,14 +28,6 @@ bool same_type(const TypeId& a, const TypeId& b) {
         if (a.args[i].nullable != b.args[i].nullable || !same_type(a.args[i], b.args[i])) return false;
     }
     return true;
-}
-
-bool names_type_param(const TypeId& id) {
-    if (id.is_type_param) return true;
-    for (const TypeId& a : id.args) {
-        if (names_type_param(a)) return true;
-    }
-    return false;
 }
 
 bool is_bare(const TypeId& id, const char* name) { return id.module.empty() && id.name == name; }
@@ -49,7 +42,8 @@ public:
              natpy::diagnostics::DiagnosticSink& sink)
         : interfaces_(interfaces), sink_(sink) {}
 
-    void visit(const TypedNode& n) {
+    // `generic`: inside a lambda whose C++ type is each call's to say.
+    void visit(const TypedNode& n, bool generic = false) {
         if (n.ast == nullptr && n.kind != TypedNodeKind::Block && n.kind != TypedNodeKind::Unpack) {
             sink_.emplace_back(natpy::diagnostics::Severity::Error, natpy::diagnostics::Stage::Check,
                                "internal error: a node of kind " + std::to_string(static_cast<int>(n.kind)) +
@@ -57,22 +51,41 @@ public:
                                n.span);
             ok_ = false;
         }
+        if (!generic && n.type.has_value() && has_missing_items(n.type->id)) {
+            sink_.emplace_back(natpy::diagnostics::Severity::Error, natpy::diagnostics::Stage::Check,
+                               "internal error: the type '" + natpy::sema::type_id_display(n.type->id, true) +
+                                   "' does not say what it holds; please report it to the NatPy project",
+                               n.span);
+            ok_ = false;
+        }
         if (n.annotations.slot.has_value() && n.type.has_value()) {
             check(n, *n.type, n.annotations.conversions, *n.annotations.slot);
         }
         const natpy::ir::TypedAnnotations& a = n.annotations;
-        if (a.narrowed_from.has_value() && n.type.has_value()) check(n, *a.narrowed_from, a.narrowing, *n.type);
-        if (a.unpacked_from.has_value() && n.type.has_value()) check(n, *a.unpacked_from, a.conversions, *n.type);
+        if (a.narrowed_from.has_value()) check(n, *a.narrowed_from, a.narrowing, n.type.value());
+        if (a.unpacked_from.has_value()) check(n, *a.unpacked_from, a.conversions, n.type.value());
         for (size_t i = 0; i < n.children.size(); ++i) check_join(n, i);
-        for (size_t i = 0; i < n.annotations.compare_pairs.size() && i + 1 < n.children.size(); ++i) {
+        for (size_t i = 0; i < n.annotations.compare_pairs.size(); ++i) {
             check_operand(n.children[i], n.annotations.compare_pairs[i].left);
             check_operand(n.children[i + 1], n.annotations.compare_pairs[i].right);
         }
-        for (const TypedNode& c : n.children) visit(c);
+        generic = generic || (n.kind == TypedNodeKind::Lambda && !n.type.has_value());
+        for (const TypedNode& c : n.children) visit(c, generic);
     }
     bool ok() const { return ok_; }
 
 private:
+    // `id`, or a type argument of it, is a builtin container without type arguments: what no slot types holds objects.
+    bool has_missing_items(const TypeId& id) const {
+        static constexpr const char* kContainers[] = {"list", "set", "frozenset", "dict", "_OrderedDict", "_VarTuple"};
+        if (id.args.empty()) {
+            const bool container = std::any_of(std::begin(kContainers), std::end(kContainers),
+                                               [&](const char* name) { return is_builtin(id, name); });
+            return container && find_class(id) != nullptr;  // `--no-stdlib` has none
+        }
+        return std::any_of(id.args.begin(), id.args.end(), [&](const TypeId& a) { return has_missing_items(a); });
+    }
+
     const ClassInterface* find_class(const TypeId& id) const {
         auto m = interfaces_.find(id.module);
         if (m == interfaces_.end()) return nullptr;
@@ -118,25 +131,25 @@ private:
             const std::optional<TypeId> value = natpy::sema::erased_enum_value(lookup, base->args[i]);
             if (value.has_value() && same_type(*value, to.args[i])) base->args[i] = *value;
         }
-        return same_type(*base, to) || names_type_param(*base);
+        return same_type(*base, to) || mentions_type_param(*base);
     }
 
     static bool unjudged(const ResolvedType& t) {
-        return t.is_native_cpp || t.is_generator || names_type_param(t.id) || t.is_type_param;
+        return t.is_native_cpp || t.is_generator || mentions_type_param(t.id);
     }
 
     // An operand of a comparison, converted for one pair.
     void check_operand(const TypedNode& n, const natpy::ir::Flow& flow) {
-        if (flow.slot.has_value() && n.type.has_value()) check(n, *n.type, flow.conversions, *flow.slot);
+        if (flow.slot.has_value()) check(n, n.type.value(), flow.conversions, *flow.slot);
     }
 
     // Child `i` of a conditional value, brought to the type of the whole. An `or` yields an operand before its last
     // only when it tested true, so never its None: no other branch may be unwrapped.
     void check_join(const TypedNode& whole, size_t i) {
         const TypedNode& branch = whole.children[i];
-        if (!branch.annotations.join.has_value() || !branch.type.has_value()) return;
+        if (!branch.annotations.join.has_value()) return;
         const natpy::ir::Flow& join = *branch.annotations.join;
-        const ResolvedType have = natpy::sema::type_after(branch.annotations.conversions, *branch.type);
+        const ResolvedType have = natpy::sema::type_after(branch.annotations.conversions, branch.type.value());
         const natpy::frontend::AstNode* op =
             whole.kind == TypedNodeKind::BoolOp ? whole.ast->child("op") : nullptr;
         const bool chosen_by_truth = is_kind(op, "Or") && i + 1 < whole.children.size();
@@ -171,10 +184,8 @@ private:
                     have = *step.to;
                     break;
                 case ConversionKind::NoneResult: {
-                    if (have.id.args.empty()) return;
-                    TypeId result = step.to->id;
                     if (step.to->is_none_marker) return;
-                    have.id.args.back() = result;
+                    have.id.args.back() = step.to->id;
                     break;
                 }
                 case ConversionKind::Upcast:
@@ -184,13 +195,7 @@ private:
                     }
                     have = *step.to;
                     break;
-                case ConversionKind::Unwrap:
-                case ConversionKind::FromObject:
-                case ConversionKind::Downcast:
-                case ConversionKind::Tuple:
-                case ConversionKind::Number:
-                case ConversionKind::NullableUpcast:
-                case ConversionKind::ExactCast:
+                default:  // any other step says where it ends
                     have = *step.to;
                     break;
             }

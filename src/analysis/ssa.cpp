@@ -1,7 +1,6 @@
 #include "ssa.h"
 
 #include <algorithm>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -26,7 +25,6 @@ public:
         // param name has exactly one definition.
 
         std::vector<uint32_t> rpo = reverse_postorder();
-        std::unordered_set<uint32_t> in_rpo(rpo.begin(), rpo.end());
         std::vector<bool> processed(n, false);
 
         for (uint32_t b : rpo) {
@@ -51,7 +49,6 @@ public:
                 seal_block(b);
             }
         }
-        (void)in_rpo;
 
         finalize_aliases();
         return std::move(result_);
@@ -137,10 +134,7 @@ private:
             }
             same = op;
         }
-        if (same == kNoValue) {
-            same = undef_;
-        }
-        alias_[phi] = same;
+        alias_[phi] = same;  // some operand is another value: every block here is reachable from the entry
 
         std::vector<SsaValueId> phi_users = users_[phi];
         for (SsaValueId u : phi_users) {
@@ -155,7 +149,7 @@ private:
             users_[same].push_back(u);
         }
         for (SsaValueId u : phi_users) {
-            if (u != phi && values()[u].kind == SsaValue::Kind::Phi && alias_.find(u) == alias_.end()) {
+            if (u != phi && alias_.find(u) == alias_.end()) {
                 try_remove_trivial_phi(u);
             }
         }
@@ -163,9 +157,6 @@ private:
     }
 
     void seal_block(uint32_t block) {
-        if (sealed_[block]) {
-            return;
-        }
         auto it = incomplete_phis_.find(block);
         if (it != incomplete_phis_.end()) {
             // Copy: add_phi_operands can recurse and mutate the map.
@@ -184,7 +175,7 @@ private:
                 SsaValueId id = read_var(e.var, b);
                 result_.read_value[&e] = id;
             } else {
-                const bool is_param_entry_def = e.site == nullptr && b == cfg_.entry;
+                const bool is_param_entry_def = e.site == nullptr;
                 SsaValueId id = new_value(is_param_entry_def ? SsaValue::Kind::Param : SsaValue::Kind::Def,
                                           e.var, b);
                 values()[id].def_value = e.def_value;
@@ -218,26 +209,12 @@ private:
         for (auto& [ev, id] : result_.read_value) {
             id = resolve(id);
         }
-        for (auto& [ev, id] : result_.def_value_id) {
-            id = resolve(id);
-        }
-        for (auto& [name, id] : result_.param_value) {
-            id = resolve(id);
-        }
         for (SsaValue& v : result_.values) {
             for (SsaValueId& op : v.phi_operands) {
                 op = resolve(op);
             }
         }
-        // Rebuild use lists on the resolved values.
-        for (SsaValue& v : result_.values) {
-            v.uses.clear();
-        }
-        for (const auto& [ev, id] : result_.read_value) {
-            if (id < result_.values.size()) {
-                result_.values[id].uses.push_back(ev);
-            }
-        }
+        for (const auto& [ev, id] : result_.read_value) result_.values.at(id).uses.push_back(ev);
     }
 
     std::vector<uint32_t> reverse_postorder() const {

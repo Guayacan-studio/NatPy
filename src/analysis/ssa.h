@@ -46,8 +46,6 @@ struct SsaResult {
     std::unordered_map<const Event*, SsaValueId> def_value_id;
     // Parameter / receiver name -> its entry SSA value.
     std::unordered_map<std::string, SsaValueId> param_value;
-
-    const SsaValue& operator[](SsaValueId id) const { return values[id]; }
 };
 
 SsaResult build_ssa(const FunctionCfg& cfg);

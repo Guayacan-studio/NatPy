@@ -852,6 +852,33 @@ def test_super_of_static_and_class_methods() -> None:
     assert Counting.count(by=4) == 40
 
 
+class Limits:
+    LIMIT: Final = 5
+    NAMES: Final[tuple[str, str]] = ("a", "b")
+
+
+class Tighter(Limits):
+    def shown(self) -> int:
+        return Tighter.LIMIT + self.LIMIT
+
+
+class Own(Tighter):
+    LIMIT: int = 7
+
+
+class BelowOwn(Own):
+    pass
+
+
+def default_limit(n: int = Tighter.LIMIT) -> int:
+    return n
+
+
+def test_inherited_constants() -> None:
+    assert Tighter.LIMIT == 5 and Tighter.NAMES[1] == "b" and Tighter().shown() == 10
+    assert Own.LIMIT == 7 and BelowOwn.LIMIT == 7 and default_limit() == 5
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_narrowed_returns_through_the_base, test_narrowed_returns_through_the_base.__name__)
     registry.add_test_method(test_wider_parameters, test_wider_parameters.__name__)
@@ -872,3 +899,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_super_past_the_first_base, test_super_past_the_first_base.__name__)
     registry.add_test_method(test_class_of_a_class, test_class_of_a_class.__name__)
     registry.add_test_method(test_super_of_static_and_class_methods, test_super_of_static_and_class_methods.__name__)
+    registry.add_test_method(test_inherited_constants, test_inherited_constants.__name__)

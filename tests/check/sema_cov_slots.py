@@ -16,6 +16,24 @@ from typing import Callable, ClassVar, Final, Protocol, cast
 from natpy import value_type
 
 
+class Sup:
+    pass
+
+
+class Low(Sup):
+    pass
+
+
+class OrdersInts(Protocol):
+    @abstractmethod
+    def __lt__(self, o: int) -> bool: ...
+
+
+class OnlyAbove:
+    def __gt__(self, o: int) -> bool:
+        return True
+
+
 class C:
     kind: ClassVar[int] = 1
     x: int
@@ -261,12 +279,12 @@ def as_box_at_mode_set_box_x_box_exception(x: Box[Exception]) -> Box[Mode]:
 
 
 def as_tuple_at_tuple_at_float_object_tuple_tuple_int_str_none_tuple_int_str_none(x: tuple[tuple[int, str] | None, tuple[int, str] | None]) -> None:
-    y: tuple[tuple[float, object], tuple[float, object]] = x
+    y: tuple[tuple[float, object], tuple[float, object]] = x  # ERR incompatible type: 'tuple[tuple[int, str] | None, tuple[int, str] | None]' is not assignable to 'tuple[tuple[float, object], tuple[float, object]]'
     z: tuple[tuple[float, object], ...] = x  # ERR tuple element of type 'tuple[int, str]' does not fit the '_VarTuple[tuple[float, object]]' it is passed as
 
 
 def as_box_at_type_at_d_set_box_exception(x: Box[Exception]) -> Box[type[D]]:
-    y: Box[type[D]] = Box(x.get())
+    y: Box[type[D]] = Box(x.get())  # ERR cannot convert 'Box[Exception]' to 'Box[type[D]]'
     return x  # ERR cannot convert 'Box[Exception]' to 'Box[type[D]]': type parameter 'T' of 'Box' is invariant: 'Exception' does not exactly match 'type[D]'
 
 
@@ -326,3 +344,57 @@ def function_as_an_iterable_in_a_slot() -> None:
 
 def __main__() -> int:
     return 0
+
+
+def nullable_tuple_items(n: Box[int] | None, m: int | None) -> tuple[int, int]:
+    t = (1, n)
+    a: tuple[int, Box[int]] = t  # ERR incompatible type: 'tuple[int, Box[int] | None]' is not assignable to 'tuple[int, Box[int]]'
+    b: tuple[int, object] = t  # ERR incompatible type: 'tuple[int, Box[int] | None]' is not assignable to 'tuple[int, object]'
+    c: tuple[str, int, Box[int]] = ("a", *t)  # ERR incompatible type: 'tuple[str, int, Box[int] | None]' is not assignable to
+    d: tuple[int, Box[int] | None] = t
+    u = (m, 1)
+    return u  # ERR incompatible type: 'tuple[int | None, int]' is not assignable to 'tuple[int, int]'
+
+
+def first_of[T: Sequence[int]](x: T) -> int:
+    return x[0]
+
+
+def count_of[T: Sequence[Sup]](x: T) -> int:
+    return len(x)
+
+
+def count_all[T: Sequence[Sup]](x: list[T]) -> int:
+    return len(x)
+
+
+def passes_on[S: Sequence[Low]](x: S) -> int:
+    return count_of(x)  # ERR type parameter 'S' does not satisfy the bound '_Sequence' of type parameter 'T' of 'count_of'
+
+
+def below[T: OrdersInts](x: T | None = None) -> bool:
+    return x is not None and x < 3
+
+
+def bounds_of_values(lows: list[Low], nested: list[list[Low]]) -> None:
+    first_of([1])
+    first_of((1, 2))
+    first_of(range(4))
+    count_of(lows)
+    first_of(("a",))  # ERR type argument 'tuple[str]' does not satisfy the bound '_Sequence' of type parameter 'T' of 'first_of'
+    first_of(["a"])  # ERR type argument 'list[str]' does not satisfy the bound '_Sequence' of type parameter 'T' of 'first_of': type parameter 'T' of '_Sequence': 'str' does not convert to 'int'
+    first_of[tuple[int, int]]((1, 2))  # ERR type argument 'tuple[int, int]' does not satisfy the bound '_Sequence' of type parameter 'T' of 'first_of': it becomes one only where
+    first_of[range](range(4))  # ERR type argument 'range' does not satisfy the bound '_Sequence' of type parameter 'T' of 'first_of': it becomes one only where
+    count_of[list[Low]](lows)  # ERR type argument 'list[Low]' does not satisfy the bound '_Sequence' of type parameter 'T' of 'count_of': it becomes one only where
+    count_of(range(3))  # ERR type argument 'range' does not satisfy the bound '_Sequence' of type parameter 'T' of 'count_of'
+    count_all(nested)  # ERR cannot convert 'list[list[Low]]' to 'list[_Sequence[Sup]]'
+    below(OnlyAbove())  # ERR type argument 'OnlyAbove' does not satisfy the bound 'OrdersInts' of type parameter 'T' of 'below': it has no '__lt__'
+    below()  # ERR type argument 'object' does not satisfy the bound 'OrdersInts' of type parameter 'T' of 'below': it has no '__lt__'
+
+
+def firsts_of[K, V](xs: list[tuple[K, V]]) -> int:
+    return len(xs)
+
+
+def firsts_of_anything[S](x: S) -> int:
+    return firsts_of(x)  # ERR incompatible type: 'S' is not assignable to 'list[tuple[K, V]]'

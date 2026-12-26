@@ -111,6 +111,48 @@ def __main__() -> int:
     return 0
 '''
 
+# main hands its own parameters to functions of a module that an edit of main leaves alone: whether they borrow or keep
+# them is read from that module's recorded interface.
+LEND_LIB = '''class Leaf:
+    n: int
+
+    def __init__(self, n: int) -> None:
+        self.n = n
+
+
+kept: list[Leaf] = []
+
+
+def peek(leaf: Leaf) -> int:
+    return leaf.n
+
+
+def keep(leaf: Leaf) -> None:
+    kept.append(leaf)
+'''
+
+LEND_MAIN = '''from lib import Leaf, keep, kept, peek
+
+
+def relay(leaf: Leaf) -> int:
+    return peek(leaf)
+
+
+def twice(leaf: Leaf) -> int:
+    return relay(leaf) * 2
+
+
+def store(leaf: Leaf) -> None:
+    keep(leaf)
+
+
+def __main__() -> int:
+    leaf = Leaf(4)
+    store(leaf)
+    print(twice(leaf), kept[0].n)
+    return 0
+'''
+
 KIND_BASE = '''class Base:
     @staticmethod
     def kind() -> str:
@@ -431,6 +473,33 @@ def check_redefined_below(args, workdir: Path) -> None:
         project.run(expected)
 
 
+class LendProject(Project):
+    def __init__(self, args, workdir: Path) -> None:
+        self.args = args
+        self.workdir = workdir
+        self.src = workdir / "src"
+        self.out = workdir / "out"
+        self.binary = workdir / "app"
+        self.cold_builds = 0
+        self.src.mkdir()
+        self.write("lib.py", LEND_LIB)
+        self.write("main.py", LEND_MAIN)
+
+
+def check_parameters_lent(args, workdir: Path) -> None:
+    """A parameter passed on to a function of a reused module borrows exactly when a cold build says so."""
+    (workdir / "lent").mkdir()
+    project = LendProject(args, workdir / "lent")
+    project.build()
+    project.run("8 4")
+    project.write("main.py", LEND_MAIN.replace("* 2", "* 3"))
+    expect(project.build(), "lent: body edit of main", 2, linked=True, modules=1)
+    project.run("12 4")
+    header = (project.out / "main" / "__init__.h").read_text(encoding="utf-8")
+    if not re.search(r"relay\(\S*Leaf\* leaf\)", header) or not re.search(r"store\(\S*Ref<\S*Leaf> leaf\)", header):
+        raise Failure("relay must borrow its parameter and store must own it")
+
+
 def check_compile_cache(args, workdir: Path) -> None:
     """Builds that share a compile cache (pipeline.md §7b), one after the other in every state that concurrent builds
     leave it in for each other: which of them the battery's own builds meet depends on their timing."""
@@ -461,6 +530,40 @@ def check_compile_cache(args, workdir: Path) -> None:
     for stored in cache.glob("v*/obj/*/*"):
         stored.write_bytes(b"damaged")
     build("damaged-objects", "none")
+
+
+def check_rewritten_runtime(args, workdir: Path) -> None:
+    """A checkout rewrites the runtime's headers without changing a byte: the PCH built from them is used again, and the
+    units compiled with it do not take the rewritten headers for others (`#pragma once` goes by mtime in Clang)."""
+    root = workdir / "rewritten"
+    prefix = root / "prefix"
+    natpy = Path(args.natpy).resolve()
+    (prefix / "bin").mkdir(parents=True)
+    shutil.copy2(natpy, prefix / "bin" / natpy.name)
+    shutil.copytree(REPO_ROOT / "runtime" / "include" / "natpy_rt", prefix / "include" / "natpy_rt")
+    shutil.copytree(REPO_ROOT / "third_party" / "sgcl" / "sgcl", prefix / "include" / "sgcl")
+    shutil.copy2(REPO_ROOT / "third_party" / "miniz" / "miniz.h", prefix / "include" / "miniz.h")
+    project = Project(argparse.Namespace(**{**vars(args), "natpy": str(prefix / "bin" / natpy.name)}), root)
+    stdlib = ("--lib-search", str(natpy.parent.parent / "stdlib" / "bundles"))
+    before = os.environ.get("NATPY_CACHE_DIR")
+    os.environ["NATPY_CACHE_DIR"] = str(root / "cache")  # natpy compiles against its own copy of the headers, made there
+    try:
+        project.build(*stdlib, compare=False)
+        headers = [path for path in (root / "cache").rglob("*") if path.is_file() and "include" in path.parts]
+        if not headers:
+            raise Failure("natpy made no copy of its runtime headers")
+        for path in headers:
+            os.utime(path, (2_000_000_000, 2_000_000_000))
+        project.write("a.py", LIB_A.replace("x * 2", "x * 3"))
+        log = project.build(*stdlib, compare=False)
+        if "pch up-to-date" not in log:
+            raise Failure("rewritten runtime headers: the PCH was built again")
+        project.run("37")
+    finally:
+        if before is None:
+            del os.environ["NATPY_CACHE_DIR"]
+        else:
+            os.environ["NATPY_CACHE_DIR"] = before
 
 
 # Answers for a ccache of the version in its first line, records each compile, and runs it.
@@ -515,7 +618,9 @@ def main(argv: list[str]) -> int:
         check(Project(args, workdir), workdir)
         check_forward_declared(args, workdir)
         check_redefined_below(args, workdir)
+        check_parameters_lent(args, workdir)
         check_compile_cache(args, workdir)
+        check_rewritten_runtime(args, workdir)
         check_ccache(args, workdir)
     except Failure as failure:
         print(f"FAIL: {failure}")

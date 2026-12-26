@@ -79,37 +79,42 @@ inline bool start_worker(Worker& worker, std::function<void()>& body) {
 inline void join_worker(Worker worker) { pthread_join(worker, nullptr); }
 #endif
 
-}  // namespace detail
-
-template <typename T, typename Fn>
-void parallel_for(const std::vector<T>& items, std::size_t jobs, Fn&& fn) {
+// Runs `run(i)` for each i below `count` on up to `jobs` threads.
+inline void run_items(std::size_t count, std::size_t jobs, const std::function<void(std::size_t)>& run) {
     // One slot per item, so that every item runs and the first error in item order is the one rethrown, whatever
     // `jobs` is: a `-j1` run and a `-j8` run of the same input observe the same outcome.
-    std::vector<std::exception_ptr> errors(items.size());
+    std::vector<std::exception_ptr> errors(count);
     std::atomic<std::size_t> next_index{0};
     std::function<void()> work = [&]() {
-        for (std::size_t i = next_index.fetch_add(1); i < items.size(); i = next_index.fetch_add(1)) {
+        for (std::size_t i = next_index.fetch_add(1); i < count; i = next_index.fetch_add(1)) {
             try {
-                fn(items[i]);
+                run(i);
             } catch (...) {
                 errors[i] = std::current_exception();
             }
         }
     };
 
-    std::vector<detail::Worker> workers;
-    for (std::size_t wanted = std::min(jobs, items.size()); wanted > 1 && workers.size() < wanted;) {
-        detail::Worker worker{};
-        if (!detail::start_worker(worker, work)) break;  // the ones already started do its share
+    std::vector<Worker> workers;
+    for (std::size_t wanted = std::min(jobs, count); wanted > 1 && workers.size() < wanted;) {
+        Worker worker{};
+        if (!start_worker(worker, work)) break;  // the ones already started do its share
         workers.push_back(worker);
     }
     // No worker -- one job, one item, or a system that refuses even the first thread: the calling thread does it all.
     if (workers.empty()) work();
-    for (detail::Worker worker : workers) detail::join_worker(worker);
+    for (Worker worker : workers) join_worker(worker);
 
     for (const std::exception_ptr& error : errors) {
         if (error) std::rethrow_exception(error);
     }
+}
+
+}  // namespace detail
+
+template <typename T, typename Fn>
+void parallel_for(const std::vector<T>& items, std::size_t jobs, Fn&& fn) {
+    detail::run_items(items.size(), jobs, [&](std::size_t i) { fn(items[i]); });
 }
 
 }  // namespace natpy::driver

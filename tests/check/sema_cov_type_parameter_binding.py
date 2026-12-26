@@ -338,7 +338,7 @@ def number_after[T: (int, float)](a: list[T], b: T) -> None:
 def arguments_that_do_not_fit(f: Callable[[D], D], g: Callable[[], int | None], m: dict[str, C], k: Sink[D], c: bool) -> None:
     either(C.s, f)  # ERR type parameter 'T' has conflicting inferred types 'Callable[[int], int]' and 'Callable[[D], D]'  # ERR cannot convert 'Callable[[D], D]' to 'Callable[[int], int] | None': its result: 'D' does not convert to 'int'  # ERR type parameter 'T' has conflicting inferred types 'Callable[[int], int]' and 'Callable[[D], D]'  # ERR type argument 'Callable[[int], int]' does not satisfy the bound 'Box' of type parameter 'T' of 'either'
     either(C().m, (1, None))  # ERR type argument 'object' does not satisfy the bound 'Box' of type parameter 'T' of 'either'
-    either(None, None)  # ERR type argument '_NoneType' does not satisfy the bound 'Box' of type parameter 'T' of 'either'
+    either(None, None)
     a = level_of(g)
     b = level_in(())  # ERR argument of type 'object' cannot bind 'level_in', declared 'IntEnum': only a class declared 'class X(IntEnum)' is accepted here
     d = level_in(gen(1))  # ERR incompatible type: a generator of 'int' is not assignable to '_VarTuple[T]' (a generator is only an Iterable)

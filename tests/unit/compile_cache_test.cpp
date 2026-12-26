@@ -34,6 +34,7 @@ void test_strip_bundle_versions() {
                    "C:\\b\\lib+os-lto.natpylib\\include\\a.h");
     // Two bundles in one argument, and text without one.
     NATPY_CHECK_EQ(cache::strip_bundle_versions("a-1+o0.natpylib:b-2+o0.natpylib"), "a+o0.natpylib:b+o0.natpylib");
+    NATPY_CHECK_EQ(cache::strip_bundle_versions("{mylib-1.0+o0.natpylib}/x.h"), "{mylib+o0.natpylib}/x.h");
     NATPY_CHECK_EQ(cache::strip_bundle_versions("-O0"), "-O0");
     // No flavor, no version, or a '-' only in the flavor: not a bundle's canonical name, kept as it is.
     for (const char* name : {"/b/lib-1.natpylib", "/b/lib+o0.natpylib", "/b/lib+o3-lto.natpylib"}) {

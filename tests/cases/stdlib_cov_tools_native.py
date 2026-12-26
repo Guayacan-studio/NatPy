@@ -6,7 +6,9 @@
 from __future__ import annotations
 import abc
 import binascii
+import locale
 import os
+import platform
 import re
 import sys
 import tempfile
@@ -14,6 +16,7 @@ import typing
 import unittest
 import uuid
 from array import array
+from collections import OrderedDict
 from typing import Callable
 from urllib.parse import urlencode, urlencode_pairs
 
@@ -92,6 +95,18 @@ def test_names_tried_again() -> None:
     os.rmdir(where)
 
 
+def test_directory_nothing_is_made_in() -> None:
+    root: str = "stdlib_cov_closed_" + str(os.getpid())
+    os.mkdir(root, 0o500)
+    try:
+        fd, path = tempfile.mkstemp(dir=root)
+        os.close(fd)  # Windows has no such mode, and root may do anything
+        os.unlink(path)
+    except PermissionError as e:
+        assert e.errno == 13
+    os.rmdir(root)
+
+
 def test_base64_after_its_padding() -> None:
     """CPython reads what follows the padding since 3.14.11 only."""
     strict: dict[bytes, str] = {b"YW==Y": "Excess data after padding", b"YW===": "Excess padding not allowed",
@@ -121,10 +136,78 @@ def test_static_signatures() -> None:
     assert sys.executable == sys.argv[0]
 
 
+class _Counted:
+    n: int
+
+    def __init__(self) -> None:
+        self.n = 1
+
+    @property
+    def value(self) -> int:
+        return self.n
+
+    @value.deleter
+    def value(self) -> None:
+        self.n = -1
+
+
+def test_refusals_of_static_types() -> None:
+    """What CPython takes: a complex power, a key of any type, an errno of any type."""
+    eighth: float = 1.0 / 3.0
+    assert _error(lambda: (-8.0) ** eighth) == "ValueError: negative number cannot be raised to a fractional power"
+    numbers: dict[int, int] = {}
+    ordered: OrderedDict[int, int] = OrderedDict()
+    assert _type_error(lambda: numbers.update(a=1)) and _type_error(lambda: ordered.update(a=1))
+    error: OSError = OSError("a", "b")
+    assert error.errno is None and error.strerror == "b" and OSError(None, "b").errno is None
+    assert [OSError(n, "b").errno for n in _numbers()] == [2, None]
+    assert [OSError(name, "b").strerror for name in _names()] == ["b", "b"]
+    assert [str(OSError(name)) for name in _names()] == ["a", "None"]
+    c: _Counted = _Counted()
+    _Counted.value.__delete__(c)
+    assert c.value == -1
+
+
+def _numbers() -> list[int | None]:
+    return [2, None]
+
+
+def _names() -> list[str | None]:
+    return ["a", None]
+
+
+def _type_error(run: Callable[[], None]) -> bool:
+    try:
+        run()
+    except TypeError as e:
+        return str(e) == "keywords must be strings"
+    return False
+
+
+def test_locale_names() -> None:
+    assert locale.normalize("de_DE.utf_8_sig") == "de_DE.UTF-8-SIG"
+    saved: dict[str, str] = {}
+    for key in ("LC_ALL", "LC_CTYPE", "LANG", "LANGUAGE"):
+        if key in os.environ:
+            saved[key] = os.environ[key]
+            del os.environ[key]
+    language, encoding = locale.getdefaultlocale()
+    # Windows itself says, without an encoding; elsewhere there is only the environment.
+    assert encoding is None and (language is not None) == (platform.system() == "Windows")
+    os.environ["LANG"] = ":x"
+    assert locale.getdefaultlocale() == (None, None)
+    del os.environ["LANG"]
+    for key, value in saved.items():
+        os.environ[key] = value
+
+
 def __main__() -> int:
     test_markers_as_values()
     test_placeholders()
     test_names_tried_again()
+    test_directory_nothing_is_made_in()
     test_base64_after_its_padding()
     test_static_signatures()
+    test_refusals_of_static_types()
+    test_locale_names()
     return 0

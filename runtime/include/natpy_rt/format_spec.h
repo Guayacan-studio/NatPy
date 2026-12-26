@@ -944,10 +944,8 @@ std::string natpy_percent_format_impl(std::string_view fmt, std::vector<NatpyPer
                                 a.type_name + "'");
                         }
                         text = a.s;
-                    } else if (conv == 'r' || conv == 'a') {
-                        text = natpy_ascii_escape_utf8(a.to_repr());
                     } else {
-                        goto unsupported_conversion;
+                        text = natpy_ascii_escape_utf8(a.to_repr());
                     }
                     len = static_cast<int64_t>(text.size());
                     if (prec >= 0 && len > prec) {
@@ -1205,6 +1203,62 @@ template <typename T>
 Ref<NatPy::builtins::str> natpy_format(const T& v, std::string_view spec) {
     return natpy_make_ref<NatPy::builtins::str>(natpy_format_utf8(v, spec));
 }
+
+// What a `T` bound by a Protocol answers `x.__lt__(3)` with where it stands for a number: the names are the checker's
+// primitive_provides.
+template <typename T>
+struct NatpyNumberMembers {
+    T value;
+    const NatpyNumberMembers* operator->() const { return this; }
+
+    template <typename U>
+    bool __eq__(const U& o) const {
+        if constexpr (std::is_arithmetic_v<U>) return value == o;
+        else return natpy_box(value)->natpy_dynamic_eq(o.get());
+    }
+    template <typename U>
+    bool __ne__(const U& o) const { return !__eq__(o); }
+    template <typename U>
+    bool __lt__(U o) const { return value < o; }
+    template <typename U>
+    bool __le__(U o) const { return value <= o; }
+    template <typename U>
+    bool __gt__(U o) const { return value > o; }
+    template <typename U>
+    bool __ge__(U o) const { return value >= o; }
+    template <typename U>
+    auto __add__(U o) const { return natpy_arith_add(value, o); }
+    template <typename U>
+    auto __sub__(U o) const { return natpy_arith_sub(value, o); }
+    template <typename U>
+    auto __mul__(U o) const { return natpy_arith_mul(value, o); }
+    template <typename U>
+    double __truediv__(U o) const {
+        if constexpr (std::is_integral_v<T> && std::is_integral_v<U>) {
+            return natpy_truediv(static_cast<int64_t>(value), static_cast<int64_t>(o));
+        } else {
+            return natpy_truediv(static_cast<double>(value), static_cast<double>(o));
+        }
+    }
+    template <typename U>
+    auto __floordiv__(U o) const { return natpy_generic_floordiv(value, o); }
+    template <typename U>
+    auto __mod__(U o) const { return natpy_generic_mod(value, o); }
+    template <typename U>
+    auto __pow__(U o) const { return natpy_generic_pow(value, o); }
+    auto __neg__() const { return natpy_arith_neg(value); }
+    auto __pos__() const { return +value; }
+    auto __abs__() const {
+        if constexpr (std::is_floating_point_v<T>) return std::fabs(value);
+        else return value < 0 ? natpy_arith_neg(value) : +value;
+    }
+    bool __bool__() const { return natpy_truthy(value); }
+    int64_t __hash__() const { return natpy_hash(value); }
+    auto __str__() const { return natpy_str(value); }
+    auto __repr__() const { return natpy_repr(value); }
+    template <typename S>
+    auto __format__(const S& spec) const { return natpy_format(value, spec->bytes()); }
+};
 
 }  // namespace rt
 }  // namespace NatPy

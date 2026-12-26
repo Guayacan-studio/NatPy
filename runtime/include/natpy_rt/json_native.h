@@ -26,6 +26,8 @@ namespace NatPy {
 namespace rt {
 namespace json_rt {
 
+static_assert(std::endian::native == std::endian::little, "text is read and written by words, first byte lowest");
+
 // Whether a byte is copied as is: not a control character, a quote or a backslash, nor, with `ascii`, DEL or a byte
 // of a multibyte character.
 constexpr bool is_plain(unsigned char c, bool ascii) noexcept {
@@ -56,8 +58,7 @@ inline size_t plain_run(const char* p, size_t n, bool ascii) noexcept {
         uint64_t stop = ((w - ones * 0x20) & ~w & highs) | zero(w ^ (ones * '"')) | zero(w ^ (ones * '\\'));
         if (ascii) stop |= (w & highs) | zero(w ^ (ones * 0x7F));
         if (stop != 0) {
-            if constexpr (std::endian::native == std::endian::little) return i + static_cast<size_t>(std::countr_zero(stop)) / 8;
-            break;
+            return i + static_cast<size_t>(std::countr_zero(stop)) / 8;
         }
     }
     while (i < n && is_plain(static_cast<unsigned char>(p[i]), ascii)) ++i;
@@ -197,11 +198,7 @@ private:
         n += 0x30303030u + (((n + 0x06060606u) >> 4) & 0x01010101u) * 39;
         to[0] = '\\';
         to[1] = 'u';
-        if constexpr (std::endian::native == std::endian::little) {
-            std::memcpy(to + 2, &n, 4);
-        } else {
-            for (int i = 0; i < 4; ++i) to[2 + i] = static_cast<char>(n >> (8 * i));
-        }
+        std::memcpy(to + 2, &n, 4);
         return to + 6;
     }
 
@@ -394,11 +391,7 @@ struct Number {
         double v;
         if (is_exact() && exact_double(mantissa, scale, v)) return negative ? -v : v;
         // The byte past the token, or the terminating null, cannot continue it.
-        const char* const last = text.data() + end;
-        char* stopped = nullptr;
-        v = std::strtod(text.data() + start, &stopped);
-        // strtod stops at the decimal point in a locale that spells it otherwise.
-        return stopped == last ? v : natpy_parse_float(text.substr(static_cast<size_t>(start), static_cast<size_t>(end - start)));
+        return natpy_strtod(text.data() + start, nullptr);
     }
 };
 

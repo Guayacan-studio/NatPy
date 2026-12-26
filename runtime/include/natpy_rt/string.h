@@ -81,7 +81,6 @@ constexpr size_t utf8_codepoint_count(std::string_view utf8) {
     size_t i = 0;
     while (i < utf8.size()) {
         size_t len = utf8_codepoint_length(static_cast<unsigned char>(utf8[i]));
-        if (len == 0) break;
         ++count;
         i += len;
     }
@@ -144,7 +143,6 @@ constexpr size_t utf8_codepoint_byte_offset(std::string_view utf8, size_t codepo
     size_t i = 0;
     while (i < utf8.size() && count < codepoint_index) {
         size_t len = utf8_codepoint_length(static_cast<unsigned char>(utf8[i]));
-        if (len == 0) break;
         ++count;
         i += len;
     }
@@ -247,12 +245,11 @@ inline size_t natpy_hash_bytes(const void* data, size_t n) noexcept {
 
 class StringStorage : public object {
 public:
-    NATPY_RT_TYPE_INFO(StringStorage)
+    NATPY_RT_TYPE_INFO_OF_OWNER(StringStorage)
     static constexpr uint64_t natpy_type_id = natpy_type_hash("natpy_rt.StringStorage");
     static constexpr bool natpy_primary = true;
     static constexpr const char* natpy_qualname = "StringStorage";
     StringStorage() = default;
-    NATPY_RT_API void __natpy_key_function__() override;  // shared-libraries.md I3, defined by the owner
     // By value, so an rvalue caller (a freshly-built slice or concatenation
     // result) moves its buffer in. A `std::string_view` source must spell the
     // materialization explicitly; there is deliberately no `string_view`

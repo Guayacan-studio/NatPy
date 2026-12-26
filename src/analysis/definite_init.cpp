@@ -2,17 +2,17 @@
 
 #include <algorithm>
 #include <functional>
+#include <map>
+#include <optional>
 #include <set>
 #include <string>
-#include <type_traits>
-#include <unordered_map>
 #include <vector>
 
 #include "../diagnostics/diagnostic.h"
 #include "../frontend/ast.h"
 #include "../ir/typed_ir.h"
 #include "../sema/interface.h"
-#include "cfg.h"
+#include "definite_assign.h"
 #include "interface_lookup.h"
 #include "shape_verify.h"
 
@@ -33,15 +33,6 @@ using natpy::sema::ResolvedFunction;
 using natpy::sema::ResolvedInterface;
 using natpy::sema::ResolvedType;
 using natpy::sema::TypeCategory;
-
-void index_typed_nodes(TypedNode& tn, std::unordered_map<const AstNode*, TypedNode*>& out) {
-    if (tn.ast != nullptr) {
-        out.emplace(tn.ast, &tn);
-    }
-    for (TypedNode& c : tn.children) {
-        index_typed_nodes(c, out);
-    }
-}
 
 // Whether a field of type `t` starts out holding a sentinel that nothing may
 // observe, so leaving it unassigned is a real defect rather than the
@@ -89,45 +80,26 @@ bool empty_state_is_unsafe(const ResolvedType& t, const std::map<std::string, Re
     }
     // A value type, member-wise empty: unsafe exactly when one of its own members, or of its bases', is. No value type
     // holds itself, so the recursion ends.
-    const auto chain = class_chain(interfaces, *ci);
-    return chain.has_value() && std::any_of(chain->begin(), chain->end(), [&](const ClassInterface* c) {
+    const auto chain = class_chain(interfaces, *ci).value();
+    return std::any_of(chain.begin(), chain.end(), [&](const ClassInterface* c) {
                return std::any_of(c->fields.begin(), c->fields.end(),
                                   [&](const ResolvedField& f) { return empty_state_is_unsafe(f.type, interfaces); });
            });
 }
 
-// A `@property` whose setter does nothing but assign straight through to one
-// backing field -- `self.<prop> = e` then counts as a Def of that field.
+// The field a `@property` setter that does nothing but assign straight through to it -- `self.<field> = e` -- backs;
+// `self.<prop> = e` then counts as a Def of that field.
 // Mirrors emit_source.cpp's backing_field_for_simple_property_setter; this
 // codebase duplicates such small lookups per pipeline stage rather than
 // sharing a header between codegen and the analyses.
-std::optional<std::string> simple_setter_backing_field(const ClassInterface& ci, const std::string& prop_name,
-                                                       const TypedModule& typed) {
-    for (const natpy::sema::PropertyInfo& p : ci.properties) {
-        if (p.name != prop_name || !p.setter.has_value()) {
-            continue;
-        }
-        auto bit = typed.functions.find(ci.name + "." + ci.methods[*p.setter].name);
-        if (bit == typed.functions.end()) return std::nullopt;
-        const std::vector<TypedNode>& stmts = bit->second.body.children;
-        if (stmts.size() != 1 || stmts[0].ast->kind() != "Assign") {
-            return std::nullopt;
-        }
-        const std::vector<natpy::frontend::AstValue>& targets = stmts[0].ast->list("targets");
-        if (targets.size() != 1) {
-            return std::nullopt;
-        }
-        const AstNode& tgt = targets[0].as_node();
-        if (tgt.kind() != "Attribute") {
-            return std::nullopt;
-        }
-        const AstNode& base = tgt.node("value");
-        if (base.kind() != "Name" || base.string_field("id").value_or("") != bit->second.receiver_name) {
-            return std::nullopt;
-        }
-        return tgt.string_field("attr").value_or("");
-    }
-    return std::nullopt;
+std::optional<std::string> simple_setter_backing_field(const TypedFunctionBody& setter) {
+    const std::vector<TypedNode>& stmts = setter.body.children;
+    if (stmts.size() != 1 || stmts[0].ast->kind() != "Assign") return std::nullopt;
+    const std::vector<natpy::frontend::AstValue>& targets = stmts[0].ast->list("targets");
+    if (targets.size() != 1) return std::nullopt;
+    const AstNode& tgt = targets[0].as_node();
+    if (tgt.kind() != "Attribute" || !is_name(&tgt.node("value"), setter.receiver_name)) return std::nullopt;
+    return tgt.string_field("attr");
 }
 
 // Every field a setter body assigns anywhere, at any depth. A setter the
@@ -135,33 +107,9 @@ std::optional<std::string> simple_setter_backing_field(const ClassInterface& ci,
 // analysis cannot follow it -- so a `self.<prop> = e` statement suppresses
 // the check for each of those fields rather than risking a false error.
 void collect_self_field_stores(const AstNode& n, const std::string& receiver, std::set<std::string>& out) {
-    const std::string& k = n.kind();
-    if (k == "FunctionDef" || k == "Lambda") {
-        return;
-    }
-    std::function<void(const AstNode&)> note_target = [&](const AstNode& tgt) {
-        if (tgt.kind() == "Tuple" || tgt.kind() == "List") {
-            for (const natpy::frontend::AstNode& e : tgt.nodes("elts")) {
-                note_target(e);
-            }
-            return;
-        }
-        if (tgt.kind() == "Starred" && tgt.child("value") != nullptr) return note_target(*tgt.child("value"));
-        if (tgt.kind() != "Attribute") {
-            return;
-        }
-        const AstNode& base = tgt.node("value");
-        if (base.kind() == "Name" && base.string_field("id").value_or("") == receiver) {
-            out.insert(tgt.string_field("attr").value_or(""));
-        }
-    };
-    if (k == "Assign") {
-        for (const natpy::frontend::AstNode& tv : n.nodes("targets")) {
-            note_target(tv);
-        }
-    } else if (k == "AnnAssign" || k == "AugAssign") {
-        const AstNode& tgt = n.node("target");
-        note_target(tgt);
+    if (n.kind() == "FunctionDef") return;  // runs later, if at all; a lambda stores to no field
+    if (n.kind() == "Attribute" && n.node("ctx").kind() == "Store" && is_name(&n.node("value"), receiver)) {
+        out.insert(n.string_field("attr").value_or(""));
     }
     for_each_child(n, [&](const AstNode& c) { collect_self_field_stores(c, receiver, out); });
 }
@@ -270,10 +218,7 @@ private:
             return;
         }
         if (k == "Attribute") {
-            const AstNode& base = n.node("value");
-            const AstNode& ctx = n.node("ctx");
-            const bool is_load = ctx.kind() == "Load";
-            if (is_load && base.kind() == "Name" && base.string_field("id").value_or("") == receiver) {
+            if (n.node("ctx").kind() == "Load" && is_name(&n.node("value"), receiver)) {
                 std::string attr = n.string_field("attr").value_or("");
                 if (is_own_field(attr)) {
                     loads.push_back(&n);
@@ -281,15 +226,6 @@ private:
                     // A bare `<receiver>.method` (a bound-method value) runs nothing; only its call, or a property's
                     // getter, reads what the member reads.
                     members.push_back(attr);
-                }
-            }
-        }
-        if (k == "AugAssign") {
-            // `<receiver>.f += v` reads `f` although its target is a store.
-            if (const AstNode& tgt = n.node("target"); tgt.kind() == "Attribute") {
-                const AstNode* base = tgt.child("value");
-                if (is_name(base, receiver) && is_own_field(tgt.string_field("attr").value_or(""))) {
-                    loads.push_back(&tgt);
                 }
             }
         }
@@ -366,7 +302,6 @@ bool check_definite_field_init(const TypedModule& typed,
         }
 
         // The fields whose empty state nothing may observe.
-        std::set<std::string> own_field_names;
         std::vector<std::string> required;
         // An inherited field is assigned where `super().__post_init__()` is called.
         if (post_init && calls_super_post_init(body.body)) {
@@ -378,7 +313,6 @@ bool check_definite_field_init(const TypedModule& typed,
                          fields.end());
         }
         for (const ResolvedField& f : fields) {
-            own_field_names.insert(f.name);
             // A class-body value initializes the field before `__init__` runs (emit_header.cpp's trivial
             // constructor); a `default_factory` only runs in a synthesized dataclass `__init__`, never here.
             if (f.has_default && !f.has_default_factory && (!f.default_cell.empty() || !ci.dataclass.present)) {
@@ -392,13 +326,6 @@ bool check_definite_field_init(const TypedModule& typed,
             continue;
         }
 
-        const ResolvedFunction* rf = nullptr;
-        for (const ResolvedFunction& m : ci.methods) {
-            if (m.name == method) {
-                rf = &m;
-            }
-        }
-
         // A `self.<prop> = e` statement assigns whatever its setter assigns:
         // the backing field for a simple pass-through setter, and -- for any
         // other setter, whose body this pass will not follow -- every field
@@ -409,14 +336,13 @@ bool check_definite_field_init(const TypedModule& typed,
             if (!p.setter.has_value()) {
                 continue;
             }
-            if (std::optional<std::string> backing = simple_setter_backing_field(ci, p.name, typed)) {
+            const TypedFunctionBody& setter = typed.functions.at(class_name + "." + ci.methods[*p.setter].name);
+            if (std::optional<std::string> backing = simple_setter_backing_field(setter)) {
                 property_writes[p.name] = *backing;
                 continue;
             }
-            auto sit = typed.functions.find(class_name + "." + ci.methods[*p.setter].name);
-            if (sit == typed.functions.end()) continue;
-            for (const TypedNode& st : sit->second.body.children) {
-                collect_self_field_stores(*st.ast, sit->second.receiver_name, opaque_setter_fields);
+            for (const TypedNode& st : setter.body.children) {
+                collect_self_field_stores(*st.ast, setter.receiver_name, opaque_setter_fields);
             }
         }
         for (const std::string& f : opaque_setter_fields) {
@@ -426,76 +352,15 @@ bool check_definite_field_init(const TypedModule& typed,
             continue;
         }
 
-        std::unordered_map<const AstNode*, TypedNode*> types;
-        index_typed_nodes(const_cast<TypedNode&>(body.body), types);
-        CfgOptions options;
-        options.track_receiver_field_defs = true;
-        options.track_receiver_field_reads = true;
-        FunctionCfg cfg = build_function_cfg(body, rf, body.receiver_name, types, options);
-
-        std::map<std::string, size_t> slot;
-        for (size_t i = 0; i < required.size(); ++i) {
-            slot[body.receiver_name + "." + required[i]] = i;
-        }
-        // A property whose setter assigns straight through: writing the
-        // property is writing its backing field.
+        std::map<std::string, std::string> field_of;
+        for (const std::string& f : required) field_of[f] = f;
+        // A property whose setter assigns straight through: writing the property is writing its backing field.
         for (const auto& [prop, backing] : property_writes) {
-            auto it = slot.find(body.receiver_name + "." + backing);
-            if (it != slot.end()) {
-                slot[body.receiver_name + "." + prop] = it->second;
-            }
-        }
-
-        const size_t n = required.size();
-        const std::vector<bool> all_set(n, true);
-        // Forward must-analysis: `in[b]` is the intersection over the
-        // predecessors' `out`, `out[b]` adds every Def the block performs.
-        // The entry block starts empty; every other block starts optimistic
-        // so a loop back-edge converges downward rather than upward.
-        std::vector<std::vector<bool>> in_set(cfg.blocks.size(), all_set);
-        std::vector<std::vector<bool>> out_set(cfg.blocks.size(), all_set);
-        in_set[cfg.entry].assign(n, false);
-
-        bool changed = true;
-        while (changed) {
-            changed = false;
-            for (size_t b = 0; b < cfg.blocks.size(); ++b) {
-                std::vector<bool> cur;
-                if (b == cfg.entry) {
-                    cur.assign(n, false);
-                } else if (cfg.blocks[b].pred.empty()) {
-                    cur.assign(n, false);  // unreachable: nothing is known
-                } else {
-                    cur = all_set;
-                    for (uint32_t p : cfg.blocks[b].pred) {
-                        for (size_t i = 0; i < n; ++i) {
-                            cur[i] = cur[i] && out_set[p][i];
-                        }
-                    }
-                }
-                if (cur != in_set[b]) {
-                    in_set[b] = cur;
-                    changed = true;
-                }
-                for (const Event& e : cfg.blocks[b].events) {
-                    if (e.kind != Event::Kind::Def) {
-                        continue;
-                    }
-                    auto it = slot.find(e.var);
-                    if (it != slot.end()) {
-                        cur[it->second] = true;
-                    }
-                }
-                if (cur != out_set[b]) {
-                    out_set[b] = cur;
-                    changed = true;
-                }
-            }
+            if (field_of.count(backing) != 0) field_of[prop] = backing;
         }
 
         // A read of a required field -- directly, or inside a method or property getter `__init__` calls --
         // while some path into it has not assigned the field yet: the read sees the null sentinel.
-        const std::string prefix = body.receiver_name + ".";
         MemberReadSummaries summaries(ci, class_name, typed);
         std::set<std::string> reported_reads;
         auto report_read = [&](const std::string& field, const AstNode* site, const MemberRead* via) {
@@ -513,52 +378,21 @@ bool check_definite_field_init(const TypedModule& typed,
                 diagnostics.emplace_back(Severity::Note, Stage::Check, "'" + field + "' is read here", via->site->span());
             }
         };
-        for (size_t b = 0; b < cfg.blocks.size(); ++b) {
-            if (cfg.blocks[b].pred.empty() && b != cfg.entry) {
-                continue;  // unreachable
+        const auto on_read = [&](const AstNode& site, bool called, const std::function<bool(const std::string&)>& assigned) {
+            const std::string member = site.string_field("attr").value_or("");
+            // A property name is in `field_of` for its setter's sake; reading it runs the getter.
+            if (field_of.count(member) != 0 && property_writes.count(member) == 0) {
+                if (!assigned(member)) report_read(member, &site, nullptr);
+                return;
             }
-            std::vector<bool> cur = in_set[b];
-            for (const Event& e : cfg.blocks[b].events) {
-                if (e.kind == Event::Kind::Def) {
-                    if (auto it = slot.find(e.var); it != slot.end()) {
-                        cur[it->second] = true;
-                    }
-                    continue;
-                }
-                if (e.var.rfind(prefix, 0) != 0) {
-                    continue;
-                }
-                const std::string member = e.var.substr(prefix.size());
-                // A property name is in `slot` for its setter's sake; reading it runs the getter.
-                if (auto it = slot.find(e.var); it != slot.end() && property_writes.count(member) == 0) {
-                    if (!cur[it->second]) {
-                        report_read(required[it->second], e.site, nullptr);
-                    }
-                    continue;
-                }
-                // A bare `<receiver>.method` (AttrBase) is a bound-method value, not a call: it reads nothing yet,
-                // like the lambda that wraps the same call. A property access (also AttrBase) runs its getter.
-                if (e.role == ReadRole::AttrBase && !summaries.is_property(member)) {
-                    continue;
-                }
-                for (const auto& [field, read] : summaries.of(member)) {
-                    auto fit = slot.find(prefix + field);
-                    if (fit != slot.end() && !cur[fit->second]) {
-                        report_read(field, e.site, &read);
-                    }
-                }
+            // A bare `<receiver>.method` is a bound-method value, not a call: it reads nothing yet, like the lambda that
+            // wraps the same call. A property access runs its getter.
+            if (!called && !summaries.is_property(member)) return;
+            for (const auto& [field, read] : summaries.of(member)) {
+                if (field_of.count(field) != 0 && !assigned(field)) report_read(field, &site, &read);
             }
-        }
-
-        std::set<std::string> unassigned;  // fields some normal exit leaves empty
-        for (size_t b = 0; b < cfg.blocks.size(); ++b) {
-            if (!cfg.blocks[b].is_exit_normal || (cfg.blocks[b].pred.empty() && b != cfg.entry)) continue;
-            for (size_t i = 0; i < n; ++i) {
-                if (!in_set[b][i]) unassigned.insert(required[i]);
-            }
-        }
-
-        for (const std::string& field_name : unassigned) {
+        };
+        for (const std::string& field_name : unassigned_fields(body, interfaces, field_of, on_read)) {
             ok = false;
             std::string message = "field '" + field_name + "' of class '" + class_name +
                                   "' is not assigned on every path through '" + method + "' -- it has no default "

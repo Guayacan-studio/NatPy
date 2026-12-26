@@ -609,8 +609,12 @@ run, so the PCH is regenerated when a header's content, the compiler, or
 when a checkout merely rewrites the headers. Clang is passed
 `-fpch-validate-input-files-content` (when it builds the PCH and in every
 compile that loads it; Clang 11 or newer, Apple Clang 12.0.5 or newer, far
-below the C++20 library support natpy needs anyway) so that its own check
-compares content as well.
+below the C++20 library support natpy needs anyway), and the PCH is built with
+`-Xclang -fno-pch-timestamp`, so that it does not refuse a PCH whose headers were only rewritten: Clang also
+identifies a header by its recorded mtime when it applies `#pragma once`, so a rewritten, unchanged header would be
+read a second time over the PCH's copy ("redefinition"). Without recorded mtimes Clang's own check only compares
+sizes: it does not notice a header edited to the same size, so natpy's fingerprint is the one guard against a stale
+PCH.
 `--rebuild-pch` forces regeneration. Backend-specific filenames (`gc` vs
 `no_gc`) allow switching memory-model backends without losing the cached PCH
 for the other backend.
