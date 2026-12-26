@@ -422,7 +422,7 @@ A `def` nested inside another `def` (as opposed to a `lambda`) lowers the same
 way: a local, `[=]`-capturing closure bound to a `NatPy::rt::Function`-typed
 variable (the `Callable` representation, `natpy_rt/function.h`), declared at the point of the nested `def` in program order so a call
 later in the enclosing body resolves to it like any other local `Callable`.
-Unlike a `lambda`, a nested `def`'s parameters and return are explicitly
+Unlike a `lambda`, a nested `def`'s parameters (each needs an annotation) and return are explicitly
 annotated in source, so its C++ signature is rendered directly from those
 annotations rather than inferred from an assignment/return target.
 

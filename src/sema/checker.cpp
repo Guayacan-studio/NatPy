@@ -12357,7 +12357,7 @@ private:
             "len", "abs", "round", "repr", "hash", "id", "ord", "print", "isinstance",
         };
         if (const std::optional<std::string> intrinsic = name_stdlib_intrinsic(id);
-            intrinsic.has_value() && *intrinsic != "array" && *intrinsic != "deepcopy") {
+            intrinsic.has_value() && *intrinsic != "deepcopy") {
             diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                       "'" + id + "' is worked out at compile time from the type of its argument, so it is no "
                                       "value: wrap it in a lambda, e.g. 'lambda x: " + id + "(x)'",
@@ -18481,8 +18481,7 @@ private:
             // resolution instead of re-deciding it by spelling.
             const bool builtin_shadowed = shadowed || builtin_name_rebound_by_module(fname);
             node.annotations.callee_name_rebound = builtin_shadowed;
-            const auto imported = from_import_origin(fname);
-            if (imported == std::pair<std::string, std::string>{"builtins", "zip"} || (fname == "zip" && !builtin_shadowed)) {
+            if (from_import_origin(fname) == std::pair<std::string, std::string>{"builtins", "zip"}) {
                 if (!pick_zip(pos_ast, expr, node)) return std::nullopt;
                 fname = node.annotations.builtin_variant.value_or(fname);
             }
@@ -20364,10 +20363,10 @@ private:
                     // function(...)` case), which has no way to box loose
                     // positional arguments into a vararg's `list[T]`.
                     if (const auto [module, iface] = imported_module(base_name); iface != nullptr) {
-                        if (module == "typing" && attr == "cast" && pos_ast.size() == 2) {
+                        if (module + "." + attr == "typing.cast" && pos_ast.size() == 2) {
                             return type_of_typing_cast(expr, node, pos_ast);
                         }
-                        if (module == "builtins" && attr == "zip" && !pick_zip(pos_ast, expr, node)) return std::nullopt;
+                        if (module + "." + attr == "builtins.zip" && !pick_zip(pos_ast, expr, node)) return std::nullopt;
                         const std::string called = node.annotations.builtin_variant.value_or(attr);
                         if (auto f = iface->functions.find(called); f != iface->functions.end()) {
                             node.annotations.callee =

@@ -1,6 +1,7 @@
 # Sort keys, exception classes, isinstance targets, union members and native containers of a value type: each line's exact diagnostics (testing.md §4)
 from __future__ import annotations
 
+import builtins
 import math
 import cython
 from abc import ABC, abstractmethod
@@ -332,3 +333,9 @@ def nested_without_types() -> int:
 def dataclass_functions() -> None:
     test: Callable[[object], bool] = is_dataclass  # ERR 'is_dataclass' is worked out at compile time from the type of its argument
     print([asdict])  # ERR 'asdict' is worked out at compile time from the type of its argument
+
+
+def calls_through_modules() -> None:
+    print(typing.cast(int))  # ERR missing required argument 'val' of 'cast'
+    print(list(builtins.zip()))  # ERR zip() takes one to five iterables (0 given)
+    print((lambda s=(1, 2): s)())  # ERR unsupported default value expression

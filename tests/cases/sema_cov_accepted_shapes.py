@@ -364,6 +364,16 @@ def test_functions_by_other_names() -> None:
 
 
 def test_values_of_no_order_or_type() -> None:
+    seen: list[int] = []
+
+    def note(n: int):
+        if n > 1:
+            return
+        seen.append(n)
+
+    note(1)
+    note(2)
+    assert seen == [1]
     assert [c.name for c in sorted(Suit, key=lambda c: -c.value)] == ["HEARTS", "CLUBS"]
     assert max(Suit.CLUBS, Suit.HEARTS, key=lambda c: c.value) is Suit.HEARTS
     assert not is_true(Suit.CLUBS) and is_true(True) and not is_true(1) and not is_true("a")
