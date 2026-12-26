@@ -7613,8 +7613,8 @@ private:
         return node;
     }
 
-    // Diagnoses an empty list/dict/set literal RHS whose element type isn't
-    // resolvable from `target_type`.
+    // Diagnoses an empty list/dict/set literal RHS that no `target_type` gives
+    // an element type.
     // Returns true iff a diagnostic was emitted, so callers with multiple
     // assignment targets sharing one RHS (`a = b = []`) can avoid emitting
     // the same message once per target.
@@ -7625,10 +7625,7 @@ private:
             value.list("args")[0].as_node().kind() == "Dict" && class_type_id_by_name("dict").value_or(TypeId{}).module == "builtins") {
             return check_empty_container_literal_inference(value.list("args")[0].as_node(), target_type);
         }
-        if (!is_empty_container_literal(value) ||
-            (target_type.has_value() && !awaits_type_args(target_type->id))) {
-            return false;
-        }
+        if (!is_empty_container_literal(value) || target_type.has_value()) return false;
         diagnostics_.emplace_back(
             Severity::Error, Stage::Check,
             "cannot infer element type of empty " + container_literal_word(value) + " literal '" +
