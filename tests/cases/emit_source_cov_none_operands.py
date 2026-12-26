@@ -4,6 +4,8 @@
 # exercises: 03-semantics/operators-dunders.md, 03-semantics/dunder-methods.md
 from __future__ import annotations
 
+from typing import overload
+
 from natpy import value_type
 from dataclasses import dataclass
 from enum import Enum
@@ -128,6 +130,50 @@ class Me:
         return f"{self[self]} {self[None]} {None in self} {self in self}"
 
 
+class Chooses:
+    def __init__(self) -> None:
+        note("made")
+
+    @overload
+    def __rtruediv__(self, o: Chooses | None) -> str: ...
+    @overload
+    def __rtruediv__(self, o: str | None) -> str: ...
+    def __rtruediv__(self, o: object | None) -> str:
+        return "rn" if o is None else "r"
+
+    @overload
+    def __add__(self, o: Chooses | None) -> str: ...
+    @overload
+    def __add__(self, o: str | None) -> str: ...
+    def __add__(self, o: object | None) -> str:
+        return "an" if o is None else "a"
+
+    def __radd__(self, o: Chooses | None) -> str:
+        return "ran" if o is None else "ra"
+
+
+@value_type
+@dataclass(frozen=True)
+class Shadowed:
+    x: int
+
+    def __add__(self, o: int) -> int:
+        return o
+
+    def __radd__(self, o: Shadowed | None) -> int:
+        return -1 if o is None else 1
+
+
+class Gen[T]:
+    v: T
+
+    def __init__(self, v: T) -> None:
+        self.v = v
+
+    def __add__(self, o: T | None) -> str:
+        return "g" if o is None else str(o)
+
+
 def gen[T](a: T) -> int:
     return A() - z()
 
@@ -176,6 +222,15 @@ def values() -> None:
     note(a - f())
 
 
+def chosen() -> None:
+    n = None
+    note(None / Chooses(), n / Chooses(), z() / Chooses())
+    note(Chooses() + None, Chooses() + n, Chooses() + z())
+    note(None + Chooses(), z() + Chooses(), Chooses() + "s", Chooses() + Chooses())
+    note(None + Shadowed(1), n + Shadowed(1), z() + Shadowed(1), Shadowed(1) + 2)
+    note(Gen[int](1) + None, Gen[str]("a") + z(), Gen[int](1) + 4)
+
+
 def test_operators() -> None:
     LOG.clear()
     operators()
@@ -203,7 +258,17 @@ def test_values() -> None:
     )
 
 
+def test_chosen() -> None:
+    LOG.clear()
+    chosen()
+    assert taken() == (
+        "made; made; z; made; rn rn rn; made; made; made; z; an an an; made; z; made; made; made; made; "
+        "ran ran a a; z; -1 -1 -1 2; z; g g 4"
+    )
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_operators, test_operators.__name__)
     registry.add_test_method(test_keys, test_keys.__name__)
     registry.add_test_method(test_values, test_values.__name__)
+    registry.add_test_method(test_chosen, test_chosen.__name__)

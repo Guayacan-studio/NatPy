@@ -13614,8 +13614,9 @@ private:
             if (!fits_operand(argument, *plan.argument.slot, plan.argument_side == 1 ? &left->type : nullptr)) return;
             // A display is built with the parameter's element types (`floats + [3]`).
             if (builds_container(argument)) retarget_value_to_target(argument, *plan.argument.slot);
-            argument.annotations.conversions = plan.argument.conversions;
             argument.annotations.slot = plan.argument.slot;
+            if (argument.type.has_value() && argument.type->is_none_marker) return;  // the slot's own None, whatever computed it
+            argument.annotations.conversions = plan.argument.conversions;
             // An operand is only read, so members of an enum do for the ints or strs they are.
             const TypeId& slot = plan.argument.slot->id;
             const std::optional<TypeId> erased =

@@ -8094,7 +8094,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         const bool by_shape = reaches_member_by_shape(self_node.type);
         return (by_shape ? "NatPy::rt::natpy_member_access(" + self_text + ")" : self_text) +
                (self_text != "this" && self_is_value && !by_shape ? "." : "->") + (dependent ? "template " : "") +
-               (entry ? operator_entry_cpp_name(*ann.resolved_dunder) : *ann.resolved_dunder) + type_args + "(" + other + ")";
+               (entry ? operator_entry_cpp_name(*ann.resolved_dunder) : cpp_method_name(*ann.resolved_dunder, self_is_value)) +
+               type_args + "(" + other + ")";
     }
 
     // Whether the class of `self` has `dunder` from a generic class above it, or from one of several that declare it: C++
@@ -8353,13 +8354,17 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         const bool reflected = node.annotations.dunder_reflected;
         std::string& other = reflected ? lhs : rhs;
         const TypedNode& argument = reflected ? lhs_node : rhs_node;
-        other = none_operand(argument, other);
+        // A None is written as the parameter of the dunder, and that dunder is called by name: an operator could not choose
+        // among overloads, and one shadowed by its forward form does not exist.
+        const bool none = is_none(argument.type) && argument.annotations.slot.has_value();
+        if (none) {
+            const std::string value = storage_of(argument.annotations.slot) + "()";
+            other = is_none_literal(*argument.ast) ? value : "((void)(" + other + "), " + value + ")";
+        }
         other = copy_unstable_dunder_arg(other, argument, node, (reflected ? rhs_node : lhs_node).type, dunder, 0);
         // C++ has no operator of Python's meaning for these, and an operator takes no template arguments.
         static const std::set<std::string> kNamedOnly = {"Div", "FloorDiv", "Mod", "Pow", "MatMult"};
-        // The reflected one is called by name on a None: a class that declares the forward one too has no operator for it.
-        if (kNamedOnly.count(opkind) != 0 || node.annotations.explicit_call_type_args.has_value() ||
-            (reflected && is_none(argument.type)) ||
+        if (none || kNamedOnly.count(opkind) != 0 || node.annotations.explicit_call_type_args.has_value() ||
             called_by_name((reflected ? rhs_node : lhs_node).type, dunder)) {
             return emit_dunder_call(lhs_node, rhs_node, lhs, rhs, node.annotations);
         }

@@ -2290,12 +2290,9 @@ void emit_value_friend_operator(std::ostringstream& out, const ClassInterface& c
     const std::string& current_module = ctx.own_interface.dotted_name;
     std::string ret = render_return_type(m, current_module, &ctx);
     const ResolvedType& operand = m.params[0].type;
-    std::string other_t = cpp_param_type(operand, current_module, &ctx);
-    // Two values of one class never add through `__radd__`; only None is left for one that takes it.
-    if (operand.id.module == ci.id.module && operand.id.name == ci.id.name) {
-        if (!operand.nullable) return;
-        other_t = "decltype(NatPy::rt::natpy_none)";
-    }
+    // Two values of one class never add through `__radd__`.
+    if (operand.id.module == ci.id.module && operand.id.name == ci.id.name) return;
+    const std::string other_t = cpp_param_type(operand, current_module, &ctx);
     out << "    friend " << ret << " operator" << op_symbol << "(" << other_t << " other, const " << ci.name
         << "& self)";
     if (emits_noexcept(m)) out << " noexcept";
@@ -3309,22 +3306,15 @@ void emit_glue_pair(std::ostringstream& out, const ClassInterface& ci, const Ann
     // taking a base class, which the forward operator of the left operand's class
     // asks where it comes first (emit_reflected_slots). With no
     // forward dunder declared the reflected one is the only lowering there is.
-    // None has no forward one, so a dropped operator that takes it still does.
-    bool takes_none = false;
+    // A None operand needs no operator: its dunder is called by name (user_binop).
     for (const ResolvedFunction* rev : revs) {
         const std::vector<TypeId> mro =
             natpy::sema::class_mro(ci.id, [&](const TypeId& id) { return find_class_interface(id, ctx); });
         const bool takes_own_kind = std::any_of(mro.begin(), mro.end(), [&](const TypeId& id) {
             return rev->params[0].type.id.name == id.name && rev->params[0].type.id.module == id.module;
         });
-        std::vector<Operand> forms = operand_forms(*rev);
-        if (takes_own_kind && find_method_recursive(ci, python_op, ctx) != nullptr) {
-            if (!rev->params[0].type.nullable || std::exchange(takes_none, true)) continue;
-            // As the operand's own type, which tells one overload from another.
-            const std::string type = cpp_param_type(rev->params[0].type, current_module, &ctx);
-            forms = {{forms.front().prefix, "decltype(NatPy::rt::natpy_none)", type + "(", ")"}};
-        }
-        for (const Operand& other : forms) {
+        if (takes_own_kind && find_method_recursive(ci, python_op, ctx) != nullptr) continue;
+        for (const Operand& other : operand_forms(*rev)) {
             out << other.prefix << "inline " << render_return_type(*rev, current_module, &ctx) << " operator" << op_symbol
                 << "(" << other.type << " lhs, const " << self_type << "& rhs) {\n"
                 << "    if (!rhs) NatPy::rt::natpy_throw_null_pointer_exception(\"binary op on None\");\n"
