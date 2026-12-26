@@ -390,8 +390,8 @@ private:
         if (clang) {
             // A PCH records the mtime of every file it read. Clang rejects it when one differs, and does not recognize
             // the header as one the PCH holds, so that its `#pragma once` fails and the unit defines everything twice,
-            // even when the bytes are the same (a checkout rewrites unchanged headers). Without mtimes, and comparing
-            // content, it agrees with what the fingerprint below has already decided on.
+            // even when the bytes are the same (a checkout rewrites unchanged headers). Without mtimes it compares only
+            // sizes, so a header edited to the same size is for the fingerprint alone to notice (pch_freshness.h).
             append_flags(request.cxxflags, {"-fpch-validate-input-files-content", "-Xclang", "-fno-pch-timestamp"});
         }
         PrecompiledHeader pch;

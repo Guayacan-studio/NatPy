@@ -1,11 +1,13 @@
 # natpy-test: kind=native-only expect=run
 # summary: macros captured from a header as float, int and bool; signed native literals; divmod, round, pow, abs, max
 #   and min on native numbers; C++ that reads fields, properties, module variables, generators and parameters
-#   whose names are swapped, or that has using lines of its own
+#   whose names are swapped, or that has using lines of its own; the class of a native value; a generator cast to an
+#   iterator of its items
 # exercises: 01-type-system/primitives.md, 04-compiler-internals/cpp-glue.md
 from __future__ import annotations
 
 from collections.abc import Iterator
+from typing import cast
 import cython
 from cython.libcpp import vector
 from natpy import __cpp_include__, __emit_cpp__
@@ -127,7 +129,23 @@ def exprs(a: int) -> int:
     return x
 
 
+def kinds() -> list[str]:
+    n: cython.int = 5
+    d: cython.double = 1.5
+    v: vector[cython.int] = vector[cython.int]()
+    return [type(n).__name__, type(d).__name__, str(type(v) is type(v))]
+
+
+def cast_iterator() -> list[int]:
+    out: list[int] = []
+    for x in cast(Iterator[int], gen(3)):
+        out.append(x)
+    return out
+
+
 def test_native() -> None:
+    assert str(kinds()) == "['int', 'float', 'True']"
+    assert cast_iterator() == list(gen(3))
     assert str(caps()) == 'True'
     assert str(lits()) == '0.5'
     assert str(ops(7, 2, 7.5, 2.0, 1.5)) == '[3.0, 1.5, 3.0, 1.0, 1.0, 8.0, 7.5, 7.0, 7.0, 2.0, 56.25, 49.0, 1.837117314338684, 7.5, 7.0, 2.0]'

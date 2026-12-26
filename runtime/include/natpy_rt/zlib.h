@@ -35,13 +35,13 @@ inline uint32_t adler32(const unsigned char* data, size_t len, uint32_t initial)
     return static_cast<uint32_t>(mz_adler32(static_cast<mz_ulong>(initial), data, len));
 }
 
-// Compresses [data, data+len) in one shot with miniz's DEFLATE encoder. `level` is zlib's: -1 is the default (6),
-// 0 stores, 1..9 trade speed for size; `zlib.compress` has checked it and `wbits`. `wbits` > 0 wraps the stream in a zlib header and Adler-32 trailer (RFC 1950),
-// `wbits` < 0 emits raw DEFLATE (RFC 1951); only the sign and the range [8,15] of |wbits| matter (miniz always
-// uses its 32 KiB window). On success `*out_ptr`/`*out_len` describe a buffer the caller releases with `zlib_free`;
-// an allocation failure returns false. The bytes are a
-// valid stream any inflater reads back, but they are not guaranteed to equal zlib's output for the same level
-// (miniz's match finder and block splitting differ).
+// Compresses [data, data+len) in one shot with miniz's DEFLATE encoder. `level` is zlib's: -1 is the default (6), 0
+// stores, 1..9 trade speed for size; `zlib.compress` has checked it and `wbits`. `wbits` > 0 wraps the stream in a zlib
+// header and Adler-32 trailer (RFC 1950), `wbits` < 0 emits raw DEFLATE (RFC 1951); only the sign and the range [8,15]
+// of |wbits| matter (miniz always uses its 32 KiB window). On success `*out_ptr`/`*out_len` describe a buffer the
+// caller releases with `zlib_free`; an allocation failure returns false. The bytes are a valid stream any inflater
+// reads back, but they are not guaranteed to equal zlib's output for the same level (miniz's match finder and block
+// splitting differ).
 inline bool deflate_buffer(const unsigned char* data, size_t len, int level, int wbits,
                            unsigned char** out_ptr, size_t* out_len) {
     const int lvl = level == -1 ? 6 : level;

@@ -102,9 +102,9 @@ bool contains_nul(const std::string& text) { return text.find('\0') != std::stri
 
 #if defined(_WIN32)
 // Narrow strings are UTF-8, natpy's convention. The manifest natpy's executables embed (src/natpy.rc) makes UTF-8 the
-// active code page, so `main`'s argv and the narrow paths std::filesystem renders are UTF-8 too; a Windows that
-// ignores it (before Windows 10 version 1903) leaves them in its ANSI code page, so text that is not valid UTF-8 is
-// taken to be in the active code page.
+// active code page on Windows 10 version 1903 and later, the oldest natpy supports, so `main`'s argv and the narrow
+// paths std::filesystem renders are UTF-8 too. Bytes that are not valid UTF-8 (a child's output, say) are read in the
+// active code page, which replaces them instead of failing.
 std::wstring widen(const std::string& text) {
     if (text.empty()) return {};
     const int length = static_cast<int>(text.size());

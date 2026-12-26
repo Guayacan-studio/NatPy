@@ -321,7 +321,10 @@ bookkeeping is consistent and then erases it. Consequently:
   `R = void`. The wrapper template's body is emitted void-safe: a canonical
   `x = func(*args, **kwargs); return x;` (or a bare `return func(...)`)
   forward is wrapped in `if constexpr (std::is_void_v<R>)` so the same shared
-  template serves both value-returning and `void` instantiations.
+  template serves both value-returning and `void` instantiations. A result
+  stored or used in any other way goes through `natpy_stored_result`, which
+  gives None for a `void` call, and is held as `natpy_stored_result_t<R>`;
+  returning it is `static_cast<R>(...)`.
 - Decorated targets with **defaults, keyword-only parameters, `*args`, and
   `**kwargs` are fully supported**. The generated public body collects the
   caller's arguments into the boxed collections (§6) — positional-or-keyword
@@ -469,8 +472,8 @@ function.
 - **Wrapper-body type errors.** Deferred to C++ instantiation (generics-style)
   in v1: the shared wrapper template is checked once against the opaque `R`,
   and a concrete mis-use only surfaces as a C++ diagnostic at a specific
-  instantiation (e.g. storing an `R`-typed forwarding result in a local that a
-  `-> None` instantiation then can't satisfy). Whether a NatPy-level
+  instantiation (e.g. a bare `return` in a wrapper of a function that returns
+  a value). Whether a NatPy-level
   diagnostic pass over the wrapper body (for the common mistakes) is worth
   adding is open.
 - **`__qualname__` spelling.** v1 binds the free function's own name; CPython's

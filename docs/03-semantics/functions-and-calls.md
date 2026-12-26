@@ -108,13 +108,14 @@ constructor call with arguments (`p: P = P(1, 2)`), a container display with
 non-literal elements (`xs: list[Base] = [Left()]`), a ternary (`[Left()] if
 FLAG else []`, nested too), a comprehension, a call to a module function. Such
 a default is evaluated once, when the `def` runs, into a cell its C++ default
-argument reads (§6), so it may name anything the module declares. The typed
+argument reads (§6), so it may name anything the module declares; one that
+depends on a type parameter is a function template there. The typed
 tree exists for the module's own defaults only; another module's default
 without a cell -- reached when a call skips a defaulted parameter before a
 later keyword argument -- falls back to
-`emit_header.cpp`'s syntax-only rendering (a literal, `()`, a `Final` variable, a
-member of the parameter's enum, or the construction of the parameter's own class
-from such values, each converted to the slot it fills), and a shape beyond that is a checker diagnostic
+`emit_header.cpp`'s syntax-only rendering (a literal, `()`, a `Final` variable or a
+member of the parameter's enum, converted to the slot it fills), and a shape beyond that, which only a parameter of a
+different type in each overload has, is a checker diagnostic
 (`unsupported default value expression: ... defined in another module and is
 too complex to be filled in at this call`) raised at the call that would need
 it -- a skipped middle default before a later keyword, a keyword-only slot left
@@ -484,14 +485,26 @@ each share their own default where CPython shares one object across every type
 argument. Because that sentinel is `nullptr`, such a default on a parameter
 that also accepts `None` (`into: list[T] | None = []`) would swallow an
 explicit `None`, and is rejected (`default it to None and build the object in
-the body`). An empty tuple default of such a type (`xs: Iterable[T] = ()`) is hoisted too, so a call that skips it to
-pass a later argument passes the sentinel; where the parameter also accepts `None` it stays an inline C++ default, and
-such a call is rejected (`pass the argument explicitly`).
+the body`). An empty tuple default of such a type (`xs: Iterable[T] = ()`) is hoisted too.
 A fixed tuple or a `Callable` is held by value and has no `nullptr`, so a default of one that depends on a type parameter
 and is evaluated once (`pair: tuple[list[T], int] = ([], 1)`) is rejected as well.
-A generic value type's default (`p: Pair[T] = Pair(None, 7)`) is written at a call that skips it with the receiver's type
-arguments, which takes a constructor call of literals; anything else is rejected there. So is a function or a class that a
-parameter defaults to (`f: Callable[[T], T] = identity`): how it is wrapped depends on the type arguments.
+
+Any other default that depends on a type parameter -- a generic value type's construction (`p: Pair[T] = Pair(None, 7)`),
+a function, a class or a static method (`f: Callable[[T], T] = identity`), an empty tuple where the parameter also accepts
+`None` (`xs: Iterable[T] | None = ()`) -- has a cell that is a function template of the type parameters it depends on,
+declared with the others and defined at the end of the header (`ResolvedParam::default_type_args`):
+
+```cpp
+template <typename T>
+Pair<T> __natpy_default_3Box_1m_1p() {
+    return Pair<T>(std::nullopt, 7);
+}
+```
+
+The C++ default argument is a call of it, and a call that skips the parameter to pass a later one spells the same call with
+the type arguments its receiver and its own binding give (`box->m(NatPy::m::__natpy_default_3Box_1m_1p<int64_t>(), 1)`), from
+any module. The value is made anew by each call that omits it; it has no identity to share.
+Overloads that give the parameter different types leave it no single type, so such a default is rejected there too.
 
 A class-body value (`x: T = value` in a class body) is evaluated the same way,
 once, where the class body states it -- see
@@ -784,7 +797,8 @@ return or default declared `Callable[...]`, and the elements of a display or
 the arms of a ternary that flows into one (`{"max": max}` for a `dict[str,
 Callable[...]]`). A generic function (`max`, `all`, a user's `def first[T]`)
 takes its signature from the slot the same way, over any number of
-parameters. This is the whole disambiguation for `int`/`float`/`bool`/`str`/
+parameters; so does a method with type parameters of its own, read from its class
+(`K.first`, static or class method) or from an object. This is the whole disambiguation for `int`/`float`/`bool`/`str`/
 `type`, which in every *other* position still name a type — an annotation
 (`x: int`), an `isinstance(x, int)` target, a `type[int]`/`list[str]` type
 argument. Those positions never resolve a callable, so the type reading is

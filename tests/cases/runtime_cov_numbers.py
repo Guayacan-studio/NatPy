@@ -206,6 +206,7 @@ def test_edges_of_parsing_and_formatting() -> None:
     for spec in [",,", "_,", ",_", "#", "#.3", "f", "%", "g"]:
         print(spec, _formatted(12, spec), _formatted(12.0, spec), _formatted(-_NAN, spec))
     print(format(1e20, "#"), format(0.0, "#"))
+    print("%03d|%03d|%06.1f|%03x" % (7, -12345, 2.25, 0xABCD))
     print(1, 2, "x", sep="")
     print(1, 2.5, sep="", end="|\n")
 

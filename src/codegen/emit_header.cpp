@@ -659,7 +659,7 @@ std::string cpp_method_name(const std::string& python_name, bool is_value_type) 
         {"__call__", "operator()"},
     };
     static const std::map<std::string, std::string> value_map = {
-        {"__getitem__", "operator[]"}, {"__setitem__", "operator[]"}, {"__add__", "operator+"},
+        {"__getitem__", "operator[]"}, {"__add__", "operator+"},
         {"__sub__", "operator-"},      {"__mul__", "operator*"},      {"__eq__", "operator=="},
         {"__ne__", "operator!="},      {"__lt__", "operator<"},       {"__gt__", "operator>"},
         {"__le__", "operator<="},      {"__ge__", "operator>="},      {"__neg__", "operator-"},
@@ -772,12 +772,13 @@ const ClassInterface* inherited_dataclass_ctor_owner(const ClassInterface& ci, c
     return nullptr;
 }
 
-std::vector<const ResolvedParam*> own_default_cells(const ResolvedFunction& fn, const std::string& current_module) {
+std::vector<const ResolvedParam*> own_default_cells(const ResolvedFunction& fn, const std::string& current_module, bool templates) {
     std::vector<const ResolvedParam*> cells;
     std::set<std::string> seen;
     auto visit = [&](const ResolvedFunction& f) {
         for (const ResolvedParam& p : f.params) {
             if (p.default_cell.empty() || p.default_module != current_module) continue;
+            if (p.default_type_args.empty() == templates) continue;
             if (seen.insert(p.default_cell).second) cells.push_back(&p);
         }
     };
@@ -815,21 +816,56 @@ std::string render_field_initial_value(const ResolvedField& f, const AnnotationC
     return render_default_value_expr(p, current_module, &ctx);
 }
 
+namespace {
+
+std::string default_template_signature(const ResolvedParam& p, const AnnotationContext& ctx) {
+    std::string params;
+    for (const ResolvedType& arg : p.default_type_args) params += (params.empty() ? "typename " : ", typename ") + arg.id.name;
+    return "template <" + params + ">\n" + cpp_storage_type(p.type, ctx.own_interface.dotted_name, &ctx) + " " + p.default_cell + "()";
+}
+
+void emit_default_templates(std::ostream& out, const ResolvedFunction& fn, const std::vector<ResolvedTypeParam>& class_type_params,
+                            const AnnotationContext& ctx) {
+    std::set<std::string> scope;
+    std::map<std::string, natpy::sema::EnumKind> enum_bounds;
+    for (const std::vector<ResolvedTypeParam>* list : {&class_type_params, &fn.type_params}) {
+        for (const ResolvedTypeParam& tp : *list) {
+            scope.insert(tp.name);
+            if (const std::optional<natpy::sema::EnumKind> kind = natpy::sema::enum_bound_of(tp)) enum_bounds[tp.name] = *kind;
+        }
+    }
+    for (const ResolvedParam* p : own_default_cells(fn, ctx.own_interface.dotted_name, /*templates=*/true)) {
+        out << default_template_signature(*p, ctx) << " {\n    return "
+            << *render_typed_default_value(*ctx.typed, ctx.own_interface, ctx.outline, ctx.all_interfaces, *p->default_expr, p->type,
+                                           scope, enum_bounds)
+            << ";\n}\n";
+    }
+}
+
+}  // namespace
+
 void emit_default_cell_decls(std::ostream& out, const ResolvedFunction& fn, const AnnotationContext& ctx) {
     const std::string& current_module = ctx.own_interface.dotted_name;
     for (const ResolvedParam* p : own_default_cells(fn, current_module)) {
         out << ctx.export_api << cpp_storage_type(p->type, current_module, &ctx) << "& " << p->default_cell << "();\n";
     }
+    for (const ResolvedParam* p : own_default_cells(fn, current_module, /*templates=*/true)) {
+        out << default_template_signature(*p, ctx) << ";\n";
+    }
 }
 
 std::string render_default_value_expr(const ResolvedParam& p, const std::string& current_module,
-                                      const AnnotationContext* ctx, bool at_call) {
+                                      const AnnotationContext* ctx) {
     using natpy::sema::ParamPassing;
     if (p.dataclass_default_owner.has_value()) {
         return render_dataclass_default_call(*p.dataclass_default_owner, p.name, current_module, ctx);
     }
     // A default evaluated once, at def time, is read from its cell (functions-and-calls.md §6).
-    if (!p.default_cell.empty()) return module_namespace(p.default_module) + "::" + p.default_cell + "()";
+    if (!p.default_cell.empty()) {
+        std::string args;
+        for (const ResolvedType& arg : p.default_type_args) args += (args.empty() ? "<" : ", ") + cpp_storage_type(arg, current_module, ctx);
+        return module_namespace(p.default_module) + "::" + p.default_cell + (args.empty() ? args : args + ">") + "()";
+    }
     const AstNode* d = p.default_expr;
     // The declaration of a method whose default did not cross the interface: any value of the type will do, since no
     // call may rely on it (checker.cpp's check_explicit_default_fills).
@@ -845,12 +881,8 @@ std::string render_default_value_expr(const ResolvedParam& p, const std::string&
     }
     // Every default that is not a bare literal is emitted from the typed IR the checker built for it against the
     // parameter's own type (checker.cpp's check_default_value), so its nested literals, ternaries and constructor
-    // calls retarget exactly as at any other use site. Outside its declaration a tree in terms of type parameters means
-    // nothing, and the checker let through only what the syntax says.
-    auto typed = ctx->typed->default_values.find(d);
-    const bool foreign = typed == ctx->typed->default_values.end() ||
-                         (at_call && natpy::sema::mentions_type_param(typed->second.value.type->id));
-    if (!foreign && !is_bare_literal_default(*d)) {
+    // calls retarget exactly as at any other use site.
+    if (!is_bare_literal_default(*d) && ctx->typed->default_values.count(d) != 0) {
         return *render_typed_default_value(*ctx->typed, ctx->own_interface, ctx->outline, ctx->all_interfaces, *d, p.type,
                                            ctx->active_type_params, ctx->active_type_param_enum_bounds);
     }
@@ -863,24 +895,6 @@ std::string render_default_value_expr(const ResolvedParam& p, const std::string&
         return object_slot ? "NatPy::rt::natpy_to_object(" + text + ")" : text;
     }
     const ClassInterface* ci = find_class_interface(p.type.id, *ctx);
-    // `Pair(None, 7)` of a generic value type, spelled with the parameter's own type, whose name is qualified here. Each
-    // argument is the default of the constructor's parameter it binds.
-    if (kind == "Call") {
-        const ResolvedFunction* init = find_method_recursive(*ci, "__init__", *ctx);
-        const std::vector<ResolvedParam> slots =
-            init != nullptr ? init->params : natpy::sema::dataclass_init_params(collect_value_type_fields(*ci, *ctx), ci->id);
-        std::string args;
-        size_t i = 0;
-        for (const AstNode& arg : d->nodes("args")) {
-            ResolvedParam slot;
-            slot.type = substitute_type_params(slots.at(i++).type, ci->type_params, p.type.id.args, *ctx);
-            slot.passing = slot.type.passing();
-            slot.default_expr = &arg;
-            args += (args.empty() ? "" : ", ") + render_default_value_expr(slot, current_module, ctx);
-        }
-        return qualified_class_name(p.type.id, current_module, ctx) + render_generic_args(p.type.id, current_module, ctx) + "(" +
-               args + ")";
-    }
     // `()` for a `tuple[T, ...]` slot is the empty variable-length tuple, built from the empty fixed tuple the way a
     // typed default is; an interface slot (`items: Sequence[int] = ()`) takes the same tuple.
     if (kind == "Tuple") {
@@ -2759,9 +2773,20 @@ void emit_value_struct(std::ostringstream& out, const ClassInterface& ci, const 
     for (const ResolvedFunction& m : ci.methods) {
         const std::string name = cpp_method_name(m.name, /*is_value_type=*/true);
         static const std::set<std::string> kComparisons = {"__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__"};
-        if (kComparisons.count(m.name) == 0 || !is_object(m.params[0].type.id)) continue;
-        out << "    bool " << name << "(const " << ci.name << "& other) const { return this->" << name << "("
-            << cpp_storage_type(m.params[0].type, current_module, &ctx) << "(NatPy::rt::natpy_box(other))); }\n";
+        if (kComparisons.count(m.name) == 0) continue;
+        const ResolvedType& operand = m.params[0].type;
+        const std::string storage = cpp_storage_type(operand, current_module, &ctx);
+        const bool boxes = is_object(operand.id);
+        if (!boxes && !(operand.nullable && is_own_type(operand.id))) continue;
+        out << "    bool " << name << "(const " << ci.name << "& other) const { return this->" << name << "(" << storage
+            << (boxes ? "(NatPy::rt::natpy_box(other))" : "(other)") << "); }\n";
+        if (!boxes || !operand.nullable) continue;
+        // Else the standard library would compare an empty `std::optional` without asking the method, and None itself could
+        // be either operand.
+        out << "    bool " << name << "(decltype(NatPy::rt::natpy_none)) const { return this->" << name << "(" << storage
+            << "()); }\n"
+            << "    bool " << name << "(const std::optional<" << ci.name << ">& other) const { return other.has_value() ? *this "
+            << name.substr(std::string("operator").size()) << " *other : this->" << name << "(" << storage << "()); }\n";
     }
 
     // `a > b` through `__lt__` alone is `b < a`, the reflected operator (operators-dunders.md §8).
@@ -4898,6 +4923,12 @@ std::string emit_header(const ResolvedInterface& iface, const ModuleOutline& out
     // `OtherModule::MyClass::s__class__()` (or the `natpy_cast_object`-
     // downcast equivalent) is already reachable wherever `MyClass`'s header
     // is included.
+
+    // The defaults that depend on a type parameter (functions-and-calls.md §6) may use anything the module declares.
+    for (const auto& [_, fn] : iface.functions) emit_default_templates(out, fn, {}, ctx);
+    for (const auto& [_, ci] : iface.classes) {
+        for (const ResolvedFunction& m : ci.methods) emit_default_templates(out, m, ci.type_params, ctx);
+    }
 
     // `@__inline__` definitions (cpp-glue.md): after every declaration of the module, so a body sees all of them.
     for (const auto& [name, fn] : iface.functions) {

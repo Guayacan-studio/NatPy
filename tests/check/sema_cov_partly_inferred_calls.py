@@ -218,10 +218,6 @@ def print_isinstance_o_frozenset_str(o: object) -> None:
     print(isinstance(o, (frozenset, str)))  # ERR 'frozenset' is a variable here: isinstance()'s class tuple names its classes, so test a class held in a variable in a call of its own
 
 
-def s1_1_z_set_2() -> None:
-    s1(1, z=2)  # ERR unsupported default value expression: the default of parameter 'x' depends on a type parameter and is too complex to be filled in at this call -- pass the argument explicitly, or give the parameter a literal default
-
-
 def t0_el_empty_list() -> None:
     t0(el([]))  # ERR type argument 'object' does not satisfy the bound 'HasM' of type parameter 'X' of 't0': it has no 'm'
 
@@ -234,10 +230,6 @@ def v_set_a1_if_c_else_half5_y_object_set_v_w_int_set_v(c: bool, a1: int) -> Non
     v = a1 if c else 0.5
     y: object = v
     w: int = v  # ERR incompatible type: 'object' is not assignable to 'int'
-
-
-def s0_1_z_set_2() -> None:
-    s0(1, z=2)  # ERR unsupported default value expression: the default of parameter 'x' depends on a type parameter and is too complex to be filled in at this call -- pass the argument explicitly, or give the parameter a literal default
 
 
 def __main__() -> int:

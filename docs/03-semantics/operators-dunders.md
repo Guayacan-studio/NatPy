@@ -492,26 +492,20 @@ bool has_b = NatPy::rt::natpy_seq_contains(names, natpy_make_ref<builtins::str>(
 
 ## 6. Subscripting (`__getitem__` / `__setitem__`)
 
-`__getitem__` maps to `operator[]` returning by value or `const` reference;
-`__setitem__` maps to an overloaded `operator[]` returning a mutable reference,
-or to a dedicated internal setter method.
+`__getitem__` maps to `operator[]` of a value type; `__setitem__` and `__delitem__`, which have no C++ operator that takes
+their arguments, are members of those names on either kind of class, as `__getitem__` is on a reference type.
 
 ### Value types
 
 ```cpp
-// Example: a fixed-size lookup cache structure.
-struct CustomBuffer {
-    double data[4] = {0.0, 0.0, 0.0, 0.0};
+// @value_type class Grid: a view of a list, which its methods write to.
+struct Grid {
+    Ref<list<int64_t>> cells;
 
-    // __getitem__ → constant lookups.
-    double operator[](int64_t index) const {
-        return data[index];
-    }
-
-    // __setitem__ → in-place modification hook.
-    double& operator[](int64_t index) {
-        return data[index];
-    }
+    int64_t operator[](int64_t i) const;               // g[i]
+    void __setitem__(int64_t i, int64_t v) const;      // g[i] = v   ->  g.__setitem__(i, v)
+    void __delitem__(int64_t i) const;                 // del g[i]   ->  g.__delitem__(i)
+    bool __contains__(int64_t v) const;                // v in g     ->  g.__contains__(v)
 };
 ```
 
@@ -729,7 +723,7 @@ declared, `a >= b` is `b.__le__(a)`, and the other way round. Nothing else is de
 it at compile time; a `@value_type` struct gets the missing member (`bool operator>(const
 M& other) const { return other < *this; }`), and, for a comparison declared on `other:
 object`, one that takes the class itself and boxes it, which is what containers compare
-with. Ordering a `@value_type` that has neither dunder is a compile error. `!=` is the one derived case, mirroring
+with (and for `other: C | None` one that takes the class). Ordering a `@value_type` that has neither dunder is a compile error. `!=` is the one derived case, mirroring
 CPython's own default `object.__ne__` (`not __eq__`) — a class with no
 `__ne__` override still gets `!=` from `__eq__`'s negation, and one that declares `__ne__` is asked for it, also
 through `object`.
@@ -754,13 +748,17 @@ other: int)`, `other: Vec` for a `@value_type`) is ordered through that dunder, 
 by name: `a < 3` is `a->operator<(3)`. With the class on the right, CPython's reflected
 order applies -- a built-in left operand returns `NotImplemented` -- so `3 < a` is
 `a.__gt__(3)` (`<=` reflects to `__ge__`, and so on), with `3` still evaluated first.
+Against an operand typed `object`, a dunder declared on `other: object` is called the same way; without one the runtime
+decides (`natpy_dynamic_order`).
 A declared dunder that accepts neither operand is a compile error naming the pair
 (checker.cpp's `resolve_compare_dunder`); an aggregate operand is bound as an
 ordinary call's argument is (value-vs-reference.md §4a).
 
 **Against None.** `x == None` calls the class's `__eq__` when its parameter admits None
 (`other: object | None`), and is what `x is None` answers otherwise: an `__eq__(self, other:
-object)` has no way to receive None, where CPython would pass it. `!=` negates either.
+object)` has no way to receive None, where CPython would pass it. `!=` asks a `__ne__` that admits None first, and negates
+the answer of `==` without one. An operand that turns out to be None (`a == b` with `b: C | None`, an element of a
+container, an `object`) is answered alike at run time (`natpy_equals_none`); two Nones are equal.
 
 **Compile-time "incompatible types" error.** The two operands must share a
 common ancestor along the single-inheritance chain (either direction is

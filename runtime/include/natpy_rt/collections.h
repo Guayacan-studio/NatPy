@@ -382,7 +382,8 @@ struct PythonEquator {
     // None; two non-None handles recurse through the overloads above.
     template <typename T>
     bool operator()(const NullableRef<T>& lhs, const NullableRef<T>& rhs) const {
-        if (lhs.is_none() || rhs.is_none()) return lhs.is_none() && rhs.is_none();
+        if (lhs.is_none()) return rhs.is_none() || natpy_equals_none(rhs.unwrap());
+        if (rhs.is_none()) return natpy_equals_none(lhs.unwrap());
         return (*this)(lhs.unwrap(), rhs.unwrap());
     }
 
@@ -594,6 +595,10 @@ template <typename X>
 struct natpy_ref_pointee<Ref<X>> {
     using type = X;
 };
+template <typename X>
+struct natpy_ref_pointee<NullableRef<X>> {
+    using type = X;
+};
 template <typename T>
 struct natpy_dunder_eq_target {
     using type = T;
@@ -608,11 +613,14 @@ struct natpy_dunder_eq_target<T> {
 template <typename T>
 bool natpy_dynamic_eq_of(T* self, object* other) {
     if constexpr (NatpyHasDunderEq<T>) {
+        if constexpr (NatpyEqTakesNone<T>) {
+            if (other == nullptr) return self->operator==(nullptr);
+        }
         auto* o = natpy_try_cast<typename natpy_dunder_eq_target<T>::type>(other);
         if (o == nullptr && self->natpy_is_tuple() && other != nullptr && other->natpy_is_tuple()) {
             return natpy_tuple_objects_eq(self, other);
         }
-        return o != nullptr && self->operator==(natpy_self_ref(o));
+        return o != nullptr && natpy_call_eq(*self, natpy_self_ref(o));
     } else {
         return self->NatPy::rt::object::natpy_default_eq(other);
     }
@@ -753,6 +761,19 @@ NullableRef<object> natpy_as_object(const X& x) {
 inline bool natpy_is_bool(const NullableRef<object>& x, bool value) noexcept {
     const auto* const b = natpy_try_cast<Boxed<bool>>(x.get());
     return b != nullptr && b->value == value;
+}
+
+// `x is member` of an `object` and an enum member. An `IntEnum`/`StrEnum` member is the `int` or `str` it equals. Runs no
+// user code.
+template <typename T>
+bool natpy_is_member(const NullableRef<object>& x, const T& member) {
+    if constexpr (is_ref<T>::value) {
+        auto* const held = natpy_try_cast<typename T::element_type>(x.get());
+        return held != nullptr && PythonEquator{}(natpy_borrow_to_owned(held), member);
+    } else {
+        const auto* const held = natpy_try_cast<Boxed<T>>(x.get());
+        return held != nullptr && held->value == member;
+    }
 }
 
 // CPython's `type(x).__name__` for an error message.
@@ -1131,7 +1152,10 @@ bool natpy_set_order(const A& a, const B& b) {
     if constexpr (!Subset) {
         return natpy_set_order<true, Strict>(b, a);
     } else {
-        if (a->len() > b->len() || (Strict && a->len() == b->len())) return false;
+        if (a->len() > b->len()) return false;
+        if constexpr (Strict) {
+            if (a->len() == b->len()) return false;
+        }
         for (auto&& x : *a) {
             if (!b->natpy_contains(x)) return false;
         }
@@ -1192,10 +1216,11 @@ struct NatpyEqMatcher {
     static constexpr bool kFixedAgainstVarTuple = natpy_is_var_tuple_handle_v<T> && natpy_is_std_tuple_v<X>;
 
     bool possible() const {
-        if constexpr (std::is_same_v<X, T> || kFixedAgainstVarTuple || (natpy_is_handle_v<T> && natpy_is_handle_v<X>)) {
+        if constexpr (std::is_same_v<X, T> || kFixedAgainstVarTuple || (natpy_is_handle_v<T> && natpy_is_handle_v<X>) ||
+                      (natpy_is_none_value_v<T> && natpy_is_none_value_v<X>)) {
             return true;
         } else if constexpr (natpy_is_none_value_v<T>) {
-            return natpy_is_none_value_v<X> || natpy_is_none(x);
+            return natpy_is_none(x);
         } else {
             return key.has_value();
         }

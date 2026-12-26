@@ -34,7 +34,7 @@ namespace natpy::codegen {
 struct PlannedLocalDecl {
     std::string name;
     // The type of the function's own `x: T` for the local, else the one read off one of its bindings.
-    std::optional<natpy::sema::ResolvedType> type;
+    natpy::sema::ResolvedType type;
 };
 
 struct LocalDeclPlan {
