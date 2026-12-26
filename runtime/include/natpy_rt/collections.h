@@ -1219,6 +1219,8 @@ auto natpy_item_at(const P& seq, int64_t i) {
     return natpy_element_value(*(seq->begin() + i));
 }
 
+int natpy_unheld_eq(object* item, object* other);  // type_info.h
+
 // The index in [start, stop) of the first element of `seq` equal to `x`, or -1.
 template <typename T, typename P, typename X>
 int64_t natpy_scan_index(const P& seq, const X& x, int64_t start = 0, int64_t stop = std::numeric_limits<int64_t>::max()) {
@@ -1237,6 +1239,14 @@ int64_t natpy_scan_index(const P& seq, const X& x, int64_t start = 0, int64_t st
         const NatpyEqMatcher<T, X> match = natpy_eq_matcher<T>(wanted);
         if (!match.possible()) return -1;
         for (int64_t i = start; i < std::min(stop, static_cast<int64_t>(held->len())); ++i) {
+            // Holding an item costs more than a comparison by identity, all that most classes have.
+            if constexpr (is_ref<T>::value && std::is_same_v<X, T>) {
+                if constexpr (!NatpyHasDunderEq<typename natpy_ref_pointee<T>::type>) {
+                    object* const at = (*(held->begin() + i)).get();
+                    if (at == wanted.get()) return i;
+                    if (at == nullptr || natpy_unheld_eq(at, wanted.get()) == 0) continue;
+                }
+            }
             const T item = natpy_item_at(held, i);
             if (match(item)) return i;
         }
