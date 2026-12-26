@@ -819,7 +819,7 @@ it twice gets the items again.
 
 A comprehension written as the argument of `any`, `all`, `sum`, `min`, `max` or `str.join` builds no list: the loops
 feed each element to the result (`emit_fused_comprehension`). `next(x for x in xs if ...)`, with a default or without, is
-such a loop too, left at its first item. `set(...)` and `frozenset(...)` of a generator expression fill the set in the
+such a loop too, left at its first item. The default is evaluated ahead of the loop, after the outermost iterable. `set(...)` and `frozenset(...)` of a generator expression fill the set in the
 loops themselves (`emit_set_in_loops`).
 
 ```python

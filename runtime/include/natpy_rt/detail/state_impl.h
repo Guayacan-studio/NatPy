@@ -68,6 +68,14 @@ NatPy::rt::Ref<type> natpy_none_class() {
     static auto* const s = new NatPy::rt::Ref<type>(natpy_make_ref<type>("NoneType", "builtins"));
     return *s;
 }
+NatPy::rt::Ref<type> natpy_function_class() {
+    static auto* const s = new NatPy::rt::Ref<type>(natpy_make_ref<type>("function", "builtins"));
+    return *s;
+}
+NatPy::rt::Ref<type> natpy_method_class() {
+    static auto* const s = new NatPy::rt::Ref<type>(natpy_make_ref<type>("method", "builtins"));
+    return *s;
+}
 
 template <>
 const NatpyDynOps* ti_detail::dyn_ops_of<object>() noexcept {

@@ -402,10 +402,12 @@ classes. Full detail: [classes-inheritance.md §7](../01-type-system/classes-inh
 | bare class name as value (`MyClass`, `MyClass == MyClass`) | `NatPy::<module>::MyClass::s__class__()` | member |
 | `int` / `float` / `bool` / `object` / a runtime exception as value | `NatPy::rt::natpy_int_class()` / `natpy_float_class()` / `natpy_bool_class()` / `NatPy::rt::object::s__class__()` / `NatPy::rt::ValueError::s__class__()` | singleton |
 | `type(None)` | `NatPy::rt::natpy_none_class()` | singleton |
+| `type(f)` / `f.__class__` (a function, a closure, a `Callable`) | `NatPy::rt::natpy_callable_class(f)`: `function`, or `method` for a bound one | singleton |
 | `MyClass::s__class__()` | `static Ref<MyClass::type_npy7>` lazily initialized via `natpy_make_ref<MyClass::type_npy7>()`; an erased class's is `natpy_generic_class_of(natpy_type_info<Box<T>>(), "Box", "<module>")` | member |
 | `object::__class__()` | non-virtual `Ref<NatPy::rt::type> __class__()`, the `cls` entry of the most-derived class's `NatpyDynOps` (runtime-type-info.md §3a; no class overrides it) -- stays flat/erased; the *caller* downcasts (see `type(x)` row) | member |
 | `type` builtin; `type`-typed value's `__class__` | `NatPy::rt::__type()` (builtin `Ref<type>` singleton, object.h) | singleton |
-| `type(x)` (anything else / unknown) | `NatPy::rt::__type()` (builtin `Ref<type>` singleton, object.h) | singleton |
+| `type(g)` (a generator) | `_Generator<T>::s__class__()` | member |
+| `type(x)` (a native `cython.*` value) | the class of the Python number it is; `NatPy::rt::__type()` (builtin `Ref<type>` singleton, object.h) for a container | singleton |
 | `property(...)` / `Property(...)` / 3-arg `type(...)` | compile error: `property(...) constructor syntax is not supported; use the @property decorator` | rejection |
 
 Notes:
