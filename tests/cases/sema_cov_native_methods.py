@@ -134,7 +134,17 @@ def test_pointer_truth() -> None:
     assert (empty or p) == p and (empty and p) == empty
 
 
+def item_at[N: (uint8_t, int)](xs: list[int], n: N) -> int:
+    return xs[n]
+
+
+def test_native_index_of_a_type_parameter() -> None:
+    n: uint8_t = 1
+    assert item_at([4, 5], n) == 5 and item_at([4, 5], 0) == 4
+
+
 def __main__() -> int:
+    test_native_index_of_a_type_parameter()
     test_vector_methods()
     test_map_methods()
     test_set_methods()

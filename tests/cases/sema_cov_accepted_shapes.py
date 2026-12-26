@@ -7,7 +7,7 @@ import builtins
 import typing
 from builtins import zip as pairs
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from enum import Enum
+from enum import Enum, IntEnum
 
 from test_registry import ITestRegistry
 
@@ -565,6 +565,135 @@ def test_views_inside_tuples_and_none_added() -> None:
     assert total.n == 103
 
 
+def visited(x: Iterable[object]) -> int:
+    return len([v for v in x])
+
+
+def test_dict_displays_seen_as_iterables() -> None:
+    d = {4: 5}
+    whole: Iterable[object] = {1: "a"}
+    empty: Iterable[int] = {}
+    assert [visited({1: 2}), visited(d), visited({k: 1 for k in (7, 8)}), visited(whole), visited({})] == [1, 1, 2, 1, 0]
+    assert len(list(empty)) == 0
+
+
+def seen_as_beasts(cats: list[Cat], maybe: list[Cat] | None) -> list[int]:
+    items: list[Sequence[Beast]] = [cats or list(cats), cats if len(cats) > 1 else [Cat()]]
+    named: dict[str, Sequence[Beast]] = {"a": cats or [Cat()]}
+    pair: tuple[Sequence[Beast], int] = (cats or list(cats), 1)
+    nullable: list[Sequence[Beast] | None] = [maybe or None, maybe]
+    return [len(i) for i in items] + [len(named["a"]), len(pair[0]), len([n for n in nullable if n is not None])]
+
+
+def test_views_of_the_operands_of_or() -> None:
+    assert seen_as_beasts([], None) == [0, 1, 1, 0, 0] and seen_as_beasts([Cat(), Cat()], [Cat()]) == [2, 2, 2, 2, 2]
+
+
+def object_text(o: object) -> str:
+    return str(o)
+
+
+def none_beside[T](x: T) -> list[str]:
+    held: object = (None, x)
+    return [object_text((None, x)), object_text(held), object_text((None, (None, x))), object_text([(None, x)]), str((None, x))]
+
+
+def quotient[T: (int, float)](x: T, y: T) -> str:
+    q, r = divmod(x, y)
+    return f"{q} {r} {divmod(x, y)} {-x} {+x} {sum([x, y])}"
+
+
+class Spot(IntEnum):
+    FIRST = 0
+    SECOND = 1
+
+
+def item_at[I: IntEnum](xs: list[str], i: I) -> str:
+    return xs[i]
+
+
+def flipped[I: (int, bool)](xs: list[str], i: I) -> str:
+    return f"{xs[i]}"
+
+
+def test_operators_of_type_parameters() -> None:
+    assert none_beside(1) == ["(None, 1)", "(None, 1)", "(None, (None, 1))", "[(None, 1)]", "(None, 1)"]
+    assert none_beside("a")[2] == "(None, (None, 'a'))"
+    assert quotient(7, 2) == "3 1 (3, 1) -7 7 9" and quotient(7.5, 2.0) == "3.0 1.5 (3.0, 1.5) -7.5 7.5 9.5"
+    assert item_at(["a", "b"], Spot.SECOND) == "b" and flipped(["a", "b"], 1) == "b"
+
+
+def test_displays_of_no_type_joined() -> None:
+    some = len("a") == 1
+    assert ([] or [[]]) == [[]] and [[]] == [[]] and [{}] == [{}] and [[]] != [[], []] and not [[]] < [[]]
+    assert str(([] if some else [[]]) or []) == "[]" and str([[]] + [[]]) == "[[], []]" and str({} or {1: []}) == "{1: []}"
+    assert str(([], [[]])) == "([], [[]])" and [len(q) for q in [] or [[], []]] == [0, 0] and len([[]] or []) == 1
+
+
+def test_lambdas_and_next_of_none() -> None:
+    more = lambda x: x + 1
+    assert more(1) == 2 and not isinstance(more, int) and isinstance(more, (int, Callable)) and isinstance(more, object)
+    empty: list[int] = []
+    assert next((None for _ in [1]), 3) is None and next((None for _ in empty), 3) == 3
+
+
+class Split:
+    n: int
+
+    def __init__(self, n: int) -> None:
+        self.n = n
+
+    def __divmod__(self, o: Split) -> Split:
+        return Split(self.n // o.n)
+
+    def __rdivmod__(self, o: int) -> int:
+        return o // self.n
+
+    def __sub__(self, o: Split) -> Split:
+        return Split(self.n - o.n)
+
+    def __rsub__(self, o: int) -> str:
+        return f"{o - self.n}"
+
+
+class Second(typing.SupportsIndex):
+    def __index__(self) -> int:
+        return 1
+
+
+def halves[S: Split](x: S, y: S) -> tuple[int, int, str]:
+    return divmod(x, y).n, divmod(9, y), 9 - y
+
+
+class AnyLeft:
+    def __rdivmod__(self, o: object) -> str:
+        return f"of {o}"
+
+
+def reflected[A, B: AnyLeft](a: A, b: B) -> str:
+    return divmod(a, b)
+
+
+def indexed[X: typing.SupportsIndex](xs: list[str], x: X) -> str:
+    return xs[x]
+
+
+def spots[I: IntEnum](x: I, y: I) -> str:
+    q, r = divmod(x, y)
+    return f"{q} {r} {-x} {~x} {sum([x, y])}"
+
+
+def spots_seen_as_ints(a: list[Spot], b: list[Spot]) -> int:
+    both: list[Iterable[int]] = [a or b]
+    return len(both)
+
+
+def test_dunders_of_a_bound() -> None:
+    assert reflected("a", AnyLeft()) == "of a"
+    assert halves(Split(7), Split(2)) == (3, 4, "7") and indexed(["a", "b"], Second()) == "b"
+    assert spots(Spot.SECOND, Spot.SECOND) == "1 0 -1 -2 2" and spots_seen_as_ints([], [Spot.FIRST]) == 1
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_empty_containers, test_empty_containers.__name__)
     registry.add_test_method(test_isinstance_of_functions_and_calls, test_isinstance_of_functions_and_calls.__name__)
@@ -586,3 +715,9 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_none_beside_a_converted_function, test_none_beside_a_converted_function.__name__)
     registry.add_test_method(test_views_inside_tuples_and_none_added, test_views_inside_tuples_and_none_added.__name__)
     registry.add_test_method(test_cast_generators_and_empty_displays_read, test_cast_generators_and_empty_displays_read.__name__)
+    registry.add_test_method(test_dict_displays_seen_as_iterables, test_dict_displays_seen_as_iterables.__name__)
+    registry.add_test_method(test_views_of_the_operands_of_or, test_views_of_the_operands_of_or.__name__)
+    registry.add_test_method(test_operators_of_type_parameters, test_operators_of_type_parameters.__name__)
+    registry.add_test_method(test_displays_of_no_type_joined, test_displays_of_no_type_joined.__name__)
+    registry.add_test_method(test_lambdas_and_next_of_none, test_lambdas_and_next_of_none.__name__)
+    registry.add_test_method(test_dunders_of_a_bound, test_dunders_of_a_bound.__name__)

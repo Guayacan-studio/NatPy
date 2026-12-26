@@ -573,7 +573,8 @@ arguments (`TypedAnnotations::calls_value`) and called through its own `__call__
   `ListCollection<T>` (`List<T>`) — or, when every call site's variadic
   arguments are statically known to share one type, that concrete `T`; a
   heterogeneous `*args` is typed `list[object]` and boxes non-`object`
-  arguments per [value-vs-reference.md §6](../01-type-system/value-vs-reference.md).
+  arguments per [value-vs-reference.md §6](../01-type-system/value-vs-reference.md). It
+  is a list where CPython has a tuple ([known-gaps.md #22](../04-compiler-internals/known-gaps.md)).
   The synthesized C++ parameter itself carries a native default of an empty
   collection (`NatPy::rt::natpy_make_ref<list<T>>()`, the same empty-literal
   construction an explicit `list[T]()` call emits) — mirroring the

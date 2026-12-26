@@ -6838,7 +6838,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             for (const TypeId& a : t->id.args) uniform = uniform && a == t->id.args[0];
             if (uniform) elem = t->id.args[0];
             for (const TypeId& a : t->id.args) {
-                if (a.nullable && !uniform) elem.nullable = true;
+                if ((a.nullable || a.is_type_param || a.name == "None") && !uniform) elem.nullable = true;  // a `T` may be None
             }
             ResolvedType vt{TypeId{"builtins", "_VarTuple", {elem}}, TypeCategory::Reference};
             return "NatPy::rt::natpy_to_object(" + bare_reference_inner_type(vt, own_.dotted_name, &ctx_) +

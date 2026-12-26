@@ -256,24 +256,23 @@ The lookup goes on in storage that was freed; CPython starts it again. Lists are
 
 **Workaround**: do not change a dict or a set from the `__hash__` or `__eq__` of its own keys.
 
-## 22. An annotation `Iterable` or `Iterator` that names no item type
-
-`xs: Iterable = [1]` is an internal error or a C++ error. **Workaround**: `Iterable[int]`.
-
-## 23. A search that only the other operand's `__eq__` could answer
+## 22. `*args` is a list
 
 ```python
-class Base: ...
-class Always(Base):
-    def __eq__(self, other: object) -> bool:
-        return True
-
-w: Base = Always()
-w in [Base()]  # False; CPython asks `w` too and gives True
+def show(*args: int) -> str:
+    return str(args)  # "[1, 2]"; CPython gives "(1, 2)"
 ```
 
-`in`, `index`, `count`, `remove` and `==` of two lists ask the item's class alone. An `Enum`'s own `__eq__` is not asked
-either: its members are compared by value.
+A `*args: T` parameter is a `list[T]` ([functions-and-calls.md §8](../03-semantics/functions-and-calls.md)), so it prints as
+one, `args == (1, 2)` is a compile error and `isinstance(args, tuple)` is `False`. Its items, `len(args)`, iterating it and
+passing it on as `*args` are as in CPython.
+
+**Workaround**: `tuple(args)`, a `tuple[T, ...]`.
+
+## 23. An `Enum`'s own `__eq__` inside a list
+
+`in`, `index`, `count`, `remove` and `==` of two lists compare the members of an `Enum` by value, whatever `__eq__` it
+declares; `==` of two lists of such an `Enum` is a C++ error.
 
 **Workaround**: `any(w == x for x in xs)`.
 

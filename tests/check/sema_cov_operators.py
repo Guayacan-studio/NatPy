@@ -178,7 +178,7 @@ def x_x_vector_int(x: vector[int]) -> None:
 
 
 def a_add_x_b[B: C](x: B) -> None:
-    y = "a" + x  # ERR '__add__' is not available on type parameter 'B': its bound 'C' does not declare it
+    y = "a" + x  # ERR '__radd__' is not available on type parameter 'B': its bound 'C' does not declare it
 
 
 def invert_x_cython_double(x: cython.double) -> None:
@@ -198,7 +198,7 @@ def add_int() -> None:
 
 
 def invert_x_t[T](x: T) -> None:
-    y = ~x
+    y = ~x  # ERR '__invert__' is not available on type parameter 'T'
 
 
 def invert_x_float(x: float) -> None:

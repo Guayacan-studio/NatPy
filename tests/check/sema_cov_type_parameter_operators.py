@@ -1,0 +1,81 @@
+# Operators and calls that a type parameter's bound or constraint set does not give it, and None for a parameter without it.
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from enum import Enum
+
+from natpy import __opaque_body__, value_type
+
+
+class A:
+    pass
+
+
+@value_type
+@dataclass
+class Below:
+    x: int
+
+    def __lt__(self, o: Below) -> bool:
+        return self.x < o.x
+
+
+class Kind(Enum):
+    ONE = 1
+
+
+def unbounded[T](x: T, xs: list[T]) -> None:
+    x[0]  # ERR '__getitem__' is not available on type parameter 'T'
+    x[0] = 1  # ERR '__setitem__' is not available on type parameter 'T'
+    -x  # ERR '__neg__' is not available on type parameter 'T'
+    +x  # ERR '__pos__' is not available on type parameter 'T'
+    [1, 2][x]  # ERR subscript key of type 'T' is neither 'int' nor a 'SupportsIndex'/'slice'
+    sum(xs)  # ERR type argument 'T' may be a type outside the constraint set of type parameter 'T' of 'sum' -- constrain it to (int, float)
+
+
+def bounded[T: A](x: T, xs: list[T]) -> None:
+    ~x  # ERR '__invert__' is not available on type parameter 'T': its bound 'A' does not declare it
+    b"ab"[x]  # ERR subscript key of type 'T' is neither 'int' nor a 'SupportsIndex'/'slice'
+    sum(xs)  # ERR type argument 'T' may be a type outside the constraint set
+
+
+def constrained[T: (int, float), S: (int, str)](x: T, s: S, xs: list[S]) -> None:
+    ~x  # ERR '__invert__' is not available on every type in the constraint set of 'T' (int, float)
+    [1, 2][x]  # ERR subscript key of type 'T' is neither 'int' nor a 'SupportsIndex'/'slice'
+    [1, 2][s]  # ERR subscript key of type 'S' is neither 'int' nor a 'SupportsIndex'/'slice'
+    divmod(s, s)  # ERR '__divmod__' is not available on every type in the constraint set of 'S' (int, str)
+    divmod(nope, x)  # ERR name 'nope' is not defined
+    sorted(nope, key=lambda i: [1, 2][i])  # ERR name 'nope' is not defined  # ERR cannot infer the type of the lambda parameter 'i'
+    sorted(nope, key=lambda i: -i)  # ERR name 'nope' is not defined  # ERR cannot infer the type of the lambda parameter 'i'
+    sum(xs)  # ERR type argument 'S' may be a type outside the constraint set
+
+
+def ordered[T: Below](x: T, y: T) -> bool:
+    x < y
+    x > y
+    return x <= y  # ERR '__le__' is not available on type parameter 'T': its bound 'Below' does not declare it
+
+
+# Only an instantiation judges such a body (cpp-glue.md).
+@__opaque_body__
+def judged_by_cpp[T](x: T, xs: list[T]) -> None:
+    sum(xs)
+    [1, 2][x]
+
+
+def of_an_enum[K: Enum](k: K) -> None:
+    [1, 2][k]  # ERR subscript key of type 'K' is neither 'int' nor a 'SupportsIndex'/'slice'
+
+
+def none_for_an_object(f: Callable[[object], str]) -> None:
+    def g(o: object) -> str:
+        return str(o)
+
+    f(None)  # ERR cannot assign None to a value of type 'object': its type is not nullable here
+    g(None)  # ERR cannot assign None to a value of type 'object': its type is not nullable here
+    g(o=None)  # ERR cannot assign None to a value of type 'object': its type is not nullable here
+
+
+def __main__() -> int:
+    return 0

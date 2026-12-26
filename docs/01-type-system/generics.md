@@ -201,6 +201,10 @@ error: incompatible type: 'T' is not assignable to 'int'
 error: incompatible type: 'int' is not assignable to 'T'
 ```
 
+Unary operators, `x[i]` and `len(x)` are judged the same way, and so is a `T` used as the index of a list or a string
+(every type it stands for has to be an int, or have `__index__`). A `T` given to a callee's constrained parameter needs a
+constraint set within the callee's: `sum(xs)` of a `list[T]` asks for `[T: (int, float)]`.
+
 An operator resolved through a bound or a constraint set keeps its result a
 `T` when the operator returns its own operand type (the usual arithmetic
 shape, `__add__(self, other: Self) -> Self`), so `a + (b - a) * t` stays a

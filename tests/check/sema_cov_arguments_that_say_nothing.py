@@ -79,7 +79,7 @@ def dict_of[U](u: U, us: list[U], xs: list[int]) -> None:
     dict(u)  # ERR incompatible type: 'U' is not assignable to '_Iterable[tuple[K, V]]'
     dict(us)
     dict(xs)  # ERR its items are no tuples
-    xs + u  # ERR '__add__' is not available on type parameter 'U'
+    xs + u  # ERR '__radd__' is not available on type parameter 'U'
 
 
 def dict_of_pairs[U: Iterable[tuple[int, int]]](u: U) -> None:
