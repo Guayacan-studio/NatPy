@@ -136,8 +136,10 @@ def members() -> list[bool]:
     q = Equal()
     low: object = Level.LOW
     x: object = Tag.X
+    other: object = "other"
     out = is_red(q) + is_red_t(q) + is_red(Color.RED) + is_red_t(Color.RED) + is_red(1) + is_red_t("a")
     out += [low is Level.LOW, x is Tag.X, x is Level.LOW, low is Tag.X, q is Tag.X]  # type: ignore[comparison-overlap]
+    out.append(other is Tag.X)
     assert q.asked == []
     return out
 
@@ -156,7 +158,7 @@ def test_class_tests() -> None:
                               "'function']")
     t, f = True, False
     assert members() == [
-        f, t, f, f, f, f, f, t, f, f, t, f, t, f, f, f, t, f, t, f, f, t, f, f, f, f, f, t, f, f, t, t, f, f, f]
+        f, t, f, f, f, f, f, t, f, f, t, f, t, f, f, f, t, f, t, f, f, t, f, f, f, f, f, t, f, f, t, t, f, f, f, f]
 
 
 def test_discovery(registry: ITestRegistry) -> None:

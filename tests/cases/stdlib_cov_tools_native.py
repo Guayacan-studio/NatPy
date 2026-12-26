@@ -162,6 +162,7 @@ def test_refusals_of_static_types() -> None:
     assert error.errno is None and error.strerror == "b" and OSError(None, "b").errno is None
     assert [OSError(n, "b").errno for n in _numbers()] == [2, None]
     assert [OSError(name, "b").strerror for name in _names()] == ["b", "b"]
+    assert [str(OSError(name)) for name in _names()] == ["a", "None"]
     c: _Counted = _Counted()
     _Counted.value.__delete__(c)
     assert c.value == -1
