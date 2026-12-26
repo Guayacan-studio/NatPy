@@ -15713,8 +15713,12 @@ private:
             auto bit = out.find(tp.name);
             if (bit == out.end() || bit->second.is_type_param) continue;
             // `up([])` or `up(None)` for a `[T: Animal]`: nothing says which subclass, so the bound itself.
-            const bool open = from_awaiting.count(tp.name) != 0 &&
-                              (is_object_id(bit->second) || bound_violation(fn.name, tp, bit->second).has_value());
+            const auto unfit_items = [&] {  // the `list[object]` of `up([])` for a `[T: Sequence[int]]`
+                return find_base_instantiation(bit->second, tp.bound->id.module, tp.bound->id.name).has_value() &&
+                       bound_violation(fn.name, tp, bit->second).has_value();
+            };
+            const bool open = tp.bound.has_value() && from_awaiting.count(tp.name) != 0 &&
+                              (is_object_id(bit->second) || unfit_items());
             if (tp.bound.has_value() && !enum_bound_of(tp).has_value() && (open || bit->second == none_value_type_id())) {
                 const ClassInterface* bound = find_class_interface(tp.bound->id);
                 if (bound == nullptr || !bound->is_protocol) bit->second = tp.bound->id;  // a runtime exception has no interface

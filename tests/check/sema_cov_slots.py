@@ -16,6 +16,24 @@ from typing import Callable, ClassVar, Final, Protocol, cast
 from natpy import value_type
 
 
+class Sup:
+    pass
+
+
+class Low(Sup):
+    pass
+
+
+class OrdersInts(Protocol):
+    @abstractmethod
+    def __lt__(self, o: int) -> bool: ...
+
+
+class OnlyAbove:
+    def __gt__(self, o: int) -> bool:
+        return True
+
+
 class C:
     kind: ClassVar[int] = 1
     x: int
@@ -338,24 +356,6 @@ def nullable_tuple_items(n: Box[int] | None, m: int | None) -> tuple[int, int]:
     return u  # ERR incompatible type: 'tuple[int | None, int]' is not assignable to 'tuple[int, int]'
 
 
-class Sup:
-    pass
-
-
-class Low(Sup):
-    pass
-
-
-class BelowInt(Protocol):
-    @abstractmethod
-    def __lt__(self, o: int) -> bool: ...
-
-
-class OnlyAbove:
-    def __gt__(self, o: int) -> bool:
-        return True
-
-
 def first_of[T: Sequence[int]](x: T) -> int:
     return x[0]
 
@@ -372,7 +372,7 @@ def passes_on[S: Sequence[Low]](x: S) -> int:
     return count_of(x)  # ERR type parameter 'S' does not satisfy the bound '_Sequence' of type parameter 'T' of 'count_of'
 
 
-def below[T: BelowInt](x: T | None = None) -> bool:
+def below[T: OrdersInts](x: T | None = None) -> bool:
     return x is not None and x < 3
 
 
@@ -387,5 +387,5 @@ def bounds_of_values(lows: list[Low], nested: list[list[Low]]) -> None:
     first_of[range](range(4))  # ERR type argument 'range' does not satisfy the bound '_Sequence' of type parameter 'T' of 'first_of': it becomes one only where
     count_of[list[Low]](lows)  # ERR type argument 'list[Low]' does not satisfy the bound '_Sequence' of type parameter 'T' of 'count_of': it becomes one only where
     count_all(nested)  # ERR cannot convert 'list[list[Low]]' to 'list[_Sequence[Sup]]'
-    below(OnlyAbove())  # ERR type argument 'OnlyAbove' does not satisfy the bound 'BelowInt' of type parameter 'T' of 'below': it has no '__lt__'
-    below()  # ERR type argument 'object' does not satisfy the bound 'BelowInt' of type parameter 'T' of 'below': it has no '__lt__'
+    below(OnlyAbove())  # ERR type argument 'OnlyAbove' does not satisfy the bound 'OrdersInts' of type parameter 'T' of 'below': it has no '__lt__'
+    below()  # ERR type argument 'object' does not satisfy the bound 'OrdersInts' of type parameter 'T' of 'below': it has no '__lt__'
