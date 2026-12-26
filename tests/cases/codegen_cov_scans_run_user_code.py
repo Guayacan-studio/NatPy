@@ -4,6 +4,8 @@
 # exercises: 02-runtime-library/collections.md
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 from test_registry import ITestRegistry
 
 HELD: list[Item] = []
@@ -119,6 +121,45 @@ def test_plain_items() -> None:
         print("absent")
 
 
+def has[T](xs: list[T], x: T) -> bool:
+    return x in xs
+
+
+def test_none_among_nones() -> None:
+    nones: list[None] = [None, None]
+    empty: list[None] = []
+    print(None in nones, None not in nones, None in empty, None in [None], has(nones, None), nones.count(None), nones.index(None))
+
+
+class Plain:
+    pass
+
+
+def test_counts() -> None:
+    p, q = Plain(), Plain()
+    print([p, q, p].count(p), [p, q].index(q), [p].count(q), [[1], [2], [1]].count([1]), [b"a", b"b", b"a"].count(b"a"))
+    print([[1], [2]] == [[1], [2]], [[1.5]] == [[2.5]], [b"a"] == [b"a"], [["a"], ["b"]].index(["b"]))
+
+
+class Row:
+    cells: list[int]
+
+    def __init__(self, cells: list[int]) -> None:
+        self.cells = cells
+        self.view = iter(cells)
+
+    def keys(self) -> Iterator[int]:
+        return self.view
+
+    view: Iterator[int]
+
+
+def test_keys_of_a_class_that_is_no_dict() -> None:
+    r = Row([1])
+    print(r.keys() == r.keys(), r.keys() != Row([1]).keys())
+
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_searches, test_searches.__name__)
     registry.add_test_method(test_comparisons, test_comparisons.__name__)
@@ -126,3 +167,6 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_dict_of_generated_pairs, test_dict_of_generated_pairs.__name__)
     registry.add_test_method(test_mixed_items, test_mixed_items.__name__)
     registry.add_test_method(test_plain_items, test_plain_items.__name__)
+    registry.add_test_method(test_none_among_nones, test_none_among_nones.__name__)
+    registry.add_test_method(test_counts, test_counts.__name__)
+    registry.add_test_method(test_keys_of_a_class_that_is_no_dict, test_keys_of_a_class_that_is_no_dict.__name__)

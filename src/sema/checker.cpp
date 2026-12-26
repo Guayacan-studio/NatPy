@@ -13758,6 +13758,7 @@ private:
     static bool is_set_class(const TypeId& id) { return id.module == "builtins" && (id.name == "set" || id.name == "frozenset"); }
     // Gives the empty tuple a container is built from the items the container's type now names.
     static void build_nothing_of(TypedNode& call) {
+        if (call.children.empty()) return;
         natpy::ir::ConversionChain& steps = call.children[0].annotations.conversions;
         const TypeId& list = call.type->id;
         const TypeId item = list.args.size() == 2 ? TypeId{"", "tuple", list.args} : list.args[0];
@@ -13770,10 +13771,11 @@ private:
         t.id.args = {arg};
         return t;
     }
-    // `list(())`, `set(())`, `dict(())`: a new container of nothing.
+    // `list(())`, `set(())`, `dict(())`, `set()`: a new container of nothing.
     static bool built_from_nothing(const TypedNode& n) {
-        return is_container_constructor_call(n) && n.type->id.module == "builtins" && n.children.size() == 1 &&
-               n.children[0].type.has_value() && is_empty_tuple(*n.children[0].type) &&
+        return is_container_constructor_call(n) && n.type->id.module == "builtins" &&
+               (n.children.empty() || (n.children.size() == 1 && n.children[0].type.has_value() &&
+                                       is_empty_tuple(*n.children[0].type))) &&
                (n.type->id.name == "list" || n.type->id.name == "dict" || is_set_class(n.type->id));
     }
 
@@ -14620,7 +14622,10 @@ private:
     // The method of a `d.keys()` or `d.items()`, an iterator here, which equals nothing but itself; "" for anything else.
     static std::string view_method(const TypedNode& n) {
         const AstNode* f = n.kind == TypedNodeKind::Call ? n.ast->child("func") : nullptr;
-        if (f == nullptr || f->kind() != "Attribute" || !n.type.has_value() || n.type->id.name != "_Iterator") return "";
+        if (f == nullptr || f->kind() != "Attribute" || !n.type.has_value() || n.type->id.name != "_Iterator" ||
+            !n.children[0].type.has_value() || n.children[0].type->id.module != "builtins") {
+            return "";
+        }
         const std::string method = f->string_field("attr").value_or("");
         return method == "keys" || method == "items" ? method : "";
     }

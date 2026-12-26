@@ -185,7 +185,9 @@ whose values have no identity (a number, a tuple, a `@value_type`) has only copi
 the other. The struct's own `==` answers when that is a synthesized comparison of fields which runs none of the user's
 code, and equal bytes always do, so a NaN is itself. Only for the others does codegen emit `natpy_same_fields`, which
 compares field by field: a struct with a user's `__eq__`, or with a field whose `==` may run one (a class handle, an
-`object`, a type parameter); one with no `==`; and one that holds a float beside a handle, whose bytes say nothing. The
+`object`, a type parameter); one with no `==`; one
+whose `==` calls more than copies equal, having a `field(compare=False)` or a field compared by content (a `list`, a
+`dict`; not a `str`, which nothing can change); and one that holds a float beside a handle, whose bytes say nothing. The
 first group also carries `natpy_eq_runs_code`, by which `in`, `index`, `count`, `remove` and `==` of a list know to read
 it live (collections.md §6a).
 

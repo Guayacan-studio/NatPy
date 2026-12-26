@@ -4,7 +4,7 @@
 # exercises: 01-type-system/generics.md, 01-type-system/value-vs-reference.md
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum, IntEnum
 
 from natpy import value_type
@@ -163,6 +163,54 @@ def test_values_compared_by_the_runtime() -> None:
     print(same(label, label), same(label, Label(Point(1.0, 1.0), "t")), same_opt(p, p), same((p, 1), (p, 2)))
 
 
+@value_type
+@dataclass
+class Holder:
+    items: list[int]
+
+
+@value_type
+@dataclass
+class Nested:
+    at: Holder
+    table: dict[str, int]
+
+
+@value_type
+@dataclass
+class Partly:
+    x: int
+    note: int = field(compare=False)
+
+
+class Cell[T]:
+    value: T
+    stores: int
+
+    def __init__(self, value: T) -> None:
+        self.value = value
+        self.stores = 0
+
+    def put(self, value: T) -> None:
+        if value is not self.value:
+            self.value = value
+            self.stores += 1
+
+
+def test_equal_values_that_are_no_copies() -> None:
+    held, nested, partly = Holder([1]), Nested(Holder([1]), {"a": 1}), Partly(1, 2)
+    print(same(held, held), same(held, Holder([1])), same((held, 1), (Holder([1]), 1)))
+    print(same(nested, nested), same(nested, Nested(Holder([1]), {"a": 1})))
+    print(same(partly, partly), same(partly, Partly(1, 3)), partly == Partly(1, 3))
+    print(same(0.0, -0.0), same((0.0, 1), (-0.0, 1)))
+    cell = Cell(Holder([]))
+    other: list[int] = []
+    cell.put(Holder(other))
+    other.append(5)
+    print(cell.stores, cell.value.items)
+
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_values, test_values.__name__)
     registry.add_test_method(test_with_none, test_with_none.__name__)
@@ -170,3 +218,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_generic_equality, test_generic_equality.__name__)
     registry.add_test_method(test_inherited_fields, test_inherited_fields.__name__)
     registry.add_test_method(test_values_compared_by_the_runtime, test_values_compared_by_the_runtime.__name__)
+    registry.add_test_method(test_equal_values_that_are_no_copies, test_equal_values_that_are_no_copies.__name__)

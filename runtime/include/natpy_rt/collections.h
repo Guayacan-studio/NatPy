@@ -33,6 +33,9 @@
 namespace NatPy {
 namespace builtins {
 class str;
+class bytes;
+template <typename T>
+class list;
 }
 namespace rt {
 
@@ -656,6 +659,10 @@ template <>
 inline constexpr bool natpy_pure_eq_v<Ref<NatPy::builtins::str>> = true;
 template <>
 inline constexpr bool natpy_pure_eq_v<NullableRef<NatPy::builtins::str>> = true;
+template <>
+inline constexpr bool natpy_pure_eq_v<Ref<NatPy::builtins::bytes>> = true;
+template <typename U>
+inline constexpr bool natpy_pure_eq_v<Ref<NatPy::builtins::list<U>>> = natpy_pure_eq_v<U>;
 template <typename U>
 inline constexpr bool natpy_pure_eq_v<std::optional<U>> = natpy_pure_eq_v<U>;
 template <typename... Ts>
@@ -708,7 +715,8 @@ bool natpy_same_object(const A& a, const B& b) {
         if constexpr (std::is_trivially_copyable_v<A>) {
             if (std::memcmp(&a, &b, sizeof(A)) == 0) return true;
         }
-        if constexpr (std::equality_comparable<A> && natpy_pure_eq_v<A>) return a == b;
+        if constexpr (std::is_floating_point_v<A>) return false;  // 0.0 is no copy of -0.0
+        else if constexpr (std::equality_comparable<A> && natpy_pure_eq_v<A>) return a == b;
         else return std::addressof(a) == std::addressof(b);
     }
 }
@@ -1082,6 +1090,9 @@ template <typename A, typename B>
 bool natpy_seq_equal(const A& a, const B& b) {
     constexpr bool pure = natpy_pure_eq_v<natpy_item_t<A>> && natpy_pure_eq_v<natpy_item_t<B>>;
     if (a->len() != b->len()) return false;
+    if constexpr (std::is_arithmetic_v<natpy_item_t<A>> && std::is_same_v<natpy_item_t<A>, natpy_item_t<B>>) {
+        return std::equal(a->begin(), a->end(), b->begin());
+    }
     const int c = natpy_first_decided<pure>(a, b, [](const auto& x, const auto& y) {
         if constexpr (std::is_same_v<decltype(x), decltype(y)>) return PythonEquator{}(x, y) ? 0 : 1;
         else return natpy_value_equal(x, y) ? 0 : 1;
@@ -1169,7 +1180,7 @@ struct NatpyEqMatcher {
         if constexpr (std::is_same_v<X, T> || kFixedAgainstVarTuple || (natpy_is_handle_v<T> && natpy_is_handle_v<X>)) {
             return true;
         } else if constexpr (natpy_is_none_value_v<T>) {
-            return natpy_is_none(x);
+            return natpy_is_none_value_v<X> || natpy_is_none(x);
         } else {
             return key.has_value();
         }
@@ -1221,44 +1232,61 @@ auto natpy_item_at(const P& seq, int64_t i) {
 
 int natpy_unheld_eq(object* item, object* other);  // type_info.h
 
-// The index in [start, stop) of the first element of `seq` equal to `x`, or -1.
-template <typename T, typename P, typename X>
-int64_t natpy_scan_index(const P& seq, const X& x, int64_t start = 0, int64_t stop = std::numeric_limits<int64_t>::max()) {
-    if constexpr (natpy_search_boxes_tuple_v<T, X>) return natpy_scan_index<T>(seq, natpy_as_object(x), start, stop);
-    if constexpr (natpy_pure_eq_v<T> && natpy_pure_eq_v<X>) {
+// Calls `found(i)` for each index i in [start, stop) whose element of `seq` equals `x`, until it returns true.
+template <typename T, typename P, typename X, typename F>
+void natpy_scan(const P& seq, const X& x, int64_t start, int64_t stop, F&& found) {
+    if constexpr (natpy_search_boxes_tuple_v<T, X>) {
+        natpy_scan<T>(seq, natpy_as_object(x), start, stop, found);
+    } else if constexpr (natpy_pure_eq_v<T> && natpy_pure_eq_v<X>) {
         const NatpyEqMatcher<T, X> match = natpy_eq_matcher<T>(x);
-        if (!match.possible()) return -1;
+        if (!match.possible()) return;
         const int64_t n = std::min(stop, static_cast<int64_t>(seq->len()));
         auto it = seq->begin() + std::min(start, n);
         for (int64_t i = start; i < n; ++i, ++it) {
-            if (match(*it)) return i;
+            if (match(*it) && found(i)) return;
         }
     } else {
         const auto held = natpy_held_sequence(seq);
         const X wanted = x;
         const NatpyEqMatcher<T, X> match = natpy_eq_matcher<T>(wanted);
-        if (!match.possible()) return -1;
+        if (!match.possible()) return;
         for (int64_t i = start; i < std::min(stop, static_cast<int64_t>(held->len())); ++i) {
             // Holding an item costs more than a comparison by identity, all that most classes have.
             if constexpr (is_ref<T>::value && std::is_same_v<X, T>) {
+                object* const at = (*(held->begin() + i)).get();
+                if (at == wanted.get()) {
+                    if (found(i)) return;
+                    continue;
+                }
                 if constexpr (!NatpyHasDunderEq<typename natpy_ref_pointee<T>::type>) {
-                    object* const at = (*(held->begin() + i)).get();
-                    if (at == wanted.get()) return i;
                     if (at == nullptr || natpy_unheld_eq(at, wanted.get()) == 0) continue;
                 }
             }
             const T item = natpy_item_at(held, i);
-            if (match(item)) return i;
+            if (match(item) && found(i)) return;
         }
     }
-    return -1;
+}
+
+// The index in [start, stop) of the first element of `seq` equal to `x`, or -1.
+template <typename T, typename P, typename X>
+int64_t natpy_scan_index(const P& seq, const X& x, int64_t start = 0, int64_t stop = std::numeric_limits<int64_t>::max()) {
+    int64_t at = -1;
+    natpy_scan<T>(seq, x, start, stop, [&at](int64_t i) {
+        at = i;
+        return true;
+    });
+    return at;
 }
 
 // How many elements of `seq` equal `x`.
 template <typename T, typename P, typename X>
 int64_t natpy_scan_count(const P& seq, const X& x) {
     int64_t n = 0;
-    for (int64_t i = natpy_scan_index<T>(seq, x); i >= 0; i = natpy_scan_index<T>(seq, x, i + 1)) ++n;
+    natpy_scan<T>(seq, x, 0, std::numeric_limits<int64_t>::max(), [&n](int64_t) {
+        ++n;
+        return false;
+    });
     return n;
 }
 

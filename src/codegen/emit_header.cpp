@@ -2526,6 +2526,20 @@ bool hides_a_nan(const std::vector<ResolvedField>& fields, const AnnotationConte
     return has_float && has_handle;
 }
 
+// Whether `==` calls two structs of `fields` equal of which neither is a copy of the other: a field it leaves out, or an
+// object it compares by content. A `str`, which nothing can change, is as good as its copy.
+bool equal_without_being_a_copy(const std::vector<ResolvedField>& fields, const AnnotationContext& ctx) {
+    const std::function<bool(const TypeId&)> compares_content = [&](const TypeId& id) {
+        if (natpy::analysis::is_builtin_named(id, {"str"})) return false;
+        if (natpy::analysis::is_builtin_named(id, {"tuple"})) return std::any_of(id.args.begin(), id.args.end(), compares_content);
+        const ClassInterface* ci = find_class_interface(id, ctx);
+        if (ci == nullptr || ci->enum_kind != natpy::sema::EnumKind::None) return false;
+        return !ci->is_value_type || equal_without_being_a_copy(collect_value_type_fields(*ci, ctx), ctx);
+    };
+    return std::any_of(fields.begin(), fields.end(),
+                       [&](const ResolvedField& f) { return !f.compare || compares_content(f.type.id); });
+}
+
 bool mentions_callable(const TypeId& id) {
     return natpy::analysis::is_builtin_named(id, {"Callable"}) ||
            std::any_of(id.args.begin(), id.args.end(), mentions_callable);
@@ -2738,13 +2752,13 @@ void emit_value_struct(std::ostringstream& out, const ClassInterface& ci, const 
     }
 
     // The runtime answers `is` of two values and searches a list of them with the struct's `==`. A user's `__eq__` in
-    // reach says so, and `is` then asks field by field; so it does of a struct with no `==`, or with a float that memory
-    // cannot tell a copied NaN by (generics.md §3).
+    // reach says so, and `is` then asks field by field; so it does of a struct with no `==`, with one that says
+    // more than that one is a copy, or with a float that memory cannot tell a copied NaN by (generics.md §3a).
     const bool runs_code = equality_may_run_code(ci.id, ctx);
     if (runs_code) out << "    static constexpr bool natpy_eq_runs_code = true;\n";
     const bool has_eq =
         find_method_recursive(ci, "__eq__", ctx) != nullptr || (ci.dataclass.present && ci.dataclass.eq);
-    if (ci.emit_cpp.empty() && !all_fields.empty() && (runs_code || !has_eq || hides_a_nan(all_fields, ctx))) {
+    if (ci.emit_cpp.empty() && !all_fields.empty() && (runs_code || !has_eq || hides_a_nan(all_fields, ctx) || equal_without_being_a_copy(all_fields, ctx))) {
         out << "    template <typename Same>\n    bool natpy_same_fields(const " << ci.name
             << "& other, const Same& same) const {\n        return ";
         for (size_t f = 0; f < all_fields.size(); ++f) {

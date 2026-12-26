@@ -130,6 +130,12 @@ def test_value_types_of_callables() -> None:
     print(t == Tree(1, [Tree(2, [])]), t == Tree(1, []), t in [Tree(1, []), t])
 
 
+def test_new_empty_sets() -> None:
+    s = {1, 2}
+    print(sorted(s | set()), sorted(set((1, 2)) | set()), s & set() == set(), sorted(s - frozenset()), [1] + list())
+
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_containers_of_nothing, test_containers_of_nothing.__name__)
     registry.add_test_method(test_enum_items, test_enum_items.__name__)
@@ -140,3 +146,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_sequence_and_tuple, test_sequence_and_tuple.__name__)
     registry.add_test_method(test_lambdas_and_open_parameters, test_lambdas_and_open_parameters.__name__)
     registry.add_test_method(test_value_types_of_callables, test_value_types_of_callables.__name__)
+    registry.add_test_method(test_new_empty_sets, test_new_empty_sets.__name__)

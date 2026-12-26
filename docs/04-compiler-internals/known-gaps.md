@@ -260,6 +260,23 @@ The lookup goes on in storage that was freed; CPython starts it again. Lists are
 
 `xs: Iterable = [1]` is an internal error or a C++ error. **Workaround**: `Iterable[int]`.
 
+## 23. A search that only the other operand's `__eq__` could answer
+
+```python
+class Base: ...
+class Always(Base):
+    def __eq__(self, other: object) -> bool:
+        return True
+
+w: Base = Always()
+w in [Base()]  # False; CPython asks `w` too and gives True
+```
+
+`in`, `index`, `count`, `remove` and `==` of two lists ask the item's class alone. An `Enum`'s own `__eq__` is not asked
+either: its members are compared by value.
+
+**Workaround**: `any(w == x for x in xs)`.
+
 ## See also
 
 - [`cpp-glue.md`](cpp-glue.md) — the `__emit_cpp__`/`__cpp_include__`
