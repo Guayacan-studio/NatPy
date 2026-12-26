@@ -825,6 +825,15 @@ std::string natpy_str_utf8(const T& v) {
     }
 }
 
+// `type(f)` of a callable: a function's name, a closure and a `Callable` alike.
+template <typename F>
+Ref<type> natpy_callable_class(const F& f) {
+    if constexpr (requires { f.natpy_identity(); }) {
+        if (f.natpy_identity().kind == NatpyCallableIdentity::Kind::Bound) return natpy_method_class();
+    }
+    return natpy_function_class();
+}
+
 // A callable: what it is and where, as CPython writes it, without a name, which a C++ function does not carry.
 inline std::string natpy_callable_repr(const NatpyCallableIdentity& id) {
     if (id.kind == NatpyCallableIdentity::Kind::None) return "<function <lambda>>";

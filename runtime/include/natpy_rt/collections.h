@@ -763,6 +763,19 @@ inline bool natpy_is_bool(const NullableRef<object>& x, bool value) noexcept {
     return b != nullptr && b->value == value;
 }
 
+// `x is member` of an `object` and an enum member. An `IntEnum`/`StrEnum` member is the `int` or `str` it equals. Runs no
+// user code.
+template <typename T>
+bool natpy_is_member(const NullableRef<object>& x, const T& member) {
+    if constexpr (is_ref<T>::value) {
+        auto* const held = natpy_try_cast<typename T::element_type>(x.get());
+        return held != nullptr && PythonEquator{}(natpy_borrow_to_owned(held), member);
+    } else {
+        const auto* const held = natpy_try_cast<Boxed<T>>(x.get());
+        return held != nullptr && held->value == member;
+    }
+}
+
 // CPython's `type(x).__name__` for an error message.
 inline std::string natpy_type_name(object* p) {
     if (p == nullptr) return "NoneType";

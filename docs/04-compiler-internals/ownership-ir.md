@@ -77,8 +77,8 @@ reference to the local. The operand stays where it is instead, for three reasons
   as S6 writes it, like the ranges of conversion-ir.md §6. One node could not carry both answers.
 
 **One spelling.** The text of a `Given` operand moves, so it may be written once; a hoisted operand that is not written
-at all would lose its effects. The writer counts what it hands out, and a mismatch is a natpy bug: it stops the build
-with an internal error.
+at all would lose its effects. The writer counts what it hands out. A mismatch is a natpy bug: with `NATPY_VERIFY_IR` it
+stops the build, and without it the expression is written again with that operand `Held`, or with none hoisted.
 
 ## 5. Places
 

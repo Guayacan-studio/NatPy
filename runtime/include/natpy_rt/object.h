@@ -156,6 +156,8 @@ NATPY_RT_API NatPy::rt::Ref<type> natpy_float_class();
 NATPY_RT_API NatPy::rt::Ref<type> natpy_bool_class();
 NATPY_RT_API NatPy::rt::Ref<type> natpy_tuple_class();  // a fixed tuple's
 NATPY_RT_API NatPy::rt::Ref<type> natpy_none_class();
+NATPY_RT_API NatPy::rt::Ref<type> natpy_function_class();
+NATPY_RT_API NatPy::rt::Ref<type> natpy_method_class();  // a bound method's
 
 // A `def f[T](t: type[T])` takes its `t` as `Ref<D>` with `D` the class's nested descriptor `C::type_npy7`; this
 // recovers the storage type of the class's instances (`Ref<C>`, or a value type's own struct), which each
@@ -549,6 +551,20 @@ struct NatpyReturning {
 template <typename R, typename F>
 NatpyReturning<R, F> natpy_returning(F f) {
     return {std::move(f)};
+}
+
+// What a decorator's wrapper stores of the call it forwards (function-decorators.md §8): the result, or None for a
+// `-> None` function, whose `R` is `void`.
+template <typename R>
+using natpy_stored_result_t = std::conditional_t<std::is_void_v<R>, NullableRef<object>, R>;
+template <typename F>
+natpy_stored_result_t<std::invoke_result_t<F&>> natpy_stored_result(F&& call) {
+    if constexpr (std::is_void_v<std::invoke_result_t<F&>>) {
+        call();
+        return {};
+    } else {
+        return call();
+    }
 }
 
 // One element of a container display built up statement by statement (a PEP
