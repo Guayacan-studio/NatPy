@@ -1,7 +1,7 @@
 # natpy-test: kind=native-only expect=run
 # summary: macros captured from a header as float, int and bool; signed native literals; divmod, round, pow, abs, max
 #   and min on native numbers; C++ that reads fields, properties, module variables, generators and parameters
-#   whose names are swapped
+#   whose names are swapped, or that has using lines of its own
 # exercises: 01-type-system/primitives.md, 04-compiler-internals/cpp-glue.md
 from __future__ import annotations
 
@@ -72,6 +72,31 @@ class Own:
         return 0
 
 
+def wide(a: int) -> int:
+    __emit_cpp__("""
+using namespace std;
+using Wide =
+    long;
+int64_t a_x = a; return static_cast<int64_t>(static_cast<Wide>(a_x));""", a=a)
+    return 0
+
+
+def other_names(n: cython.int) -> int:
+    g = gen(4)
+    __emit_cpp__('int64_t t_ = m; for (auto x : it) t_ += x; return t_;', it=g, m=n)
+    return 0
+
+
+class Cell:
+    data: bytearray
+
+    def __init__(self) -> None:
+        self.data = bytearray(b"abc")
+
+    def first(self) -> int:
+        return __emit_cpp__[int]('static_cast<int64_t>(d[0])', stores=False, d=self.data)
+
+
 def swap(a: int, b: int) -> int:
     __emit_cpp__('return a * 10 + b;', a=b, b=a)
     return 0
@@ -112,6 +137,9 @@ def test_native() -> None:
     assert str(swap(1, 2)) == '21'
     assert str(unused(1, 2)) == '2'
     assert str(one("abc")) == '3'
+    assert str(wide(5)) == '5'
+    assert str(other_names(2)) == '6'
+    assert str(Cell().first()) == '97'
     assert str(genglue()) == '4'
     assert str(exprs(1)) == '2'
 

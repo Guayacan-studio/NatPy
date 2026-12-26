@@ -174,6 +174,18 @@ def els(n: int) -> str:
     return str(i) + NAMES[n % 2]
 
 
+def boxes(ys: list[int], h: H, n: int) -> int:
+    try:
+        k = H()
+    except ValueError:
+        return 0
+    t = 0
+    for i in range(n):
+        for j in range(2):
+            t += ys[i * k.w + j] + ys[i + j]
+    return t
+
+
 def nums(n: int, b: bool) -> int:
     t = 0
     for i in range(b):
@@ -205,6 +217,7 @@ def test_loops() -> None:
     assert str(shadow([(1, 2)])) == '[1, 7, 8, 9, 9, 7]'
     assert rebinds(["a", "b"]) == "a!b!"
     assert els(3) == "9b"
+    assert boxes([1, 2, 3, 4, 5], H(), 2) == 18
     assert nums(7, True) == 12
     assert flags([(True, 2)]) == 2
 

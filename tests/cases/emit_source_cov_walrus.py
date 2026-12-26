@@ -45,6 +45,12 @@ def recv() -> list[str]:
     x = C(1)
     out.append(x.add([(x := C(k)).n for k in range(3)]))
     out.append(str(x.n) + str(z))
+    w = 0
+    x = C(1)
+    out.append(x.add([(w := k) for k in range(3)], (x := y).n))
+    v = "ab"
+    out.append(v.replace("a", (u := "c") + (v := "d")))
+    out.append(f"{w}{u}{v}")
     return out
 
 
@@ -72,7 +78,7 @@ def chain(a: list[int], b: list[int]) -> list[int]:
 
 
 def test_walrus() -> None:
-    assert str(recv()) == "['1:3', '1:2', '1:0', '1:0', '1:0', '23']"
+    assert str(recv()) == "['1:3', '1:2', '1:0', '1:0', '1:0', '23', '1:2', 'cdb', '2cd']"
     assert str(held()) == '[11, 3, 9, 5]'
     assert same(4)
     assert not same("a")

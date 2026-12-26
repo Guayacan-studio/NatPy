@@ -60,6 +60,9 @@ class B(A):
         x: object | None = super().nothing
         return x is None
 
+    def shown(self) -> str:
+        return str(super().nothing)
+
     def gen(self) -> int:
         return super().g(4) + A.g(self, 5)
 
@@ -153,6 +156,9 @@ class Prop:
     def q(self) -> A:
         return self.a
 
+    def me(self) -> Prop:
+        return self
+
 
 class Deep:
     p: Prop
@@ -167,7 +173,8 @@ class Deep:
         self.xs[0] += self.p.a.v
         self.p.a.v += self.xs[0]
         self.p.q.v += 1
-        return [self.p.a.v, self.xs[0]]
+        self.p.me().b.v += self.xs[0]
+        return [self.p.b.v, self.p.a.v, self.xs[0]]
 
 
 class Count:
@@ -183,6 +190,39 @@ def counts() -> int:
     a = Count()
     b = Count()
     return type(b).total + Count.total
+
+
+class Num:
+    n: int
+
+    def __init__(self, n: int) -> None:
+        self.n = n
+
+    def over(self, d: Den) -> str:
+        return self / d
+
+
+class Den:
+    def __rtruediv__(self, o: Num) -> str:
+        return f"{o.n}/den"
+
+
+class Wide:
+    def m(self, a: int, *, k: int = 1) -> A:
+        return A(a + k)
+
+
+class Narrow(Wide):
+    def m(self, a: int, *, k: int = 2) -> B:
+        return B(a * k)
+SHARED: A = A(3)
+
+
+def drop_shared() -> int:
+    global SHARED
+    n = SHARED.v
+    del SHARED
+    return n
 
 
 class Iv:
@@ -208,15 +248,22 @@ def test_super_and_stores() -> None:
     assert b.bump() == 10
     assert b.non()
     assert b.gen() == 9
-    assert str(LOG) == "['nothing']"
+    assert b.shown() == "None"
+    assert A.g(b, 6) == 6
+    assert str(LOG) == "['nothing', 'nothing']"
     assert b + 3 == 13
     assert DC(1).b == 2
     assert DC(2).a == 2
     assert DJ().c == 3
     assert str(raises(["a", "b"], [])) == '["(\'a\', \'b\')", \'q\', \'zFalsez\', \'f\']'
-    assert str(Deep().go()) == '[6, 3]'
+    assert str(Deep().go()) == '[5, 6, 3]'
     assert counts() == 4
     assert Iv(4).twice() == 5
+    assert Num(1).over(Den()) == "1/den"
+    assert Narrow().m(3).v == 6
+    assert Narrow().m(3, k=4).v == 12
+    assert Wide().m(1).v == 2
+    assert drop_shared() == 3
 
 
 def test_discovery(registry: ITestRegistry) -> None:

@@ -75,9 +75,10 @@ def box(r: range | None, t: tuple[int, int] | None, c: Callable[[], int] | None)
 def swap(n: int) -> tuple[int, int]:
     a, b = 1, n
     a, a = b, 5
+    w, w = 1, 7
     p, q = (x for x in [1, 2]), 3
     u, v = None, 4
-    return a + sum(p) + q + v, b
+    return a + sum(p) + q + v + w, b
 
 
 def convs(x: tuple[int, int]) -> float:
@@ -103,7 +104,7 @@ def test_tuples() -> None:
     assert str(star((1, 2), [3, 4])) == "(1, 2, 'a', 3, 4)"
     assert str(box(range(2), (1, 2), None)) == '[range(0, 2), (1, 2)]'
     assert str(box(None, None, None)) == '[None, None]'
-    assert str(swap(2)) == '(15, 2)'
+    assert str(swap(2)) == '(22, 2)'
     assert convs((1, 2)) == 7
     assert fnt(lambda n: n + 1) == 3
 

@@ -38,7 +38,6 @@ class Der(Base):
     b: int
 
     def __init__(self, box: Box, a: int) -> None:
-        y = 0
         super().__init__((y := a) + 1)
         box.v = y
         self.b = y + 10
@@ -135,6 +134,27 @@ class Del:
     def __init__(self, n: int) -> None:
         self.n = n
 
+    def __del__(self) -> None:
+        DEAD.append(self.n)
+
+    def two(self) -> int:
+        return self.n * 2
+DEAD: list[int] = []
+
+
+def dels() -> int:
+    return sum([Del(1).two(), Del(2).two()])
+
+
+@value_type
+class Der2(Base):
+    def __init__(self, a: int) -> None:
+        super().__init__(Der2.three() + a)
+
+    @staticmethod
+    def three() -> int:
+        return 3
+
 
 @value_type
 @dataclass
@@ -197,6 +217,8 @@ def test_value_types() -> None:
     assert v(5) == 20
     assert str(list(reversed(v))) == '[6, 4]'
     assert mk(3).make(2).x == 2
+    assert dels() == 6
+    assert Der2(1).a == 4
     t = Tree(1, [Tree(2, [])])
     u = copy.deepcopy(t)
     assert u.n == 1

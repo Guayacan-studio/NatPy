@@ -60,6 +60,17 @@ def documented(a: int) -> int:
 
 
 @later
+def plain_return(a: int) -> int:
+    return a
+
+
+@later
+def number_first(a: int) -> int:
+    1
+    return a
+
+
+@later
 def calls(a: int) -> int:
     LOG.append("in")
     return a + 1
@@ -123,6 +134,8 @@ class Box:
 
 
 def test_decorators() -> None:
+    assert plain_return(1) == 1
+    assert number_first(2) == 2
     assert documented(1) == 1
     assert calls(2) == 3
     assert twice(3) == 6
@@ -130,7 +143,7 @@ def test_decorators() -> None:
     assert three(2) == "zz"
     assert three(2, "y") == "yy"
     assert once_more(5) == 5
-    assert str(LOG) == "['documented|True|True', 'in', 'calls|False|True', 't32', 't32', 't34', 't34', 'm', 'm']"
+    assert str(LOG) == "['plain_return|False|True', 'number_first|False|True', 'documented|True|True', 'in', 'calls|False|True', 't32', 't32', 't34', 't34', 'm', 'm']"
     LOG.clear()
     assert Base("a").calc(2) == 2
     assert Plain().calc(1) == 3

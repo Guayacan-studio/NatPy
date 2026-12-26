@@ -33,6 +33,10 @@ def never_run(q: list[int]) -> int:
     f13 = lambda s: s.strip(1)
     f14 = lambda s: list(s)
     f15 = lambda s: s[1:2]
+    f16 = lambda s: s in (1, 2)
+    f17 = lambda s: (1, 2) in s
+    f18 = lambda s: s[(1, 2)]
+    f19 = lambda s: s is None
     return len(q)
 
 

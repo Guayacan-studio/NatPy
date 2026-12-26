@@ -190,7 +190,7 @@ std::vector<std::string> type_param_names(const std::vector<natpy::sema::Resolve
 // class. No bare std:: exception type stands in for any of them.
 std::string cpp_exception_type(const std::string& python_name) {
     if (python_name == "BaseException") return "NatPy::rt::Exception";
-    if (!is_builtin_exception_name(python_name)) broken_invariant("exception class " + python_name);
+    if (!is_builtin_exception_name(python_name)) broken_invariant("exception class", python_name);
     return "NatPy::rt::" + python_name;
 }
 
@@ -199,8 +199,7 @@ std::string binop_symbol(const std::string& opkind) {
         {"Add", "+"}, {"Sub", "-"},    {"Mult", "*"},   {"Mod", "%"},    {"BitOr", "|"},
         {"BitAnd", "&"}, {"BitXor", "^"}, {"LShift", "<<"}, {"RShift", ">>"},
     };
-    auto it = table.find(opkind);
-    return required(it != table.end() ? &it->second : nullptr, "C++ operator for " + opkind);
+    return required_value(table, opkind, "C++ operator for", opkind);
 }
 
 // Not Python's `float`: `cython.float` and `cython.double`.
@@ -221,30 +220,13 @@ bool is_native_float(const std::string& cpp_type) {
 // count.
 bool fully_parenthesized(const std::string& s) {
     if (s.size() < 2 || s.front() != '(' || s.back() != ')') return false;
+    const std::string code = natpy::codegen::blank_comments_and_literals(s);
     int depth = 0;
-    bool in_str = false, in_chr = false;
-    for (size_t i = 0; i < s.size(); ++i) {
-        char c = s[i];
-        if (in_str) {
-            if (c == '\\') ++i;
-            else if (c == '"') in_str = false;
-            continue;
-        }
-        if (in_chr) {
-            if (c == '\\') ++i;
-            else if (c == '\'') in_chr = false;
-            continue;
-        }
-        if (c == '"') { in_str = true; continue; }
-        if (c == '\'') { in_chr = true; continue; }
-        if (c == '(') {
-            ++depth;
-        } else if (c == ')') {
-            --depth;
-            if (depth == 0 && i != s.size() - 1) return false;
-        }
+    for (size_t i = 0; i < code.size(); ++i) {
+        if (code[i] == '(') ++depth;
+        if (code[i] == ')' && --depth == 0) return i + 1 == code.size();
     }
-    return depth == 0;
+    return false;
 }
 
 // Peels exactly one redundant outer paren layer off `s` when `s` is already
@@ -318,7 +300,7 @@ public:
         : typed_(typed), own_(own), outline_(outline), all_(all),
           ctx_{outline, own, all, {}, nullptr, nullptr, emit_line_directives},
           type_descriptor_definitions_(std::move(type_descriptor_definitions)),
-          forward_decl_imports_(forward_decl_imports) {
+          forward_decl_imports_(forward_decl_imports), registry_site_(own.dotted_name) {
         ctx_.typed = &typed;
     }
 
@@ -382,8 +364,7 @@ public:
 
     // `module`'s interface.
     const ResolvedInterface& module_interface(const std::string& module) const {
-        const auto it = all_.find(module);
-        return required(it != all_.end() ? &it->second : nullptr, "interface of module " + module);
+        return required_value(all_, module, "interface of module", module);
     }
 
     void populate_import_aliases() {
@@ -587,7 +568,6 @@ public:
                     named.push_back(etype);
                 }
                 for (const AstNode* name_node : named) {
-                    if (name_node->kind() != "Name") continue;
                     const TypeId cid = class_id_for_name(name_node->string_field("id").value_or(""));
                     if (!cid.name.empty()) record_id_alias(cid);
                 }
@@ -1012,7 +992,6 @@ public:
         {
             std::vector<std::string> import_modules;
             for (const natpy::frontend::ImportDecl& imp : outline_.imports) {
-                if (imp.module == own_.dotted_name) continue;
                 if (std::find(import_modules.begin(), import_modules.end(), imp.module) != import_modules.end()) {
                     continue;
                 }
@@ -1049,18 +1028,16 @@ public:
     }
 
     const ClassInterface& class_of(const TypeId& id) const {
-        return required(find_class_interface(id, ctx_), "class " + id.name);
+        return required(find_class_interface(id, ctx_), "class", id.name);
     }
     const ClassInterface& class_of(const std::optional<ResolvedType>& t) const {
         return class_of(required(t, "type of an object").id);
     }
     const ResolvedFunction& function_in(const std::string& module, const std::string& name) const {
-        const std::map<std::string, ResolvedFunction>& functions = module_interface(module).functions;
-        const auto it = functions.find(name);
-        return required(it != functions.end() ? &it->second : nullptr, "function " + module + "." + name);
+        return required_value(module_interface(module).functions, name, "function", name);
     }
     const ResolvedFunction& method_of(const ClassInterface& ci, const std::string& name) const {
-        return required(find_method_recursive(ci, name, ctx_), "method " + ci.name + "." + name);
+        return required(find_method_recursive(ci, name, ctx_), "method", name);
     }
     // The base `super().attr` finds `attr` in.
     const ResolvedBase& super_base_of(const std::string& attr) const {
@@ -1090,8 +1067,6 @@ public:
     std::string storage_of(const std::optional<ResolvedType>& t) {
         return cpp_storage_type(required(t, "type of a value it stores"), own_.dotted_name, &ctx_);
     }
-    // The module that declares `id`; an empty one is this module.
-    const std::string& module_of(const TypeId& id) const { return id.module.empty() ? own_.dotted_name : id.module; }
 
     const TypedModule& typed_;
     const ResolvedInterface& own_;
@@ -1106,6 +1081,7 @@ public:
     // `-fforward-decl-imports`: the imported headers this .cpp includes beyond its own are chosen by header_deps.h
     // (the module's own header may forward-declare what it uses), not inherited from the header.
     bool forward_decl_imports_ = false;
+    std::string registry_site_;
     // The enclosing function's/method's rendered C++ return-type spelling
     // (`render_return_type`'s result), set
     // for the body's duration and empty while inside a nested `def`. A
@@ -1188,9 +1164,6 @@ public:
     // re-evaluating) the original temporary-producing receiver expression.
     // Consumed (reset to nullopt) the first time emit_call reads it.
     std::optional<std::string> forced_call_receiver_text_;
-    // The body is spliced into the module's header (an `@__inline__` one), so every image that includes it compiles it:
-    // a function-local static would be one per image, hence emit_default_cell's registry cell.
-    bool body_in_header_ = false;
     // See set_enclosing_class_is_generic's doc comment. Defaults false (an
     // ordinary, non-generic-class method), which is correct for every
     // SourceEmitter never routed through render_generic_definition.
@@ -1210,9 +1183,8 @@ public:
     bool in_generic_function_ = false;
     struct GenericFunctionScope {
         bool& slot;
-        bool saved;
-        GenericFunctionScope(bool& s, bool generic) : slot(s), saved(s) { slot = saved || generic; }
-        ~GenericFunctionScope() { slot = saved; }
+        GenericFunctionScope(bool& s, bool generic) : slot(s) { slot = generic; }
+        ~GenericFunctionScope() { slot = false; }
     };
     // A call to one of this module's own functions is namespace-qualified unless it sits in a template
     // body. Every runtime helper reachable by argument-dependent lookup carries a `natpy_` prefix, so the
@@ -1419,7 +1391,7 @@ public:
         if (n.annotations.builtin_class_value) return true;
         if (!is_builtin(n.type, {"type"})) return false;
         std::string id = n.ast->string_field("id").value_or("");
-        return !is_declared(id) && !is_borrowed(id) && own_.variables.count(id) == 0;
+        return !is_declared(id) && own_.variables.count(id) == 0;
     }
 
     bool is_declared(const std::string& name) const {
@@ -1460,7 +1432,6 @@ public:
     bool const_ref_arg_is_stable(const TypedNode& arg, const TypedNode& call) {
         if (arg.annotations.pin_read) return true;  // already read as an owning copy (store-effects.md)
         switch (arg.kind) {
-            case TypedNodeKind::Constant:
             case TypedNodeKind::TupleExpr:
             case TypedNodeKind::BinOp:
             case TypedNodeKind::UnaryOp:
@@ -1501,15 +1472,14 @@ public:
                                          const std::optional<ResolvedType>& self_type, const std::string& dunder,
                                          size_t index) {
         if (text == "this") return emit_stored_value_expr(arg);  // a bare `self`: the parameter takes a handle
-        if (!self_type.has_value() || !arg.type.has_value() || !natpy::sema::is_aggregate_param_type(*arg.type)) {
+        if (!arg.type.has_value() || !natpy::sema::is_aggregate_param_type(*arg.type)) {
             return text;
         }
-        const ClassInterface* ci = find_class_interface(self_type->id, ctx_);
+        const ClassInterface* ci = find_class_interface(self_type, ctx_);
         const ResolvedFunction* m = find_method(ci, dunder, ctx_);
         if (m == nullptr) return text;
         auto const_ref_at = [&](const ResolvedFunction& f) {
-            return index < f.params.size() && f.params[index].passing == ParamPassing::ConstRef &&
-                   natpy::sema::is_aggregate_param_type(f.params[index].type);
+            return f.params.at(index).passing == ParamPassing::ConstRef;
         };
         const ResolvedFunction* binding = m;
         for (const ResolvedFunction& ov : m->overloads) {
@@ -1565,10 +1535,10 @@ public:
                              !a.narrowed_from->is_type_param && !is_optional_storage(*a.narrowed_from);
         if (n.kind == TypedNodeKind::Name) {
             const std::string name = name_of(n);
-            if (current_function_is_generator_ || !is_declared(name) || is_substituted(name)) return std::nullopt;
+            if (!is_declared(name) || is_substituted(name)) return std::nullopt;
             const bool deferred = deferred_storage(name) == DeferredStorage::NullableRef;
-            if (narrowed ? !unwraps || deferred_storage(name).has_value() : !deferred) return std::nullopt;
-        } else if (n.kind != TypedNodeKind::Attribute || !unwraps) {
+            if (narrowed ? !unwraps : !deferred) return std::nullopt;
+        } else if (!unwraps) {
             return std::nullopt;
         }
         return storage + ".natpy_deref()";
@@ -1578,7 +1548,7 @@ public:
     // The pointer of `n`, just written as a value of its own, if it is lent.
     const std::string* lent_to_consumer(const TypedNode& n) const {
         if (temporary_of(n) != Operand::Temporary::None || hoisted_expr_text_.count(&n) != 0 ||
-            reaches_member_by_shape(n.type) || converts(n)) {
+            reaches_member_by_shape(n.type)) {
             return nullptr;
         }
         auto lent = lent_.find(&n);
@@ -1788,14 +1758,11 @@ public:
             for (const natpy::sema::ResolvedTypeParam& tp : member_scope_class_->type_params) params.insert(tp.name);
         }
         std::string key = "NatPy::rt::natpy_type_mix(NatPy::rt::natpy_type_hash(" +
-                          render_string_literal((registry_site_.empty() ? own_.dotted_name : registry_site_) + "#cell" +
-                                                std::to_string(registry_sites_++)) +
-                          ")";
+                          render_string_literal(registry_site_ + "#cell" + std::to_string(registry_sites_++)) + ")";
         for (const std::string& p : params) key += ", NatPy::rt::natpy_type_id_v<" + p + ">";
         return key + ")";
     }
     mutable size_t registry_sites_ = 0;
-    std::string registry_site_;
 
 public:
     // Names the header-spliced definition this emitter renders (`<module>:<qualified name>[#<overload>]`).
@@ -1938,7 +1905,6 @@ private:
     }
 
 public:
-    void set_body_in_header() { body_in_header_ = true; }
 
     // Scopes `ctx_.active_type_params` (type_mapping.h) around rendering one
     // generic class's/function's own body -- called by render_generic_
@@ -1991,14 +1957,13 @@ public:
     // `NatPy::rt::LruCache`, a miss runs the real body under `impl_name` and stores its result. `qualified_name` is
     // the public name as it is defined (`Cls::f` for a method, whose receiver joins the key).
     void emit_lru_wrapper(std::ostream& out, const ResolvedFunction& rf, const std::string& ret,
-                           const std::string& qualified_name, const std::string& impl_name, bool is_method,
-                           bool with_defaults, bool add_override) {
+                          const std::string& qualified_name, const std::string& impl_name, bool is_method,
+                          bool with_defaults) {
         const std::string handle = qualified_name + "__natpy_lru_cache";
         out << "NatPy::rt::LruCacheHandle& " << handle << "() {\n    static NatPy::rt::LruCacheHandle handle("
             << rf.lru_cache_maxsize << ");\n    return handle;\n}\n\n";
         out << ret << " " << qualified_name << "(" << render_params_defs(rf.params, with_defaults) << ")";
         if (emits_noexcept(rf)) out << " noexcept";
-        if (add_override) out << " override";
         out << " {\n";
         std::vector<std::string> key_elements;
         std::vector<std::string> call_args;
@@ -2035,7 +2000,7 @@ public:
         std::string function_name = cpp_safe_identifier(rf.name) + rf.cpp_suffix;  // functions-and-calls.md §11a
         if (rf.is_lru_cached) {
             emit_lru_wrapper(out, rf, ret, function_name, function_name + "__natpy_lru_impl", /*is_method=*/false,
-                             with_defaults, /*add_override=*/false);
+                             with_defaults);
             function_name += "__natpy_lru_impl";
             with_defaults = false;
         }
@@ -2046,7 +2011,7 @@ public:
         // own type parameter) even when rf itself is generic.
         std::string kw_struct_type =
             has_keyword_only_params(rf.params) ? kwonly_struct_usage_name(rf.name, rf.type_params, rf.params) : "";
-        if (rf.is_inline && body_in_header_) out << "inline ";
+        if (rf.is_inline) out << "inline ";
         out << ret << " " << function_name << "(" << render_params_defs(rf.params, with_defaults, kw_struct_type) << ")";
         if (emits_noexcept(rf)) out << " noexcept";
         out << " {\n";
@@ -2216,7 +2181,7 @@ public:
         bool has_kwarg = false;
         for (const ResolvedParam& p : impl->params) {
             switch (p.kind) {
-                case natpy::frontend::ParamKind::PositionalOrKeyword: {
+                default: {  // PositionalOrKeyword; S2 refuses positional-only markers
                     // Decode one list slot: the value when the slot exists
                     // (a wrapper may have dropped trailing elements), the
                     // impl's own default when the parameter has one, else the
@@ -2317,10 +2282,6 @@ public:
                     pass_to_impl(p, local);
                     break;
                 }
-                case natpy::frontend::ParamKind::PositionalOnly:
-                    // v1: positional-only markers are unsupported in the
-                    // language (functions-and-calls.md §8).
-                    break;
             }
         }
 
@@ -2447,9 +2408,8 @@ public:
                                   const std::string& adapter, const std::string& args, const std::string& kwargs,
                                   const std::string& ret) {
         const std::string decorator_key = app.module.has_value() ? *app.module + "::" + app.name : app.name;
-        const auto dit = own_.decorators.find(decorator_key);
         const DecoratorSchema& schema =
-            required(dit != own_.decorators.end() ? &dit->second : nullptr, "schema of decorator " + decorator_key);
+            required_value(own_.decorators, decorator_key, "schema of decorator", decorator_key);
         const std::string& defining_module = schema.defining_module;
         const std::string wrapper_name = schema.origin_name + "__natpy_wrapper";
         const ResolvedFunction& wrapper = function_in(defining_module, wrapper_name);
@@ -2499,13 +2459,13 @@ public:
     }
 
     std::string free_function_docstring(const std::string& name) {
-        for (const AstNode& n : outline_.ast.nodes("body")) {
-            if (n.kind() != "FunctionDef" || n.string_field("name").value_or("") != name) continue;
-            const AstNode& first = *n.nodes("body").begin();
-            const AstValue* value = first.kind() == "Expr" ? first.node("value").get("value") : nullptr;
-            return value != nullptr && value->is_string() ? value->as_string() : "";
-        }
-        return "";
+        const auto statements = outline_.ast.nodes("body");
+        const auto at = std::find_if(statements.begin(), statements.end(), [&](const AstNode& n) {
+            return n.kind() == "FunctionDef" && n.string_field("name").value_or("") == name;
+        });
+        const AstNode& first = *required_entry(at, statements.end(), "definition of", name).nodes("body").begin();
+        const AstValue* value = first.kind() == "Expr" ? first.node("value").get("value") : nullptr;
+        return value != nullptr && value->is_string() ? value->as_string() : "";
     }
 
     void emit_method(std::ostream& out, const ClassInterface& ci, const ResolvedFunction& rf,
@@ -2522,9 +2482,8 @@ public:
         cpp_name = dispatched_body_cpp_name(ci, rf, cpp_name, ctx_);
         std::string ret = render_return_type(rf, own_.dotted_name, &ctx_);
         if (rf.is_lru_cached) {
-            emit_lru_wrapper(out, rf, ret, (qualify ? ci.name + "::" : std::string()) + cpp_name,
-                             cpp_name + "__natpy_lru_impl", /*is_method=*/true, /*with_defaults=*/!qualify,
-                             add_override);
+            emit_lru_wrapper(out, rf, ret, ci.name + "::" + cpp_name, cpp_name + "__natpy_lru_impl", /*is_method=*/true,
+                             /*with_defaults=*/false);
             cpp_name += "__natpy_lru_impl";
             add_override = false;
         }
@@ -2539,7 +2498,7 @@ public:
             has_keyword_only_params(rf.params)
                 ? kwonly_struct_usage_name(rf.name, rf.type_params, rf.params, !ci.type_params.empty())
                 : "";
-        if (rf.is_inline && body_in_header_) out << "inline ";
+        if (rf.is_inline) out << "inline ";
         out << ret << " ";
         if (qualify) {
             // A class template's member defined out of class names the template's own parameters (`Box<T>::`).
@@ -2701,7 +2660,7 @@ private:
     // The nearest single-inheritance ancestor's `__init__`, its parameter types re-expressed in `ci`'s own scope through
     // every generic base edge walked on the way up.
     std::optional<ResolvedFunction> find_inherited_init(const ClassInterface& ci) {
-        if (ci.bases.empty() || ci.bases[0].category == TypeCategory::Value) return std::nullopt;
+        if (ci.bases.empty()) return std::nullopt;
         const ClassInterface* cur = find_class_interface(ci.bases[0].id, ctx_);
         std::vector<TypeId> edge_args = ci.bases[0].id.args;
         while (cur != nullptr) {
@@ -2713,9 +2672,7 @@ private:
                     return out;
                 }
             }
-            // A dataclass's synthesized `__init__` constructs it (inherited_dataclass_ctor_owner).
-            if (cur->dataclass.present && cur->dataclass.init) return std::nullopt;
-            if (cur->bases.empty() || cur->bases[0].category == TypeCategory::Value) return std::nullopt;
+            if (cur->bases.empty()) return std::nullopt;
             edge_args = natpy::sema::substitute_type_params(cur->bases[0].id, cur->type_params, edge_args).args;
             cur = find_class_interface(cur->bases[0].id, ctx_);
         }
@@ -3084,7 +3041,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 if (!current_function_is_generator_ && !node.children.empty() && !none_from_void) {
                     const TypedNode& result = node.children[0];
                     if (current_return_cpp_type_.empty()) discarded_value_node_ = &result;
-                    if (finally_stack_.empty() && current_return_cpp_type_ == "bool" && result.annotations.conversions.empty()) {
+                    if (finally_stack_.empty() && current_return_cpp_type_ == "bool") {
                         returned_ = &result;
                     }
                     value = lead(out, indent, result, Lifetime::Block, [&] { return render_return_value(result); });
@@ -3205,7 +3162,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                     } else if (t.kind == TypedNodeKind::Name) {
                         // The local lets go of its object now, not at the end of the C++ block.
                         const std::string name = t.ast->string_field("id").value_or("");
-                        if (is_frame_local(name) && !is_borrowed(name) && !released_quietly(t.type)) {
+                        if (is_frame_local(name) && !released_quietly(t.type)) {
                             out << ind(indent) << "NatPy::rt::natpy_release(" << resolved_name(name) << ");\n";
                         }
                     } else if (is_builtin_list_type(t.children[0].type)) {
@@ -3356,8 +3313,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                at->annotations.conversions.empty()) {
             at = &at->children[0];
         }
-        return at->kind == TypedNodeKind::Name &&
-               (is_bare_self_or_cls_name(*at) || is_frame_local(at->ast->string_field("id").value_or("")));
+        return at->kind == TypedNodeKind::Name && is_frame_local(at->ast->string_field("id").value_or(""));
     }
 
     // Declares (or, for an already-known local, plain-assigns) a Name
@@ -3591,8 +3547,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // list (refcount-elision.md, "Allocations").
     bool emit_extend_display(std::ostream& out, const TypedNode& call, int indent) {
         const natpy::ir::TypedAnnotations& a = call.annotations;
-        if (call.kind != TypedNodeKind::Call || !a.callee.has_value() || !a.call_binding.has_value() ||
-            !a.call_binding->has_receiver || call.children.size() != 2 || !number_display(call.children[1])) {
+        if (call.kind != TypedNodeKind::Call || !a.callee.has_value() || !a.call_binding->has_receiver ||
+            call.children.size() != 2 || !number_display(call.children[1])) {
             return false;
         }
         const std::string& key = a.callee->key;
@@ -3675,7 +3631,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             const TypedNode& v = value.children[i];
             const std::string name = t.kind == TypedNodeKind::Name ? t.ast->string_field("id").value_or("") : "";
             const bool plain = v.type.has_value() && v.type->id == t.type->id && !v.type->nullable &&
-                               !v.type->is_generator && !v.type->is_none_marker && v.annotations.conversions.empty();
+                               !v.type->is_none_marker && v.annotations.conversions.empty();
             if (name.empty() || !plain || is_declared(name) || !names.insert(name).second ||
                 t.annotations.discarded_target) {
                 return false;
@@ -3818,12 +3774,10 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                         out << ind(indent) << resolved_name(name) << " = " << target_value_text << ".get();\n";
                         continue;
                     }
-                    const std::optional<ResolvedType>& borrow_type =
-                        target_typed.type.has_value() ? target_typed.type : value_node->type;
                     mark_declared(name);
                     mark_borrowed(name);
-                    std::string pointee = bare_reference_inner_type(required(borrow_type, "type of a borrowed local"),
-                                                                    own_.dotted_name, &ctx_);
+                    std::string pointee = bare_reference_inner_type(
+                        required(target_typed.type, "type of a borrowed local"), own_.dotted_name, &ctx_);
                     // The source is a bare parameter; `this` is already a
                     // `T*`, every other Ref<T> parameter yields one via
                     // operator->.
@@ -3925,12 +3879,12 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     bool is_forward_store_to_fresh(const TypedNode& stmt, std::string& x) {
         if (stmt.children.size() != 2 || stmt.children[1].kind != TypedNodeKind::ForwardingCall) return false;
         x = name_read(stmt.children[0].ast);
-        return !x.empty() && !is_declared(x);
+        return !is_declared(x);
     }
 
     // True iff `stmt` is a `return <Name x>;`.
     bool next_is_return_of(const TypedNode& stmt, const std::string& x) {
-        return stmt.kind == TypedNodeKind::Return && !stmt.children.empty() && is_name(stmt.children[0].ast, x);
+        return stmt.kind == TypedNodeKind::Return && is_name(stmt.children[0].ast, x);
     }
 
 
@@ -4312,11 +4266,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             idx = copy_unstable_dunder_arg(idx, target_typed.children[1], target_typed, base_type, "__setitem__", 0);
             if (value != nullptr) stored = copy_unstable_dunder_arg(stored, *value, *value, base_type, "__setitem__", 1);
         }
-        if (is_value_class(ci)) {
-            out << ind(indent) << base_text << "[" << idx << "] = " << stored << ";\n";
-        } else {
-            out << ind(indent) << base_text << "->__setitem__(" << idx << ", " << stored << ");\n";
-        }
+        out << ind(indent) << base_text << "->__setitem__(" << idx << ", " << stored << ");\n";
     }
 
     // True iff `n` (a receiver or index sub-expression of an augmented
@@ -4672,10 +4622,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     void emit_assertion(std::ostream& out, const TypedNode& node, const TypedNode& test, int indent) {
         if (node.children.size() == 1) {
             const Led held = led(test, Lifetime::Block, [&] { return emit_condition(test); });
-            const bool sequence = held.text.starts_with("(void)");  // `(void)(x), true`: one argument, not two
-            write_led(out, indent, held.prelude, [&](int at) {
-                out << ind(at) << "NatPy::rt::natpy_assert(" << (sequence ? "(" + held.text + ")" : held.text) << ");\n";
-            });
+            write_led(out, indent, held.prelude,
+                      [&](int at) { out << ind(at) << "NatPy::rt::natpy_assert(" << held.text << ");\n"; });
             return;
         }
         // `assert x, msg` evaluates `msg` only to raise AssertionError(msg).
@@ -4797,7 +4745,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         const TypedNode& stop = range_call.children.size() == 1 ? range_call.children[0] : range_call.children[1];
         if (stop.kind != TypedNodeKind::Name || !is_python_int_operand(stop.type) || !is_plain_leaf(stop)) return false;
         const std::string name = stop.ast->string_field("id").value_or("");
-        return is_declared(name) && !may_rebind_name(loop, name);
+        return !may_rebind_name(loop, name);
     }
 
     std::string range_bounds_decl(int indent, const std::string& start, const std::string& stop,
@@ -4873,18 +4821,17 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             if (own_constexpr_final_vars_->count(var) != 0) {
                 module = own_.dotted_name;
             } else {
-                auto sym = own_.symbol_table.find(var);
-                if (sym == own_.symbol_table.end() || sym->second.module == own_.dotted_name) return std::nullopt;
-                module = sym->second.module;
-                var = sym->second.name;
+                const auto& sym = required_value(own_.symbol_table, var, "symbol", var);
+                if (sym.module == own_.dotted_name) return std::nullopt;
+                module = sym.module;
+                var = sym.name;
             }
         }
         if (module.empty()) return std::nullopt;
         const ResolvedInterface& decl = module_interface(module);
         if (module != own_.dotted_name && decl.constexpr_final_var_text.count(var) == 0) return std::nullopt;
-        const auto var_it = decl.variables.find(var);
-        std::optional<natpy::codegen::HomogeneousTupleShape> shape = natpy::codegen::constexpr_homogeneous_tuple_shape(
-            required(var_it != decl.variables.end() ? &var_it->second : nullptr, "variable " + var));
+        std::optional<natpy::codegen::HomogeneousTupleShape> shape =
+            natpy::codegen::constexpr_homogeneous_tuple_shape(required_value(decl.variables, var, "variable", var));
         if (!shape.has_value()) return std::nullopt;
         std::string ident = cpp_safe_identifier(var) + "__natpy_arr";
         return ConstexprTupleArray{module == own_.dotted_name ? ident : module_namespace(module) + "::" + ident,
@@ -4956,7 +4903,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
 
     static bool binds_names_only(const TypedNode& target) {
         if (target.kind == TypedNodeKind::Name) return true;
-        return (target.kind == TypedNodeKind::TupleExpr || target.kind == TypedNodeKind::ListExpr) &&
+        return target.kind == TypedNodeKind::TupleExpr &&
                std::all_of(target.children.begin(), target.children.end(), binds_names_only);
     }
 
@@ -4965,8 +4912,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (iterable.kind != TypedNodeKind::Call || !a.callee.has_value() || !a.call_binding.has_value()) return std::nullopt;
         if (a.callee->key == "builtins::reversed") {
             const TypedNode& list = iterable.children[0];
-            if (!is_builtin_value(list.type, {"list"}) || target.kind != TypedNodeKind::Name ||
-                !(required(target.type, "type of a loop variable").id == list.type->id.args[0])) {
+            if (!is_builtin_value(list.type, {"list"}) || target.kind != TypedNodeKind::Name) {
                 return std::nullopt;
             }
             IndexedLists out;
@@ -4978,7 +4924,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         out.counts = a.callee->key == "builtins::enumerate";
         if (!out.counts && a.callee->key != "builtins::zip") return std::nullopt;
         const std::optional<UnpackPlan>& unpack = target.annotations.unpack;
-        if (!unpack.has_value() || unpack->star_index.has_value() || target.children.size() != 2) return std::nullopt;
+        if (!unpack.has_value() || unpack->star_index.has_value()) return std::nullopt;
         std::vector<const TypedNode*> args;
         for (const AstNode* arg : a.call_binding->args_in_param_order) {
             const auto it = std::find_if(iterable.children.begin(), iterable.children.end(),
@@ -4994,9 +4940,6 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             if (!binds_names_only(target.children[0]) || !binds_names_only(target.children[1])) return std::nullopt;
             if (!is_builtin_value(list.type, {"list"})) return std::nullopt;
             const TypeId& item = list.type->id.args[0];
-            if (!slot.annotations.discarded_target && !(required(slot.type, "type of a loop variable").id == item)) {
-                return std::nullopt;
-            }
             out.lists.push_back(&list);
         }
         if (out.counts) out.start = args[1];
@@ -5191,7 +5134,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         auto bind = [&](const AstNode& t, const TypedNode& typed, const std::string& text,
                         const std::string& cpp_type) {
             const std::string name = name_read(&t);
-            if (name.empty() || typed.annotations.discarded_target ||
+            if (typed.annotations.discarded_target ||
                 !cheaper_by_reference(required(typed.type, "type of a loop variable")) ||
                 (!fresh_names && (is_declared(name) || may_rebind_name(*body, name)))) {
                 emit_target_bind(out, indent, t, typed, text, fresh_names);
@@ -5209,7 +5152,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             return;
         }
         const std::optional<UnpackPlan>& unpack = target_typed.annotations.unpack;
-        const bool pair = unpack.has_value() && !unpack->star_index.has_value();
+        const bool pair = unpack.has_value();
         if (!pair) {
             emit_target_bind(out, indent, target_ast, target_typed,
                              "std::tuple<" + key_t + ", " + value_t + ">(" + entry + ".first, " + entry + ".second)",
@@ -6354,7 +6297,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                                 const ResolvedType& to) {
         if (!is_fixed_tuple(required(from, "type of a converted tuple"))) return var_tuple_from_fixed(text, to);
         if (is_fixed_tuple(to) && !tuple_reaches_only_by_element(from->id, to.id)) {
-            return to.nullable ? text : cpp_storage_type(to, own_.dotted_name, &ctx_) + "(" + text + ")";
+            return cpp_storage_type(to, own_.dotted_name, &ctx_) + "(" + text + ")";
         }
         return convert_tuple(text, place, *from, to);
     }
@@ -6402,8 +6345,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                     text = converted_tuple(text, place, have, *step.to);
                     // Into `Base | None`: C++ chains no two conversions of its own.
                     if (is_nullable(value->annotations.slot) && !is_fixed_tuple(*step.to) &&
-                        value->annotations.slot->id.name != step.to->id.name &&
-                        value->annotations.slot->id.name != "object" && !value->annotations.slot->is_type_param) {
+                        value->annotations.slot->id.name != step.to->id.name) {
                         ResolvedType base = *value->annotations.slot;
                         base.set_nullable(step.to->nullable);
                         text = "static_cast<" + cpp_storage_type(base, own_.dotted_name, &ctx_) + ">(" + text + ")";
@@ -6426,7 +6368,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                     break;
                 case ConversionKind::Box:
                     if (text == "this") {
-                        text = have->category == TypeCategory::Value ? "(*this)" : "NatPy::rt::natpy_self_ref(this)";
+                        text = "NatPy::rt::natpy_self_ref(this)";
                     }
                     // A closure is boxed as the `Callable` it is: its own C++ type has no name to be boxed under.
                     if (value != nullptr && value->kind == TypedNodeKind::Lambda) {
@@ -6449,10 +6391,6 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     }
 
     std::string emit_expr(const TypedNode& node) {
-        // A temporary that holds the pointer of an object, where its handle is asked for.
-        if (temporary_of(node) == Operand::Temporary::Borrowed) {
-            return "NatPy::rt::natpy_borrow_to_owned(" + emit_operand(node) + ")";
-        }
         return emit_operand(node);
     }
 
@@ -6592,7 +6530,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (!t.has_value() || t->is_generator || t->is_type_param) return false;
         if (t->is_none_marker || t->is_native_cpp) return true;
         if (!is_builtins_module(t->id.module)) {
-            const ClassInterface* ci = &required(find_class_interface(t->id, ctx_), "class " + t->id.name);
+            const ClassInterface* ci = &required(find_class_interface(t->id, ctx_), "class", t->id.name);
             if (ci->enum_kind != natpy::sema::EnumKind::None) return true;
             return ci->is_value_type && ci->type_params.empty() &&
                    std::none_of(ci->methods.begin(), ci->methods.end(), [](const ResolvedFunction& m) { return m.name == "__del__"; }) &&
@@ -6798,7 +6736,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // Iterable slot -- `tuple[J, ...]` (J: the slots' common type, else `object`) / the
         // `_RangeSequence` view -- so it answers `isinstance(o, Iterable[J])` (tuple.md §6,
         // builtins.md §3a); both report `tuple`/`range` as their class name.
-        if (is_core_type(t, "tuple") && !t->nullable) {
+        if (is_core_type(t, "tuple")) {
             TypeId elem{"", "object", {}};
             bool uniform = !t->id.args.empty();
             for (const TypeId& a : t->id.args) uniform = uniform && a == t->id.args[0];
@@ -7152,7 +7090,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             }
             return assigned + (*storage == DeferredStorage::NullableRef ? ".unwrap()" : ".value()");
         }
-        if (walrus_prebound_names_.count(target) == 0) broken_invariant("place for the walrus target " + target);
+        if (walrus_prebound_names_.count(target) == 0) broken_invariant("place for the walrus target", target);
         return local_value_text(target);
     }
 
@@ -7192,7 +7130,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // plain (non-overloaded) function reference's adapter path does.
         if (node.annotations.selected_overload_value.has_value()) {
             std::string call_prefix;
-            const ResolvedFunction& owner = required(find_free_function_for_value(id, call_prefix), "function " + id);
+            const ResolvedFunction& owner = required(find_free_function_for_value(id, call_prefix), "function", id);
             const ResolvedFunction& sig = owner.overloads.at(*node.annotations.selected_overload_value);
             const std::string casted = overload_pointer(sig, call_prefix);
             const bool nullable = is_nullable(node.type);
@@ -7215,7 +7153,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             // as a class-name-as-value (a variable holding a `type` value has
             // the same static type but must lower to the variable itself).
             if (!cid.name.empty() && find_class_interface(cid, ctx_) != nullptr) {
-                std::string mod = module_of(cid);
+                std::string mod = cid.module;
                 return module_namespace(mod) + "::" + cid.name +
                        render_generic_args(cid, own_.dotted_name, &ctx_) + "::s__class__()";
             }
@@ -7227,9 +7165,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         }
         if (!is_declared(id) && node.annotations.function_value_arity.has_value()) {
             std::string call_prefix;
-            return emit_function_value_adapter(
-                required(find_free_function_for_value(id, call_prefix), "function " + id), call_prefix,
-                node.annotations.function_value_arity);
+            return emit_function_value_adapter(required(find_free_function_for_value(id, call_prefix), "function", id),
+                                               call_prefix, node.annotations.function_value_arity);
         }
         if ((is_named(node.type, "Callable")) || node.annotations.conversions.has(ConversionKind::Variance) ||
             node.annotations.conversions.has(ConversionKind::NoneResult)) {
@@ -7400,7 +7337,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
 
         std::string fn_type = "NatPy::rt::Function<" + ret_type + "(" + comma_list(types) + ")>";
         // Made from the function itself, the value compares equal to it (function.h) and calls it directly.
-        if (passed == fn.params.size() && fn.type_params.empty() && takes_stored_types(fn) && !fn.is_generator) {
+        if (passed == fn.params.size() && takes_stored_types(fn) && !fn.is_generator) {
             return fn_type + "(" + call_prefix + ")";
         }
         std::string body = call_prefix + "(" + comma_list(call_args) + ")";
@@ -7454,7 +7391,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                                       own_.dotted_name, &ctx_);
                 return "NatPy::rt::natpy_cast_object<" + target + ">(NatPy::rt::natpy_dynamic_class(" + base + "))";
             }
-            std::string mod = module_of(bid);
+            std::string mod = bid.module;
             return module_namespace(mod) + "::" + bid.name +
                    render_generic_args(bid, own_.dotted_name, &ctx_) + "::s__class__()";
         }
@@ -7580,7 +7517,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // cross_module_final_value_type) cannot recur here.
         if (node.annotations.class_constant_access) {
             const TypeId& owner = required(node.children[0].type, "class of a constant").id.args.at(0);
-            return module_namespace(module_of(owner)) + "::" + owner.name +
+            return module_namespace(owner.module) + "::" + owner.name +
                    render_generic_args(owner, own_.dotted_name, &ctx_) + "::" + attr;
         }
 
@@ -7599,7 +7536,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // read would have produced.
         if (node.annotations.class_type_alias_access.has_value()) {
             const TypeId& target = *node.annotations.class_type_alias_access;
-            std::string mod = module_of(target);
+            std::string mod = target.module;
             return module_namespace(mod) + "::" + target.name + render_generic_args(target, own_.dotted_name, &ctx_) +
                    "::s__class__()";
         }
@@ -7634,9 +7571,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             TypeId bid;
             if (node.children[0].type.has_value()) bid = node.children[0].type->id;
             // A bare generic class name (`Iterable.__name__`) is no class value of its own: its name is static.
-            if (bid.name.empty() && attr != "__class__") {
+            if (bid.name.empty()) {
                 const TypeId cid = class_id_for_name(name_read(node.children[0].ast));
-                auto [pub_name, pub_module] = class_public_name(module_of(cid), cid.name);
+                auto [pub_name, pub_module] = class_public_name(cid.module, cid.name);
                 return "NatPy::rt::natpy_make_ref<NatPy::builtins::str>(std::string(\"" +
                        (attr == "__name__" ? pub_name : pub_module) + "\"))";
             }
@@ -7792,7 +7729,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         const auto found = std::find_if(eci.enum_members.begin(), eci.enum_members.end(),
                                         [&](const natpy::sema::ResolvedEnumMember& m) { return m.name == member; });
         const natpy::sema::ResolvedEnumMember& em =
-            required(found != eci.enum_members.end() ? &*found : nullptr, "enum member " + eci.name + "." + member);
+            required_entry(found, eci.enum_members.end(), "enum member", member);
         if (eci.enum_kind == natpy::sema::EnumKind::IntEnum) return render_int_literal(em.int_value.value_or(0));
         return render_shared_str_literal(em.str_value.value_or(""), render_imported_name("builtins", "str"));
     }
@@ -8029,7 +7966,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         const ClassInterface* ci = find_class_interface(self, ctx_);
         if (ci == nullptr || ci->is_value_type || has_own_method(*ci, dunder)) return false;
         const std::vector<const ClassInterface*> declaring = classes_declaring(*ci, dunder);
-        return declaring.size() > 1 || (!declaring.empty() && !declaring[0]->type_params.empty());
+        return declaring.size() > 1 || !declaring.at(0)->type_params.empty();
     }
 
     // Whether the C++ expression of an `int` is an `int64_t`: a literal's, and what is computed from only literals and
@@ -8315,7 +8252,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             own_prelude_->add("if (!" + truthy_expr(value, node.children[0].type) + ") " + emit_expr(node.children[1]) + ";");
             return node.children[0].type->nullable ? "NatPy::rt::natpy_unwrap(" + value + ")" : value;
         }
-        if (node.type.has_value() && !boolop_type_is_plain_bool(node.type)) {
+        if (!boolop_type_is_plain_bool(node.type)) {
             return emit_boolop_value(node);
         }
         const AstNode* op = node.ast->child("op");
@@ -9063,11 +9000,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                    cpp_method_name(d.dunder, self_is_value) + "(NatPy::rt::natpy_none); }()";
         }
         auto call = [&](const std::string& self_text, std::string other_text) {
-            // A bare `self` operand is the raw `this`: a handle parameter adopts it, a value one reads `*this`.
-            if (other_text == "this") other_text = "NatPy::rt::natpy_self_ref(this)";
             if (is_none_literal(*other_node.ast)) other_text = "NatPy::rt::natpy_none";
             std::string arg = copy_unstable_aggregate_arg(other_text, other_node, site, d.param_type, d.param_passing);
-            std::string recv = self_text == "this" ? "this->" : self_text + (self_is_value ? "." : "->");
+            std::string recv = self_text == "this" ? "this->" : self_text + "->";
             return recv + cpp_method_name(d.dunder, self_is_value) + "(" + arg + ")";
         };
         if (!d.reflected) return call(lhs, rhs);
@@ -9097,7 +9032,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                     text = "NatPy::rt::natpy_self_ref(this)";
                 }
                 text = apply_steps(flow.conversions, &n, n.type, std::move(text), is_place(n));
-                const bool implicit = flow.conversions.empty() || flow.conversions.has(ConversionKind::NullableUpcast);
+                const bool implicit = flow.conversions.empty();
                 if (!flow.slot.has_value() || !implicit) return text;
                 return upcast_ref_into_nullable(text, n.type, cpp_storage_type(*flow.slot, own_.dotted_name, &ctx_), false);
             };
@@ -9356,7 +9291,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (is_class(node.type, "builtins", "type") && node.type->id.args.size() == 1 &&
             !node.children[0].type.has_value()) {
             const TypeId& cid = node.type->id.args[0];
-            std::string mod = module_of(cid);
+            std::string mod = cid.module;
             return module_namespace(mod) + "::" + cid.name + render_generic_args(cid, own_.dotted_name, &ctx_) +
                    "::s__class__()";
         }
@@ -9522,14 +9457,6 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     TypeId class_id_for_name(const std::string& name) {
         auto it = own_.symbol_table.find(name);
         if (it != own_.symbol_table.end()) return TypeId{it->second.module, it->second.name, {}};
-        // Fallback: if name is a known builtins class, resolve it through
-        // ctx_.all_interfaces (the whole-build map). The checker resolves
-        // builtins names through its own look-up path that may not populate
-        // own_.symbol_table for names that originate from the implicit
-        // builtins import.
-        for (const auto& [mod, iface] : ctx_.all_interfaces) {
-            if (is_builtins_module(mod) && iface.classes.count(name) != 0) return TypeId{mod, name, {}};
-        }
         return TypeId{"", "", {}};
     }
 
@@ -9560,13 +9487,13 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // An `object` holds a boxed fixed tuple or the `tuple[T, ...]` it was boxed as (tuple.md); a `Sequence[T]` may be one.
         const ClassInterface* have_ci = find_class_interface(have.id, ctx_);
         if (fixed && target.args.empty()) {
-            if ((is_core_type(have.id, "tuple")) || (have.id.module == "builtins" && have.id.name == "_VarTuple")) {
+            if (have.id.module == "builtins" && have.id.name == "_VarTuple") {
                 return "true";
             }
-            if (!object && (have_ci == nullptr || !have_ci->is_interface)) return "false";
+            if (!object && !have_ci->is_interface) return "false";
             return "(" + ptr + " != nullptr && " + ptr + "->natpy_is_tuple())";
         }
-        if (fixed || (homogeneous && (object || have_ci == nullptr))) {
+        if (fixed || (homogeneous && object)) {
             const std::string storage = cpp_storage_type(classify_nested_type_id(target, ctx_), own_.dotted_name, &ctx_);
             return object ? "NatPy::rt::natpy_object_holds<" + storage + ">(" + operand + ")"
                           : "std::is_same_v<std::remove_cvref_t<decltype(" + operand + ")>, " + storage + ">";
@@ -9576,7 +9503,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             return answer(kind == (is_int ? EnumKind::IntEnum : EnumKind::StrEnum));
         }
         // A value held as itself, and not boxed in an `object`, is exactly of its static type.
-        if (have.category == TypeCategory::Value && !have.is_type_param) {
+        if (have.category == TypeCategory::Value) {
             return answer((target.module == have.id.module && target.name == have.id.name) ||
                           (is_int && is_core_type(have.id, "bool")));
         }
@@ -9599,9 +9526,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // check_bare_container_isinstance); an operand of another container is none.
         const ClassInterface& ci = class_of(target);
         if (target.args.empty() && !ci.type_params.empty()) {
-            const bool sets = target.name != "list" && target.name != "dict";
-            if (have.id.name != target.name && !(sets && (have.id.name == "set" || have.id.name == "frozenset" ||
-                have.id.name == "_BaseSet"))) {
+            if (have.id.name != target.name && (natpy::analysis::is_builtin_named(target, {"list", "dict"}) ||
+                                                !natpy::analysis::is_builtin_named(have.id, {"set", "frozenset"}))) {
                 return "false";
             }
             cls.id.args = have.id.args;
@@ -9828,7 +9754,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     std::optional<std::string> tuple_from_list(const TypedNode& call) {
         if (call.children.size() != 1) return std::nullopt;
         const TypedNode& arg = call.children[0];
-        if (!is_builtin_value(arg.type, {"list"}) || arg.type->id.args != call.type->id.args) return std::nullopt;
+        if (!is_builtin_value(arg.type, {"list"})) return std::nullopt;
         std::string items = emit_expr(arg);
         // A comprehension's value is a local that only this expression reads.
         if (arg.kind == TypedNodeKind::ListComp) items = "std::move(" + items + ")";
@@ -9896,8 +9822,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
 
     static const TypedNode& typed_argument(const std::map<const AstNode*, const TypedNode*>& by_ast,
                                            const AstNode* ast) {
-        const auto it = by_ast.find(ast);
-        return required(it != by_ast.end() ? it->second : nullptr, "typed argument of a call");
+        return *required_value(by_ast, ast, "typed argument of a call");
     }
 
     // Renders the `*args` collection argument at parameter index `i` of a
@@ -10409,8 +10334,7 @@ private:
     // rather than an incomplete bare `Box::`. Left null for a non-generic
     // class (render_generic_args then contributes nothing).
     KwBundle kwonly_call_struct_type(const ResolvedFunction* fn, const ClassInterface* ci,
-                                     const std::string& qualifier = "", const TypeId* recv_id = nullptr,
-                                     bool type_args_spelled = false) {
+                                     const std::string& qualifier = "", const TypeId* recv_id = nullptr) {
         if (!has_keyword_only_params(fn->params)) return {};
         bool nested_in_generic_class = ci != nullptr && !ci->type_params.empty();
         if (kwonly_struct_bundle_disqualified(fn->type_params, fn->params, nested_in_generic_class)) return {};
@@ -10448,7 +10372,7 @@ private:
                 }
             }
         }
-        const bool implied = !two_bundles && (fn->type_params.empty() || type_args_spelled);
+        const bool implied = !two_bundles;
         return {(dependent ? "typename " : "") + q + kwonly_struct_name(fn->name), implied};
     }
 
@@ -10534,8 +10458,7 @@ private:
             // into a Ref<T> here would not even convert. That case falls
             // through to the borrowed_slot branch below.
             if (param != nullptr && is_bare_self_or_cls_name(arg_node) && !is_value(arg_node.type) &&
-                param->ownership != natpy::sema::ParamOwnership::Borrowed &&
-                (param->passing == ParamPassing::Ref || param->passing == ParamPassing::NullableRef)) {
+                param->ownership != natpy::sema::ParamOwnership::Borrowed) {
                 // A `NullableRef<Base>` slot takes a `Ref<Base>`, not the `Ref<Derived>` self adopts as.
                 args += upcast_ref_into_nullable(self_handle(arg_node), arg_node.type,
                                                  cpp_storage_type(param->type, own_.dotted_name, &ctx_));
@@ -10552,7 +10475,7 @@ private:
             if (borrowed_slot) {
                 std::string arg_text;
                 if (arg_node.annotations.conversions.has(ConversionKind::Tuple) ||
-                    arg_node.annotations.conversions.has(ConversionKind::Variance) || arg_node.annotations.iterates_genexpr) {
+                    arg_node.annotations.conversions.has(ConversionKind::Variance)) {
                     // The converted object (a sequence, a view) is owned by its temporary until the call returns.
                     arg_text = "(" + emit_expr(arg_node) + ").get()";
                 } else if (is_bare_self_or_cls_name(arg_node)) {
@@ -10731,9 +10654,7 @@ private:
                         have = *upcast;
                         have.set_nullable(false);
                     }
-                    std::string elem = arg_node.annotations.conversions.has(ConversionKind::Box)
-                                           ? kObjectRefCppType
-                                           : cpp_storage_type(have, own_.dotted_name, &ctx_);
+                    const std::string elem = cpp_storage_type(have, own_.dotted_name, &ctx_);
                     arg_text = "NatPy::rt::Nullable<" + elem + ">(" + arg_text + ")";
                 }
                 // A `const T&` aggregate slot (value-vs-reference.md §4a) binds the caller's own object: one the
@@ -10827,7 +10748,6 @@ private:
     // Whether a value of `type` is its own deep copy.
     bool deepcopy_shares(const ResolvedType& type) const {
         const TypeId& id = type.id;
-        if (type.is_none_marker) return true;
         if (id.module.empty() || id.module == "builtins") {
             if (id.name == "list" || id.name == "set" || id.name == "frozenset" || id.name == "dict") return false;
             if (is_core_type(id, "tuple")) return false;
@@ -11101,8 +11021,6 @@ private:
                                                  const AstNode& callee_ast, const std::string& receiver_text) {
         std::vector<TypeId> concrete_ids;
         for (const ResolvedType& t : *node.annotations.explicit_call_type_args) concrete_ids.push_back(t.id);
-        // With every type argument written, the bundle's type is known and its name can be left out.
-        auto spelled = [&](const ResolvedFunction& fn) { return fn.type_params.size() == concrete_ids.size(); };
         // The callee's own parameters decide the spelling of each
         // argument: a `type[T]` descriptor slot spells two template
         // arguments (the descriptor handle, then the instance storage
@@ -11135,9 +11053,7 @@ private:
                     substitute_params(fn.params, fn.type_params, concrete_ids, ctx_);
                 const std::string prefix = module_namespace(module) + "::";
                 return prefix + cpp_safe_identifier(attr) + "<" + render_tmpl_args(&fn.params, fn.type_params) + ">(" +
-                       render_bound_args(node, by_ast, &params,
-                                         kwonly_call_struct_type(&fn, nullptr, prefix, nullptr, spelled(fn))) +
-                       ")";
+                       render_bound_args(node, by_ast, &params, kwonly_call_struct_type(&fn, nullptr, prefix)) + ")";
             }
             if (!has_recv) {
                 // `Class.m(...)` of a static or class method with type parameters of its own.
@@ -11153,7 +11069,7 @@ private:
                        cpp_method_name(attr, owner->is_value_type) + "<" +
                        render_tmpl_args(&method->params, method->type_params) + ">(" +
                        render_bound_args(node, by_ast, &subst_params,
-                                         kwonly_call_struct_type(method, owner, "", &cid, true)) +
+                                         kwonly_call_struct_type(method, owner, "", &cid)) +
                        ")";
             }
             std::optional<ResolvedType> recv_type = node.children[0].type;
@@ -11163,7 +11079,9 @@ private:
                 exact_class = super_base_of(attr).id;
             }
             if (exact_class.has_value()) recv_type = ResolvedType{*exact_class};
-            const ClassInterface* ci = &class_of(recv_type);
+            // A type parameter has the methods of its bound.
+            const natpy::sema::ResolvedTypeParam* const param = type_param_decl(recv_type);
+            const ClassInterface* ci = &class_of(param != nullptr ? param->bound : recv_type);
             const ResolvedFunction* m = &method_of(*ci, attr);
             if (exact_class.has_value()) {
                 const bool dependent = mentions_type_param(*exact_class);
@@ -11175,19 +11093,18 @@ private:
                        "::" + (dependent ? "template " : "") +
                        dispatched_body_cpp_name(*ci, *m, cpp_method_name(attr, false), ctx_) + "<" +
                        render_tmpl_args(&m->params, m->type_params) + ">(" +
-                       render_bound_args(node, by_ast, &params,
-                                         kwonly_call_struct_type(m, ci, "", &recv_type->id, spelled(*m))) +
+                       render_bound_args(node, by_ast, &params, kwonly_call_struct_type(m, ci, "", &recv_type->id)) +
                        ")";
             }
             std::string cpp_name = cpp_method_name(attr, ci->is_value_type);
-            std::string dot_or_arrow = (receiver_text == "this") ? "->" : ((is_value_class(ci)) ? "." : "->");
+            std::string dot_or_arrow = (receiver_text == "this") ? "->" : (is_value(recv_type) ? "." : "->");
             const std::vector<ResolvedParam> subst_params =
                 substitute_params(m->params, m->type_params, concrete_ids, ctx_);
             // Same bundling as an ordinary inferred call to this
             // method (kwonly_call_struct_type's own doc comment) --
             // explicit call-site instantiation changes nothing about
             // how the trailing kwonly-bundle argument is spelled.
-            KwBundle kw_struct_type = kwonly_call_struct_type(m, ci, "", &recv_type->id, spelled(*m));
+            KwBundle kw_struct_type = kwonly_call_struct_type(m, ci, "", &recv_type->id);
             std::string tmpl_args = render_tmpl_args(&m->params, m->type_params);
             // A receiver whose own type still mentions a type
             // parameter is a dependent expression, so C++ needs the
@@ -11209,13 +11126,12 @@ private:
         }
         const std::string fname = node.annotations.builtin_variant.value_or(name_read(&callee_ast));
         const std::optional<FreeFunction> found = find_free_function(fname);
-        const FreeFunction& callee = required(found, "function " + fname);
+        const FreeFunction& callee = required(found, "function", fname);
         const ResolvedFunction& fn = *callee.fn;
         const std::vector<ResolvedParam> subst_params =
             substitute_params(fn.params, fn.type_params, concrete_ids, ctx_);
         return callee.qualified() + "<" + render_tmpl_args(&fn.params, fn.type_params) + ">(" +
-               render_bound_args(node, by_ast, &subst_params,
-                                 kwonly_call_struct_type(&fn, nullptr, callee.prefix, nullptr, spelled(fn))) +
+               render_bound_args(node, by_ast, &subst_params, kwonly_call_struct_type(&fn, nullptr, callee.prefix)) +
                ")";
     }
 
@@ -11521,10 +11437,12 @@ private:
                 const auto raw_args = call_ast.nodes("args");
                 const bool several = (*std::next(raw_args.begin())).kind() == "Tuple";
                 const std::optional<ResolvedType>& operand_type = node.children[0].type;
-                std::string operand_text = emit_expr(node.children[0]);
+                const bool by_value = is_value(operand_type) && !is_generator(operand_type);
+                // A generator's handle is the iterator it stands for.
+                std::string operand_text =
+                    generator_into_slot(emit_expr(node.children[0]), node.children[0], std::nullopt);
                 // One test may read the operand several times.
-                if (!is_value(operand_type) && !is_generator(operand_type) &&
-                    (several || is_core_type(operand_type, "object")) &&
+                if (!by_value && (several || is_core_type(operand_type, "object")) &&
                     evaluation_order().effect(node.children[0], {}) == EvalEffect::Effectful) {
                     const std::string local = fresh_temp_name("__operand");
                     own_prelude_->add("auto " + local + " = " + operand_text + ";", !released_quietly(operand_type));
@@ -11566,12 +11484,7 @@ private:
                 if (node.annotations.isinstance_dynamic_target) {
                     std::string target_text = emit_expr(node.children[1]);
                     // A generator's raw coroutine handle is tested as the `_Generator[T]` object it would become.
-                    if (is_generator(operand_type)) {
-                        return "NatPy::rt::natpy_isinstance_type(" + target_text + ".get(), (" +
-                               generator_into_slot(emit_expr(node.children[0]), node.children[0], std::nullopt) +
-                               ").get())";
-                    }
-                    if (is_value(operand_type)) {
+                    if (by_value) {
                         return "NatPy::rt::natpy_isinstance_type_value<" +
                                cpp_storage_type(*operand_type, own_.dotted_name, &ctx_) + ">(" + target_text +
                                ".get())";
@@ -11587,10 +11500,9 @@ private:
                     // One that cannot hold drops out of the chain of a tuple.
                     if (targets.size() == 1 || check != "false") checks.push_back(std::move(check));
                 }
-                const bool is_value = operand_type->category == TypeCategory::Value;
-                if (checks.empty()) return is_value ? decided(false) : "false";
-                if (is_value && std::find(checks.begin(), checks.end(), "true") != checks.end()) return decided(true);
-                if (checks.size() == 1 && checks[0] == "false") return is_value ? decided(false) : "false";
+                if (checks.empty()) return by_value ? decided(false) : "false";
+                if (by_value && std::find(checks.begin(), checks.end(), "true") != checks.end()) return decided(true);
+                if (checks.size() == 1 && checks[0] == "false") return by_value ? decided(false) : "false";
                 std::string joined = checks[0];
                 for (size_t i = 1; i < checks.size(); ++i) joined += " || " + checks[i];
                 return several ? "(" + joined + ")" : joined;
@@ -12080,17 +11992,10 @@ private:
                 if (needs_iter_protocol_ctor(node.children[0]) || arg_is_generator) {
                     std::string container_t = qualified_generic_class_name(fname, ctx_);
                     std::string elem = literal_element_type(elem_t);
-                    return filled(node, container_t + "<" + elem + ">", [&](std::ostream& out, const std::string& result) {
-                        if (!node.children[0].annotations.conversions.has(ConversionKind::Variance)) {
-                            write_iterable_loop(out, 0, node.children[0], result + "->append(__e);");
-                            return;
-                        }
-                        // Each element converts as it is appended: the source needs no view of its own.
-                        TypedNode source = node.children[0];
-                        source.annotations.conversions.erase(ConversionKind::Variance);
-                        write_iterable_loop(out, 0, source,
-                                            result + "->append(NatPy::rt::natpy_variance_convert<" + elem + ">(__e));");
-                    });
+                    return filled(node, container_t + "<" + elem + ">",
+                                  [&](std::ostream& out, const std::string& result) {
+                                      write_iterable_loop(out, 0, node.children[0], result + "->append(__e);");
+                                  });
                 }
                 // `list(some_range)` -- the sanctioned bridge for feeding a
                 // `range` value into the eleven Sequence[T]-generic
@@ -12187,9 +12092,7 @@ private:
                     const std::vector<TypeId>& slots = type_or_unknown(node.type).id.args;
                     const std::string elem = literal_element_type(elem_t, slots.empty() ? nullptr : &slots[0]);
                     // A generator expression's items go straight in, as Python feeds them; a list display is built first.
-                    if (src.kind == TypedNodeKind::ListComp && src.ast->kind() == "GeneratorExp" &&
-                        src.annotations.conversions.empty() &&
-                        literal_element_type(comprehension_element_type(src)) == elem) {
+                    if (src.kind == TypedNodeKind::ListComp && src.ast->kind() == "GeneratorExp") {
                         return emit_set_in_loops(node, container_t + "<" + elem + ">", src, elem);
                     }
                     return filled(node, container_t + "<" + elem + ">", [&](std::ostream& out, const std::string& result) {
@@ -12809,7 +12712,7 @@ private:
         std::map<std::string, std::string> own_copies;  // the parameters the body assigns, by value: name -> cpp_type
         for (const auto& [pname, ptype] : node.annotations.nested_def_params) {
             std::string type =
-                cpp_param_type_by_rule(required(ptype, "type of parameter " + pname), own_.dotted_name, ctx_);
+                cpp_param_type_by_rule(required(ptype, "type of parameter", pname), own_.dotted_name, ctx_);
             if (is_core_type(ptype, "Callable")) type = "const " + type + "&";
             params.emplace_back(std::move(type), pname);
             if (may_rebind_name(node.ast->list("body"), pname)) {
@@ -12853,7 +12756,7 @@ private:
         }
         // `global name` in this def: bound like a parameter (see emit_free_function), so an assignment writes
         // the namespace-scope module variable instead of declaring a local that shadows it.
-        const auto& closure = required(node.annotations.closure, "captures of nested def " + name);
+        const auto& closure = required(node.annotations.closure, "captures of nested def", name);
         for (const std::string& gname : closure.global_names) mark_global(gname);
         const std::optional<ResolvedType> saved_ret_type = std::exchange(current_return_type_, std::nullopt);
         const std::string saved_ret_cpp = std::exchange(current_return_cpp_type_, returns_none ? std::string() : ret_type);
@@ -13665,7 +13568,7 @@ private:
         if (!sum && !max && key != "builtins::min") {
             return std::nullopt;
         }
-        const ResolvedType& item = required(node.annotations.explicit_call_type_args, "type arguments of " + key).at(0);
+        const ResolvedType& item = required(node.annotations.explicit_call_type_args, "type arguments of", key).at(0);
         const std::string item_t = cpp_storage_type(item, own_.dotted_name, &ctx_);
         // The other argument is evaluated before the loops start: a constant, whose value nothing they do can change.
         const TypedNode* other = arg(sum ? 1 : 2);
@@ -13676,7 +13579,6 @@ private:
         if (sum) {
             const bool is_float = is_core_type(item.id, "float");
             const bool is_int = is_core_type(item.id, "int");
-            if (!is_float && !is_int) return std::nullopt;
             const std::string start = other != nullptr ? emit_expr(*other) : is_float ? "0.0" : "0";
             const std::string type = is_float ? "double" : "int64_t";
             const std::string total = value_local(node, type, "__sum");
@@ -13689,8 +13591,7 @@ private:
             return total;
         }
         // An element's `<` may be the user's, whose effects a list would keep after every element's own.
-        if (arg(1) != nullptr || elt.type->id != item.id ||
-            (comp->ast->kind() != "GeneratorExp" && compares_with_user_code(item.id))) {
+        if (arg(1) != nullptr || (comp->ast->kind() != "GeneratorExp" && compares_with_user_code(item.id))) {
             return std::nullopt;
         }
         const std::string name = max ? "max" : "min";
@@ -14139,8 +14040,7 @@ private:
 
 namespace {
 const TypedFunctionBody& body_of(const TypedModule& typed, const std::string& qname) {
-    const auto it = typed.functions.find(qname);
-    return required(it != typed.functions.end() ? &it->second : nullptr, "typed body of " + qname);
+    return required_value(typed.functions, qname, "typed body of", qname);
 }
 }  // namespace
 std::string emit_source(const TypedModule& typed, const ResolvedInterface& own_interface, const ModuleOutline& outline,
@@ -14158,9 +14058,7 @@ std::optional<std::string> render_typed_default_value(const TypedModule& typed, 
                                                       const AstNode& default_ast, const ResolvedType& target,
                                                       const std::set<std::string>& active_type_params,
                                                       const std::map<std::string, natpy::sema::EnumKind>& enum_bounds) {
-    const auto it = typed.default_values.find(&default_ast);
-    const TypedDefault& value =
-        required(it != typed.default_values.end() ? &it->second : nullptr, "typed default value");
+    const TypedDefault& value = required_value(typed.default_values, &default_ast, "typed default value");
     // Every type spelled fully qualified (no import alias table), so the text is valid in a header or the .cpp.
     SourceEmitter emitter(typed, own_interface, outline, all_interfaces, /*emit_line_directives=*/false);
     emitter.set_type_param_scope(active_type_params, enum_bounds);
@@ -14176,7 +14074,6 @@ std::string render_header_inline_definition(const TypedModule& typed, const Reso
     // fully qualified.
     SourceEmitter emitter(typed, own_interface, outline, all_interfaces, emit_line_directives);
     emitter.set_registry_site(own_interface.dotted_name + ":" + qname);
-    emitter.set_body_in_header();
     std::ostringstream out;
     ClassInterface* owner = nullptr;
     const ResolvedFunction& rf = function_of(all_interfaces, own_interface.dotted_name + "::" + qname, &owner);
@@ -14245,9 +14142,7 @@ std::string render_generic_definition(const TypedModule& typed, const ResolvedIn
                             /*declaration_only=*/true);
         return out.str();
     }
-    bool out_of_class = splice == GenericSplice::OutOfClass;
-    emitter.emit_method(out, ci, rf, body, /*qualify=*/out_of_class, /*body_indent=*/out_of_class ? 1 : 2,
-                        add_override);
+    emitter.emit_method(out, ci, rf, body, /*qualify=*/true, /*body_indent=*/1, add_override);
     check_noexcept_definition(own_interface.dotted_name, qname, rf, out.str());
     return out.str();
 }
