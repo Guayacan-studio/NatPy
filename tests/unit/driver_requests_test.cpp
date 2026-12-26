@@ -240,6 +240,14 @@ void test_windows_toolchains() {
     refused(config, "--cxx 'g++' cannot be used");
     config.cxx.clear();
     accepted(config);
+#if defined(_WIN32)
+    Config build;
+    build.windows_toolchain = "clang-cl";
+    build.cxx = "llvm/clang-cl.exe";
+    refused(build, "drives clang++");
+    build.cxx = "llvm/clang++.exe";
+    accepted(build);
+#endif
     config.check_only = true;
     config.compile_only = true;
     config.sanitizers = {"thread"};
