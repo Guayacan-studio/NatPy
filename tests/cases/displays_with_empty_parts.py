@@ -1,5 +1,6 @@
 # natpy-test: kind=case expect=run
-# summary: an empty `[]` unpacked into a tuple display, and as an operand of max() and min()
+# summary: an empty `[]` unpacked into a tuple display and an empty `{}` into a dict display, and an empty
+#   `[]` as an operand of max() and min()
 # exercises: 02-runtime-library/collections.md §10, tuple.md §6
 
 from __future__ import annotations
@@ -23,6 +24,13 @@ def test_tuple_displays() -> None:
     assert repr(([], *lists)) == "([], [3])"
 
 
+def test_dict_displays() -> None:
+    assert {**{}, "a": 1}["a"] + 1 == 2 and repr({"a": 1, **{}}) == "{'a': 1}"
+    empty: dict[str, int] = {**{}}
+    lists: dict[str, list[int]] = {**{}, "b": [], **{}}
+    assert {**{}} == empty and {**{}, **lists} == {"b": []}
+
+
 def test_max_and_min() -> None:
     assert max([], [1]) == [1] and min([1], []) == []
     assert max([], [1], [0, 5]) == [1] and min([2], [], [1]) == []
@@ -37,3 +45,4 @@ def test_max_and_min() -> None:
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_tuple_displays, test_tuple_displays.__name__)
     registry.add_test_method(test_max_and_min, test_max_and_min.__name__)
+    registry.add_test_method(test_dict_displays, test_dict_displays.__name__)

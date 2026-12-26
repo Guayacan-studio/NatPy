@@ -12206,6 +12206,8 @@ private:
             std::vector<TypedNode> value_nodes;
             for (size_t i = 0; i < values.size(); ++i) {
                 if (!keys[i].is_node()) {
+                    // `**{}` adds no entry and says nothing about the type of the others.
+                    if (values[i].as_node().kind() == "Dict" && values[i].as_node().list("values").empty()) continue;
                     std::pair<TypedNode, TypedNode> slots = type_dict_unpack_entry(values[i].as_node());
                     key_nodes.push_back(std::move(slots.first));
                     value_nodes.push_back(std::move(slots.second));
