@@ -3320,7 +3320,9 @@ void emit_glue_pair(std::ostringstream& out, const ClassInterface& ci, const Ann
         std::vector<Operand> forms = operand_forms(*rev);
         if (takes_own_kind && find_method_recursive(ci, python_op, ctx) != nullptr) {
             if (!rev->params[0].type.nullable || std::exchange(takes_none, true)) continue;
-            forms = {{forms.front().prefix, "decltype(NatPy::rt::natpy_none)", "", ""}};
+            // As the operand's own type, which tells one overload from another.
+            const std::string type = cpp_param_type(rev->params[0].type, current_module, &ctx);
+            forms = {{forms.front().prefix, "decltype(NatPy::rt::natpy_none)", type + "(", ")"}};
         }
         for (const Operand& other : forms) {
             out << other.prefix << "inline " << render_return_type(*rev, current_module, &ctx) << " operator" << op_symbol
@@ -3789,6 +3791,8 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
             if (!m.is_abstract || m.dispatches) emit_generic_dispatch(out, ci, m, ctx, cpp_out);
             continue;
         }
+        // C++ has no virtual template, and nothing calls a Protocol's method through the Protocol.
+        if (ci.is_protocol && m.is_abstract && !m.type_params.empty()) continue;
         emit_reflected_slots(out, ci, m, current_module, ctx, cpp_out);
         const CovariantSlot covariant = covariant_slot(ci, m, ctx, current_module);
         const size_t first_default = first_unshared_default(covariant, m);

@@ -386,6 +386,7 @@ def bounds_of_values(lows: list[Low], nested: list[list[Low]]) -> None:
     first_of[tuple[int, int]]((1, 2))  # ERR type argument 'tuple[int, int]' does not satisfy the bound '_Sequence' of type parameter 'T' of 'first_of': it becomes one only where
     first_of[range](range(4))  # ERR type argument 'range' does not satisfy the bound '_Sequence' of type parameter 'T' of 'first_of': it becomes one only where
     count_of[list[Low]](lows)  # ERR type argument 'list[Low]' does not satisfy the bound '_Sequence' of type parameter 'T' of 'count_of': it becomes one only where
+    count_of(range(3))  # ERR type argument 'range' does not satisfy the bound '_Sequence' of type parameter 'T' of 'count_of'
     count_all(nested)  # ERR cannot convert 'list[list[Low]]' to 'list[_Sequence[Sup]]'
     below(OnlyAbove())  # ERR type argument 'OnlyAbove' does not satisfy the bound 'OrdersInts' of type parameter 'T' of 'below': it has no '__lt__'
     below()  # ERR type argument 'object' does not satisfy the bound 'OrdersInts' of type parameter 'T' of 'below': it has no '__lt__'

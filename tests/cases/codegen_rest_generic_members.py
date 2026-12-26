@@ -1,14 +1,15 @@
 # natpy-test: kind=case expect=run
 # summary: generic classes with properties from several bases, a generic method abstract twice, private methods, wider
 #   generators, final overloads; a Protocol bound whose dunders take another type, on numbers, value types and classes;
-#   an abstract collection bound given tuples, ranges and collections of a subclass
+#   an abstract collection bound given tuples, ranges and collections of a subclass;
+#   Protocols with overloaded and generic members
 # exercises: 01-type-system/generics.md §2, §3
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Collection, Container, Iterable, Iterator, Mapping, Reversible, Sequence, Set
 from dataclasses import dataclass
-from typing import final, Protocol
+from typing import final, overload, Protocol
 
 from natpy import value_type
 from test_registry import ITestRegistry
@@ -789,6 +790,77 @@ def test_bounds_g2() -> None:
     assert show(h_y([1, 2])) == ("2")
 
 
+class ManyPr(Protocol):
+    @abstractmethod
+    def __add__(self, o: int | str) -> str: ...
+    @abstractmethod
+    def __sub__(self, o: int, k: int = 1) -> int: ...
+
+
+class Any1Pr(Protocol):
+    @abstractmethod
+    def __mul__[U](self, o: U) -> U: ...
+    @abstractmethod
+    def same[U](self, o: U) -> U: ...
+
+
+class CPr:
+    @overload
+    def __add__(self, o: int) -> str: ...
+    @overload
+    def __add__(self, o: str) -> str: ...
+    def __add__(self, o: object) -> str:
+        return "C" + str(o)
+
+    def __sub__(self, o: int, k: int = 1) -> int:
+        return o - k
+
+    def __mul__[U](self, o: U) -> U:
+        return o
+
+    def same[U](self, o: U) -> U:
+        return o
+
+
+class CPPr(Any1Pr):
+    def __mul__[U](self, o: U) -> U:
+        return o
+
+    def same[U](self, o: U) -> U:
+        return o
+
+
+def adds_pr[T: ManyPr](a: T) -> str:
+    return str(a - 5)
+
+
+def times_pr[T: Any1Pr](a: T) -> str:
+    return "t"
+
+
+class RPr:
+    def __add__(self, o: int) -> int:
+        return o
+
+    @overload
+    def __radd__(self, o: RPr | None) -> str: ...
+    @overload
+    def __radd__(self, o: str | None) -> str: ...
+    def __radd__(self, o: object | None) -> str:
+        return "none" if o is None else str(o)
+
+
+def things_pr[T: Sequence[object]](xs: T) -> int:
+    return len(xs)
+
+
+def test_pr_added() -> None:
+    assert show(adds_pr(CPr())) == ("4")
+    assert show(times_pr(CPr()), times_pr(CPPr()), CPr().same(4), CPPr().same(5), CPPr() * 6) == ("t t 4 5 6")
+    assert show(None + RPr(), "a" + RPr()) == ("none a")
+    assert show(things_pr([]), things_pr(()), things_pr([1])) == ("0 0 1")
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_t3, test_t3.__name__)
     registry.add_test_method(test_bounds_d2, test_bounds_d2.__name__)
@@ -798,3 +870,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_bounds_s4, test_bounds_s4.__name__)
     registry.add_test_method(test_bounds_g5, test_bounds_g5.__name__)
     registry.add_test_method(test_bounds_g2, test_bounds_g2.__name__)
+    registry.add_test_method(test_pr_added, test_pr_added.__name__)
