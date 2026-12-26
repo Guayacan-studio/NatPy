@@ -84,17 +84,21 @@ follows a node with a wired exception edge, so `a = f(x)` is not yet assigned
 on `f`'s throw edge.
 
 **Exception edges are load-bearing, not a precision nicety.** Every
-potentially-throwing node inside a `try` body gets an edge to each
-syntactically-enclosing handler entry, and every such node anywhere gets an
-edge to the abnormal function-exit. Without them, backward liveness cannot
+statement that may raise inside a `try` body gets an edge to each
+syntactically-enclosing handler entry, and every such statement anywhere gets
+an edge to the abnormal function-exit. Without them, backward liveness cannot
 see that a value read only on an exceptional path is still live, and the pass
 would move or borrow it away — leaving the handler to run on a moved-from,
-nulled handle. "Potentially throwing" is conservative (any `Call`, `Raise`,
-`Subscript`, `unwrap`, user-dunder `BinOp`/`Compare`, `Assert`, `AugAssign`,
-`__emit_cpp__`); over-inclusion only costs missed optimizations. Where S5.7
-classified a node ([noexcept-inference.md](noexcept-inference.md) §6), its
-`TypedAnnotations::may_throw` replaces that rule, so a call to a function
-proven unable to raise gets no exception edge.
+nulled handle. The verdict is S5.7's on the whole statement
+([noexcept-inference.md](noexcept-inference.md) §6,
+`TypedAnnotations::may_throw`), so it covers what no expression node shows --
+the truth test of an `if`, an unpacking's length check, an augmented
+assignment's dunder, a conversion to the slot's type -- and a call to a
+function proven unable to raise gets no edge. Without a verdict
+(`-fno-noexcept-inference`) every statement may raise, which only costs missed
+optimizations. An unpacking or a `for` binds its names one by one: each is a
+definition, and a store through a base among them (`a, xs[i] = ...`,
+`for p.n in ...`) reads the base and may raise with the earlier names bound.
 
 ### Pruned SSA
 

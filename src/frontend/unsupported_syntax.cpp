@@ -11,10 +11,12 @@ using natpy::diagnostics::Severity;
 using natpy::diagnostics::SourceSpan;
 using natpy::diagnostics::Stage;
 
-// Where a node sits: imports are module-level only, and a class cannot be declared inside a function.
+// Where a node sits: imports are module-level only, a class cannot be declared inside a function, and only the body of a
+// loop is left by `break` or repeated by `continue` (CPython says so after parsing, so no bridge does).
 struct Scope {
     bool in_function = false;
     bool in_class_body = false;
+    bool in_loop = false;
 };
 
 // The message for a node NatPy rejects, or nullptr for a supported one.
@@ -34,6 +36,8 @@ const char* unsupported_message(const AstNode& node, const Scope& scope) {
     if (k == "ClassDef" && scope.in_function) {
         return "a class cannot be declared inside a function: declare it at module level";
     }
+    if (k == "Break" && !scope.in_loop) return "'break' outside loop";
+    if (k == "Continue" && !scope.in_loop) return "'continue' not properly in loop";
     return nullptr;
 }
 
@@ -48,11 +52,19 @@ void walk(const AstNode& node, const Scope& scope, const SourceSpan& enclosing, 
     Scope inner = scope;
     const std::string& k = node.kind();
     if (k == "FunctionDef" || k == "AsyncFunctionDef" || k == "Lambda") {
-        inner = Scope{true, false};
+        inner = Scope{true, false, false};
     } else if (k == "ClassDef") {
         inner.in_class_body = true;
+        inner.in_loop = false;
     }
-    for_each_child(node, [&](const AstNode& c) { walk(c, inner, here, diagnostics, found); });
+    const bool loop = k == "For" || k == "While";
+    for (const auto& [field, value] : node.fields()) {
+        Scope at = inner;
+        at.in_loop |= loop && field == "body";
+        if (value.is_node()) walk(value.as_node(), at, here, diagnostics, found);
+        if (!value.is_list()) continue;
+        for (const AstNode& c : NodeRange(value.as_list())) walk(c, at, here, diagnostics, found);
+    }
 }
 
 }  // namespace
