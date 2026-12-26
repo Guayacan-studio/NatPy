@@ -1397,6 +1397,7 @@ def main() -> None:
         [_src("analysis", "shape_verify.cpp"), _src("ir", "conversion.cpp"), _src("sema", "types.cpp")],
     )
     cpp_text_test = _compile_and_link_cpp_test("cpp_text_test", [_src("codegen", "cpp_text.cpp")])
+    invariants_test = _compile_and_link_cpp_test("invariants_test", [])
 
     runtime_test_libs = [] if request.target_platform == request.target_platform.WINDOWS_DESKTOP else ["pthread"]
 
@@ -1483,6 +1484,7 @@ def main() -> None:
         ("natpy_compile_cache_test", compile_cache_test),
         ("natpy_noexcept_check_test", noexcept_check_test),
         ("natpy_cpp_text_test", cpp_text_test),
+        ("natpy_invariants_test", invariants_test),
         ("natpy_conversion_verify_test", conversion_verify_test),
         ("natpy_ownership_verify_test", ownership_verify_test),
         ("natpy_shape_verify_test", shape_verify_test),

@@ -50,10 +50,9 @@ std::string emit_source(const natpy::ir::TypedModule& typed, const natpy::sema::
                          bool emit_line_directives = true,
                          const std::string& type_descriptor_definitions = "", bool forward_decl_imports = false);
 
-
 // The typed IR of one default value (parameter default, dataclass field default, `default_factory` lambda body:
-// `typed.default_values[&default_ast]`) as a single C++ expression of `target`'s storage type; nullopt when the
-// checker stored none for `default_ast` (a `None` default, or one from another module). `active_type_params` and
+// `typed.default_values[&default_ast]`, which has every default of this module but `None`) as a single C++ expression of
+// `target`'s storage type. `active_type_params` and
 // `enum_bounds` are the enclosing generic scope's (AnnotationContext's fields of the same name), so a nested `T`
 // in the default's own type renders as the template parameter.
 std::optional<std::string> render_typed_default_value(const natpy::ir::TypedModule& typed,
