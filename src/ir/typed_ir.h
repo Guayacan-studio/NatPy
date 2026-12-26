@@ -1105,9 +1105,7 @@ struct TypedNode {
 inline std::vector<const natpy::frontend::AstNode*> positional_args(const TypedNode& call) {
     if (call.annotations.expanded_args != nullptr) return call.annotations.expanded_args->args;
     std::vector<const natpy::frontend::AstNode*> out;
-    for (const natpy::frontend::AstValue& a : call.ast->list("args")) {
-        if (a.is_node()) out.push_back(&a.as_node());
-    }
+    for (const natpy::frontend::AstNode& a : call.ast->nodes("args")) out.push_back(&a);
     return out;
 }
 

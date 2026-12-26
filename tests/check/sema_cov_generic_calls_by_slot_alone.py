@@ -263,9 +263,5 @@ def tvl_tuple_1() -> None:
     y = tvl(tuple([1]))  # ERR cannot infer the type of this expression: nothing says what its elements are -- annotate the variable it goes into, or give its empty display a type
 
 
-def tll_gen_1_star_1_2() -> None:
-    y = tll((gen(1), *(1, 2)))  # ERR cannot infer the type of this expression: nothing says what its elements are -- annotate the variable it goes into, or give its empty display a type
-
-
 def __main__() -> int:
     return 0

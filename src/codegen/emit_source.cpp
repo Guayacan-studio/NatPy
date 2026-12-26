@@ -10085,8 +10085,11 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 own_prelude_->add(hoist_decl_among(c.children[0], rebound) + piece + " = " + emit_expr(c.children[0]) + ";",
                                   !released_quietly(c.children[0].type));
             } else {
-                own_prelude_->add("auto " + piece + " = std::make_tuple(" + emit_stored_value_expr(c) + ");",
-                                  !released_quietly(c.type));
+                // A None literal has the type of its slot only, whose empty value it is.
+                const std::string value = is_none_literal(*c.ast) && c.annotations.slot.has_value()
+                                              ? "std::tuple<" + cpp_storage_type(*c.annotations.slot, own_.dotted_name, &ctx_) + ">{}"
+                                              : "std::make_tuple(" + emit_stored_value_expr(c) + ")";
+                own_prelude_->add("auto " + piece + " = " + value + ";", !released_quietly(c.type));
             }
             pieces += (pieces.empty() ? "" : ", ") + piece;
         }
