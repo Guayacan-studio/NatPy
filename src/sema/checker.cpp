@@ -2264,14 +2264,15 @@ private:
     // by a `None` element. nullopt when no element has a usable type of its own.
     std::optional<TypeId> joined_element_type_id(std::vector<TypedNode>::const_iterator begin,
                                                  std::vector<TypedNode>::const_iterator end) {
+        // `*[]` adds no element: it says nothing about the type of the others.
+        const auto adds_nothing = [](const TypedNode& c) {
+            return c.kind == TypedNodeKind::Unpack && !c.children.empty() && is_empty_display(c.children[0]);
+        };
+        const bool all_empty = std::all_of(begin, end, adds_nothing);
         bool any_none = false;
-        bool any_empty = false;
         std::optional<ResolvedType> joined;
         for (auto it = begin; it != end; ++it) {
-            if (it->kind == TypedNodeKind::Unpack && !it->children.empty() && is_empty_display(it->children[0])) {
-                any_empty = true;  // `*[]` adds no element
-                continue;
-            }
+            if (!all_empty && adds_nothing(*it)) continue;
             for (const ResolvedType& t : display_element_types(*it)) {
                 if (t.is_none_marker) {
                     any_none = true;
@@ -2289,7 +2290,6 @@ private:
         }
         // Only `None` elements and no slot to say more (a slot or operand retargets the display first,
         // retarget_empty_container_literal): `None` as a type argument is `_NoneType` (generics.md §7a).
-        if (!joined.has_value() && !any_none && any_empty) joined = make_reference("object");
         if (!joined.has_value()) return any_none ? std::optional<TypeId>(none_value_type_id()) : std::nullopt;
         // `[(1, 2), [3], "ab"]`: the class the others share may be none that a tuple or a `range` converts into.
         for (auto it = begin; it != end; ++it) {
@@ -5258,6 +5258,10 @@ private:
             is_object_id(have.id)) {
             return std::nullopt;
         }
+        // A bound that nothing derives from leaves `T` one class to be.
+        const std::optional<ResolvedType>& bound = type_param_info_.at(want.id.name)->bound;
+        const ClassInterface* only = bound.has_value() && have.id == bound->id ? find_class_interface(have.id) : nullptr;
+        if (only != nullptr && (only->is_final || only->enum_kind != EnumKind::None)) return std::nullopt;
         return "'" + type_identity_display(have) + "' is not assignable to '" + type_identity_display(want) + "'";
     }
 
@@ -14310,7 +14314,8 @@ private:
             whole = whole.has_value() ? merge_open_types(*whole, slot_id(*a.type)) : slot_id(*a.type);
             if (!whole.has_value()) return;
         }
-        const ResolvedType want = type_from_id(complete_type_args(*whole));
+        if (is_open_type(*whole)) return;
+        const ResolvedType want = type_from_id(*whole);
         for (TypedNode& a : args) {
             if (is_open_type(a.type->id)) place_part(a, want);
         }

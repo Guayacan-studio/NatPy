@@ -4,7 +4,7 @@
 # exercises: 01-type-system/generics.md §3, 03-semantics/operators-dunders.md
 
 from __future__ import annotations
-from typing import Protocol
+from typing import Protocol, final
 from test_registry import ITestRegistry
 
 
@@ -114,6 +114,20 @@ def a[T: A](x: T) -> list[float]:
             x.__neg__(), x.__pos__(), x.__abs__(), x + 3, x - 3, x * 3, x / 2, x // 2, x % 2, x ** 2, -x, +x]
 
 
+@final
+class Only:
+    pass
+
+
+def only[T: Only](x: T) -> T:
+    return Only()
+
+
+def test_a_final_bound() -> None:
+    first = Only()
+    assert only(first) is not first and isinstance(only(first), Only)
+
+
 def test_orderings() -> None:
     assert [orders(Q(2)), orders(4), orders(2.5)] == [
         "True False True False", "False True False True", "True False True True"]
@@ -136,6 +150,7 @@ def test_dunders_by_name() -> None:
 
 
 def test_discovery(registry: ITestRegistry) -> None:
+    registry.add_test_method(test_a_final_bound, test_a_final_bound.__name__)
     registry.add_test_method(test_orderings, test_orderings.__name__)
     registry.add_test_method(test_arithmetic, test_arithmetic.__name__)
     registry.add_test_method(test_dunders_by_name, test_dunders_by_name.__name__)

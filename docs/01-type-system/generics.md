@@ -202,7 +202,8 @@ error: incompatible type: 'int' is not assignable to 'T'
 ```
 
 The last one holds whatever the bound is: inside `def f[T: Shape](x: T) -> T`, a `Shape()` or a `Circle()` is no `T`,
-which the caller may have bound to another class.
+which the caller may have bound to another class. A bound that nothing derives from (an enum, a `@final` class) is the one
+class `T` can be, so its values are.
 
 An operator resolved through a bound or a constraint set keeps its result a
 `T` when the operator returns its own operand type (the usual arithmetic
