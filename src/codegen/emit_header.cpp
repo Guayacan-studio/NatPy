@@ -84,27 +84,41 @@ namespace {
 // no matter how the bound relates to the argument. The bound is dropped for
 // those (the C++ side has no descriptor-to-class mapping to constrain
 // through); checker.cpp still enforces it at the call site.
+// The operand type a Protocol's binary dunder is tested with: the parameter `param` itself where the dunder takes any
+// object or the Protocol, else the type it declares, in terms of the bound's own type arguments.
+std::string protocol_operand_type(const ClassInterface& proto, const ResolvedType& bound, const ResolvedType& declared,
+                                  const std::string& param, const AnnotationContext& ctx, const std::string& current_module) {
+    const bool own = (declared.id.module.empty() && declared.id.name == "object") ||
+                     (declared.id.module == proto.id.module && declared.id.name == proto.id.name);
+    if (own) return param;
+    return cpp_storage_type(substitute_type_params(declared, proto.type_params, bound.id.args, ctx), current_module, &ctx);
+}
+
 // The C++ requires-expression a Protocol bound lowers to: one line per member
 // that has an operator spelling (`__lt__` -> `a < b`). Members with no
-// operator form are left out -- see the call site.
-std::string protocol_requires_expression(const natpy::sema::ClassInterface& proto, const std::string& param) {
+// operator form are left out -- see the call site -- and so is a comparison
+// with another type, which a class has as a member only.
+std::string protocol_requires_expression(const ClassInterface& proto, const ResolvedType& bound, const std::string& param,
+                                         const AnnotationContext& ctx, const std::string& current_module) {
     static const std::map<std::string, std::string> kBinaryOps = {
         {"__lt__", "<"},  {"__le__", "<="}, {"__gt__", ">"},  {"__ge__", ">="},
         {"__eq__", "=="}, {"__ne__", "!="}, {"__add__", "+"}, {"__sub__", "-"},
-        {"__mul__", "*"}, {"__mod__", "%"}, {"__and__", "&"}, {"__or__", "|"},
-        {"__xor__", "^"},
+        {"__mul__", "*"}, {"__and__", "&"}, {"__or__", "|"},  {"__xor__", "^"},
     };
-    std::vector<std::string> checks;
-    for (const natpy::sema::ResolvedFunction& m : proto.methods) {
+    std::string checks;
+    bool two_of_param = false;
+    for (const ResolvedFunction& m : proto.methods) {
         auto it = kBinaryOps.find(m.name);
-        if (it == kBinaryOps.end()) continue;
-        checks.push_back("{ a " + it->second + " b };");
+        // An overloaded or generic one has no single operand type.
+        if (it == kBinaryOps.end() || m.params.size() != 1 || !m.overloads.empty() || !m.type_params.empty()) continue;
+        const std::string operand = protocol_operand_type(proto, bound, m.params[0].type, param, ctx, current_module);
+        const bool compares = it->second.find_first_of("<>=") != std::string::npos;
+        if (compares && operand != param) continue;
+        two_of_param |= operand == param;
+        checks += "{ a " + it->second + " " + (operand == param ? "b" : "std::declval<const " + operand + "&>()") + " }; ";
     }
     if (checks.empty()) return "";
-    std::string out = "requires(const " + param + "& a, const " + param + "& b) { ";
-    for (const std::string& c : checks) out += c + " ";
-    out += "}";
-    return out;
+    return "requires(const " + param + "& a" + (two_of_param ? ", const " + param + "& b" : "") + ") { " + checks + "}";
 }
 
 std::string render_requires_clause(const std::vector<natpy::sema::ResolvedTypeParam>& type_params,
@@ -141,6 +155,8 @@ std::string render_requires_clause(const std::vector<natpy::sema::ResolvedTypePa
         }
         const ClassInterface* bound_ci = find_class_interface(tp.bound->id, ctx);
         if (bound_ci == nullptr) continue;
+        // The members of one are plain ints or strings too.
+        if (bound_ci->enum_kind == EnumKind::IntEnum || bound_ci->enum_kind == EnumKind::StrEnum) continue;
         if (bound_ci->is_protocol) {
             // A structural bound (generics.md §3) admits anything *having*
             // the members, so there is no base to convert to -- the clause is
@@ -149,7 +165,7 @@ std::string render_requires_clause(const std::vector<natpy::sema::ResolvedTypePa
             // primary, and better, diagnostic; this is a backstop, so a
             // protocol whose members have no operator form simply emits
             // nothing rather than an approximation.
-            std::string expr = protocol_requires_expression(*bound_ci, tp.name);
+            std::string expr = protocol_requires_expression(*bound_ci, *tp.bound, tp.name, ctx, current_module);
             if (!expr.empty()) parts.push_back(expr);
             continue;
         }
@@ -2276,12 +2292,9 @@ void emit_value_friend_operator(std::ostringstream& out, const ClassInterface& c
     const std::string& current_module = ctx.own_interface.dotted_name;
     std::string ret = render_return_type(m, current_module, &ctx);
     const ResolvedType& operand = m.params[0].type;
-    std::string other_t = cpp_param_type(operand, current_module, &ctx);
-    // Two values of one class never add through `__radd__`; only None is left for one that takes it.
-    if (operand.id.module == ci.id.module && operand.id.name == ci.id.name) {
-        if (!operand.nullable) return;
-        other_t = "decltype(NatPy::rt::natpy_none)";
-    }
+    // Two values of one class never add through `__radd__`.
+    if (operand.id.module == ci.id.module && operand.id.name == ci.id.name) return;
+    const std::string other_t = cpp_param_type(operand, current_module, &ctx);
     out << "    friend " << ret << " operator" << op_symbol << "(" << other_t << " other, const " << ci.name
         << "& self)";
     if (emits_noexcept(m)) out << " noexcept";
@@ -3295,6 +3308,7 @@ void emit_glue_pair(std::ostringstream& out, const ClassInterface& ci, const Ann
     // taking a base class, which the forward operator of the left operand's class
     // asks where it comes first (emit_reflected_slots). With no
     // forward dunder declared the reflected one is the only lowering there is.
+    // A None operand needs no operator: its dunder is called by name (user_binop).
     for (const ResolvedFunction* rev : revs) {
         const std::vector<TypeId> mro =
             natpy::sema::class_mro(ci.id, [&](const TypeId& id) { return find_class_interface(id, ctx); });
@@ -3451,8 +3465,8 @@ void emit_ref_dataclass_dunders(std::ostringstream& out, const ClassInterface& c
         out << "    virtual bool operator" << d.op << "(" << dataclass_dunder_param_type(ci, d.name, ctx) << " other)"
             << (ancestor_has_dunder(ci, d.name, ctx) ? " override" : "") << " {\n"
             << "        auto* peer = NatPy::rt::natpy_dataclass_peer(this, other.get());\n"
-            << "        if (peer == nullptr) NatPy::rt::natpy_throw_type_error(\"'" << d.op
-            << "' not supported between instances of '" << ci.name << "' and another class\");\n"
+            << "        if (peer == nullptr) NatPy::rt::natpy_throw_unordered(\"" << d.op
+            << "\", this, other.get());\n"
             << "        return NatPy::rt::natpy_dataclass_order(NatPy::rt::NatpyOrderOp::" << d.kind << ", std::tie("
             << joined(compared, "this->") << "), std::tie(" << joined(compared, "peer->") << "));\n    }\n";
     }
@@ -3510,9 +3524,10 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
         const bool orders = ci.type_params.empty() && std::any_of(mro.begin(), mro.end(), [&](const TypeId& id) {
             const ClassInterface* c = lookup(id);
             return c != nullptr && c->type_params.empty() &&
-                   std::any_of(c->methods.begin(), c->methods.end(), [](const ResolvedFunction& m) {
-                       return m.name == "__lt__" || m.name == "__le__" || m.name == "__gt__" || m.name == "__ge__";
-                   });
+                   ((!c->is_interface && natpy::sema::dataclass_synthesizes_dunder(*c, "__lt__")) ||
+                    std::any_of(c->methods.begin(), c->methods.end(), [](const ResolvedFunction& m) {
+                        return m.name == "__lt__" || m.name == "__le__" || m.name == "__gt__" || m.name == "__ge__";
+                    }));
         });
         if (orders) out << "    static constexpr bool natpy_orders = true;\n";
         if (below != "0" || inherited) out << "    static constexpr unsigned natpy_redefined_below = " << below << ";\n";
@@ -3768,6 +3783,8 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
             if (!m.is_abstract || m.dispatches) emit_generic_dispatch(out, ci, m, ctx, cpp_out);
             continue;
         }
+        // C++ has no virtual template, and nothing calls a Protocol's method through the Protocol.
+        if (ci.is_protocol && m.is_abstract && !m.type_params.empty()) continue;
         emit_reflected_slots(out, ci, m, current_module, ctx, cpp_out);
         const CovariantSlot covariant = covariant_slot(ci, m, ctx, current_module);
         const size_t first_default = first_unshared_default(covariant, m);

@@ -406,7 +406,7 @@ private:
         const auto it = types_.find(&e);
         if (it == types_.end() || !it->second->type.has_value()) return false;
         const natpy::sema::ResolvedType& t = *it->second->type;
-        return t.is_none_marker || (!t.is_type_param && !t.is_generator && (t.id.module == "builtins" || find_class(*shared_.interfaces, t.id) == nullptr) &&
+        return t.is_none_marker || (!t.is_type_param && (t.id.module == "builtins" || find_class(*shared_.interfaces, t.id) == nullptr) &&
                                     !is_core_type(t.id, "object"));
     }
 

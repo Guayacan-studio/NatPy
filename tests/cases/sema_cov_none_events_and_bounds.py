@@ -4,7 +4,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Callable
+from enum import IntEnum, StrEnum
+from typing import Callable, Protocol
 
 from natpy import value_type
 from test_registry import ITestRegistry
@@ -216,7 +217,80 @@ def test_none_as_a_key() -> None:
     print(v[n], n in v)
 
 
+class Smaller:
+    n: int
+
+    def __init__(self, n: int) -> None:
+        self.n = n
+
+    def __lt__(self, o: Smaller) -> bool:
+        return self.n < o.n
+
+
+class AlsoEqual(Smaller):
+    def __le__(self, o: Smaller) -> bool:
+        return self.n <= o.n
+
+
+class Splits:
+    def __divmod__(self, o: int) -> str:
+        return f"split by {o}"
+
+
+class SplitsBy:
+    def __rdivmod__(self, o: Smaller) -> str:
+        return f"split of {o.n}"
+
+
+class Level(IntEnum):
+    LOW = 1
+    HIGH = 2
+
+
+class Adds(Protocol):
+    def __add__(self, o: object, /) -> str: ...
+    def __sub__(self, o: object, /) -> str: ...
+    def __mul__(self, o: object, /) -> str: ...
+
+
+class Joins:
+    def __add__(self, o: object) -> str:
+        return f"+{o}"
+
+    def __sub__(self, o: object) -> str:
+        return f"-{o}"
+
+    def __mul__(self, o: object) -> str:
+        return f"*{o}"
+
+
+def joins[T: Adds](x: T, o: object) -> str:
+    return x + o + (x + 3) + (x - 2.5) + (x * True)
+
+
+class Mode(StrEnum):
+    READ = "r"
+
+
+def mode_name[T: Mode](x: T) -> str:
+    return "mode " + str(x)
+
+
+def at_most[T: Smaller](x: T, y: T) -> bool:
+    return x <= y
+
+
+def level_below[T: Level](x: T, y: Level) -> bool:
+    return x < y
+
+
+def splits[T: Splits, U: SplitsBy, V: Smaller](x: T, y: U, z: V) -> str:
+    return divmod(x, 2) + ", " + divmod(z, y)
+
+
 def test_bounded_operators() -> None:
+    print(at_most(AlsoEqual(1), AlsoEqual(1)), level_below(Level.LOW, Level.HIGH))
+    print(mode_name(Mode.READ), joins(Joins(), "o"), splits(Splits(), SplitsBy(), Smaller(4)))
     print(both_ways(NumKid(1), Num(2)), both_ways(Num(1), NumKid(2)), two_parameters(NumKid(1), Num(2)), only_ge(AtLeast(1), AtLeast(2), AtLeast(3)))
 
 

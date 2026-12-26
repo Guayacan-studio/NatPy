@@ -1,7 +1,7 @@
 # Operators and calls that a type parameter's bound or constraint set does not give it, and None for a parameter without it.
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from enum import Enum
 
@@ -67,6 +67,22 @@ def operand_of_a_bound[T: Scaled](x: T, c: A, s: str) -> None:
     x < c  # ERR cannot compare incompatible types 'Scaled' and 'A' with '<'
     c < x  # ERR cannot compare incompatible types 'A' and 'Scaled' with '<'
     x < 3  # ERR '<' not supported between 'T' and 'int'
+
+
+def items() -> Iterator[int]:
+    yield 1
+
+
+def generators_beside_an_object(o: object, k: Below) -> None:
+    items() < o  # ERR cannot compare 'Generator[int]' and 'object' with '<'
+    max(items(), [])  # ERR 'max()' arguments must all have the same type
+    (n for n in [1]) < o
+    o > (n for n in [1])
+    (n for n in [1]) < k  # ERR '<' not supported between 'list[int]' and 'Below'
+
+
+def another_value_of_the_bound[T: Scaled](x: T) -> T:
+    return Scaled()  # ERR 'Scaled' is not assignable to 'T'
 
 
 def unbounded[T](x: T, xs: list[T]) -> None:

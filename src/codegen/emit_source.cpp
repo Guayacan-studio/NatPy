@@ -1265,6 +1265,8 @@ public:
     // emit_aug_assign so `recv.x OP= v` / `recv[i] OP= v` evaluate `recv`
     // and `i` once for both the read and the write-back, as CPython does.
     std::map<const TypedNode*, std::string> hoisted_expr_text_;
+    // Those of them whose local is the iterator over the expression's value.
+    std::set<const TypedNode*> iterated_ahead_;
     // C++ statements that run ahead of the expression they belong to: the operands Python evaluates first
     // (evaluation_order.h) and the loops of a comprehension. Whoever renders a statement writes them before it
     // (`led`); an expression evaluated only sometimes, or after something else that shows, keeps its own in a lambda.
@@ -4310,7 +4312,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (is_tuple_slice) {
             idx = tuple_slice_arg(target_typed.children[1]);
         } else {
-            idx = emit_expr(target_typed.children[1]);
+            idx = emit_dict_key(target_typed.children[1]);
         }
         std::string stored = value_text;
         if (ci != nullptr) {
@@ -5163,8 +5165,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // and one bound to a field would not pin the iterated object against a rebinding in the body.
     // `loop` is the statement or comprehension that must not rebind the name.
     std::string loop_source_decl(const TypedNode& iter_node, const AstNode* loop, const char* var) {
-        bool in_place = false;
-        if (iter_node.kind == TypedNodeKind::Name) {
+        bool in_place = hoisted_expr_text_.count(&iter_node) != 0;  // a local of its own already
+        if (!in_place && iter_node.kind == TypedNodeKind::Name) {
             const std::string id = iter_node.ast->string_field("id").value_or("");
             in_place = is_declared(id) && !may_rebind_name(*loop, id);
         }
@@ -6554,10 +6556,10 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     std::string render_with_operands(const TypedNode& node, Prelude* into, Render render) {
         OperandGroup group;
         // `next(x for x in xs, default)` orders its own operands: it has no value for its first (emit_next_of_genexpr). So
-        // does `max(x for x in xs, default=d)`.
+        // does `max((x for x in xs), default=d())` (hold_before_items).
         const bool orders_itself =
             (node.annotations.is_next_call && node.children[0].kind == TypedNodeKind::ListComp) ||
-            argument_before_items(node) != nullptr;
+            !arguments_before_items(node).empty();
         if (!orders_itself && unordered_.count(&node) == 0 && !forced_call_receiver_text_.has_value()) {
             group.operands = evaluation_order().operands(node);
         }
@@ -6998,11 +7000,11 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 return text;
             }
             case TypedNodeKind::BinOp:
-                return emit_binop(node);
+                return as_declared_float(node, node.children, emit_binop(node));
             case TypedNodeKind::BoolOp:
                 return emit_boolop(node);
             case TypedNodeKind::UnaryOp:
-                return emit_unaryop(node);
+                return as_declared_float(node, node.children, emit_unaryop(node));
             case TypedNodeKind::Compare:
                 return emit_compare(node);
             case TypedNodeKind::Call: {
@@ -8092,7 +8094,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         const bool by_shape = reaches_member_by_shape(self_node.type);
         return (by_shape ? "NatPy::rt::natpy_member_access(" + self_text + ")" : self_text) +
                (self_text != "this" && self_is_value && !by_shape ? "." : "->") + (dependent ? "template " : "") +
-               (entry ? operator_entry_cpp_name(*ann.resolved_dunder) : *ann.resolved_dunder) + type_args + "(" + other + ")";
+               (entry ? operator_entry_cpp_name(*ann.resolved_dunder) : cpp_method_name(*ann.resolved_dunder, self_is_value)) +
+               type_args + "(" + other + ")";
     }
 
     // Whether the class of `self` has `dunder` from a generic class above it, or from one of several that declare it: C++
@@ -8160,6 +8163,15 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (own == 0 || !is_python_float_or_int(lhs_node.type) || !is_python_float_or_int(rhs_node.type)) return;
         if (number_precedence(lhs_node) >= own) lhs = strip_one_paren_if_full(lhs);
         if (number_precedence(rhs_node) > own) rhs = strip_one_paren_if_full(rhs);
+    }
+
+    // `text`, an operator or dunder of one of `operands`, as the `float` a Protocol bound declares it to give: an `int`
+    // type argument gives an int64_t (NatpyNumberMembers).
+    std::string as_declared_float(const TypedNode& node, const std::vector<TypedNode>& operands, const std::string& text) const {
+        const bool by_shape = is_value(node.type) && is_core_type(node.type->id, "float") && !node.type->nullable &&
+                              std::any_of(operands.begin(), operands.end(),
+                                          [&](const TypedNode& c) { return reaches_member_by_shape(c.type); });
+        return by_shape ? "static_cast<double>(" + text + ")" : text;
     }
 
     std::string emit_binop(const TypedNode& node, const TypedNode* lhs_override = nullptr) {
@@ -8326,9 +8338,21 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             found.resolved_dunder = (reflected ? "__r" : "__") + name->second + "__";
             found.dunder_reflected = reflected;
             if (find_method(bound, *found.resolved_dunder, ctx_) == nullptr) continue;
+            // A number has no member to call: only an instantiation of a Protocol's parameter tells.
+            if (bound->is_protocol && !reflected && opkind != "MatMult") {
+                return "NatPy::rt::natpy_bound_" + name->second + "(" + lhs + ", " +
+                       as_nullable_operand(rhs, rhs_node, lhs_node.type, *found.resolved_dunder) + ")";
+            }
             return emit_dunder_call(lhs_node, rhs_node, lhs, rhs, found);
         }
         return std::nullopt;
+    }
+
+    // `text`, the operand `n` that a class's own operator takes: no parameter is deduced from a `nullptr`, and what a
+    // `-> None` call returns is an `object | None` in C++.
+    static std::string none_operand(const TypedNode& n, const std::string& text) {
+        if (is_none_literal(*n.ast)) return "NatPy::rt::natpy_none";
+        return is_none(n.type) ? "((void)(" + text + "), NatPy::rt::natpy_none)" : text;
     }
 
     // `lhs op rhs` through the dunder a class declares for it.
@@ -8339,12 +8363,17 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         const bool reflected = node.annotations.dunder_reflected;
         std::string& other = reflected ? lhs : rhs;
         const TypedNode& argument = reflected ? lhs_node : rhs_node;
-        // No operator deduces its parameter from a `nullptr`.
-        if (is_none_literal(*argument.ast)) other = "NatPy::rt::natpy_none";
+        // A None is written as the parameter of the dunder, and that dunder is called by name: an operator could not choose
+        // among overloads, and one shadowed by its forward form does not exist.
+        const bool none = is_none(argument.type) && argument.annotations.slot.has_value();
+        if (none) {
+            const std::string value = storage_of(argument.annotations.slot) + "()";
+            other = is_none_literal(*argument.ast) ? value : "((void)(" + other + "), " + value + ")";
+        }
         other = copy_unstable_dunder_arg(other, argument, node, (reflected ? rhs_node : lhs_node).type, dunder, 0);
         // C++ has no operator of Python's meaning for these, and an operator takes no template arguments.
         static const std::set<std::string> kNamedOnly = {"Div", "FloorDiv", "Mod", "Pow", "MatMult"};
-        if (kNamedOnly.count(opkind) != 0 || node.annotations.explicit_call_type_args.has_value() ||
+        if (none || kNamedOnly.count(opkind) != 0 || node.annotations.explicit_call_type_args.has_value() ||
             called_by_name((reflected ? rhs_node : lhs_node).type, dunder)) {
             return emit_dunder_call(lhs_node, rhs_node, lhs, rhs, node.annotations);
         }
@@ -8778,6 +8807,10 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // the function or bound method it was made from (function.h) and refuses at run time to compare a closure.
     std::optional<std::string> emit_same_function(const std::string& lhs, const TypedNode& lhs_node,
                                                   const std::string& rhs, const TypedNode& rhs_node) {
+        // One function, or one variable read twice, is itself, a closure too.
+        const bool read = lhs_node.kind == TypedNodeKind::Name || lhs_node.kind == TypedNodeKind::Attribute;
+        const bool callable = !lhs_node.type.has_value() || is_core_type(lhs_node.type, "Callable");
+        if (read && callable && lhs == rhs && evaluation_order().effect(lhs_node, {}) != EvalEffect::Effectful) return "true";
         // The checker gives a bare function name no type: two of them may have different C++ ones.
         if (!lhs_node.type.has_value() && !rhs_node.type.has_value())
             return "NatPy::rt::natpy_same_function(" + lhs + ", " + rhs + ")";
@@ -8996,8 +9029,11 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             // helpers above, `__contains__` is a real method whose declared parameter is a
             // `Ref<...>` with no implicit conversion from a bare pointer, so this needs
             // `lhs_ref` rather than `lhs`.
+            if (is_none_literal(*lhs_node.ast)) lhs_ref = "NatPy::rt::natpy_none";
             std::string needle = copy_unstable_dunder_arg(lhs_ref, lhs_node, node, container_t, "__contains__", 0);
-            return negate(rhs + (is_value(container_t) ? "." : "->") + "__contains__(" + needle + ")");
+            const std::string self = reaches_member_by_shape(container_t) ? "NatPy::rt::natpy_member_access(" + rhs + ")->"
+                                     : rhs + (is_value(container_t) ? "." : "->");
+            return negate(self + "__contains__(" + needle + ")");
         }
         // Slots compare by identity first, as a list's elements do; std::tuple's own `==` is that where no slot can tell.
         if ((opkind == "Eq" || opkind == "NotEq") && is_core_type(lhs_node.type, "tuple") &&
@@ -9046,6 +9082,17 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             const bool one_type = type_or_unknown(lhs_node.type).id == type_or_unknown(rhs_node.type).id;
             std::string check = std::string(one_type ? "NatPy::rt::PythonEquator{}(" : "NatPy::rt::natpy_py_eq(") + lhs + ", " + rhs + ")";
             return opkind == "Eq" ? check : ("!" + check);
+        }
+        // An ordering a bound declares against another type.
+        const auto has_bound = [this](const TypedNode& n) {
+            const natpy::sema::ResolvedTypeParam* const param = type_param_decl(n.type);
+            return param != nullptr && find_class_interface(param->bound, ctx_) != nullptr;
+        };
+        if ((has_bound(lhs_node) || has_bound(rhs_node)) &&
+            type_or_unknown(lhs_node.type).id != type_or_unknown(rhs_node.type).id) {
+            static const std::map<std::string, std::string> kOrders = {
+                {"Lt", "lt"}, {"LtE", "le"}, {"Gt", "gt"}, {"GtE", "ge"}};
+            return "NatPy::rt::natpy_bound_" + kOrders.at(opkind) + "(" + lhs + ", " + rhs + ")";
         }
         const std::string sym = comparison_symbol(opkind);
         // Zero-allocation literal comparison: when both operands are `str`
@@ -9180,7 +9227,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                    cpp_method_name(d.dunder, self_is_value) + "(NatPy::rt::natpy_none); }()";
         }
         auto call = [&](const std::string& self_text, std::string other_text) {
-            if (is_none_literal(*other_node.ast)) other_text = "NatPy::rt::natpy_none";
+            other_text = none_operand(other_node, other_text);
             std::string arg = copy_unstable_aggregate_arg(other_text, other_node, site, d.param_type, d.param_passing);
             return member_of(self_text, self_node.type) + cpp_method_name(d.dunder, self_is_value) + "(" + arg + ")";
         };
@@ -9443,7 +9490,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return "std::tuple_cat(" + comma_list(pieces) + ")";
     }
 
-    // `d[key]`: a bare `self` is the raw `this` pointer, and a None literal has no type to convert from.
+    // The key of `x[key]`: a bare `self` is the raw `this` pointer, and a None literal has no type to convert from.
     std::string emit_dict_key(const TypedNode& key) {
         if (is_bare_self_or_cls_name(key)) return render_raw_arg(key);
         if (is_none_literal(*key.ast)) return "NatPy::rt::natpy_none";
@@ -9598,7 +9645,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (slice_ast.kind() == "Tuple") {
             idx = tuple_slice_arg(node.children[1]);
         } else {
-            idx = emit_expr(node.children[1]);
+            idx = emit_dict_key(node.children[1]);
         }
         // Native C++ subscript read (cython.libcpp.vector/unordered_map):
         // mirrors the Attribute-call branch's identical is_native_cpp check
@@ -9617,6 +9664,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         }
         if (ci != nullptr) {
             idx = copy_unstable_dunder_arg(idx, node.children[1], node, base_type, "__getitem__", 0);
+            // The Protocol stands for a type parameter's argument, a value type or a handle.
+            if (ci->is_protocol) return "NatPy::rt::natpy_bound_getitem(" + dbase_text + ", " + idx + ")";
             if (param != nullptr) {
                 // Every builtin sequence has the non-virtual one.
                 const std::string name = is_builtins_module(ci->id.module)
@@ -10604,7 +10653,14 @@ private:
             if (!call.annotations.constructs_class) return "{}";
             if (none) return "NatPy::rt::natpy_none";
         }
-        return p.should_hoist_default ? std::string("nullptr") : render_default_value_expr(p, own_.dotted_name, &ctx_);
+        const std::string value =
+            p.should_hoist_default ? std::string("nullptr") : render_default_value_expr(p, own_.dotted_name, &ctx_);
+        // Its C++ type is one of those that tell the overloads apart.
+        if (!call.annotations.selected_overload.has_value() || mentions_type_param(p.type.id)) return value;
+        const bool handle = is_borrowed_param(p) || p.should_hoist_default;
+        const std::string slot = handle ? param_signature_cpp_type(p, own_.dotted_name, &ctx_)
+                                        : cpp_storage_type(p.type, own_.dotted_name, &ctx_);
+        return "static_cast<" + slot + ">(" + value + ")";
     }
 
     // `kwonly_struct_type`: non-empty when the callee bundles its keyword-only parameters (kwonly_call_struct_type, above),
@@ -11519,6 +11575,16 @@ private:
     }
 
     std::string emit_call(const TypedNode& node) {
+        const std::vector<const TypedNode*> held = hold_before_items(node);
+        const std::string text = emit_call_of(node);
+        for (const TypedNode* part : held) {
+            hoisted_expr_text_.erase(part);
+            iterated_ahead_.erase(part);
+        }
+        return text;
+    }
+
+    std::string emit_call_of(const TypedNode& node) {
         if (node.annotations.fixed_tuple_method.has_value()) {
             std::vector<std::string> args;
             for (const TypedNode& c : node.children) {
@@ -12759,8 +12825,10 @@ private:
             const ClassInterface* ci = find_class_interface(recv_type, ctx_);
             if (ci == nullptr) {
                 const bool bound = node.annotations.callee.has_value();  // by a type parameter's bound
-                return (bound ? receiver_text : emit_receiver_expr(node.children[0])) + "->" + attr + "(" +
-                       (bound ? render_type_param_call_args(node, by_ast) : render_raw_args(node, by_ast)) + ")";
+                const std::string call =
+                    (bound ? receiver_text : emit_receiver_expr(node.children[0])) + "->" + attr + "(" +
+                    (bound ? render_type_param_call_args(node, by_ast) : render_raw_args(node, by_ast)) + ")";
+                return attr.starts_with("__") ? as_declared_float(node, node.children, call) : call;
             }
             const ResolvedFunction* m = bound_signature(find_method_recursive(*ci, attr, ctx_), node);
             std::string cpp_name =
@@ -13567,7 +13635,7 @@ private:
             elem_cpp_type = cpp_storage_type(classify_nested_type_id(iter_type.args[0], ctx_), own_.dotted_name, &ctx_);
         }
         out << ind(indent) << "{\n";
-        bool already_iterator = is_builtin_iterator_type(iter_typed.type, ctx_);
+        const bool already_iterator = is_builtin_iterator_type(iter_typed.type, ctx_) || iterated_ahead_.count(&iter_typed) != 0;
         out << ind(indent + 1) << loop_source_decl(iter_typed, node.ast, already_iterator ? "__it" : "__iter_src")
             << iter_text << ";\n";
         if (iter_typed.annotations.iter_dunder_is_generator) {
@@ -13698,56 +13766,85 @@ private:
         return "NatPy::rt::natpy_cast_object<" + target_t + ">(" + emit_expr(node.children[0]) + ")";
     }
 
-    // Evaluates the outermost iterable of `comp` where the expression is written, ahead of the call's other argument: whole,
-    // or the parts of one the loop reads by itself (a range's bounds, the dict of a view, what `enumerate` counts). The
-    // caller drops the returned nodes from hoisted_expr_text_ once the loops are written.
-    std::vector<const TypedNode*> evaluate_outermost_iterable(const TypedNode& comp) {
-        const TypedNode& source = comp.children[0];
-        const bool parts = source.annotations.is_range_ctor_call || !dict_view(source).empty() ||
-                           indexed_lists(source, comp.children[1]).has_value();
-        std::vector<const TypedNode*> ahead = {&source};
-        if (parts) {
-            ahead.clear();
-            for (const TypedNode& c : source.children) ahead.push_back(&c);
+    // The arguments of a `next`, `sum`, `min` or `max` over a generator expression (its default, start or key) that Python
+    // evaluates between the outermost iterable and the first item, where that can tell. Such a call orders its operands by
+    // itself (hold_before_items).
+    std::vector<const TypedNode*> arguments_before_items(const TypedNode& node) {
+        static const std::set<std::string> kFolds = {"builtins::sum", "builtins::max", "builtins::min"};
+        const std::optional<natpy::ir::CalleeRef>& callee = node.annotations.callee;
+        const bool consumes = node.annotations.is_next_call || (callee.has_value() && kFolds.count(callee->key) != 0);
+        if (!consumes || node.children[0].ast->kind() != "GeneratorExp") return {};
+        std::set<std::string> rebound;
+        add_walrus_targets(node, rebound);
+        std::vector<const TypedNode*> out;
+        for (size_t i = 1; i < node.children.size(); ++i) {
+            if (evaluation_order().effect(node.children[i], rebound) != EvalEffect::Inert) out.push_back(&node.children[i]);
         }
-        std::vector<const TypedNode*> evaluated;
-        for (const TypedNode* part : ahead) {
-            if (evaluation_order().effect(*part, {}) != EvalEffect::Effectful) continue;
-            const std::string local = fresh_temp_name("__source");
-            own_prelude_->add("auto " + local + " = " + emit_stored_value_expr(*part) + ";", !released_quietly(part->type));
-            hoisted_expr_text_[part] = local;
-            evaluated.push_back(part);
-        }
-        return evaluated;
+        return out;
     }
 
-    // The second argument of a `sum`, `min` or `max` over a generator expression (its start, its default) that is evaluated
-    // between the outermost iterable and the first item, or null. Such a call orders its operands by itself.
-    const TypedNode* argument_before_items(const TypedNode& node) const {
-        const std::optional<CallBindingPlan>& plan = node.annotations.call_binding;
-        if (!plan.has_value() || !node.annotations.callee.has_value()) return nullptr;
-        const std::string& key = node.annotations.callee->key;
-        const bool sum = key == "builtins::sum";
-        if (!sum && key != "builtins::max" && key != "builtins::min") return nullptr;
-        const auto given = [&](size_t i) -> const TypedNode* {
-            for (const TypedNode& c : node.children) {
-                if (c.ast == plan->args_in_param_order.at(i)) return &c;
+    // Evaluates into locals, ahead of the call `node`, the arguments of arguments_before_items and what Python evaluates
+    // before them: the outermost iterable, whole or the parts of one the loop reads by itself (a range's bounds, the dict
+    // of a view, what `enumerate` counts), and a class's own `__iter__`. A part that only reads is held too where a later
+    // one may change what it reads. Returns the nodes hoisted_expr_text_ now names.
+    std::vector<const TypedNode*> hold_before_items(const TypedNode& node) {
+        const std::vector<const TypedNode*> others = arguments_before_items(node);
+        std::vector<const TypedNode*> held;
+        if (others.empty()) return held;
+        const auto hold = [&](const TypedNode& n, const char* stem) {
+            const std::string local = fresh_temp_name(stem);
+            own_prelude_->add("auto " + local + " = " + emit_stored_value_expr(n) + ";", !released_quietly(n.type));
+            hoisted_expr_text_[&n] = local;
+            held.push_back(&n);
+            return local;
+        };
+        const TypedNode* inner = &node.children[0];  // a generator expression over another starts it at the first item only
+        while (inner->children[0].ast->kind() == "GeneratorExp") inner = &inner->children[0];
+        const TypedNode& comp = *inner;
+        const TypedNode& source = comp.children[0];
+        if (iterates_by_protocol(source)) {
+            const std::string local = hold(source, "__source");
+            const std::string iterator = fresh_temp_name("__iterator");
+            own_prelude_->add("auto " + iterator + " = " + local + (is_value(source.type) ? "." : "->") + "__iter__();", true);
+            hoisted_expr_text_[&source] = iterator;
+            iterated_ahead_.insert(&source);
+        } else {
+            std::vector<const TypedNode*> parts = {&source};
+            if (source.annotations.is_range_ctor_call || !dict_view(source).empty() ||
+                indexed_lists(source, comp.children[1]).has_value()) {
+                parts.clear();
+                for (const TypedNode& c : source.children) parts.push_back(&c);
             }
-            return nullptr;
-        };
-        const TypedNode* const comp = given(0);
-        const TypedNode* const other = given(sum ? 1 : 2);
-        if (comp == nullptr || comp->ast->kind() != "GeneratorExp" || other == nullptr ||
-            other->kind == TypedNodeKind::Constant || (!sum && given(1) != nullptr)) {
-            return nullptr;
+            std::set<std::string> rebound;
+            add_walrus_targets(node, rebound);
+            const auto effectful = [&](const TypedNode* n) {
+                return evaluation_order().effect(*n, rebound) == EvalEffect::Effectful;
+            };
+            for (size_t i = 0; i < parts.size(); ++i) {
+                const bool read = evaluation_order().effect(*parts[i], rebound) == EvalEffect::Observing;
+                if (effectful(parts[i]) || (read && (std::any_of(parts.begin() + i, parts.end(), effectful) ||
+                                                     std::any_of(others.begin(), others.end(), effectful)))) {
+                    hold(*parts[i], "__source");
+                }
+            }
         }
-        const ResolvedType& item = required(node.annotations.explicit_call_type_args, "type arguments of", key).at(0);
-        const auto is_item = [&](const TypedNode& n) {
-            const ResolvedType& t = type_or_unknown(n.type);
-            return t.id == item.id && t.nullable == item.nullable;
-        };
-        const bool fused = is_item(*other) && (sum ? is_builtin(item, {"int", "float"}) : is_item(comp->children.back()));
-        return fused ? other : nullptr;
+        for (const TypedNode* other : others) hold(*other, "__given");
+        return held;
+    }
+
+    // Whether a comprehension's loop calls `__iter__` on the value of `source`, where a class's own may have effects: not
+    // for an iterator, nor for what the loop reads by itself or a generator `__iter__`, which starts at the first item.
+    bool iterates_by_protocol(const TypedNode& source) const {
+        return !source.annotations.is_range_ctor_call && !source.annotations.iter_dunder_is_generator &&
+               !is_generator(source.type) && !is_core_type(source.type, "tuple") &&
+               !is_builtin(source.type, {"list", "dict", "set", "frozenset", "str", "type"}) &&
+               !is_builtin_iterator_type(source.type, ctx_);
+    }
+
+    // An argument that arguments_before_items evaluated into a local, which its one reader takes; any other as it is.
+    std::string take_given(const TypedNode& n) {
+        const std::string text = emit_stored_value_expr(n);
+        return hoisted_expr_text_.count(&n) != 0 ? "std::move(" + text + ")" : text;
     }
 
     // `next(x for x in xs if p(x))`, with a default or without: a loop that stops at the first item (control-flow.md §4a).
@@ -13756,18 +13853,10 @@ private:
         if (comp.kind != TypedNodeKind::ListComp) return std::nullopt;
         const TypedNode& elt = comp.children.back();
         const bool has_default = node.annotations.next_call_has_default;
-        std::vector<const TypedNode*> evaluated;
         std::string otherwise;
         if (has_default) {
             const TypedNode& given = node.children[1];
-            const bool none = is_none(given.type);
-            if (given.kind != TypedNodeKind::Constant) evaluated = evaluate_outermost_iterable(comp);
-            otherwise = none ? none_literal_for(*node.type) : emit_stored_value_expr(given);
-            if (!none && given.kind != TypedNodeKind::Constant) {
-                const std::string local = fresh_temp_name("__default");
-                own_prelude_->add(item + " " + local + " = " + otherwise + ";", !released_quietly(given.type));
-                otherwise = "std::move(" + local + ")";
-            }
+            otherwise = is_none(given.type) ? none_literal_for(*node.type) : take_given(given);
         }
         const std::string found = fresh_temp_name("__next");
         const std::string found_t = "std::optional<" + (is_none(elt.type) ? item : storage_of(elt.type)) + ">";
@@ -13789,7 +13878,6 @@ private:
             loops(decl, 1, "return " + found + ";");
             decl << ind(1) << "return " << found << ";\n}();";
         }
-        for (const TypedNode* part : evaluated) hoisted_expr_text_.erase(part);
         own_prelude_->add(decl.str(), !released_quietly(elt.type));
         if (has_default) return "NatPy::rt::natpy_found_or<" + item + ">(std::move(" + found + "), " + otherwise + ")";
         return "NatPy::rt::natpy_found<" + item + ", " + qualified_generic_class_name("StopIteration", ctx_) + ">(std::move(" +
@@ -13887,29 +13975,20 @@ private:
         }
         const ResolvedType& item = required(node.annotations.explicit_call_type_args, "type arguments of", key).at(0);
         const std::string item_t = cpp_storage_type(item, own_.dotted_name, &ctx_);
-        // The other argument is evaluated before the loops start, after what they iterate.
         const TypedNode* other = arg(sum ? 1 : 2);
-        std::string other_text;
-        std::vector<const TypedNode*> evaluated;
-        if (other != nullptr && argument_before_items(node) == other) {
-            evaluated = evaluate_outermost_iterable(*comp);
-            other_text = fresh_temp_name("__given");
-            own_prelude_->add(item_t + " " + other_text + " = " + emit_stored_value_expr(*other) + ";",
-                              !released_quietly(item));
-        } else if (other != nullptr) {
-            if (other->kind != TypedNodeKind::Constant || required(other->type, "type of a literal").id != item.id) {
-                return std::nullopt;
-            }
-            other_text = emit_expr(*other);
+        if (other != nullptr) {
+            const ResolvedType& given = required(other->type, "type of an argument of", key);
+            if (given.id != item.id || given.nullable != item.nullable) return std::nullopt;
+            // Python evaluates it after the whole of a list display (a generator expression's is in a local by now).
+            std::set<std::string> rebound;
+            add_walrus_targets(node, rebound);
+            if (evaluation_order().effect(*other, rebound) != EvalEffect::Inert) return std::nullopt;
         }
-        const auto written = [&] {
-            for (const TypedNode* part : evaluated) hoisted_expr_text_.erase(part);
-        };
         if (sum) {
             const bool is_float = is_core_type(item.id, "float");
             const bool is_int = is_core_type(item.id, "int");
             if (!is_float && !is_int) return std::nullopt;  // a constrained type parameter's start is its own zero
-            const std::string start = other != nullptr ? other_text : is_float ? "0.0" : "0";
+            const std::string start = other != nullptr ? emit_expr(*other) : is_float ? "0.0" : "0";
             const std::string type = is_float ? "double" : "int64_t";
             const std::string total = value_local(node, type, "__sum");
             own_prelude_->add(loops(type + " " + total + " = " + start + ";", [&](std::ostream& o, int at) {
@@ -13917,7 +13996,6 @@ private:
                 return is_float ? total + " += " + item_value + ";"
                                 : total + " = NatPy::rt::natpy_iadd(" + total + ", " + item_value + ");";
             }));
-            written();
             own_prelude_->result = total;
             return total;
         }
@@ -13931,9 +14009,8 @@ private:
         own_prelude_->add(loops("std::optional<" + item_t + "> " + best + ";", [&](std::ostream& o, int at) {
             return "NatPy::rt::natpy_keep_" + name + "<" + item_t + ">(" + best + ", " + item_text(o, at) + ");";
         }), !released_quietly(item));
-        written();
         return other != nullptr
-                   ? "(" + best + ".has_value() ? *" + best + " : " + other_text + ")"
+                   ? "NatPy::rt::natpy_found_or<" + item_t + ">(std::move(" + best + "), " + take_given(*other) + ")"
                    : "NatPy::rt::natpy_kept(std::move(" + best + "), \"" + name + "() iterable argument is empty\")";
     }
 

@@ -1,6 +1,7 @@
 # natpy-test: kind=case expect=run
 # summary: a subclass's reflected operator is asked first through any inherited declaration: with a further defaulted
-#   parameter, overloaded, declared by a generic or plain base, across generic hierarchies
+#   parameter, overloaded, declared by a generic or plain base, across generic hierarchies;
+#   None on the left of a class whose reflected dunder takes None or its own class, beside a forward one
 # exercises: 01-type-system/classes-inheritance.md §5e
 from __future__ import annotations
 
@@ -169,5 +170,88 @@ def test_r3() -> None:
     assert show([x + y for x in qs for y in qs]) == ("['Q+', 'rQ2', 'Q+', 'Q+']")
 
 
+class RootNn:
+    pass
+
+
+class RNn(RootNn):
+    n: int
+
+    def __init__(self, n: int) -> None:
+        self.n = n
+
+    def __add__(self, o: int) -> int:
+        return self.n + o
+
+    def __radd__(self, o: RNn | None) -> int:
+        return -1 if o is None else o.n
+
+    def __sub__(self, o: RNn | None) -> int:
+        return -5 if o is None else o.n
+
+    def __rsub__(self, o: RootNn | None) -> int:
+        return -2 if o is None else 2
+
+    def __mul__(self, o: int) -> int:
+        return o
+
+    def __rmul__(self, o: object | None) -> str:
+        return "None" if o is None else "obj"
+
+    def __mod__(self, o: int) -> int:
+        return o
+
+    def __rmod__(self, o: RNn | None) -> int:
+        return -3 if o is None else o.n
+
+    def __truediv__(self, o: int) -> int:
+        return o
+
+    def __rtruediv__(self, o: RNn | None) -> int:
+        return -4 if o is None else o.n
+
+    def __and__(self, o: int) -> int:
+        return o
+
+    def __rand__(self, o: RNn | None) -> int:
+        return -6
+
+    def __lshift__(self, o: int) -> int:
+        return o
+
+    def __rlshift__(self, o: RNn | None) -> int:
+        return -7
+
+
+class SubNn(RNn):
+    pass
+
+
+class GNn[T]:
+    v: T
+
+    def __init__(self, v: T) -> None:
+        self.v = v
+
+    def __add__(self, o: int) -> int:
+        return o
+
+    def __radd__(self, o: GNn[T] | None) -> T:
+        return self.v if o is None else o.v
+
+
+class GSNn(GNn[int]):
+    pass
+
+
+def test_nn_added() -> None:
+    r = RNn(1)
+    assert show(None + r, None - r, None * r, None % r, None / r, None & r, None << r) == ("-1 -2 None -3 -4 -6 -7")
+    assert show(r + 1, r - None, r - r, r * 2, r % 4, r / 5) == ("2 -5 1 2 4 5")
+    assert show(None + SubNn(3), None - SubNn(3), SubNn(2) - SubNn(3)) == ("-1 -2 3")
+    assert show(None + GNn("x"), GNn(1) + 3, None + GSNn(4)) == ("x 3 4")
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_r3, test_r3.__name__)
+    registry.add_test_method(test_nn_added, test_nn_added.__name__)

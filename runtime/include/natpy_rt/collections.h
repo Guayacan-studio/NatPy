@@ -351,6 +351,15 @@ struct PythonEquator {
     // may be the same callable.
     template <typename R, typename... Args>
     bool operator()(const Function<R(Args...)>& lhs, const Function<R(Args...)>& rhs) const {
+        return natpy_same_callable(lhs, rhs);
+    }
+    template <typename R, typename... Args, typename Q, typename... Brgs>
+        requires(!std::is_same_v<R(Args...), Q(Brgs...)>)
+    bool operator()(const Function<R(Args...)>& lhs, const Function<Q(Brgs...)>& rhs) const {
+        return natpy_same_callable(lhs, rhs);
+    }
+    template <typename F, typename G>
+    static bool natpy_same_callable(const F& lhs, const G& rhs) {
         if (!lhs || !rhs) return !lhs && !rhs;
         const NatpyCallableIdentity& l = lhs.natpy_identity();
         const NatpyCallableIdentity& r = rhs.natpy_identity();
@@ -358,6 +367,12 @@ struct PythonEquator {
         natpy_throw_value_error(
             "callable equality is only supported for plain functions and bound methods of class instances, not lambdas, closures or methods of a value type");
         return false;
+    }
+
+    // Two functions named directly (`C.f == C.g` of static or class methods): by address.
+    template <typename R, typename... Args, typename Q, typename... Brgs>
+    bool operator()(R (*lhs)(Args...), Q (*rhs)(Brgs...)) const noexcept {
+        return natpy_function_identity(lhs) == natpy_function_identity(rhs);
     }
 
     // The same comparison when only one side is already a `Function`:
@@ -510,6 +525,9 @@ inline bool natpy_is_boxed_number(object* o) {
 }
 
 inline std::string natpy_type_name(object* p);
+[[noreturn]] inline void natpy_throw_unordered(const char* op, object* lhs, object* rhs) {
+    natpy_throw_type_error(std::string("'") + op + "' not supported between instances of '" + natpy_type_name(lhs) + "' and '" + natpy_type_name(rhs) + "'");
+}
 
 // `lhs OP rhs` of two objects whose static classes define no such ordering (dunder_concepts.h).
 inline bool natpy_dynamic_order(object* lhs, object* rhs, const char* op) {
@@ -530,7 +548,7 @@ inline bool natpy_dynamic_order(object* lhs, object* rhs, const char* op) {
         int answer = natpy_own_compare(lhs, rhs, own);
         if (answer < 0) answer = natpy_own_compare(rhs, lhs, reflected);
         if (answer >= 0) return answer != 0;
-        natpy_throw_type_error(std::string("'") + op + "' not supported between instances of '" + natpy_type_name(lhs) + "' and '" + natpy_type_name(rhs) + "'");
+        natpy_throw_unordered(op, lhs, rhs);
     }
     const bool equal = op[1] == '=' && order == 0;
     return equal || (op[0] == '<' ? order < 0 : order > 0);

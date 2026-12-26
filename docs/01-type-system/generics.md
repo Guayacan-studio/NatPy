@@ -201,6 +201,10 @@ error: incompatible type: 'T' is not assignable to 'int'
 error: incompatible type: 'int' is not assignable to 'T'
 ```
 
+The last one holds whatever the bound is: inside `def f[T: Shape](x: T) -> T`, a `Shape()` or a `Circle()` is no `T`,
+which the caller may have bound to another class. A bound that nothing derives from (an enum, a `@final` class) is the one
+class `T` can be, so its values are.
+
 Unary operators, `x[i]` and `len(x)` are judged the same way, and so is a `T` used as the index of a list or a string
 (every type it stands for has to be an int, or have `__index__`). A `T` given to a callee's constrained parameter needs a
 constraint set within the callee's: `sum(xs)` of a `list[T]` asks for `[T: (int, float)]`.
@@ -216,8 +220,15 @@ parameters bound by `A`, compares both as `A`, with the ordering that `A` declar
 ### Structural bounds (`class P(Protocol)`)
 
 A nominal bound (`T: Shape`) admits exactly the classes deriving from `Shape` (a call that binds anything else is a
-check error; an empty `[]` for a `list[T]` binds `T` to `Shape`),
-which no primitive and no `@value_type` struct ever can. A **Protocol** bound
+check error; an empty `[]` for a `list[T]`, a `None` for a `T | None` or no argument at all binds `T` to `Shape`),
+which no primitive and no `@value_type` struct ever can.
+
+Where the bound is a generic class (`T: Sequence[Animal]`) and the argument becomes one only by a conversion, the call
+binds `T` to what the argument converts to, not to its own type: a fixed tuple binds the `tuple[Animal, ...]`, and a
+`range` (for `Sequence[int]`) and a `list[Dog]` bind `Sequence[Animal]` itself. A result of type `T` is then of that type,
+where mypy keeps `list[Dog]`. A type argument the program writes itself is not converted: `f[list[Dog]](dogs)` is a check
+error, and so is passing on the `S` of an enclosing `[S: Sequence[Dog]]`. A generic class binds a tuple or a `range` the
+same way, and keeps `list[Dog]`, since C++ holds a class template to no bound. A **Protocol** bound
 says what a type must *have* instead:
 
 ```python
@@ -261,8 +272,24 @@ a compile error). A class may name it as a base, and one that has the members of
 it ([runtime-type-info.md §5b](runtime-type-info.md)). Codegen turns an operator-shaped
 protocol bound into a C++ requires-expression as a backstop —
 `requires(const T& a, const T& b) { { a < b }; }` — behind NatPy's own check,
-which is the primary diagnostic; a protocol member with no operator form
-contributes nothing to that clause.
+which is the primary diagnostic. The right operand is another `T` where the dunder takes an `object` or the protocol, and
+a value of the type it declares otherwise: `__add__(self, o: int)` tests `a + std::declval<const int64_t&>()`. A protocol
+member with no operator form contributes nothing to that clause, and neither do `%` (a class has no C++ operator of
+Python's meaning) and a comparison with another type (a class has it as a member only).
+
+The body reaches such a member through a runtime helper that each instantiation resolves, since a number computes where a
+class has a member to call: `natpy_bound_truediv`/`floordiv`/`mod`/`pow`, `natpy_bound_lt`/`le`/`gt`/`ge` for an ordering
+against another type, and `natpy_bound_getitem`.
+
+On a number, `natpy_member_access` gives a `NatpyNumberMembers`, whose members are the dunders a number has: `x.__lt__(3)`
+works for `T = int` as for a class. An operator that the Protocol declares to return a `float`
+gives one for an `int` too (nullability.md §4.1), and a number whose operator gives a `float` does not satisfy a Protocol
+that declares an `int`:
+
+```
+error: type argument 'float' does not satisfy the bound 'Mods' of type parameter
+       'T' of 'mods': its '__mod__' gives a 'float', where the Protocol declares 'int'
+```
 
 A third bound flavor exists that has no PEP 695 spelling at all: a bare plain
 `Enum` *parameter annotation* desugars to an implicit type parameter bounded by

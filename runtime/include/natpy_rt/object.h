@@ -49,18 +49,44 @@ class type;
 /// observable (shared-libraries.md I2).
 NATPY_RT_API NatPy::rt::Ref<type> __type();
 
+// The dunders of a number, called by name on a value of a type parameter (format_spec.h).
+template <typename T>
+struct NatpyNumberMembers;
+
+// `x` of a type parameter that may stand for a handle, a value type or a number, as what `->` reaches a member through.
+template <typename T>
+decltype(auto) natpy_member_access(const T& x) {
+    if constexpr (requires { x.operator->(); }) return (x);
+    else if constexpr (std::is_arithmetic_v<T>) return NatpyNumberMembers<T>{x};
+    else return std::addressof(x);
+}
+// `x[i]` of a type parameter whose Protocol declares `__getitem__`.
+template <typename T, typename I>
+decltype(auto) natpy_bound_getitem(const T& x, I&& i) {
+    if constexpr (requires { x.operator->(); }) return x->__getitem__(std::forward<I>(i));
+    else return x[std::forward<I>(i)];
+}
+
+// `a OP b` of two types, one a type parameter whose bound declares the ordering against the other: a number or a
+// `@value_type` has the operator, a class only the member, the right operand's the reflected one.
+#define NATPY_RT_BOUND_ORDER(NAME, OP, REFLECTED)                                                     \
+    template <typename A, typename B>                                                                \
+    decltype(auto) NAME(const A& a, const B& b) {                                                    \
+        if constexpr (requires { a OP b; }) return a OP b;                                           \
+        else if constexpr (requires { a->operator OP(b); }) return a->operator OP(b);                \
+        else return natpy_member_access(b)->operator REFLECTED(a);                                   \
+    }
+NATPY_RT_BOUND_ORDER(natpy_bound_lt, <, >)
+NATPY_RT_BOUND_ORDER(natpy_bound_le, <=, >=)
+NATPY_RT_BOUND_ORDER(natpy_bound_gt, >, <)
+NATPY_RT_BOUND_ORDER(natpy_bound_ge, >=, <=)
+#undef NATPY_RT_BOUND_ORDER
+
 // The builtin `type` class. Every NatPy reference type inherits this virtually.
 // Every object's `__class__()` returns one of these (NatpyDynOps, type_info.h).
 // `__name__`/`__module__` are always compile-time string-literal constants
 // (every constructor call below passes a narrow literal), so a
 // non-owning `string_view` is safe for the descriptor's whole lifetime.
-// `x` of a type parameter that may stand for a handle or a value type, as what `->` reaches a member through.
-template <typename T>
-decltype(auto) natpy_member_access(const T& x) {
-    if constexpr (requires { x.operator->(); }) return (x);
-    else return std::addressof(x);
-}
-
 class type : virtual public NatPy::rt::object {
 public:
     NATPY_RT_TYPE_INFO_OF_OWNER(type)

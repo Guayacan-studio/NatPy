@@ -272,7 +272,8 @@ def python_lines(generated: str) -> list[tuple[str, int] | None]:
     for index, line in enumerate(lines):
         match = _LINE.match(line)
         if match:
-            new_name = match.group(2) if match.group(2) is not None else name
+            # Windows spells `os/path.py` as "os\\path.py" there.
+            new_name = match.group(2).replace("\\\\", "/") if match.group(2) is not None else name
             new_number = int(match.group(1))
             end_run(new_number if new_name == name else None)
             run, name, number = [], new_name, new_number
