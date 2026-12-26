@@ -454,7 +454,7 @@ public:
     std::string natpy_own_repr_utf8();
     std::string natpy_own_str_utf8();
     std::string natpy_own_format_utf8(std::string_view spec);
-    bool natpy_own_eq(object* other);
+    int natpy_own_eq(object* other);
     size_t natpy_own_hash();
     bool natpy_own_truthy();
     NatpyItems natpy_own_items(NatpyItemSink& sink);

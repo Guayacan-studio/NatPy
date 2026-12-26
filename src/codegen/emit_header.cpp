@@ -4196,7 +4196,7 @@ void emit_variance_view(std::ostringstream& out, const ClassInterface& ci, const
     out << "    std::string natpy_own_repr_utf8() { return __inner->natpy_dynamic_repr_utf8(); }\n";
     out << "    std::string natpy_own_str_utf8() { return __inner->natpy_dynamic_str_utf8(); }\n";
     out << "    std::string natpy_own_format_utf8(std::string_view spec) { return __inner->natpy_dynamic_format_utf8(spec); }\n";
-    out << "    bool natpy_own_eq(NatPy::rt::object* other) { return __inner->natpy_dynamic_eq(other "
+    out << "    int natpy_own_eq(NatPy::rt::object* other) { return NatPy::rt::natpy_eq_answer_of(__inner.get(), other "
            "!= nullptr ? other->__natpy_view_target__() : other); }\n";
     out << "    size_t natpy_own_hash() { return __inner->natpy_dynamic_hash(); }\n";
     out << "    bool natpy_own_truthy() { return __inner->natpy_dynamic_truthy(); }\n";

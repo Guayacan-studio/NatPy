@@ -181,10 +181,8 @@ bool operator==(const Ref<T>& lhs, const Ref<T>& rhs) {
         if (lhs.operator->() == rhs.operator->()) return true;
         if (!lhs || !rhs) return false;
         // The default `__eq__` leaves the answer to the right operand.
-        if constexpr (std::is_same_v<T, object>) return natpy_objects_eq(lhs.get(), rhs.get());
-        if (lhs->natpy_dynamic_eq(rhs.operator->())) return true;
-        if constexpr (below) return rhs->natpy_dynamic_eq(lhs.operator->());
-        else return false;
+        if constexpr (std::is_same_v<T, object> || below) return natpy_objects_eq(lhs.get(), rhs.get());
+        else return lhs->natpy_dynamic_eq(rhs.operator->());
     }
 }
 template <typename T>
@@ -205,11 +203,15 @@ template <typename T>
 concept NatpyEqTakesNone = requires(T& t) {
     { t.operator==(nullptr) } -> std::same_as<bool>;
 };
+// Whether some `T` may equal None.
+template <typename T>
+inline constexpr bool natpy_may_equal_none_v =
+    NatpyEqTakesNone<T> || std::is_same_v<T, object> || (natpy_below<T>() & NATPY_BELOW_EQ) != 0;
 template <typename T>
 bool natpy_equals_none(const Ref<T>& x) {
     if constexpr (NatpyEqTakesNone<T>) {
         return x->operator==(nullptr);
-    } else if constexpr (std::is_same_v<T, object> || (natpy_below<T>() & NATPY_BELOW_EQ) != 0) {
+    } else if constexpr (natpy_may_equal_none_v<T>) {
         return x->natpy_dynamic_eq(nullptr);
     } else {
         return false;

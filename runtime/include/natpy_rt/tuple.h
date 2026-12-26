@@ -134,12 +134,24 @@ bool natpy_is_none_value(const V& v) {
         return false;
     }
 }
+template <typename V>
+bool natpy_is_or_equals_none(const V& v) {
+    if constexpr (is_ref<V>::value) {
+        return natpy_equals_none(v);
+    } else if constexpr (is_nullable_ref<V>::value) {
+        return v.is_none() || natpy_equals_none(v.unwrap());
+    } else {
+        return natpy_is_none_value(v);
+    }
+}
 template <typename X, typename U>
 bool natpy_tuple_slot_equals(const U& slot, const X& x) {
-    // A `None` on either side equals only another `None` -- decided before overload
+    // A `None` on either side equals another `None`, and an object whose `__eq__` says so -- decided before overload
     // resolution could implicitly turn a bare `nullptr` into some other operand type.
-    if constexpr (std::is_same_v<U, std::nullptr_t> || std::is_same_v<X, std::nullptr_t>) {
-        return natpy_is_none_value(slot) && natpy_is_none_value(x);
+    if constexpr (std::is_same_v<U, std::nullptr_t>) {
+        return natpy_is_or_equals_none(x);
+    } else if constexpr (std::is_same_v<X, std::nullptr_t>) {
+        return natpy_is_or_equals_none(slot);
     } else if constexpr (natpy_both_integral_v<U, X>) {
         // Integers of any signedness by value (primitives.md §2.6).
         return natpy_int_eq(slot, x);
@@ -149,8 +161,7 @@ bool natpy_tuple_slot_equals(const U& slot, const X& x) {
     } else {
         NullableRef<object> a = natpy_convert_elem<NullableRef<object>>(slot);
         NullableRef<object> b = natpy_convert_elem<NullableRef<object>>(x);
-        if (a.is_none() || b.is_none()) return a.is_none() && b.is_none();
-        return PythonEquator{}(a.unwrap(), b.unwrap());
+        return PythonEquator{}(a, b);
     }
 }
 // `t.count(x)` / `t.index(x[, start[, stop]])` on a fixed tuple (05-stdlib/tuple.md §1), with

@@ -7299,7 +7299,7 @@ private:
                 // at every application.
                 diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                           "'return' without a value in a function that returns '" +
-                                              type_identity_display(*declared) + "'",
+                                              shown_type(*declared) + "'",
                                           stmt.span());
             }
         } else if (k == "If") {
@@ -8346,7 +8346,8 @@ private:
         std::optional<ResolvedType> vtype;
         const size_t value_index = 1;
         if (ttype.has_value()) expect_lambdas(value, *ttype);
-        TypedNode vn = ttype.has_value() && is_numeric_primitive(*ttype) ? type_number_operand(value) : type_expr(value);
+        TypedNode vn = ttype.has_value() && is_numeric_primitive(*ttype) ? type_number_operand(value)
+                                                                             : type_right_operand(value, ttype, opkind, /*in_place=*/true);
         if (vn.type.has_value() && right_operand_is_dereferenced(ttype, *vn.type, opkind)) {
             require_non_null_receiver(vn, aug_use, value.span());
         }
@@ -8369,6 +8370,7 @@ private:
                     } else {
                         ResolvedType param = substitute_via_receiver(im->params[0].type, *ci, ttype->id);
                         TypedNode& operand = node.children[value_index];
+                        check_none_argument(operand, param);
                         if (fits_operand(operand, param, &ttype)) {
                             retarget_value_to_target(operand, param);
                             // The operand flows into the dunder's parameter like any argument.
@@ -10664,6 +10666,20 @@ private:
         return is_class_like_type(*tp->bound) && !is_object_id(tp->bound->id) ? &*tp->bound : nullptr;
     }
 
+    // class_bound, a `@value_type` included.
+    const ResolvedType* operand_bound(const ResolvedType& t) {
+        const ResolvedTypeParam* tp = t.is_type_param && !t.is_generator ? type_param_info(t.id.name) : nullptr;
+        const ClassInterface* ci = tp != nullptr && tp->constraints.empty() && tp->bound.has_value() ? find_class_interface(tp->bound->id) : nullptr;
+        return ci != nullptr && ci->is_value_type && ci->enum_kind == EnumKind::None ? &*tp->bound : class_bound(t);
+    }
+
+    // operand_bound, but for a Protocol: a number instantiates one, and compares by C++'s own operator.
+    const ResolvedType* compared_bound(const ResolvedType& t) {
+        const ResolvedType* bound = operand_bound(t);
+        const ClassInterface* ci = bound != nullptr ? find_class_interface(bound->id) : nullptr;
+        return ci != nullptr && !ci->is_protocol ? bound : nullptr;
+    }
+
     std::optional<ResolvedType> element_type_of_iterable(const std::optional<ResolvedType>& iter_type) {
         if (!iter_type.has_value()) return std::nullopt;
         if (const ResolvedType* bound = class_bound(*iter_type)) return element_type_of_iterable(*bound);
@@ -11041,6 +11057,11 @@ private:
         return std::any_of(params.begin(), params.end(), [&](const ResolvedParam& p) { return p.name == name; });
     }
 
+    // The type of the variable `name` that a loop stores its items into; none where the loop declares a new one.
+    std::optional<ResolvedType> kept_loop_variable(const std::string& name) {
+        return bound_in_.empty() || in_scope_here(name) ? lookup_local(name) : std::nullopt;
+    }
+
     // `for x in ...` stores each item into the `x` that a parameter or an earlier binding of an enclosing block declared;
     // it declares a new variable where no such `x` is in scope.
     void check_loop_target_type(const AstNode& target, const std::optional<ResolvedType>& item) {
@@ -11269,7 +11290,7 @@ private:
         // *element* type is a tuple (`zip(a, b)`) yields one tuple per iteration rather than being one.
         if (iter_node.type.has_value() && !iter_node.type->is_generator && known_non_null(iter_node) &&
             is_fixed_tuple_id(iter_node.type->id) && target.kind() == "Name") {
-            std::optional<ResolvedType> predeclared = lookup_local(get_id(target));
+            std::optional<ResolvedType> predeclared = kept_loop_variable(get_id(target));
             if (predeclared.has_value() && holds_each_slot(*predeclared, iter_node.type->id.args)) {
                 elem_type = predeclared;
                 elem_type->is_final = false;
@@ -11289,7 +11310,7 @@ private:
             target.kind() == "Name" ? elem_type : iteration_item_type(iter_type, elem_type);
         std::optional<ResolvedType> declared = item_type;
         if (target.kind() == "Name") {
-            if (std::optional<ResolvedType> predeclared = lookup_local(get_id(target))) declared = predeclared;
+            if (std::optional<ResolvedType> predeclared = kept_loop_variable(get_id(target))) declared = predeclared;
         }
         TypedNode target_node = type_expr(target, /*is_store=*/true);
         bind_target(target, target_node, item_type, nullptr, TargetKind::For, false);
@@ -13436,7 +13457,7 @@ private:
 
     bool types_compatible_for_dunder(const ResolvedType& want, const ResolvedType& have) {
         if (have.is_type_param && !want.is_type_param) {
-            if (const ResolvedType* bound = class_bound(have)) return types_compatible_for_dunder(want, *bound);
+            if (const ResolvedType* bound = operand_bound(have)) return types_compatible_for_dunder(want, *bound);
         }
         if (is_numeric_primitive(want) && is_numeric_primitive(have)) {
             // int/bool promote to float and bool to int -- never the reverse, which C++ would
@@ -13897,7 +13918,29 @@ private:
                     return std::nullopt;
                 }
                 if (m->returns_none) return std::nullopt;
-                if (const ResolvedType* bound = class_bound(param_side)) return operator_result(param_side, *bound, m->name);
+                if (const ResolvedType* bound = class_bound(param_side)) {
+                    const ResolvedType& other = &param_side == &*lt ? *rt : *lt;
+                    if (find_binary_dunder(*decl_ci, bound->id, used, other) == nullptr) {
+                        diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                                  "'" + used + "' of '" + type_identity_display(*bound) + "', the bound of type parameter '" +
+                                                      param_side.id.name + "', does not take a '" +
+                                                      (other.is_none_marker ? "None" : type_identity_display(other)) + "'",
+                                                  span);
+                        return std::nullopt;
+                    }
+                    // An operand that the parameter boxes is converted as an argument is, and the dunder is then named.
+                    ResolvedFunction called = *m;
+                    called.params[0].type = substitute_via_declaring_class(m->params[0].type, *decl_ci, bound->id, used);
+                    const natpy::ir::Flow argument = dunder_argument_flow(called, other);
+                    if (argument.conversions.boxes() && !decl_ci->is_protocol) {
+                        ann.resolved_dunder = used;
+                        ann.dunder_reflected = !forward;
+                        note_callee(ann, *decl_ci, m, /*static_dispatch=*/false, decl_ci);
+                        plan->argument_side = forward ? 1 : 0;
+                        plan->argument = argument;
+                    }
+                    return operator_result(param_side, *bound, m->name);
+                }
                 return m->return_type.id == decl_ci->id ? param_side : m->return_type;
             }
             diagnose_unbounded_type_param_member(param_side, lt->is_type_param ? dunder : used, span);
@@ -13914,10 +13957,13 @@ private:
 
     // The right operand of `left <opkind> right`. One flowing into the `Callable` parameter of the left operand's dunder
     // (`pipe >> (lambda x: x + 1)`) is typed as a call's argument is: a lambda against that slot, a function by its
-    // signature.
-    TypedNode type_right_operand(const AstNode& right, const std::optional<ResolvedType>& left, const std::string& opkind) {
-        const std::string dunder = dunder_names_for_binop(opkind).first;
+    // signature. `in_place`: of `left <opkind>= right`, whose in-place dunder comes first (`event += handler`).
+    TypedNode type_right_operand(const AstNode& right, const std::optional<ResolvedType>& left, const std::string& opkind,
+                                 bool in_place = false) {
         const ClassInterface* ci = left.has_value() ? find_class_interface(left->id) : nullptr;
+        const std::string own = in_place ? inplace_dunder_for(opkind) : "";
+        const bool has_own = in_place && ci != nullptr && find_method_in_class_or_bases(*ci, own) != nullptr;
+        const std::string dunder = has_own ? own : dunder_names_for_binop(opkind).first;
         const ResolvedFunction* m = ci != nullptr ? find_method_in_class_or_bases(*ci, dunder) : nullptr;
         if (m == nullptr || !m->overloads.empty() || m->params.empty() || !is_callable_type(m->params[0].type)) {
             return type_expr(right);
@@ -14495,26 +14541,41 @@ private:
         }
 
         // Ordering a type-parameter operand needs an ordering the parameter
-        // actually has: its bound's `__lt__`. Equality is not checked here --
+        // actually has: its bound's. Equality is not checked here --
         // every value has one (`PythonEquator` dispatches it structurally),
         // exactly as on `object`.
-        if (opkind == "Lt" || opkind == "LtE" || opkind == "Gt" || opkind == "GtE") {
-            for (const ResolvedType* t : {&*lt, &*rt}) {
-                if (!t->is_type_param) continue;
-                static const std::map<std::string, std::pair<std::string, std::string>> kOrders = {
-                    {"Lt", {"__lt__", "__gt__"}}, {"LtE", {"__le__", "__ge__"}}, {"Gt", {"__gt__", "__lt__"}},
-                    {"GtE", {"__ge__", "__le__"}}};
-                const auto& [own, reflected] = kOrders.at(opkind);
-                const ResolvedTypeParam* tp = type_param_info(t->id.name);
-                const ClassInterface* bound = tp != nullptr && tp->bound.has_value() ? find_class_interface(tp->bound->id) : nullptr;
-                // A value has no address to fall back to, so it needs the very ordering; an object raises TypeError.
-                const bool value = bound != nullptr && bound->is_value_type;
-                if (value ? !type_param_provides(*t, own) && !type_param_provides(*t, reflected)
-                          : !type_param_provides(*t, "__lt__")) {
-                    diagnose_unbounded_type_param_member(*t, value ? own : "__lt__", expr.span());
-                }
+        if ((opkind == "Lt" || opkind == "LtE" || opkind == "Gt" || opkind == "GtE") && (lt->is_type_param || rt->is_type_param)) {
+            // `x < a` with `x: T`, `T: A`, and `x < y` of two parameters compare as the bounds do.
+            const ResolvedType* const lb = compared_bound(*lt);
+            const ResolvedType* const rb = compared_bound(*rt);
+            const bool same = lt->id == rt->id;
+            if (!same && (lb != nullptr || !lt->is_type_param) && (rb != nullptr || !rt->is_type_param)) {
+                const ResolvedType l = lb != nullptr ? *lb : *lt;
+                const ResolvedType r = rb != nullptr ? *rb : *rt;
+                const size_t mark = diagnostics_.size();
+                check_compare_pair(expr, l, r, opkind, pair);
+                const bool one_class = pair.rule == ComparePair::Rule::Operands && same_type_identity(l, r) && is_class_like_type(l);
+                if (diagnostics_.size() != mark || (pair.rule != ComparePair::Rule::CommonClass && !one_class)) return;
+                const ResolvedType at = one_class ? without_none(l) : *pair.left.slot;
+                pair.rule = ComparePair::Rule::CommonClass;
+                pair.left = common_class_flow(*lt, at);
+                pair.right = common_class_flow(*rt, at);
                 return;
             }
+            const ResolvedType& t = lt->is_type_param ? *lt : *rt;
+            static const std::map<std::string, std::pair<std::string, std::string>> kOrders = {
+                {"Lt", {"__lt__", "__gt__"}}, {"LtE", {"__le__", "__ge__"}}, {"Gt", {"__gt__", "__lt__"}},
+                {"GtE", {"__ge__", "__le__"}}};
+            const auto& [own, reflected] = kOrders.at(opkind);
+            const ResolvedTypeParam* tp = type_param_info(t.id.name);
+            const ClassInterface* bound = tp != nullptr && tp->bound.has_value() ? find_class_interface(tp->bound->id) : nullptr;
+            // A value has no address to fall back to, so it needs the very ordering; an object of a class with another one
+            // raises TypeError.
+            const bool value = bound != nullptr && bound->is_value_type;
+            const bool provided = type_param_provides(t, own) || type_param_provides(t, reflected) ||
+                                  (!value && (type_param_provides(t, "__lt__") || type_param_provides(t, "__le__")));
+            if (!provided) diagnose_unbounded_type_param_member(t, own, expr.span());
+            return;
         }
 
         if ((opkind == "Lt" || opkind == "LtE" || opkind == "Gt" || opkind == "GtE") && !lt->is_none_marker &&
@@ -14783,24 +14844,29 @@ private:
             }
             return find_class_interface(t.id);
         };
-        const ClassInterface* lci = user_class(*lhs.type);
-        const ClassInterface* rci = user_class(*rhs.type);
+        // A type parameter compares as its bound does.
+        const ResolvedType* const lb = compared_bound(*lhs.type);
+        const ResolvedType* const rb = compared_bound(*rhs.type);
+        const ResolvedType& lt = lb != nullptr ? *lb : *lhs.type;
+        const ResolvedType& rt = rb != nullptr ? *rb : *rhs.type;
+        const ClassInterface* lci = user_class(lt);
+        const ClassInterface* rci = user_class(rt);
         // Two operands of the same class compare through C++'s own operator (a value type's member, the
         // `Ref<T>` glue of dunder_concepts.h).
-        if (lci != nullptr && rci != nullptr && same_type_identity(*lhs.type, *rhs.type)) return;
+        if (lci != nullptr && rci != nullptr && same_type_identity(lt, rt)) return;
         for (int reflected = 0; reflected < 2; ++reflected) {
             const ClassInterface* ci = reflected != 0 ? rci : lci;
-            TypedNode& self = reflected != 0 ? rhs : lhs;
             TypedNode& other = reflected != 0 ? lhs : rhs;
             if (ci == nullptr) continue;
             const std::string& name = reflected != 0 ? it->second.second : it->second.first;
-            const ResolvedFunction* m = find_binary_dunder(*ci, self.type->id, name, *other.type);
+            const TypeId receiver = (reflected != 0 ? rt : lt).id;
+            const ResolvedFunction* m = find_binary_dunder(*ci, receiver, name, *other.type);
             if (m == nullptr) continue;
             pair = ComparePair{};
             pair.rule = ComparePair::Rule::Dunder;
             pair.dunder = name;
             pair.reflected = reflected != 0;
-            pair.param_type = substitute_via_declaring_class(m->params[0].type, *ci, self.type->id, name);
+            pair.param_type = substitute_via_declaring_class(m->params[0].type, *ci, receiver, name);
             pair.param_passing = m->params[0].passing;
             (reflected != 0 ? pair.left : pair.right) = operand_flow(other, pair.param_type);
             return;
@@ -15112,14 +15178,16 @@ private:
                 cur = rt;
                 continue;
             }
+            const size_t mark = diagnostics_.size();
             check_compare_pair(expr, cur, rt, opkind, pair);
+            const bool refused = diagnostics_.size() != mark;
             if (opkind == "In" || opkind == "NotIn") {
                 pair.left = contains_operand_flow(node.children[i], rt);
             }
             resolve_none_equality(node.children[i], node.children[i + 1], opkind, pair);
             // An `object` beside a class: its dunder decides an ordering that takes one.
             const bool at_object = pair.rule == ComparePair::Rule::CommonClass && natpy::analysis::is_core_type(pair.left.slot, "object");
-            if (pair.rule == ComparePair::Rule::Operands || at_object) {
+            if (!refused && (pair.rule == ComparePair::Rule::Operands || at_object)) {
                 resolve_compare_dunder(node.children[i], node.children[i + 1], opkind, expr.span(), pair);
             }
             node.annotations.compare_pairs.push_back(std::move(pair));

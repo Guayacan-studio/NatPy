@@ -202,11 +202,17 @@ void test_objects_of_values() {
     const Ref<object> pair = natpy_box(std::tuple<int64_t, int64_t>{1, 2});
     const Ref<object> single = natpy_box(std::tuple<int64_t>{1});
     NATPY_CHECK(!rt::natpy_tuple_objects_eq(pair.get(), single.get()));
-    NATPY_CHECK(rt::natpy_boxed_eq(Money{3}, natpy_box(Money{3}).get()));
-    NATPY_CHECK(!rt::natpy_boxed_eq(Money{1}, one.get()));
-    NATPY_CHECK(!rt::natpy_boxed_eq(Opaque{1}, one.get()));
+    // 0 or 1, and -1 for an operand it has no answer for.
+    NATPY_CHECK_EQ(rt::natpy_boxed_eq(Money{3}, natpy_box(Money{3}).get()), 1);
+    NATPY_CHECK_EQ(rt::natpy_boxed_eq(Money{3}, natpy_box(Money{4}).get()), 0);
+    NATPY_CHECK_EQ(rt::natpy_boxed_eq(Money{1}, one.get()), -1);
+    NATPY_CHECK_EQ(rt::natpy_boxed_eq(Opaque{1}, one.get()), -1);
+    NATPY_CHECK_EQ(rt::natpy_boxed_eq(int64_t{1}, natpy_box(1.5).get()), 0);
+    NATPY_CHECK_EQ(rt::natpy_boxed_eq(int64_t{1}, natpy_box(Money{1}).get()), -1);
+    NATPY_CHECK_EQ(rt::natpy_boxed_eq(std::tuple<int64_t, int64_t>{1, 2}, one.get()), -1);
     const Ref<Any> any = natpy_make_ref<Any>();
     NATPY_CHECK(!rt::natpy_dynamic_eq_of(any.get(), nullptr));
+    NATPY_CHECK_EQ(rt::natpy_eq_answer_of(any.get(), nullptr), -1);
     const auto numbers = VarTuple<int64_t>::natpy_from_fixed(std::tuple<int, int>{1, 2});
     NATPY_CHECK(!rt::natpy_dynamic_eq_of(numbers.get(), nullptr));
     NATPY_CHECK(!rt::natpy_dynamic_eq_of(numbers.get(), one.get()));

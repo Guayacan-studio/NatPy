@@ -171,13 +171,12 @@ struct NatpyDynOps {
     std::string (*repr)(void* self);
     std::string (*str)(void* self);
     std::string (*format)(void* self, std::string_view spec);
-    bool (*eq)(void* self, object* other);
+    int (*eq)(void* self, object* other);  // 0 or 1, -1 when its `==` takes no such operand
     size_t (*hash)(void* self);
     bool (*truthy)(void* self);  // null: every instance is true
     NatpyItems (*items)(void* self, NatpyItemSink& sink);  // null: no builtin container
     int (*compare)(void* self, object* other, unsigned op);  // null: outside the hierarchies that dispatch comparisons
     bool eq_is_identity;  // `==` is `object`'s own
-    bool eq_takes_any;    // `==` answers for every object, so the other operand is not asked
 };
 ```
 

@@ -25,6 +25,50 @@ class Kind(Enum):
     ONE = 1
 
 
+class Scaled:
+    def __mul__(self, o: int) -> Scaled:
+        return self
+
+    def __lt__(self, o: Scaled) -> bool:
+        return True
+
+
+class Event:
+    def __iadd__(self, h: Callable[[int], None]) -> Event:
+        return self
+
+
+class Total:
+    def __iadd__(self, h: int) -> Total:
+        return self
+
+
+def takes_two(a: int, b: int) -> None:
+    pass
+
+
+def shows(a: int) -> None:
+    pass
+
+
+def in_place_operands(e: Event, n: Total) -> None:
+    e += takes_two  # ERR it takes 2 parameters, the slot passes 1
+    e += lambda: 1  # ERR this lambda takes 0 parameters
+    e += nope  # ERR name 'nope' is not defined
+    e += 3  # ERR 'int' is not assignable to 'Callable[[int], None]'
+    n += shows  # ERR 'Callable[[int], None]' is not assignable to 'int'
+    e += None  # ERR cannot assign None to a value of type 'Callable'
+
+
+def operand_of_a_bound[T: Scaled](x: T, c: A, s: str) -> None:
+    x * c  # ERR '__mul__' of 'Scaled', the bound of type parameter 'T', does not take a 'A'
+    x * s  # ERR '__mul__' of 'Scaled', the bound of type parameter 'T', does not take a 'str'
+    x * None  # ERR does not take a 'None'
+    x < c  # ERR cannot compare incompatible types 'Scaled' and 'A' with '<'
+    c < x  # ERR cannot compare incompatible types 'A' and 'Scaled' with '<'
+    x < 3  # ERR '<' not supported between 'T' and 'int'
+
+
 def unbounded[T](x: T, xs: list[T]) -> None:
     x[0]  # ERR '__getitem__' is not available on type parameter 'T'
     x[0] = 1  # ERR '__setitem__' is not available on type parameter 'T'

@@ -319,7 +319,7 @@ def orders_colors(cs: list[Color], a: Color, b: Color) -> None:
 
 def returns_nothing(n: int) -> int | None:
     if n > 1:
-        return  # ERR 'return' without a value in a function that returns 'int'
+        return  # ERR 'return' without a value in a function that returns 'int | None'
     return n
 
 

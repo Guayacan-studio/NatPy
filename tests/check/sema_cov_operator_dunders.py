@@ -325,7 +325,7 @@ def containers_compared(
 ) -> None:
     a = {"a": [1]} != [(1, 2)]
     b = (1, 2) > e
-    d = f < [[1]]  # ERR cannot compare 'frozenset[int]' and 'list[list[int]]' with '<'  # ERR the comparison dunder does not accept that operand
+    d = f < [[1]]  # ERR cannot compare 'frozenset[int]' and 'list[list[int]]' with '<'
     g = [(1, 2)] == l
     h = t != (1, None)
     i = n > (1 if c else "a")

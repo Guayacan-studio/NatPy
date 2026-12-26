@@ -735,8 +735,9 @@ class declares that dunder ([classes-inheritance.md §5e](../01-type-system/clas
 `S.__eq__`. A dunder that only such a subclass declares is reached too. Where the subclass merely inherits the dunder the
 left operand's runs first, which only a class whose `__lt__` and `__gt__` (or `a == b` and `b == a`) disagree can show.
 Two operands typed `object`, and the elements a container compares by `==`, are asked left first, and the right one where
-the left one's class has no answer (`natpy_objects_eq`): its `__eq__` is `object`'s own, or takes a class of its own rather
-than `object`. So `3 == e` through two `object`s runs `E.__eq__`. Two lists held as `object`, or as sequences of different
+the left one's class has no answer (`natpy_objects_eq`): its `__eq__` is `object`'s own, or takes a class that the right
+one is not an instance of. An answer of `False` is final. None is asked of a class whose `__eq__` takes it, so `None in xs`
+may find an element that says it equals None. So `3 == e` through two `object`s runs `E.__eq__`. Two lists held as `object`, or as sequences of different
 items, are equal when their items are, whatever their element types.
 
 **A comparison dunder that returns no `bool`** (`def __lt__(self, v: object) -> Expr`, the shape of a query builder)

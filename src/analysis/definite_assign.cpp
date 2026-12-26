@@ -378,6 +378,37 @@ private:
     void may_raise(const State& s) {
         if (fields_ != nullptr) throw_point(s);
     }
+    // Whether `e` is a number, a string or None, whose operators run no code of the program.
+    bool is_scalar(const AstNode& e) const {
+        static const std::set<std::string> kScalars = {"int", "float", "bool", "str"};
+        const auto it = types_.find(&e);
+        if (it == types_.end() || !it->second->type.has_value()) return false;
+        const natpy::sema::ResolvedType& t = *it->second->type;
+        return t.is_none_marker || (!t.is_type_param && (t.id.module.empty() || t.id.module == "builtins") && kScalars.count(t.id.name) != 0);
+    }
+    // Whether the operator `e` cannot raise: an identity test, or a comparison, `+`, `-` or `*` of scalars.
+    bool plain_operator(const AstNode& e) const {
+        static const std::set<std::string> kPlain = {"Add", "Sub", "Mult"};
+        if (e.kind() == "UnaryOp") return is_scalar(e.node("operand"));
+        if (e.kind() == "BinOp") {
+            return kPlain.count(e.node("op").kind()) != 0 && is_scalar(e.node("left")) && is_scalar(e.node("right"));
+        }
+        if (e.kind() != "Compare") return false;
+        const NodeList ops = node_list(e.list("ops"));
+        const NodeList rest = node_list(e.list("comparators"));
+        const auto identity = [](const AstNode* op) { return op->kind() == "Is" || op->kind() == "IsNot"; };
+        const auto scalar = [&](const AstNode* operand) { return is_scalar(*operand); };
+        return std::all_of(ops.begin(), ops.end(), identity) ||
+               (is_scalar(e.node("left")) && std::all_of(rest.begin(), rest.end(), scalar));
+    }
+    // Whether the truth of `e` runs no `__bool__` or `__len__` of the program.
+    bool plain_truth(const AstNode& e) const {
+        const auto it = types_.find(&e);
+        if (it == types_.end() || !it->second->type.has_value()) return false;
+        const natpy::sema::ResolvedType& t = *it->second->type;
+        return t.is_none_marker || (!t.is_type_param && !t.is_generator && (t.id.module == "builtins" || find_class(*shared_.interfaces, t.id) == nullptr) &&
+                                    !is_core_type(t.id, "object"));
+    }
 
     State fresh() const {
         State s;
@@ -478,6 +509,7 @@ private:
     // ---- expressions -------------------------------------------------------
 
     void assign_target(const AstNode& t, State& s) {
+        if (t.kind() == "Tuple" || t.kind() == "List") may_raise(s);  // of another length
         for_each_stored(t, [&](const AstNode& stored) {
             if (stored.kind() == "Name") {
                 assign(name_read(&stored), s);
@@ -531,6 +563,7 @@ private:
             }
         }
         expr(e, s);
+        if (!plain_truth(e)) may_raise(s);
         State t = s;
         State f = s;
         if (std::optional<bool> st = static_truth(e)) {
@@ -632,8 +665,9 @@ private:
         if (k == "Attribute") {
             if (e.node("ctx").kind() == "Load") read_member(e, /*called=*/false, s);
             if (!facts(e).field_access) may_raise(s);
-        } else if (k == "Subscript" || k == "BinOp" || k == "UnaryOp" || k == "Compare" || k == "JoinedStr") {
-            may_raise(s);
+        } else if (k == "Subscript" || k == "BinOp" || k == "UnaryOp" || k == "Compare" || k == "JoinedStr" || k == "Starred" ||
+                   k == "Set" || k == "Dict") {  // the last two hash their keys
+            if (!plain_operator(e)) may_raise(s);
         }
     }
 

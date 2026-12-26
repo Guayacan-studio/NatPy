@@ -1486,6 +1486,10 @@ public:
                                          const std::optional<ResolvedType>& self_type, const std::string& dunder,
                                          size_t index) {
         if (text == "this") return emit_stored_value_expr(arg);  // a bare `self`: the parameter takes a handle
+        if (text == "nullptr") {
+            const ResolvedFunction* called = find_method(find_class_interface(self_type, ctx_), dunder, ctx_);
+            return called != nullptr && called->overloads.empty() ? none_literal_for(called->params.at(index).type) : text;
+        }
         if (!arg.type.has_value() || !natpy::sema::is_aggregate_param_type(*arg.type)) {
             return text;
         }
@@ -4510,10 +4514,6 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             if (value_text == "this") value_text = "NatPy::rt::natpy_self_ref(this)";  // a value's `self` is `(*this)`
             value_text = copy_unstable_dunder_arg(value_text, node.children[1], node, target_type, *inplace_dunder, 0);
             value_text = as_nullable_operand(value_text, node.children[1], target_type, *inplace_dunder);
-            if (value_text == "nullptr") {
-                const ResolvedFunction* called = find_method(find_class_interface(target_type, ctx_), *inplace_dunder, ctx_);
-                value_text = none_literal_for(called->params.at(0).type);
-            }
             rhs_expr = target_text + "->" + *inplace_dunder + "(" + value_text + ")";
         } else {
             // No in-place dunder (or the target isn't a class at all) --

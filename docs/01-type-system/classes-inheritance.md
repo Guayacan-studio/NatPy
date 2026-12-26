@@ -359,7 +359,9 @@ The paths are those of definite assignment
 ([control-flow.md §5](../03-semantics/control-flow.md)): a handler finds unset
 what its `try` stores after something that may raise, so
 `try: self.a = f()` with an `except ValueError: pass` is rejected, while a
-handler that raises, stores the field or calls a `NoReturn` function is not.
+handler that raises, stores the field or calls a `NoReturn` function is not. Unpacking, a spread, hashing a key and the
+truth of a class with its own `__bool__` or `__len__` may raise; `is`, and comparing, adding, subtracting or multiplying
+numbers and strings, may not.
 
 The bar is "unsafe sentinel", not "CPython would raise `AttributeError`".
 CPython raises for an unassigned `int` field too, but its empty state here is

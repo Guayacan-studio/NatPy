@@ -210,6 +210,9 @@ An operator resolved through a bound or a constraint set keeps its result a
 shape, `__add__(self, other: Self) -> Self`), so `a + (b - a) * t` stays a
 `T` throughout. Otherwise the declared return type is used.
 
+The other operand has to be one that the bound's dunder takes. An ordering between a `T: A` and an `A`, or between two
+parameters bound by `A`, compares both as `A`, with the ordering that `A` declares.
+
 ### Structural bounds (`class P(Protocol)`)
 
 A nominal bound (`T: Shape`) admits exactly the classes deriving from `Shape` (a call that binds anything else is a
