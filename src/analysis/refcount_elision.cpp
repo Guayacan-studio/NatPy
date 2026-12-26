@@ -2324,7 +2324,7 @@ void run_refcount_elision(std::map<std::string, TypedModule>& typed_modules,
             const ResolvedFunction& rf = function_of(interfaces, key, &owner);
 
             if (!tfb.receiver_name.empty()) {
-                mark_closures_within_frame(tfb.body, closures_within_frame(tfb, &rf, tfb.receiver_name));
+                mark_closures_within_frame(tfb.body, closures_within_frame(tfb));
             }
 
             FunctionCfg cfg = build_function_cfg(tfb, &rf, tfb.receiver_name, types);

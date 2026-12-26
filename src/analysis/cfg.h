@@ -140,8 +140,6 @@ FunctionCfg build_function_cfg(const natpy::ir::TypedFunctionBody& body,
 
 // The lambdas, nested `def`s and bound-method reads of `body` that never outlive the call of `body` that creates
 // them, by AST node (refcount-elision.md "Escape helper"). Anything not proven is left out.
-std::unordered_set<const natpy::frontend::AstNode*> closures_within_frame(const natpy::ir::TypedFunctionBody& body,
-                                                                          const natpy::sema::ResolvedFunction* rf,
-                                                                          const std::string& receiver_name);
+std::unordered_set<const natpy::frontend::AstNode*> closures_within_frame(const natpy::ir::TypedFunctionBody& body);
 
 }  // namespace natpy::analysis

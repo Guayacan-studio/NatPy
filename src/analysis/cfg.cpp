@@ -993,8 +993,7 @@ std::string FunctionCfg::dump(const LivenessResult* live) const {
     return os.str();
 }
 
-std::unordered_set<const AstNode*> closures_within_frame(const TypedFunctionBody& body, const ResolvedFunction*,
-                                                         const std::string&) {
+std::unordered_set<const AstNode*> closures_within_frame(const TypedFunctionBody& body) {
     return std::move(ClosureEscapeScan(body).within_frame);
 }
 
