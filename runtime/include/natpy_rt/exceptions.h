@@ -94,7 +94,7 @@ public:
     Exception() = default;
     void __init__(NatpyExceptionArgs args) {
         message_ = args.str_text;
-        args_ = std::move(args);
+        args_.emplace(std::move(args));
     }
     void __init__(std::string msg) {
         message_ = std::move(msg);

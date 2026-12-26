@@ -234,6 +234,10 @@ def test_move() -> None:
     assert shutil.move(root + "/f", root + "/shut/g") == root + "/shut/g"
     assert _read(root + "/shut/g") == "other" and not os.path.exists(root + "/f")
     _sh("chmod 755 " + root + "/shut")
+    # A rename does not make the directories above its target, the copy that replaces it does.
+    assert shutil.move(root + "/d", root + "/made/here/d") == root + "/made/here/d"
+    assert _read(root + "/made/here/d/f") == "f" and not os.path.exists(root + "/d")
+    os.rename(root + "/made/here/d", root + "/d")
     # Another device, where the system has one at hand.
     if os.path.isdir("/dev/shm"):
         away: str = "/dev/shm/" + root

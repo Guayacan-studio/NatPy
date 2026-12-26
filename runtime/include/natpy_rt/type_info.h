@@ -546,11 +546,13 @@ NATPY_RT_API const NatpyDynOps* dyn_ops_of<type>() noexcept;
 // `type` subobject for a class object (a virtual base, so not at the complete object's address). Reached only from
 // `__natpy_ti__`, so a table's entries are compiled where `D`'s vtable is, not wherever `D`'s TypeInfo is named.
 template <class D>
-NatpyDynTarget dyn_target_of(D* d) noexcept {
+void set_dyn_target(D* d, NatpyDynTarget& out) noexcept {
     if constexpr (!has_own_dyn<D>() && std::is_base_of_v<type, D> && !std::is_same_v<D, type>) {
-        return {static_cast<type*>(d), dyn_ops_of<type>()};
+        out.self = static_cast<type*>(d);
+        out.ops = dyn_ops_of<type>();
     } else {
-        return {d, dyn_ops_of<D>()};
+        out.self = d;
+        out.ops = dyn_ops_of<D>();
     }
 }
 }  // namespace ti_detail
@@ -819,7 +821,7 @@ inline const TypeInfo* object::__natpy_ti__(unsigned op, NatpyDynTarget* dyn) co
         return nullptr;
     }
     if (op & NATPY_TI_OP_BIND) natpy_bind_type<object>(const_cast<object*>(this));
-    if (dyn != nullptr) *dyn = {const_cast<object*>(this), ti_detail::dyn_ops_of<object>()};
+    if (dyn != nullptr) ti_detail::set_dyn_target<object>(const_cast<object*>(this), *dyn);
     return natpy_type_info<object>();
 }
 

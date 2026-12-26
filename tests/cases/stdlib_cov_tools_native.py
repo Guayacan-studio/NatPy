@@ -161,6 +161,7 @@ def test_refusals_of_static_types() -> None:
     error: OSError = OSError("a", "b")
     assert error.errno is None and error.strerror == "b" and OSError(None, "b").errno is None
     assert [OSError(n, "b").errno for n in _numbers()] == [2, None]
+    assert [OSError(name, "b").strerror for name in _names()] == ["b", "b"]
     c: _Counted = _Counted()
     _Counted.value.__delete__(c)
     assert c.value == -1
@@ -168,6 +169,10 @@ def test_refusals_of_static_types() -> None:
 
 def _numbers() -> list[int | None]:
     return [2, None]
+
+
+def _names() -> list[str | None]:
+    return ["a", None]
 
 
 def _type_error(run: Callable[[], None]) -> bool:

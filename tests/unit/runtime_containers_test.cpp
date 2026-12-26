@@ -274,6 +274,8 @@ void test_lookup_keys() {
     NATPY_REQUIRE(found.has_value());
     NATPY_CHECK((*found)->len() == 2 && *(*found)->begin() == 2);
     NATPY_CHECK(!rt::natpy_lookup_key<Ints>(std::tuple<double, int64_t>{1.5, 1}).has_value());
+    NATPY_CHECK(rt::natpy_lookup_key<Ints>(std::tuple<double>{2.0}).has_value());
+    NATPY_CHECK(!rt::natpy_lookup_key<Ints>(std::tuple<double>{1.5}).has_value());
     using Bits = std::tuple<bool, bool>;
     NATPY_CHECK(rt::natpy_lookup_key<Bits>(VarTuple<int64_t>::natpy_from_fixed(std::tuple<int, int>{1, 0})) ==
                 std::optional<Bits>(Bits{true, false}));

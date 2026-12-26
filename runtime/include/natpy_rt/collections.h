@@ -1214,10 +1214,13 @@ struct NatpyEqMatcher {
 
     // A fixed-shape tuple against `tuple[E, ...]` elements compares in place: no key is built.
     static constexpr bool kFixedAgainstVarTuple = natpy_is_var_tuple_handle_v<T> && natpy_is_std_tuple_v<X>;
+    // The types alone say that some element may equal `x`.
+    static constexpr bool kAlwaysPossible = std::is_same_v<X, T> || kFixedAgainstVarTuple ||
+                                            (natpy_is_handle_v<T> && natpy_is_handle_v<X>) ||
+                                            (natpy_is_none_value_v<T> && natpy_is_none_value_v<X>);
 
     bool possible() const {
-        if constexpr (std::is_same_v<X, T> || kFixedAgainstVarTuple || (natpy_is_handle_v<T> && natpy_is_handle_v<X>) ||
-                      (natpy_is_none_value_v<T> && natpy_is_none_value_v<X>)) {
+        if constexpr (kAlwaysPossible) {
             return true;
         } else if constexpr (natpy_is_none_value_v<T>) {
             return natpy_is_none(x);

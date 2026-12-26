@@ -10,6 +10,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -20,6 +21,7 @@
 #include <iterator>
 #include <limits>
 #include <string>
+#include <thread>
 #include <vector>
 
 #if !defined(_WIN32)
@@ -1051,6 +1053,32 @@ void test_zip_writer_errors() {
         NATPY_CHECK(contains(writer.error(), "or is being written"));
     }
 #endif
+
+    // A file another process cuts or extends while it is read: each once the archive's growth shows that reading began.
+    for (const bool grows : {false, true}) {
+        const fs::path source = dir.path() / "changing.bin";
+        const fs::path archive = dir.path() / "changing.zip";
+        constexpr std::uintmax_t kSize = std::uintmax_t{64} << 20;
+        std::ofstream(source, std::ios::binary).close();
+        fs::resize_file(source, kSize);
+        ZipWriter writer;
+        ZipOptions stored;
+        stored.compression_level = 0;
+        NATPY_REQUIRE(writer.open(archive, stored));
+        std::atomic<bool> added{false};
+        std::thread other([&] {
+            std::error_code ec;
+            while (!added && (fs::file_size(archive, ec) < 4096 || ec)) std::this_thread::yield();
+            fs::resize_file(source, grows ? kSize + 1 : 1, ec);
+        });
+        const bool whole = writer.add_file("x.bin", source);
+        added = true;
+        other.join();
+        NATPY_CHECK(!whole);
+        // miniz refuses what is more than the size it was told; it stores less without a word.
+        NATPY_CHECK(contains(writer.error(), grows ? "cannot add the entry" : "or is being written"));
+        NATPY_CHECK(!fs::exists(archive));
+    }
 
     // An archive that is never finished does not stay behind.
     {
