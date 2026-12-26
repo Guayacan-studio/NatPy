@@ -1,5 +1,6 @@
 # natpy-test: kind=case expect=run
-# summary: dataclasses over classes that inherit a dataclass's constructor, generic ones included
+# summary: dataclasses over classes that inherit a dataclass's constructor, generic ones included;
+#   ordered dataclasses and value types held as objects
 # exercises: 01-type-system/classes-inheritance.md §5a
 from __future__ import annotations
 
@@ -152,5 +153,98 @@ def test_d() -> None:
     )
 
 
+@dataclass(order=True)
+class DOb:
+    a: int
+    b: str
+
+
+@dataclass(order=True)
+class EOb(DOb):
+    c: int
+
+
+class FOb(DOb):
+    pass
+
+
+@dataclass
+class NOb:
+    a: int
+
+
+@dataclass(order=True)
+class WOb[T]:
+    a: T
+
+
+class WIOb(WOb[int]):
+    pass
+
+
+@dataclass(order=True)
+class POb:
+    a: object
+
+
+@value_type
+@dataclass(frozen=True, order=True)
+class VOb:
+    a: int
+
+
+@value_type
+class UOb:
+    a: int
+
+    def __init__(self, a: int) -> None:
+        self.a = a
+
+    def __lt__(self, o: UOb) -> bool:
+        return self.a < o.a
+
+
+def cmp_ob(x: object, y: object) -> str:
+    out = ""
+    try:
+        out += str(x < y)
+    except TypeError as e:
+        out += str(e)
+    try:
+        out += str(x <= y)
+    except TypeError as e:
+        out += " TE"
+    try:
+        out += str(x > y)
+    except TypeError as e:
+        out += " TE"
+    try:
+        out += str(x >= y)
+    except TypeError as e:
+        out += " TE"
+    return out
+
+
+def test_ob_added() -> None:
+    assert show(cmp_ob(DOb(1, "b"), DOb(1, "c"))) == ("TrueTrueFalseFalse")
+    assert show(cmp_ob(EOb(1, "b", 2), EOb(1, "b", 1))) == ("FalseFalseTrueTrue")
+    assert show(cmp_ob(DOb(1, "b"), EOb(1, "c", 2))) == (
+        "'<' not supported between instances of 'DOb' and 'EOb' TE TE TE"
+    )
+    assert show(cmp_ob(EOb(1, "b", 2), DOb(1, "c"))) == (
+        "'<' not supported between instances of 'EOb' and 'DOb' TE TE TE"
+    )
+    assert show(cmp_ob(FOb(1, "b"), FOb(1, "c"))) == ("TrueTrueFalseFalse")
+    assert show(cmp_ob(FOb(1, "b"), DOb(1, "c"))) == ("'<' not supported between instances of 'FOb' and 'DOb' TE TE TE")
+    assert show(cmp_ob(NOb(1), NOb(2))) == ("'<' not supported between instances of 'NOb' and 'NOb' TE TE TE")
+    assert show(cmp_ob(DOb(1, "b"), 3)) == ("'<' not supported between instances of 'DOb' and 'int' TE TE TE")
+    assert show(cmp_ob(POb(DOb(1, "a")), POb(DOb(2, "a")))) == ("TrueTrueFalseFalse")
+    assert show(cmp_ob(VOb(1), VOb(2))) == ("TrueTrueFalseFalse")
+    assert show(cmp_ob(UOb(1), UOb(2))) == ("True TEFalse TE")
+    xs: list[object] = [DOb(2, "a"), DOb(1, "z"), DOb(1, "b")]
+    assert show(sorted(xs)) == ("[DOb(a=1, b='b'), DOb(a=1, b='z'), DOb(a=2, b='a')]")
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_d, test_d.__name__)
+    registry.add_test_method(test_ob_added, test_ob_added.__name__)

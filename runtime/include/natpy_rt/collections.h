@@ -510,6 +510,9 @@ inline bool natpy_is_boxed_number(object* o) {
 }
 
 inline std::string natpy_type_name(object* p);
+[[noreturn]] inline void natpy_throw_unordered(const char* op, object* lhs, object* rhs) {
+    natpy_throw_type_error(std::string("'") + op + "' not supported between instances of '" + natpy_type_name(lhs) + "' and '" + natpy_type_name(rhs) + "'");
+}
 
 // `lhs OP rhs` of two objects whose static classes define no such ordering (dunder_concepts.h).
 inline bool natpy_dynamic_order(object* lhs, object* rhs, const char* op) {
@@ -530,7 +533,7 @@ inline bool natpy_dynamic_order(object* lhs, object* rhs, const char* op) {
         int answer = natpy_own_compare(lhs, rhs, own);
         if (answer < 0) answer = natpy_own_compare(rhs, lhs, reflected);
         if (answer >= 0) return answer != 0;
-        natpy_throw_type_error(std::string("'") + op + "' not supported between instances of '" + natpy_type_name(lhs) + "' and '" + natpy_type_name(rhs) + "'");
+        natpy_throw_unordered(op, lhs, rhs);
     }
     const bool equal = op[1] == '=' && order == 0;
     return equal || (op[0] == '<' ? order < 0 : order > 0);

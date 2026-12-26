@@ -3309,14 +3309,20 @@ void emit_glue_pair(std::ostringstream& out, const ClassInterface& ci, const Ann
     // taking a base class, which the forward operator of the left operand's class
     // asks where it comes first (emit_reflected_slots). With no
     // forward dunder declared the reflected one is the only lowering there is.
+    // None has no forward one, so a dropped operator that takes it still does.
+    bool takes_none = false;
     for (const ResolvedFunction* rev : revs) {
         const std::vector<TypeId> mro =
             natpy::sema::class_mro(ci.id, [&](const TypeId& id) { return find_class_interface(id, ctx); });
         const bool takes_own_kind = std::any_of(mro.begin(), mro.end(), [&](const TypeId& id) {
             return rev->params[0].type.id.name == id.name && rev->params[0].type.id.module == id.module;
         });
-        if (takes_own_kind && find_method_recursive(ci, python_op, ctx) != nullptr) continue;
-        for (const Operand& other : operand_forms(*rev)) {
+        std::vector<Operand> forms = operand_forms(*rev);
+        if (takes_own_kind && find_method_recursive(ci, python_op, ctx) != nullptr) {
+            if (!rev->params[0].type.nullable || std::exchange(takes_none, true)) continue;
+            forms = {{forms.front().prefix, "decltype(NatPy::rt::natpy_none)", "", ""}};
+        }
+        for (const Operand& other : forms) {
             out << other.prefix << "inline " << render_return_type(*rev, current_module, &ctx) << " operator" << op_symbol
                 << "(" << other.type << " lhs, const " << self_type << "& rhs) {\n"
                 << "    if (!rhs) NatPy::rt::natpy_throw_null_pointer_exception(\"binary op on None\");\n"
@@ -3465,8 +3471,8 @@ void emit_ref_dataclass_dunders(std::ostringstream& out, const ClassInterface& c
         out << "    virtual bool operator" << d.op << "(" << dataclass_dunder_param_type(ci, d.name, ctx) << " other)"
             << (ancestor_has_dunder(ci, d.name, ctx) ? " override" : "") << " {\n"
             << "        auto* peer = NatPy::rt::natpy_dataclass_peer(this, other.get());\n"
-            << "        if (peer == nullptr) NatPy::rt::natpy_throw_type_error(\"'" << d.op
-            << "' not supported between instances of '" << ci.name << "' and another class\");\n"
+            << "        if (peer == nullptr) NatPy::rt::natpy_throw_unordered(\"" << d.op
+            << "\", this, other.get());\n"
             << "        return NatPy::rt::natpy_dataclass_order(NatPy::rt::NatpyOrderOp::" << d.kind << ", std::tie("
             << joined(compared, "this->") << "), std::tie(" << joined(compared, "peer->") << "));\n    }\n";
     }
@@ -3524,9 +3530,10 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
         const bool orders = ci.type_params.empty() && std::any_of(mro.begin(), mro.end(), [&](const TypeId& id) {
             const ClassInterface* c = lookup(id);
             return c != nullptr && c->type_params.empty() &&
-                   std::any_of(c->methods.begin(), c->methods.end(), [](const ResolvedFunction& m) {
-                       return m.name == "__lt__" || m.name == "__le__" || m.name == "__gt__" || m.name == "__ge__";
-                   });
+                   ((!c->is_interface && natpy::sema::dataclass_synthesizes_dunder(*c, "__lt__")) ||
+                    std::any_of(c->methods.begin(), c->methods.end(), [](const ResolvedFunction& m) {
+                        return m.name == "__lt__" || m.name == "__le__" || m.name == "__gt__" || m.name == "__ge__";
+                    }));
         });
         if (orders) out << "    static constexpr bool natpy_orders = true;\n";
         if (below != "0" || inherited) out << "    static constexpr unsigned natpy_redefined_below = " << below << ";\n";
