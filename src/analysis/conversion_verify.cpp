@@ -175,13 +175,7 @@ private:
                     }
                     have = *step.to;
                     break;
-                case ConversionKind::Unwrap:
-                case ConversionKind::FromObject:
-                case ConversionKind::Downcast:
-                case ConversionKind::Tuple:
-                case ConversionKind::Number:
-                case ConversionKind::NullableUpcast:
-                case ConversionKind::ExactCast:
+                default:  // any other step says where it ends
                     have = *step.to;
                     break;
             }

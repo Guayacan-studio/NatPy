@@ -952,7 +952,7 @@ private:
 
 }  // namespace
 
-std::string FunctionCfg::dump(const LivenessResult* live) const {
+std::string FunctionCfg::dump(const LivenessResult& live) const {
     std::ostringstream os;
     os << "cfg " << qualified_name << "  entry=B" << entry << "\n";
     os << "  ref_names:";
@@ -984,7 +984,7 @@ std::string FunctionCfg::dump(const LivenessResult* live) const {
         os << "\n";
         for (const Event& e : b.events) {
             os << "      " << (e.kind == Event::Kind::Read ? "read " : "def  ") << e.var;
-            if (live != nullptr && e.kind == Event::Kind::Read && live->is_true_last_use(&e)) {
+            if (e.kind == Event::Kind::Read && live.is_true_last_use(&e)) {
                 os << " LAST";
             }
             os << "\n";

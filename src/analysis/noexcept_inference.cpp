@@ -1403,12 +1403,8 @@ private:
             const Fact& f = facts_[{DepKind::Body, key}];
             std::string reason = f.local.reason;
             if (reason.empty() && !f.value) {
-                for (const Dep& d : f.local.deps) {
-                    if (!holds(d)) {
-                        reason = "dep:" + d.key;
-                        break;
-                    }
-                }
+                reason = "dep:" + std::find_if(f.local.deps.begin(), f.local.deps.end(),
+                                               [&](const Dep& d) { return !holds(d); })->key;
             }
             std::cerr << "noexcept: " << key << " nothrow=" << rf->nothrow << " emitted=" << emits_noexcept(*rf)
                       << " reason=" << reason << "\n";

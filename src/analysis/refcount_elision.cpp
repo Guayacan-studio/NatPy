@@ -2364,7 +2364,7 @@ void run_refcount_elision(std::map<std::string, TypedModule>& typed_modules,
             if (dump) {
                 std::cerr << "=== refcount-elision " << module_name << " === (" << moves << " moves, "
                           << cursors << " cursors)\n"
-                          << cfg.dump(&live) << dump_ssa(ssa, esc);
+                          << cfg.dump(live) << dump_ssa(ssa, esc);
             }
 
             // Phase 4 fact-gathering: eligible functions only. A method taken

@@ -43,32 +43,15 @@ EscapeResult compute_escape(const FunctionCfg& cfg, const SsaResult& ssa) {
                 auto rit = ssa.read_value.find(&e);
                 if (rit == ssa.read_value.end()) break;  // nothing reaches this block
                 const SsaValueId rv = rit->second;
-                switch (e.role) {
-                    case ReadRole::AssignRHS:
-                        if (saw_def) {
-                            pending_rhs.clear();
-                            saw_def = false;
-                        }
-                        pending_rhs.push_back(rv);
-                        break;
-                    case ReadRole::StoreRHS:
-                    case ReadRole::ReturnValue:
-                    case ReadRole::ContainerElement:
-                    case ReadRole::ClosureCapture:
-                        mark(rv);
-                        pending_rhs.clear();
-                        saw_def = false;
-                        break;
-                    case ReadRole::Plain:
-                    case ReadRole::CallArg:
-                    case ReadRole::MethodReceiver:
-                    case ReadRole::AttrBase:
-                    case ReadRole::SubscriptBase:
-                    case ReadRole::IterSource:
-                    case ReadRole::Identity:
-                        pending_rhs.clear();
-                        saw_def = false;
-                        break;
+                const bool renames = e.role == ReadRole::AssignRHS;
+                if (!renames || saw_def) {
+                    pending_rhs.clear();
+                    saw_def = false;
+                }
+                if (renames) pending_rhs.push_back(rv);
+                if (e.role == ReadRole::StoreRHS || e.role == ReadRole::ReturnValue ||
+                    e.role == ReadRole::ContainerElement || e.role == ReadRole::ClosureCapture) {
+                    mark(rv);
                 }
             } else {  // Def -- the target of the pending assignment(s)
                 for (SsaValueId src : pending_rhs) sources_of[ssa.def_value_id.at(&e)].push_back(src);

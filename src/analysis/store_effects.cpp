@@ -634,12 +634,10 @@ private:
     // evaluated before its value (store-effects.md §3).
     void store_into(TypedNode& target, Eff& e) {
         switch (target.kind) {
-        case TypedNodeKind::Name: {
-            std::string id = name_of(target);
-            if (global_names_.count(id) != 0) e.globals.insert(module_ + "::" + id);
+        case TypedNodeKind::Name:
+            if (global_names_.count(name_of(target)) != 0) e.globals.insert(module_ + "::" + name_of(target));
             release_of(target.type, e);
             return;
-        }
         case TypedNodeKind::Attribute: {
             for (TypedNode& c : target.children) e.merge(walk(c));
             if (std::string key = class_attr_key(target); !key.empty()) {

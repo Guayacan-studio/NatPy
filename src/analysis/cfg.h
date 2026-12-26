@@ -123,7 +123,7 @@ struct FunctionCfg {
     // A readable multi-line dump (blocks, edges, events) for the
     // NATPY_DUMP_REFCOUNT debug path and the e2e analysis test. When `live`
     // is given, a read that is a true last use is tagged ` LAST`.
-    std::string dump(const LivenessResult* live = nullptr) const;
+    std::string dump(const LivenessResult& live) const;
 };
 
 // Builds the CFG for `body`. `rf` (never null) supplies the parameter list;
