@@ -167,7 +167,18 @@ void test_win32_errors() {
     NATPY_CHECK_EQ(error_of(ERROR_ALREADY_EXISTS), EEXIST);
     NATPY_CHECK_EQ(error_of(ERROR_FILE_EXISTS), EEXIST);
     NATPY_CHECK_EQ(error_of(ERROR_NOT_SAME_DEVICE), EXDEV);
+    NATPY_CHECK_EQ(error_of(ERROR_BAD_NETPATH), ENOENT);
+    NATPY_CHECK_EQ(error_of(ERROR_BAD_NET_NAME), ENOENT);
+    NATPY_CHECK_EQ(error_of(ERROR_FILENAME_EXCED_RANGE), ENOENT);
+    NATPY_CHECK_EQ(error_of(ERROR_NOT_READY), EACCES);
+    NATPY_CHECK_EQ(error_of(ERROR_LOCK_VIOLATION), EACCES);
+    NATPY_CHECK_EQ(error_of(ERROR_DIR_NOT_EMPTY), ENOTEMPTY);
+    NATPY_CHECK_EQ(error_of(ERROR_DIRECTORY), ENOTDIR);
+    NATPY_CHECK_EQ(error_of(ERROR_DISK_FULL), ENOSPC);
+    NATPY_CHECK_EQ(error_of(ERROR_NOT_ENOUGH_QUOTA), ENOMEM);
     NATPY_CHECK_EQ(error_of(ERROR_INVALID_PARAMETER), EINVAL);
+    NATPY_CHECK_EQ(error_of(ERROR_INVALID_FUNCTION), EINVAL);
+    NATPY_CHECK_EQ(error_of(0xFFFFFFFF), EINVAL);
 }
 #endif
 
@@ -186,7 +197,7 @@ void test_processes([[maybe_unused]] const char* self) {
     NATPY_CHECK(os::kill_(0x7ffffffc, 9) == -1 && errno == ESRCH);
 #else
     NATPY_CHECK_EQ(os::pclose_(os::popen_("exit 3", "r")), int64_t{3} << 8);
-    NATPY_CHECK_EQ(os::pclose_(os::popen_("kill -9 $$", "r")), int64_t{-9});
+    NATPY_CHECK_EQ(os::pclose_(os::popen_("kill -9 $$", "r")), int64_t{-9 * 256});
     // Somebody else waited for the child.
     const int64_t reaped = os::popen_("exit 0", "r");
     while (::waitpid(-1, nullptr, 0) == -1 && errno == EINTR) {

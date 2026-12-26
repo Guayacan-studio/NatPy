@@ -148,17 +148,28 @@ inline int64_t getpid_() {
 }
 
 #if defined(_WIN32)
-// The errno of a Win32 error, as CPython's OSError has it (PC/errmap.h); returns -1 for a failed call to return.
+// The errno CPython gives each range of Win32 errors (PC/errmap.h); any other is EINVAL.
+struct Win32Errno {
+    DWORD first, last;
+    int error;
+};
+inline constexpr Win32Errno kWin32Errnos[] = {
+        {2, 3, ENOENT}, {4, 4, EMFILE}, {5, 5, EACCES}, {6, 6, EBADF}, {7, 9, ENOMEM}, {10, 10, E2BIG},
+        {11, 11, ENOEXEC}, {15, 15, ENOENT}, {16, 16, EACCES}, {17, 17, EXDEV}, {18, 18, ENOENT}, {19, 36, EACCES},
+        {53, 53, ENOENT}, {65, 65, EACCES}, {67, 67, ENOENT}, {80, 80, EEXIST}, {82, 83, EACCES}, {89, 89, EAGAIN},
+        {108, 108, EACCES}, {109, 109, EPIPE}, {112, 112, ENOSPC}, {114, 114, EBADF}, {128, 129, ECHILD},
+        {130, 130, EBADF}, {132, 132, EACCES}, {145, 145, ENOTEMPTY}, {158, 158, EACCES}, {161, 161, ENOENT},
+        {164, 164, EAGAIN}, {167, 167, EACCES}, {183, 183, EEXIST}, {188, 202, ENOEXEC}, {206, 206, ENOENT},
+        {215, 215, EAGAIN}, {232, 232, EPIPE}, {258, 258, ETIMEDOUT}, {267, 267, ENOTDIR}, {1113, 1113, EILSEQ},
+        {1816, 1816, ENOMEM},
+};
+
+// Sets errno to the last Win32 error's; returns -1 for a failed call to return.
 inline int fail_with_last_error_() {
-    switch (::GetLastError()) {
-        case ERROR_FILE_NOT_FOUND:
-        case ERROR_PATH_NOT_FOUND: errno = ENOENT; break;
-        case ERROR_ACCESS_DENIED:
-        case ERROR_SHARING_VIOLATION: errno = EACCES; break;
-        case ERROR_ALREADY_EXISTS:
-        case ERROR_FILE_EXISTS: errno = EEXIST; break;
-        case ERROR_NOT_SAME_DEVICE: errno = EXDEV; break;
-        default: errno = EINVAL;
+    const DWORD code = ::GetLastError();
+    errno = EINVAL;
+    for (const Win32Errno& row : kWin32Errnos) {
+        if (row.first <= code && code <= row.last) errno = row.error;
     }
     return -1;
 }
@@ -521,8 +532,6 @@ inline int stat_fill(const char* path, int follow, int64_t* st_mode,
 #if defined(_WIN32)
     (void)follow;
     struct __stat64 sb;
-    WIN32_FILE_ATTRIBUTE_DATA fad;
-    if (!::GetFileAttributesExA(path, GetFileExInfoStandard, &fad)) return fail_with_last_error_();
     if (::_stat64(path, &sb) != 0) return -1;
     *st_uid = 0;
     *st_gid = 0;
@@ -531,9 +540,20 @@ inline int stat_fill(const char* path, int follow, int64_t* st_mode,
     *st_dev = static_cast<int64_t>(sb.st_dev);
     *st_nlink = static_cast<int64_t>(sb.st_nlink);
     *st_size = static_cast<int64_t>(sb.st_size);
-    filetime_split_(fad.ftLastAccessTime, atime, atime_ns);
-    filetime_split_(fad.ftLastWriteTime, mtime, mtime_ns);
-    filetime_split_(fad.ftCreationTime, ctime_out, ctime_ns);
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    if (::GetFileAttributesExA(path, GetFileExInfoStandard, &fad)) {
+        filetime_split_(fad.ftLastAccessTime, atime, atime_ns);
+        filetime_split_(fad.ftLastWriteTime, mtime, mtime_ns);
+        filetime_split_(fad.ftCreationTime, ctime_out, ctime_ns);
+        return 0;
+    }
+    // A device (`nul`), a file held exclusively or an empty drive's root has no attributes to read: whole seconds.
+    *atime_ns = static_cast<int64_t>(sb.st_atime) * INT64_C(1000000000);
+    *mtime_ns = static_cast<int64_t>(sb.st_mtime) * INT64_C(1000000000);
+    *ctime_ns = static_cast<int64_t>(sb.st_ctime) * INT64_C(1000000000);
+    *atime = static_cast<double>(sb.st_atime);
+    *mtime = static_cast<double>(sb.st_mtime);
+    *ctime_out = static_cast<double>(sb.st_ctime);
     return 0;
 #else
     struct stat sb;
@@ -802,7 +822,7 @@ inline int64_t popen_(const char* cmd, const char* mode) {
 // the encoding CPython's `os.popen(...).close()` uses (`os._wrap_close.
 // close`, Lib/os.py): 0 -> the caller maps it to `None`; a non-zero clean
 // exit N -> `N` on Windows but `N << 8` on POSIX ("match old behavior");
-// a signal S -> `-(S << 8)`-ish on POSIX (kept as the raw negative here).
+// a signal S -> `-(S << 8)` on POSIX.
 // `pclose` itself failing -> -1 with `errno` set.
 inline int64_t pclose_(int64_t handle) {
 #if defined(NATPY_OS_NO_CHILD_PROCESSES)
@@ -814,7 +834,7 @@ inline int64_t pclose_(int64_t handle) {
 #else
     int rc = ::pclose(reinterpret_cast<std::FILE*>(handle));
     if (rc == -1) return -1;
-    return WIFEXITED(rc) ? static_cast<int64_t>(WEXITSTATUS(rc)) << 8 : -static_cast<int64_t>(WTERMSIG(rc));
+    return INT64_C(256) * (WIFEXITED(rc) ? WEXITSTATUS(rc) : -WTERMSIG(rc));
 #endif
 }
 
