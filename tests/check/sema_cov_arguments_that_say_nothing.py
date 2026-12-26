@@ -40,7 +40,7 @@ def a_deduced_call() -> None:
 
 def a_lambda_called_with_too_few() -> None:
     h = lambda a, c: lambda b: a + b
-    print(h(1)(2))  # ERR cannot call a value of no known type
+    print(h(1)(2))  # ERR this lambda is missing the argument 'c'
 
 
 def numbers_of_none() -> None:

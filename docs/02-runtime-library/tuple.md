@@ -296,7 +296,10 @@ alone, to any depth: `(1, (2, 3))` fills a `tuple[int, tuple[int, ...]]`,
 `std::tuple<slots...>{...}`, with the elements evaluated in order. A fixed
 tuple that is not a display (a variable, a call) converts element by element
 only where C++'s own `std::tuple` conversion does not reach: a boxed value, a
-handle both upcast and made nullable, a nested tuple of another kind. A
+handle that is or becomes nullable, a view (`Iterable[Dog]` as an
+`Iterable[Animal]`), a function of another signature, a nested tuple of another
+kind. An item with no such conversion (`list[int]` for `list[str]`, an object with
+`__call__` for a `Callable`) is a compile error. A
 walrus into a typed local and each target of `a, b = value` (§4a) are slots
 like any other.
 
