@@ -14546,6 +14546,7 @@ private:
             const std::string& name = reflected != 0 ? it->second.second : it->second.first;
             const ResolvedFunction* m = find_binary_dunder(*ci, self.type->id, name, *other.type);
             if (m == nullptr) continue;
+            pair = ComparePair{};
             pair.rule = ComparePair::Rule::Dunder;
             pair.dunder = name;
             pair.reflected = reflected != 0;
@@ -14554,7 +14555,7 @@ private:
             (reflected != 0 ? pair.left : pair.right) = operand_flow(other, pair.param_type);
             return;
         }
-        if (lci != nullptr || rci != nullptr) {
+        if (pair.rule == ComparePair::Rule::Operands && (lci != nullptr || rci != nullptr)) {
             const bool declares = (lci != nullptr && find_method_in_class_or_bases(*lci, it->second.first) != nullptr) ||
                                   (rci != nullptr && find_method_in_class_or_bases(*rci, it->second.second) != nullptr);
             if (declares) {
@@ -14608,7 +14609,8 @@ private:
         return false;
     }
 
-    // `x == None`: the class's `__eq__` when its parameter admits None, else the answer `x is None` gives.
+    // `x == None`: the class's `__eq__` when its parameter admits None, else the answer `x is None` gives. `x != None` asks
+    // its `__ne__` first.
     void resolve_none_equality(const TypedNode& lhs, const TypedNode& rhs, const std::string& opkind, ComparePair& pair) {
         if (opkind != "Eq" && opkind != "NotEq") return;
         auto is_none = [](const TypedNode& n) { return is_none_literal(*n.ast); };
@@ -14619,13 +14621,18 @@ private:
         const TypedNode& self = reflected ? rhs : lhs;
         if (!self.type.has_value() || self.type->is_type_param || self.type->is_none_marker) return;
         const ClassInterface* ci = find_class_interface(self.type->id);
-        const ResolvedFunction* m = ci != nullptr ? find_method_in_class_or_bases(*ci, "__eq__") : nullptr;
-        if (m == nullptr || !takes_one_operand(*m) || !m->params[0].type.nullable) return;
-        pair.rule = ComparePair::Rule::Dunder;
-        pair.dunder = "__eq__";
-        pair.reflected = reflected;
-        pair.param_type = substitute_via_declaring_class(m->params[0].type, *ci, self.type->id, "__eq__");
-        pair.param_passing = m->params[0].passing;
+        if (ci == nullptr) return;
+        for (const char* dunder : {"__ne__", "__eq__"}) {
+            const ResolvedFunction* m = find_method_in_class_or_bases(*ci, dunder);
+            if (m == nullptr || !takes_one_operand(*m) || !m->params[0].type.nullable) continue;
+            if (opkind == "Eq" && m->name == "__ne__") continue;
+            pair.rule = ComparePair::Rule::Dunder;
+            pair.dunder = dunder;
+            pair.reflected = reflected;
+            pair.param_type = substitute_via_declaring_class(m->params[0].type, *ci, self.type->id, dunder);
+            pair.param_passing = m->params[0].passing;
+            return;
+        }
     }
 
     // Types a (possibly chained) `Compare` node: `a OP0 b OP1 c ...`. Each
@@ -14839,7 +14846,9 @@ private:
                 pair.left = contains_operand_flow(node.children[i], rt);
             }
             resolve_none_equality(node.children[i], node.children[i + 1], opkind, pair);
-            if (pair.rule == ComparePair::Rule::Operands) {
+            // An `object` beside a class: its dunder decides an ordering that takes one.
+            const bool at_object = pair.rule == ComparePair::Rule::CommonClass && natpy::analysis::is_core_type(pair.left.slot, "object");
+            if (pair.rule == ComparePair::Rule::Operands || at_object) {
                 resolve_compare_dunder(node.children[i], node.children[i + 1], opkind, expr.span(), pair);
             }
             node.annotations.compare_pairs.push_back(std::move(pair));

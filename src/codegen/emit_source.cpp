@@ -8998,17 +8998,17 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         const TypedNode& other_node = d.reflected ? lhs_node : rhs_node;
         const bool self_is_value = is_value(self_node.type);
         if (is_nullable(self_node.type)) {
-            // Only `==` against None takes a nullable receiver: None equals it.
+            // Only `==` and `!=` against None take a nullable receiver: None equals it.
             const std::string self = fresh_temp_name("__cmp_self");
             return "[&] { " + hoist_decl(self_node) + self + " = " + (d.reflected ? rhs : lhs) +
-                   "; return NatPy::rt::natpy_is_none(" + self + ") || " + self + "->" +
+                   "; return " + (d.dunder == "__ne__" ? "!" : "") + "NatPy::rt::natpy_is_none(" + self + ")" +
+                   (d.dunder == "__ne__" ? " && " : " || ") + self + "->" +
                    cpp_method_name(d.dunder, self_is_value) + "(NatPy::rt::natpy_none); }()";
         }
         auto call = [&](const std::string& self_text, std::string other_text) {
             if (is_none_literal(*other_node.ast)) other_text = "NatPy::rt::natpy_none";
             std::string arg = copy_unstable_aggregate_arg(other_text, other_node, site, d.param_type, d.param_passing);
-            std::string recv = self_text == "this" ? "this->" : self_text + "->";
-            return recv + cpp_method_name(d.dunder, self_is_value) + "(" + arg + ")";
+            return member_of(self_text, self_node.type) + cpp_method_name(d.dunder, self_is_value) + "(" + arg + ")";
         };
         if (!d.reflected) return call(lhs, rhs);
         return call(rhs, lhs);

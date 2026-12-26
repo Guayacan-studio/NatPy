@@ -2756,9 +2756,20 @@ void emit_value_struct(std::ostringstream& out, const ClassInterface& ci, const 
     for (const ResolvedFunction& m : ci.methods) {
         const std::string name = cpp_method_name(m.name, /*is_value_type=*/true);
         static const std::set<std::string> kComparisons = {"__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__"};
-        if (kComparisons.count(m.name) == 0 || !is_object(m.params[0].type.id)) continue;
-        out << "    bool " << name << "(const " << ci.name << "& other) const { return this->" << name << "("
-            << cpp_storage_type(m.params[0].type, current_module, &ctx) << "(NatPy::rt::natpy_box(other))); }\n";
+        if (kComparisons.count(m.name) == 0) continue;
+        const ResolvedType& operand = m.params[0].type;
+        const std::string storage = cpp_storage_type(operand, current_module, &ctx);
+        const bool boxes = is_object(operand.id);
+        if (!boxes && !(operand.nullable && is_own_type(operand.id))) continue;
+        out << "    bool " << name << "(const " << ci.name << "& other) const { return this->" << name << "(" << storage
+            << (boxes ? "(NatPy::rt::natpy_box(other))" : "(other)") << "); }\n";
+        if (!boxes || !operand.nullable) continue;
+        // Else the standard library would compare an empty `std::optional` without asking the method, and None itself could
+        // be either operand.
+        out << "    bool " << name << "(decltype(NatPy::rt::natpy_none)) const { return this->" << name << "(" << storage
+            << "()); }\n"
+            << "    bool " << name << "(const std::optional<" << ci.name << ">& other) const { return other.has_value() ? *this "
+            << name.substr(std::string("operator").size()) << " *other : this->" << name << "(" << storage << "()); }\n";
     }
 
     // `a > b` through `__lt__` alone is `b < a`, the reflected operator (operators-dunders.md §8).
