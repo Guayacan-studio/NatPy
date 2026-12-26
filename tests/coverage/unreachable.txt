@@ -24,9 +24,6 @@ runtime/python/natpy_stdlib/dataclasses.py: invariant: the compiler replaces eve
 runtime/python/natpy_stdlib/copy.py: invariant: the compiler replaces every call of this function, so its body runs only if the compiler lets one through
     raise NotImplementedError("copy.deepcopy is a compiler intrinsic")
 
-runtime/python/natpy_stdlib/typing.py: invariant: the compiler replaces every call of this function, so its body runs only if the compiler lets one through
-    raise NotImplementedError("typing.cast is a compiler intrinsic")
-
 src/driver/driver.cpp: invariant: checked code that codegen cannot emit is a bug of natpy, reported with the name of its module
     r.error = e.what();
     r.exit_code = 4;  // cli.md §4: checked code that cannot be emitted is natpy's bug
