@@ -275,6 +275,24 @@ std::optional<ConversionPlan> plan_conversion(const TypeId& from, const TypeId& 
     return plan;
 }
 
+bool sequence_value_is(const TypeId& have, const TypeId& target, const ClassLookup& lookup) {
+    const bool range = !is_fixed_tuple(have);
+    if (same_class_id(have, target)) return target.args.empty() || target.args == have.args;
+    const std::vector<TypeId> items = range ? std::vector<TypeId>{TypeId{"", "int", {}}} : have.args;
+    const TypeId declared{"builtins", range ? "_RangeSequence" : "_VarTuple", {}};
+    return find_base_instantiation(lookup, declared, target.module, target.name).has_value() &&
+           std::all_of(target.args.begin(), target.args.end(), [&](const TypeId& arg) {
+               return std::all_of(items.begin(), items.end(),
+                                  [&](const TypeId& item) { return plan_conversion(item, arg, lookup).has_value(); });
+           });
+}
+
+bool tuple_handle_converts(const TypeId& have, const TypeId& want, const ClassLookup& lookup) {
+    if (have.nullable || want.nullable || is_callable(have) || is_callable(want)) return true;
+    const std::optional<TypeId> base = find_base_instantiation(lookup, have, want.module, want.name);
+    return base.has_value() && base->args != want.args;
+}
+
 std::optional<ConversionPlan> plan_conversion(const ResolvedType& from, const ResolvedType& to,
                                               const ClassLookup& lookup, const TypeParamBoundLookup& bound_lookup) {
     return plan_conversion(from.id, to.id, lookup, bound_lookup);

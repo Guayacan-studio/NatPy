@@ -122,8 +122,8 @@ it -- a skipped middle default before a later keyword, a keyword-only slot left
 unset, a slot ahead of `*args`, a `super().__init__(...)` gap (S5,
 `check_explicit_default_fills`) -- never a C++ error. A default that a call
 merely omits at the tail is a native C++ default argument and stays unrestricted.
-A `lambda` parameter default and a default containing `:=` are rejected with the
-same diagnostic prefix. A dataclass field's default follows the same
+A `lambda` parameter default (unless the lambda is called where it stands and the default is a literal,
+control-flow.md §2) and a default containing `:=` are rejected with the same diagnostic prefix. A dataclass field's default follows the same
 rules, rendered once into the class's `__natpy_default_<field>()` helper
 (dataclasses.md §6).
 

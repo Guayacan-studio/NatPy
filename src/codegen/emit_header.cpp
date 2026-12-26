@@ -1119,18 +1119,17 @@ const ResolvedFunction* find_base_method_substituted(const ClassInterface& ci, c
     return nullptr;
 }
 
-// True when a compiled (non-interface) ancestor of `ci` defines `__del__`: that ancestor's class already carries the
-// hierarchy's once-only `natpy_finalize` guard (dunder-methods.md §1).
-bool has_compiled_ancestor_del(const ClassInterface& ci, const AnnotationContext& ctx) {
+// The compiled (non-interface) bases of `ci` that define or inherit a `__del__`: their hierarchy already carries the
+// once-only `natpy_finalize` guard (dunder-methods.md §1).
+std::vector<TypeId> finalized_bases(const ClassInterface& ci, const AnnotationContext& ctx) {
+    std::vector<TypeId> out;
     for (const ResolvedBase& b : ci.bases) {
         const ClassInterface* bci = find_class_interface(b.id, ctx);
         if (bci == nullptr || bci->is_interface) continue;
-        for (const ResolvedFunction& m : bci->methods) {
-            if (m.name == "__del__") return true;
-        }
-        if (has_compiled_ancestor_del(*bci, ctx)) return true;
+        const bool own = std::any_of(bci->methods.begin(), bci->methods.end(), [](const ResolvedFunction& m) { return m.name == "__del__"; });
+        if (own || !finalized_bases(*bci, ctx).empty()) out.push_back(b.id);
     }
-    return false;
+    return out;
 }
 
 // True when `m` genuinely overrides a same-named base method: the base
@@ -1535,6 +1534,10 @@ void emit_inherited_choices(std::ostream& out, const ClassInterface& ci, const s
         const std::optional<TypeId> owner = base_instantiation(ci, *choice.owner, ctx);
         std::string qualified = bare_reference_inner_type(ResolvedType{*owner}, current_module, &ctx);
         const std::string cpp_name = cpp_method_name(choice.name, /*is_value_type=*/false);
+        if (choice.name == "__del__") {
+            out << "    void __del__() override { " << qualified << "::__del__(); }\n";
+            continue;
+        }
         const ResolvedFunction* m = nullptr;
         for (const ResolvedFunction& f : choice.owner->methods) {
             if (f.name == choice.name) m = &f;
@@ -3699,13 +3702,17 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
     for (const ResolvedFunction& m : ci.methods) {
         if (m.name == "__del__") has_own_del = true;
     }
-    if (has_own_del && !ci.is_interface && !has_compiled_ancestor_del(ci, ctx)) {
+    const std::vector<TypeId> finalized = finalized_bases(ci, ctx);
+    if (has_own_del && !ci.is_interface && finalized.empty()) {
         out << "    bool natpy_del_done_ = this->natpy_arm_finalizer();\n";
         out << "    virtual void natpy_finalize() noexcept {\n";
         out << "        if (natpy_del_done_) return;\n";
         out << "        natpy_del_done_ = true;\n";
         out << "        try { this->__del__(); } catch (...) { NatPy::rt::natpy_report_unraisable(this); }\n";
         out << "    }\n";
+    } else if (finalized.size() > 1) {  // each has a guard of its own; the object is finalized once
+        out << "    void natpy_finalize() noexcept override { "
+            << bare_reference_inner_type(ResolvedType{finalized[0]}, current_module, &ctx) << "::natpy_finalize(); }\n";
     }
 
     for (const ResolvedFunction& m : ci.methods) {

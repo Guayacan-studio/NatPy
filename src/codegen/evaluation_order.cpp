@@ -424,7 +424,9 @@ std::vector<const TypedNode*> EvaluationOrder::slots(const TypedNode& node) cons
     }
     const AstNode* func = &node.ast->node("func");
     const bool named = func->kind() == "Name" || func->kind() == "Attribute";
-    const bool value_callee = node.annotations.calls_value || (node.annotations.attr_dunder_call && !named);
+    // `(lambda p: ...)(x)`, `f(1)(2)`: the callee is the first operand.
+    const bool computed = !named && !node.children.empty() && node.children[0].ast == func;
+    const bool value_callee = node.annotations.calls_value || computed;
     if (!named && !value_callee) return {};
     std::map<const AstNode*, const TypedNode*> by_ast;
     for (const TypedNode& c : node.children) by_ast.emplace(c.ast, &c);
@@ -459,7 +461,8 @@ std::vector<const TypedNode*> EvaluationOrder::slots(const TypedNode& node) cons
     // A child of unknown position (an already-typed callee, a synthesized operand) must not be reordered
     // against the others.
     for (const TypedNode& c : node.children) {
-        if (placed.count(&c) == 0 && !is_super_zero_arg_call_ast(c.ast)) {
+        // Beside a lambda called where it stands: the literal default of a parameter left out.
+        if (placed.count(&c) == 0 && !is_super_zero_arg_call_ast(c.ast) && !computed) {
             std::set<std::string> none;
             if (effect(c, none) != EvalEffect::Inert) return {};
         }

@@ -33,9 +33,8 @@ struct OperandUse {
     const ResolvedFunction* callee(const TypedNode& call) const {
         const TypedAnnotations& a = call.annotations;
         if (!a.callee.has_value() || a.callee->kind != natpy::ir::CalleeRef::Kind::Function) return nullptr;
-        const ResolvedFunction* fn = find_function(interfaces, a.callee->key);
-        if (fn == nullptr || !a.selected_overload.has_value()) return fn;
-        return *a.selected_overload < fn->overloads.size() ? &fn->overloads[*a.selected_overload] : nullptr;
+        const ResolvedFunction& fn = function_of(interfaces, a.callee->key);
+        return a.selected_overload.has_value() ? &fn.overloads.at(*a.selected_overload) : &fn;
     }
 
     static void set(TypedNode& operand, Use use) {
@@ -52,12 +51,10 @@ struct OperandUse {
 
     void call_operands(TypedNode& call) const {
         const TypedAnnotations& a = call.annotations;
-        // The pieces of a format read an argument as often as the template names it.
-        if (a.str_format.has_value() || a.percent_format) return;
         const AstNode* func = &call.ast->node("func");
         const AstNode* receiver_ast = func->kind() == "Attribute" ? func->child("value") : nullptr;
         const bool binds = a.call_binding.has_value();
-        const bool passes = (is_name(func, "print") || is_name(func, "next")) && !a.callee_name_rebound;
+        const bool passes = is_name(func, "print") || is_name(func, "next");
         const ResolvedFunction* fn = binds ? callee(call) : nullptr;
         for (TypedNode& c : call.children) {
             if (c.ast == func) continue;
@@ -76,7 +73,7 @@ struct OperandUse {
             if (slot != slots.end()) {
                 const size_t i = static_cast<size_t>(slot - slots.begin());
                 const bool lent =
-                    fn != nullptr && i < fn->params.size() && fn->params[i].ownership == ParamOwnership::Borrowed;
+                    fn != nullptr && fn->params.at(i).ownership == ParamOwnership::Borrowed;
                 set(c, lent ? Use::Object : Use::Whole);
                 // A borrowed parameter takes nothing over, unless the argument is converted into a new object first.
                 using natpy::ir::ConversionKind;
@@ -100,18 +97,19 @@ struct OperandUse {
         // handle of that class.
         using Rule = TypedAnnotations::ComparePair::Rule;
         const auto& pairs = compare.annotations.compare_pairs;
-        const bool passes = !pairs.empty() && (pairs[0].rule == Rule::ByValue || pairs[0].rule == Rule::DynamicEq ||
-                                               !pairs[0].left.conversions.empty());
+        const bool passes = pairs[0].rule == Rule::ByValue || pairs[0].rule == Rule::DynamicEq ||
+                            !pairs[0].left.conversions.empty();
         if (op == "In" || op == "NotIn" || passes) set(compare.children[0], Use::Whole);
     }
 
     // Whether the closure `n` reads the receiver of the method around it, itself or through a closure inside it.
     bool reads_self(const TypedNode& n) const {
         const AstNode* closure = n.annotations.intrinsic_adapter_ast != nullptr ? n.annotations.intrinsic_adapter_ast.get() : n.ast;
-        return !receiver.empty() && closure != nullptr && mentions_receiver(*closure);
+        return !receiver.empty() && mentions_receiver(*closure);
     }
+    // The checker takes no bare `super()` in a closure, and `super(C, self)` names the receiver.
     bool mentions_receiver(const AstNode& n) const {
-        if (is_name(&n, receiver) || is_super_call(&n)) return true;
+        if (is_name(&n, receiver)) return true;
         if (n.kind() == "Lambda" || n.kind() == "FunctionDef") {
             // A parameter of that name hides it.
             const AstNode& args = n.node("args");
@@ -137,7 +135,7 @@ struct OperandUse {
                 each_whole(n);
                 break;
             case TypedNodeKind::Subscript:
-                if (!n.children.empty()) set(n.children[0], Use::Object);
+                set(n.children[0], Use::Object);
                 break;
             case TypedNodeKind::Compare:
                 compare_operands(n);
@@ -150,6 +148,7 @@ struct OperandUse {
                 if (n.children.empty()) break;
                 TypedNode* read = &n.children[0];
                 // `.value` of an enum whose members are plain numbers or strings is the member itself.
+                // `fn.__name__` in a decorator's wrapper is a string with no object.
                 if (read->kind == TypedNodeKind::Attribute && read->annotations.conversions.empty() &&
                     !read->children.empty()) {
                     read = &read->children[0];

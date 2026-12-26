@@ -227,7 +227,7 @@ def what_an_or_leaves_untyped(n: int, c: C | None, p: tuple[int, int]) -> None:
     a = n or []  # ERR cannot infer element type of empty list literal '[]' -- add an explicit annotation, e.g. 'x: list[int] = []'
     b = n or set()  # ERR cannot infer the type arguments of 'set()' -- write them, e.g. 'set[object]()', or annotate the variable
     d = c or list()  # ERR cannot infer the type arguments of 'list()' -- write them, e.g. 'list[object]()', or annotate the variable
-    e = p or dict()  # ERR cannot convert 'dict' to '_Collection[int]': type parameter 'T' of '_Collection': 'K' does not convert to 'int'
+    e = p or dict()
     f = missing or []  # ERR name 'missing' is not defined
     g = [] or missing  # ERR name 'missing' is not defined
     h = missing or fail()  # ERR name 'missing' is not defined

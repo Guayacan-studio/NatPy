@@ -3791,7 +3791,7 @@ std::vector<InheritedChoice> inherited_choices(const ClassInterface& ci, const C
     }
     for (const std::string& name : order) {
         const std::vector<const ClassInterface*>& by = declared.at(name);
-        if (by.size() < 2 || by.front()->id == ci.id || name == "__del__") continue;
+        if (by.size() < 2 || by.front()->id == ci.id) continue;
         InheritedChoice choice{name, by.front(), {}};
         for (size_t i = 1; i < by.size(); ++i) {
             const bool overridden = std::any_of(by.begin(), by.begin() + static_cast<std::ptrdiff_t>(i),
