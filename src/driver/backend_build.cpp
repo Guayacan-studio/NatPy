@@ -187,18 +187,13 @@ private:
         if (!entry.refusal.empty()) return fail(entry.refusal, 2);
         if (!entry.warning.empty()) result_.diagnostics.emplace_back(Severity::Warning, Stage::Backend, entry.warning);
 
-        std::vector<std::string> modules;  // dependencies first
-        for (const std::vector<std::string>& wave : in_.import_graph.waves) append_flags(modules, wave);
         if (emit_kind_ == EmitKind::Binary) {
-            codegen::BootstrapRequest request;
-            request.import_graph = &in_.import_graph;
-            request.main_module = entry.module;
-            request.all_modules = modules;
-            request.entry_name = config_.entry_name;
             entry_unit_ = in_.out_dir + "/__natpy_bootstrap.cpp";
-            return generate(entry_unit_, codegen::emit_bootstrap(request));
+            return generate(entry_unit_, codegen::emit_bootstrap(entry.module, config_.entry_name));
         }
         if (!shared_library_) return true;
+        std::vector<std::string> modules;  // dependencies first
+        for (const std::vector<std::string>& wave : in_.import_graph.waves) append_flags(modules, wave);
         codegen::LibraryEntryRequest request;
         request.library_name = config_.lib_name;
         request.main_module = entry.module;
