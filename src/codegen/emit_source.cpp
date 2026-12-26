@@ -1508,10 +1508,11 @@ public:
     // parameter `A | None`.
     std::string as_nullable_operand(const std::string& text, const TypedNode& arg, const std::optional<ResolvedType>& self_type,
                                     const std::string& dunder) {
-        const ClassInterface& ci = class_of(self_type);
+        const ResolvedType& receiver = member_type(self_type);
+        const ClassInterface& ci = class_of(receiver);
         const ResolvedFunction& m = method_of(ci, dunder);
-        if (!m.overloads.empty() || !arg.type.has_value() || arg.type->nullable || arg.type->is_none_marker) return text;
-        const ResolvedType want = through_receiver(ci, self_type->id.args, m).params.at(0).type;
+        if (!m.overloads.empty() || arg.type->nullable || arg.type->is_none_marker) return text;
+        const ResolvedType want = through_receiver(ci, receiver.id.args, m).params.at(0).type;
         if (!want.nullable || want.category == TypeCategory::Value || want.is_type_param || want.id == arg.type->id) return text;
         return "NatPy::rt::Ref<" + bare_reference_inner_type(want, own_.dotted_name, &ctx_) + ">(" + text + ")";
     }

@@ -109,19 +109,13 @@ non-literal elements (`xs: list[Base] = [Left()]`), a ternary (`[Left()] if
 FLAG else []`, nested too), a comprehension, a call to a module function. Such
 a default is evaluated once, when the `def` runs, into a cell its C++ default
 argument reads (§6), so it may name anything the module declares; one that
-depends on a type parameter is a function template there. The typed
-tree exists for the module's own defaults only; another module's default
-without a cell -- reached when a call skips a defaulted parameter before a
-later keyword argument -- falls back to
-`emit_header.cpp`'s syntax-only rendering (a literal, `()`, a `Final` variable or a
-member of the parameter's enum, converted to the slot it fills), and a shape beyond that, which only a parameter of a
-different type in each overload has, is a checker diagnostic
-(`unsupported default value expression: ... defined in another module and is
-too complex to be filled in at this call`) raised at the call that would need
-it -- a skipped middle default before a later keyword, a keyword-only slot left
-unset, a slot ahead of `*args`, a `super().__init__(...)` gap (S5,
-`check_explicit_default_fills`) -- never a C++ error. A default that a call
-merely omits at the tail is a native C++ default argument and stays unrestricted.
+depends on a type parameter is a function template there. A call that skips a
+defaulted parameter -- a middle one before a later keyword, a keyword-only slot
+left unset, a slot ahead of `*args`, a `super().__init__(...)` gap -- reads the
+same cell from any module; a literal, `()`, a `Final` variable or a member of
+the parameter's enum has none and is written again from its syntax, converted to
+the slot it fills. A default that a call merely omits at the tail is a native C++
+default argument.
 A `lambda` parameter default (unless the lambda is called where it stands and the default is a literal,
 control-flow.md §2) and a default containing `:=` are rejected with the same diagnostic prefix. A dataclass field's default follows the same
 rules, rendered once into the class's `__natpy_default_<field>()` helper
@@ -469,12 +463,12 @@ void __natpy_init_module__() {
 - **Across modules.** The cell's name travels in the `.ntpi` (format 30), so a
   call in another module -- or a consumer of a `.natpylib` -- that skips a
   middle default or leaves a keyword-only one unset fills it by reading the
-  same cell, whatever the default's shape (§2's "too complex" diagnostic
-  remains only for a default that depends on a type parameter, below).
+  same cell, whatever the default's shape.
 - **Overloads.** An `@overload` set or a union-expanded function shares one
   cell per parameter, as CPython evaluates the implementation's default once;
-  a non-literal default on the very parameter whose type differs between the
-  variants has no single type and is rejected.
+  where they give the parameter different types, each type has a cell of its
+  own. A default that CPython evaluates once (a call, a display) has no single
+  type then and is rejected.
 
 A default whose type or expression depends on a type parameter of the
 function or its class has one value per C++ instantiation instead: it keeps the
@@ -504,7 +498,6 @@ Pair<T> __natpy_default_3Box_1m_1p() {
 The C++ default argument is a call of it, and a call that skips the parameter to pass a later one spells the same call with
 the type arguments its receiver and its own binding give (`box->m(NatPy::m::__natpy_default_3Box_1m_1p<int64_t>(), 1)`), from
 any module. The value is made anew by each call that omits it; it has no identity to share.
-Overloads that give the parameter different types leave it no single type, so such a default is rejected there too.
 
 A class-body value (`x: T = value` in a class body) is evaluated the same way,
 once, where the class body states it -- see

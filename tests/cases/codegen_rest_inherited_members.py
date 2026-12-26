@@ -1,8 +1,8 @@
 # natpy-test: kind=case expect=run
-# summary: operands of a subclass and None for dunders that take A | None, called by name, in place and reflected, on
-#   classes, generic classes and value types; the starting values of fields that a class without __init__ adds to a
-#   dataclass; exceptions with a mixin whose __init__ comes before or after theirs; enum methods with union
-#   parameters; generators that override overloaded methods
+# summary: operands of a subclass, of a bounded type parameter and None for dunders that take A | None, called by name, in
+#   place and reflected, on classes, generic classes and value types; the starting values of fields that a class
+#   without __init__ adds to a dataclass; exceptions with a mixin whose __init__ comes before or after theirs; enum
+#   methods with union parameters; generators that override overloaded methods
 # exercises: 03-semantics/operators-dunders.md §3, 01-type-system/classes-inheritance.md §4c, 02-runtime-library/exceptions.md §5
 from __future__ import annotations
 
@@ -121,6 +121,78 @@ def test_generic_operands() -> None:
     assert show(h2.v) == ("9")
     h2 *= None
     assert show(h2.v, VGen(1) + None, VGen(1) + VGen(2)) == ("9 101 3")
+
+
+class A:
+    n: int
+
+    def __init__(self, n: int) -> None:
+        self.n = n
+
+    def __truediv__(self, o: A | None) -> int:
+        return 100 if o is None else self.n * 10 + o.n
+
+    def __iadd__(self, o: A | None) -> A:
+        self.n += 1000 if o is None else o.n
+        return self
+
+
+class B(A):
+    pass
+
+
+def div[T: A](a: T, b: T, c: B) -> str:
+    return f"{a / b} {a / c} {a / None} {c / a}"
+
+
+def main_a(a: A, b: B) -> int:
+    a += b
+    a += None
+    return a.n
+
+
+def test_bounded_operands() -> None:
+    assert show(div(A(1), A(2), B(3)), div(B(1), B(2), B(3)), main_a(A(1), B(2))) == ("12 13 100 31 12 13 100 31 1003")
+
+
+class Named:
+    n: int
+
+    def __init__(self, n: int) -> None:
+        self.n = n
+
+    def __truediv__(self, o: Named | None) -> int:
+        return 100 if o is None else self.n * 10 + o.n
+
+
+@value_type
+class NamedVal:
+    n: int
+
+    def __init__(self, n: int) -> None:
+        self.n = n
+
+    def __truediv__(self, o: NamedVal | None) -> int:
+        return 100 if o is None else self.n * 10 + o.n
+
+
+class NamedOf[T]:
+    def __truediv__(self, o: T | None) -> str:
+        return f"{o}"
+
+    def __floordiv__[U](self, o: U) -> str:
+        return f"{o}"
+
+
+def named(a: Named, b: Named | None, v: NamedVal, w: NamedVal | None, g: NamedOf[int], i: int, j: int | None) -> str:
+    return f"{a / a} {a / b} {v / v} {v / w} {g / i} {g / j} {g / None} {g // i}"
+
+
+def test_named_operands() -> None:
+    assert show(
+        named(Named(1), None, NamedVal(2), None, NamedOf(), 3, None),
+        named(Named(1), Named(2), NamedVal(2), NamedVal(3), NamedOf(), 3, 4),
+    ) == ("11 100 22 100 3 None None 3 11 12 22 23 3 4 None 3")
 
 
 @value_type
@@ -370,6 +442,8 @@ def test_overloaded_iterators() -> None:
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_sub_operands, test_sub_operands.__name__)
     registry.add_test_method(test_generic_operands, test_generic_operands.__name__)
+    registry.add_test_method(test_bounded_operands, test_bounded_operands.__name__)
+    registry.add_test_method(test_named_operands, test_named_operands.__name__)
     registry.add_test_method(test_reflected_values, test_reflected_values.__name__)
     registry.add_test_method(test_inherited_fields, test_inherited_fields.__name__)
     registry.add_test_method(test_enum_unions, test_enum_unions.__name__)

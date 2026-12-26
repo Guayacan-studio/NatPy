@@ -782,7 +782,7 @@ std::vector<const ResolvedParam*> own_default_cells(const ResolvedFunction& fn, 
             if (seen.insert(p.default_cell).second) cells.push_back(&p);
         }
     };
-    visit(fn);
+    if (fn.overloads.empty()) visit(fn);  // else none calls it, only its overloads
     for (const ResolvedFunction& ov : fn.overloads) visit(ov);
     return cells;
 }
@@ -868,7 +868,7 @@ std::string render_default_value_expr(const ResolvedParam& p, const std::string&
     }
     const AstNode* d = p.default_expr;
     // The declaration of a method whose default did not cross the interface: any value of the type will do, since no
-    // call may rely on it (checker.cpp's check_explicit_default_fills).
+    // call relies on it.
     if (d == nullptr) return cpp_param_type(p.type, current_module, ctx) + "{}";
     const bool handle = p.passing == ParamPassing::Ref || p.passing == ParamPassing::NullableRef;
     if (is_none_literal(*d)) {

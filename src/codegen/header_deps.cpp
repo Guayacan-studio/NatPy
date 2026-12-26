@@ -294,6 +294,8 @@ public:
         }
     }
 
+    // The checker writes each key from an interface it was given, and the driver gives it the ones S6 gets: note_callee's
+    // `<module>::<Class>.<method>`, a constructor's `<module>::<Class>`, a function's `<module>::<name>`.
     void function_by_key(const std::string& key) {
         const size_t sep = key.find("::");
         const std::string module = key.substr(0, sep);

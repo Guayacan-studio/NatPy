@@ -2871,105 +2871,103 @@ std::string default_cell_name(const std::vector<std::string>& path, const std::s
 
 // Gives every default that is not spelled inline (default_is_spelled_inline) its once-evaluated cell. A default whose type or expression
 // depends on a type parameter has one value per C++ instantiation: it keeps the per-instantiation hoisting, or its cell is
-// a function template (functions-and-calls.md §6); a protocol's methods are never emitted.
+// a function template (functions-and-calls.md §6).
 void assign_default_cells(ResolvedInterface& result, const std::map<std::string, ResolvedInterface>& imports,
                           DiagnosticSink& diagnostics) {
     std::map<std::pair<int, int>, std::string> cells;  // by where the default is written
-    auto reject_type_differing = [&](const ResolvedParam& p) {
-        diagnostics.emplace_back(Severity::Error, Stage::Resolve,
-                                 "unsupported default value expression: parameter '" + p.name +
-                                     "' takes a different type in each overload, so its default, which CPython evaluates once "
-                                     "when the function is defined, has no single type -- use a literal or None default",
-                                 p.span);
-    };
     auto assign = [&](ResolvedFunction& fn, const std::vector<std::string>& path,
-                      const std::vector<ResolvedTypeParam>& class_type_params, bool is_protocol = false) {
-        std::set<std::string> tps;
-        for (const ResolvedTypeParam& tp : class_type_params) tps.insert(tp.name);
-        for (const ResolvedTypeParam& tp : fn.type_params) tps.insert(tp.name);
+                      const std::vector<ResolvedTypeParam>& class_type_params) {
+        // The signatures a call reaches: an overloaded or union-expanded function itself is none.
         std::vector<ResolvedFunction*> variants;
-        variants.push_back(&fn);
         for (ResolvedFunction& ov : fn.overloads) variants.push_back(&ov);
+        if (variants.empty()) variants.push_back(&fn);
+        for (ResolvedParam& p : fn.params) p.default_module = result.dotted_name;
         for (ResolvedFunction* v : variants) {
             for (ResolvedParam& p : v->params) p.default_module = result.dotted_name;
         }
-        if (is_protocol) return;
         for (size_t i = 0; i < fn.params.size(); ++i) {
-            const ResolvedParam& p = fn.params[i];
-            if (p.default_expr == nullptr) continue;
-            const std::string& kind = p.default_expr->kind();
-            if (kind == "Constant" || kind == "UnaryOp") {
-                if (default_is_spelled_inline(*p.default_expr, p.type, result, imports)) continue;
-            }
-            const bool evaluated_once = default_is_evaluated_once(*p.default_expr, result, imports);
-            bool generic = false;
-            bool type_differs = false;
-            const ResolvedType* held = nullptr;
+            ResolvedParam& own = fn.params[i];
+            const AstNode* const written = own.default_expr;
+            if (written == nullptr) continue;
+            const std::string& kind = written->kind();
+            if ((kind == "Constant" || kind == "UnaryOp") && default_is_spelled_inline(*written, own.type, result, imports)) continue;
+            // The variants that take the default, by the type they give the parameter.
+            std::vector<std::vector<ResolvedFunction*>> by_type;
             for (ResolvedFunction* v : variants) {
-                // A union-expanded function itself has the type of its first arm, whichever takes the default.
-                if (v->params[i].default_expr != p.default_expr || v->is_union_expansion) continue;
-                const ResolvedType& t = v->params[i].type;
-                if (mentions_type_param(t.id)) generic = true;
-                if (held != nullptr && t.id != held->id) type_differs = true;
-                held = &t;
+                if (v->params[i].default_expr != written) continue;
+                auto same = std::find_if(by_type.begin(), by_type.end(), [&](const std::vector<ResolvedFunction*>& group) {
+                    return canonical_type_ref(group.front()->params[i].type) == canonical_type_ref(v->params[i].type);
+                });
+                if (same == by_type.end()) by_type.push_back({v});
+                else same->push_back(v);
             }
-            if (generic || (!tps.empty() && ast_mentions_name(*p.default_expr, tps))) {
-                // Such a default is hoisted behind a `nullptr` sentinel, which a `None` argument would also hit, and
-                // which a fixed tuple or a Callable, held by value, has not.
-                const bool by_value = p.type.id.module.empty() && (p.type.id.name == "tuple" ||
-                    p.type.id.name == "Callable");
-                if (evaluated_once && p.should_hoist_default && (p.type.nullable || by_value)) {
-                    diagnostics.emplace_back(
-                        Severity::Error, Stage::Resolve,
-                        "unsupported default value expression: parameter '" + p.name + "' " +
-                            (p.type.nullable ? "accepts None and its default builds an object whose type"
-                                             : "has a default that is evaluated once, whose type") +
-                            " depends on a type parameter -- default it to None and build the object in the body",
-                        p.span);
+            const bool evaluated_once = default_is_evaluated_once(*written, result, imports);
+            if (by_type.size() > 1 && evaluated_once) {
+                diagnostics.emplace_back(Severity::Error, Stage::Resolve,
+                                         "unsupported default value expression: parameter '" + own.name +
+                                             "' takes a different type in each overload, so its default, which CPython evaluates "
+                                             "once when the function is defined, has no single type -- use a literal or None default",
+                                         own.span);
+                continue;
+            }
+            // A default is typed and emitted for the type it is given, so each type but the first has an expression of its own.
+            bool original_taken = !fn.is_union_expansion && !fn.overloads.empty();  // by the implementation, for its type
+            for (size_t g = 0; g < by_type.size(); ++g) {
+                const std::vector<ResolvedFunction*>& group = by_type[g];
+                const ResolvedType type = group.front()->params[i].type;
+                const AstNode* expr = written;
+                if (original_taken && !(g == 0 && canonical_type_ref(type) == canonical_type_ref(own.type))) {
+                    expr = natpy::frontend::clone_ast_node(*written).release();  // lives as long as the outline's own
                 }
-                if (p.should_hoist_default) continue;
-                if (type_differs) {
-                    reject_type_differing(p);
-                    continue;
-                }
-                for (ResolvedFunction* v : variants) {
-                    ResolvedParam& holder = v->params[i];
-                    if (holder.default_expr != p.default_expr || v->is_union_expansion) continue;
-                    holder.default_cell = default_cell_name(path, p.name);
+                original_taken = true;
+                const std::string suffix = g == 0 ? "" : "_" + std::to_string(g);
+                for (ResolvedFunction* v : group) {
+                    ResolvedParam& p = v->params[i];
+                    p.default_expr = expr;
+                    std::vector<ResolvedType> args;
                     for (const std::vector<ResolvedTypeParam>* list : {&class_type_params, &std::as_const(v->type_params)}) {
                         for (const ResolvedTypeParam& tp : *list) {
-                            if (!names_type_param(holder.type.id, tp.name) && !ast_mentions_name(*p.default_expr, {tp.name})) continue;
+                            if (!names_type_param(type.id, tp.name) && !ast_mentions_name(*expr, {tp.name})) continue;
                             ResolvedType arg;
                             arg.id = TypeId{"", tp.name, {}, /*is_type_param=*/true};
                             arg.is_type_param = true;
-                            holder.default_type_args.push_back(std::move(arg));
+                            args.push_back(std::move(arg));
                         }
                     }
+                    if (!args.empty()) {
+                        // Such a default may be hoisted behind a `nullptr` sentinel, which a `None` argument would also hit, and
+                        // which a fixed tuple or a Callable, held by value, has not.
+                        const bool by_value = type.id.module.empty() && (type.id.name == "tuple" || type.id.name == "Callable");
+                        if (evaluated_once && p.should_hoist_default && (type.nullable || by_value)) {
+                            diagnostics.emplace_back(
+                                Severity::Error, Stage::Resolve,
+                                "unsupported default value expression: parameter '" + p.name + "' " +
+                                    (type.nullable ? "accepts None and its default builds an object whose type"
+                                                   : "has a default that is evaluated once, whose type") +
+                                    " depends on a type parameter -- default it to None and build the object in the body",
+                                p.span);
+                        }
+                        if (p.should_hoist_default) continue;
+                        p.default_cell = default_cell_name(path, p.name) + suffix;
+                        p.default_type_args = std::move(args);
+                    } else if (!default_is_spelled_inline(*expr, type, result, imports)) {
+                        // A method given a second name (desugar_method_alias.h) is one function: both names read one default.
+                        const std::pair<int, int> at{written->span().line.value_or(0), written->span().column.value_or(0)};
+                        p.default_cell = cells.emplace(at, default_cell_name(path, p.name)).first->second + suffix;
+                        // The cell already shares one object across calls: the parameter keeps its own type and its
+                        // C++ default argument reads the cell, with no `nullptr` sentinel to confuse with a `None` argument.
+                        p.should_hoist_default = false;
+                    }
+                    own.default_cell = p.default_cell;
+                    own.default_type_args = p.default_type_args;
+                    own.should_hoist_default = p.should_hoist_default;
                 }
-                continue;
-            }
-            if (default_is_spelled_inline(*p.default_expr, p.type, result, imports)) continue;
-            // The variants of an overloaded or union-expanded function share one default (CPython evaluates it
-            // once); a default on the very parameter whose type differs between them has no one type to keep.
-            if (type_differs) {
-                if (evaluated_once) reject_type_differing(p);
-                continue;
-            }
-            // A method given a second name (desugar_method_alias.h) is one function: both names read one default.
-            const std::pair<int, int> at{p.default_expr->span().line.value_or(0), p.default_expr->span().column.value_or(0)};
-            const std::string cell = cells.emplace(at, default_cell_name(path, p.name)).first->second;
-            for (ResolvedFunction* v : variants) {
-                if (v->params[i].default_expr != p.default_expr) continue;
-                v->params[i].default_cell = cell;
-                // The cell already shares one object across calls: the parameter keeps its own type and its
-                // C++ default argument reads the cell, with no `nullptr` sentinel to confuse with a `None` argument.
-                v->params[i].should_hoist_default = false;
             }
         }
     };
     for (auto& [name, fn] : result.functions) assign(fn, {name}, {});
     for (auto& [cls_name, ci] : result.classes) {
-        for (ResolvedFunction& m : ci.methods) assign(m, {cls_name, m.name}, ci.type_params, ci.is_protocol);
+        for (ResolvedFunction& m : ci.methods) assign(m, {cls_name, m.name}, ci.type_params);
         if (ci.is_protocol) continue;
         if (ci.enum_kind != EnumKind::None) continue;
         std::set<std::string> tps;
