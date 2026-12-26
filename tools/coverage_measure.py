@@ -39,8 +39,11 @@ def platform_name() -> str:
 
 # --- Clang's export ---------------------------------------------------------------
 def line_counts(segments: list[list]) -> dict[int, int]:
-    """Executions of every line that has code: llvm-cov's own rule (LineCoverageStats), over the segments of its JSON
-    export, `[line, column, count, has count, is region entry, is gap]`."""
+    """Executions of every line that has code, over the segments of llvm-cov's JSON export, `[line, column, count, has
+    count, is region entry, is gap]`: llvm-cov's own rule (LineCoverageStats), with two corrections for an `if constexpr`
+    that some instantiations discard. A line that starts skipped has the counts of its own regions, if it has any, since
+    another instantiation compiles it. A gap is the blank before a statement, so a line that starts in one and has code
+    counts as that code does."""
     by_line: dict[int, list[list]] = {}
     for segment in segments:
         by_line.setdefault(segment[0], []).append(segment)
@@ -49,9 +52,13 @@ def line_counts(segments: list[list]) -> dict[int, int]:
     for line in range(segments[0][0], segments[-1][0] + 1) if segments else ():
         here = by_line.get(line, [])
         entries = [s for s in here if s[3] and s[4] and not s[5]]
-        skipped = bool(here) and not here[0][3] and here[0][4]
-        if not skipped and (entries or (wrapped is not None and wrapped[3])):
-            counts[line] = max([wrapped[2] if wrapped is not None and wrapped[3] else 0, *(s[2] for s in entries)])
+        start = wrapped
+        if here and not here[0][3] and here[0][4]:
+            start = None
+        elif here and wrapped is not None and wrapped[5] and here[0][3] and not here[0][5]:
+            start = here[0]
+        if entries or (start is not None and start[3]):
+            counts[line] = max([start[2] if start is not None and start[3] else 0, *(s[2] for s in entries)])
         if here:
             wrapped = here[-1]
     return counts

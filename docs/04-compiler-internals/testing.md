@@ -1023,7 +1023,8 @@ directives, so an item of the stdlib is a line of a `.py`, or of the C++ inside 
 its own (the loop over an iterator, the sorting of a caught exception) is no item. The same file finds the code that
 Clang has no counters for. Where Clang did measure a line, its word is the one that counts, with one known error: it
 reports the `else` arm of an `if constexpr` as executed although another arm was chosen. A `consteval` function never
-runs in a program and is no item.
+runs in a program and is no item. `line_counts` follows llvm-cov's rule for lines but where some instantiations discard
+an `if constexpr` arm: llvm-cov then drops the line of the arm, and gives the next line the count of the blank before it.
 
 What would make two runs differ is kept out:
 

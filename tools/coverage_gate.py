@@ -741,6 +741,19 @@ def self_test() -> None:
                 [5, 9, 5, 11, 0, 2, 0, 0, 4]]
     counts = coverage_measure.line_counts(segments)
     expect(counts == {1: 2, 2: 2, 3: 1, 4: 1, 5: 2, 6: 0, 7: 0, 8: 2, 10: 0}, "line counts")
+    # A line one instantiation discards, inside code that runs: what another ran of it, the arm no other ran, no other.
+    skipped = [[1, 1, 9, True, True, False], [2, 5, 0, False, True, False], [2, 30, 4, True, True, False],
+               [2, 39, 9, True, False, False], [3, 5, 0, False, True, False], [3, 30, 0, True, True, False],
+               [3, 39, 9, True, False, False], [4, 5, 0, False, True, False], [4, 39, 9, True, False, False],
+               [5, 2, 0, False, False, False]]
+    counts_skipped = coverage_measure.line_counts(skipped)
+    expect(counts_skipped == {1: 9, 2: 4, 3: 0, 5: 9}, f"lines that start skipped {counts_skipped}")
+    # The arm of line 1 never ran, and an instantiation without that arm ran line 2. No instantiation ran line 4.
+    after_gap = [[1, 40, 0, True, True, False], [1, 49, 0, True, False, True], [2, 5, 2, True, False, False],
+                 [3, 40, 0, True, True, False], [3, 49, 0, True, False, True], [4, 5, 0, True, False, False],
+                 [5, 2, 0, False, False, False]]
+    counts_after_gap = coverage_measure.line_counts(after_gap)
+    expect([counts_after_gap.get(n) for n in (1, 2, 4)] == [0, 2, 0], f"lines after a gap {counts_after_gap}")
     spans: coverage_measure.Spans = {}
     coverage_measure.add_conditions(spans, branches)
     lines, conditions = coverage_measure.cpp_states(source, counts, spans)
