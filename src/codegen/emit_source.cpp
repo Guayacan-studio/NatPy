@@ -1512,8 +1512,10 @@ public:
         const ClassInterface& ci = class_of(receiver);
         const ResolvedFunction& m = method_of(ci, dunder);
         if (!m.overloads.empty() || arg.type->nullable || arg.type->is_none_marker) return text;
-        const ResolvedType want = through_receiver(ci, receiver.id.args, m).params.at(0).type;
-        if (!want.nullable || want.category == TypeCategory::Value || want.is_type_param || want.id == arg.type->id) return text;
+        ResolvedType want = through_receiver(ci, receiver.id.args, m).params.at(0).type;
+        const bool takes_none = std::exchange(want.nullable, false);
+        want.id.nullable = false;
+        if (!takes_none || want.category == TypeCategory::Value || want.is_type_param || want.id == arg.type->id) return text;
         return "NatPy::rt::Ref<" + bare_reference_inner_type(want, own_.dotted_name, &ctx_) + ">(" + text + ")";
     }
     void mark_deferred(const std::string& name, DeferredStorage storage) { innermost_scope().deferred[name] = storage; }

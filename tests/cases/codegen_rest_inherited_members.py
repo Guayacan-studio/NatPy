@@ -183,16 +183,19 @@ class NamedOf[T]:
     def __floordiv__[U](self, o: U) -> str:
         return f"{o}"
 
+    def again(self, i: T) -> str:
+        return self / i
+
 
 def named(a: Named, b: Named | None, v: NamedVal, w: NamedVal | None, g: NamedOf[int], i: int, j: int | None) -> str:
-    return f"{a / a} {a / b} {v / v} {v / w} {g / i} {g / j} {g / None} {g // i}"
+    return f"{a / a} {a / b} {v / v} {v / w} {g / i} {g / j} {g / None} {g // i} {g.again(i)}"
 
 
 def test_named_operands() -> None:
     assert show(
         named(Named(1), None, NamedVal(2), None, NamedOf(), 3, None),
         named(Named(1), Named(2), NamedVal(2), NamedVal(3), NamedOf(), 3, 4),
-    ) == ("11 100 22 100 3 None None 3 11 12 22 23 3 4 None 3")
+    ) == ("11 100 22 100 3 None None 3 3 11 12 22 23 3 4 None 3 3")
 
 
 @value_type
