@@ -188,6 +188,15 @@ std::optional<ConversionPlan> plan_conversion(const ResolvedType& from, const Re
                                               const ClassLookup& lookup,
                                               const TypeParamBoundLookup& bound_lookup = nullptr);
 
+// Whether a value of type `have`, a `range` or a fixed tuple, is an instance of the class `target`: neither has a C++ class
+// with a runtime type of its own, so the static type decides.
+bool sequence_value_is(const TypeId& have, const TypeId& target, const ClassLookup& lookup);
+
+// Whether a handle of type `have` in a fixed tuple becomes the different type `want` by a conversion that `std::tuple`'s
+// own does not make: one that may be None, a function of another signature, or a view (`Iterable[Dog]` as an
+// `Iterable[Animal]`).
+bool tuple_handle_converts(const TypeId& have, const TypeId& want, const ClassLookup& lookup);
+
 // ---- join_types / meet_types: the lattice's binary operators ----
 //
 // The least-upper-bound (`join_types`) and greatest-lower-bound

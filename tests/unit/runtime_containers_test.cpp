@@ -224,6 +224,21 @@ void test_objects_of_values() {
     NATPY_CHECK(!rt::natpy_key_from_object<Money>(truth).has_value());
 }
 
+void test_values_as_objects() {
+    const Ref<Node> node = natpy_make_ref<Node>(1);
+    Node* const none = nullptr;
+    NATPY_CHECK(rt::natpy_as_object(node.get()).get() == static_cast<object*>(node.get()));
+    NATPY_CHECK(rt::natpy_as_object(none).is_none() && rt::natpy_as_object(nullptr).is_none());
+    NATPY_CHECK(rt::natpy_as_object(std::optional<int64_t>()).is_none());
+    NATPY_CHECK_EQ(rt::natpy_as_object(std::optional<int64_t>(4))->natpy_dynamic_str_utf8(), std::string("4"));
+
+    // Which elements a search among Nones can find.
+    const auto possible = []<typename X>(const X& x) {
+        return rt::NatpyEqMatcher<std::nullptr_t, X>{x, std::nullopt}.possible();
+    };
+    NATPY_CHECK(possible(nullptr) && possible(std::optional<int64_t>()) && !possible(std::optional<int64_t>(1)));
+}
+
 void test_same_object() {
     int64_t here = 1, there = 1;
     int64_t* const at = &here;
@@ -476,6 +491,7 @@ int main() {
     test_hashes();
     test_numbers();
     test_objects_of_values();
+    test_values_as_objects();
     test_same_object();
     test_lookup_keys();
     test_equality_across_types();

@@ -323,7 +323,7 @@ bool is_native_cpp_module(const std::string& module) {
 std::string type_id_display(const TypeId& id, bool with_nullable) {
     // `cython.float` and Python `float` share a bare name.
     std::string out = is_native_cpp_module(id.module) ? id.module + "." + id.name : id.name;
-    if (id.module.empty() && id.name == "Callable" && !id.args.empty()) {
+    if (id.module.empty() && id.name == "Callable") {
         // Spelled as written: `Callable[[A, B], R]`.
         out += "[[";
         for (size_t i = 0; i + 1 < id.args.size(); ++i) {
@@ -1176,6 +1176,7 @@ std::optional<ResolvedType> TypeResolver::resolve_subscript(const AstNode& node,
         return std::nullopt;
     }
     if (args.size() != written) return std::nullopt;
+    if (form == "Callable" && args.empty()) return error("'Callable' names no result here: write 'Callable[[], None]'");
     ResolvedType rt;
     rt.id = TypeId{container ? "builtins" : "", container ? base_name : form, std::move(args)};
     rt.category = TypeCategory::Reference;  // always heap-allocated

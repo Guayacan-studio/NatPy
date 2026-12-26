@@ -334,7 +334,8 @@ compile-time error:
   (the closure attempting to mutate the *outer* scope's variable through its
   copy).
 - The enclosing scope reassigns or otherwise mutates a captured name at any
-  point *after* a closure that captured it was created (the outer scope
+  point *after* a closure that captured it was created, in a nested block
+  (`if c: a = 3`) too (the outer scope
   mutating a name the closure already snapshotted, where Python would make
   that mutation visible through the closure and NatPy's copy cannot).
 
@@ -409,6 +410,11 @@ A lambda bound to a name without an annotation (`split = lambda s: [c.strip() fo
 C++ parameters are `auto`, and its body is typed with the argument types the calls of that name agree on
 (`called_lambda_params_`, `checker.cpp`), so that the list it builds is a `list[str]`. A parameter that gets several types
 (`twice(2)`, `twice("a")`) stays untyped.
+
+A lambda called where it stands (`(lambda s, t: s - t)(5, t=1)`), or returned by the call of another
+(`(lambda s: lambda t: s + t)(1)(2)`), takes its parameters' types from that call's arguments in the same way, and binds
+keywords by parameter name, as does a call of a lambda bound to a name without an annotation. Only one called where it
+stands may have defaults, and those are literals: anything longer-lived needs a nested `def`.
 
 ### 2a. Nested function definitions (`def` inside `def`)
 
@@ -819,7 +825,7 @@ it twice gets the items again.
 
 A comprehension written as the argument of `any`, `all`, `sum`, `min`, `max` or `str.join` builds no list: the loops
 feed each element to the result (`emit_fused_comprehension`). `next(x for x in xs if ...)`, with a default or without, is
-such a loop too, left at its first item. `set(...)` and `frozenset(...)` of a generator expression fill the set in the
+such a loop too, left at its first item. The default is evaluated ahead of the loop, after the outermost iterable. `set(...)` and `frozenset(...)` of a generator expression fill the set in the
 loops themselves (`emit_set_in_loops`).
 
 ```python

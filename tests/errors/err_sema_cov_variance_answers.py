@@ -1,8 +1,7 @@
 # natpy-test: kind=error expect=error
-# summary: a conversion between instantiations is refused where a bound, a missing argument or an endless question gives no answer
+# summary: a conversion between instantiations is refused where a bound or an endless question gives no answer
 # expect-error: cannot convert 'Source[T]' to 'Source[Cat]'
 # expect-error: cannot convert 'Endless' to 'Sink[Endless]'
-# expect-error: incompatible type: 'Callable' is not assignable to 'int'
 # expect-error: argument of type 'I' (an IntEnum) cannot bind parameter 'x' of 'plain_member', declared 'Enum'
 # expect-error: argument of type 'C' (an Enum) cannot bind parameter 'x' of 'int_member', declared 'IntEnum'
 # expect-error: cannot compare incompatible types 'Holder[Cat]' and 'Holder[Animal]' with '=='
@@ -11,7 +10,6 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from enum import Enum, IntEnum
-from typing import Callable
 
 
 class Animal:
@@ -64,11 +62,6 @@ def bounded[T: Animal](s: Source[T]) -> None:
     animals: Source[Animal] = s
     cats: Source[Cat] = s
     print(animals, cats)
-
-
-def unlisted(a: Callable[[]]) -> None:
-    n: int = a
-    print(n)
 
 
 def endless(x: Endless) -> None:

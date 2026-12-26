@@ -788,22 +788,29 @@ std::string inline_rejection(const FunctionSig& fn, const ClassInterface* ci) {
 
 }  // namespace
 
+std::vector<std::string> missing_type_arguments(const TypeId& id, const ClassLookup& lookup) {
+    std::vector<std::string> out;
+    if (id.name == "type") return out;
+    const ClassInterface* ci = lookup(id);
+    if (ci != nullptr && !ci->type_params.empty() && id.args.empty()) {
+        std::string params;
+        for (const ResolvedTypeParam& tp : ci->type_params) params += (params.empty() ? "" : ", ") + tp.name;
+        out.push_back("generic class '" + ci->name + "' needs its type arguments here: '" + ci->name + "[" + params + "]'");
+    }
+    for (const TypeId& arg : id.args) {
+        for (std::string& message : missing_type_arguments(arg, lookup)) out.push_back(std::move(message));
+    }
+    return out;
+}
+
 // Rule: a generic class in a signature, a field, a base or a type parameter's default has its type arguments: C++ has no
 // type for a bare `list`. `type[list]` is the class itself.
 void check_type_arguments(const ResolvedInterface& own, const std::map<std::string, ResolvedInterface>& imports,
                           DiagnosticSink& diagnostics) {
-    const std::function<void(const TypeId&, const SourceSpan&)> check = [&](const TypeId& id, const SourceSpan& span) {
-        if (id.name == "type") return;
-        const ClassInterface* ci = find_any_class(id, own, imports);
-        if (ci != nullptr && !ci->type_params.empty() && id.args.empty()) {
-            std::string params;
-            for (const ResolvedTypeParam& tp : ci->type_params) params += (params.empty() ? "" : ", ") + tp.name;
-            diagnostics.emplace_back(Severity::Error, Stage::Resolve,
-                                     "generic class '" + ci->name + "' needs its type arguments here: '" + ci->name + "[" +
-                                         params + "]'",
-                                     span);
+    const auto check = [&](const TypeId& id, const SourceSpan& span) {
+        for (std::string& message : missing_type_arguments(id, [&](const TypeId& c) { return find_any_class(c, own, imports); })) {
+            diagnostics.emplace_back(Severity::Error, Stage::Resolve, std::move(message), span);
         }
-        for (const TypeId& arg : id.args) check(arg, span);
     };
     // Inside `class Box[T]`, C++ reads a parameter `other: Box` or `other: Box | None` as the class at hand.
     const auto check_function = [&](const ResolvedFunction& fn, const ClassInterface* owner) {

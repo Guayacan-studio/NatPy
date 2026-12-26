@@ -331,6 +331,7 @@ in this module, and holds each to having a runtime type: a bare generic class an
 | `isinstance(o, int)` | `natpy_is_int(...)`: a boxed `int` or `bool`, either of which then narrows to its `int64_t` |
 | `isinstance(o, (A, B))` | `(natpy_isa<A>(p) \|\| natpy_isa<B>(p))` |
 | `isinstance(o, tuple)` of an `object` or an abstract type (`Sequence[int]`) | `(p != nullptr && p->natpy_is_tuple())` |
+| `isinstance(v, C)` of a fixed tuple or a `range` | `true`/`false`, behind the operand's effects: neither has a class with a TypeInfo, so its static type decides (`sequence_value_is`, `src/sema/variance.h`) |
 | `isinstance(x, t)` with `t: type[T]` | `NatPy::rt::natpy_isinstance_type(t.get(), p)`; for a value operand, `natpy_isinstance_type_value<V>(t.get())` |
 | `issubclass(a, b)` with `a`, `b` class values | `NatPy::rt::natpy_issubclass(a.get(), b.get())` (§5a); two bare class names fold to `true`/`false` |
 | a narrowed read of a handle | `natpy_downcast_ref<D>(x)` / `natpy_downcast_nullable_ref<D>(x)` |

@@ -84,17 +84,21 @@ follows a node with a wired exception edge, so `a = f(x)` is not yet assigned
 on `f`'s throw edge.
 
 **Exception edges are load-bearing, not a precision nicety.** Every
-potentially-throwing node inside a `try` body gets an edge to each
-syntactically-enclosing handler entry, and every such node anywhere gets an
-edge to the abnormal function-exit. Without them, backward liveness cannot
+statement that may raise inside a `try` body gets an edge to each
+syntactically-enclosing handler entry, and every such statement anywhere gets
+an edge to the abnormal function-exit. Without them, backward liveness cannot
 see that a value read only on an exceptional path is still live, and the pass
 would move or borrow it away — leaving the handler to run on a moved-from,
-nulled handle. "Potentially throwing" is conservative (any `Call`, `Raise`,
-`Subscript`, `unwrap`, user-dunder `BinOp`/`Compare`, `Assert`, `AugAssign`,
-`__emit_cpp__`); over-inclusion only costs missed optimizations. Where S5.7
-classified a node ([noexcept-inference.md](noexcept-inference.md) §6), its
-`TypedAnnotations::may_throw` replaces that rule, so a call to a function
-proven unable to raise gets no exception edge.
+nulled handle. The verdict is S5.7's on the whole statement
+([noexcept-inference.md](noexcept-inference.md) §6,
+`TypedAnnotations::may_throw`), so it covers what no expression node shows --
+the truth test of an `if`, an unpacking's length check, an augmented
+assignment's dunder, a conversion to the slot's type -- and a call to a
+function proven unable to raise gets no edge. Without a verdict
+(`-fno-noexcept-inference`) every statement may raise, which only costs missed
+optimizations. An unpacking or a `for` binds its names one by one: each is a
+definition, and a store through a base among them (`a, xs[i] = ...`,
+`for p.n in ...`) reads the base and may raise with the earlier names bound.
 
 ### Pruned SSA
 
@@ -320,8 +324,9 @@ Python `float` (`is_native_numeric_id`): a module that writes `from cython impor
 a native `double`, `/` plain IEEE division (primitives.md §1) -- keeps its frozen loops, regions and borrows.
 
 *Strict mode* judges every release by `release_safe`: a store may release its
-old value only when that value's type is a builtin scalar, a builtin container of such values, or a class
-nothing can subclass (`@final`, `@value_type`) with no `__del__`, no hand-written C++ and only such fields. The
+old value only when that value's type is a builtin scalar, a builtin or native container of such values, a raw
+pointer, or a class nothing can subclass (`@final`, `@value_type`) that has, every base included, no `__del__`, no
+`__emit_cpp__` members and only such fields. The
 type that counts is the *old* value's — a field's declared type, not the stored value's. A subclass declared in
 a module that imports this one may add a `__del__` no compilation of this module can see (store-effects.md §2),
 and that `__del__` could clear the list mid-region. The one exemption is a *fresh binding*: a name bound by
@@ -384,8 +389,8 @@ data race in the program, not something either lowering defends against.
 **Element stores of plain data.** A region may also overwrite elements of a list of *plain data* with
 `L[k] = v` (`LoopBodyScan::elem_store`, set only for regions: never for a Phase 3b list loop nor for the statements
 `at_most_len` scans). Plain data (`plain_data_id`) is `int`, `float`, `bool`, a `cython.*` numeric scalar, a fixed `tuple` of plain data, or a
-`@value_type` that is not an enum and not generic, has no hand-written C++, no `__init__`, `__post_init__`,
-`__new__` or `__del__` (in it or its bases), and only plain data fields, recursively; `str`, containers, native
+`@value_type` that is not an enum and not generic, has no `__emit_cpp__` members, no `__init__`, `__post_init__`
+or `__del__` (in it or its bases), and only plain data fields, recursively; `str`, containers, native
 C++ types and references are not. The store must be to a builtin, non-nullable `list` of plain data at a
 non-nullable `int` index (not a slice). Such a store copies bytes into an existing slot: the old element holds
 nothing to release and the list keeps its storage and length, which is all the region needs. With `elem_store` set
@@ -482,8 +487,8 @@ element (`L[k] = v`, `L[k] op= v`, Phase 3c's `plain_element_of`), measured with
 closure, a slice, `del`, a second binding — keeps the ordinary lowering.
 
 *Fresh* means a list nobody else holds, and it is judged by what the checker resolved, never by the shape
-(`fresh_list_value`): a display or a list comprehension; `[...] * n` / `n * [...]` whose operator resolved to the
-builtin list's own `list.__mul__` / `list.__rmul__` with an `int` (or `bool`) count — `[0] * r` with a class whose
+(`fresh_list_value`): a display or a list comprehension; `xs * n` / `n * xs` whose operator resolved to the
+builtin list's own `list.__mul__` / `list.__rmul__` — `[0] * r` with a class whose
 `__rmul__` accepts the list runs that `__rmul__`, which may return a list someone else holds; or a call of the
 builtin `list` constructor (not a `list` rebound by an import or a module-level `def`). A list that is not fresh can
 grow under the function — a shared list the callee appends to — and its storage read once would dangle.
@@ -719,6 +724,8 @@ temporary array per row that a buffer kept between frames would replace.
   the same stores, a field list in a `while` region, loop-safe calls, a stack list, `extend` of a display, `array(tc,
   [...])` and slice copies (equal, unequal and overlapping ranges, a typecode mismatch). `test_frozen_sequences_e2e.py`
   asserts each lowering in both directions.
+- `tests/cases/analysis_cov_ownership.py` and `analysis_cov_ownership_native.py`: what stops each phase from holding on
+  to a storage, a slot or an element, one function per rule.
 - `tests/cases/refcount_function_frozen_lists.py` (Phase 3e): rotations over `[0] * n`, wrapped and raising
   indexes, an augmented store's key evaluated once, and every negative shape, including `[0] * r` whose
   `r.__rmul__` returns a shared list that grows. `test_function_frozen_e2e.py` asserts the hoist.

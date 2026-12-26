@@ -127,9 +127,10 @@ def check_reuse_and_fallbacks(args) -> None:
     for _ in range(2):
         scene.emit("--main", "main", "-fno-refcount-opt", out="plain")
     check(REUSED.format("4/4") in scene.output, "-fno-refcount-opt does not reuse the front end")
-    # The checks of the typed IR run on request and change nothing.
-    scene.emit("--main", "main", out="verified", NATPY_VERIFY_IR="1")
-    check(scene.emitted("verified") == scene.emitted("cold"), "NATPY_VERIFY_IR changed the output")
+    # The checks of the typed IR run on request (cli.md: anything but empty or `0`) and change nothing.
+    for value in ("1", "0", ""):
+        scene.emit("--main", "main", out="verified" + value, NATPY_VERIFY_IR=value)
+        check(scene.emitted("verified" + value) == scene.emitted("cold"), f"NATPY_VERIFY_IR={value!r} changed the output")
 
 
 PROTOCOL = """from typing import Protocol, runtime_checkable

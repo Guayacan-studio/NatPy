@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import platform
 import shutil
+import sys
 from os.path import expanduser, normcase, samestat
 from pathlib import Path
 
@@ -77,7 +78,8 @@ def test_files_of_two_devices() -> None:
     assert not samestat(a, b)
 
 
-def test_no_descriptor_left() -> None:
+def _refusals_without_descriptors() -> list[int | None]:
+    """The errors of a pipe and of a child process once every descriptor of this process is taken."""
     opened: list[int] = []
     errors: list[int | None] = []
     while len(errors) == 0:
@@ -91,10 +93,34 @@ def test_no_descriptor_left() -> None:
         errors.append(e.errno)
     for fd in opened:
         os.close(fd)
-    assert errors == [24, 24]  # EMFILE
+    return errors
+
+
+def _status_nobody_can_read() -> int | None:
+    try:
+        os.popen("exit 0").close()
+    except OSError as e:
+        return e.errno
+    return None
+
+
+def _run_again(setup: str, mode: str) -> str:
+    """This program's output in `mode`, after `setup` in the shell that starts it."""
+    return os.popen(setup + "; exec '" + sys.executable + "' " + mode).read()
+
+
+def test_processes_that_cannot_be_opened_or_waited_for() -> None:
+    # With few descriptors: taking all that a process may have could leave none to the rest of the machine.
+    assert _run_again("ulimit -n 40", "descriptors") == "[24, 24]\n"  # EMFILE
+    # Whoever ignores SIGCHLD has no child to wait for. Other systems reset the signal when a program starts.
+    if platform.system() == "Linux":
+        assert _run_again("trap '' CHLD", "ignored") == "10\n"  # ECHILD
 
 
 def __main__() -> int:
+    if len(sys.argv) > 1:
+        print(_refusals_without_descriptors() if sys.argv[1] == "descriptors" else _status_nobody_can_read())
+        return 0
     test_without_home()
     if platform.system() != "Windows":
         assert normcase("A/b\\C") == "A/b\\C"
@@ -104,5 +130,6 @@ def __main__() -> int:
     test_which_without_path()
     test_binary_open()
     test_files_of_two_devices()
-    test_no_descriptor_left()
+    if platform.system() != "Windows":
+        test_processes_that_cannot_be_opened_or_waited_for()
     return 0

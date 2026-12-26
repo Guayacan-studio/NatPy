@@ -72,7 +72,8 @@ define no `__del__` — carries one once-only guard `natpy_del_done_` and a
 virtual `natpy_finalize() noexcept` that runs the guard, calls the virtual
 `__del__()` inside a `try`, and reports anything that escapes. A derived class
 adds nothing: virtual dispatch through `natpy_finalize()` reaches its own
-`__del__`. Something must call `natpy_finalize()` while the object is still
+`__del__`. One with two such bases runs the first one's `natpy_finalize()`, and
+inherits the first one's `__del__` as it does any other method. Something must call `natpy_finalize()` while the object is still
 complete: SGCL's collector calls it on every unreachable object before it
 clears any field or runs any destructor; under `--no-gc`, `object::release()`
 calls it when the count reaches zero, before `delete` starts the destructor
@@ -289,7 +290,7 @@ Subscript deletion is legal only where `__delitem__` is declared — there is
 no default per-container removal behavior synthesized for types that don't
 declare one (mirroring `__getitem__`/`__setitem__`, which are likewise
 opt-in per class). A `del x[k]` on a type without it (`str`, `set`, `range`,
-`bytes`, a user class) is a compile error (`cannot delete subscript: class 'X'
+`bytes`, a `cython.libcpp` container, an unbounded type parameter, a user class) is a compile error (`cannot delete subscript: class 'X'
 does not define '__delitem__'`), never a silent no-op; likewise a store
 `x[k] = v` / `x[k] op= v` on a type without `__setitem__` is `'X' object does
 not support item assignment`.

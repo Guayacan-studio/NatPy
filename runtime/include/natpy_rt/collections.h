@@ -763,6 +763,19 @@ inline bool natpy_is_bool(const NullableRef<object>& x, bool value) noexcept {
     return b != nullptr && b->value == value;
 }
 
+// `x is member` of an `object` and an enum member. An `IntEnum`/`StrEnum` member is the `int` or `str` it equals. Runs no
+// user code.
+template <typename T>
+bool natpy_is_member(const NullableRef<object>& x, const T& member) {
+    if constexpr (is_ref<T>::value) {
+        auto* const held = natpy_try_cast<typename T::element_type>(x.get());
+        return held != nullptr && PythonEquator{}(natpy_borrow_to_owned(held), member);
+    } else {
+        const auto* const held = natpy_try_cast<Boxed<T>>(x.get());
+        return held != nullptr && held->value == member;
+    }
+}
+
 // CPython's `type(x).__name__` for an error message.
 inline std::string natpy_type_name(object* p) {
     if (p == nullptr) return "NoneType";
@@ -1139,7 +1152,10 @@ bool natpy_set_order(const A& a, const B& b) {
     if constexpr (!Subset) {
         return natpy_set_order<true, Strict>(b, a);
     } else {
-        if (a->len() > b->len() || (Strict && a->len() == b->len())) return false;
+        if (a->len() > b->len()) return false;
+        if constexpr (Strict) {
+            if (a->len() == b->len()) return false;
+        }
         for (auto&& x : *a) {
             if (!b->natpy_contains(x)) return false;
         }
@@ -1200,10 +1216,11 @@ struct NatpyEqMatcher {
     static constexpr bool kFixedAgainstVarTuple = natpy_is_var_tuple_handle_v<T> && natpy_is_std_tuple_v<X>;
 
     bool possible() const {
-        if constexpr (std::is_same_v<X, T> || kFixedAgainstVarTuple || (natpy_is_handle_v<T> && natpy_is_handle_v<X>)) {
+        if constexpr (std::is_same_v<X, T> || kFixedAgainstVarTuple || (natpy_is_handle_v<T> && natpy_is_handle_v<X>) ||
+                      (natpy_is_none_value_v<T> && natpy_is_none_value_v<X>)) {
             return true;
         } else if constexpr (natpy_is_none_value_v<T>) {
-            return natpy_is_none_value_v<X> || natpy_is_none(x);
+            return natpy_is_none(x);
         } else {
             return key.has_value();
         }

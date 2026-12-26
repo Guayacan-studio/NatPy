@@ -48,7 +48,7 @@ inline std::optional<std::vector<const sema::ClassInterface*>> class_chain(const
     std::vector<const sema::ClassInterface*> chain{&ci};
     for (size_t i = 0; i < chain.size(); ++i) {
         for (const sema::ResolvedBase& b : chain[i]->bases) {
-            if (b.id.name == "object" && b.id.module.empty()) continue;
+            if (is_core_type(b.id, "object")) continue;
             const sema::ClassInterface* base = find_class(interfaces, b.id);
             if (base == nullptr) return std::nullopt;
             if (std::find(chain.begin(), chain.end(), base) == chain.end()) chain.push_back(base);
@@ -57,43 +57,27 @@ inline std::optional<std::vector<const sema::ClassInterface*>> class_chain(const
     return chain;
 }
 
-// The function `key` names, "<module>::<qname>[#overload]" (CalleeRef::key), or nullptr when no loaded interface has it;
-// a method's class goes to `owner`.
-inline sema::ResolvedFunction* find_function(Interfaces& interfaces, const std::string& key,
-                                             sema::ClassInterface** owner = nullptr) {
+// The function `key` names, "<module>::<qname>[#overload]" (CalleeRef::key, TypedModule::functions); a method's class goes
+// to `owner`. Only existing functions are named: any other key throws.
+inline sema::ResolvedFunction& function_of(Interfaces& interfaces, const std::string& key,
+                                           sema::ClassInterface** owner = nullptr) {
     const std::string::size_type sep = key.find("::");
-    const auto module = interfaces.find(key.substr(0, sep));
-    if (sep == std::string::npos || module == interfaces.end()) return nullptr;
+    sema::ResolvedInterface& module = interfaces.at(key.substr(0, sep));
     const auto [qname, overload] = sema::split_overload_body_key(key.substr(sep + 2));
     const std::string::size_type dot = qname.find('.');
     sema::ResolvedFunction* found = nullptr;
     if (dot == std::string::npos) {
-        const auto named = module->second.functions.find(qname);
-        if (named != module->second.functions.end()) found = &named->second;
-    } else if (const auto cls = module->second.classes.find(qname.substr(0, dot));
-               cls != module->second.classes.end()) {
+        found = &module.functions.at(qname);
+    } else {
+        sema::ClassInterface& cls = module.classes.at(qname.substr(0, dot));
         const std::string method = qname.substr(dot + 1);
-        std::vector<sema::ResolvedFunction>& methods = cls->second.methods;
-        const auto named = std::find_if(methods.begin(), methods.end(),
+        const auto named = std::find_if(cls.methods.begin(), cls.methods.end(),
                                         [&](const sema::ResolvedFunction& m) { return m.name == method; });
-        if (named != methods.end()) found = &*named;
-        if (owner != nullptr) *owner = &cls->second;
+        if (named == cls.methods.end()) throw std::out_of_range("no method " + key);
+        found = &*named;
+        if (owner != nullptr) *owner = &cls;
     }
-    if (found == nullptr || !overload.has_value()) return found;
-    return *overload < found->overloads.size() ? &found->overloads[*overload] : nullptr;
-}
-
-inline const sema::ResolvedFunction* find_function(const Interfaces& interfaces, const std::string& key,
-                                                   sema::ClassInterface** owner = nullptr) {
-    return find_function(const_cast<Interfaces&>(interfaces), key, owner);
-}
-
-// The function whose body the checker typed under `key` (TypedModule::functions): its interface always exists.
-inline sema::ResolvedFunction& function_of(Interfaces& interfaces, const std::string& key,
-                                           sema::ClassInterface** owner = nullptr) {
-    sema::ResolvedFunction* found = find_function(interfaces, key, owner);
-    if (found == nullptr) throw std::out_of_range("no function " + key);
-    return *found;
+    return overload.has_value() ? found->overloads.at(*overload) : *found;
 }
 
 inline const sema::ResolvedFunction& function_of(const Interfaces& interfaces, const std::string& key,
@@ -101,10 +85,10 @@ inline const sema::ResolvedFunction& function_of(const Interfaces& interfaces, c
     return function_of(const_cast<Interfaces&>(interfaces), key, owner);
 }
 
-// The class of a synthesized dataclass constructor's key, "<module>::<class>"; nullptr when no loaded interface has it.
-inline const sema::ClassInterface* class_of(const Interfaces& interfaces, const std::string& key) {
+// The class of a synthesized dataclass constructor's key, "<module>::<class>".
+inline const sema::ClassInterface& class_of(const Interfaces& interfaces, const std::string& key) {
     const std::string::size_type sep = key.find("::");
-    return find_class(interfaces, sema::TypeId{key.substr(0, sep), key.substr(sep + 2), {}});
+    return interfaces.at(key.substr(0, sep)).classes.at(key.substr(sep + 2));
 }
 
 // The setter beside the property getter `getter` names.
@@ -130,11 +114,11 @@ inline bool chain_has_dunder(const Interfaces& interfaces, const sema::ClassInte
                        [&](const sema::ClassInterface* c) { return sema::dataclass_synthesizes_dunder(*c, name); });
 }
 
-// Every field of the value type `ci`, its bases' included, satisfies `pred`; false when a base is unknown.
+// Every field of the value type `ci`, its bases' included, satisfies `pred`; its bases are known.
 template <typename Pred>
 bool value_fields_all(const Interfaces& interfaces, const sema::ClassInterface& ci, Pred&& pred) {
-    const auto chain = class_chain(interfaces, ci);
-    return chain.has_value() && std::all_of(chain->begin(), chain->end(), [&](const sema::ClassInterface* c) {
+    const auto chain = class_chain(interfaces, ci).value();
+    return std::all_of(chain.begin(), chain.end(), [&](const sema::ClassInterface* c) {
                return std::all_of(c->fields.begin(), c->fields.end(), [&](const sema::ResolvedField& f) {
                    return !f.type.is_type_param && pred(f.type.id);
                });

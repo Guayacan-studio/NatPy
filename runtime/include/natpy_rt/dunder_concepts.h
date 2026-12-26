@@ -181,7 +181,9 @@ bool operator==(const Ref<T>& lhs, const Ref<T>& rhs) {
         if (lhs.operator->() == rhs.operator->()) return true;
         if (!lhs || !rhs) return false;
         // The default `__eq__` leaves the answer to the right operand.
-        return lhs->natpy_dynamic_eq(rhs.operator->()) || (below && rhs->natpy_dynamic_eq(lhs.operator->()));
+        if (lhs->natpy_dynamic_eq(rhs.operator->())) return true;
+        if constexpr (below) return rhs->natpy_dynamic_eq(lhs.operator->());
+        else return false;
     }
 }
 template <typename T>

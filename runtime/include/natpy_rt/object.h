@@ -63,7 +63,7 @@ decltype(auto) natpy_member_access(const T& x) {
 
 class type : virtual public NatPy::rt::object {
 public:
-    NATPY_RT_TYPE_INFO(type)
+    NATPY_RT_TYPE_INFO_OF_OWNER(type)
     static constexpr uint64_t natpy_type_id = natpy_type_hash("builtins.type");
     static constexpr bool natpy_primary = true;
     static constexpr const char* natpy_qualname = "type";
@@ -75,7 +75,6 @@ public:
     type(std::string_view name, std::string_view module) : __name__(name), __module__(module) {}
     type(std::string_view name, std::string_view module, const TypeInfo* described)
         : __name__(name), __module__(module), natpy_described(described) {}
-    NATPY_RT_API void __natpy_key_function__() override;  // shared-libraries.md I3, defined by the owner
     static NatPy::rt::Ref<NatPy::rt::type> s__class__() { return NatPy::rt::__type(); }
 };
 
@@ -84,14 +83,13 @@ public:
 // no descriptor of its own. A descriptor that keeps members derives from it where its class derives from such a class.
 class generic_type : public virtual type {
 public:
-    NATPY_RT_TYPE_INFO(generic_type)
+    NATPY_RT_TYPE_INFO_OF_OWNER(generic_type)
     static constexpr uint64_t natpy_type_id = natpy_type_hash("builtins.generic_type");
     static constexpr bool natpy_primary = false;  // a base of stateful and stateless classes' descriptors alike
     using natpy_bases = natpy_type_list<type>;
     static constexpr const char* natpy_qualname = "type";
     generic_type(std::string_view name, std::string_view module, const TypeInfo* described)
         : type(name, module, described) {}
-    NATPY_RT_API void __natpy_key_function__() override;  // shared-libraries.md I3, defined by the owner
 
 protected:
     // Only as a base: the most-derived descriptor initializes the virtual `type` itself.
@@ -158,6 +156,8 @@ NATPY_RT_API NatPy::rt::Ref<type> natpy_float_class();
 NATPY_RT_API NatPy::rt::Ref<type> natpy_bool_class();
 NATPY_RT_API NatPy::rt::Ref<type> natpy_tuple_class();  // a fixed tuple's
 NATPY_RT_API NatPy::rt::Ref<type> natpy_none_class();
+NATPY_RT_API NatPy::rt::Ref<type> natpy_function_class();
+NATPY_RT_API NatPy::rt::Ref<type> natpy_method_class();  // a bound method's
 
 // A `def f[T](t: type[T])` takes its `t` as `Ref<D>` with `D` the class's nested descriptor `C::type_npy7`; this
 // recovers the storage type of the class's instances (`Ref<C>`, or a value type's own struct), which each
@@ -182,13 +182,12 @@ using type_instance_t = typename D::natpy_instance;
 // emit_type_descriptor).
 class EnumType : public virtual type {
 public:
-    NATPY_RT_TYPE_INFO(EnumType)
+    NATPY_RT_TYPE_INFO_OF_OWNER(EnumType)
     static constexpr uint64_t natpy_type_id = natpy_type_hash("enum.EnumType");
     static constexpr bool natpy_primary = true;
     static constexpr const char* natpy_qualname = "type";
     using natpy_bases = natpy_type_list<type>;
     EnumType() : type("Enum", "enum") {}
-    NATPY_RT_API void __natpy_key_function__() override;  // shared-libraries.md I3, defined by the owner
 };
 
 // The compile-time counterpart of the marker descriptor above: "may this type argument bind an `Enum`-annotated
@@ -552,6 +551,20 @@ struct NatpyReturning {
 template <typename R, typename F>
 NatpyReturning<R, F> natpy_returning(F f) {
     return {std::move(f)};
+}
+
+// What a decorator's wrapper stores of the call it forwards (function-decorators.md §8): the result, or None for a
+// `-> None` function, whose `R` is `void`.
+template <typename R>
+using natpy_stored_result_t = std::conditional_t<std::is_void_v<R>, NullableRef<object>, R>;
+template <typename F>
+natpy_stored_result_t<std::invoke_result_t<F&>> natpy_stored_result(F&& call) {
+    if constexpr (std::is_void_v<std::invoke_result_t<F&>>) {
+        call();
+        return {};
+    } else {
+        return call();
+    }
 }
 
 // One element of a container display built up statement by statement (a PEP
