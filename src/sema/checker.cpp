@@ -14470,7 +14470,8 @@ private:
     // `obj->__contains__(x)`: the left operand converts to that method's own
     // parameter type exactly like a call argument (boxing into `object`).
     natpy::ir::Flow contains_operand_flow(TypedNode& lhs_node, const std::optional<ResolvedType>& rt) {
-        if (!rt.has_value() || rt->category == TypeCategory::Value) return {};
+        if (!rt.has_value()) return {};
+        if (rt->category == TypeCategory::Value && (rt->id.module.empty() || rt->id.module == "builtins")) return {};
         bool builtin_fast_path = (rt->id.module.empty() || rt->id.module == "builtins") &&
                                  (rt->id.name == "list" || rt->id.name == "dict" || rt->id.name == "set" ||
                                   rt->id.name == "frozenset" || rt->id.name == "str" || rt->id.name == "_VarTuple" ||

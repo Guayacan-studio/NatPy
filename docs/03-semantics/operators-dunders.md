@@ -492,26 +492,20 @@ bool has_b = NatPy::rt::natpy_seq_contains(names, natpy_make_ref<builtins::str>(
 
 ## 6. Subscripting (`__getitem__` / `__setitem__`)
 
-`__getitem__` maps to `operator[]` returning by value or `const` reference;
-`__setitem__` maps to an overloaded `operator[]` returning a mutable reference,
-or to a dedicated internal setter method.
+`__getitem__` maps to `operator[]` of a value type; `__setitem__` and `__delitem__`, which have no C++ operator that takes
+their arguments, are members of those names on either kind of class, as `__getitem__` is on a reference type.
 
 ### Value types
 
 ```cpp
-// Example: a fixed-size lookup cache structure.
-struct CustomBuffer {
-    double data[4] = {0.0, 0.0, 0.0, 0.0};
+// @value_type class Grid: a view of a list, which its methods write to.
+struct Grid {
+    Ref<list<int64_t>> cells;
 
-    // __getitem__ → constant lookups.
-    double operator[](int64_t index) const {
-        return data[index];
-    }
-
-    // __setitem__ → in-place modification hook.
-    double& operator[](int64_t index) {
-        return data[index];
-    }
+    int64_t operator[](int64_t i) const;               // g[i]
+    void __setitem__(int64_t i, int64_t v) const;      // g[i] = v   ->  g.__setitem__(i, v)
+    void __delitem__(int64_t i) const;                 // del g[i]   ->  g.__delitem__(i)
+    bool __contains__(int64_t v) const;                // v in g     ->  g.__contains__(v)
 };
 ```
 

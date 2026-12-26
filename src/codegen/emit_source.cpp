@@ -3184,11 +3184,10 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                         // A builtin container without one (`set`/`str`/
                         // `range`/...) leaves the annotation unset and
                         // `del` on it stays the no-op default below.
-                        bool base_is_value = is_value(t.children[0].type);
                         std::string base = emit_receiver_expr(t.children[0]);
                         std::string key = copy_unstable_dunder_arg(emit_dict_key(t.children[1]), t.children[1], t,
                                                                    t.children[0].type, "__delitem__", 0);
-                        out << ind(indent) << base << (base_is_value ? "." : "->") << "__delitem__(" << key << ");\n";
+                        out << ind(indent) << member_of(base, t.children[0].type) << "__delitem__(" << key << ");\n";
                     }
                 }
                 break;
@@ -4266,7 +4265,13 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             idx = copy_unstable_dunder_arg(idx, target_typed.children[1], target_typed, base_type, "__setitem__", 0);
             if (value != nullptr) stored = copy_unstable_dunder_arg(stored, *value, *value, base_type, "__setitem__", 1);
         }
-        out << ind(indent) << base_text << "->__setitem__(" << idx << ", " << stored << ");\n";
+        out << ind(indent) << member_of(base_text, base_type) << "__setitem__(" << idx << ", " << stored << ");\n";
+    }
+
+    // `object`, the text of a receiver of type `t`, with the operator that reaches its members: a handle's or that of the
+    // raw `this`, or a struct's.
+    static std::string member_of(const std::string& object, const std::optional<ResolvedType>& t) {
+        return object + (is_value(t) && object != "this" ? "." : "->");
     }
 
     // True iff `n` (a receiver or index sub-expression of an augmented

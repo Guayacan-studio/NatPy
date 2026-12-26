@@ -659,7 +659,7 @@ std::string cpp_method_name(const std::string& python_name, bool is_value_type) 
         {"__call__", "operator()"},
     };
     static const std::map<std::string, std::string> value_map = {
-        {"__getitem__", "operator[]"}, {"__setitem__", "operator[]"}, {"__add__", "operator+"},
+        {"__getitem__", "operator[]"}, {"__add__", "operator+"},
         {"__sub__", "operator-"},      {"__mul__", "operator*"},      {"__eq__", "operator=="},
         {"__ne__", "operator!="},      {"__lt__", "operator<"},       {"__gt__", "operator>"},
         {"__le__", "operator<="},      {"__ge__", "operator>="},      {"__neg__", "operator-"},
