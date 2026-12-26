@@ -42,11 +42,19 @@ public:
              natpy::diagnostics::DiagnosticSink& sink)
         : interfaces_(interfaces), sink_(sink) {}
 
-    void visit(const TypedNode& n) {
+    // `generic`: inside a lambda whose C++ type is each call's to say.
+    void visit(const TypedNode& n, bool generic = false) {
         if (n.ast == nullptr && n.kind != TypedNodeKind::Block && n.kind != TypedNodeKind::Unpack) {
             sink_.emplace_back(natpy::diagnostics::Severity::Error, natpy::diagnostics::Stage::Check,
                                "internal error: a node of kind " + std::to_string(static_cast<int>(n.kind)) +
                                    " has no syntax; please report it to the NatPy project",
+                               n.span);
+            ok_ = false;
+        }
+        if (!generic && n.type.has_value() && has_missing_items(n.type->id)) {
+            sink_.emplace_back(natpy::diagnostics::Severity::Error, natpy::diagnostics::Stage::Check,
+                               "internal error: the type '" + natpy::sema::type_id_display(n.type->id, true) +
+                                   "' does not say what it holds; please report it to the NatPy project",
                                n.span);
             ok_ = false;
         }
@@ -61,11 +69,23 @@ public:
             check_operand(n.children[i], n.annotations.compare_pairs[i].left);
             check_operand(n.children[i + 1], n.annotations.compare_pairs[i].right);
         }
-        for (const TypedNode& c : n.children) visit(c);
+        generic = generic || (n.kind == TypedNodeKind::Lambda && !n.type.has_value());
+        for (const TypedNode& c : n.children) visit(c, generic);
     }
     bool ok() const { return ok_; }
 
 private:
+    // `id`, or a type argument of it, is a builtin container without type arguments: what no slot types holds objects.
+    bool has_missing_items(const TypeId& id) const {
+        static constexpr const char* kContainers[] = {"list", "set", "frozenset", "dict", "_OrderedDict", "_VarTuple"};
+        if (id.args.empty()) {
+            const bool container = std::any_of(std::begin(kContainers), std::end(kContainers),
+                                               [&](const char* name) { return is_builtin(id, name); });
+            return container && find_class(id) != nullptr;  // `--no-stdlib` has none
+        }
+        return std::any_of(id.args.begin(), id.args.end(), [&](const TypeId& a) { return has_missing_items(a); });
+    }
+
     const ClassInterface* find_class(const TypeId& id) const {
         auto m = interfaces_.find(id.module);
         if (m == interfaces_.end()) return nullptr;

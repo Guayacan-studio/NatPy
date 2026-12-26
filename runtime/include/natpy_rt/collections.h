@@ -262,8 +262,7 @@ struct PythonEquator {
             return lhs.operator->() == rhs.operator->() || lhs == rhs;
         } else {
             if (lhs.operator->() == rhs.operator->()) return true;
-            if (!lhs || !rhs) return false;
-            return lhs->natpy_dynamic_eq(rhs.operator->());
+            return natpy_objects_eq(lhs.operator->(), rhs.operator->());
         }
     }
 
@@ -526,6 +525,11 @@ inline bool natpy_dynamic_order(object* lhs, object* rhs, const char* op) {
     } else if (lhs != nullptr && rhs != nullptr && is_str(lhs) && is_str(rhs)) {
         order = lhs->natpy_dynamic_str_utf8() <=> rhs->natpy_dynamic_str_utf8();
     } else {
+        const auto [own, reflected] = op[0] == '<' ? (op[1] == '=' ? std::pair{NATPY_BELOW_LE, NATPY_BELOW_GE} : std::pair{NATPY_BELOW_LT, NATPY_BELOW_GT})
+                                                   : (op[1] == '=' ? std::pair{NATPY_BELOW_GE, NATPY_BELOW_LE} : std::pair{NATPY_BELOW_GT, NATPY_BELOW_LT});
+        int answer = natpy_own_compare(lhs, rhs, own);
+        if (answer < 0) answer = natpy_own_compare(rhs, lhs, reflected);
+        if (answer >= 0) return answer != 0;
         natpy_throw_type_error(std::string("'") + op + "' not supported between instances of '" + natpy_type_name(lhs) + "' and '" + natpy_type_name(rhs) + "'");
     }
     const bool equal = op[1] == '=' && order == 0;
@@ -548,9 +552,51 @@ inline bool natpy_tuple_objects_eq(object* a, object* b) {
         }
         Ref<object> lhs(p.unwrap());
         Ref<object> rhs(q.unwrap());
-        if (!lhs->natpy_dynamic_eq(rhs.operator->())) return false;
+        if (!natpy_objects_eq(lhs.operator->(), rhs.operator->())) return false;
     }
     return true;
+}
+
+// `==` between two sequences of one generic class whose type arguments differ (a `list[Animal]` and a `list[Dog]`): item
+// by item, a fixed tuple by its own items.
+struct NatpySequenceItem {
+    NullableRef<object> value;
+    std::vector<NatpySequenceItem> tuple;
+    bool is_tuple = false;
+};
+struct NatpySequenceCollect final : NatpyItemSink {
+    std::vector<NatpySequenceItem> items;
+    void natpy_put(int64_t v) override { items.push_back({natpy_box(v), {}}); }
+    void natpy_put(double v) override { items.push_back({natpy_box(v), {}}); }
+    void natpy_put(bool v) override { items.push_back({natpy_box(v), {}}); }
+    void natpy_put(const NullableRef<object>& v) override {
+        detail::NatpyTupleCollect parts;
+        if (v.is_none() || !v.get()->natpy_tuple_visit(parts)) {
+            items.push_back({v, {}});
+            return;
+        }
+        NatpySequenceCollect inner;
+        for (const NullableRef<object>& part : parts.items) inner.natpy_put(part);
+        items.push_back({NullableRef<object>(), std::move(inner.items), true});
+    }
+    void natpy_put_tuple(void (*feed)(NatpyItemSink& sink, const void* tuple), const void* tuple) override {
+        NatpySequenceCollect inner;
+        feed(inner, tuple);
+        items.push_back({NullableRef<object>(), std::move(inner.items), true});
+    }
+    static bool same(const std::vector<NatpySequenceItem>& a, const std::vector<NatpySequenceItem>& b) {
+        return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const NatpySequenceItem& x, const NatpySequenceItem& y) {
+            return x.is_tuple == y.is_tuple && natpy_objects_eq(x.value.get(), y.value.get()) && same(x.tuple, y.tuple);
+        });
+    }
+};
+inline bool natpy_sequence_objects_eq(object* a, object* b) {
+    if (a->__natpy_ti__()->origin != b->__natpy_ti__()->origin) return false;
+    NatpySequenceCollect x;
+    NatpySequenceCollect y;
+    if (a->natpy_dynamic_items(x) != NatpyItems::Sequence) return false;
+    b->natpy_dynamic_items(y);
+    return NatpySequenceCollect::same(x.items, y.items);
 }
 
 template <typename T>
@@ -619,6 +665,9 @@ bool natpy_dynamic_eq_of(T* self, object* other) {
         auto* o = natpy_try_cast<typename natpy_dunder_eq_target<T>::type>(other);
         if (o == nullptr && self->natpy_is_tuple() && other != nullptr && other->natpy_is_tuple()) {
             return natpy_tuple_objects_eq(self, other);
+        }
+        if constexpr (ti_detail::dyn_entries<T>::has_items) {
+            if (o == nullptr && other != nullptr) return natpy_sequence_objects_eq(self, other);
         }
         return o != nullptr && natpy_call_eq(*self, natpy_self_ref(o));
     } else {
@@ -957,9 +1006,7 @@ bool natpy_py_eq(const A& a, const B& b) {
         NullableRef<object> ob = natpy_as_object(b);
         object* pa = oa.operator->();
         object* pb = ob.operator->();
-        if (pa == pb) return true;
-        if (pa == nullptr || pb == nullptr) return false;
-        return pa->natpy_dynamic_eq(pb) || pb->natpy_dynamic_eq(pa);
+        return natpy_objects_eq(pa, pb);
     }
 }
 

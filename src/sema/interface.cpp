@@ -650,6 +650,7 @@ std::string invariance_hint(const TypeId& have, const TypeId& want, const ClassL
     const std::optional<TypeId> matching = find_base_instantiation(lookup, have, want.module, want.name);
     const ClassInterface* ci = lookup(want);
     if (!matching.has_value() || ci == nullptr) return "";
+    if (matching->args.size() != want.args.size()) return "";  // `class Numbers(Iterable)`, which has its own diagnostic
     for (size_t i = 0; i < want.args.size(); ++i) {
         if (matching->args[i] == want.args[i] || ci->type_params[i].variance != Variance::Invariant) continue;
         return " -- type parameter '" + ci->type_params[i].name + "' of '" + ci->name + "' is invariant";
@@ -2261,7 +2262,7 @@ std::string canonical_interface_string(const ResolvedInterface& iface, const Mod
         }
         out << ":metadata=";
         for (const std::string& attr : schema.read_metadata) out << attr << ",";
-        out << "\n";
+        out << ":bare_return=" << schema.bare_return << "\n";
     }
     out << "]\n";
 
@@ -3388,6 +3389,14 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
                     continue;
                 }
                 if (!validate_decorator_application(schema_it->second, app.args, app.span, diagnostics)) {
+                    apps_ok = false;
+                }
+                const ResolvedFunction& wrapped = result.functions.at(fn.name);
+                if (schema_it->second.bare_return && !wrapped.returns_none) {
+                    diagnostics.emplace_back(Severity::Error, Stage::Resolve,
+                                             "the wrapper of decorator '@" + app.name + "' has a 'return' without a value, and '" +
+                                                 fn.name + "' returns '" + type_id_display(wrapped.return_type.id, true) + "'",
+                                             app.span);
                     apps_ok = false;
                 }
             }

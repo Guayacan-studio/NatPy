@@ -45,7 +45,7 @@ def calls_of_a_nested_def(xs: list[int], m: dict[str, int]) -> None:
     def two(a: int, /, b: int = 1, *, c: int, d: int = 2) -> int:
         return a + b + c + d
 
-    def loose(a, b=1):
+    def loose(a, b=1):  # ERR parameter 'a' of nested def 'loose' has no type annotation  # ERR parameter 'b' of nested def 'loose'
         return a
 
     one(*xs)  # ERR cannot spread '*' argument into this call: only a trailing '*args' parameter collects a '*expr' whose length is not known at  # ERR cannot spread '*' arguments into nested def 'one'

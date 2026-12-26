@@ -472,10 +472,10 @@ function.
 - **Wrapper-body type errors.** Deferred to C++ instantiation (generics-style)
   in v1: the shared wrapper template is checked once against the opaque `R`,
   and a concrete mis-use only surfaces as a C++ diagnostic at a specific
-  instantiation (e.g. a bare `return` in a wrapper of a function that returns
-  a value). Whether a NatPy-level
-  diagnostic pass over the wrapper body (for the common mistakes) is worth
-  adding is open.
+  instantiation. One is told by NatPy: a wrapper with a `return` without a value
+  (`DecoratorSchema::bare_return`) cannot decorate a function that returns one, and
+  the error is at the application. Whether a diagnostic pass over the wrapper body
+  for other mistakes is worth adding is open.
 - **`__qualname__` spelling.** v1 binds the free function's own name; CPython's
   spelling for a method is `ClassName.method`. Methods are out of scope in v1,
   so the spelling is settled by the method extension.

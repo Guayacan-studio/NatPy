@@ -97,6 +97,9 @@ std::string verify(TypedNode n, bool syntax = true) {
     wrapped.type_params = generic.type_params;
     wrapped.bases = {{box(item)}};
     interfaces["m"].classes.emplace("Pack", wrapped);
+    ClassInterface list;
+    list.id = {"builtins", "list", {}};
+    interfaces["builtins"].classes.emplace("list", list);
     TypedModule module;
     module.top_level.kind = TypedNodeKind::Block;
     module.top_level.children.push_back(std::move(n));
@@ -156,6 +159,22 @@ void test_tuple_slots() {
 
 void test_syntax() {
     NATPY_CHECK(verify(value(type(kInt), type(kInt)), /*syntax=*/false).find("has no syntax") != std::string::npos);
+}
+
+void test_containers_of_nothing() {
+    const TypeId list{"builtins", "list", {}};
+    const TypeId nested{"builtins", "list", {list}};
+    const TypeId unknown{"builtins", "set", {}};  // `--no-stdlib` has no such class
+    NATPY_CHECK(verify(value(type(list), type(list))).find("does not say what it holds") != std::string::npos);
+    NATPY_CHECK(verify(value(type(nested), type(nested))).find("does not say what it holds") != std::string::npos);
+    NATPY_CHECK_EQ(verify(value(type(unknown), type(unknown))), std::string());
+    // Each call says what the C++ generic lambda builds.
+    TypedNode lambda = value(type(kInt), type(kInt));
+    lambda.kind = TypedNodeKind::Lambda;
+    lambda.type.reset();
+    lambda.annotations.slot.reset();
+    lambda.children.push_back(value(type(list), type(list)));
+    NATPY_CHECK_EQ(verify(std::move(lambda)), std::string());
 }
 
 void test_steps() {
@@ -291,6 +310,7 @@ int main() {
     test_generic_bases();
     test_tuple_slots();
     test_syntax();
+    test_containers_of_nothing();
     test_steps();
     test_step_sources();
     test_none();

@@ -985,8 +985,8 @@ bool deferrable_local(const std::string& x, const FunctionCfg& cfg, const Types&
 bool loop_cursor_shape(TypedNode& tn, const FunctionCfg& cfg, const Types& types,
                        const std::unordered_set<std::string>& narrowed, std::set<std::string>& deferred) {
     const AstNode& target = tn.ast->node("target");
-    if (target.kind() != "Name" || !tn.children[1].type.has_value()) return false;  // an empty display's item has no type
-    const ResolvedType& type = *tn.children[1].type;
+    if (target.kind() != "Name") return false;
+    const ResolvedType& type = tn.children[1].type.value();
     const std::string var = name_read(&target);
     if (type.nullable || !is_borrowable_ref_type(type) || narrowed.count(var) != 0) return false;
     // A `global` name, or one of a nested function, whose uses the CFG does not show.
@@ -1860,7 +1860,12 @@ struct FrozenRegions {
             ++c.depth;
             const AffinePtr inner = affine(e.node("operand"), c, t);
             --c.depth;
-            if (inner == nullptr || e.node("op").kind() != "USub") return nullptr;
+            const std::string& op = e.node("op").kind();
+            if (inner != nullptr && op == "UAdd") {
+                text = t;
+                return inner;
+            }
+            if (inner == nullptr || op != "USub") return nullptr;
             text = "(-" + t + ")";
             return affine_node(Op::Neg, inner);
         }

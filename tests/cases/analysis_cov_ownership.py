@@ -724,7 +724,7 @@ def shapes(xs: list[int], a: int, seen: set[int]) -> tuple[int, int, int, int, i
             left += xs[(i + 1) * (j + 1)]
             right += xs[(1 + i) * (1 + j)]
             inverted += xs[~i]
-            negated += xs[-xs[0]] + xs[-i + a]
+            negated += xs[-xs[0]] + xs[-i + a] + xs[+i + j] * 0
             halved += xs[(i + a) // 2]
             sized += xs[i + len(seen)]
             nested += xs[((((((((i + 1) + 1) - 1) - 1) + 1) + 1) - 1) - 1)]

@@ -181,6 +181,7 @@ bool operator==(const Ref<T>& lhs, const Ref<T>& rhs) {
         if (lhs.operator->() == rhs.operator->()) return true;
         if (!lhs || !rhs) return false;
         // The default `__eq__` leaves the answer to the right operand.
+        if constexpr (std::is_same_v<T, object>) return natpy_objects_eq(lhs.get(), rhs.get());
         if (lhs->natpy_dynamic_eq(rhs.operator->())) return true;
         if constexpr (below) return rhs->natpy_dynamic_eq(lhs.operator->());
         else return false;

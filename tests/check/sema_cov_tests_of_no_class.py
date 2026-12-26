@@ -41,6 +41,11 @@ class Sub(A):
     pass
 
 
+class Runs(A):
+    def __call__(self) -> int:
+        return 1
+
+
 class Table:
     @staticmethod
     def keys() -> Iterator[str]:
@@ -75,6 +80,10 @@ def as_e(a: E) -> None:
 
 def as_f(a: F) -> None:
     pass
+
+
+def maybe_callable(a: A, a_or_none: A | None, s: Sub) -> bool:
+    return isinstance(s, Callable) or isinstance(a, Callable)  # ERR isinstance() cannot tell whether a 'A' is a function: only a class derived from it defines '__call__'
 
 
 def as_a(a: A) -> None:

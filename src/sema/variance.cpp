@@ -288,7 +288,7 @@ bool sequence_value_is(const TypeId& have, const TypeId& target, const ClassLook
 }
 
 bool tuple_handle_converts(const TypeId& have, const TypeId& want, const ClassLookup& lookup) {
-    if (have.nullable || want.nullable || is_callable(have) || is_callable(want)) return true;
+    if (have.nullable || want.nullable || is_callable(have)) return true;
     const std::optional<TypeId> base = find_base_instantiation(lookup, have, want.module, want.name);
     return base.has_value() && base->args != want.args;
 }

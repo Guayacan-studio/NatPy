@@ -92,7 +92,8 @@ namespace {
 //  43: ResolvedFunction::is_stub (a `super()` call of an abstract method runs its body, or has none to run).
 //  44: DecoratorCustomArg::default_expr is written as any other default, and GenericAliasInfo::value always.
 //  45: ResolvedParam::default_type_args; a default that depends on a type parameter has a cell too.
-constexpr uint64_t kNtpiFormatVersion = 45;
+//  46: DecoratorSchema::bare_return.
+constexpr uint64_t kNtpiFormatVersion = 46;
 
 // A netstring-token writer: every atomic value is emitted as
 // "<byte-length>:<bytes>", so no delimiter character anywhere in a name,
@@ -816,6 +817,7 @@ void write_decorator(Writer& w, const DecoratorSchema& schema) {
     });
     std::vector<std::string> metadata(schema.read_metadata.begin(), schema.read_metadata.end());
     w.vec(metadata, [](Writer& w2, const std::string& attr) { w2.str(attr); });
+    w.boolean(schema.bare_return);  // format 46+
 }
 
 DecoratorSchema read_decorator(Reader& r, const std::string& local_name) {
@@ -838,6 +840,7 @@ DecoratorSchema read_decorator(Reader& r, const std::string& local_name) {
     });
     std::vector<std::string> metadata = r.vec<std::string>([](Reader& r2) { return r2.str(); });
     schema.read_metadata.insert(metadata.begin(), metadata.end());
+    schema.bare_return = r.boolean();  // format 46+
     return schema;
 }
 

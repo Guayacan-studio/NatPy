@@ -415,8 +415,19 @@ void test_searches() {
     NATPY_CHECK(held(std::tuple<int64_t, double>{1, 2.0}));
     NATPY_CHECK(!held(NullableRef<Node>()));
     NATPY_CHECK(!held(natpy_make_ref<Nothing>()));
-    NATPY_CHECK(held(natpy_make_ref<Any>()));
+    NATPY_CHECK(!held(natpy_make_ref<Any>()));  // the key is asked first, and says no
     NATPY_CHECK(!held(node));
+
+    // The right operand is asked where the left one's class takes no such operand.
+    const Ref<object> any = natpy_make_ref<Any>();
+    const Ref<object> nothing = natpy_make_ref<Nothing>();
+    const Ref<object> number = natpy_box(int64_t{1});
+    NATPY_CHECK(rt::natpy_objects_eq(number.get(), any.get()) && rt::natpy_objects_eq(any.get(), nothing.get()));
+    NATPY_CHECK(!rt::natpy_objects_eq(nothing.get(), any.get()) && !rt::natpy_objects_eq(number.get(), nullptr));
+    NATPY_CHECK(rt::natpy_objects_eq(nothing.get(), nothing.get()) && !rt::natpy_objects_eq(nullptr, any.get()));
+    NATPY_CHECK_EQ(rt::natpy_unheld_eq(any.get(), nullptr), -1);
+    NATPY_CHECK_EQ(rt::natpy_unheld_eq(node.get(), nullptr), 0);
+    NATPY_CHECK_EQ(rt::natpy_unheld_eq(node.get(), any.get()), -1);
 }
 
 void test_update_pairs() {

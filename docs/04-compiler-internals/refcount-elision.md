@@ -481,7 +481,7 @@ reloads and rewrites the velocities at every pair. A `@value_type` list (0.93 s)
 
 A list local bound once in the whole function, by a statement of the function's top-level block, to a **fresh**
 list, and afterwards only indexed (`L[k]` with a non-nullable `int` key), stored into with plain data element by
-element (`L[k] = v`, `L[k] op= v`, Phase 3c's `plain_element_of`), measured with the builtin `len(L)` or iterated
+element (`L[k] = v`, `L[k] op= v`, Phase 3c's `plain_elem_store`), measured with the builtin `len(L)` or iterated
 (`for x in L`) has its storage and length read once, right after the binding, for the rest of the function
 (`frozen_uses`). Any other use — a call or method call that receives it, an `append`, an alias, a return, a
 closure, a slice, `del`, a second binding — keeps the ordinary lowering.

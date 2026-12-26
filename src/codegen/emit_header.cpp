@@ -3506,6 +3506,15 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
             const ClassInterface* c = lookup(id);
             return c != nullptr && c->id != ci.id && redefined_below_mask(*c, lookup) != "0";
         });
+        // An ordering of two objects asks the classes that have one (natpy_dynamic_order); a generic's might not compile.
+        const bool orders = ci.type_params.empty() && std::any_of(mro.begin(), mro.end(), [&](const TypeId& id) {
+            const ClassInterface* c = lookup(id);
+            return c != nullptr && c->type_params.empty() &&
+                   std::any_of(c->methods.begin(), c->methods.end(), [](const ResolvedFunction& m) {
+                       return m.name == "__lt__" || m.name == "__le__" || m.name == "__gt__" || m.name == "__ge__";
+                   });
+        });
+        if (orders) out << "    static constexpr bool natpy_orders = true;\n";
         if (below != "0" || inherited) out << "    static constexpr unsigned natpy_redefined_below = " << below << ";\n";
         out << nti_members("    ", ci.name, nti_type_id_expr(ci, current_module),
                            natpy::sema::class_is_stateful(ci, lookup), nti_bases, ci.name,

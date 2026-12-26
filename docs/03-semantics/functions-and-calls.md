@@ -470,6 +470,9 @@ void __natpy_init_module__() {
   own. A default that CPython evaluates once (a call, a display) has no single
   type then and is rejected.
 
+A default's expression cannot name a type parameter of its own function (`f: Callable[[T], str] = Box[T].twice` is a
+compile error): it is evaluated outside the function's type parameters, and CPython raises `NameError`.
+
 A default whose type or expression depends on a type parameter of the
 function or its class has one value per C++ instantiation instead: it keeps the
 **per-instantiation hoisting** (a `NullableRef<T>` parameter defaulting to

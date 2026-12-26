@@ -273,7 +273,7 @@ def x_is_x_vector_int(x: vector[int]) -> None:
 
 
 def for_a_b_in_at() -> None:
-    for a, b in []:  # ERR cannot unpack a value whose type is not known
+    for a, b in []:
         pass
 
 

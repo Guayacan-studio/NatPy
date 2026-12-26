@@ -38,3 +38,13 @@ def stacked(value: int) -> int:
 @decorators.tagged(label="NONE")
 def decorated_none(message: str) -> None:
     print("body|" + message)
+
+
+@other_decorators.quiet
+def silenced(message: str) -> None:
+    print("silenced|" + message)
+
+
+@other_decorators.quiet
+def loud(message: str) -> None:
+    print("loud|" + message)
