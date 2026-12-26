@@ -1195,10 +1195,11 @@ struct NatpyEqMatcher {
     static constexpr bool kFixedAgainstVarTuple = natpy_is_var_tuple_handle_v<T> && natpy_is_std_tuple_v<X>;
 
     bool possible() const {
-        if constexpr (std::is_same_v<X, T> || kFixedAgainstVarTuple || (natpy_is_handle_v<T> && natpy_is_handle_v<X>)) {
+        if constexpr (std::is_same_v<X, T> || kFixedAgainstVarTuple || (natpy_is_handle_v<T> && natpy_is_handle_v<X>) ||
+                      (natpy_is_none_value_v<T> && natpy_is_none_value_v<X>)) {
             return true;
         } else if constexpr (natpy_is_none_value_v<T>) {
-            return natpy_is_none_value_v<X> || natpy_is_none(x);
+            return natpy_is_none(x);
         } else {
             return key.has_value();
         }
