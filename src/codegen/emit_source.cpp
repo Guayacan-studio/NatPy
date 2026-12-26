@@ -4968,11 +4968,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (!out.counts && args.at(2) != nullptr) return std::nullopt;  // `strict=`
         for (size_t i = 0; i < lists; ++i) {
             const TypedNode& list = required(args[i], "iterable of a loop");
-            const TypedNode& slot = target.children[out.counts ? 1 : i];
             // A target that reads something would read it between two items.
             if (!binds_names_only(target.children[0]) || !binds_names_only(target.children[1])) return std::nullopt;
             if (!is_builtin_value(list.type, {"list"})) return std::nullopt;
-            const TypeId& item = list.type->id.args[0];
             out.lists.push_back(&list);
         }
         if (out.counts) out.start = args[1];
@@ -5128,8 +5126,13 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     }
 
     bool in_place_element(const std::optional<ResolvedType>& list) const {
-        const TypeId& item = required(list, "type of a list").id.args[0];
-        return !item.is_type_param && cheaper_by_reference(classify_nested_type_id(item, ctx_));
+        const std::vector<TypeId>& item = required(list, "type of a list").id.args;
+        return !item.empty() && !item[0].is_type_param && cheaper_by_reference(classify_nested_type_id(item[0], ctx_));
+    }
+    // The storage of what the list or set `t` holds. An empty display no slot gave a type has none for its items.
+    std::string item_storage(const ResolvedType& t) {
+        if (t.id.args.empty()) return "auto";
+        return cpp_storage_type(classify_nested_type_id(t.id.args[0], ctx_), own_.dotted_name, &ctx_);
     }
 
     // The declaration prefix that holds an iterated expression for the whole loop. A local the loop
@@ -5504,7 +5507,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         forced_call_receiver_text_.reset();
         std::string elem_cpp_type = "auto";
         if (is_builtin(iter_node.type, {"list"})) {
-            elem_cpp_type = cpp_storage_type(classify_nested_type_id(iter_node.type->id.args[0], ctx_), own_.dotted_name, &ctx_);
+            elem_cpp_type = item_storage(*iter_node.type);
         }
         // `list` is a real stdlib class (module "builtins") with its own
         // direct member `begin()`/`end()` (natpy_stdlib/builtins.py's
@@ -13308,8 +13311,7 @@ private:
         bool iter_is_generator = is_generator(iter_typed.type);
         bool iter_is_direct_member = iter_is_list || iter_is_set || iter_is_str;
         if (iter_is_list || iter_is_set) {
-            elem_cpp_type = cpp_storage_type(classify_nested_type_id(iter_typed.type->id.args[0], ctx_), own_.dotted_name,
-                                             &ctx_);
+            elem_cpp_type = item_storage(*iter_typed.type);
         }
         // A generator takes the same plain range-for as the direct-member
         // fast paths above, just without their dereference step.

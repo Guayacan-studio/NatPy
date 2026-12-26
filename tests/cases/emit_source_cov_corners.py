@@ -349,7 +349,13 @@ def empties() -> list[int]:
         n += 1
     for x4 in [] + []:
         n += 1
-    return [n] + [1 for x in []] + [1 for x in frozenset()]
+    for x7 in (y for y in []):
+        n += 1
+    for x8 in [[]]:
+        for x9 in x8:
+            n += 1
+    out = [n] + [1 for x in []] + [1 for x in frozenset()] + [1 for x in [[]] for y in x]
+    return out + [len([x for x in []]), sum(1 for x in []), next((3 for x in []), 4)]
 
 
 def test_corners() -> None:
@@ -382,7 +388,7 @@ def test_corners() -> None:
     assert number(3) == 3
     nothing(4)
     assert CALLS == [4, 4]
-    assert empties() == [0]
+    assert empties() == [0, 0, 0, 4]
 
 
 def test_discovery(registry: ITestRegistry) -> None:

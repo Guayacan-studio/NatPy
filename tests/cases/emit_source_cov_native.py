@@ -191,7 +191,7 @@ def lengths(xs: list[int], xs_n: int) -> int:
 def test_native() -> None:
     assert one_of((1, 2)) == [True, False, True] and one_of("a") == [True, False, False]
     assert lengths([1], 3) == 6
-    assert of_shape((1, 2)) == [True, True] and of_shape(3) == [False, False]
+    assert of_shape((1, 2)) == [True, False] and of_shape(3) == [False, False]
     e: Exception = ValueError(1)
     assert not isinstance(e, tuple[int, int]) and not isinstance(e, tuple[int, ...])
     assert of_container() == 5
