@@ -202,8 +202,14 @@ class Condition:
     _rlock: RLock  # unused when there is a `_lock`
 
     def __init__(self, lock: Lock | RLock | None = None) -> None:
-        self._lock = lock if isinstance(lock, Lock) else None
-        self._rlock = lock if isinstance(lock, RLock) else RLock()
+        self._lock = None
+        if lock is None:
+            self._rlock = RLock()
+        elif isinstance(lock, Lock):
+            self._lock = lock
+            self._rlock = RLock()
+        else:
+            self._rlock = lock
 
     def acquire(self, blocking: bool = True, timeout: float = -1.0) -> bool:
         if self._lock is not None:
