@@ -869,10 +869,11 @@ identity-based callable equality:
   identity is also the same in every shared-library image.
 - **A bound method of a `@value_type`** holds a copy of its receiver, which has no identity, so
   neither has the callable: comparing or hashing two raises `ValueError`, like closures below.
-- **A `@staticmethod` or `@classmethod`** read through an instance is the plain function.
+- **A `@staticmethod` or `@classmethod`** read through its class or an instance is the plain function.
 - **A lambda or other closure** has no identity; comparing two of those raises `ValueError` at
   runtime rather than silently answering `False` for what may actually be the same callable. When
-  only one side has an identity the answer is known (`False`).
+  only one side has an identity the answer is known (`False`), and so it is for one variable read twice
+  (`f == f`, `f is f`: `True`).
 
 A variance conversion between two `Callable` types (generic-variance.md) keeps the source's
 identity, so the converted value still compares equal to the original.

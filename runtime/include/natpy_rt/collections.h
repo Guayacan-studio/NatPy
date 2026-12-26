@@ -351,6 +351,15 @@ struct PythonEquator {
     // may be the same callable.
     template <typename R, typename... Args>
     bool operator()(const Function<R(Args...)>& lhs, const Function<R(Args...)>& rhs) const {
+        return natpy_same_callable(lhs, rhs);
+    }
+    template <typename R, typename... Args, typename Q, typename... Brgs>
+        requires(!std::is_same_v<R(Args...), Q(Brgs...)>)
+    bool operator()(const Function<R(Args...)>& lhs, const Function<Q(Brgs...)>& rhs) const {
+        return natpy_same_callable(lhs, rhs);
+    }
+    template <typename F, typename G>
+    static bool natpy_same_callable(const F& lhs, const G& rhs) {
         if (!lhs || !rhs) return !lhs && !rhs;
         const NatpyCallableIdentity& l = lhs.natpy_identity();
         const NatpyCallableIdentity& r = rhs.natpy_identity();
@@ -358,6 +367,12 @@ struct PythonEquator {
         natpy_throw_value_error(
             "callable equality is only supported for plain functions and bound methods of class instances, not lambdas, closures or methods of a value type");
         return false;
+    }
+
+    // Two functions named directly (`C.f == C.g` of static or class methods): by address.
+    template <typename R, typename... Args, typename Q, typename... Brgs>
+    bool operator()(R (*lhs)(Args...), Q (*rhs)(Brgs...)) const noexcept {
+        return natpy_function_identity(lhs) == natpy_function_identity(rhs);
     }
 
     // The same comparison when only one side is already a `Function`:

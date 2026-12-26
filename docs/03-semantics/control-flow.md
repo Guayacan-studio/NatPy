@@ -825,7 +825,7 @@ it twice gets the items again.
 
 A comprehension written as the argument of `any`, `all`, `sum`, `min`, `max` or `str.join` builds no list: the loops
 feed each element to the result (`emit_fused_comprehension`). `next(x for x in xs if ...)`, with a default or without, is
-such a loop too, left at its first item. The default is evaluated ahead of the loop, after the outermost iterable. `set(...)` and `frozenset(...)` of a generator expression fill the set in the
+such a loop too, left at its first item. `set(...)` and `frozenset(...)` of a generator expression fill the set in the
 loops themselves (`emit_set_in_loops`).
 
 ```python
@@ -847,8 +847,12 @@ for (const rt::Ref<Order>& o : *orders) {
   Over a list display (`any([...])`) CPython evaluates them all first, and so does NatPy.
 - `sum` of `float`s adds them in order, without CPython's compensation ([operators-dunders.md §5](operators-dunders.md)).
 - `min` and `max` keep the first of equal elements and raise CPython's `ValueError` when there is none. With a `key`, a
-  `default` or `start` that is not a constant, or a list display of elements with a user `__lt__`, the call runs over
-  the list as before.
+  `default` or `start` of another type than the items, or a list display of elements with a user `__lt__`, the call runs
+  over the list.
+- The other arguments of `sum`, `min`, `max` and `next` (a start, a key, a default) are evaluated where CPython evaluates
+  them: after the outermost iterable of the generator expression and its `__iter__`, before the first item
+  (`hold_before_items`). What the iterable only reads (`self.items`, `range(self.n)`) is held in a local where one of
+  those arguments has effects, so the loop runs over what was there before them. A list display is evaluated whole first.
 - `sep.join(...)` appends to one buffer; an f-string element is added piece by piece, never built as a `str`.
 
 The callee must be the builtin itself, not a name that shadows it.
