@@ -754,6 +754,9 @@ A declared dunder that accepts neither operand is a compile error naming the pai
 (checker.cpp's `resolve_compare_dunder`); an aggregate operand is bound as an
 ordinary call's argument is (value-vs-reference.md §4a).
 
+**A None operand of an arithmetic or bitwise operator.** `a + None` calls a `__add__` whose parameter admits None
+(`other: A | None`), and `None + a` such a `__radd__`; any other is a compile error.
+
 **Against None.** `x == None` calls the class's `__eq__` when its parameter admits None
 (`other: object | None`), and is what `x is None` answers otherwise: an `__eq__(self, other:
 object)` has no way to receive None, where CPython would pass it. `!=` asks a `__ne__` that admits None first, and negates

@@ -317,6 +317,8 @@ std::string canonical_resolved_type(const ResolvedType& type);
 // module that declares its own `class ValueError:` shadows this) and only
 // fall back to this predicate once that lookup comes back empty.
 bool is_builtin_exception_name(const std::string& name);
+// Whether `id` is such a class of the runtime.
+bool is_builtin_exception_id(const TypeId& id);
 
 // `int`, `float` or `bool`.
 bool is_builtin_primitive_name(const std::string& name);

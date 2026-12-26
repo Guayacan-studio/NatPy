@@ -1488,6 +1488,17 @@ public:
         if (!const_ref_at(*binding)) return text;
         return copy_unstable_aggregate_arg(text, arg, site, binding->params[index].type, ParamPassing::ConstRef);
     }
+    // `text`, the operand `arg` of a dunder called by name: C++ does not chain Ref<Sub> -> Ref<A> -> NullableRef<A> for a
+    // parameter `A | None`.
+    std::string as_nullable_operand(const std::string& text, const TypedNode& arg, const std::optional<ResolvedType>& self_type,
+                                    const std::string& dunder) {
+        const ClassInterface& ci = class_of(self_type);
+        const ResolvedFunction& m = method_of(ci, dunder);
+        if (!m.overloads.empty() || !arg.type.has_value() || arg.type->nullable || arg.type->is_none_marker) return text;
+        const ResolvedType want = through_receiver(ci, self_type->id.args, m).params.at(0).type;
+        if (!want.nullable || want.category == TypeCategory::Value || want.is_type_param || want.id == arg.type->id) return text;
+        return "NatPy::rt::Ref<" + bare_reference_inner_type(want, own_.dotted_name, &ctx_) + ">(" + text + ")";
+    }
     void mark_deferred(const std::string& name, DeferredStorage storage) { innermost_scope().deferred[name] = storage; }
     void mark_borrowed(const std::string& name) { innermost_scope().borrowed.insert(name); }
     // Whether some frame, searched innermost-first and stopping at the frame that declares `name` (see the
@@ -4479,6 +4490,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 value_text = self_is_value ? "(*this)" : "NatPy::rt::natpy_self_ref(this)";
             }
             value_text = copy_unstable_dunder_arg(value_text, node.children[1], node, target_type, *inplace_dunder, 0);
+            value_text = as_nullable_operand(value_text, node.children[1], target_type, *inplace_dunder);
             rhs_expr = target_text + "->" + *inplace_dunder + "(" + value_text + ")";
         } else {
             // No in-place dunder (or the target isn't a class at all) --
@@ -7963,7 +7975,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         const TypedNode& self_node = reflected ? right : left;
         const std::string& self_text = reflected ? rhs : lhs;
         const std::string& other_text = reflected ? lhs : rhs;
-        const std::string other = other_text == "this" ? emit_stored_value_expr(reflected ? left : right) : other_text;
+        const TypedNode& other_node = reflected ? left : right;
+        const std::string other = as_nullable_operand(other_text == "this" ? emit_stored_value_expr(other_node) : other_text,
+                                                      other_node, self_node.type, *ann.resolved_dunder);
         bool self_is_value = is_value(self_node.type);
         std::string type_args;
         if (ann.explicit_call_type_args.has_value()) {
@@ -8191,6 +8205,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         const std::string& opkind = node.ast->node("op").kind();
         const bool reflected = node.annotations.dunder_reflected;
         std::string& other = reflected ? lhs : rhs;
+        if (is_none_literal(*(reflected ? lhs_node : rhs_node).ast)) other = "NatPy::rt::natpy_none";
         other = copy_unstable_dunder_arg(other, reflected ? lhs_node : rhs_node, node,
                                          (reflected ? rhs_node : lhs_node).type, dunder, 0);
         // C++ has no operator of Python's meaning for these, and an operator takes no template arguments.

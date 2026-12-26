@@ -358,8 +358,8 @@ and `e is stored` holds afterwards, as in CPython.
 ### Constructor arguments, `str(e)` / `repr(e)`
 
 A builtin exception — and any class that inherits its constructor from one,
-i.e. declares no `__init__` anywhere up to that builtin base (it gets a
-forwarding `NatpyExceptionArgs` constructor) — takes CPython's `*args`: the
+i.e. whose method resolution order has no `__init__` ahead of that builtin base's (`class E(ValueError, Mixin)`, where
+the mixin's stands behind it, too; it gets a forwarding `NatpyExceptionArgs` constructor) — takes CPython's `*args`: the
 call lowers to `natpy_make_ref<E>(natpy_exception_args(a))` for one argument and to a chained
 `NatpyExceptionArgsBuilder{}.add(a).add(b)...finish()` for two or more (a chain evaluates the
 arguments left to right on every compiler; the arguments of one function call have no defined order

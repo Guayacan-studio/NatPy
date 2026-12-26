@@ -2502,6 +2502,18 @@ std::optional<std::vector<ResolvedParam>> constructor_params(const ClassInterfac
     return std::nullopt;
 }
 
+bool exception_ctor_is_builtin(const ClassInterface& ci, const ClassLookup& find_class) {
+    for (const TypeId& id : class_mro(ci.id, find_class)) {
+        if (is_builtin_exception_id(id)) return true;
+        const ClassInterface* c = find_class(id);
+        if (c == nullptr) continue;  // a marker such as `Enum`
+        const bool declares_init =
+            std::any_of(c->methods.begin(), c->methods.end(), [](const ResolvedFunction& m) { return m.name == "__init__"; });
+        if (c->dataclass.present || declares_init) return false;
+    }
+    return false;
+}
+
 bool dataclass_synthesizes_dunder(const ClassInterface& ci, const std::string& name) {
     if (!ci.dataclass.present) return false;
     if (name == "__eq__") return ci.dataclass.eq;

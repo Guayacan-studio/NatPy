@@ -6739,6 +6739,16 @@ private:
                 return;
             }
         }
+        if (ci.enum_kind == EnumKind::Plain) {
+            for (const AstNode& v : class_def.nodes("body")) {
+                if (v.string_field("name") != "__init__") continue;
+                diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                          "enum class '" + cls_name + "' cannot declare '__init__': its members are constants, "
+                                          "which nothing constructs -- compute what depends on the member in a method",
+                                          v.span());
+                return;
+            }
+        }
         // The signatures are in the order of the definitions. Their names may differ: a property's getter, setter and
         // deleter share one, and each has a signature of its own (`__natpy_get_<name>`, ..., classes-inheritance.md §7).
         auto signature = ci.methods.begin();
@@ -13189,7 +13199,7 @@ private:
         }
         if (is_var_tuple_type(want) && is_fixed_tuple_type(have)) return true;
         if (same_type_identity(want, have)) return true;  // place_operands judges its type arguments
-        if (is_object_id(want.id)) return want.nullable || !(have.nullable || have.is_none_marker);
+        if (is_object_id(want.id) || have.is_none_marker) return want.nullable || !(have.nullable || have.is_none_marker);
         // A native scalar operand slot converts implicitly as an argument does (primitives.md §2.2):
         // a floating one from any number, an integer one from integers only.
         if (!native_scalar_cpp(want).empty() && !have.nullable &&
@@ -13582,7 +13592,9 @@ private:
                 return bound.return_type;
             }
         }
-        if (const ClassInterface* rci = find_class_interface(rt->id)) {
+        // The reflected dunder is for an operand of another type, which two values of one class are never.
+        const bool same_value_class = rt->category == TypeCategory::Value && lt->id == rt->id;
+        if (const ClassInterface* rci = same_value_class ? nullptr : find_class_interface(rt->id)) {
             if (const ResolvedFunction* m = find_binary_dunder(*rci, rt->id, rdunder, *lt)) {
                 ann.resolved_dunder = rdunder;
                 ann.dunder_reflected = true;
@@ -16898,7 +16910,8 @@ private:
         // like any other `__init__`, as in CPython.
         const ResolvedFunction* init = find_method_in_class_or_bases(*ci, "__init__");
         const ClassInterface* dataclass_owner = dataclass_ctor_owner(*ci);
-        if (dataclass_owner != nullptr) init = nullptr;
+        const ClassLookup class_lookup = [this](const TypeId& id) { return find_class_interface(id); };
+        if (dataclass_owner != nullptr || natpy::sema::exception_ctor_is_builtin(*ci, class_lookup)) init = nullptr;
         if (init != nullptr) {
             note_callee(node, *ci, init, /*static_dispatch=*/true);
         } else if (ci->enum_kind == EnumKind::None && !ci->is_interface) {
@@ -19988,7 +20001,10 @@ private:
                 }
                 if (base_ci != nullptr) {
                     ChainMethodLookup chain_lookup = find_method_with_chain_subst(*base_ci, *base_tid, attr);
-                    if (chain_lookup.method != nullptr) {
+                    const bool builtin_init =
+                        attr == "__init__" &&
+                        natpy::sema::exception_ctor_is_builtin(*base_ci, [this](const TypeId& id) { return find_class_interface(id); });
+                    if (chain_lookup.method != nullptr && !builtin_init) {
                         node.children.push_back(type_expr(base));
                         reject_super_stub(*chain_lookup.method, attr + "()", expr.span());
                         note_callee(node, *base_ci, chain_lookup.method, /*static_dispatch=*/true);

@@ -1531,6 +1531,17 @@ void emit_slot_forwarder(std::ostream& out, const ClassInterface& ci, const Reso
 void emit_inherited_choices(std::ostream& out, const ClassInterface& ci, const std::string& current_module,
                             const AnnotationContext& ctx, std::ostream* cpp_out) {
     const natpy::sema::ClassLookup lookup = [&](const TypeId& id) { return find_class_interface(id, ctx); };
+    // A builtin exception has an `__init__` too, which no interface tells of.
+    const std::vector<TypeId> mro = natpy::sema::class_mro(ci.id, lookup);
+    if (ci.bases.size() > 1 && !has_own_method(ci, "__init__") && std::any_of(mro.begin(), mro.end(), natpy::sema::is_builtin_exception_id)) {
+        for (const TypeId& id : mro) {
+            const ClassInterface* c = lookup(id);
+            if (c != nullptr && !has_own_method(*c, "__init__")) continue;
+            const TypeId owner = c == nullptr ? id : *base_instantiation(ci, *c, ctx);
+            out << "    using " << bare_reference_inner_type(ResolvedType{owner}, current_module, &ctx) << "::__init__;\n";
+            break;
+        }
+    }
     for (const natpy::sema::InheritedChoice& choice : natpy::sema::inherited_choices(ci, lookup)) {
         const std::optional<TypeId> owner = base_instantiation(ci, *choice.owner, ctx);
         std::string qualified = bare_reference_inner_type(ResolvedType{*owner}, current_module, &ctx);
@@ -2258,10 +2269,16 @@ bool struct_hash_nothrow(const std::vector<ResolvedField>& fields, const Annotat
 
 void emit_value_friend_operator(std::ostringstream& out, const ClassInterface& ci, const AnnotationContext& ctx,
                                  const ResolvedFunction& m, const char* op_symbol) {
-    if (m.params.empty()) return;  // no operand to be the right one of
+    if (m.params.empty() || has_keyword_only_params(m.params)) return;  // no operand to be the right one of
     const std::string& current_module = ctx.own_interface.dotted_name;
     std::string ret = render_return_type(m, current_module, &ctx);
-    std::string other_t = cpp_param_type(m.params[0].type, current_module, &ctx);
+    const ResolvedType& operand = m.params[0].type;
+    std::string other_t = cpp_param_type(operand, current_module, &ctx);
+    // Two values of one class never add through `__radd__`; only None is left for one that takes it.
+    if (operand.id.module == ci.id.module && operand.id.name == ci.id.name) {
+        if (!operand.nullable) return;
+        other_t = "decltype(NatPy::rt::natpy_none)";
+    }
     out << "    friend " << ret << " operator" << op_symbol << "(" << other_t << " other, const " << ci.name
         << "& self)";
     if (emits_noexcept(m)) out << " noexcept";
@@ -3216,8 +3233,9 @@ void emit_glue_pair(std::ostringstream& out, const ClassInterface& ci, const Ann
     std::vector<const ResolvedFunction*> revs;
     for (const ResolvedFunction& m : ci.methods) {
         // One with type parameters of its own is called by name, with its type arguments (emit_dunder_call).
-        // `__add__(self)`, which no operator can call, has none; S5 rejects a comparison without its operand.
-        if (m.params.empty() || !m.type_params.empty()) continue;
+        // `__add__(self)` and `__add__(self, *, o)`, which no operator can call, have none; S5 rejects a comparison without
+        // its operand.
+        if (m.params.empty() || has_keyword_only_params(m.params) || !m.type_params.empty()) continue;
         if (m.name == python_op) fwds.push_back(&m);
         if (m.name == python_rop) revs.push_back(&m);
     }
@@ -3296,6 +3314,33 @@ bool takes_dataclass_fields(const ClassInterface& ci, const AnnotationContext& c
     if (ci.is_interface) return false;
     return (ci.dataclass.present && ci.dataclass.init && !has_own_method(ci, "__init__")) ||
            inherited_dataclass_ctor_owner(ci, ctx) != nullptr;
+}
+
+// How the fields a class body declares start, before any `__init__`: member initializers, and stores into the fields of a
+// base that this class gives another starting value.
+struct FieldStarts {
+    std::vector<std::string> initializers;
+    std::string stores;
+};
+// `assigned`: the fields that an inherited dataclass `__init__` assigns after that.
+FieldStarts field_starts(const ClassInterface& ci, const AnnotationContext& ctx, const std::set<std::string>& assigned = {}) {
+    FieldStarts starts;
+    for (const ResolvedField& f : ci.fields) {
+        if (assigned.count(f.name) != 0) continue;
+        const std::string name = cpp_safe_identifier(f.name);
+        const bool in_base = base_holds_field(ci, f.name, ctx);
+        // A class-body value is where every instance starts (CPython: the class attribute an instance reads
+        // until it assigns its own); `__init__` assigns over it. A `default_factory` has no class attribute.
+        if (f.default_expr != nullptr && (!ci.dataclass.present || !f.default_cell.empty())) {
+            const std::string value = render_field_initial_value(f, ctx);
+            if (in_base) starts.stores += "this->" + name + " = " + value + "; ";
+            else starts.initializers.push_back(name + "(" + value + ")");
+        } else if (!in_base) {
+            starts.initializers.push_back(name + "(" +
+                                          render_empty_state(cpp_storage_type(f.type, ctx.own_interface.dotted_name, &ctx)) + ")");
+        }
+    }
+    return starts;
 }
 
 // The base's initializer in a synthesized dataclass constructor (own or inherited): its share of the parameters, for the
@@ -3558,27 +3603,12 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
             trivial_parts.push_back(base_class_cpp_name(ci.bases[*primary], current_module, ctx) +
                                     "(std::move(args))");
         }
-        std::string restarted;  // the fields of a base this class gives another starting value
-        for (const ResolvedField& f : ci.fields) {
-            // A class-body value is where every instance starts (CPython: the class attribute an instance reads
-            // until it assigns its own); `__init__` assigns over it. A `default_factory` has no class attribute.
-            if (f.default_expr != nullptr &&
-                (!ci.dataclass.present || !f.default_cell.empty())) {
-                if (base_holds_field(ci, f.name, ctx)) {
-                    restarted += "this->" + cpp_safe_identifier(f.name) + " = " + render_field_initial_value(f, ctx) + "; ";
-                    continue;
-                }
-                trivial_parts.push_back(cpp_safe_identifier(f.name) + "(" + render_field_initial_value(f, ctx) + ")");
-                continue;
-            }
-            if (base_holds_field(ci, f.name, ctx)) continue;
-            trivial_parts.push_back(cpp_safe_identifier(f.name) + "(" +
-                                     render_empty_state(cpp_storage_type(f.type, current_module, &ctx)) + ")");
-        }
+        const FieldStarts starts = field_starts(ci, ctx);
+        trivial_parts.insert(trivial_parts.end(), starts.initializers.begin(), starts.initializers.end());
         const std::string explicit_ctor = ctor_params.empty() ? "" : "explicit ";
         std::string init_list;
         for (size_t i = 0; i < trivial_parts.size(); ++i) init_list += (i == 0 ? " : " : ", ") + trivial_parts[i];
-        const std::string body = restarted.empty() ? " {}\n" : " { " + restarted + "}\n";
+        const std::string body = starts.stores.empty() ? " {}\n" : " { " + starts.stores + "}\n";
         if (!is_generic && ctx.header_deps->out_of_line.count(ci.name) != 0) {
             // A field is a `Ref` of an imported class this header only forward-declares (header_deps.h): building and
             // destroying that `Ref` needs the class complete, so the constructor and the destructor are defined in
@@ -3684,7 +3714,13 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
             << render_params(natpy::sema::dataclass_init_params(all_fields, ci.id), current_module, /*with_defaults=*/true, &ctx)
             << ")";
         const std::string base_init = dataclass_base_init(ci, ctx);
-        out << (base_init.empty() ? "" : " : " + base_init) << " {}\n";
+        // The other fields start as this class's body says.
+        std::set<std::string> assigned;
+        for (const ResolvedField& f : all_fields) assigned.insert(f.name);
+        const FieldStarts starts = field_starts(ci, ctx, assigned);
+        std::string init_list = base_init;
+        for (const std::string& part : starts.initializers) init_list += (init_list.empty() ? "" : ", ") + part;
+        out << (init_list.empty() ? "" : " : " + init_list) << (starts.stores.empty() ? " {}\n" : " { " + starts.stores + "}\n");
     }
     // A class with no `__init__` of its own and no dataclass ancestor needs
     // no constructor declaration at all: `__init__` is an ordinary method,
@@ -4735,7 +4771,7 @@ std::string emit_header(const ResolvedInterface& iface, const ModuleOutline& out
             if (natpy::sema::is_erased_enum_kind(ci->enum_kind)) {
                 emit_erased_enum_helpers(out, *ci, ctx);
             } else {
-                emit_enum_struct(out, *ci, ctx, typed, cpp_out);
+                emit_enum_struct(out, with_overloads_expanded(*ci), ctx, typed, cpp_out);
             }
         } else if (ci->is_value_type) {
             emit_value_struct(out, with_overloads_expanded(*ci), ctx, typed, cpp_out);

@@ -125,6 +125,10 @@ bool is_builtin_exception_name(const std::string& name) {
     return kBuiltinExceptions.count(name) != 0;
 }
 
+bool is_builtin_exception_id(const TypeId& id) {
+    return id.module.empty() && is_builtin_exception_name(id.name);
+}
+
 bool is_descriptorless_builtin_class(const ResolvedType& t) {
     if (t.is_none_marker) return true;
     if (!t.id.args.empty() || !(t.id.module.empty() || t.id.module == "builtins")) return false;
