@@ -11200,7 +11200,7 @@ private:
             return out;
         };
         if (callee_ast.kind() == "Attribute") {
-            std::string attr = callee_ast.string_field("attr").value_or("");
+            const std::string attr = node.annotations.builtin_variant.value_or(callee_ast.string_field("attr").value());
             const AstNode* attr_base = &callee_ast.node("value");
             const bool has_recv = required(node.annotations.call_binding, "argument binding of a call").has_receiver;
             if (const std::string module = has_recv ? "" : imported_module(attr_base); !module.empty()) {
@@ -11466,6 +11466,7 @@ private:
             }
             return "NatPy::rt::natpy_tuple_" + *node.annotations.fixed_tuple_method + "(" + comma_list(args) + ")";
         }
+        if (node.annotations.is_typing_cast) return emit_typing_cast(node);
         const AstNode& call_ast = *node.ast;
         const AstNode* func = &call_ast.node("func");
 
@@ -12113,43 +12114,6 @@ private:
             }
             // `from cython import cast` & co.: the checker dispatched by the import's origin module.
             if (node.annotations.cython_native_call.has_value()) return emit_cython_native_call(node);
-            if (node.annotations.cast_fills_slot) {
-                return cpp_storage_type(*node.type, own_.dotted_name, &ctx_) + "(" + emit_stored_value_expr(node.children[0]) + ")";
-            }
-            if (node.annotations.is_typing_cast) {
-                // `cast(object, value)` (typing.cast's real argument order,
-                // type first -- checker.cpp's type_of_call) on a value-typed
-                // source is the boxing direction, not the unboxing one
-                // (value-vs-reference.md §6): natpy_cast_object<T> only ever
-                // goes *from* an `object` handle to a concrete T, so it has
-                // nothing to consume here. Route it through the same
-                // wrap_box every implicit
-                // value-into-`object` conversion already uses, so an
-                // explicit `cast(object, p)` and an implicit box emit
-                // identically.
-                const ResolvedType& src_type = required(node.children[0].type, "type of a cast value");
-                const ResolvedType& target = required(node.type, "type of a cast");
-                if (is_core_type(target, "object") && !target.nullable && is_value(src_type) && !src_type.nullable) {
-                    return wrap_box(emit_expr(node.children[0]), src_type);
-                }
-                if (src_type.is_generator && natpy::analysis::is_builtin_named(target.id, {"_Iterator", "_Iterable"})) {
-                    return generator_as("_Iterator", emit_expr(node.children[0]), is_place(node.children[0]));
-                }
-                // A value already statically of the target type: `typing.cast` is a no-op, and
-                // natpy_cast_object only ever reads a concrete T back out of an `object` handle.
-                if (!src_type.nullable && !src_type.is_generator && src_type.id == target.id &&
-                    !src_type.is_type_param) {
-                    return emit_expr(node.children[0]);
-                }
-                if (!target.nullable) {
-                    return value_from_object(target, emit_expr(node.children[0]));
-                }
-                const std::string target_t = storage_of(target);
-                // `cast(T, value)`: delegate to natpy_cast_object<T>, which
-                // NTI-downcasts (natpy_downcast_ref) when T is a reference
-                // class (`Ref<T>`) and unboxes otherwise (value types).
-                return "NatPy::rt::natpy_cast_object<" + target_t + ">(" + emit_expr(node.children[0]) + ")";
-            }
             if (bname == "list" && node.children.size() == 1) {
                 // `list(iterable)` over an abstract `Sequence[T]`/`Iterable[T]`
                 // (or any user class implementing __iter__/__next__): no
@@ -12685,9 +12649,10 @@ private:
 
                 // `<module>.function(...)`, e.g. `math.sin(x)`.
                 if (const std::string module = imported_module(base); !module.empty()) {
-                    const ResolvedFunction* callee = bound_signature(&function_in(module, attr), node);
+                    const std::string called = node.annotations.builtin_variant.value_or(attr);
+                    const ResolvedFunction* callee = bound_signature(&function_in(module, called), node);
                     const std::string prefix = module_namespace(module) + "::";
-                    return prefix + cpp_safe_identifier(attr) + callee->cpp_suffix + "(" +
+                    return prefix + cpp_safe_identifier(called) + callee->cpp_suffix + "(" +
                            render_bound_args(node, by_ast, &callee->params,
                                              kwonly_call_struct_type(callee, nullptr, prefix)) +
                            ")";
@@ -13617,6 +13582,45 @@ private:
             one_per_iteration);
     }
 
+    // `cast(T, value)`, by whatever name `typing.cast` is called.
+    std::string emit_typing_cast(const TypedNode& node) {
+        if (node.annotations.cast_fills_slot) {
+            return cpp_storage_type(*node.type, own_.dotted_name, &ctx_) + "(" + emit_stored_value_expr(node.children[0]) + ")";
+        }
+        // `cast(object, value)` (typing.cast's real argument order,
+        // type first -- checker.cpp's type_of_call) on a value-typed
+        // source is the boxing direction, not the unboxing one
+        // (value-vs-reference.md §6): natpy_cast_object<T> only ever
+        // goes *from* an `object` handle to a concrete T, so it has
+        // nothing to consume here. Route it through the same
+        // wrap_box every implicit
+        // value-into-`object` conversion already uses, so an
+        // explicit `cast(object, p)` and an implicit box emit
+        // identically.
+        const ResolvedType& src_type = required(node.children[0].type, "type of a cast value");
+        const ResolvedType& target = required(node.type, "type of a cast");
+        if (is_core_type(target, "object") && !target.nullable && is_value(src_type) && !src_type.nullable) {
+            return wrap_box(emit_expr(node.children[0]), src_type);
+        }
+        if (src_type.is_generator && natpy::analysis::is_builtin_named(target.id, {"_Iterator", "_Iterable"})) {
+            return generator_as("_Iterator", emit_expr(node.children[0]), is_place(node.children[0]));
+        }
+        // A value already statically of the target type: `typing.cast` is a no-op, and
+        // natpy_cast_object only ever reads a concrete T back out of an `object` handle.
+        if (!src_type.nullable && !src_type.is_generator && src_type.id == target.id &&
+            !src_type.is_type_param) {
+            return emit_expr(node.children[0]);
+        }
+        if (!target.nullable) {
+            return value_from_object(target, emit_expr(node.children[0]));
+        }
+        const std::string target_t = storage_of(target);
+        // `cast(T, value)`: delegate to natpy_cast_object<T>, which
+        // NTI-downcasts (natpy_downcast_ref) when T is a reference
+        // class (`Ref<T>`) and unboxes otherwise (value types).
+        return "NatPy::rt::natpy_cast_object<" + target_t + ">(" + emit_expr(node.children[0]) + ")";
+    }
+
     // `next(x for x in xs if p(x))`, with a default or without: a loop that stops at the first item (control-flow.md §4a).
     std::optional<std::string> emit_next_of_genexpr(const TypedNode& node, const std::string& item) {
         const TypedNode& comp = node.children[0];
@@ -13646,11 +13650,13 @@ private:
             }
         }
         const std::string found = fresh_temp_name("__next");
-        const std::string found_t = "std::optional<" + storage_of(elt.type) + ">";
+        const std::string found_t = "std::optional<" + (is_none(elt.type) ? item : storage_of(elt.type)) + ">";
         auto loops = [&](std::ostream& out, int indent, const std::string& leave) {
             size_t child_idx = 0;
             emit_comprehension_loops(out, comp, comp.ast->list("generators"), 0, child_idx, indent, [&](std::ostream& o, int at) {
-                const std::string value = lead(o, at, elt, Lifetime::Block, [&] { return emit_stored_value_expr(elt); });
+                const std::string value = is_none(elt.type) && is_nullable(node.type)
+                                              ? none_literal_for(*node.type)
+                                              : lead(o, at, elt, Lifetime::Block, [&] { return emit_stored_value_expr(elt); });
                 o << ind(at) << found << ".emplace(" << value << ");\n" << ind(at) << leave << "\n";
             });
         };

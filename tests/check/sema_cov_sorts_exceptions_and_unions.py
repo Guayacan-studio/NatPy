@@ -7,7 +7,7 @@ from abc import ABC, abstractmethod
 from array import array
 from collections import OrderedDict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, is_dataclass
 from cython.libc.stdint import uint8_t
 from cython.libcpp import vector
 from enum import Enum, IntEnum, StrEnum
@@ -306,3 +306,29 @@ def type_c_1_make_call() -> None:
 
 def __main__() -> int:
     return 0
+
+
+def orders_colors(cs: list[Color], a: Color, b: Color) -> None:
+    print(sorted(Color))  # ERR '<' not supported between instances of 'Color' and 'Color': sorted()
+    print(sorted(cs))  # ERR '<' not supported between instances of 'Color' and 'Color': sorted()
+    print(min(cs))  # ERR '<' not supported between instances of 'Color' and 'Color': min()
+    print(max(a, b))  # ERR '<' not supported between instances of 'Color' and 'Color': max()
+    cs.sort()  # ERR '<' not supported between instances of 'Color' and 'Color': list.sort()
+
+
+def returns_nothing(n: int) -> int | None:
+    if n > 1:
+        return  # ERR 'return' without a value in a function that returns 'int'
+    return n
+
+
+def nested_without_types() -> int:
+    def inner(x, *, y=1) -> int:  # ERR parameter 'x' of nested def 'inner' has no type annotation  # ERR parameter 'y' of nested def
+        return  # ERR 'return' without a value in a function that returns 'int'
+
+    return 1
+
+
+def dataclass_functions() -> None:
+    test: Callable[[object], bool] = is_dataclass  # ERR 'is_dataclass' is worked out at compile time from the type of its argument
+    print([asdict])  # ERR 'asdict' is worked out at compile time from the type of its argument

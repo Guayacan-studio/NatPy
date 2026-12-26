@@ -9,7 +9,7 @@
   "compat": {"toolchain": "apple-clang", "toolchain_major": 17, "lto": false, "sanitizers": [], "std": "c++20", "crt": ""},
   "traits": {"opt": "0", "g": false, "refcount_opt": true, "line_directives": true},
   "modules": [
-    {"dotted_name": "sema_cov_static_methods_of_a_library", "fp_iface": "11215428884667223053"}
+    {"dotted_name": "sema_cov_static_methods_of_a_library", "fp_iface": "15718766988283507052"}
   ],
   "targets": [
     {"platform": "macos-universal", "backend": "gc", "link": ["libsema_cov_static_methods.a"]}

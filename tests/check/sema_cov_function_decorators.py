@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 import math
-from functools import cache, lru_cache
-from typing import overload
+from functools import cache, lru_cache, wraps
+from typing import Callable, overload
 
 if True:
     from math import cos as either
@@ -84,3 +84,23 @@ def bodies(x: str) -> int:  # ERR only an overload whose parameters name a 'cyth
     print(x)
 def bodies(x: int | str) -> int:
     return 4
+
+
+def guarded[**P, R](func: Callable[P, R]) -> Callable[P, R]:
+    @wraps(func)
+    def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+        if SIZE > 5:
+            return
+        return func(*args, **kwargs)
+
+    return wrapper
+
+
+@guarded  # ERR the wrapper of decorator '@guarded' has a 'return' without a value, and 'sized' returns 'int'
+def sized(x: int) -> int:
+    return x
+
+
+@guarded
+def printed(x: int) -> None:
+    print(x)

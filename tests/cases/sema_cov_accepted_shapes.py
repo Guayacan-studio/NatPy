@@ -3,6 +3,9 @@
 # exercises: 02-runtime-library/collections.md, 01-type-system/runtime-type-info.md
 from __future__ import annotations
 
+import builtins
+import typing
+from builtins import zip as pairs
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from enum import Enum
 
@@ -328,6 +331,48 @@ def test_bounds_with_type_arguments() -> None:
     assert with_opposite(Vector(3))[1].x == -3
 
 
+class Suit(Enum):
+    CLUBS = 1
+    HEARTS = 2
+
+
+class Item:
+    n: int
+
+    def __init__(self, n: int) -> None:
+        self.n = n
+
+
+def cast_through_the_module(o: object) -> int:
+    return typing.cast(Item, o).n
+
+
+def is_true[T](x: T) -> bool:
+    return x is True
+
+
+def until[T: int](n: T) -> Iterator[int]:
+    if n > 1:
+        return
+    yield n
+
+
+def test_functions_by_other_names() -> None:
+    assert list(pairs([1], ["a"], [2.5])) == [(1, "a", 2.5)] and list(pairs([1])) == [(1,)]
+    assert list(builtins.zip([1], [2], [3], [4])) == [(1, 2, 3, 4)] and list(builtins.zip([1], [2])) == [(1, 2)]
+    assert cast_through_the_module(Item(4)) == 4 and typing.cast(int, 3) + 1 == 4
+
+
+def test_values_of_no_order_or_type() -> None:
+    assert [c.name for c in sorted(Suit, key=lambda c: -c.value)] == ["HEARTS", "CLUBS"]
+    assert max(Suit.CLUBS, Suit.HEARTS, key=lambda c: c.value) is Suit.HEARTS
+    assert not is_true(Suit.CLUBS) and is_true(True) and not is_true(1) and not is_true("a")
+    xs = [1, 2]
+    assert next((None for x in xs), 3) is None and next((None for x in xs if x > 5), 3) == 3
+    assert next((None for x in xs), None) is None and str(next((None for x in xs if x > 5), "none")) == "none"
+    assert list(until(1)) == [1] and list(until(2)) == []
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_empty_containers, test_empty_containers.__name__)
     registry.add_test_method(test_isinstance_of_functions_and_calls, test_isinstance_of_functions_and_calls.__name__)
@@ -341,3 +386,5 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_bounds_with_type_arguments, test_bounds_with_type_arguments.__name__)
     registry.add_test_method(test_isinstance_of_what_may_be_none, test_isinstance_of_what_may_be_none.__name__)
     registry.add_test_method(test_a_tested_value_in_displays, test_a_tested_value_in_displays.__name__)
+    registry.add_test_method(test_functions_by_other_names, test_functions_by_other_names.__name__)
+    registry.add_test_method(test_values_of_no_order_or_type, test_values_of_no_order_or_type.__name__)

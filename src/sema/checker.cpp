@@ -1325,6 +1325,21 @@ private:
         return find_method_rec(ci, name, visited);
     }
 
+    // The class-body `Final` constant that `name` is in `ci`: its own or an inherited one, which a declaration of another
+    // kind in a nearer class hides.
+    const ResolvedField* find_class_constant(const ClassInterface& ci, const std::string& name) {
+        auto named = [&](const auto& members) {
+            return std::find_if(members.begin(), members.end(), [&](const auto& m) { return m.name == name; });
+        };
+        for (const TypeId& id : natpy::sema::class_mro(ci.id, [this](const TypeId& c) { return find_class_interface(c); })) {
+            const ClassInterface* c = find_class_interface(id);
+            if (c == nullptr) continue;
+            if (const auto constant = named(c->class_constants); constant != c->class_constants.end()) return &*constant;
+            if (named(c->fields) != c->fields.end() || named(c->class_vars) != c->class_vars.end()) return nullptr;
+        }
+        return nullptr;
+    }
+
     // `name` as a `ClassVar` of `ci` or of one of its bases (C3 order is irrelevant: a subclass cannot redeclare
     // one, check_class_vars), with the class that declares it.
     std::pair<const ResolvedField*, const ClassInterface*> find_class_var(const ClassInterface& ci,
@@ -4659,8 +4674,10 @@ private:
         }
         const ClassInterface* ci = find_class_interface(t);
         if (strict) return type_orders_by(t, "__lt__") ? std::nullopt : std::optional<std::string>(t.name);
-        if (ci == nullptr || !ci->is_value_type || ci->enum_kind != EnumKind::None) return std::nullopt;
-        if (type_orders_by(t, "__lt__")) return std::nullopt;
+        if (ci == nullptr || !ci->is_value_type || ci->enum_kind == EnumKind::IntEnum || ci->enum_kind == EnumKind::StrEnum ||
+            type_orders_by(t, "__lt__")) {
+            return std::nullopt;
+        }
         return ci->name;
     }
 
@@ -4704,14 +4721,18 @@ private:
         }
         if (!ordered.has_value()) return;
         std::optional<std::string> bad = unorderable_sort_element(*ordered, is_min_max);
-        if (!bad.has_value()) return;
+        if (bad.has_value()) report_unorderable(*bad, what, has_key, node.ast->span());
+    }
+
+    void report_unorderable(const std::string& type, const std::string& what, bool has_key,
+                            const natpy::diagnostics::SourceSpan& span) {
         diagnostics_.emplace_back(
             Severity::Error, Stage::Check,
-            "'<' not supported between instances of '" + *bad + "' and '" + *bad + "': " + what +
-                (has_key ? " compares the results of its key, and '" + *bad + "' has no '__lt__'"
+            "'<' not supported between instances of '" + type + "' and '" + type + "': " + what +
+                (has_key ? " compares the results of its key, and '" + type + "' has no '__lt__'"
                          : " compares the elements themselves -- pass 'key=' to order them by a field, or give '" +
-                               *bad + "' an '__lt__' (or '@dataclass(order=True)')"),
-            node.ast->span());
+                               type + "' an '__lt__' (or '@dataclass(order=True)')"),
+            span);
     }
 
     // Whether every type this parameter admits provides `member`. A bound
@@ -7209,6 +7230,15 @@ private:
                     retarget_value_to_target(value_node, *return_type_stack_.back());
                 }
                 node.children.push_back(std::move(value_node));
+            } else if (const std::optional<ResolvedType>& declared = return_type_stack_.back();
+                       declared.has_value() && !declared->is_none_marker && !decorator_forward_ret_.has_value() &&
+                       !yield_type_stack_.back().has_value()) {
+                // A generator's `return` ends it. A decorator's wrapper returns what each function it wraps does: S4 looks
+                // at every application.
+                diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                          "'return' without a value in a function that returns '" +
+                                              type_identity_display(*declared) + "'",
+                                          stmt.span());
             }
         } else if (k == "If") {
             check_if(stmt, node);
@@ -11454,7 +11484,14 @@ private:
                     p.name = a.string_field("arg").value_or("");
                     p.positional = positional;
                     p.keyword = keyword;
-                    if (const AstNode* ann = a.child("annotation")) p.type = resolver_.resolve(ann, diagnostics_);
+                    if (const AstNode* ann = a.child("annotation")) {
+                        p.type = resolver_.resolve(ann, diagnostics_);
+                    } else {
+                        diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                                  "parameter '" + p.name + "' of nested def '" + fname +
+                                                      "' has no type annotation; NatPy requires one on every parameter",
+                                                  a.span());
+                    }
                     callable_args.push_back(p.type.has_value() ? p.type->id : TypeId{"", "object", {}});
                     node.annotations.nested_def_params.emplace_back(p.name, p.type);
                     sig.params.push_back(std::move(p));
@@ -11633,6 +11670,7 @@ private:
         std::optional<ResolvedType> nested_return;
         if (const AstNode* returns = stmt.child("returns")) nested_return = resolver_.resolve(returns, diagnostics_);
         return_type_stack_.emplace_back(nested_return);
+        yield_type_stack_.emplace_back(std::nullopt);
         FunctionJumpScope jump_scope(loop_depth_, finally_loop_base_, yield_forbidden_depth_);
         function_globals_stack_.push_back(std::move(nested_globals));
         bound_in_.emplace_back();
@@ -11652,6 +11690,7 @@ private:
         function_globals_stack_.pop_back();
         bound_in_.pop_back();
         return_type_stack_.pop_back();
+        yield_type_stack_.pop_back();
         receiver_is_classmethod_stack_.pop_back();
         receiver_name_stack_.pop_back();
         self_type_stack_.pop_back();
@@ -12317,6 +12356,14 @@ private:
         static const std::set<std::string> kUncallableIntrinsics = {
             "len", "abs", "round", "repr", "hash", "id", "ord", "print", "isinstance",
         };
+        if (const std::optional<std::string> intrinsic = name_stdlib_intrinsic(id);
+            intrinsic.has_value() && *intrinsic != "array" && *intrinsic != "deepcopy") {
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "'" + id + "' is worked out at compile time from the type of its argument, so it is no "
+                                      "value: wrap it in a lambda, e.g. 'lambda x: " + id + "(x)'",
+                                      expr.span());
+            return std::nullopt;
+        }
         if (kUncallableIntrinsics.count(id) != 0 && !user_bound_name(id)) {
             // `isinstance` is the one entry that is never adaptable at all:
             // its second argument is a type reference, not a value, so no
@@ -12756,11 +12803,10 @@ private:
                 // above) nor a property descriptor (the lookup below), so
                 // it needs its own branch or the read is dropped on the
                 // floor. The read's type is the constant's declared type.
-                for (const ResolvedField& cf : cci->class_constants) {
-                    if (cf.name != attr) continue;
+                if (const ResolvedField* constant = find_class_constant(*cci, attr)) {
                     reject_constant_store(expr, "a Final constant");
                     node.annotations.class_constant_access = true;
-                    return cf.type;
+                    return constant->type;
                 }
                 // Class-body PEP-695 `type X = <value>` alias read
                 // (`GridBase.AP`, see ClassInterface::type_aliases): typed
@@ -13224,14 +13270,9 @@ private:
             ci = held_ci;
         }
         // `self.LIMIT`, a class-body `Final` constant read through an instance: a static member in C++ too.
-        for (const TypeId& owner : natpy::sema::class_mro(ci->id, [this](const TypeId& id) { return find_class_interface(id); })) {
-            const ClassInterface* oci = find_class_interface(owner);
-            if (oci == nullptr) continue;
-            for (const ResolvedField& constant : oci->class_constants) {
-                if (constant.name != attr) continue;
-                reject_constant_store(expr, "a Final constant");
-                return constant.type;
-            }
+        if (const ResolvedField* constant = find_class_constant(*ci, attr)) {
+            reject_constant_store(expr, "a Final constant");
+            return constant->type;
         }
         if (const ResolvedFunction* m = find_method_in_class_or_bases(*ci, attr)) {
             if (reject_variadic_value(*m, expr.span())) return std::nullopt;
@@ -18342,6 +18383,62 @@ private:
         return list;
     }
 
+    // `typing.cast(T, x)`: the first argument is a type expression, resolved and never typed as a value; the second is the
+    // node's one child.
+    std::optional<ResolvedType> type_of_typing_cast(const AstNode& expr, TypedNode& node,
+                                                    const std::vector<const AstNode*>& pos_ast) {
+        node.annotations.is_typing_cast = true;
+        TypedNode a0 = type_expr(*pos_ast[1]);
+        a0.annotations.conversions.set(ConversionKind::Unbox);
+        std::optional<ResolvedType> target = resolver_.resolve(pos_ast[0], diagnostics_);
+        // `cast(list[str], [])`: a display is built as the type it is cast to.
+        if (target.has_value() && (builds_container(a0) || a0.kind == TypedNodeKind::TupleExpr)) {
+            retarget_value_to_target(a0, *target);
+        }
+        // A new value the target's slot takes as it is: nothing to look for inside an object.
+        const std::string& cast_kind = pos_ast[1]->kind();
+        const bool generic_function = !a0.type.has_value() && referenced_function(pos_ast[1]) != nullptr;
+        if (target.has_value() && !target->is_type_param &&
+            (cast_kind == "Tuple" || cast_kind == "GeneratorExp" || cast_kind == "IfExp" || cast_kind == "Lambda" ||
+             generic_function || (a0.type.has_value() && (is_range_type(*a0.type) || awaits_type_args(a0.type->id)))) &&
+            !(a0.type.has_value() && (a0.type->nullable || is_plain_object(*a0.type)))) {
+            const size_t mark = diagnostics_.size();
+            TypedNode placed = is_callable_type(*target) ? type_callable_slot_arg(*pos_ast[1], *target) : type_expr(*pos_ast[1]);
+            maybe_mark_box(placed, *target);
+            retarget_value_to_target(placed, *target);
+            if (diagnostics_.size() == mark) {
+                placed.annotations.slot = target;
+                node.annotations.cast_fills_slot = true;
+                node.children.push_back(std::move(placed));
+                return target;
+            }
+            diagnostics_.erase(diagnostics_.begin() + static_cast<std::ptrdiff_t>(mark), diagnostics_.end());
+        }
+        if (target.has_value() && !target->nullable && !target->is_type_param && a0.type.has_value() &&
+            a0.type->is_none_marker) {
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "cannot cast None to '" + type_identity_display(*target) +
+                                          "'; cast to '" + type_identity_display(*target) +
+                                          " | None' or remove the cast",
+                                      expr.span());
+            return target;
+        }
+        if (target.has_value()) check_cast_relatedness(a0, *target, expr.span());
+        node.children.push_back(std::move(a0));
+        return target;
+    }
+
+    // The stdlib function a call of `zip` with `args` calls in its place (TypedAnnotations::builtin_variant): `zip` itself
+    // takes two iterables. False, with a diagnostic, for arguments no zip takes.
+    bool pick_zip(const std::vector<const AstNode*>& args, const AstNode& call, TypedNode& node) {
+        if (reject_zip_arguments(args, call)) {
+            for (const AstNode* a : args) node.children.push_back(type_call_arg(*a));
+            return false;
+        }
+        if (args.size() != 2) node.annotations.builtin_variant = "_zip" + std::to_string(args.size());
+        return true;
+    }
+
     std::optional<ResolvedType> type_of_call(const AstNode& expr, TypedNode& node) {
         const AstNode& func = expr.node("func");
 
@@ -18384,15 +18481,10 @@ private:
             // resolution instead of re-deciding it by spelling.
             const bool builtin_shadowed = shadowed || builtin_name_rebound_by_module(fname);
             node.annotations.callee_name_rebound = builtin_shadowed;
-            if (fname == "zip" && !builtin_shadowed) {
-                if (reject_zip_arguments(pos_ast, expr)) {
-                    for (const AstNode* a : pos_ast) node.children.push_back(type_call_arg(*a));
-                    return std::nullopt;
-                }
-                if (pos_ast.size() != 2) {
-                    fname = "_zip" + std::to_string(pos_ast.size());
-                    node.annotations.builtin_variant = fname;
-                }
+            const auto imported = from_import_origin(fname);
+            if (imported == std::pair<std::string, std::string>{"builtins", "zip"} || (fname == "zip" && !builtin_shadowed)) {
+                if (!pick_zip(pos_ast, expr, node)) return std::nullopt;
+                fname = node.annotations.builtin_variant.value_or(fname);
             }
             // The class `isinstance` tests is read from the written arguments.
             if (!builtin_shadowed && node.annotations.expanded_args != nullptr &&
@@ -18483,47 +18575,7 @@ private:
             }
             const bool is_typing_cast =
                 origin.has_value() ? origin->first == "typing" && origin->second == "cast" : fname == "cast";
-            if (!shadowed && is_typing_cast && pos_ast.size() == 2) {
-                node.annotations.is_typing_cast = true;
-                TypedNode a0 = type_expr(*pos_ast[1]);
-                a0.annotations.conversions.set(ConversionKind::Unbox);
-                std::optional<ResolvedType> target = resolver_.resolve(pos_ast[0], diagnostics_);
-                // `cast(list[str], [])`: a display is built as the type it is cast to.
-                if (target.has_value() && (builds_container(a0) || a0.kind == TypedNodeKind::TupleExpr)) {
-                    retarget_value_to_target(a0, *target);
-                }
-                // A new value the target's slot takes as it is: nothing to look for inside an object.
-                const std::string& cast_kind = pos_ast[1]->kind();
-                const bool generic_function = !a0.type.has_value() && referenced_function(pos_ast[1]) != nullptr;
-                if (target.has_value() && !target->is_type_param &&
-                    (cast_kind == "Tuple" || cast_kind == "GeneratorExp" || cast_kind == "IfExp" || cast_kind == "Lambda" ||
-                     generic_function || (a0.type.has_value() && (is_range_type(*a0.type) || awaits_type_args(a0.type->id)))) &&
-                    !(a0.type.has_value() && (a0.type->nullable || is_plain_object(*a0.type)))) {
-                    const size_t mark = diagnostics_.size();
-                    TypedNode placed = is_callable_type(*target) ? type_callable_slot_arg(*pos_ast[1], *target) : type_expr(*pos_ast[1]);
-                    maybe_mark_box(placed, *target);
-                    retarget_value_to_target(placed, *target);
-                    if (diagnostics_.size() == mark) {
-                        placed.annotations.slot = target;
-                        node.annotations.cast_fills_slot = true;
-                        node.children.push_back(std::move(placed));
-                        return target;
-                    }
-                    diagnostics_.erase(diagnostics_.begin() + static_cast<std::ptrdiff_t>(mark), diagnostics_.end());
-                }
-                if (target.has_value() && !target->nullable && !target->is_type_param && a0.type.has_value() &&
-                    a0.type->is_none_marker) {
-                    diagnostics_.emplace_back(Severity::Error, Stage::Check,
-                                              "cannot cast None to '" + type_identity_display(*target) +
-                                                  "'; cast to '" + type_identity_display(*target) +
-                                                  " | None' or remove the cast",
-                                              expr.span());
-                    return target;
-                }
-                if (target.has_value()) check_cast_relatedness(a0, *target, expr.span());
-                node.children.push_back(std::move(a0));
-                return target;
-            }
+            if (!shadowed && is_typing_cast && pos_ast.size() == 2) return type_of_typing_cast(expr, node, pos_ast);
             if (!shadowed) {
                 if (std::optional<std::string> intrinsic = name_stdlib_intrinsic(fname)) {
                     return type_of_stdlib_intrinsic(*intrinsic, expr, node, pos_ast, kw_args);
@@ -18781,6 +18833,9 @@ private:
                         node.children.push_back(std::move(key));
                         node.annotations.enum_class_sorted_has_key = true;
                     }
+                    if (const auto bad = key_ast == nullptr ? unorderable_sort_element(*enum_tid, /*strict=*/false) : std::nullopt) {
+                        report_unorderable(*bad, "sorted()", /*has_key=*/false, expr.span());
+                    }
                     if (reverse_ast != nullptr) {
                         node.children.push_back(type_expr(*reverse_ast));
                         node.annotations.enum_class_sorted_has_reverse = true;
@@ -18828,8 +18883,15 @@ private:
                     // than silently picking one side.
                     TypedNode item;
                     item.type = elem;
+                    // `next((None for x in xs), 3)` finds a None, not a value of the type a list holds them as
+                    // (generics.md §7a).
+                    const TypedNode& source = node.children[0];
+                    if (source.kind == TypedNodeKind::ListComp && natpy::analysis::is_none(source.children.back().type) &&
+                        !natpy::analysis::is_none(default_node.type)) {
+                        item.type = make_none_marker();
+                    }
                     std::optional<ResolvedType> result =
-                        merge_ifexp_branch_types(elem, default_node.type, item, default_node);
+                        merge_ifexp_branch_types(item.type, default_node.type, item, default_node);
                     if (default_node.type.has_value() && !default_node.type->is_none_marker) {
                         maybe_mark_box(default_node, *result);
                         retarget_value_to_target(default_node, *result);
@@ -19425,6 +19487,9 @@ private:
                     result_type = make_primitive("int");
                 } else {
                     for (const TypedNode& a : args) require_non_null_receiver(a, "order", a.span);
+                    if (const auto bad = unorderable_sort_element(result_type->id, /*strict=*/false)) {
+                        report_unorderable(*bad, fname + "()", /*has_key=*/false, expr.span());
+                    }
                 }
                 for (TypedNode& a : args) node.children.push_back(std::move(a));
                 node.annotations.is_multi_arg_max_min_call = true;
@@ -20299,9 +20364,14 @@ private:
                     // function(...)` case), which has no way to box loose
                     // positional arguments into a vararg's `list[T]`.
                     if (const auto [module, iface] = imported_module(base_name); iface != nullptr) {
-                        if (auto f = iface->functions.find(attr); f != iface->functions.end()) {
+                        if (module == "typing" && attr == "cast" && pos_ast.size() == 2) {
+                            return type_of_typing_cast(expr, node, pos_ast);
+                        }
+                        if (module == "builtins" && attr == "zip" && !pick_zip(pos_ast, expr, node)) return std::nullopt;
+                        const std::string called = node.annotations.builtin_variant.value_or(attr);
+                        if (auto f = iface->functions.find(called); f != iface->functions.end()) {
                             node.annotations.callee =
-                                natpy::ir::CalleeRef{natpy::ir::CalleeRef::Kind::Function, module + "::" + attr, true};
+                                natpy::ir::CalleeRef{natpy::ir::CalleeRef::Kind::Function, module + "::" + called, true};
                             return type_of_bound_call(f->second, expr, node, pos_ast, kw_args, false);
                         }
                         if (auto v = iface->variables.find(attr); v != iface->variables.end() && !is_numeric_primitive(v->second)) {
