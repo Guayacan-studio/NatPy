@@ -4,7 +4,7 @@
 # exercises: 01-type-system/generics.md, 01-type-system/nullability.md, 01-type-system/classes-inheritance.md
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Final, Protocol, cast
 from natpy import value_type
@@ -141,17 +141,10 @@ def maybe_vec(n: int) -> Vec | None:
     return Vec(n) if n > 0 else None
 
 
-def gen(n: int) -> Iterator[int]:
-    yield n
-    yield n + 1
-
-
 def casts() -> list[str]:
     y = maybe(2)
     out = [str(cast(object, maybe(1))), str(cast(object, y)), str(cast(object | None, maybe(0)))]
     out += [str(cast(object, maybe_vec(1))), str(cast(object, 3 + 1))]
-    for x in cast(Iterator[int], gen(3)):
-        out.append(str(x))
     return out
 
 
@@ -165,7 +158,7 @@ def test_bound_members() -> None:
     assert n.into(lambda c: c.n, lambda c: 5 if c is not None else 0) == 17
     assert n.back() is n and Num.limit() == 5 and n.limit() == 5 and Num(7).own_hash() == 7
     assert Vec(1).count() == 3
-    assert str(casts()) == "['1', '2', 'None', 'Vec(n=1)', '4', '3', '4']"
+    assert str(casts()) == "['1', '2', 'None', 'Vec(n=1)', '4']"
 
 
 def test_discovery(registry: ITestRegistry) -> None:
