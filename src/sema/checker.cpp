@@ -4646,7 +4646,7 @@ private:
         for (const TypeId& a : id.args) check_type_argument_bounds(a, span);
         const ClassInterface* ci = id.args.empty() ? nullptr : find_class_interface(id);
         if (ci == nullptr) return;
-        for (size_t i = 0; i < ci->type_params.size() && i < id.args.size(); ++i) {
+        for (size_t i = 0; i < ci->type_params.size(); ++i) {
             if (std::optional<std::string> violation = bound_violation(ci->name, ci->type_params[i], id.args[i])) {
                 diagnostics_.emplace_back(Severity::Error, Stage::Check, *violation, span);
             }
@@ -7712,11 +7712,10 @@ private:
     }
 
     // Diagnoses a display whose element types cannot be inferred because it holds an untyped lambda, when no
-    // concrete `target_type` supplies them (the variable's type would come from the display itself). Returns true
+    // `target_type` supplies them (the variable's type would come from the display itself). Returns true
     // iff a diagnostic was emitted.
     bool check_untyped_lambda_inference(const TypedNode& value_node, const std::optional<ResolvedType>& target_type) {
-        if (target_type.has_value() && has_concrete_container_args(target_type) &&
-            !(target_type->id.name == "tuple" && target_type->id.args.empty())) {
+        if (target_type.has_value() && !(target_type->id.name == "tuple" && target_type->id.args.empty())) {
             return false;
         }
         const AstNode* lambda =

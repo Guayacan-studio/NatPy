@@ -19,5 +19,15 @@ class CollectsNumbers(Collects):
         return Numbers()
 
 
+class Bare:
+    def __iter__(self) -> Iterator:  # ERR generic class '_Iterator' needs its type arguments here
+        yield 1
+
+
+class CollectsBare(Collects):
+    def all(self) -> list:  # ERR generic class 'list' needs its type arguments here
+        return []
+
+
 def __main__() -> int:
     return 0

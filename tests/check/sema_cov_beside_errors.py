@@ -38,6 +38,16 @@ class Holder:
             pass
 
 
+class Ordered:
+    v: int
+
+    def __init__(self, v: int) -> None:
+        self.v = v
+
+    def __lt__(self, o: int) -> bool:
+        return self.v < o
+
+
 def constructors_of_unknown_items() -> None:
     a: set[Nope] = set([1])  # ERR unresolved type name 'Nope'
     b: list[Nope] = list((1,))  # ERR unresolved type name 'Nope'
@@ -54,11 +64,18 @@ def targets_and_items_of_unknown_values() -> None:
         pass
     held = [nope(1)]  # ERR name 'nope' is not defined
     held[0].x
+    held.sort()
+    bare: list = [lambda a: a]  # ERR generic class 'list' needs its type arguments here
     sorted(Frozen(nope))  # ERR name 'nope' is not defined
     total: nope = 0  # ERR unresolved type name 'nope'
     total + 1
     first = lambda o: 0 if o is None else o
     [first(nope), first(None), first(1)]  # ERR name 'nope' is not defined
+
+
+def ordered_beside_none(a: Ordered) -> None:
+    a < None  # ERR '<' not supported between 'Ordered' and 'None'
+    None > a  # ERR '>' not supported between 'None' and 'Ordered'
 
 
 def instantiations_of_a_value_type() -> None:
