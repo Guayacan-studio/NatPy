@@ -4627,6 +4627,7 @@ private:
             auto u = bindings.find("U");
             if (u != bindings.end()) ordered = u->second;
         } else if (is_list_sort) {
+            if (receiver_id->args.empty()) return;  // its item type did not resolve
             ordered = receiver_id->args[0];
         } else {
             auto t = bindings.find("T");
