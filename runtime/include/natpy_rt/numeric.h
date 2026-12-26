@@ -20,6 +20,7 @@
 
 #include <cctype>
 #include <charconv>
+#include <clocale>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -32,6 +33,10 @@
 #include <tuple>
 #include <type_traits>
 #include <utility>
+
+#if defined(__APPLE__)
+#include <xlocale.h>
+#endif
 
 #include "collections.h"
 #include "exceptions.h"
@@ -692,7 +697,6 @@ inline int64_t natpy_parse_int_base(std::string_view s, int64_t base) {
     const uint64_t limit = negative ? (static_cast<uint64_t>(INT64_MAX) + 1u) : static_cast<uint64_t>(INT64_MAX);
     bool overflow = false;
     bool prev_digit = prefixed;  // `0x_1f` is valid
-    bool any_digit = false;
     bool all_zero = true;
     for (size_t i = 0; i < t.size(); ++i) {
         const char c = t[i];
@@ -707,7 +711,6 @@ inline int64_t natpy_parse_int_base(std::string_view s, int64_t base) {
         else if (c >= 'A' && c <= 'Z') d = c - 'A' + 10;
         if (d < 0 || d >= effective) fail();
         prev_digit = true;
-        any_digit = true;
         if (d != 0) all_zero = false;
         if (!overflow) {
             if (magnitude > (limit - static_cast<uint64_t>(d)) / static_cast<uint64_t>(effective)) {
@@ -717,12 +720,25 @@ inline int64_t natpy_parse_int_base(std::string_view s, int64_t base) {
             }
         }
     }
-    if (!any_digit) fail();
     // base 0 without a prefix: a decimal literal, where a leading zero is only valid for zero itself.
     if (base == 0 && !prefixed && t[0] == '0' && !all_zero) fail();
     if (overflow) natpy_throw_overflow_error("int() literal too large for a 64-bit int: " + natpy_repr_escape_string(s));
     if (negative) return static_cast<int64_t>(~magnitude + 1u);
     return static_cast<int64_t>(magnitude);
+}
+
+// `strtod` with a decimal point whatever `locale.setlocale` chose. std::from_chars would be the natural choice, but libc++
+// has it for floats only from macOS 26 on.
+inline double natpy_strtod(const char* text, char** end) {
+#if defined(_WIN32)
+    static const _locale_t plain = ::_create_locale(LC_ALL, "C");  // natpy-state: the same locale in every image
+    return ::_strtod_l(text, end, plain);
+#elif defined(__APPLE__)
+    return ::strtod_l(text, end, LC_C_LOCALE);
+#else
+    static const locale_t plain = ::newlocale(LC_ALL_MASK, "C", locale_t{});  // natpy-state: the same locale in every image
+    return ::strtod_l(text, end, plain);
+#endif
 }
 
 inline double natpy_parse_float(std::string_view s) {
@@ -734,18 +750,11 @@ inline double natpy_parse_float(std::string_view s) {
     bool ok = !body.empty() && body.find_first_of("xX( \t\n\v\f\r") == std::string::npos;
     double result = 0.0;
     if (ok) {
-        // std::from_chars's floating-point overload would be the natural
-        // choice here (and is what natpy_parse_int uses for int), but it's
-        // unavailable on this project's macOS deployment target (libc++
-        // only ships it from macOS 26 -- an availability-annotated symbol,
-        // not a language feature gap). `strtod` gives the identical subject
-        // grammar (optional sign, digits, "inf"/"infinity"/"nan" case-
-        // insensitively) with no such restriction; a too-large-magnitude
-        // literal overflowing to +/-inf without raising also matches
-        // CPython's own `float("1e400") == inf` behavior.
+        // Its grammar is float()'s: an optional sign, digits, "inf"/"infinity"/"nan" in any case; a literal too large
+        // is an infinity in CPython too.
         const char* begin = body.c_str();
         char* end = nullptr;
-        result = std::strtod(begin, &end);
+        result = natpy_strtod(begin, &end);
         ok = end == begin + body.size();
     }
     if (!ok) {

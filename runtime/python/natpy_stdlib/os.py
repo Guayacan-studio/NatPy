@@ -319,9 +319,7 @@ def _build_env_snapshot() -> dict[str, str]:
     _c_env_entries(entries)
     for entry in entries:
         key, _, value = entry.partition("=")
-        # Windows keeps each drive's directory under a name that starts with "=".
-        if key != "":
-            d.setdefault(key, value)
+        d.setdefault(key, value)
     return d
 
 

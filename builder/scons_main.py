@@ -1440,6 +1440,12 @@ def main() -> None:
             ("natpy_foreign_exception_test", repo_root / "tests" / "unit" / "foreign_exception_test.cpp"),
             # Runtime helpers with no NatPy program to reach them: null handles, constexpr tables, native integers.
             ("natpy_runtime_helpers_test", repo_root / "tests" / "unit" / "runtime_helpers_test.cpp"),
+            # The comparisons and searches behind the containers, over operand types few programs combine.
+            ("natpy_runtime_containers_test", repo_root / "tests" / "unit" / "runtime_containers_test.cpp"),
+            # What the runtime does with any object: text, exceptions, type tables, tuples, threads.
+            ("natpy_runtime_objects_test", repo_root / "tests" / "unit" / "runtime_objects_test.cpp"),
+            # The stdlib's glue to the platform: refused system calls and malformed text.
+            ("natpy_runtime_native_test", repo_root / "tests" / "unit" / "runtime_native_test.cpp"),
             # The no-GC storage of a list of handles (runtime/include/natpy_rt/detail/ref_list_storage.h).
             ("natpy_ref_list_storage_test", repo_root / "tests" / "unit" / "ref_list_storage_test.cpp"),
             # The no-GC small-block allocator (runtime/include/natpy_rt/detail/small_alloc.h).

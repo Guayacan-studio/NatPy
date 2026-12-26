@@ -422,10 +422,8 @@ struct dyn_entries {
         if constexpr (own) return d(self)->natpy_own_items(sink);
         else return d(self)->natpy_put_items(sink);
     }
-    static constexpr bool has_items = [] {
-        if constexpr (own) return requires(D& x, NatpyItemSink& sink) { x.natpy_own_items(sink); };
-        else return requires(D& x, NatpyItemSink& sink) { x.natpy_put_items(sink); };
-    }();
+    static constexpr bool has_items = own ? requires(D& x, NatpyItemSink& sink) { x.natpy_own_items(sink); }
+                                          : requires(D& x, NatpyItemSink& sink) { x.natpy_put_items(sink); };
 };
 
 // `D`'s comparison dunders for NatpyDynOps::compare: each called with `other` as the class its parameter names.

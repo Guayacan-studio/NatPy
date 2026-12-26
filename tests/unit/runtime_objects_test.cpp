@@ -68,6 +68,13 @@ public:
     int64_t __getitem__(int64_t i) { return value + i; }
     Ref<Text> __str__() { return natpy_make_ref<Text>("node"); }
 };
+class Truth : public virtual object {
+public:
+    RO_CLASS(Truth)
+    explicit Truth(bool v) : value(v) {}
+    bool __bool__() { return value; }
+    bool value;
+};
 class SubNode : public Node {
 public:
     RO_CLASS(SubNode)
@@ -95,6 +102,12 @@ public:
     bool operator>(const Ref<Base>&) { return true; }
     bool operator<=(const Ref<Base>&) { return true; }
 };
+class Sibling : public Base {
+public:
+    RO_CLASS(Sibling)
+    using natpy_bases = rt::natpy_type_list<Base>;
+    static constexpr unsigned natpy_redefined_below = 0;
+};
 class Interface : public virtual object {
 public:
     NATPY_RT_TYPE_SELF(Interface)
@@ -110,6 +123,31 @@ public:
     static constexpr bool natpy_primary = true;
     using natpy_type_args = rt::natpy_type_list<T>;
     using natpy_bases = rt::natpy_type_list<Interface>;
+};
+
+// A value boxed as a view of it, as `range` is.
+struct Span {
+    using natpy_type_self = Span;
+    static constexpr uint64_t natpy_type_id = rt::natpy_type_hash("runtime_objects_test.Span");
+    int64_t n = 0;
+    bool operator==(const Span&) const = default;
+};
+class SpanView : public virtual object {
+public:
+    RO_CLASS(SpanView)
+    Span natpy_view_value() const { return {5}; }
+};
+// An exception class of a module.
+template <int M>
+class From : public Exception {
+public:
+    RO_CLASS(From)
+    using natpy_bases = rt::natpy_type_list<Exception>;
+    static Ref<rt::type> s__class__() {
+        static constexpr const char* modules[] = {"", "__main__", "pkg.mod"};
+        static const auto* const cls = new Ref<rt::type>(natpy_make_ref<rt::type>("From", modules[M]));
+        return *cls;
+    }
 };
 
 struct Plain {
@@ -200,6 +238,8 @@ void test_text() {
     NATPY_CHECK(raised<rt::TypeError>([&] { natpy_format_utf8(cls.get(), "x"); }).find("type") != std::string::npos);
     const Ref<object> held = cls;
     NATPY_CHECK_EQ(held->natpy_dynamic_format_utf8(""), std::string("<class 'int'>"));
+    NATPY_CHECK_EQ(held->natpy_dynamic_str_utf8(), std::string("<class 'int'>"));
+    NATPY_CHECK_EQ(held->natpy_dynamic_repr_utf8(), std::string("<class 'int'>"));
     NATPY_CHECK(raised<rt::TypeError>([&] { held->natpy_dynamic_format_utf8("x"); }).find("type") != std::string::npos);
 
     using Fn = rt::Function<int64_t()>;
@@ -224,11 +264,19 @@ void test_text() {
     const rt::NatpyReprGuard first(&outer);
     const rt::NatpyReprGuard second(&inner);
     const rt::NatpyReprGuard again(&outer);
-    NATPY_CHECK(!first.inside_itself() && !second.inside_itself() && again.inside_itself());
+    const rt::NatpyReprGuard twice(&inner);
+    NATPY_CHECK(!first.inside_itself() && !second.inside_itself() && again.inside_itself() && twice.inside_itself());
 
     NATPY_CHECK_EQ(run(&rt::utf8_decode_codepoint, std::string_view()), uint32_t{0});
     NATPY_CHECK_EQ(run(&rt::utf8_decode_codepoint, std::string_view("\xE2\x82\xAC")), uint32_t{0x20AC});
     NATPY_CHECK_EQ(run(&rt::utf8_decode_codepoint, std::string_view("\xE2\x82")), uint32_t{0x82});  // cut short
+}
+
+void test_literals() {
+    const rt::StaticStr ab{"ab", 2, 2}, abc{"abc", 3, 3};
+    const auto equal = [](rt::StaticStr a, rt::StaticStr b) { return a == b; };
+    const auto less = [](rt::StaticStr a, rt::StaticStr b) { return a < b; };
+    NATPY_CHECK(run(equal, ab, ab) && !run(equal, ab, abc) && run(less, ab, abc) && !run(less, abc, ab));
 }
 
 void test_format_and_percent() {
@@ -290,6 +338,9 @@ void test_exceptions() {
     NATPY_CHECK_EQ(rt::natpy_rt_format_exception(*effect, true),
                    std::string("Exception: cause\n\nThe above exception was the direct cause of the following exception:\n\n"
                                "Exception\n"));
+    NATPY_CHECK_EQ(rt::natpy_rt_format_exception(*natpy_make_ref<From<0>>(), true), std::string("From\n"));
+    NATPY_CHECK_EQ(rt::natpy_rt_format_exception(*natpy_make_ref<From<1>>(), true), std::string("From\n"));
+    NATPY_CHECK_EQ(rt::natpy_rt_format_exception(*natpy_make_ref<From<2>>(), true), std::string("pkg.mod.From\n"));
     b->context = nullptr;  // leaves nothing that --no-gc could not release
     c->context = nullptr;
     cause->cause = nullptr;
@@ -372,6 +423,11 @@ public:
 struct alignas(64) Lane {
     double v[8] = {};
 };
+class Refusing : public virtual object {
+public:
+    RO_CLASS(Refusing)
+    Refusing() { throw 1; }
+};
 class Aligned : public virtual object {
 public:
     RO_CLASS(Aligned)
@@ -388,7 +444,14 @@ void test_object_lifetimes() {
     alignas(Node) unsigned char room[sizeof(Node)];
     Node* const placed = new (room) Node(4);
     NATPY_CHECK(static_cast<void*>(placed) == room && placed->value == 4);
-    placed->~Node();
+    placed->Node::~Node();
+    bool thrown = false;
+    try {
+        new (room) Refusing();
+    } catch (int) {
+        thrown = true;
+    }
+    NATPY_CHECK(thrown);
 }
 #endif
 
@@ -465,6 +528,9 @@ void test_objects_and_handles() {
     NATPY_CHECK(pair->natpy_dynamic_items(items) == rt::NatpyItems::Sequence);
     NATPY_CHECK_EQ(items.seen, std::string("int bool "));
 
+    NATPY_CHECK(natpy_box(true)->natpy_dynamic_truthy() && !natpy_box(int64_t{0})->natpy_dynamic_truthy());
+    NATPY_CHECK(natpy_make_ref<Truth>(true)->natpy_dynamic_truthy() && !natpy_make_ref<Truth>(false)->natpy_dynamic_truthy());
+
     // Handles that may be None.
     const Ref<Node> node = natpy_make_ref<Node>(1);
     const Ref<Node> other = natpy_make_ref<Node>(1);
@@ -491,9 +557,15 @@ void test_objects_and_handles() {
                    std::string("None where a non-nullable 'object' is expected"));
     NATPY_CHECK(rt::natpy_convert_elem<NullableRef<Node>>(nullptr).is_none());
     int64_t number = 5;
-    const int64_t& (*const unwrap)(const int64_t&) noexcept = &rt::natpy_unwrap<int64_t>;
-    NATPY_CHECK(&unwrap(number) == &number);
+    NATPY_CHECK(run([](const int64_t* p) { return &rt::natpy_unwrap(*p); }, &number) == &number);
     NATPY_CHECK(rt::natpy_member_access(node).operator->() == node.get() && rt::natpy_member_access(number) == &number);
+
+    // cast() to a value that may be boxed as a view of it.
+    const auto span = [](const auto& v) { return rt::natpy_cast_object_or_view<Span, SpanView>(v); };
+    const Ref<object> view = natpy_make_ref<SpanView>();
+    NATPY_CHECK(span(view) == Span{5} && span(NullableRef<object>(view)) == Span{5} && span(natpy_box(Span{6})) == Span{6});
+    NATPY_CHECK_EQ(raised<rt::ValueError>([&] { span(NullableRef<object>()); }), std::string("Attempted to unwrap None."));
+    NATPY_CHECK(rt::natpy_cast_object<Ref<object>>(node).get() == static_cast<object*>(node.get()));
 
     NullableRef<Node> name(node);
     NATPY_CHECK(&rt::natpy_walrus_rebind(name, name) == &name && name.get() == node.get());
@@ -508,6 +580,8 @@ void test_objects_and_handles() {
     // A callable adapted to another type is still the function it runs.
     const auto returning = rt::natpy_returning<int64_t>(&seven);
     NATPY_CHECK(returning() == 0 && returning.natpy_identity() == rt::natpy_function_identity(&seven));
+    const rt::Function<int64_t()> stored(returning);
+    NATPY_CHECK(stored.natpy_identity() == rt::natpy_function_identity(&seven));
     NATPY_CHECK(rt::natpy_returning<int64_t>([] {}).natpy_identity().kind == rt::NatpyCallableIdentity::Kind::None);
     using Fn = rt::Function<int64_t()>;
     using Float = rt::Function<double()>;
@@ -538,6 +612,8 @@ void test_type_tables() {
     const Ref<Base> twin = natpy_make_ref<Base>();
     NATPY_CHECK(base == below && below == base && !(base == twin));
     NATPY_CHECK(base < below && below > base && base >= below && below <= base);
+    const Ref<Base> sibling = natpy_make_ref<Sibling>();  // the right one's class derives from no class of the left's
+    NATPY_CHECK(sibling == below && sibling < below && sibling >= below);
     NATPY_CHECK_EQ(raised<rt::TypeError>([&] { (void)(base < twin); }),
                    std::string("'<' not supported between instances of 'object' and 'object'"));
     NATPY_CHECK_EQ(raised<rt::TypeError>([&] { (void)(base >= twin); }),
@@ -700,6 +776,7 @@ void test_images_and_arguments() {
 int main() {
     using namespace runtime_objects_test;
     test_text();
+    test_literals();
     test_format_and_percent();
     test_exceptions();
     test_reports_never_raise();

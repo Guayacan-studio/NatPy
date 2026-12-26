@@ -60,6 +60,11 @@ def test_logs_and_sums() -> None:
     assert _error(lambda: math.fsum([1e308, 1e308])) == "OverflowError"
 
 
+def test_sum_whose_first_parts_add_exactly() -> None:
+    parts: list[float] = [2.161727821137838e+17, -2.220446049250313e-16, -3.410605131648481e-13, -2.161727821137838e+17]
+    print(math.fsum(parts), math.fsum([-x for x in parts]))
+
+
 def test_integers() -> None:
     top: int = 0x7FFFFFFFFFFFFFFF
     low: int = -top - 1
@@ -145,6 +150,7 @@ def test_time() -> None:
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_nan_and_infinity_pass_through, test_nan_and_infinity_pass_through.__name__)
     registry.add_test_method(test_logs_and_sums, test_logs_and_sums.__name__)
+    registry.add_test_method(test_sum_whose_first_parts_add_exactly, test_sum_whose_first_parts_add_exactly.__name__)
     registry.add_test_method(test_integers, test_integers.__name__)
     registry.add_test_method(test_statistics_of_too_little, test_statistics_of_too_little.__name__)
     registry.add_test_method(test_random_refusals, test_random_refusals.__name__)

@@ -89,12 +89,14 @@ def test_message_errors() -> None:
     log.error("%x", "a")
     log.error("%(a)s", 5)
     log.error("none", 1)
+    log.error("%(a)s", None)
     assert [_message_error(r) for r in keep.records] == [
         "TypeError: not enough arguments for format string",
         "TypeError: %d format: a real number is required, not NoneType",
         "TypeError: %x format: an integer is required, not str",
         "TypeError: format requires a mapping",
         "TypeError: not all arguments converted during string formatting",
+        "TypeError: format requires a mapping",
     ]
 
 

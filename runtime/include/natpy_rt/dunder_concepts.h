@@ -416,7 +416,8 @@ constexpr bool natpy_truthy(const std::tuple<Ts...>&) {
 }
 template <typename... Ts>
 constexpr bool natpy_truthy(const std::optional<std::tuple<Ts...>>& v) {
-    return v.has_value() && sizeof...(Ts) > 0;
+    if constexpr (sizeof...(Ts) == 0) return false;
+    else return v.has_value();
 }
 
 // An `object` holding a value is as truthy as the value.

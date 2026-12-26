@@ -1,6 +1,8 @@
 // Unit tests of the runtime's process-wide services (runtime/include/natpy_rt/process.h): the intern registry (one
 // `make` per key, free to wait for another thread interning another key) and natpy_process_static behind
 // shared-libraries.md I2, the import lock, and the reference-counted process lifecycle of I6. Built once per memory backend, with tests/unit/rt_state_tu.cpp as the state's owner.
+#include <atomic>
+#include <chrono>
 #include <csignal>
 #include <cstdlib>
 #include <mutex>
@@ -14,6 +16,7 @@
 #include "natpy_rt/atexit_native.h"
 #include "natpy_rt/natpy.h"
 #include "natpy_rt/sys_native.h"
+#include "natpy_rt/threading.h"
 #include "test_check.h"
 
 // A tag's registry key is its own `natpy_registry_key()` (process.h).
@@ -98,6 +101,16 @@ void test_only_the_last_shutdown_ends_the_process() {
     NATPY_CHECK_EQ(NatPy::rt::natpy_rt_argv_count(), int64_t{1});
     NATPY_CHECK_EQ(std::string(NatPy::rt::natpy_rt_argv_at(0)), std::string("first"));
 
+    // The last shutdown waits for a thread that is not a daemon.
+    static NatPy::rt::NatpyThread worker;
+    std::atomic<bool> finished{false};
+    NatPy::rt::natpy_rt_thread_register_nondaemon(&worker);
+    worker.th = std::thread([&finished] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        finished = true;
+        NatPy::rt::natpy_rt_thread_finish(worker.exit);
+    });
+
     int ran = 0;
     NatPy::rt::atexit_rt::add([&ran] { ++ran; });
     NatPy::rt::atexit_rt::add([] { throw 1; });  // keeps no other callback from running
@@ -105,6 +118,7 @@ void test_only_the_last_shutdown_ends_the_process() {
     NATPY_CHECK_EQ(ran, 0);
     NatPy::rt::natpy_rt_process_shutdown();
     NATPY_CHECK_EQ(ran, 1);
+    NATPY_CHECK(finished);
     // Unmatched by an init: a no-op.
     NatPy::rt::natpy_rt_process_shutdown();
     NATPY_CHECK_EQ(ran, 1);
