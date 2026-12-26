@@ -3445,10 +3445,9 @@ class frozenset[T](_BaseSet[T]):
     }
     """)
 
+    # `frozenset(iterable)` never gets here: the compiler builds it as the display `{*iterable}` (checker.cpp).
     def __init__(self, iterable: _Iterable[T] | None = None) -> None:
-        if iterable is not None:
-            for item in iterable:
-                __emit_cpp__("this->insert_item(item);")
+        pass
 
     def __repr__(self) -> str:
         if len(self) == 0:

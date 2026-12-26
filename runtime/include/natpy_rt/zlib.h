@@ -29,26 +29,22 @@ inline uint32_t crc32(const unsigned char* data, size_t len, uint32_t initial) {
     return static_cast<uint32_t>(mz_crc32(static_cast<mz_ulong>(initial), data, len));
 }
 
-// Adler-32 over [data, data+len), chained from `initial` (1 starts a fresh checksum, as in CPython's
+// Adler-32 over the non-empty [data, data+len), chained from `initial` (1 starts a fresh checksum, as in CPython's
 // `zlib.adler32(data, value=1)`).
 inline uint32_t adler32(const unsigned char* data, size_t len, uint32_t initial) {
-    if (len == 0) return initial;
     return static_cast<uint32_t>(mz_adler32(static_cast<mz_ulong>(initial), data, len));
 }
 
 // Compresses [data, data+len) in one shot with miniz's DEFLATE encoder. `level` is zlib's: -1 is the default (6),
-// 0 stores, 1..9 trade speed for size. `wbits` > 0 wraps the stream in a zlib header and Adler-32 trailer (RFC 1950),
+// 0 stores, 1..9 trade speed for size; `zlib.compress` has checked it and `wbits`. `wbits` > 0 wraps the stream in a zlib header and Adler-32 trailer (RFC 1950),
 // `wbits` < 0 emits raw DEFLATE (RFC 1951); only the sign and the range [8,15] of |wbits| matter (miniz always
 // uses its 32 KiB window). On success `*out_ptr`/`*out_len` describe a buffer the caller releases with `zlib_free`;
-// an out-of-range `level`/`wbits` (gzip wrappers included) or an allocation failure returns false. The bytes are a
+// an allocation failure returns false. The bytes are a
 // valid stream any inflater reads back, but they are not guaranteed to equal zlib's output for the same level
 // (miniz's match finder and block splitting differ).
 inline bool deflate_buffer(const unsigned char* data, size_t len, int level, int wbits,
                            unsigned char** out_ptr, size_t* out_len) {
-    const int abs_wbits = wbits < 0 ? -wbits : wbits;
-    if (abs_wbits < 8 || abs_wbits > 15) return false;
     const int lvl = level == -1 ? 6 : level;
-    if (lvl < 0 || lvl > 9) return false;
     const unsigned char empty = 0;
     const int flags = static_cast<int>(
         tdefl_create_comp_flags_from_zip_params(lvl, wbits > 0 ? 15 : -15, MZ_DEFAULT_STRATEGY));
@@ -93,7 +89,7 @@ inline bool tinfl_decompress_buffer(const unsigned char* data, size_t len, int w
         size_t src_size = len - consumed;
         size_t dst_size = capacity - produced;
         tinfl_status status = tinfl_decompress(&decomp, data + consumed, &src_size, buf, buf + produced, &dst_size, flags);
-        if (status < 0 || status == TINFL_STATUS_NEEDS_MORE_INPUT) {
+        if (status < 0) {  // a truncated stream too: nothing said that more input would come
             MZ_FREE(buf);
             return false;
         }

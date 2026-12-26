@@ -150,7 +150,7 @@ public:
 
     template <class T>
     const T* as() const {
-        if (type_ == nullptr || object_ == nullptr) return nullptr;
+        if (type_ == nullptr) return nullptr;  // no C++ exception: another language's, which `catch (...)` takes too
         return static_cast<const T*>(natpy_foreign_base(type_, object_, natpy_foreign_name<T>()));
     }
 

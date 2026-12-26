@@ -40,6 +40,7 @@
 
 #include "../../src/backend/cxx_invoke.h"
 #include "../../src/backend/process.h"
+#include "../../src/driver/long_path.h"
 #include "test_check.h"
 
 namespace fs = std::filesystem;
@@ -224,6 +225,26 @@ int mid_child(int argc, char** argv) {
 }
 
 // Runs a trivial child with the verbose log on; the log goes to this process's stderr.
+#if defined(_WIN32)
+// Without a console and without standard streams: each child still runs, and one with a pipe is still read.
+int detached_child(char** argv) {
+    const std::string self = natpy::backend::current_executable_path(argv[0]);
+    const HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    FreeConsole();
+    int wrong = 0;
+    for (const HANDLE none : {HANDLE{nullptr}, INVALID_HANDLE_VALUE}) {
+        for (const DWORD stream : {STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE}) SetStdHandle(stream, none);
+        ProcessOptions inherit;
+        inherit.capture_output = false;
+        wrong += run_process({self, kChildFlag, "exit", "5"}, inherit).exit_code != 5;
+        wrong += run_process({self, kChildFlag, "hello"}).output != "HELLO\n";
+    }
+    SetStdHandle(STD_OUTPUT_HANDLE, out);
+    write_stdout("DETACHED wrong=" + std::to_string(wrong) + "\n");
+    return 0;
+}
+#endif
+
 int verbose_child(char** argv) {
     ProcessOptions options;
     options.verbose = true;
@@ -263,16 +284,35 @@ int child_main(int argc, char** argv) {
     if (mode == "args") return args_child(argc, argv);
     if (mode == "mid") return mid_child(argc, argv);
     if (mode == "verbose") return verbose_child(argv);
+#if defined(_WIN32)
+    if (mode == "detached") return detached_child(argv);
+#endif
     if (mode == "flood") return flood_child(argc, argv);
     if (mode == "exit") return argc > 3 ? std::atoi(argv[3]) : 0;
     if (mode == "hello") {
         write_stdout("HELLO\n");
         return 0;
     }
+    if (mode == "empty-write") {
+        // On Windows a write of no bytes reaches the reader of the pipe as an empty read.
+#if defined(_WIN32)
+        DWORD written = 0;
+        WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), "", 0, &written, nullptr);
+#endif
+        write_stdout("AFTER\n");
+        return 0;
+    }
     if (mode == "exe") {
         write_stdout("EXE=" + natpy::backend::current_executable_path("not-the-real-argv0") + "\n");
         return 0;
     }
+#if defined(__linux__)
+    if (mode == "exe-deleted") {
+        fs::remove(fs::path(argv[0]));
+        write_stdout("EXE=" + natpy::backend::current_executable_path("not-the-real-argv0") + "\n");
+        return 0;
+    }
+#endif
 #if defined(_WIN32)
     if (mode == "signal-handle") {
         // Signals the event whose handle value the parent passed: only possible if the handle was inherited.
@@ -830,6 +870,9 @@ void test_exit_codes_and_spawn_failures(const fs::path& work) {
         const ProcessResult nul = run_process({g_self, std::string("a\0b", 3)});
         NATPY_CHECK_EQ(nul.exit_code, 127);
         NATPY_CHECK(!nul.spawn_error.empty());
+        ProcessOptions bad_directory;
+        bad_directory.cwd = std::string("a\0b", 3);
+        NATPY_CHECK(contains_text(run_process(child_command("exit", {"0"}), bad_directory).spawn_error, "NUL byte"));
         ProcessOptions bad_name;
         bad_name.env = {{"BAD=NAME", "x"}};
         NATPY_CHECK_EQ(run_process(child_command("exit", {"0"}), bad_name).exit_code, 127);
@@ -838,6 +881,7 @@ void test_exit_codes_and_spawn_failures(const fs::path& work) {
     {
         const ProcessResult killed = run_process(child_command("kill"));
         NATPY_CHECK_EQ(killed.exit_code, 128 + SIGKILL);
+        NATPY_CHECK_EQ(killed.output, "natpy backend: child killed by signal " + std::to_string(SIGKILL));
         NATPY_CHECK(killed.spawn_error.empty());
     }
 #endif
@@ -942,6 +986,10 @@ void test_environment_and_working_directory(const fs::path& work) {
 }
 
 // ---- run_process: captured versus inherited output ---------------------------------------------------------------
+
+void test_empty_write() {
+    NATPY_CHECK_EQ(run_process(child_command("empty-write")).output, std::string("AFTER\n"));
+}
 
 void test_capture_versus_inherit() {
     set_test_env("NATPY_TEST_SET", "original");
@@ -1204,6 +1252,17 @@ void test_executable_path_in_child(const fs::path& work) {
 #endif
 }
 
+#if defined(__linux__)
+// A program whose file is gone while it runs cannot say where it is, and falls back to argv[0].
+void test_deleted_executable(const fs::path& work) {
+    const fs::path copy = work / "deleted-natpy";
+    fs::copy_file(fs::path(g_self), copy);
+    const std::string script = "\"$0\" " + std::string(kChildFlag) + " exe-deleted";
+    const ProcessResult result = run_process({"/bin/sh", "-c", script, copy.string()});
+    NATPY_CHECK(contains_text(result.output, "EXE=" + (fs::current_path() / "not-the-real-argv0").string()));
+}
+#endif
+
 void test_no_descriptor_leaks() {
     ProcessOptions inherit;
     inherit.capture_output = false;
@@ -1314,6 +1373,61 @@ void test_response_file_spill(const fs::path& work) {
     NATPY_CHECK(contains_text(failing.output, "command failed (exit 3)"));
     std::error_code ec;
     fs::remove(kept, ec);
+}
+
+void test_windows_edges(const fs::path& work) {
+    // Without a console or standard streams of its own.
+    const ProcessResult detached = run_process(child_command("detached"));
+    NATPY_CHECK_EQ(detached.output, std::string("DETACHED wrong=0\n"));
+
+    // Bytes that are no UTF-8 are taken in the active code page, which is UTF-8 itself: each becomes U+FFFD.
+    const ProcessResult odd = run_process(child_command("args", {"a\xE9z"}));
+    NATPY_CHECK(parse_argument_frames(odd.output) == std::vector<std::string>{"a\xEF\xBF\xBDz"});
+
+    // Only a removal: the child's environment is still the rest of natpy's.
+    set_test_env("NATPY_TEST_SET", "kept");
+    set_test_env("NATPY_TEST_UNSET", "removed");
+    ProcessOptions removal;
+    removal.unset_env = {"natpy_TEST_unset"};
+    const std::map<std::string, std::string> report = parse_report(run_process(child_command("probe"), removal).output);
+    NATPY_CHECK(report.at("SET") == "kept" && report.at("UNSET") == "<unset>" && report.at("ENV_DISORDER").empty());
+    remove_test_env("NATPY_TEST_SET");
+    remove_test_env("NATPY_TEST_UNSET");
+
+    // PATH under another spelling is still PATH, and the program is found on it, however long its path is.
+    const fs::path deep = work / std::string(100, 'd') / std::string(100, 'e');
+    fs::create_directories(natpy::driver::extended_path(deep));
+    std::error_code ec;
+    const fs::path tool = work / "tools" / "natpy-found.exe";
+    fs::create_directories(tool.parent_path());
+    fs::copy_file(fs::path(g_self), tool, fs::copy_options::overwrite_existing, ec);
+    NATPY_REQUIRE(!ec);
+    ProcessOptions lookup;
+    lookup.env = {{"Path", deep.string() + ";" + tool.parent_path().string()}, {"PATHS", "x"}};
+    NATPY_CHECK_EQ(run_process({"natpy-found", kChildFlag, "exit", "6"}, lookup).exit_code, 6);
+
+    const std::string path = env_or_marker("PATH");
+    set_test_env("PATH", (work.string() + ";" + tool.parent_path().string()).c_str());
+    using natpy::backend::executable_path_from_argv0;
+    NATPY_CHECK_EQ(executable_path_from_argv0("natpy-found"), tool.lexically_normal().string());
+    NATPY_CHECK_EQ(executable_path_from_argv0("natpy-found.exe"), tool.lexically_normal().string());
+    NATPY_CHECK_EQ(executable_path_from_argv0("natpy-nowhere"), (fs::current_path() / "natpy-nowhere").string());
+    set_test_env("PATH", path.c_str());
+
+    // cmd reads no response file, so its long command line goes as it is and cmd refuses it itself.
+    NATPY_CHECK(run_process({"cmd", "/d", "/c", "echo " + std::string(29000, 'x')}).exit_code != 0);
+
+    // A response file that cannot be written: the command line goes as it is, too long for Windows.
+    std::vector<fs::path> taken;
+    for (int i = 0; i < 64; ++i) {
+        taken.push_back(fs::temp_directory_path() /
+                        ("natpy_rsp_" + std::to_string(GetCurrentProcessId()) + "_" + std::to_string(i) + ".rsp"));
+        fs::create_directory(taken.back());
+    }
+    const ProcessResult refused = run_process(child_command("args", {std::string(40000, 'x')}));
+    for (const fs::path& directory : taken) fs::remove(directory);
+    NATPY_CHECK_EQ(refused.exit_code, 127);
+    NATPY_CHECK(contains_text(refused.spawn_error, "(error 206)"));
 }
 #endif
 
@@ -1443,6 +1557,7 @@ int main(int argc, char** argv) {
     test_exit_codes_and_spawn_failures(work);
     test_environment_and_working_directory(work);
     test_capture_versus_inherit();
+    test_empty_write();
     test_argument_round_trip();
     test_verbose_log();
     test_large_output();
@@ -1451,11 +1566,15 @@ int main(int argc, char** argv) {
     test_program_lookup_and_path_override(work);
     test_shell_environment_capture(work);
     test_executable_path_in_child(work);
+#if defined(__linux__)
+    test_deleted_executable(work);
+#endif
     test_no_descriptor_leaks();
 #if defined(_WIN32)
     test_utf8_code_page(work);
     test_handle_inheritance();
     test_response_file_spill(work);
+    test_windows_edges(work);
 #endif
 
     fs::remove_all(work, ec);

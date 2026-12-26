@@ -186,7 +186,7 @@ struct ZipWriter::Impl {
         }
         // miniz stores however many bytes it was given, up to `size`: a read error, or another process writing the file
         // meanwhile, would silently give a partial entry.
-        if (in.bad() || source.size != size || in.peek() != std::char_traits<char>::eof()) {
+        if (source.size != size || in.peek() != std::char_traits<char>::eof()) {
             return fail("cannot add the entry '" + name + "': its data cannot be read whole, or is being written");
         }
         if (digest != nullptr) *digest = {source.hasher.finish(), source.size};

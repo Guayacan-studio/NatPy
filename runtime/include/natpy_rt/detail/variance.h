@@ -153,14 +153,10 @@ struct function_conversion_trait<std::function<R(A...)>, std::function<R2(A2...)
 template <typename R, typename... A, typename R2, typename... A2>
 struct function_conversion_trait<Function<R(A...)>, Function<R2(A2...)>> {
     static Function<R2(A2...)> apply(const Function<R(A...)>& fn) {
-        if constexpr (std::is_same_v<Function<R(A...)>, Function<R2(A2...)>>) {
-            return fn;
-        } else {
-            if (!fn) return Function<R2(A2...)>();
-            return Function<R2(A2...)>::natpy_with_identity(
-                function_conversion_trait<std::function<R(A...)>, std::function<R2(A2...)>>::apply(fn.natpy_std()),
-                fn.natpy_identity());
-        }
+        if (!fn) return Function<R2(A2...)>();
+        return Function<R2(A2...)>::natpy_with_identity(
+            function_conversion_trait<std::function<R(A...)>, std::function<R2(A2...)>>::apply(fn.natpy_std()),
+            fn.natpy_identity());
     }
 };
 

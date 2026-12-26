@@ -48,6 +48,11 @@ def test_zlib_limits() -> None:
             print(len(zlib.compress(data, bad)))
         except zlib.error:
             print("zlib.error")
+    for bits in [5, -7, 16, -15]:
+        try:
+            print(bits, len(zlib.decompress(zlib.compress(data), bits)))
+        except zlib.error:
+            print(bits, "zlib.error")
     packed: bytes = zlib.compress(data)
     for broken in [packed[:-1], packed[:9], b"", b"x", packed[:4] + b"\xff\xff" + packed[6:], b"\x00" + packed]:
         try:

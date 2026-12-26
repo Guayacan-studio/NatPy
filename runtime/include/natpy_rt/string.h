@@ -81,7 +81,6 @@ constexpr size_t utf8_codepoint_count(std::string_view utf8) {
     size_t i = 0;
     while (i < utf8.size()) {
         size_t len = utf8_codepoint_length(static_cast<unsigned char>(utf8[i]));
-        if (len == 0) break;
         ++count;
         i += len;
     }
@@ -144,7 +143,6 @@ constexpr size_t utf8_codepoint_byte_offset(std::string_view utf8, size_t codepo
     size_t i = 0;
     while (i < utf8.size() && count < codepoint_index) {
         size_t len = utf8_codepoint_length(static_cast<unsigned char>(utf8[i]));
-        if (len == 0) break;
         ++count;
         i += len;
     }

@@ -3,6 +3,9 @@
 // balanced, including inserting a list's own range into itself. Built once per memory backend, with
 // tests/unit/rt_state_tu.cpp as the state's owner; the GC backend stores lists in sgcl::vector and checks nothing here.
 #include <algorithm>
+#include <iterator>
+#include <sstream>
+#include <utility>
 #include <vector>
 
 #include "natpy_rt/natpy.h"
@@ -31,15 +34,40 @@ public:
     ~Item() {
         --live;
         if (seen_by_dying != nullptr) seen_sizes.push_back(seen_by_dying->size());
+        if (auto* const storage = std::exchange(refilled, nullptr)) {
+            storage->push_back(NatPy::rt::natpy_make_ref<Item>(99));
+        }
     }
     int value;
     static inline RefListStorage<Ref<Item>>* seen_by_dying = nullptr;
     static inline std::vector<size_t> seen_sizes;
+    static inline RefListStorage<Ref<Item>>* refilled = nullptr;
 };
 
 using Storage = RefListStorage<Ref<Item>>;
 
 Ref<Item> item(int v) { return NatPy::rt::natpy_make_ref<Item>(v); }
+
+// Reads items from text, as an input iterator.
+class Reader {
+public:
+    using iterator_category = std::input_iterator_tag;
+    using value_type = Ref<Item>;
+    using difference_type = std::ptrdiff_t;
+    using pointer = const Ref<Item>*;
+    using reference = Ref<Item>;
+    Reader() = default;
+    explicit Reader(std::istream& in) : at_(in) {}
+    Ref<Item> operator*() const { return item(*at_); }
+    Reader& operator++() {
+        ++at_;
+        return *this;
+    }
+    bool operator==(const Reader& other) const { return at_ == other.at_; }
+
+private:
+    std::istream_iterator<int> at_;
+};
 
 std::vector<int> values(const Storage& s) {
     std::vector<int> out;
@@ -125,15 +153,35 @@ void test_resize_reserve_and_algorithms() {
         std::reverse(s.begin(), s.end());
         NATPY_CHECK_EQ(s.front()->value, 9);
         NATPY_CHECK_EQ(s.back()->value, 0);
-        s.resize(3);
+        s.erase(s.begin() + 3, s.end());
         NATPY_CHECK_EQ(live, 3);
         s.resize(5, item(42));
         NATPY_CHECK(values(s) == (std::vector<int>{9, 8, 7, 42, 42}));
         s.shrink_to_fit();
         NATPY_CHECK_EQ(s.capacity(), size_t{5});
+        s.shrink_to_fit();  // nothing to give back
+        NATPY_CHECK_EQ(s.capacity(), size_t{5});
+        std::vector<int> backwards;
+        for (auto it = s.rbegin(); it != s.rend(); ++it) backwards.push_back((*it)->value);
+        NATPY_CHECK(backwards == (std::vector<int>{42, 42, 7, 8, 9}));
+        Storage& same = s;
+        s = same;
+        s = std::move(same);
+        NATPY_CHECK(values(s) == (std::vector<int>{9, 8, 7, 42, 42}));
         s.clear();
         NATPY_CHECK(s.empty());
         NATPY_CHECK_EQ(live, 0);
+        s.shrink_to_fit();
+        NATPY_CHECK_EQ(s.capacity(), size_t{0});
+    }
+    {
+        // A range that can be read only once.
+        std::istringstream numbers("4 5 6");
+        Storage s;
+        s.push_back(item(1));
+        s.push_back(item(2));
+        s.insert(s.begin() + 1, Reader(numbers), Reader());
+        NATPY_CHECK(values(s) == (std::vector<int>{1, 4, 5, 6, 2}));
     }
     {
         RefListStorage<NullableRef<Item>> n;
@@ -186,6 +234,14 @@ void test_items_leave_before_they_die() {
     expected.push_back(19);
     expected.insert(expected.end(), 19, size_t{0});
     NATPY_CHECK(Item::seen_sizes == expected);
+    NATPY_CHECK_EQ(live, 0);
+
+    // One that a dying item refills keeps what it was given.
+    s.push_back(item(1));
+    Item::refilled = &s;
+    s.clear();
+    NATPY_CHECK(values(s) == (std::vector<int>{99}));
+    s.clear();
     NATPY_CHECK_EQ(live, 0);
 }
 

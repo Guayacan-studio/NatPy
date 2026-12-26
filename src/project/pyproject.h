@@ -172,7 +172,6 @@ struct AssetFile {
 /// The files of `docs` and `assets`, each list sorted by `dest`.
 struct AssetFiles {
     std::vector<AssetFile> docs, assets;
-    bool empty() const { return docs.empty() && assets.empty(); }
     bool operator==(const AssetFiles&) const = default;
 };
 

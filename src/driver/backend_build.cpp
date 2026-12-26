@@ -358,7 +358,7 @@ private:
         for (const std::string& dir : include_dirs) flags += "|-I" + dir;
         // `pch-abi` is bumped whenever the way a PCH is built changes under unchanged inputs, so that one from before
         // the change is rebuilt.
-        return "// natpy precompiled-header wrapper\n// pch-abi: 3\n// flags: " +
+        return "// natpy precompiled-header wrapper\n// pch-abi: 4\n// flags: " +
                std::to_string(std::hash<std::string>{}(flags)) + "\n#include \"natpy_rt/natpy.h\"\n";
     }
 
@@ -388,10 +388,11 @@ private:
         request.emit_kind = EmitKind::Pch;
         request.ldflags.clear();
         if (clang) {
-            // A PCH records the mtime of every file it read and Clang rejects it when one differs, even when the bytes
-            // are the same (a checkout rewrites unchanged headers). With this flag it compares content instead, which is
-            // what the fingerprint below has already decided on.
-            request.cxxflags.push_back("-fpch-validate-input-files-content");
+            // A PCH records the mtime of every file it read. Clang rejects it when one differs, and does not recognize
+            // the header as one the PCH holds, so that its `#pragma once` fails and the unit defines everything twice,
+            // even when the bytes are the same (a checkout rewrites unchanged headers). Without mtimes, and comparing
+            // content, it agrees with what the fingerprint below has already decided on.
+            append_flags(request.cxxflags, {"-fpch-validate-input-files-content", "-Xclang", "-fno-pch-timestamp"});
         }
         PrecompiledHeader pch;
         pch.header = pch_name();

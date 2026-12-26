@@ -944,10 +944,8 @@ std::string natpy_percent_format_impl(std::string_view fmt, std::vector<NatpyPer
                                 a.type_name + "'");
                         }
                         text = a.s;
-                    } else if (conv == 'r' || conv == 'a') {
-                        text = natpy_ascii_escape_utf8(a.to_repr());
                     } else {
-                        goto unsupported_conversion;
+                        text = natpy_ascii_escape_utf8(a.to_repr());
                     }
                     len = static_cast<int64_t>(text.size());
                     if (prec >= 0 && len > prec) {

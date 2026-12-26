@@ -63,8 +63,6 @@ struct SourceSpan {
 
     SourceSpan() = default;
     explicit SourceSpan(std::string file_) : file(std::move(file_)) {}
-    SourceSpan(std::string file_, int line_, int column_)
-        : file(std::move(file_)), line(line_), column(column_) {}
 };
 
 // One diagnostic: what stage produced it, how severe it is, the message,

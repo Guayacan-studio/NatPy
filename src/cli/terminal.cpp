@@ -66,11 +66,11 @@ DWORD g_saved_mode = 0;
 
 void restore_console() {
     if (g_vt_handle != INVALID_HANDLE_VALUE) SetConsoleMode(g_vt_handle, g_saved_mode);
-    if (g_saved_output_cp != 0) SetConsoleOutputCP(g_saved_output_cp);
+    SetConsoleOutputCP(g_saved_output_cp);
 }
 
 bool is_console(HANDLE handle, DWORD& mode) {
-    return handle != nullptr && handle != INVALID_HANDLE_VALUE && GetConsoleMode(handle, &mode) != 0;
+    return GetConsoleMode(handle, &mode) != 0;  // fails for no handle too
 }
 #endif
 

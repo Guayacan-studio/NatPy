@@ -7,7 +7,7 @@ from __future__ import annotations
 import os
 import platform
 import shutil
-from os.path import expanduser
+from os.path import expanduser, normcase, samestat
 from pathlib import Path
 
 
@@ -26,6 +26,9 @@ def test_without_home() -> None:
     assert expanduser("~") == "~" and expanduser("~/x") == "~/x"
     assert _no_home("~") and _no_home("~/x")
     assert str(Path("~someone/x").expanduser()) == "~someone/x"
+    os.environ["HOME"] = ""
+    assert expanduser("~") == "~"
+    del os.environ["HOME"]
 
 
 def test_missing_root() -> None:
@@ -65,11 +68,41 @@ def test_binary_open() -> None:
     path.unlink()
 
 
+def test_files_of_two_devices() -> None:
+    a: os.stat_result = os.stat_result()
+    b: os.stat_result = os.stat_result()
+    a.st_ino = b.st_ino = 7
+    assert samestat(a, b)
+    b.st_dev = 1
+    assert not samestat(a, b)
+
+
+def test_no_descriptor_left() -> None:
+    opened: list[int] = []
+    errors: list[int | None] = []
+    while len(errors) == 0:
+        try:
+            opened.extend(os.pipe())
+        except OSError as e:
+            errors.append(e.errno)
+    try:
+        os.popen("exit 0").close()
+    except OSError as e:
+        errors.append(e.errno)
+    for fd in opened:
+        os.close(fd)
+    assert errors == [24, 24]  # EMFILE
+
+
 def __main__() -> int:
     test_without_home()
+    if platform.system() != "Windows":
+        assert normcase("A/b\\C") == "A/b\\C"
     if platform.system() == "Windows":
         test_missing_root()
         test_which_extensions()
     test_which_without_path()
     test_binary_open()
+    test_files_of_two_devices()
+    test_no_descriptor_left()
     return 0

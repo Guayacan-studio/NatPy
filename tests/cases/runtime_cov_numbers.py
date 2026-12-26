@@ -187,6 +187,29 @@ def test_numbers_as_objects() -> None:
     print([hash(x) == hash(y) for x, y in [(1.0, 1), (2.0 ** 61, 2 ** 61), (-1.0, -1), (0.0, 0), (1.0, True)]], hash(1e300) == hash(1e300), hash(-1e300) == hash(-1e300))
 
 
+def _in_base(text: str, base: int) -> str:
+    return _show(lambda: int(text, base))
+
+
+def _formatted(v: object, spec: str) -> str:
+    return _show(lambda: format(v, spec))
+
+
+def test_edges_of_parsing_and_formatting() -> None:
+    print(_pow(-4, 1, 2), _pow(-4, 3, 4), _pow(-4, 3, -4))
+    for text in ["99999999999999999999x", "1 2", "0x", "0b_", "0b_1"]:
+        print(_in_base(text, 10), _in_base(text, 0), _in_base(text, 2))
+        try:
+            print(int(text))
+        except ValueError as e:
+            print(e)
+    for spec in [",,", "_,", ",_", "#", "#.3", "f", "%", "g"]:
+        print(spec, _formatted(12, spec), _formatted(12.0, spec), _formatted(-_NAN, spec))
+    print(format(1e20, "#"), format(0.0, "#"))
+    print(1, 2, "x", sep="")
+    print(1, 2.5, sep="", end="|\n")
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_integer_division, test_integer_division.__name__)
     registry.add_test_method(test_float_operators, test_float_operators.__name__)
@@ -196,3 +219,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_text_to_float, test_text_to_float.__name__)
     registry.add_test_method(test_affine_subscripts, test_affine_subscripts.__name__)
     registry.add_test_method(test_numbers_as_objects, test_numbers_as_objects.__name__)
+    registry.add_test_method(test_edges_of_parsing_and_formatting, test_edges_of_parsing_and_formatting.__name__)

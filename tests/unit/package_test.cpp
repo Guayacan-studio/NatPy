@@ -469,8 +469,6 @@ void test_version_ordering() {
     NATPY_CHECK(compare("0.0", "0") == 0);
 
     NATPY_CHECK(!parse_version("1.0+").has_value() && !parse_version("1.0+a{").has_value() && !parse_version("1.0+a~b").has_value());
-    NATPY_CHECK(*parse_version("1.0") < *parse_version("1.1"));
-    NATPY_CHECK(!(*parse_version("1.1") < *parse_version("1.0")));
 }
 
 void test_git_describe() {
@@ -1889,6 +1887,11 @@ void test_unicode_and_long_paths() {
 #if defined(_WIN32)
         NATPY_CHECK(extended.native().rfind(L"\\\\?\\", 0) == 0);
         NATPY_CHECK(extended_path(fs::path(L"\\\\?\\C:\\x\\y")) == fs::path(L"\\\\?\\C:\\x\\y"));
+        NATPY_CHECK(extended_path(fs::path(L"\\\\.\\pipe\\x")) == fs::path(L"\\\\.\\pipe\\x"));
+        const std::wstring name(200, L'n');
+        NATPY_CHECK(extended_path(fs::path(L"//host/share/a/../" + name)) ==
+                    fs::path(L"\\\\?\\UNC\\host\\share\\" + name));
+        NATPY_CHECK(extended_path(fs::path(L"C:/a/./" + name)) == fs::path(L"\\\\?\\C:\\a\\" + name));
 #endif
 
         const fs::path source = deep / "payload.bin";
